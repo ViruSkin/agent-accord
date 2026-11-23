@@ -1,0 +1,107 @@
+import { describe, expect, test, afterAll } from 'bun:test';
+import { rmSync } from 'node:fs';
+import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, escrowStatus, ledgerBalance, ledgerTransfer,
+  type EscrowPlan, type Agreement, type KeyPair } from 'aox-core';
+import { Ledger, startServer } from '../src/index.ts';
+
+const dir = new URL('../.test-data/ledger/', import.meta.url).pathname;
+rmSync(dir, { recursive: true, force: true });
+let now = Date.parse('2026-11-23T12:00:00Z');
+const H = 3600_000;
+const ledger = await Ledger.init(dir, () => now);
+const srv = startServer(ledger, 0, '127.0.0.1', 60_000);
+afterAll(() => { srv.stop(true); rmSync(dir, { recursive: true, force: true }); });
+const ch = new HttpChannel(`http://127.0.0.1:${srv.port}`);
+
+// Выдуманная сфера: заказ торта. Клиент, кондитер, курьер.
+const client = generateKeyPair(), baker = generateKeyPair(), courier = generateKeyPair();
+const roles = { client: client.did, baker: baker.did, courier: courier.did };
+const plan = (): EscrowPlan => ({ mode: 'escrow', ledger: ledger.did, payer: 'client', currency: 'XTS',
+  payouts: [
+    { to: 'baker', cap: 5000, amount_from: { fact: 'baked', by: 'baker', field: 'amount' },
+      release: { any: [{ fact: 'got', by: 'client' }, { all: [{ after: { fact: 'brought', by: 'courier', ms: 24 * H } }, { not: { fact: 'complaint', by: 'client' } }] }] } },
+    { to: 'courier', cap: 500, release: { any: [{ fact: 'got', by: 'client' }, { all: [{ after: { fact: 'brought', by: 'courier', ms: 24 * H } }, { not: { fact: 'complaint', by: 'client' } }] }] } },
+  ],
+  refund_all: { all: [{ deadline: { ms: 48 * H } }, { not: { fact: 'handed', by: 'baker' } }] } });
+
+function deal(): Agreement {
+  const offer = createOffer(client, { profile: 'cake-demo/v0', roles, terms: { payment: plan() as never }, ttlMs: 60_000, now: new Date(now) });
+  return { offer, acceptances: [acceptOffer(baker, offer, new Date(now)), acceptOffer(courier, offer, new Date(now))] };
+}
+const fact = (k: KeyPair, a: Agreement, role: string, event: string, data: object | null = null) =>
+  submitFact(ch, k, ledger.did, signFact(k, { agreement: offerId(a.offer), role, event, data: data as never }));
+const bal = (k: KeyPair) => ledger.balance(k.did, 'XTS');
+
+describe('леджер', () => {
+  test('выпуск и перевод', async () => {
+    ledger.mint(client.did, 100000, 'XTS');
+    expect((await ledgerBalance(ch, client, ledger.did)).balances.XTS).toBe(100000);
+    await ledgerTransfer(ch, client, ledger.did, baker.did, 100, 'XTS');
+    expect(bal(baker)).toBe(100);
+    await expect(ledgerTransfer(ch, baker, ledger.did, client.did, 1000, 'XTS')).rejects.toThrow(/insufficient_funds/);
+  });
+
+  test('счастливый путь: блокировка → факты → «получил» → выплаты, остаток назад', async () => {
+    const a = deal();
+    const before = { c: bal(client), b: bal(baker), k: bal(courier) };
+    const e0 = await openEscrow(ch, client, ledger.did, a);
+    expect(e0.state).toBe('locked');
+    expect(bal(client)).toBe(before.c - 5500);
+    await fact(baker, a, 'baker', 'baked', { amount: 4700 });   // вышло дешевле максимума
+    await fact(baker, a, 'baker', 'handed');
+    await fact(courier, a, 'courier', 'brought');
+    const e = await fact(client, a, 'client', 'got');
+    expect(e.state).toBe('settled');
+    expect(bal(baker)).toBe(before.b + 4700);
+    expect(bal(courier)).toBe(before.k + 500);
+    expect(bal(client)).toBe(before.c - 5200);   // 300 вернулось
+    expect(e.refunded).toBe(300);
+  });
+
+  test('клиент молчит: выплата по сроку после «доставлено»', async () => {
+    const a = deal();
+    await openEscrow(ch, client, ledger.did, a);
+    await fact(baker, a, 'baker', 'handed');
+    await fact(courier, a, 'courier', 'brought');
+    now += 23 * H; ledger.tick();
+    expect((await escrowStatus(ch, courier, ledger.did, offerId(a.offer))).state).toBe('locked');
+    now += 2 * H; ledger.tick();
+    expect((await escrowStatus(ch, courier, ledger.did, offerId(a.offer))).state).toBe('settled');
+  });
+
+  test('жалоба клиента блокирует выплату по сроку — средства ждут (арбитр — позже)', async () => {
+    const a = deal();
+    await openEscrow(ch, client, ledger.did, a);
+    await fact(baker, a, 'baker', 'handed');
+    await fact(courier, a, 'courier', 'brought');
+    await fact(client, a, 'client', 'complaint', { text: 'не тот торт' });
+    now += 100 * H; ledger.tick();
+    const s = await escrowStatus(ch, client, ledger.did, offerId(a.offer));
+    expect(s.state).toBe('locked');
+    expect(s.payouts.every(p => p.paid === null)).toBe(true);
+  });
+
+  test('исполнитель не передал заказ в срок — полный возврат', async () => {
+    const a = deal();
+    const c0 = bal(client);
+    await openEscrow(ch, client, ledger.did, a);
+    now += 49 * H; ledger.tick();
+    expect((await escrowStatus(ch, client, ledger.did, offerId(a.offer))).state).toBe('refunded');
+    expect(bal(client)).toBe(c0);
+  });
+
+  test('защиты', async () => {
+    const a = deal();
+    await expect(openEscrow(ch, baker, ledger.did, a)).rejects.toThrow(/плательщик/);
+    await expect(openEscrow(ch, client, ledger.did, { ...a, acceptances: a.acceptances.slice(0, 1) })).rejects.toThrow(/подписали не все/);
+    await openEscrow(ch, client, ledger.did, a);
+    await expect(openEscrow(ch, client, ledger.did, a)).rejects.toThrow(/уже/);
+    // факт в чужой роли, факт от постороннего, статус постороннему
+    await expect(fact(courier, a, 'baker', 'handed')).rejects.toThrow(/роль/);
+    const stranger = generateKeyPair();
+    await expect(escrowStatus(ch, stranger, ledger.did, offerId(a.offer))).rejects.toThrow(/forbidden/);
+    const poor = generateKeyPair();
+    const offer = createOffer(poor, { profile: 'cake-demo/v0', roles: { ...roles, client: poor.did }, terms: { payment: plan() as never }, ttlMs: 60_000, now: new Date(now) });
+    await expect(openEscrow(ch, poor, ledger.did, { offer, acceptances: [acceptOffer(baker, offer, new Date(now)), acceptOffer(courier, offer, new Date(now))] })).rejects.toThrow(/insufficient_funds/);
+  });
+});
