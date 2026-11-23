@@ -114,6 +114,9 @@
 
 ## Пример схемы индексатора товаров (набросок)
 
+Рабочий вариант — `aox-indexer/examples/goods-indexer/schema.json`, на мета-схеме v0
+(раздел 03). Набросок ниже — исходная идея.
+
 ```yaml
 schema: shop-goods/v0          # идентификатор = хеш содержимого
 category: apparel.tshirt
