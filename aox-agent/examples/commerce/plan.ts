@@ -11,7 +11,8 @@ export interface PlanPolicy {
 export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
 
 /**
- * arbiter_fee — плата арбитру из его котировки; null — сделка без арбитра.
+ * arbiter_fee — плата арбитру из его котировки; null — сделка без арбитра. При арбитре магазин и доставка
+ * вносят залог-гарантию в размере платы: если проиграют спор, из него платят арбитру.
  * Пути выплат: «получил»; срок после «доставлено» без спора; мировой исход (все стороны подписали
  * одинаковый settlement); решение арбитра (если он есть).
  */
@@ -36,7 +37,12 @@ export function commercePlan(p: { ledger: Did; ledger_url: string; currency: str
     cancel: { any: [{ fact: 'received', by: 'buyer' }, quietly, settled] }, from_deposits: true });
   return {
     mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency, payouts,
-    refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'handed_over', by: 'seller' } }] },
+    // полный возврат к сроку передачи: магазин не передал заказ — или (при арбитре) магазин или доставка
+    // не внесли залог-гарантию в размере платы арбитру
+    refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { any: [
+      { not: { fact: 'handed_over', by: 'seller' } },
+      ...(withArbiter ? [{ not: { deposited: { by: 'seller', min: p.arbiter_fee! } } }, { not: { deposited: { by: 'carrier', min: p.arbiter_fee! } } }] : []),
+    ] }] },
     // залог проигравшего спор (плата арбитру) удерживается по решению арбитра
     ...(withArbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
   };
