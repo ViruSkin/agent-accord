@@ -6,7 +6,7 @@ import { Indexer } from './indexer.ts';
  * (отзывы паспортов) и к журналам всех участников (обновления каталогов) — всё приходит сразу.
  */
 export async function startServer(ix: Indexer, port: number, hostname = '127.0.0.1') {
-  const srv = serveParticipant({ keys: ix.keys, handlers: ix.handlers(), streams: ix.streams(), log: ix.log, logFile: Indexer.paths(ix.dir).log, port, hostname });
+  const srv = serveParticipant({ keys: ix.keys, handlers: ix.handlers(), streams: ix.streams(), info: { role: 'indexer', name: (await ix.schemas()).map(s => s.body.name).join(', ') || 'Индексатор AOX' }, log: ix.log, logFile: Indexer.paths(ix.dir).log, port, hostname });
   try { await ix.connectTrust(); } catch (e) { console.error('журналы доверия недоступны:', (e as Error).message); }
   await ix.followAll();
   return { ...srv, stop(force?: boolean) { ix.disconnectTrust(); ix.stopFollowing(); srv.stop(force); } };
