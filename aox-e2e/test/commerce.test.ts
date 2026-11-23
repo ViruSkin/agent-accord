@@ -2,7 +2,7 @@
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { unseal, verifyAgreement, RT, type HashId, type Did } from '../../aox-core/src/index.ts';
+import { unseal, verifyAgreement, RT, type HashId, type Did, type EscrowUpdate } from '../../aox-core/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy } from '../../aox-agent/examples/commerce/buy.ts';
 import { startWorld, REPO, type World } from '../src/world.ts';
@@ -46,7 +46,34 @@ describe('2. поиск', () => {
   });
 });
 
+/** Ждать событие, а не опрашивать: промис разрешается в момент, когда пришло нужное изменение. */
+function when(subscribe: (fn: (u: EscrowUpdate) => void) => () => void, pred: (u: EscrowUpdate) => boolean): Promise<EscrowUpdate> {
+  return new Promise(res => { const off = subscribe(u => { if (pred(u)) { off(); res(u); } }); });
+}
+const isFact = (id: HashId, event: string) => (u: EscrowUpdate) => u.escrow?.id === id && u.change.kind === 'fact' && u.change.fact.event === event;
+
 describe('3. покупка', () => {
+  test('стороны узнают об оплате и фактах друг друга сразу — без запросов к леджеру', async () => {
+    const agentListeners = new Set<(u: EscrowUpdate) => void>();
+    const r = await doBuy(q('paint-large'), 1, { fund: false });
+    const id = r.agreementId as HashId;
+    const stopAgent = await w.agent.deals.watch(u => agentListeners.forEach(fn => fn(u)));
+    const onAgent = (fn: (u: EscrowUpdate) => void) => { agentListeners.add(fn); return () => agentListeners.delete(fn); };
+    const shopSees = when(f => w.shop.node.onEscrow(f), u => u.escrow?.id === id && u.change.kind === 'opened');
+    await w.agent.deals.fund(id);
+    expect((await shopSees).escrow.state).toBe('locked');                      // магазин узнал о блокировке сам
+    const carrierSees = when(f => w.carrier.node.onEscrow(f), isFact(id, 'handed_over'));
+    await w.shop.node.fact(id, 'handed_over');
+    expect((await carrierSees).change.kind).toBe('fact');                      // курьер узнал, что можно забирать
+    const buyerSees = when(onAgent, isFact(id, 'delivered'));
+    await w.carrier.node.fact(id, 'delivered');
+    await buyerSees;                                                           // покупатель узнал о доставке
+    const closed = when(f => w.shop.node.onEscrow(f), u => u.escrow?.id === id && u.change.kind === 'closed');
+    await w.agent.deals.fact(id, 'received');
+    expect((await closed).escrow.state).toBe('settled');
+    stopAgent();
+  });
+
   test('весовой товар: дешевле во втором магазине, но туда нет доставки — берётся первый; выплаты по факту', async () => {
     const before = { me: w.rub(w.agent.did), shop: w.rub(w.shop.node.did), carrier: w.rub(w.carrier.node.did) };
     const r = await doBuy(screws, 500);

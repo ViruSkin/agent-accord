@@ -25,6 +25,7 @@ console.log(`
   bun run cli search --data ../aox-e2e/data/me --query examples/queries/paint-large.json
   bun examples/commerce/buy.ts --data ../aox-e2e/data/me --ledger ${w.ledger.did}=${w.ledgerUrl} --query examples/queries/paint-large.json --quantity 1
   bun run cli deals --data ../aox-e2e/data/me
+  bun run cli watch --data ../aox-e2e/data/me     # в отдельном терминале: оплата и факты по сделкам — сразу
 
   # исполнение (id соглашения — из вывода buy):
   cd ../aox-node
