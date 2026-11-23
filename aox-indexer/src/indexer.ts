@@ -221,8 +221,8 @@ export class Indexer {
     const offset = q.offset ?? 0, limit = q.limit ?? SEARCH_LIMIT_DEFAULT;
     const page = found.slice(offset, offset + limit);
     const authorsInPage = [...new Set(page.map(x => x.author))];
-    const authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null }> = {};
-    for (const d of authorsInPage) { const p = this.participant(d)!; authors[d] = { claims: p.claims, credential_expires_at: p.credential?.expires_at ?? null }; }
+    const authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null }> = {};
+    for (const d of authorsInPage) { const p = this.participant(d)!; authors[d] = { claims: p.claims, credential_expires_at: p.credential?.expires_at ?? null, url: p.url }; }
     const records = new Map<RecordId, SignedRecord>();
     for (const it of page) {
       const c = this.current(it.author).find(x => x.id === it.id);
