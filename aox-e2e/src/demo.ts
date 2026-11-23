@@ -1,9 +1,19 @@
 // Ручная демонстрация: весь мир AOX на фиксированных портах, данные в ./data.
 // Запуск: bun run demo   (остановка — Ctrl+C). AOX_DEMO_EXIT=1 — поднять, показать и сразу выйти.
-import { startWorld } from './world.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { startWorld, REPO } from './world.ts';
+import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
+import { commerceTools } from '../../aox-gateway/examples/commerce/purchase.ts';
 
 const dir = new URL('../data/', import.meta.url).pathname;
 const w = await startWorld({ dir, second: true, ports: { accreditor: 7100, verifier: 7200, indexer: 7300, indexer2: 7301, shop: 7400, shop2: 7401, carrier: 7500, ledger: 7600 } });
+// шлюз для внешних ИИ-агентов: своя личность человека, зона и адрес из примера заказа
+const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
+const gw = await Gateway.init(dir + 'gateway', { zone: order.zone, address: order.address });
+w.ledger.mint(gw.did, 1_000_000, 'RUB');
+const ledger = { did: w.ledger.did, url: w.ledgerUrl };
+const gs = await startGateway(gw, { port: 7700, ledgers: [ledger], extraTools: commerceTools({ ledger }) });
 const rel = (p: string) => p.replace(new URL('../../', import.meta.url).pathname, '../');
 
 console.log(`
@@ -19,7 +29,14 @@ console.log(`
   служба доставки   ${w.carrier.url}   ${w.carrier.node.did}
   агент покупателя  ${rel(w.dir)}me   ${w.agent.did}   баланс ${w.rub(w.agent.did) / 100} ₽
 
-Попробуйте (в другом терминале):
+ИИ-агент через шлюз (MCP):
+  ссылка для ИИ-агента:   ${gs.mcpUrl}
+  подтверждения (только для вас, ссылку ИИ не давайте):
+                          ${gs.confirmUrl}
+  подключить Claude Code: claude mcp add --transport http aox ${gs.mcpUrl}
+  и сказать ему, например: «подключись к индексатору ${w.indexers[0]!.url} и купи белой краски литра на 2–3 с доставкой»
+
+Или вручную (в другом терминале):
 
   cd ../aox-agent
   bun run cli search --data ../aox-e2e/data/me --query examples/queries/paint-large.json
@@ -41,5 +58,5 @@ console.log(`
 Остановка — Ctrl+C.
 `);
 
-if (process.env.AOX_DEMO_EXIT) { w.stop(); process.exit(0); }
-process.on('SIGINT', () => { w.stop(); console.log('\nостановлено'); process.exit(0); });
+if (process.env.AOX_DEMO_EXIT) { gs.stop(true); w.stop(); process.exit(0); }
+process.on('SIGINT', () => { gs.stop(true); w.stop(); console.log('\nостановлено'); process.exit(0); });

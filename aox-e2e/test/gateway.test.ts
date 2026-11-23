@@ -1,0 +1,96 @@
+// Внешний ИИ-агент через MCP: подключается к шлюзу по ссылке, ищет и покупает. Человек подтверждает оплату.
+import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
+import { commerceTools } from '../../aox-gateway/examples/commerce/purchase.ts';
+import { startWorld, REPO, type World } from '../src/world.ts';
+
+const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
+const policy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
+let w: World, gw: Gateway, srv: Awaited<ReturnType<typeof startGateway>>, mcp: Client;
+
+const call = async (name: string, args: Record<string, unknown> = {}) => {
+  const r = await mcp.callTool({ name, arguments: args }) as { content: { text: string }[]; isError?: boolean };
+  if (r.isError) throw new Error(r.content[0]!.text);
+  return JSON.parse(r.content[0]!.text);
+};
+/** Как это делает ИИ: ждать события по очереди, пока не придёт нужное. */
+let lastSeq = 0;
+async function waitFor(pred: (e: { kind: string; data: any }) => boolean) {
+  for (;;) { const e = await call('aox_next_event', { after: lastSeq }); lastSeq = e.seq; if (pred(e)) return e; }
+}
+
+beforeAll(async () => {
+  w = await startWorld({ dir: new URL('../.test-data/gateway/', import.meta.url).pathname, policy });
+  gw = await Gateway.init(new URL('../.test-data/gateway/gw/', import.meta.url).pathname, { zone: order.zone, address: order.address });
+  w.ledger.mint(gw.did, 500_000, 'RUB');
+  const ledger = { did: w.ledger.did, url: w.ledgerUrl };
+  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, policy }) });
+  mcp = new Client({ name: 'test-ai', version: '0' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl)));
+});
+afterAll(async () => { await mcp?.close(); srv?.stop(true); w?.stop(); });
+
+describe('ИИ-агент через MCP', () => {
+  test('по ссылке получает инструкцию и инструменты', async () => {
+    expect(mcp.getInstructions()).toContain('AOX');
+    const names = (await mcp.listTools()).tools.map(t => t.name);
+    expect(names).toEqual(expect.arrayContaining(['aox_whoami', 'aox_add_indexer', 'aox_schemas', 'aox_search', 'aox_next_event', 'aox_report', 'commerce_prepare_purchase']));
+    expect(names.some(n => n.includes('confirm'))).toBe(false);          // подтвердить сам ИИ не может
+    const guide = await mcp.readResource({ uri: 'aox://guide' });
+    expect((guide.contents[0] as { text: string }).text).toContain('aox_search');
+  });
+
+  test('подключает индексатор по ссылке, ищет, готовит покупку; человек подтверждает; дальше всё приходит событиями', async () => {
+    expect((await call('aox_whoami')).indexers).toEqual([]);
+    const ix = await call('aox_add_indexer', { url: w.indexers[0]!.url });
+    expect(ix.schemas[0].name).toBe('goods');
+    const schemas = await call('aox_schemas', { name: 'goods' });
+    expect(Object.keys(schemas.goods.record_types)).toContain('commerce.listing');
+
+    const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant',
+      filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }, { path: 'variants.attributes.volume', op: 'range', min: 2000 }] });
+    const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
+    expect(hit).toBeDefined();
+
+    const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1 });
+    expect(prep.status).toBe('ждёт подтверждения человека');
+    expect(JSON.stringify(prep)).not.toContain(order.address.street);  // адрес ИИ не видит
+
+    // человек: без личной ссылки — нельзя; по ссылке — подтверждает
+    expect((await fetch(srv.mcpUrl.replace('/mcp', '/confirm'))).status).toBe(403);
+    const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'yes');
+    await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
+
+    const done = await waitFor(e => e.kind === 'action.done' || e.kind === 'action.failed');
+    expect(done.kind).toBe('action.done');
+    const id = done.data.result.agreementId;
+    expect(done.data.result.escrow.state).toBe('locked');
+
+    // магазин и курьер исполняют — ИИ узнаёт событиями
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'delivered');
+    const delivered = await waitFor(e => e.kind === 'escrow.fact' && e.data.change.fact.event === 'delivered');
+    expect(delivered.data.agreement).toBe(id);
+
+    // человек сказал «получил» — ИИ сообщает факт
+    await call('aox_report', { agreement: id, event: 'received' });
+    const closed = await waitFor(e => e.kind === 'escrow.closed');
+    expect(closed.data.state).toBe('settled');
+  });
+
+  test('человек отклонил — сделки нет, деньги не тронуты', async () => {
+    const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', text: 'шланг', group: 'variant' });
+    const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
+    const before = w.rub(gw.did);
+    const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1 });
+    const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'no');
+    await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
+    const e = await waitFor(x => x.kind === 'confirmation.declined');
+    expect(e.data.id).toBe(prep.confirmation);
+    expect(w.rub(gw.did)).toBe(before);
+  });
+});
