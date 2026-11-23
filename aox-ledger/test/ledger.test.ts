@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { watchEscrows, type EscrowUpdate, generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, escrowStatus, ledgerBalance, ledgerTransfer,
+import { watchEscrows, type EscrowUpdate, generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, ledgerTransfer, watchLedger, type AccountUpdate,
   type EscrowPlan, type Agreement, type KeyPair } from 'aox-core';
 import { Ledger, startServer } from '../src/index.ts';
 
@@ -60,8 +60,16 @@ describe('рассылка изменений', () => {
 describe('леджер', () => {
   test('выпуск и перевод', async () => {
     const b0 = bal(client);
+    // баланс приходит по подписке: снимок, затем каждое движение средств
+    const seen: AccountUpdate[] = [];
+    let first!: () => void; const snap = new Promise<void>(r => { first = r; });
+    const minted = new Promise<void>(res => {
+      const sub = watchLedger(`http://127.0.0.1:${srv.port}`, client, ledger.did, { account: a => { seen.push(a); if (seen.length === 1) first(); if ((a.balances.XTS ?? 0) === b0 + 100000) { sub.close(); res(); } } });
+    });
+    await snap;
     ledger.mint(client.did, 100000, 'XTS');
-    expect((await ledgerBalance(ch, client, ledger.did)).balances.XTS).toBe(b0 + 100000);
+    await minted;
+    expect(seen[0]!.balances.XTS ?? 0).toBe(b0);
     const k0 = bal(baker);
     await ledgerTransfer(ch, client, ledger.did, baker.did, 100, 'XTS');
     expect(bal(baker)).toBe(k0 + 100);
@@ -100,9 +108,9 @@ describe('леджер', () => {
     await fact(baker, a, 'baker', 'handed');
     await fact(courier, a, 'courier', 'brought');
     now += 23 * H; ledger.fireDue();
-    expect((await escrowStatus(ch, courier, ledger.did, offerId(a.offer))).state).toBe('locked');
+    expect((ledger.view(ledger.escrow(offerId(a.offer))!)).state).toBe('locked');
     now += 2 * H; ledger.fireDue();
-    expect((await escrowStatus(ch, courier, ledger.did, offerId(a.offer))).state).toBe('settled');
+    expect((ledger.view(ledger.escrow(offerId(a.offer))!)).state).toBe('settled');
   });
 
   test('жалоба клиента блокирует выплату по сроку — средства ждут (арбитр — позже)', async () => {
@@ -112,7 +120,7 @@ describe('леджер', () => {
     await fact(courier, a, 'courier', 'brought');
     await fact(client, a, 'client', 'complaint', { text: 'не тот торт' });
     now += 100 * H; ledger.fireDue();
-    const s = await escrowStatus(ch, client, ledger.did, offerId(a.offer));
+    const s = ledger.view(ledger.escrow(offerId(a.offer))!);
     expect(s.state).toBe('locked');
     expect(s.payouts.every(p => p.paid === null)).toBe(true);
   });
@@ -122,7 +130,7 @@ describe('леджер', () => {
     const c0 = bal(client);
     await openEscrow(ch, client, ledger.did, a);
     now += 49 * H; ledger.fireDue();
-    expect((await escrowStatus(ch, client, ledger.did, offerId(a.offer))).state).toBe('refunded');
+    expect((ledger.view(ledger.escrow(offerId(a.offer))!)).state).toBe('refunded');
     expect(bal(client)).toBe(c0);
   });
 
@@ -134,8 +142,9 @@ describe('леджер', () => {
     await expect(openEscrow(ch, client, ledger.did, a)).rejects.toThrow(/уже/);
     // факт в чужой роли, факт от постороннего, статус постороннему
     await expect(fact(courier, a, 'baker', 'handed')).rejects.toThrow(/роль/);
+    // посторонний не может прислать факт по чужой сделке
     const stranger = generateKeyPair();
-    await expect(escrowStatus(ch, stranger, ledger.did, offerId(a.offer))).rejects.toThrow(/forbidden/);
+    await expect(submitFact(ch, stranger, ledger.did, signFact(baker, { agreement: offerId(a.offer), role: 'baker', event: 'handed' }))).rejects.toThrow(/forbidden/);
     const poor = generateKeyPair();
     const offer = createOffer(poor, { profile: 'cake-demo/v0', roles: { ...roles, client: poor.did }, terms: { payment: plan() as never }, ttlMs: 60_000, now: new Date(now) });
     await expect(openEscrow(ch, poor, ledger.did, { offer, acceptances: [acceptOffer(baker, offer, new Date(now)), acceptOffer(courier, offer, new Date(now))] })).rejects.toThrow(/insufficient_funds/);

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, append
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, replyTo, AoxError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
-  MT_LEDGER_BALANCE, MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ESCROW_STATUS, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW,
+  MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW,
   type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond, type EscrowChange, type StreamHandler,
   MT_LEDGER_SUBSCRIBE, MT_LEDGER_UPDATE,
 } from 'aox-core';
@@ -27,6 +27,9 @@ const fname = (id: string) => id.replace(':', '-');
 
 export class Ledger {
   private listeners = new Set<(e: Escrow, change: EscrowChange) => void>();
+  private accountListeners = new Set<(did: Did) => void>();
+  /** Изменение баланса счёта — в момент движения средств. */
+  onAccount(fn: (did: Did) => void): () => void { this.accountListeners.add(fn); return () => this.accountListeners.delete(fn); }
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly clock: () => number) {}
 
   /** Каждое изменение эскроу — в момент, когда оно произошло. Возвращает отписку. */
@@ -64,6 +67,7 @@ export class Ledger {
     if (to) (b[to] ??= {})[currency] = (b[to]?.[currency] ?? 0) + amount;
     this.saveBalances(b);
     this.op({ op: why, from, to, amount, currency });
+    for (const d of [from, to]) if (d) for (const fn of this.accountListeners) { try { fn(d); } catch { /* */ } }
   }
 
   /** Выпуск средств — только оператор симулятора (в концепте нет настоящих денег). */
@@ -192,10 +196,12 @@ export class Ledger {
     return {
       [MT_LEDGER_SUBSCRIBE]: (env, send) => {
         const mine = (e: Escrow) => Object.values(e.agreement.offer.roles).includes(env.from);
-        const mineList = this.escrows().filter(mine);
-        if (!mineList.length) send(MT_LEDGER_UPDATE, { escrow: null, change: { kind: 'snapshot' } });
-        for (const e of mineList) send(MT_LEDGER_UPDATE, { escrow: this.view(e) as unknown as Json, change: { kind: 'snapshot' } });
-        return this.onChange((e, change) => { if (mine(e)) send(MT_LEDGER_UPDATE, { escrow: this.view(e) as unknown as Json, change: change as unknown as Json }); });
+        const account = () => send(MT_LEDGER_ACCOUNT, { did: env.from, balances: this.balances()[env.from] ?? {} });
+        account();                                        // снимок счёта
+        for (const e of this.escrows().filter(mine)) send(MT_LEDGER_UPDATE, { escrow: this.view(e) as unknown as Json, change: { kind: 'snapshot' } });
+        const off1 = this.onChange((e, change) => { if (mine(e)) send(MT_LEDGER_UPDATE, { escrow: this.view(e) as unknown as Json, change: change as unknown as Json }); });
+        const off2 = this.onAccount(d => { if (d === env.from) account(); });
+        return () => { off1(); off2(); };
       },
     };
   }
@@ -207,7 +213,6 @@ export class Ledger {
     const escrowReply = (env: Parameters<MessageHandler>[0], e: Escrow) => replyTo(this.keys, env, { type: MT_LEDGER_ESCROW, body: this.view(e) as unknown as Json });
     const party = (e: Escrow, did: Did) => Object.values(e.agreement.offer.roles).includes(did);
     return {
-      [MT_LEDGER_BALANCE]: async env => replyTo(this.keys, env, { type: MT_LEDGER_ACCOUNT, body: account(env.from) }),
       [MT_LEDGER_TRANSFER]: async env => {
         const b = env.body as { to?: Did; amount?: number; currency?: string };
         this.transfer(env.from, b.to as Did, b.amount as number, String(b.currency));
@@ -218,12 +223,6 @@ export class Ledger {
         const e = this.addFact((env.body as { fact?: unknown } | null)?.fact);
         if (!party(e, env.from)) throw new AoxError('forbidden', 'факты присылают стороны соглашения');
         return escrowReply(env, e);
-      },
-      [MT_LEDGER_ESCROW_STATUS]: async env => {
-        const e = this.escrow(String((env.body as { id?: unknown } | null)?.id) as HashId);
-        if (!e) throw new AoxError('not_found', 'нет такого эскроу');
-        if (!party(e, env.from)) throw new AoxError('forbidden', 'состояние видят только стороны соглашения');
-        return escrowReply(env, this.evaluate(e));
       },
     };
   }
