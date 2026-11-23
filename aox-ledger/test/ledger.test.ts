@@ -91,6 +91,10 @@ describe('леджер', () => {
     expect(bal(courier)).toBe(before.k + 500);
     expect(bal(client)).toBe(before.c - 5200);   // 300 вернулось
     expect(e.refunded).toBe(300);
+    // справка о закрытии: роли и доли, без цен
+    expect(e.closure?.state).toBe('settled');
+    expect(e.closure?.shares).toEqual({ baker: 9400, courier: 10000 });
+    expect(e.closure?.roles.client).toBe(client.did);
   });
 
   test('ближайший срок считается по фактам', async () => {

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, append
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, replyTo, AoxError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
+  signClosure, type Closure,
   MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW, MT_LEDGER_ESCROW_DEPOSIT, rolesOf, forfeitedRoles,
   type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond, type EscrowChange, type StreamHandler,
   MT_LEDGER_SUBSCRIBE, MT_LEDGER_UPDATE,
@@ -23,6 +24,7 @@ export interface Escrow {
   deposits: { role: string; party: Did; amount: number; at: number; returned: number | null }[];
   refunded: number;
   state: EscrowState;
+  closure?: Closure;
 }
 
 const fname = (id: string) => id.replace(':', '-');
@@ -137,6 +139,19 @@ export class Ledger {
     return this.evaluate(e);
   }
 
+  /** Справка о закрытии: роли и исход, без цен (раздел 07). Нужна сторонам для отзывов. */
+  private makeClosure(e: Escrow): Closure {
+    const shares: Record<string, number> = {};
+    e.plan.payouts.forEach((po, i) => { if (e.paid[i]) shares[po.to] = po.cap ? Math.round(e.paid[i]!.amount * 10_000 / po.cap) : 0; else if (e.state === 'refunded') shares[po.to] = 0; });
+    const has = (ev?: string) => !!ev && e.facts.some(f => f.fact.event === ev);
+    const settlers = new Set(e.facts.filter(f => f.fact.event === e.plan.settlement_event).map(f => f.fact.role));
+    return signClosure(this.keys, {
+      agreement: e.id, roles: e.agreement.offer.roles, state: e.state as 'settled' | 'refunded',
+      disputed: has(e.plan.dispute_event), ruled: e.facts.some(f => f.fact.event === 'ruling' && f.fact.role === 'arbiter'),
+      settled_by_agreement: !!e.plan.settlement_event && settlers.size >= 2, shares, closed_at: new Date(this.clock()).toISOString(),
+    });
+  }
+
   /** Вернуть залоги (кроме удержанных) и остаток плательщику. */
   private closeOut(e: Escrow, pool: number, forfeit: string[]) {
     const cur = e.plan.currency;
@@ -163,8 +178,9 @@ export class Ledger {
     if (Object.keys(e.paid).length === 0 && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, e.deposits)) {
       this.closeOut(e, e.locked + depositsTotal, []);
       e.state = 'refunded';
+      e.closure = this.makeClosure(e);
       this.saveEscrow(e);
-      this.emit(e, { kind: 'closed', state: e.state });
+      this.emit(e, { kind: 'closed', state: e.state, closure: e.closure });
       return e;
     }
     const paidSum = () => Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
@@ -184,8 +200,9 @@ export class Ledger {
     if (Object.keys(e.paid).length + Object.keys(e.cancelled).length === e.plan.payouts.length) {
       this.closeOut(e, e.locked + depositsTotal - paidSum(), forfeitedRoles(e.plan, e.facts));
       e.state = 'settled';
+      e.closure = this.makeClosure(e);
       this.saveEscrow(e);
-      this.emit(e, { kind: 'closed', state: e.state });
+      this.emit(e, { kind: 'closed', state: e.state, closure: e.closure });
     }
     this.saveEscrow(e);
     return e;
@@ -227,6 +244,7 @@ export class Ledger {
       deposits: (e.deposits ?? []).map(d => ({ role: d.role, party: d.party, amount: d.amount, at: new Date(d.at).toISOString(), returned: d.returned })),
       refunded: e.refunded,
       facts: e.facts.map(f => ({ event: f.fact.event, role: f.fact.role, party: f.fact.party, received_at: new Date(f.received_at).toISOString(), data: f.fact.data })),
+      closure: e.closure ?? null,
     };
   }
 
