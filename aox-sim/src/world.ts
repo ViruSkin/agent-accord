@@ -2,7 +2,7 @@
 // покупатели с паспортами и деньгами. Участники — настоящий код соседних репозиториев, общение — по HTTP.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, TrustFeed, generateKeyPair, tapTo, toB64u, type Did, type Json, type KeyPair } from 'aox-core';
+import { HttpChannel, TrustFeed, generateKeyPair, tapTo, toB64u, type Did, type Json, type KeyPair, type EscrowUpdate } from 'aox-core';
 import { Accreditor, startServer as accServe } from '../../aox-accreditor/src/index.ts';
 import { statePolicy } from '../../aox-accreditor/examples/state/policy.ts';
 import { Verifier, startServer as verServe } from '../../aox-verifier/src/index.ts';
@@ -27,9 +27,12 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 type Geo = { lat_e6: number; lon_e6: number };
 export interface Participant { id: string; role: string; name: string; did: Did; url: string; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number } }
 export interface SimOrg extends Participant { node: Node }
-export interface SimBuyer { id: string; spec: BuyerSpec; agent: Agent; arbiters: ArbiterChoice }
+export interface SimBuyer { id: string; spec: BuyerSpec; agent: Agent; arbiters: ArbiterChoice;
+  /** Изменения по сделкам покупателя — сразу по подписке на леджер. */
+  onEscrow(fn: (u: EscrowUpdate) => void): () => void }
 export interface SimWorld {
   spec: WorldSpec;
+  accreditor: Accreditor;
   ledger: Ledger; ledgerUrl: string;
   indexers: { goods: { ix: Indexer; url: string }; food: { ix: Indexer; url: string } };
   shops: (SimOrg & { spec: ShopSpec })[];
@@ -182,8 +185,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
     for (const ix of [indexers.goods, indexers.food]) await agent.addIndexer(ix.ix.did, ix.url);
     ledger.mint(agent.did, b.funds, cur);
     const feed = await arbiterFeed(agent.keys);
-    unsubs.push(await agent.deals.watchLedger(ledger.did, url(ls), {}));
-    buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } } });
+    const ls2 = new Set<(u: EscrowUpdate) => void>();
+    unsubs.push(await agent.deals.watchLedger(ledger.did, url(ls), { escrow: u => { for (const fn of ls2) { try { fn(u); } catch { /* */ } } } }));
+    buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } }, onEscrow: fn => { ls2.add(fn); return () => ls2.delete(fn); } });
     add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }] }, agent.keys);
   }
   log(`покупатели: ${buyers.length}`);
@@ -192,7 +196,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey) } : {}) })) } });
 
   return {
-    spec, ledger, ledgerUrl: url(ls), indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
+    spec, accreditor, ledger, ledgerUrl: url(ls), indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     balance: did => ledger.balance(did, cur),
     stop: () => { for (const u of unsubs) u(); for (const s of [...shops, ...carriers]) s.node.stopWatching(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); tapConn?.close(); },
   };
