@@ -15,7 +15,9 @@ type Scalar = string | number | boolean;
 export type Filter =
   | { path: string; op: 'eq'; value: Scalar }
   | { path: string; op: 'in'; values: Scalar[] }
-  | { path: string; op: 'range'; min?: number | string; max?: number | string; currency?: string };
+  | { path: string; op: 'range'; min?: number | string; max?: number | string; currency?: string }
+  /** Ни одно значение не из списка: например, «без орехов» по списку аллергенов. Нет значения — подходит. */
+  | { path: string; op: 'none'; values: Scalar[] };
 
 export interface SearchQuery {
   v: 0;
@@ -85,12 +87,12 @@ export function queryErrors(schema: SchemaBody, q: unknown): string[] {
       if (typeof r === 'string') { e.push(`filters[${i}]: ${r}`); return; }
       const t = r.spec.type;
       if (f.op === 'eq') { if (!isScalar(f.value)) e.push(`filters[${i}].value: строка, целое или boolean`); if (['money', 'geo'].includes(t)) e.push(`filters[${i}]: для ${t} — только range`); }
-      else if (f.op === 'in') { if (!Array.isArray(f.values) || !f.values.length || !f.values.every(isScalar)) e.push(`filters[${i}].values: непустой список`); }
+      else if (f.op === 'in' || f.op === 'none') { if (!Array.isArray(f.values) || !f.values.length || !f.values.every(isScalar)) e.push(`filters[${i}].values: непустой список`); }
       else if (f.op === 'range') {
         if (!['integer', 'money', 'datetime', 'map-value'].includes(t) || (r.spec as FieldSpec).filter === true && t !== 'map-value') e.push(`filters[${i}]: range недоступен для этого поля`);
         if (f.min === undefined && f.max === undefined) e.push(`filters[${i}]: нужен min или max`);
         if (t === 'money' && typeof f.currency !== 'string') e.push(`filters[${i}].currency: обязательна для денег`);
-      } else e.push(`filters[${i}].op: eq | in | range`);
+      } else e.push(`filters[${i}].op: eq | in | range | none`);
     });
   }
   if (q.text !== undefined && (typeof q.text !== 'string' || q.text.length > 500)) e.push('text: строка до 500 символов');
@@ -113,7 +115,13 @@ function valuesAt(v: unknown, segs: string[]): unknown[] {
   return valuesAt(v[segs[0]!], segs.slice(1));
 }
 
-function test1(f: Filter, x: unknown): boolean {
+/** Проходят ли значения по пути фильтр: для none — ни одно не из списка, для остальных — хотя бы одно подходит. */
+function passes(f: Filter, xs: unknown[]): boolean {
+  if (f.op === 'none') return !xs.some(x => f.values.includes(x as Scalar));
+  return xs.some(x => test1(f, x));
+}
+
+function test1(f: Exclude<Filter, { op: 'none' }>, x: unknown): boolean {
   if (f.op === 'eq') return x === f.value;
   if (f.op === 'in') return f.values.includes(x as Scalar);
   let n: number;
@@ -152,7 +160,7 @@ export function matchRecord(schema: SchemaBody, q: SearchQuery, r: SignedRecord)
     if (typeof res === 'string') return null;
     if (res.variant) perVariant.push({ f, inner: res.inner }); else plain.push(f);
   }
-  for (const f of plain) if (!valuesAt(body, f.path.split('.')).some(x => test1(f, x))) return null;
+  for (const f of plain) if (!passes(f, valuesAt(body, f.path.split('.')))) return null;
   if (q.text) {
     const hay: string[] = []; searchableText(rt.fields, body, hay);
     const all = hay.join(' ');
@@ -161,7 +169,7 @@ export function matchRecord(schema: SchemaBody, q: SearchQuery, r: SignedRecord)
   const vf = rt.variants?.field;
   const list = vf && Array.isArray(body[vf]) ? body[vf] as unknown[] : [];
   const variants: number[] = [];
-  list.forEach((item, i) => { if (perVariant.every(({ f, inner }) => valuesAt(item, inner).some(x => test1(f, x)))) variants.push(i); });
+  list.forEach((item, i) => { if (perVariant.every(({ f, inner }) => passes(f, valuesAt(item, inner)))) variants.push(i); });
   if (perVariant.length && variants.length === 0) return null;
   return { variants };
 }

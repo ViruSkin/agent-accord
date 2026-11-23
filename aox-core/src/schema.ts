@@ -29,6 +29,40 @@ export interface FieldSpec {
   description?: string;
 }
 
+/** Описание атрибута в наборе категории. Значение в записи — строка, целое, boolean или список строк (set). */
+export interface AttrSpec {
+  type: 'string' | 'integer' | 'boolean' | 'enum' | 'date' | 'set';
+  required?: boolean;
+  values?: string[];                     // enum, set
+  min?: number; max?: number;            // integer; для строк — длина
+  unit?: string;                         // г, мм, мл, мес., Вт…
+  /** Атрибут — ось варианта (размер, цвет, объём): различает варианты одной позиции. */
+  axis?: boolean;
+  filter?: boolean | 'range';
+  description?: string;
+}
+
+/** Набор атрибутов категории: для позиции целиком и для каждого варианта. */
+export interface AttributeSet {
+  description?: string;
+  listing?: Record<string, AttrSpec>;
+  variant?: Record<string, AttrSpec>;
+  /** Только описанные атрибуты: неописанные — ошибка. По умолчанию — можно и другие. */
+  strict?: boolean;
+}
+
+/**
+ * Атрибуты по категориям: значение поля by (например, category) выбирает наборы. Категории
+ * иерархичны через точку: для "apparel.shoes" действуют наборы "apparel" и "apparel.shoes"
+ * (уточнённый дополняет и переопределяет общий).
+ */
+export interface AttributeSets {
+  by: string;
+  /** Поле-map позиции, куда пишутся атрибуты позиции (например, specs). */
+  listing_field?: string;
+  sets: Record<string, AttributeSet>;
+}
+
 export interface RecordTypeSpec {
   fields: Record<string, FieldSpec>;
   /**
@@ -38,6 +72,8 @@ export interface RecordTypeSpec {
   key?: string;
   /** Оси вариантов: какие ключи внутри вариантов отличают их друг от друга. */
   variants?: { field: string; attributes: string; axes: string[] };
+  /** Атрибуты по категориям — проверяются при приёме записи. */
+  attribute_sets?: AttributeSets;
   description?: string;
 }
 
@@ -59,6 +95,44 @@ const CUR_RE = /^[A-Z]{3}$/;
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
 // ---------- проверка самой схемы ----------
+
+const ATTR_TYPES = ['string', 'integer', 'boolean', 'enum', 'date', 'set'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function attrSpecErrors(a: unknown, path: string, out: string[]): void {
+  if (!isObj(a)) { out.push(`${path}: описание атрибута — объект`); return; }
+  const allowed = new Set(['type', 'required', 'values', 'min', 'max', 'unit', 'axis', 'filter', 'description']);
+  for (const k of Object.keys(a)) if (!allowed.has(k)) out.push(`${path}.${k}: неизвестный ключ`);
+  if (!ATTR_TYPES.includes(a.type as string)) { out.push(`${path}.type: один из ${ATTR_TYPES.join(', ')}`); return; }
+  if ((a.type === 'enum' || a.type === 'set') && (!Array.isArray(a.values) || !a.values.length || !a.values.every(v => typeof v === 'string'))) out.push(`${path}.values: непустой список строк`);
+  if (a.filter === 'range' && a.type !== 'integer' && a.type !== 'date') out.push(`${path}.filter: "range" только для integer и date`);
+  for (const k of ['min', 'max'] as const) if (a[k] !== undefined && !Number.isSafeInteger(a[k])) out.push(`${path}.${k}: целое`);
+}
+
+function attributeSetsErrors(as: unknown, spec: Record<string, unknown>, p: string, out: string[]): void {
+  if (!isObj(as) || typeof as.by !== 'string' || !isObj(as.sets)) { out.push(`${p}: { by, listing_field?, sets }`); return; }
+  const fields = spec.fields as Record<string, FieldSpec>;
+  if (!fields[as.by] || !['string', 'enum'].includes(fields[as.by]!.type)) out.push(`${p}.by: должно указывать на поле string или enum`);
+  if (as.listing_field !== undefined && fields[as.listing_field as string]?.type !== 'map') out.push(`${p}.listing_field: должно указывать на поле map`);
+  const axes = (spec.variants as { axes?: string[] } | undefined)?.axes ?? [];
+  for (const [cat, set] of Object.entries(as.sets)) {
+    const sp = `${p}.sets.${cat}`;
+    if (!/^[a-z0-9_]+(\.[a-z0-9_]+)*$/.test(cat)) out.push(`${sp}: категория a.b.c`);
+    if (!isObj(set)) { out.push(`${sp}: объект`); continue; }
+    if (set.listing !== undefined && as.listing_field === undefined) out.push(`${sp}.listing: в схеме нет listing_field`);
+    if (set.variant !== undefined && !spec.variants) out.push(`${sp}.variant: у типа записи нет вариантов`);
+    for (const level of ['listing', 'variant'] as const) {
+      const attrs = set[level];
+      if (attrs === undefined) continue;
+      if (!isObj(attrs)) { out.push(`${sp}.${level}: объект`); continue; }
+      for (const [n, a] of Object.entries(attrs)) {
+        if (!NAME_RE.test(n)) out.push(`${sp}.${level}.${n}: имя [a-z_][a-z0-9_]*`);
+        attrSpecErrors(a, `${sp}.${level}.${n}`, out);
+        if (isObj(a) && a.axis && (level !== 'variant' || !axes.includes(n))) out.push(`${sp}.${level}.${n}: ось — только атрибут варианта из variants.axes`);
+      }
+    }
+  }
+}
 
 function fieldSpecErrors(f: unknown, path: string, out: string[]): void {
   if (!isObj(f)) { out.push(`${path}: описание поля — объект`); return; }
@@ -101,6 +175,7 @@ export function schemaErrors(s: unknown): string[] {
       else if (typeof vr.attributes !== 'string' || vf.items.fields?.[vr.attributes]?.type !== 'map') out.push(`${p}.variants.attributes: должно указывать на поле map внутри варианта`);
       if (!Array.isArray(vr.axes) || !vr.axes.every(a => typeof a === 'string')) out.push(`${p}.variants.axes: список строк`);
     }
+    if (spec.attribute_sets !== undefined) attributeSetsErrors(spec.attribute_sets, spec, `${p}.attribute_sets`, out);
   }
   return out;
 }
@@ -133,8 +208,8 @@ function valueErrors(spec: FieldSpec, v: unknown, path: string, out: string[]): 
         out.push(`${path}: { lat_e6, lon_e6 } — градусы × 10⁶, целые`);
       break;
     case 'map':
-      if (!isObj(v) || !Object.entries(v).every(([k, x]) => NAME_RE.test(k) && (typeof x === 'string' || typeof x === 'boolean' || Number.isSafeInteger(x))))
-        out.push(`${path}: объект { имя: строка | целое | boolean }`);
+      if (!isObj(v) || !Object.entries(v).every(([k, x]) => NAME_RE.test(k) && (typeof x === 'string' || typeof x === 'boolean' || Number.isSafeInteger(x) || (Array.isArray(x) && x.every(s => typeof s === 'string')))))
+        out.push(`${path}: объект { имя: строка | целое | boolean | список строк }`);
       break;
     case 'array':
       if (!Array.isArray(v)) { out.push(`${path}: массив`); break; }
@@ -156,6 +231,54 @@ function objectErrors(fields: Record<string, FieldSpec>, v: Record<string, unkno
   }
 }
 
+/** Наборы атрибутов, действующие для значения категории: от общего к уточнённому, слитые. */
+export function attributesFor(sets: AttributeSets, category: string): { listing: Record<string, AttrSpec>; variant: Record<string, AttrSpec>; strict: boolean; matched: string[] } {
+  const matched = Object.keys(sets.sets).filter(k => category === k || category.startsWith(k + '.')).sort((a, b) => a.length - b.length);
+  const out = { listing: {} as Record<string, AttrSpec>, variant: {} as Record<string, AttrSpec>, strict: false, matched };
+  for (const k of matched) {
+    const s = sets.sets[k]!;
+    Object.assign(out.listing, s.listing ?? {});
+    Object.assign(out.variant, s.variant ?? {});
+    out.strict ||= !!s.strict;
+  }
+  return out;
+}
+
+function attrValueErrors(a: AttrSpec, v: unknown, path: string, out: string[]): void {
+  const len = (n: number) => {
+    if (a.min !== undefined && n < a.min) out.push(`${path}: не меньше ${a.min}${a.unit ? ' ' + a.unit : ''}`);
+    if (a.max !== undefined && n > a.max) out.push(`${path}: не больше ${a.max}${a.unit ? ' ' + a.unit : ''}`);
+  };
+  switch (a.type) {
+    case 'string': if (typeof v !== 'string') out.push(`${path}: строка`); else len(v.length); break;
+    case 'integer': if (!Number.isSafeInteger(v)) out.push(`${path}: целое${a.unit ? ', ' + a.unit : ''}`); else len(v as number); break;
+    case 'boolean': if (typeof v !== 'boolean') out.push(`${path}: boolean`); break;
+    case 'enum': if (!a.values!.includes(v as string)) out.push(`${path}: одно из ${a.values!.join(', ')}`); break;
+    case 'date': if (typeof v !== 'string' || !DATE_RE.test(v) || Number.isNaN(Date.parse(v + 'T00:00:00Z'))) out.push(`${path}: дата ГГГГ-ММ-ДД`); break;
+    case 'set': if (!Array.isArray(v) || !v.every(x => a.values!.includes(x))) out.push(`${path}: список из ${a.values!.join(', ')}`); break;
+  }
+}
+
+function attrsErrors(specs: Record<string, AttrSpec>, strict: boolean, m: unknown, path: string, out: string[]): void {
+  const vals = isObj(m) ? m : {};
+  for (const [n, a] of Object.entries(specs)) {
+    if (!(n in vals)) { if (a.required) out.push(`${path}.${n}: обязательный атрибут`); continue; }
+    attrValueErrors(a, vals[n], `${path}.${n}`, out);
+  }
+  if (strict) for (const n of Object.keys(vals)) if (!(n in specs)) out.push(`${path}.${n}: атрибут не описан для этой категории`);
+}
+
+function attributeErrors(spec: RecordTypeSpec, body: Record<string, unknown>, out: string[]): void {
+  const as = spec.attribute_sets!;
+  const cat = body[as.by];
+  if (typeof cat !== 'string') return;
+  const eff = attributesFor(as, cat);
+  if (!eff.matched.length) return;
+  if (as.listing_field) attrsErrors(eff.listing, eff.strict, body[as.listing_field], `body.${as.listing_field}`, out);
+  if (spec.variants && Array.isArray(body[spec.variants.field])) (body[spec.variants.field] as unknown[]).forEach((v, i) =>
+    attrsErrors(eff.variant, eff.strict, isObj(v) ? v[spec.variants!.attributes] : undefined, `body.${spec.variants!.field}[${i}].${spec.variants!.attributes}`, out));
+}
+
 /** Значение ключа объекта для записи (или null, если у типа нет ключа). */
 export function recordKey(schema: SchemaBody, recordType: string, body: unknown): string | null {
   const k = schema.record_types[recordType]?.key;
@@ -170,6 +293,7 @@ export function validateBySchema(schema: SchemaBody, recordType: string, body: u
   if (!isObj(body)) return ['body: объект'];
   const out: string[] = [];
   objectErrors(spec.fields, body, 'body', out);
+  if (spec.attribute_sets) attributeErrors(spec, body, out);
   return out;
 }
 
