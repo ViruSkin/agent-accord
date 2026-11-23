@@ -1,0 +1,148 @@
+// Фреймворк арбитра: принимает роль арбитра в соглашениях, ведёт дела по спорам, выносит решение
+// подписанным фактом «ruling» — по нему леджер выплачивает сразу. spec: 06
+// Арбитр — организация, поэтому он построен на фреймворке узла (aox-node): журнал, паспорт, сделки, подписка на леджер.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  replyTo, AoxError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
+  type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type EscrowPlan, type Cond, type Offer, type ArbiterCase, type EscrowUpdate,
+} from 'aox-core';
+import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
+
+const fname = (id: string) => id.replace(':', '-');
+
+/** Есть ли в условии выплаты решение арбитра — иначе его решение ничего не изменит. */
+function hasRuling(c: Cond): boolean {
+  if ('fact' in c && 'by' in c) return c.fact === RULING_EVENT && c.by === ARBITER_ROLE;
+  if ('all' in c) return c.all.some(hasRuling);
+  if ('any' in c) return c.any.some(hasRuling);
+  return false;
+}
+
+export interface Ruling { amounts: Record<string, number>; reason: string }
+
+export class Arbiter {
+  private listeners = new Set<(c: ArbiterCase) => void>();
+  private constructor(readonly node: Node) {}
+
+  static async init(dir: string, config: { public_url?: string | null; name?: string } = {}): Promise<Arbiter> {
+    await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
+    return Arbiter.open(dir);
+  }
+  static async open(dir: string): Promise<Arbiter> {
+    const n = await Node.open(dir);
+    mkdirSync(join(dir, 'cases'), { recursive: true });
+    return new Arbiter(n);
+  }
+  get did(): Did { return this.node.did; }
+  get casesDir() { return join(this.node.dir, 'cases'); }
+
+  // ---------- дела ----------
+
+  case(id: HashId): ArbiterCase | null {
+    const p = join(this.casesDir, `${fname(id)}.json`);
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterCase : null;
+  }
+  cases(): ArbiterCase[] { return readdirSync(this.casesDir).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.casesDir, f), 'utf8')) as ArbiterCase); }
+  private save(c: ArbiterCase) { writeFileSync(join(this.casesDir, `${fname(c.agreement)}.json`), JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); this.emit(c.agreement); }
+
+  /** Изменение дела — подписчикам сразу. Изменения из командной строки приходят через watchCases. */
+  onCase(fn: (c: ArbiterCase) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  emit(id: HashId | string) { const c = this.case(id as HashId); if (c) for (const fn of this.listeners) { try { fn(c); } catch { /* */ } } }
+
+  /** Заключённая сделка, где мы арбитр, и роль запрашивающего в ней. */
+  private deal(id: HashId, from: Did): { offer: Offer; roles: string[] } {
+    const d = this.node.deals().deal(id);
+    if (!d || d.status !== 'concluded') throw new AoxError('not_found', 'нет заключённой сделки с нами в роли арбитра');
+    const roles = rolesOf(d.agreement.offer, from);
+    if (!roles.length) throw new AoxError('forbidden', 'вы не сторона этой сделки');
+    return { offer: d.agreement.offer, roles };
+  }
+
+  private blank(id: HashId): ArbiterCase { return { agreement: id, status: 'open', opened_by: null, statement: null, opened_at: null, evidence: [], ruling: null }; }
+
+  dispute(from: Did, body: unknown): ArbiterCase {
+    const b = body as { agreement?: HashId; statement?: string; data?: Json };
+    if (typeof b?.agreement !== 'string' || typeof b.statement !== 'string' || !b.statement.trim()) throw new AoxError('bad_request', '{ agreement, statement }');
+    this.deal(b.agreement, from);
+    const c = this.case(b.agreement) ?? this.blank(b.agreement);
+    if (c.status === 'ruled') throw new AoxError('conflict', 'решение по делу уже вынесено');
+    if (!c.opened_by) Object.assign(c, { opened_by: from, statement: b.statement, opened_at: new Date().toISOString() });
+    else c.evidence.push({ from, text: b.statement, data: b.data ?? null, at: new Date().toISOString() });
+    this.save(c);
+    return c;
+  }
+
+  evidence(from: Did, body: unknown): ArbiterCase {
+    const b = body as { agreement?: HashId; text?: string; data?: Json };
+    if (typeof b?.agreement !== 'string' || typeof b.text !== 'string') throw new AoxError('bad_request', '{ agreement, text }');
+    this.deal(b.agreement, from);
+    const c = this.case(b.agreement) ?? this.blank(b.agreement);
+    if (c.status === 'ruled') throw new AoxError('conflict', 'решение по делу уже вынесено');
+    c.evidence.push({ from, text: b.text, data: b.data ?? null, at: new Date().toISOString() });
+    this.save(c);
+    return c;
+  }
+
+  /**
+   * Вынести решение: сколько выплатить каждой роли (в минимальных единицах). Остаток леджер
+   * вернёт плательщику. Решение — подписанный факт ruling; леджер применяет его сразу.
+   */
+  async rule(id: HashId, r: Ruling) {
+    const d = this.node.deals().deal(id);
+    if (!d) throw new Error('нет такой сделки');
+    if (this.case(id)?.status === 'ruled') throw new Error('решение по делу уже вынесено — оно окончательно');
+    const plan = (d.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+    const allowed = new Set(plan?.payouts.map(p => p.to) ?? []);
+    for (const [role, amount] of Object.entries(r.amounts)) {
+      if (!allowed.has(role)) throw new Error(`в плане оплаты нет выплаты роли ${role}`);
+      if (!Number.isSafeInteger(amount) || amount < 0) throw new Error(`${role}: сумма — целое ≥ 0`);
+    }
+    const data: Record<string, Json> = { ...r.amounts, reason: r.reason };
+    for (const role of allowed) if (!(role in data)) data[role] = 0;   // не указано — не выплачивать
+    const view = await this.node.fact(id, RULING_EVENT, data, ARBITER_ROLE);
+    const c = this.case(id) ?? this.blank(id);
+    this.save({ ...c, status: 'ruled', ruling: data });
+    return view;
+  }
+
+  // ---------- поведение в сделках и сообщения ----------
+
+  /** Соглашаемся быть арбитром, только если решение арбитра действительно может изменить выплаты. */
+  behavior(extra: DealBehavior = {}): DealBehavior {
+    return {
+      ...extra,
+      async accept(offer, ctx) {
+        if (!ctx.roles.includes(ARBITER_ROLE)) throw new AoxError('forbidden', 'мы в соглашениях только арбитр');
+        const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
+        if (!plan || !plan.payouts.every(p => hasRuling(p.release))) throw new AoxError('forbidden', 'в плане оплаты решение арбитра должно освобождать каждую выплату');
+        if (extra.accept) await extra.accept(offer, ctx);
+      },
+      escrow: (u: EscrowUpdate) => {
+        // спор, о котором сообщили в леджер, открывает дело, даже если заявления ещё нет
+        const ch = u.change;
+        if (ch.kind === 'fact' && /disput/.test(ch.fact.event) && !this.case(u.escrow.id)) this.save(this.blank(u.escrow.id));
+        if (extra.escrow) return extra.escrow(u);
+      },
+    };
+  }
+
+  handlers(): Record<string, MessageHandler> {
+    return {
+      [MT_ARBITER_DISPUTE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.dispute(env.from, env.body) as unknown as Json }),
+      [MT_ARBITER_EVIDENCE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.evidence(env.from, env.body) as unknown as Json }),
+    };
+  }
+
+  /** Поток arbiter.watch: сторона сразу получает текущее состояние дела, затем каждое изменение. */
+  streams(): Record<string, StreamHandler> {
+    return {
+      [MT_ARBITER_WATCH]: (env, send) => {
+        const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
+        this.deal(id, env.from);
+        send(MT_ARBITER_CASE, (this.case(id) ?? this.blank(id)) as unknown as Json);
+        return this.onCase(c => { if (c.agreement === id) send(MT_ARBITER_CASE, c as unknown as Json); });
+      },
+    };
+  }
+}
