@@ -1,7 +1,7 @@
 // Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса.
 import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, checkInsurance, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
 import type { EscrowPlan, ArbiterFeeCap } from 'aox-core';
 import { depositBond } from '../shop/shop-service.ts';
 
@@ -51,7 +51,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       const plan = t.payment as unknown as EscrowPlan;
       if (!plan || !opts.ledgers.includes(plan.ledger)) throw new AoxError('forbidden', 'оплата должна идти через доверенный леджер');
       const goods = t.goods_max_total as unknown as Money, price = del.price as unknown as Money;
-      const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: price.currency, goods_max: goods.amount, delivery: price.amount, arbiter_fee: fee, policy: opts.policy ?? DEFAULT_POLICY });
+      const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: price.currency, goods_max: goods.amount, delivery: price.amount, arbiter_fee: fee, insurance: checkInsurance(offer, fee), policy: opts.policy ?? DEFAULT_POLICY });
       if (!samePlan(plan, expect)) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v0');
       if (!isSealed(t.address)) throw new AoxError('forbidden', 'адрес должен быть запечатан для перевозчика');
       let addr: Body;

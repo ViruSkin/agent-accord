@@ -1,7 +1,7 @@
 // Пример: поведение магазина в сделках (котировки, резерв, согласие). Профиль commerce/v0.
 import { AoxError, type Json, type Quote, type Offer } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, checkInsurance, depositFor, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type Insurance, type InsuranceChoice } from '../commerce.ts';
 import type { Did, EscrowPlan, EscrowUpdate, ArbiterFeeCap } from 'aox-core';
 
 export interface ShopOptions {
@@ -12,6 +12,8 @@ export interface ShopOptions {
   require_arbiter?: boolean;
   /** Сколько магазин готов платить арбитру, если проиграет спор. По умолчанию — 5% и не больше 1000 ₽. */
   arbiter_fee_cap?: ArbiterFeeCap;
+  /** Страховка груза: страховщик и потолок взноса. Действует, только если в сделке есть арбитр. */
+  insurance?: InsuranceChoice | null;
   policy?: PlanPolicy;
   log?: (s: string) => void;
 }
@@ -82,7 +84,8 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const ttl = QUOTE_TTL_MS;
       const terms: Body = { items: lines as unknown as Json, ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, goods_total: money(total, currency!) as unknown as Json,
         goods_max_total: money(max, currency!) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
-        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json };
+        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json,
+        ...(opts.insurance ? { insurance: opts.insurance as unknown as Json } : {}) };
       // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
       const hold = { until: Date.now() + ttl, items: new Map([...want].map(([sku, q]) => [`${sku}@${from}`, q])) };
       holds.set(req.id, hold);
@@ -99,7 +102,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         throw new AoxError('forbidden', 'условия не совпадают с нашей котировкой');
       if (!offer.roles.carrier) throw new AoxError('forbidden', 'нужна служба доставки');
       const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
-      checkPlan(t, qt, opts, fee);
+      checkPlan(t, qt, opts, fee, checkInsurance(offer, fee));
     },
 
     escrow(u) {
@@ -120,28 +123,28 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
   };
 }
 
-/** Залог-гарантия стороны: плата арбитру из плана. Без арбитра — не нужен. */
+/** Залог стороны: залог-гарантия (плата арбитру) и выплаты из её залога (например, страховой взнос). Без арбитра — не нужен. */
 export async function depositBond(node: Node, u: EscrowUpdate, role: string, log?: (s: string) => void) {
   const d = node.deals().deal(u.escrow.id);
   const plan = (d?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-  const fee = plan?.payouts.find(p => p.to === 'arbiter')?.cap;
+  const fee = plan ? depositFor(plan, role) : 0;
   if (!fee || u.escrow.deposits.some(x => x.role === role)) return;
   try { await node.deposit(u.escrow.id, fee, role); log?.(`залог-гарантия внесён: ${fee}`); }
   catch (e) { log?.(`не удалось внести залог-гарантию: ${(e as Error).message}`); }
 }
 
 /** Оплата: доверенный леджер и план ровно по профилю, с нашей суммой. */
-function checkPlan(t: Body, qt: Body, opts: ShopOptions, arbiterFee: number | null) {
+function checkPlan(t: Body, qt: Body, opts: ShopOptions, arbiterFee: number | null, insurance: Insurance | null) {
   const plan = t.payment as unknown as EscrowPlan;
   if (!plan || !opts.ledgers.includes(plan.ledger)) throw new AoxError('forbidden', 'оплата должна идти через доверенный леджер');
   const goods = qt.goods_max_total as unknown as Money, delivery = (t.delivery as Body).price as unknown as Money;
-  const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: goods.currency, goods_max: goods.amount, delivery: delivery.amount, arbiter_fee: arbiterFee, policy: opts.policy ?? DEFAULT_POLICY });
+  const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: goods.currency, goods_max: goods.amount, delivery: delivery.amount, arbiter_fee: arbiterFee, insurance, policy: opts.policy ?? DEFAULT_POLICY });
   if (!samePlan(plan, expect)) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v0');
 }
 
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string', multiple: true }, accreditor: { type: 'string', multiple: true } } });
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string', multiple: true }, accreditor: { type: 'string', multiple: true }, insurer: { type: 'string' } } });
   if (!o.ledger?.length || !o.accreditor?.length) { console.error('нужны --ledger <did> и --accreditor <did>=<url> (доверенные)'); process.exit(2); }
   const { TrustFeed } = await import('aox-core');
   const { followAccreditedArbiters } = await import('../commerce.ts');
@@ -153,6 +156,8 @@ if (import.meta.main) {
   await feed.start();
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
-  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { ledgers: o.ledger as Did[], arbiters, log: console.log }) });
+  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { ledgers: o.ledger as Did[], arbiters, log: console.log,
+    // страховка груза: --insurer <did>=<url>; взнос не больше 3% и не больше 500 ₽
+    ...(o.insurer?.includes('=') ? { insurance: { insurer: o.insurer.slice(0, o.insurer.indexOf('=')) as Did, url: o.insurer.slice(o.insurer.indexOf('=') + 1), premium_cap: { bp: 300, max: 50_000 } } } : {}) }) });
   console.log(`магазин ${node.did} принимает котировки и предложения на http://${s.hostname}:${s.port}`);
 }
