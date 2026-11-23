@@ -1,0 +1,145 @@
+// Аккредитор: реестр аккредитованных верификаторов. spec: 09
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, RT, MT_LOG_GET, isDid, recordId, toB64u,
+  type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
+} from 'aox-core';
+
+export const MT_APPLY = 'accreditor.apply';
+export const MT_STATUS = 'accreditor.status';
+export const MT_APPLICATION = 'accreditor.application';
+
+export type ApplicationStatus = 'pending' | 'approved' | 'rejected';
+export interface Application {
+  id: string;
+  verifier: Did;
+  name: string;
+  kinds: CredentialKind[];
+  contact: string | null;
+  url: string | null;
+  status: ApplicationStatus;
+  created_at: string;
+  decided_at: string | null;
+  accreditation: RecordId | null;
+  reason: string | null;
+}
+
+const KINDS: CredentialKind[] = ['person', 'organization'];
+const DAY = 86_400_000;
+
+export class Accreditor {
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log) {}
+
+  static paths(dir: string) {
+    return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), apps: join(dir, 'applications') };
+  }
+
+  static async init(dir: string): Promise<Accreditor> {
+    const p = Accreditor.paths(dir);
+    createKeyFile(p.keys);
+    return Accreditor.open(dir);
+  }
+
+  static async open(dir: string): Promise<Accreditor> {
+    const p = Accreditor.paths(dir);
+    const keys = loadKeyFile(p.keys);
+    mkdirSync(p.apps, { recursive: true });
+    return new Accreditor(dir, keys, await Log.open(keys, new FileLogStorage(p.log)));
+  }
+
+  get did(): Did { return this.keys.did; }
+
+  // ---------- заявки ----------
+
+  private appPath(id: string) { return join(Accreditor.paths(this.dir).apps, `${id}.json`); }
+
+  applications(all = false): Application[] {
+    const dir = Accreditor.paths(this.dir).apps;
+    return readdirSync(dir).filter(f => f.endsWith('.json'))
+      .map(f => JSON.parse(readFileSync(join(dir, f), 'utf8')) as Application)
+      .filter(a => all || a.status === 'pending')
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+
+  application(id: string): Application {
+    if (!/^[A-Za-z0-9_-]{22}$/.test(id) || !existsSync(this.appPath(id))) throw new AoxError('not_found', `нет заявки ${id}`);
+    return JSON.parse(readFileSync(this.appPath(id), 'utf8')) as Application;
+  }
+
+  private save(a: Application) { writeFileSync(this.appPath(a.id), JSON.stringify(a, null, 2) + '\n'); }
+
+  apply(verifier: Did, body: unknown, now = new Date()): Application {
+    const b = (body ?? {}) as { name?: unknown; kinds?: unknown; contact?: unknown; url?: unknown };
+    if (typeof b.name !== 'string' || !b.name.trim()) throw new AoxError('bad_request', 'name: обязательная строка');
+    const kinds = Array.isArray(b.kinds) && b.kinds.length ? b.kinds : null;
+    if (!kinds || !kinds.every(k => KINDS.includes(k as CredentialKind))) throw new AoxError('bad_request', 'kinds: список person | organization');
+    const pending = this.applications().find(a => a.verifier === verifier);
+    if (pending) return pending;
+    const a: Application = {
+      id: toB64u(crypto.getRandomValues(new Uint8Array(16))),
+      verifier, name: b.name.trim(), kinds: [...new Set(kinds as CredentialKind[])],
+      contact: typeof b.contact === 'string' ? b.contact : null,
+      url: typeof b.url === 'string' ? b.url : null,
+      status: 'pending', created_at: now.toISOString(), decided_at: null, accreditation: null, reason: null,
+    };
+    this.save(a);
+    return a;
+  }
+
+  /** Одобрить заявку: в журнал пишется аккредитация. */
+  async approve(id: string, opts: { days?: number; kinds?: CredentialKind[]; now?: Date } = {}): Promise<Application> {
+    const a = this.application(id);
+    if (a.status !== 'pending') throw new Error(`заявка уже ${a.status}`);
+    const now = opts.now ?? new Date();
+    const kinds = opts.kinds ?? a.kinds;
+    const rec = await this.log.append({ type: RT.accreditation, created_at: now.toISOString(), body: {
+      verifier: a.verifier, kinds, valid_from: now.toISOString(),
+      valid_until: new Date(now.getTime() + (opts.days ?? 365) * DAY).toISOString(),
+      deposit: null, name: a.name,
+    } });
+    const done: Application = { ...a, status: 'approved', decided_at: now.toISOString(), accreditation: recordId(rec) };
+    this.save(done);
+    return done;
+  }
+
+  reject(id: string, reason: string, now = new Date()): Application {
+    const a = this.application(id);
+    if (a.status !== 'pending') throw new Error(`заявка уже ${a.status}`);
+    const done: Application = { ...a, status: 'rejected', decided_at: now.toISOString(), reason };
+    this.save(done);
+    return done;
+  }
+
+  /** Отозвать все действующие аккредитации верификатора с даты since. */
+  async revoke(verifier: Did, reason: string, since?: Date): Promise<RecordId[]> {
+    if (!isDid(verifier)) throw new Error('verifier: не did');
+    const records = await this.log.list();
+    const revoked = new Set(records.filter(r => r.type === RT.accreditationRevoke).map(r => (r.body as { accreditation: string }).accreditation));
+    const targets = records.filter(r => r.type === RT.accreditation && (r.body as { verifier: string }).verifier === verifier)
+      .map(r => recordId(r)).filter(id => !revoked.has(id));
+    if (!targets.length) throw new Error(`нет действующих аккредитаций у ${verifier}`);
+    const at = (since ?? new Date()).toISOString();
+    for (const id of targets) await this.log.append({ type: RT.accreditationRevoke, body: { accreditation: id, since: at, reason } });
+    return targets;
+  }
+
+  // ---------- сообщения ----------
+
+  private reply(req: Envelope, a: Application): Envelope {
+    const body: Record<string, Json> = { id: a.id, status: a.status, accreditation: a.accreditation, reason: a.reason };
+    return replyTo(this.keys, req, { type: MT_APPLICATION, body });
+  }
+
+  handlers(): Record<string, MessageHandler> {
+    return {
+      [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
+      [MT_APPLY]: async env => this.reply(env, this.apply(env.from, env.body)),
+      [MT_STATUS]: async env => {
+        const a = this.application(String((env.body as { id?: unknown } | null)?.id ?? ''));
+        if (a.verifier !== env.from) throw new AoxError('forbidden', 'это не ваша заявка');
+        return this.reply(env, a);
+      },
+    };
+  }
+}
