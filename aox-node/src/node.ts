@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT, recordId,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, signFact, submitFact, escrowStatus, rolesOf,
+  type EscrowPlan, type EscrowView, type HashId, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
 } from 'aox-core';
@@ -174,6 +175,27 @@ export class Node {
   }
 
   // ---------- сообщения ----------
+
+  /** Сообщить леджеру факт исполнения по заключённому соглашению. */
+  async fact(agreementId: HashId, event: string, data: Json = null, role?: string): Promise<EscrowView> {
+    const d = this.deals().deal(agreementId);
+    if (!d || d.status !== 'concluded') throw new Error('нет заключённого соглашения с таким id');
+    const offer = d.agreement.offer;
+    const my = rolesOf(offer, this.did);
+    const r = role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!r || !my.includes(r)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
+    if (!plan?.ledger_url) throw new Error('в соглашении нет леджера');
+    return submitFact(this.channel(plan.ledger_url), this.keys, plan.ledger, signFact(this.keys, { agreement: agreementId, role: r, event, data }));
+  }
+
+  /** Состояние эскроу по соглашению. */
+  async escrow(agreementId: HashId): Promise<EscrowView> {
+    const d = this.deals().deal(agreementId);
+    const plan = (d?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+    if (!d || !plan?.ledger_url) throw new Error('нет соглашения с леджером');
+    return escrowStatus(this.channel(plan.ledger_url), this.keys, plan.ledger, agreementId);
+  }
 
   /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
   deals(behavior: DealBehavior = {}): Deals { return new Deals(this.dir, this.keys, behavior); }

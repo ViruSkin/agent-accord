@@ -1,7 +1,10 @@
 // Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса.
 import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, type Body, type Money } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import type { EscrowPlan } from 'aox-core';
+
+export interface CarrierOptions { ledgers: Did[]; policy?: PlanPolicy }
 
 export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
 type Geo = { lat_e6: number; lon_e6: number };
@@ -13,7 +16,7 @@ export async function publishCard(node: Node, indexer: Did, data: CarrierFile, s
   return 1;
 }
 
-export function carrierBehavior(node: Node, data: CarrierFile): DealBehavior {
+export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOptions): DealBehavior {
   const card = data.card as unknown as { zone: { center: Geo; radius_m: number }; base_price: Money; per_km: Money; speed_kmh: number; services: string[] };
   return {
     async quote(req) {
@@ -36,6 +39,11 @@ export function carrierBehavior(node: Node, data: CarrierFile): DealBehavior {
       if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
       const qt = q.terms as Body, del = t.delivery as Body;
       if (!same(del?.price, qt.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AoxError('forbidden', 'условия доставки не совпадают с котировкой');
+      const plan = t.payment as unknown as EscrowPlan;
+      if (!plan || !opts.ledgers.includes(plan.ledger)) throw new AoxError('forbidden', 'оплата должна идти через доверенный леджер');
+      const goods = t.goods_max_total as unknown as Money, price = del.price as unknown as Money;
+      const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: price.currency, goods_max: goods.amount, delivery: price.amount, policy: opts.policy ?? DEFAULT_POLICY });
+      if (!samePlan(plan, expect)) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v0');
       if (!isSealed(t.address)) throw new AoxError('forbidden', 'адрес должен быть запечатан для перевозчика');
       let addr: Body;
       try { addr = await unseal(t.address, node.keys) as Body; } catch { throw new AoxError('forbidden', 'адрес не открывается нашим ключом'); }
@@ -48,9 +56,10 @@ export function carrierBehavior(node: Node, data: CarrierFile): DealBehavior {
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { readFileSync } = await import('node:fs');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' } } });
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' }, ledger: { type: 'string', multiple: true } } });
+  if (!o.ledger?.length) { console.error('нужен --ledger <did> (доверенный леджер)'); process.exit(2); }
   const node = await Node.open(o.data ?? 'data/carrier');
   const data = JSON.parse(readFileSync(o.file ?? new URL('./carrier.json', import.meta.url).pathname, 'utf8')) as CarrierFile;
-  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data) });
+  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { ledgers: o.ledger as Did[] }) });
   console.log(`служба доставки ${node.did} на http://${s.hostname}:${s.port}`);
 }

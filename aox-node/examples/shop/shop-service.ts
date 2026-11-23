@@ -1,7 +1,10 @@
 // Пример: поведение магазина в сделках (котировки, резерв, согласие). Профиль commerce/v0.
 import { AoxError, type Json, type Quote, type Offer } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, type Body, type Money } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import type { Did, EscrowPlan } from 'aox-core';
+
+export interface ShopOptions { ledgers: Did[]; policy?: PlanPolicy }
 
 const QUOTE_TTL_MS = 10 * 60_000;
 
@@ -19,7 +22,7 @@ async function catalog(node: Node) {
   return { listings, locations };
 }
 
-export function shopBehavior(node: Node): DealBehavior & { reserved(): Map<string, number> } {
+export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { reserved(): Map<string, number> } {
   // резерв: quote id → { sku@location → количество, до }
   const holds = new Map<string, { until: number; items: Map<string, number> }>();
   const sold = new Map<string, number>();
@@ -84,6 +87,7 @@ export function shopBehavior(node: Node): DealBehavior & { reserved(): Map<strin
       if (!same(t.items, qt.items) || !same(t.goods_max_total, qt.goods_max_total) || !same((t.delivery as Body | undefined)?.from, qt.ship_from))
         throw new AoxError('forbidden', 'условия не совпадают с нашей котировкой');
       if (!offer.roles.carrier) throw new AoxError('forbidden', 'нужна служба доставки');
+      checkPlan(t, qt, opts);
     },
 
     async concluded(a) {
@@ -95,10 +99,20 @@ export function shopBehavior(node: Node): DealBehavior & { reserved(): Map<strin
   };
 }
 
+/** Оплата: доверенный леджер и план ровно по профилю, с нашей суммой. */
+function checkPlan(t: Body, qt: Body, opts: ShopOptions) {
+  const plan = t.payment as unknown as EscrowPlan;
+  if (!plan || !opts.ledgers.includes(plan.ledger)) throw new AoxError('forbidden', 'оплата должна идти через доверенный леджер');
+  const goods = qt.goods_max_total as unknown as Money, delivery = (t.delivery as Body).price as unknown as Money;
+  const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: goods.currency, goods_max: goods.amount, delivery: delivery.amount, policy: opts.policy ?? DEFAULT_POLICY });
+  if (!samePlan(plan, expect)) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v0');
+}
+
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' } } });
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string', multiple: true } } });
+  if (!o.ledger?.length) { console.error('нужен --ledger <did> (доверенный леджер)'); process.exit(2); }
   const node = await Node.open(o.data ?? 'data/shop');
-  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node) });
+  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { ledgers: o.ledger as Did[] }) });
   console.log(`магазин ${node.did} принимает котировки и предложения на http://${s.hostname}:${s.port}`);
 }

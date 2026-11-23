@@ -21,14 +21,18 @@ const HELP = `aox-node — узел организации AOX
   register --indexer <did> [--disclose organization,legal_name]   зарегистрироваться у индексатора
   sync --indexer <did>                         сообщить индексатору о новых записях
   log                                          журнал
+
+  deals                                        соглашения узла
+  fact <id-соглашения> <событие> [--payload <json>] [--role <роль>]   сообщить леджеру факт исполнения
+  escrow <id-соглашения>                       состояние оплаты по соглашению
 `;
 
-const { values: o, positionals: [cmd] } = parseArgs({
+const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   allowPositionals: true,
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' },
     verifier: { type: 'string' }, claims: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
-    type: { type: 'string' }, file: { type: 'string' }, disclose: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    type: { type: 'string' }, file: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
@@ -75,6 +79,13 @@ try {
       break;
     }
     case 'log': { for (const r of await (await Node.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body).slice(0, 160)}`); break; }
+    case 'deals': for (const d of (await Node.open(dir)).deals().deals()) console.log(`${d.id}  ${d.status}  роли: ${Object.entries(d.agreement.offer.roles).map(([r, x]) => r + (x === d.agreement.offer.author ? '*' : '')).join(', ')}  ${d.updated_at}`); break;
+    case 'fact': {
+      const e = await (await Node.open(dir)).fact(need(a1, 'id соглашения') as never, need(a2, 'событие'), o.payload ? JSON.parse(o.payload) as Json : null, o.role);
+      console.log(`оплата: ${e.state}; выплаты: ${e.payouts.map(p => p.role + '=' + (p.paid ?? '—')).join(', ')}`);
+      break;
+    }
+    case 'escrow': console.log(JSON.stringify(await (await Node.open(dir)).escrow(need(a1, 'id соглашения') as never), null, 2)); break;
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);
   }
 } catch (e) {
