@@ -9,7 +9,7 @@ const repo = (n: string) => join(ROOT, n);
 const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
-const P = { accreditor: 7100, verifier: 7200, indexer: 7300, shop: 7400, carrier: 7500, ledger: 7600, gateway: 7700 };
+const P = { accreditor: 7100, verifier: 7200, indexer: 7300, shop: 7400, carrier: 7500, ledger: 7600, gateway: 7700, arbiter: 7800 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
 
@@ -83,6 +83,11 @@ try {
     await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'indexer'), '--schema', 'examples/goods-indexer/schema.json',
       '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name']);
   }
+  // арбитр
+  if (firstRun) await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1']);
+  await start('arbiter', 'aox-arbiter', ['src/cli.ts', 'serve', '--data', join(D, 'arbiter'), '--port', String(P.arbiter)], 'слушает');
+  const ARB = did('arbiter');
+
   await start('indexer', 'aox-indexer', ['src/cli.ts', 'serve', '--data', join(D, 'indexer'), '--port', String(P.indexer)], 'слушает');
   const IDX = did('indexer');
 
@@ -90,7 +95,7 @@ try {
   async function organization(name: string, port: number, claims: unknown, service: string[], ready: string, publish: string[], disclose: string) {
     const dir = join(D, name);
     if (firstRun) await run('aox-node', ['src/cli.ts', 'init', '--data', dir, '--public-url', url(port)]);
-    await start(name, 'aox-node', [...service, '--data', dir, '--port', String(port), '--ledger', LED], ready);
+    await start(name, 'aox-node', [...service, '--data', dir, '--port', String(port), '--ledger', LED, '--arbiter', ARB], ready);
     if (!firstRun) return;
     writeFileSync(join(dir, 'claims.json'), JSON.stringify(claims));
     await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', dir, '--verifier', `${VER}=${url(P.verifier)}`, '--claims', join(dir, 'claims.json')]);
@@ -118,7 +123,7 @@ try {
     await run('aox-gateway', ['src/cli.ts', 'owner', '--data', gwDir, '--file', join(gwDir, 'owner.input.json')]);
     await run('aox-ledger', ['src/cli.ts', 'mint', did('gateway'), '1000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
   }
-  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), '--ledger', `${LED}=${url(P.ledger)}`, '--indexer', url(P.indexer)], 'шлюз поднят');
+  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), '--ledger', `${LED}=${url(P.ledger)}`, '--arbiter', `${ARB}=${url(P.arbiter)}`, '--indexer', url(P.indexer)], 'шлюз поднят');
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
@@ -131,6 +136,7 @@ try {
   магазин          ${url(P.shop)}      «Пример-Хозтовары»
   служба доставки  ${url(P.carrier)}
   леджер           ${url(P.ledger)}    у вас на счёте 10 000 ₽ (ненастоящих)
+  арбитр           ${url(P.arbiter)}    дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
   шлюз             ${url(P.gateway)}
 
 Ссылка для ИИ-агента: ${url(P.gateway)}
