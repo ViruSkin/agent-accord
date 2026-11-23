@@ -160,7 +160,7 @@ export class Ledger {
     const cur = e.plan.currency;
     e.cancelled ??= {}; e.deposits ??= [];
     const depositsTotal = e.deposits.reduce((s, d) => s + d.amount, 0);
-    if (Object.keys(e.paid).length === 0 && evalCond(e.plan.refund_all, e.facts, e.funded_at, now)) {
+    if (Object.keys(e.paid).length === 0 && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, e.deposits)) {
       this.closeOut(e, e.locked + depositsTotal, []);
       e.state = 'refunded';
       this.saveEscrow(e);
@@ -170,8 +170,8 @@ export class Ledger {
     const paidSum = () => Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
     e.plan.payouts.forEach((po, i) => {
       if (e.paid[i] || e.cancelled[i] !== undefined) return;
-      if (!evalCond(po.release, e.facts, e.funded_at, now)) {
-        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now)) { e.cancelled[i] = now; this.saveEscrow(e); this.emit(e, { kind: 'cancelled', role: po.to }); }
+      if (!evalCond(po.release, e.facts, e.funded_at, now, e.deposits)) {
+        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, e.deposits)) { e.cancelled[i] = now; this.saveEscrow(e); this.emit(e, { kind: 'cancelled', role: po.to }); }
         return;
       }
       // выплата не больше того, что есть в сделке: блокировка плательщика плюс залоги
