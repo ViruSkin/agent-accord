@@ -7,7 +7,8 @@ import type { RecordId } from './record.ts';
 export const MT_INDEXER_SCHEMAS = 'indexer.schemas';
 export const MT_INDEXER_SCHEMA_LIST = 'indexer.schema_list';
 export const MT_INDEXER_REGISTER = 'indexer.register';
-export const MT_INDEXER_SYNC = 'indexer.sync';
+/** Поток: участник получает свои квитанции в момент выдачи (WebSocket). */
+export const MT_INDEXER_WATCH = 'indexer.watch';
 export const MT_INDEXER_RECEIPT = 'indexer.receipt';
 
 export const RECEIPT_SIG_DOMAIN = 'aox/receipt/v0\n';
