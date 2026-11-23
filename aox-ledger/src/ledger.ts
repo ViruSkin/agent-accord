@@ -174,7 +174,8 @@ export class Ledger {
   /** Справка о закрытии: роли и исход, без цен (раздел 07). Нужна сторонам для отзывов. */
   private makeClosure(e: Escrow): Closure {
     const shares: Record<string, number> = {};
-    e.plan.payouts.forEach((po, i) => { if (e.paid[i]) shares[po.to] = po.cap ? Math.round(e.paid[i]!.amount * 10_000 / po.cap) : 0; else if (e.state === 'refunded') shares[po.to] = 0; });
+    // выплаты из залога роли (страховые) — не исход сделки, в справку не входят
+    e.plan.payouts.forEach((po, i) => { if (po.from_deposit !== undefined) return; if (e.paid[i]) shares[po.to] = po.cap ? Math.round(e.paid[i]!.amount * 10_000 / po.cap) : 0; else if (e.state === 'refunded') shares[po.to] = 0; });
     const has = (ev?: string) => !!ev && e.facts.some(f => f.fact.event === ev);
     const settlers = new Set(e.facts.filter(f => f.fact.event === e.plan.settlement_event).map(f => f.fact.role));
     return signClosure(this.keys, {
@@ -184,13 +185,25 @@ export class Ledger {
     });
   }
 
-  /** Вернуть залоги (кроме удержанных) и остаток плательщику. */
+  /** Сколько взято из залога роли выплатами from_deposit. */
+  private charged(e: Escrow, role: string): number {
+    return e.plan.payouts.reduce((s, po, i) => s + (po.from_deposit === role && e.paid[i] ? e.paid[i]!.amount : 0), 0);
+  }
+  private depositLeft(e: Escrow, role: string): number {
+    return Math.max(0, (e.deposits ?? []).filter(d => d.role === role).reduce((s, d) => s + d.amount, 0) - this.charged(e, role));
+  }
+
+  /** Вернуть залоги (кроме удержанных и за вычетом взятого из них) и остаток плательщику. */
   private closeOut(e: Escrow, pool: number, forfeit: string[]) {
     const cur = e.plan.currency;
     let left = pool;
+    const taken: Record<string, number> = {};
     for (const d of e.deposits ?? []) {
       if (forfeit.includes(d.role) || left <= 0) { d.returned = 0; continue; }
-      const back = Math.min(d.amount, left);
+      // выплаты из залога этой роли уменьшают возврат
+      taken[d.role] ??= this.charged(e, d.role);
+      const own = Math.min(d.amount, taken[d.role]!); taken[d.role]! -= own;
+      const back = Math.min(d.amount - own, left);
       this.move(null, d.party, back, cur, 'escrow_deposit_return');
       d.returned = back; left -= back;
       this.emit(e, { kind: 'deposit_returned', role: d.role, amount: back });
@@ -222,8 +235,10 @@ export class Ledger {
         if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, e.deposits)) { e.cancelled[i] = now; this.saveEscrow(e); this.emit(e, { kind: 'cancelled', role: po.to }); }
         return;
       }
-      // выплата не больше того, что есть в сделке: блокировка плательщика плюс залоги
-      const amount = Math.min(payoutAmount(po, e.facts), e.locked + depositsTotal - paidSum());
+      // выплата не больше того, что есть в сделке: блокировка плательщика плюс залоги;
+      // выплата из залога роли — не больше внесённого этой ролью за вычетом уже взятого из него
+      let amount = Math.min(payoutAmount(po, e.facts), e.locked + depositsTotal - paidSum());
+      if (po.from_deposit !== undefined) amount = Math.min(amount, this.depositLeft(e, po.from_deposit));
       this.move(null, roles[po.to]!, amount, cur, `escrow_payout:${po.to}`);
       e.paid[i] = { amount, at: now };
       this.saveEscrow(e);
