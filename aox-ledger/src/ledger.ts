@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, append
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, replyTo, AoxError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
-  MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW,
+  MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW, MT_LEDGER_ESCROW_DEPOSIT, rolesOf, forfeitedRoles,
   type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond, type EscrowChange, type StreamHandler,
   MT_LEDGER_SUBSCRIBE, MT_LEDGER_UPDATE,
 } from 'aox-core';
@@ -19,6 +19,8 @@ export interface Escrow {
   funded_at: number;
   facts: ReceivedFact[];
   paid: Record<string, { amount: number; at: number }>; // индекс выплаты → сумма и время
+  cancelled: Record<string, number>;                    // индекс выплаты → когда отменена
+  deposits: { role: string; party: Did; amount: number; at: number; returned: number | null }[];
   refunded: number;
   state: EscrowState;
 }
@@ -95,7 +97,7 @@ export class Ledger {
     if (this.escrow(v.id)) throw new AoxError('conflict', 'по этому соглашению средства уже заблокированы');
     const total = planTotal(plan);
     this.move(payer, null, total, plan.currency, 'escrow_lock');
-    const e: Escrow = { id: v.id, agreement: agreement as Agreement, plan, payer, locked: total, funded_at: this.clock(), facts: [], paid: {}, refunded: 0, state: 'locked' };
+    const e: Escrow = { id: v.id, agreement: agreement as Agreement, plan, payer, locked: total, funded_at: this.clock(), facts: [], paid: {}, cancelled: {}, deposits: [], refunded: 0, state: 'locked' };
     this.saveEscrow(e);
     this.emit(e, { kind: 'opened' });
     return this.evaluate(e);
@@ -117,34 +119,72 @@ export class Ledger {
     return this.evaluate(e);
   }
 
+  /** Залог стороны в открытую сделку (например, плата арбитру при споре). Возвращается при закрытии, если не удержан решением. */
+  deposit(from: Did, agreement: unknown, amount: unknown, role?: unknown): Escrow {
+    const e = typeof agreement === 'string' ? this.escrow(agreement as HashId) : null;
+    if (!e) throw new AoxError('not_found', 'нет такого эскроу');
+    if (e.state !== 'locked') throw new AoxError('conflict', 'сделка уже закрыта');
+    const roles = rolesOf(e.agreement.offer, from);
+    if (!roles.length) throw new AoxError('forbidden', 'залог вносят стороны сделки');
+    const r = typeof role === 'string' ? role : roles[0]!;
+    if (!roles.includes(r)) throw new AoxError('forbidden', 'вы не занимаете эту роль');
+    if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new AoxError('bad_request', 'сумма: целое > 0');
+    this.move(from, null, amount as number, e.plan.currency, 'escrow_deposit');
+    e.deposits ??= [];
+    e.deposits.push({ role: r, party: from, amount: amount as number, at: this.clock(), returned: null });
+    this.saveEscrow(e);
+    this.emit(e, { kind: 'deposit', role: r, amount: amount as number });
+    return this.evaluate(e);
+  }
+
+  /** Вернуть залоги (кроме удержанных) и остаток плательщику. */
+  private closeOut(e: Escrow, pool: number, forfeit: string[]) {
+    const cur = e.plan.currency;
+    let left = pool;
+    for (const d of e.deposits ?? []) {
+      if (forfeit.includes(d.role) || left <= 0) { d.returned = 0; continue; }
+      const back = Math.min(d.amount, left);
+      this.move(null, d.party, back, cur, 'escrow_deposit_return');
+      d.returned = back; left -= back;
+      this.emit(e, { kind: 'deposit_returned', role: d.role, amount: back });
+    }
+    if (left > 0) { this.move(null, e.payer, left, cur, 'escrow_refund_rest'); this.emit(e, { kind: 'refund', amount: left }); }
+    e.refunded = left;
+  }
+
   /** Применить условия: выплаты, возврат. Выплата окончательна — пересчёта нет. */
   evaluate(e: Escrow): Escrow {
     if (e.state !== 'locked') return e;
     const now = this.clock();
     const roles = e.agreement.offer.roles;
     const cur = e.plan.currency;
+    e.cancelled ??= {}; e.deposits ??= [];
+    const depositsTotal = e.deposits.reduce((s, d) => s + d.amount, 0);
     if (Object.keys(e.paid).length === 0 && evalCond(e.plan.refund_all, e.facts, e.funded_at, now)) {
-      this.move(null, e.payer, e.locked, cur, 'escrow_refund_all');
-      e.refunded = e.locked; e.state = 'refunded';
+      this.closeOut(e, e.locked + depositsTotal, []);
+      e.state = 'refunded';
       this.saveEscrow(e);
-      this.emit(e, { kind: 'refund', amount: e.locked });
       this.emit(e, { kind: 'closed', state: e.state });
       return e;
     }
+    const paidSum = () => Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
     e.plan.payouts.forEach((po, i) => {
-      if (e.paid[i] || !evalCond(po.release, e.facts, e.funded_at, now)) return;
-      const amount = payoutAmount(po, e.facts);
+      if (e.paid[i] || e.cancelled[i] !== undefined) return;
+      if (!evalCond(po.release, e.facts, e.funded_at, now)) {
+        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now)) { e.cancelled[i] = now; this.saveEscrow(e); this.emit(e, { kind: 'cancelled', role: po.to }); }
+        return;
+      }
+      // выплата не больше того, что есть в сделке: блокировка плательщика плюс залоги
+      const amount = Math.min(payoutAmount(po, e.facts), e.locked + depositsTotal - paidSum());
       this.move(null, roles[po.to]!, amount, cur, `escrow_payout:${po.to}`);
       e.paid[i] = { amount, at: now };
       this.saveEscrow(e);
       this.emit(e, { kind: 'payout', role: po.to, to: roles[po.to]!, amount });
     });
-    if (Object.keys(e.paid).length === e.plan.payouts.length) {
-      const left = e.locked - Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
-      if (left > 0) this.move(null, e.payer, left, cur, 'escrow_refund_rest');
-      e.refunded = left; e.state = 'settled';
+    if (Object.keys(e.paid).length + Object.keys(e.cancelled).length === e.plan.payouts.length) {
+      this.closeOut(e, e.locked + depositsTotal - paidSum(), forfeitedRoles(e.plan, e.facts));
+      e.state = 'settled';
       this.saveEscrow(e);
-      if (left > 0) this.emit(e, { kind: 'refund', amount: left });
       this.emit(e, { kind: 'closed', state: e.state });
     }
     this.saveEscrow(e);
@@ -171,7 +211,7 @@ export class Ledger {
     for (const e of this.escrows()) {
       if (e.state !== 'locked') continue;
       if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);
-      e.plan.payouts.forEach((po, i) => { if (!e.paid[i]) visit(po.release, e); });
+      e.plan.payouts.forEach((po, i) => { if (!e.paid[i] && (e.cancelled ?? {})[i] === undefined) { visit(po.release, e); if (po.cancel) visit(po.cancel, e); } });
     }
     return next;
   }
@@ -183,7 +223,8 @@ export class Ledger {
     const roles = e.agreement.offer.roles;
     return {
       id: e.id, state: e.state, currency: e.plan.currency, locked: e.locked, funded_at: new Date(e.funded_at).toISOString(),
-      payouts: e.plan.payouts.map((po, i) => ({ role: po.to, to: roles[po.to]!, cap: po.cap, paid: e.paid[i]?.amount ?? null, paid_at: e.paid[i] ? new Date(e.paid[i]!.at).toISOString() : null })),
+      payouts: e.plan.payouts.map((po, i) => ({ role: po.to, to: roles[po.to]!, cap: po.cap, paid: e.paid[i]?.amount ?? null, paid_at: e.paid[i] ? new Date(e.paid[i]!.at).toISOString() : null, cancelled: (e.cancelled ?? {})[i] !== undefined })),
+      deposits: (e.deposits ?? []).map(d => ({ role: d.role, party: d.party, amount: d.amount, at: new Date(d.at).toISOString(), returned: d.returned })),
       refunded: e.refunded,
       facts: e.facts.map(f => ({ event: f.fact.event, role: f.fact.role, party: f.fact.party, received_at: new Date(f.received_at).toISOString(), data: f.fact.data })),
     };
@@ -219,6 +260,10 @@ export class Ledger {
         return replyTo(this.keys, env, { type: MT_LEDGER_ACCOUNT, body: account(env.from) });
       },
       [MT_LEDGER_ESCROW_OPEN]: async env => escrowReply(env, this.openEscrow(env.from, (env.body as { agreement?: unknown } | null)?.agreement)),
+      [MT_LEDGER_ESCROW_DEPOSIT]: async env => {
+        const b = env.body as { agreement?: unknown; amount?: unknown; role?: unknown } | null;
+        return escrowReply(env, this.deposit(env.from, b?.agreement, b?.amount, b?.role));
+      },
       [MT_LEDGER_FACT]: async env => {
         const e = this.addFact((env.body as { fact?: unknown } | null)?.fact);
         if (!party(e, env.from)) throw new AoxError('forbidden', 'факты присылают стороны соглашения');

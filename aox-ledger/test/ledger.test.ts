@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { watchEscrows, type EscrowUpdate, generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, ledgerTransfer, watchLedger, type AccountUpdate,
+import { watchEscrows, type EscrowUpdate, generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, ledgerTransfer, watchLedger, depositToEscrow, type AccountUpdate,
   type EscrowPlan, type Agreement, type KeyPair } from 'aox-core';
 import { Ledger, startServer } from '../src/index.ts';
 
@@ -148,5 +148,60 @@ describe('леджер', () => {
     const poor = generateKeyPair();
     const offer = createOffer(poor, { profile: 'cake-demo/v0', roles: { ...roles, client: poor.did }, terms: { payment: plan() as never }, ttlMs: 60_000, now: new Date(now) });
     await expect(openEscrow(ch, poor, ledger.did, { offer, acceptances: [acceptOffer(baker, offer, new Date(now)), acceptOffer(courier, offer, new Date(now))] })).rejects.toThrow(/insufficient_funds/);
+  });
+});
+
+describe('залоги, отмена выплаты, мировой исход', () => {
+  const arbiter = generateKeyPair();
+  const roles3 = { client: client.did, baker: baker.did, arbiter: arbiter.did };
+  const plan3 = (): EscrowPlan => ({ mode: 'escrow', ledger: ledger.did, payer: 'client', currency: 'XTS',
+    payouts: [
+      { to: 'baker', cap: 1000, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'baker' }, { fact: 'settle', by: 'client', field: 'baker' }],
+        release: { any: [{ fact: 'got', by: 'client' }, { fact: 'ruling', by: 'arbiter' }, { agree: { fact: 'settle', by: ['client', 'baker'] } }] } },
+      // плата арбитру: только по решению; отменяется, если сделка разрешилась без него
+      { to: 'arbiter', cap: 100, amount_from: { fact: 'ruling', by: 'arbiter', field: 'arbiter' }, release: { fact: 'ruling', by: 'arbiter' },
+        cancel: { any: [{ fact: 'got', by: 'client' }, { agree: { fact: 'settle', by: ['client', 'baker'] } }] } },
+    ],
+    refund_all: { deadline: { ms: 1000 * H } }, forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } });
+  const deal3 = (): Agreement => {
+    const offer = createOffer(client, { profile: 'cake-demo/v0', roles: roles3, terms: { payment: plan3() as never }, ttlMs: 60_000, now: new Date(now) });
+    return { offer, acceptances: [acceptOffer(baker, offer, new Date(now)), acceptOffer(arbiter, offer, new Date(now))] };
+  };
+
+  test('без спора плата арбитру отменяется, сделка закрывается', async () => {
+    const a = deal3(); const c0 = bal(client);
+    await openEscrow(ch, client, ledger.did, a);
+    const e = await fact(client, a, 'client', 'got');
+    expect(e.state).toBe('settled');
+    expect(e.payouts.find(p => p.role === 'arbiter')!.cancelled).toBe(true);
+    expect(c0 - bal(client)).toBe(1000);   // заплатил только за товар
+  });
+
+  test('спор: залог открывшего, решение — проигравший теряет залог, победитель получает свой обратно', async () => {
+    ledger.mint(baker.did, 1000, 'XTS');
+    const a = deal3(); const c0 = bal(client), b0 = bal(baker), r0 = bal(arbiter);
+    await openEscrow(ch, client, ledger.did, a);
+    await depositToEscrow(ch, client, ledger.did, offerId(a.offer), 100);       // открыл спор — внёс плату арбитру
+    await depositToEscrow(ch, baker, ledger.did, offerId(a.offer), 100);        // ответчик тоже внёс, чтобы оспорить
+    const e = await fact(arbiter, a, 'arbiter', 'ruling', { baker: 300, arbiter: 100, forfeit: ['baker'], reason: 'кондитер неправ' });
+    expect(e.state).toBe('settled');
+    expect(bal(arbiter) - r0).toBe(100);
+    expect(bal(baker) - b0).toBe(300 - 100);              // получил 300, потерял залог 100
+    expect(c0 - bal(client)).toBe(300);                    // за торт 300; свой залог вернулся
+  });
+
+  test('мировой исход: обе стороны подписали одно и то же — выплата по нему, арбитр не нужен', async () => {
+    const a = deal3(); const c0 = bal(client), b0 = bal(baker);
+    await openEscrow(ch, client, ledger.did, a);
+    await fact(client, a, 'client', 'settle', { baker: 600 });
+    expect(ledger.escrow(offerId(a.offer))!.state).toBe('locked');            // одной подписи мало
+    await fact(baker, a, 'baker', 'settle', { baker: 500 });
+    expect(ledger.escrow(offerId(a.offer))!.state).toBe('locked');            // данные не совпали
+    // кондитер пересмотрел предложение и подписал то же, что клиент — учитываются последние подписи
+    const e = await fact(baker, a, 'baker', 'settle', { baker: 600 });
+    expect(e.state).toBe('settled');
+    expect(bal(baker) - b0).toBe(600);
+    expect(e.payouts.find(p => p.role === 'arbiter')!.cancelled).toBe(true);
+    void c0;
   });
 });
