@@ -1,7 +1,7 @@
 {
   "v": 0,
   "name": "goods",
-  "version": "0.1",
+  "version": "0.2",
   "description": "Пример схемы индексатора товаров с доставкой",
   "record_types": {
     "commerce.shop": {
@@ -236,6 +236,73 @@
           "volume",
           "length"
         ]
+      }
+    },
+    "commerce.carrier": {
+      "description": "Карточка службы доставки",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true
+        },
+        "services": {
+          "type": "array",
+          "required": true,
+          "items": {
+            "type": "enum",
+            "values": [
+              "standard",
+              "express"
+            ],
+            "filter": true
+          }
+        },
+        "storage": {
+          "type": "array",
+          "items": {
+            "type": "enum",
+            "values": [
+              "ambient",
+              "cold",
+              "frozen"
+            ],
+            "filter": true
+          }
+        },
+        "zone": {
+          "type": "object",
+          "required": true,
+          "fields": {
+            "center": {
+              "type": "geo",
+              "required": true,
+              "filter": true
+            },
+            "radius_m": {
+              "type": "integer",
+              "required": true,
+              "min": 1
+            }
+          }
+        },
+        "base_price": {
+          "type": "money",
+          "required": true
+        },
+        "per_km": {
+          "type": "money",
+          "required": true
+        },
+        "speed_kmh": {
+          "type": "integer",
+          "min": 1
+        }
       }
     }
   },

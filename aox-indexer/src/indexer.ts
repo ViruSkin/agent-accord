@@ -206,7 +206,7 @@ export class Indexer {
       if (p.credential && Date.parse(p.credential.expires_at) <= Date.now()) continue;   // просроченный паспорт — не показываем
       const cur = this.current(p.did).filter(c => c.schema === q.schema);
       const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
-      const dist = authorDistance(schema, q, ctx);
+      const dist = authorDistance(schema, q, cur.map(c => c.record));
       if (q.near && (dist === null || dist > q.near.radius_m)) continue;
       for (const c of cur) {
         if (c.record.type !== q.type) continue;
