@@ -18,6 +18,13 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
 };
 /** Как это делает ИИ: ждать события по очереди, пока не придёт нужное. */
 let lastSeq = 0;
+let key = '';
+/** Человек подтверждает у себя в шлюзе (по личной ссылке). */
+async function approve(id: string, yes = true) {
+  const form = new FormData(); form.set('id', id); form.set('decision', yes ? 'yes' : 'no');
+  await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
+  return yes ? waitFor(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === id) : null;
+}
 async function waitFor(pred: (e: { kind: string; data: any }) => boolean) {
   for (;;) { const e = await call('aox_next_event', { after: lastSeq }); lastSeq = e.seq; if (pred(e)) return e; }
 }
@@ -28,11 +35,27 @@ beforeAll(async () => {
   w.ledger.mint(gw.did, 500_000, 'RUB');
   const ledger = { did: w.ledger.did, url: w.ledgerUrl };
   srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: w.buyerArbiters, policy }) });
+  key = gw.addClient('тестовый ИИ').token;      // ключ подключения выдаёт человек
   // клиент последней версии протокола (2026-07-28)
   mcp = new Client({ name: 'test-ai', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
-  await mcp.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl)));
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
 });
 afterAll(async () => { await mcp?.close(); srv?.stop(true); w?.stop(); });
+
+describe('доступ к шлюзу', () => {
+  test('без ключа и с отозванным ключом — 401; карточка и инструкция открыты', async () => {
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const h = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    expect((await fetch(srv.mcpUrl, { method: 'POST', headers: h, body })).status).toBe(401);
+    expect((await fetch(srv.mcpUrl, { method: 'POST', headers: { ...h, authorization: 'Bearer aox_not-a-key' }, body })).status).toBe(401);
+    expect((await fetch(srv.url + '/a2a', { method: 'POST', headers: h, body })).status).toBe(401);
+    const tmp = gw.addClient('временный');
+    gw.revokeClient(tmp.id);
+    expect((await fetch(srv.mcpUrl, { method: 'POST', headers: { ...h, authorization: `Bearer ${tmp.token}` }, body })).status).toBe(401);
+    expect((await fetch(srv.agentCardUrl)).status).toBe(200);
+    expect(await (await fetch(srv.docUrl)).text()).toContain('Authorization: Bearer');
+  });
+});
 
 describe('ИИ-агент через MCP', () => {
   test('по ссылке получает инструкцию и инструменты', async () => {
@@ -76,13 +99,16 @@ describe('ИИ-агент через MCP', () => {
     const delivered = await waitFor(e => e.kind === 'escrow.fact' && e.data.change.fact.event === 'delivered');
     expect(delivered.data.agreement).toBe(id);
 
-    // человек сказал «получил» — ИИ сообщает факт
-    await call('aox_report', { agreement: id, event: 'received' });
-    const closed = await waitFor(e => e.kind === 'escrow.closed');
-    expect(closed.data.state).toBe('settled');
+    // человек сказал «получил» — ИИ готовит факт; без подтверждения человека деньги не двигаются
+    const rep = await call('aox_report', { agreement: id, event: 'received' });
+    expect(rep.status).toBe('ждёт подтверждения человека');
+    expect(w.ledger.escrow(id)!.state).toBe('locked');
+    const res = (await approve(rep.confirmation))!;
+    expect(res.data.result.state).toBe('settled');                    // подтверждено — выплата сразу
+    expect(w.ledger.escrow(id)!.state).toBe('settled');
     // отзыв через ИИ — и репутация магазина видна в следующем поиске
     const rv = await call('aox_review', { agreement: id, role: 'seller', rating: 5, text: 'хорошая краска' });
-    expect(rv.sent_to_indexers).toBe(1);
+    expect((await approve(rv.confirmation))!.data.result.sent_to_indexers).toBe(1);
     const again = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }] });
     const mine = again.hits.find((h: any) => h.seller === w.shop.node.did);
     expect(mine.seller_reputation.reviewed_deals).toBe(1);
@@ -116,7 +142,9 @@ describe('ИИ-агент через MCP', () => {
     const id = done.data.result.agreementId;
     await w.shop.node.fact(id, 'handed_over');
     await w.carrier.node.fact(id, 'delivered');
-    const d = await call('commerce_dispute', { agreement: id, reason: 'пришли лампы не той цветовой температуры' });
+    const ask = await call('commerce_dispute', { agreement: id, reason: 'пришли лампы не той цветовой температуры' });
+    expect(ask.summary.deposit).toBe(fee);                             // человек видит размер залога до подтверждения
+    const d = (await approve(ask.confirmation))!.data.result;
     expect(d.case).toBe('open');
     expect(d.deposit).toBe(fee);                                       // шлюз внёс залог — плату арбитру
     expect(arb.a.case(id)?.statement).toContain('цветовой');

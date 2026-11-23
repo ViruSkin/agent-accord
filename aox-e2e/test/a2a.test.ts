@@ -1,6 +1,6 @@
 // Внешний агент по протоколу A2A v1.0: карточка агента, навыки, задачи с потоком событий.
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
-import { ClientFactory } from '@a2a-js/sdk/client';
+import { ClientFactory, ClientFactoryOptions, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
 import { Role, TaskState, type Part, type StreamResponse } from '@a2a-js/sdk';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -39,13 +39,17 @@ beforeAll(async () => {
   w.ledger.mint(gw.did, 500_000, 'RUB');
   const ledger = { did: w.ledger.did, url: w.ledgerUrl };
   srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: w.buyerArbiters }) });
-  client = await new ClientFactory().createFromUrl(srv.url);    // по одной ссылке: карточка агента
+  // по одной ссылке: карточка агента (открыта); вызовы — с ключом, который выдал человек
+  const key = gw.addClient('A2A-агент').token;
+  const authFetch: typeof fetch = ((input: string | URL | Request, init: RequestInit = {}) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), authorization: `Bearer ${key}` } })) as typeof fetch;
+  client = await new ClientFactory(ClientFactoryOptions.createFrom(ClientFactoryOptions.default, { transports: [new JsonRpcTransportFactory({ fetchImpl: authFetch })] })).createFromUrl(srv.url);
 });
 afterAll(() => { srv?.stop(true); w?.stop(); });
 
 describe('ИИ-агент через A2A', () => {
   test('карточка агента по стандартному адресу: навыки, поток, адрес JSON-RPC', async () => {
-    const card = await (await fetch(srv.agentCardUrl)).json() as { skills: { id: string }[]; capabilities: { streaming: boolean }; supportedInterfaces: { url: string; protocolVersion: string }[] };
+    const card = await (await fetch(srv.agentCardUrl)).json() as { skills: { id: string }[]; capabilities: { streaming: boolean }; supportedInterfaces: { url: string; protocolVersion: string }[]; securitySchemes: Record<string, unknown> };
+    expect(JSON.stringify(card.securitySchemes)).toContain('Bearer');   // карточка говорит, что нужен ключ
     expect(card.capabilities.streaming).toBe(true);
     expect(card.supportedInterfaces[0]!.protocolVersion).toBe('1.0');
     expect(card.skills.map(s => s.id)).toEqual(expect.arrayContaining(['aox_search', 'commerce_prepare_purchase', 'aox_watch']));

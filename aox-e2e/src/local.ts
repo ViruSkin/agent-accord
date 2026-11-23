@@ -134,12 +134,16 @@ try {
 
   // ---- шлюз для ИИ-агентов: личность человека, зона и адрес, деньги ----
   const gwDir = join(D, 'gateway');
+  const keyFile = () => existsSync(join(D, 'ai-key')) ? readFileSync(join(D, 'ai-key'), 'utf8').trim() : '';
   if (firstRun) {
     const order = JSON.parse(readFileSync(join(repo('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
     await run('aox-gateway', ['src/cli.ts', 'init', '--data', gwDir]);
     writeFileSync(join(gwDir, 'owner.input.json'), JSON.stringify({ zone: order.zone, address: order.address }));
     await run('aox-gateway', ['src/cli.ts', 'owner', '--data', gwDir, '--file', join(gwDir, 'owner.input.json')]);
     await run('aox-ledger', ['src/cli.ts', 'mint', did('gateway'), '1000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
+    // ключ подключения для ИИ-агента: шлюз хранит только хеш, сам ключ — здесь, только для вас
+    const out = await run('aox-gateway', ['src/cli.ts', 'client', 'add', 'Claude Code', '--data', gwDir]);
+    writeFileSync(join(D, 'ai-key'), (out.match(/aox_[A-Za-z0-9_-]+/)?.[0] ?? '') + '\n', { mode: 0o600 });
     // у магазина и доставки — деньги на залоги-гарантии (если в сделке есть арбитр)
     for (const org of ['shop', 'carrier']) await run('aox-ledger', ['src/cli.ts', 'mint', did(org), '1000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
   }
@@ -147,6 +151,7 @@ try {
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
+  const aiKey = keyFile();
   console.log(`
 Локальная сеть AOX поднята: каждый участник — свой процесс (PID в aox/.pids/local.pids, журналы в aox-e2e/local-data/logs).
 
@@ -161,7 +166,8 @@ try {
   шлюз             ${url(P.gateway)}
 
 Ссылка для ИИ-агента: ${url(P.gateway)}
-  Claude Code:  claude mcp add --transport http aox ${url(P.gateway)}/mcp
+  ключ ИИ:      ${aiKey}   (отозвать: cd aox-gateway && bun run cli client list / client revoke <id> --data ../aox-e2e/local-data/gateway)
+  Claude Code:  claude mcp add --transport http aox ${url(P.gateway)}/mcp --header "Authorization: Bearer ${aiKey}"
   и сказать:    «купи белой краски литра на 2–3 с доставкой»
 
 Подтверждения оплаты — только для вас, ИИ эту ссылку не давайте:
