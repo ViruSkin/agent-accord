@@ -1,6 +1,7 @@
 # Изменения спецификации
 
 ## [Unreleased]
+- 06: арбитр по желанию, выбор жребием из общих, плата арбитру, залоги, «платит проигравший». 05: `cancel`, `from_deposits`, `agree`, `forfeit_from`, `ledger.escrow.deposit`. commerce: мировой исход `settlement`.
 - 06 v0: арбитр в соглашении, спор, доказательства, решение `ruling` как факт исполнения. 05: `amount_from` — список источников. commerce: роль `arbiter`.
 - 10: знакомство по ссылке — подписанная карточка участника `/.well-known/aox.json`.
 - Убраны запросы состояния: `verifier.status`, `accreditor.status`, `ledger.escrow.status`, `ledger.balance`. Состояние и изменения — только по подписке; баланс приходит в потоке леджера.
