@@ -20,7 +20,7 @@
 | 01 | [Идентичность и ключи](spec/01-identity.md) | v0: ключи и did |
 | 02 | [Записи и журнал](spec/02-records-and-journal.md) | v0 |
 | 03 | [Индексаторы и поиск](spec/03-indexer.md) | v0: схемы, регистрация, поиск |
-| 04 | [Переговоры и соглашение](spec/04-negotiation.md) | набросок |
+| 04 | [Переговоры и соглашение](spec/04-negotiation.md) | v0 |
 | 05 | [Исполнение и расчёт](spec/05-fulfillment-and-settlement.md) | набросок |
 | 06 | [Арбитраж](spec/06-arbitration.md) | отложено |
 | 07 | [Репутация](spec/07-reputation.md) | набросок |
