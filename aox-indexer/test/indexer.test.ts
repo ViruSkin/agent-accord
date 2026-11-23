@@ -1,0 +1,120 @@
+import { describe, expect, test, afterAll } from 'bun:test';
+import { rmSync, readFileSync } from 'node:fs';
+import {
+  generateKeyPair, Log, MemoryLogStorage, createMessageServer, HttpChannel, request, createEnvelope, handleLogGet, issueCredential,
+  selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT,
+  MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, type SchemaBody, type Receipt, type KeyPair, type SignedRecord,
+} from 'aox-core';
+import { Indexer, startServer } from '../src/index.ts';
+
+const dir = new URL('../.test-data/ix/', import.meta.url).pathname;
+rmSync(dir, { recursive: true, force: true });
+const servers: { stop(force?: boolean): void }[] = [];
+afterAll(() => { servers.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
+const url = (s: { port: number | undefined }) => `http://127.0.0.1:${s.port}`;
+const serveLog = (k: KeyPair, log: Log) => { const s = Bun.serve({ port: 0, fetch: createMessageServer(k, { [MT_LOG_GET]: e => handleLogGet(k, log, e) }) }); servers.push(s); return s; };
+
+// Схема из выдуманной сферы: фреймворк не должен зависеть от торговли.
+const schema: SchemaBody = { v: 0, name: 'workshop-demo', version: '1', record_types: {
+  'demo.profile': { fields: { title: { type: 'string', required: true } } },
+  'demo.item': { key: 'code', fields: { code: { type: 'string', required: true }, size: { type: 'integer', min: 1 } } },
+} };
+
+// аккредитор и верификатор — на aox-core
+const state = generateKeyPair(), verifier = generateKeyPair();
+const stateLog = await Log.open(state, new MemoryLogStorage());
+const verLog = await Log.open(verifier, new MemoryLogStorage());
+const verSrv = serveLog(verifier, verLog);
+await stateLog.append({ type: RT.accreditation, body: { verifier: verifier.did, kinds: ['organization'], url: url(verSrv),
+  valid_from: new Date(Date.now() - 3600_000).toISOString(), valid_until: new Date(Date.now() + 365 * 86_400_000).toISOString(), deposit: null } });
+const stateSrv = serveLog(state, stateLog);
+
+const ix = await Indexer.init(dir, [schema], { accreditors: { [state.did]: url(stateSrv) }, required_claims: ['organization', 'legal_name'] });
+const ixSrv = startServer(ix, 0); servers.push(ixSrv);
+const ixCh = new HttpChannel(url(ixSrv));
+const schemaId = (await ix.schemas())[0]!.id;
+
+async function makeNode() {
+  const k = generateKeyPair();
+  const log = await Log.open(k, new MemoryLogStorage());
+  const srv = serveLog(k, log);
+  const { credential, disclosures } = issueCredential(verifier, { subject: k.did, kind: 'organization', ttlMs: 30 * 86_400_000,
+    claims: { organization: true, legal_name: 'Мастерская-пример', registration_number: '0000' } });
+  return { k, log, srv, credential, disclosures };
+}
+const register = (n: Awaited<ReturnType<typeof makeNode>>, names = ['organization', 'legal_name']) =>
+  request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_REGISTER,
+    body: { url: url(n.srv), credential: n.credential, disclosures: selectDisclosures(n.disclosures, names) } as never }), MT_INDEXER_RECEIPT);
+
+describe('индексатор', () => {
+  test('пример схемы товаров корректен', () => {
+    expect(schemaErrors(JSON.parse(readFileSync(new URL('../examples/goods-indexer/schema.json', import.meta.url), 'utf8')))).toEqual([]);
+  });
+
+  test('схемы отдаются по запросу', async () => {
+    const k = generateKeyPair();
+    const r = await request(ixCh, k, createEnvelope(k, { to: ix.did, type: MT_INDEXER_SCHEMAS, body: null }), MT_INDEXER_SCHEMA_LIST);
+    const list = (r.body as unknown as { schemas: SignedRecord[] }).schemas;
+    expect(list.map(s => recordId(s))).toEqual([schemaId]);
+  });
+
+  test('регистрация с паспортом: журнал забран, записи проверены по схеме, выдана квитанция', async () => {
+    const n = await makeNode();
+    await n.log.append({ type: 'demo.profile', schema: schemaId, body: { title: 'Мастерская' } });
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'A', size: 3 } });
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'B', size: 0 } });          // не по схеме
+    await n.log.append({ type: 'demo.note', body: { text: 'без схемы — не для индексатора' } });
+    await n.log.append({ type: 'demo.item', schema: schemaId, visibility: 'private', body: { code: 'C', size: 1 } });
+    const res = await register(n);
+    const rc = verifyReceipt(res.body);
+    expect(rc.ok).toBe(true);
+    const r = res.body as unknown as Receipt;
+    expect(r.seq).toBe(4);
+    expect(r.accepted.length).toBe(2);
+    expect(r.rejected.length).toBe(1);
+    expect(r.rejected[0]!.errors.join()).toMatch(/size/);
+    expect(ix.participant(n.k.did)?.claims).toEqual({ organization: true, legal_name: 'Мастерская-пример' });
+  });
+
+  test('обновление по ключу: действует последняя запись', async () => {
+    const n = await makeNode();
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'X', size: 1 } });
+    await register(n);
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'X', size: 2 } });
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'Y', size: 5 } });
+    const res = await request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }), MT_INDEXER_RECEIPT);
+    expect((res.body as unknown as Receipt).accepted.length).toBe(2);
+    const cur = ix.current(n.k.did).map(c => c.record.body);
+    expect(cur).toEqual([{ code: 'X', size: 2 }, { code: 'Y', size: 5 }]);
+    expect(ix.copies(n.k.did).length).toBe(3);
+  });
+
+  test('без нужных утверждений или с отозванным паспортом — отказ', async () => {
+    const n = await makeNode();
+    await n.log.append({ type: 'demo.profile', schema: schemaId, body: { title: 'x' } });
+    await expect(register(n, ['organization'])).rejects.toThrow(/legal_name/);
+    await verLog.append({ type: RT.credentialRevoke, body: { credential: n.credential.id, reason: 'test' } });
+    await expect(register(n)).rejects.toThrow(/отозван/);
+  });
+
+  test('паспорт от неаккредитованного верификатора — отказ', async () => {
+    const n = await makeNode();
+    const rogue = generateKeyPair();
+    n.credential = issueCredential(rogue, { subject: n.k.did, kind: 'organization', ttlMs: 86_400_000, claims: { organization: true, legal_name: 'x' } }).credential;
+    await expect(register(n)).rejects.toThrow(/аккредитован/);
+  });
+
+  test('подмена истории узлом обнаруживается', async () => {
+    const n = await makeNode();
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'Z', size: 1 } });
+    await register(n);
+    // узел «переписал» журнал: новый журнал с тем же ключом
+    const forged = await Log.open(n.k, new MemoryLogStorage());
+    await forged.append({ type: 'demo.item', schema: schemaId, body: { code: 'Z', size: 9 } });
+    await forged.append({ type: 'demo.item', schema: schemaId, body: { code: 'W', size: 9 } });
+    n.srv.stop(true);
+    const srv2 = Bun.serve({ port: n.srv.port!, fetch: createMessageServer(n.k, { [MT_LOG_GET]: e => handleLogGet(n.k, forged, e) }) });
+    servers.push(srv2);
+    await expect(request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }))).rejects.toThrow(/chain_mismatch/);
+  });
+});

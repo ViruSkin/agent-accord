@@ -1,0 +1,192 @@
+// Фреймворк индексатора: схемы, регистрация участников, проверка паспортов, копии публичных записей. spec: 03
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, HttpChannel, fetchLog, TrustView,
+  verifyCredentialBundle, schemaErrors, validateBySchema, recordKey, signReceipt, recordId, isDid, RT, RT_SCHEMA, MT_LOG_GET,
+  MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT,
+  type KeyPair, type Envelope, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord,
+  type LogHead, type Receipt, type CredentialKind, type Channel,
+} from 'aox-core';
+
+export interface IndexerConfig {
+  /** Доверенные аккредиторы и их адреса. */
+  accreditors: Record<Did, string>;
+  /** Какой паспорт требовать при регистрации; null — не требовать. */
+  require_credential: CredentialKind | null;
+  /** Утверждения, которые участник обязан раскрыть при регистрации. */
+  required_claims: string[];
+}
+
+export const DEFAULT_CONFIG: IndexerConfig = { accreditors: {}, require_credential: 'organization', required_claims: ['organization'] };
+
+export interface Participant {
+  did: Did;
+  url: string;
+  claims: Record<string, Json>;
+  credential: { id: string; issuer: Did; expires_at: string } | null;
+  head: LogHead | null;
+  registered_at: string;
+  synced_at: string | null;
+}
+
+export interface StoredCopy { record: SignedRecord; id: RecordId; schema: RecordId; key: string | null }
+
+/** Как индексатор ходит в сеть: по умолчанию HTTP; в тестах можно подменить. */
+export type ChannelFactory = (url: string) => Channel;
+
+const fileOf = (did: Did) => did.slice('did:key:'.length);
+
+export class Indexer {
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly config: IndexerConfig, private readonly channel: ChannelFactory) {}
+
+  static paths(dir: string) {
+    return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), config: join(dir, 'config.json'),
+      participants: join(dir, 'participants'), copies: join(dir, 'copies') };
+  }
+
+  /** Создать индексатор и опубликовать его схемы. */
+  static async init(dir: string, schemas: SchemaBody[], config: Partial<IndexerConfig> = {}): Promise<Indexer> {
+    for (const s of schemas) { const e = schemaErrors(s); if (e.length) throw new Error(`схема ${(s as SchemaBody).name}: ${e.join('; ')}`); }
+    const p = Indexer.paths(dir);
+    createKeyFile(p.keys);
+    writeFileSync(p.config, JSON.stringify({ ...DEFAULT_CONFIG, ...config }, null, 2) + '\n');
+    const ix = await Indexer.open(dir);
+    for (const s of schemas) await ix.log.append({ type: RT_SCHEMA, body: s as unknown as Json });
+    return ix;
+  }
+
+  static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Indexer> {
+    const p = Indexer.paths(dir);
+    const keys = loadKeyFile(p.keys);
+    const config = existsSync(p.config) ? { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(p.config, 'utf8')) } : DEFAULT_CONFIG;
+    for (const d of [p.participants, p.copies]) mkdirSync(d, { recursive: true });
+    return new Indexer(dir, keys, await Log.open(keys, new FileLogStorage(p.log)), config, channel);
+  }
+
+  get did(): Did { return this.keys.did; }
+
+  /** Опубликовать ещё одну схему (новую версию). */
+  async publishSchema(s: SchemaBody): Promise<RecordId> {
+    const e = schemaErrors(s);
+    if (e.length) throw new Error(e.join('; '));
+    return recordId(await this.log.append({ type: RT_SCHEMA, body: s as unknown as Json }));
+  }
+
+  async schemas(): Promise<{ id: RecordId; record: SignedRecord; body: SchemaBody }[]> {
+    return (await this.log.list()).filter(r => r.type === RT_SCHEMA).map(r => ({ id: recordId(r), record: r, body: r.body as unknown as SchemaBody }));
+  }
+
+  // ---------- участники ----------
+
+  private pPath(did: Did) { return join(Indexer.paths(this.dir).participants, `${fileOf(did)}.json`); }
+  private cPath(did: Did) { return join(Indexer.paths(this.dir).copies, `${fileOf(did)}.jsonl`); }
+
+  participant(did: Did): Participant | null {
+    return existsSync(this.pPath(did)) ? JSON.parse(readFileSync(this.pPath(did), 'utf8')) as Participant : null;
+  }
+  participants(): Participant[] {
+    const d = Indexer.paths(this.dir).participants;
+    return readdirSync(d).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(d, f), 'utf8')) as Participant);
+  }
+  private saveParticipant(p: Participant) { writeFileSync(this.pPath(p.did), JSON.stringify(p, null, 2) + '\n'); }
+
+  /** Все принятые копии записей участника. */
+  copies(did: Did): StoredCopy[] {
+    if (!existsSync(this.cPath(did))) return [];
+    return readFileSync(this.cPath(did), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as StoredCopy);
+  }
+
+  /** Действующие объекты: для типов с ключом — последняя запись по ключу. */
+  current(did: Did): StoredCopy[] {
+    const byKey = new Map<string, StoredCopy>();
+    const out: StoredCopy[] = [];
+    for (const c of this.copies(did)) {
+      if (c.key === null) { out.push(c); continue; }
+      byKey.set(`${c.record.type} ${c.key}`, c);
+    }
+    return [...out, ...byKey.values()].sort((a, b) => a.record.seq - b.record.seq);
+  }
+
+  /** Картина доверия: журналы аккредиторов и верификаторов, которых они аккредитовали. */
+  async trustView(): Promise<TrustView> {
+    const view = new TrustView(Object.keys(this.config.accreditors) as Did[]);
+    const verifierUrls = new Map<Did, string>();
+    for (const [did, url] of Object.entries(this.config.accreditors) as [Did, string][]) {
+      const { records } = await fetchLog(this.channel(url), this.keys, did);
+      view.ingest(records);
+      for (const r of records) {
+        const b = r.body as { verifier?: Did; url?: string };
+        if (r.type === RT.accreditation && b.verifier && typeof b.url === 'string') verifierUrls.set(b.verifier, b.url);
+      }
+    }
+    for (const [did, url] of verifierUrls) {
+      try { view.ingest((await fetchLog(this.channel(url), this.keys, did)).records); }
+      catch { /* верификатор недоступен — его отзывы неизвестны; паспорта проверятся по тому, что есть */ }
+    }
+    return view;
+  }
+
+  /** Регистрация: проверить паспорт, запомнить участника, забрать его журнал. */
+  async register(from: Did, body: unknown): Promise<Receipt> {
+    const b = (body ?? {}) as { url?: unknown; credential?: unknown; disclosures?: unknown };
+    let url: string;
+    try { url = new URL(String(b.url)).toString(); } catch { throw new AoxError('bad_request', 'url: адрес узла'); }
+    let claims: Record<string, Json> = {};
+    let credential: Participant['credential'] = null;
+    if (this.config.require_credential) {
+      const r = verifyCredentialBundle({ credential: b.credential, disclosures: b.disclosures }, from, await this.trustView(), { audience: this.did });
+      if (!r.ok) throw new AoxError('forbidden', `паспорт не принят: ${r.errors.join('; ')}`);
+      if (r.credential.kind !== this.config.require_credential) throw new AoxError('forbidden', `нужен паспорт вида ${this.config.require_credential}`);
+      const missing = this.config.required_claims.filter(c => !(c in r.claims));
+      if (missing.length) throw new AoxError('forbidden', `нужно раскрыть: ${missing.join(', ')}`);
+      claims = r.claims;
+      credential = { id: r.credential.id, issuer: r.credential.issuer, expires_at: r.credential.expires_at };
+    }
+    const prev = this.participant(from);
+    this.saveParticipant({ did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null });
+    return this.sync(from);
+  }
+
+  /** Забрать новые записи участника от известной головы, проверить по схемам, выдать квитанцию. */
+  async sync(did: Did): Promise<Receipt> {
+    const p = this.participant(did);
+    if (!p) throw new AoxError('not_found', 'участник не зарегистрирован');
+    if (p.credential && Date.parse(p.credential.expires_at) <= Date.now()) throw new AoxError('forbidden', 'паспорт участника просрочен — нужна повторная регистрация');
+    let fetched: { records: SignedRecord[]; head: LogHead | null };
+    try { fetched = await fetchLog(this.channel(p.url), this.keys, did, p.head ?? undefined); }
+    catch (e) { throw new AoxError('chain_mismatch', (e as Error).message); }
+    const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
+    const accepted: RecordId[] = [];
+    const rejected: { id: RecordId; errors: string[] }[] = [];
+    for (const r of fetched.records) {
+      if (r.visibility !== 'public' || r.schema === null) continue;   // не для индексатора
+      const id = recordId(r);
+      const schema = schemas.get(r.schema as RecordId);
+      if (!schema) { rejected.push({ id, errors: ['схема не этого индексатора'] }); continue; }
+      const errors = validateBySchema(schema, r.type, r.body);
+      if (errors.length) { rejected.push({ id, errors }); continue; }
+      const copy: StoredCopy = { record: r, id, schema: r.schema as RecordId, key: recordKey(schema, r.type, r.body) };
+      appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n');
+      accepted.push(id);
+    }
+    const head = fetched.head;
+    if (!head) throw new AoxError('bad_request', 'журнал участника пуст');
+    this.saveParticipant({ ...p, head, synced_at: new Date().toISOString() });
+    return signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
+  }
+
+  // ---------- сообщения ----------
+
+  handlers(): Record<string, MessageHandler> {
+    const receipt = (env: Envelope, r: Receipt) => replyTo(this.keys, env, { type: MT_INDEXER_RECEIPT, body: r as unknown as Json });
+    return {
+      [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
+      [MT_INDEXER_SCHEMAS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: (await this.schemas()).map(s => s.record) as unknown as Json } }),
+      [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
+      [MT_INDEXER_SYNC]: async env => receipt(env, await this.sync(env.from)),
+    };
+  }
+}
+
+export { isDid };

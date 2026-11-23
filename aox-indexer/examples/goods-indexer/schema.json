@@ -1,0 +1,246 @@
+{
+  "v": 0,
+  "name": "goods",
+  "version": "0.1",
+  "description": "Пример схемы индексатора товаров с доставкой",
+  "record_types": {
+    "commerce.shop": {
+      "description": "Карточка магазина",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        },
+        "contacts": {
+          "type": "object",
+          "fields": {
+            "phone": {
+              "type": "string"
+            },
+            "email": {
+              "type": "string"
+            },
+            "site": {
+              "type": "url"
+            }
+          }
+        },
+        "delivery": {
+          "type": "object",
+          "fields": {
+            "own": {
+              "type": "boolean"
+            },
+            "partners": {
+              "type": "array",
+              "items": {
+                "type": "did"
+              }
+            }
+          }
+        }
+      }
+    },
+    "commerce.location": {
+      "description": "Точка: склад, магазин, пункт выдачи",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "store",
+            "warehouse",
+            "pickup"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "address": {
+          "type": "text",
+          "search": true
+        },
+        "geo": {
+          "type": "geo",
+          "required": true,
+          "filter": true
+        },
+        "hours": {
+          "type": "string",
+          "description": "например: Mo-Fr 09:00-20:00; Sa 10:00-18:00"
+        }
+      }
+    },
+    "commerce.listing": {
+      "description": "Позиция каталога: товар и его варианты",
+      "key": "product_code",
+      "fields": {
+        "product_code": {
+          "type": "string",
+          "required": true
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "max": 300
+        },
+        "brand": {
+          "type": "string",
+          "filter": true
+        },
+        "category": {
+          "type": "string",
+          "required": true,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 8000
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "url"
+          },
+          "max": 20
+        },
+        "gtin": {
+          "type": "string",
+          "filter": true
+        },
+        "sale_unit": {
+          "type": "enum",
+          "values": [
+            "piece",
+            "packed",
+            "weight"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "measure": {
+          "type": "object",
+          "description": "для фасованных и весовых: в чём мерить",
+          "fields": {
+            "unit": {
+              "type": "enum",
+              "values": [
+                "g",
+                "ml",
+                "mm",
+                "piece"
+              ],
+              "required": true
+            },
+            "tolerance_pct": {
+              "type": "integer",
+              "min": 0,
+              "max": 50
+            }
+          }
+        },
+        "delivery_constraints": {
+          "type": "object",
+          "fields": {
+            "max_hours": {
+              "type": "integer",
+              "min": 1
+            },
+            "storage": {
+              "type": "enum",
+              "values": [
+                "ambient",
+                "cold",
+                "frozen"
+              ]
+            },
+            "fragile": {
+              "type": "boolean"
+            }
+          }
+        },
+        "variants": {
+          "type": "array",
+          "required": true,
+          "min": 1,
+          "items": {
+            "type": "object",
+            "fields": {
+              "sku": {
+                "type": "string",
+                "required": true
+              },
+              "attributes": {
+                "type": "map",
+                "filter": true
+              },
+              "quantity": {
+                "type": "integer",
+                "min": 1,
+                "description": "количество в упаковке в единицах measure.unit (для фасованных)"
+              },
+              "price": {
+                "type": "money",
+                "required": true,
+                "filter": "range",
+                "description": "за штуку; для весовых — за 1000 единиц measure.unit"
+              },
+              "gtin": {
+                "type": "string",
+                "filter": true
+              },
+              "stock": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "fields": {
+                    "location": {
+                      "type": "string",
+                      "required": true
+                    },
+                    "quantity": {
+                      "type": "integer",
+                      "min": 0,
+                      "required": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "variants": {
+        "field": "variants",
+        "attributes": "attributes",
+        "axes": [
+          "size",
+          "color",
+          "volume",
+          "length"
+        ]
+      }
+    }
+  },
+  "terms": {
+    "max_listings": 100000,
+    "note": "Пример условий индексатора"
+  }
+}
