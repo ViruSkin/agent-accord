@@ -15,7 +15,7 @@ const HELP = `aox-agent — агент человека
   schemas                                       схемы всех индексаторов
   search --query <файл.json> [--indexer <did>]  поиск по шаблону запроса (схема по имени); по умолчанию — везде
   credential-apply --verifier <did>=<url> --claims <файл.json>   заявка на паспорт человека
-  credential-fetch
+  credential-wait                               дождаться решения верификатора (паспорт придёт сам)
 
   deals                                         соглашения
   fund <id>                                     заблокировать оплату по соглашению
@@ -60,7 +60,7 @@ try {
       break;
     }
     case 'credential-apply': { const [d, u] = pair(need(o.verifier, '--verifier')); const s = await (await Agent.open(dir)).applyCredential(d, u, JSON.parse(readFileSync(need(o.claims, '--claims'), 'utf8')) as Record<string, Json>); console.log(`заявка подана: ${s.application_id}`); break; }
-    case 'credential-fetch': console.log(`статус: ${(await (await Agent.open(dir)).fetchCredential()).status}`); break;
+    case 'credential-wait': console.log('жду решения верификатора…'); console.log(`статус: ${(await (await Agent.open(dir)).awaitCredential()).status}`); break;
     case 'deals': for (const d of (await Agent.open(dir)).deals.agreements()) console.log(`${d.id}  ${d.agreement.offer.profile}  стороны: ${Object.keys(d.agreement.offer.roles).join(', ')}`); break;
     case 'fund': { const e = await (await Agent.open(dir)).deals.fund(need(arg, 'id') as never); console.log(`заблокировано ${e.locked} ${e.currency}, состояние ${e.state}`); break; }
     case 'fact': { const e = await (await Agent.open(dir)).deals.fact(need(arg, 'id') as never, need(arg2, 'событие'), o.payload ? JSON.parse(o.payload) as Json : null); console.log(`оплата: ${e.state}`); break; }

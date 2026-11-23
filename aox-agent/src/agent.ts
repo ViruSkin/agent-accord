@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, HttpChannel, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
-  applyForCredential, credentialStatus, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
 } from 'aox-core';
@@ -66,11 +66,12 @@ export class Agent {
     this.saveCredential(s);
     return s;
   }
-  async fetchCredential(): Promise<PersonCredentialState> {
+  /** Дождаться решения верификатора: паспорт приходит по подписке в момент одобрения. */
+  async awaitCredential(): Promise<PersonCredentialState> {
     const cur = this.credentialState();
     if (!cur) throw new Error('заявка на паспорт не подавалась');
-    const a = await credentialStatus(this.channel(cur.verifier_url), this.keys, cur.verifier, cur.application_id);
-    const s: PersonCredentialState = { ...cur, status: a.status, credential: a.credential ?? cur.credential, disclosures: a.disclosures ?? cur.disclosures };
+    const a = await awaitVerifierDecision(cur.verifier_url, this.keys, cur.verifier, cur.application_id);
+    const s: PersonCredentialState = { ...cur, status: a.status, credential: a.credential ?? null, disclosures: a.disclosures ?? null };
     this.saveCredential(s);
     return s;
   }
