@@ -12,12 +12,12 @@ export function commerceTools(o: CommerceOptions) {
   return (gw: Gateway, book: HitBook): Tool[] => [{
     name: 'commerce_prepare_purchase', title: 'Подготовить покупку с доставкой',
     description: 'По находке из aox_search (тип commerce.listing): котировка магазина (цена, наличие, резерв на 10 минут) и лучшая доставка до зоны человека. Затем просит человека подтвердить оплату. После подтверждения шлюз сам заключает соглашение на троих (покупатель, магазин, доставка) и блокирует оплату. Следи за результатом через aox_next_event.',
-    input: {
+    input: z.object({
       hit: z.string().describe('номер находки из aox_search, например h3'),
       variant: z.number().int().min(0).optional().describe('индекс варианта в записи; по умолчанию — первый подходящий из находки'),
       quantity: z.number().int().positive().describe('количество; для весовых товаров — в граммах'),
       service: z.enum(['standard', 'express']).optional(),
-    },
+    }),
     async run(x) {
       const owner = gw.owner();
       if (!owner.zone || !owner.address) throw new Error('у человека не заданы зона и адрес доставки — попроси его настроить шлюз');

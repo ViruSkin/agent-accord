@@ -38,7 +38,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   const srv = serveParticipant({
     keys: gw.agent.keys, handlers: {}, port: o.port, hostname: o.hostname ?? '127.0.0.1',
     info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/mcp' },
-    routes: { '/mcp': mcp, '/confirm': confirmPage },
+    routes: { '/mcp': mcp.fetch, '/confirm': confirmPage },
   });
   for (const l of o.ledgers ?? []) await gw.watchLedger(l.did, l.url);
   const base = `http://${srv.hostname}:${srv.port}`;
@@ -47,6 +47,6 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     mcpUrl: `${base}/mcp`,
     /** Только для человека. */
     confirmUrl: `${base}/confirm?token=${encodeURIComponent(gw.ownerToken)}`,
-    stop(force?: boolean) { gw.stop(); srv.stop(force); },
+    stop(force?: boolean) { void mcp.close(); gw.stop(); srv.stop(force); },
   };
 }

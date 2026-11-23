@@ -8,7 +8,7 @@ export interface Tool {
   name: string;
   title: string;
   description: string;
-  input: z.ZodRawShape;
+  input: z.ZodObject;
   run(args: Record<string, unknown>): Promise<Json>;
 }
 
@@ -36,7 +36,7 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     {
       name: 'aox_whoami', title: 'Кто я в AOX',
       description: 'Идентичность человека в AOX (did), паспорт, подключённые индексаторы, есть ли зона и адрес доставки. Вызывай первым.',
-      input: {},
+      input: z.object({}),
       async run() {
         const c = a.credentialState(), o = gw.owner();
         return { did: a.did, passport: c ? c.status : 'нет', indexers: a.indexers().map(i => ({ did: i.did, url: i.url, schemas: i.schemas.map(s => s.name) })),
@@ -46,13 +46,13 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     {
       name: 'aox_add_indexer', title: 'Подключить индексатор',
       description: 'Подключить индексатор по ссылке. Шлюз сам узнает его did и схемы данных.',
-      input: { url: z.string().describe('ссылка на индексатор, например http://127.0.0.1:7300') },
+      input: z.object({ url: z.string().describe('ссылка на индексатор, например http://127.0.0.1:7300') }),
       async run(x) { const e = await a.addIndexer(String(x.url)); return { did: e.did, schemas: e.schemas.map(s => ({ name: s.name, version: s.version, record_types: Object.keys(s.body.record_types) })) } as unknown as Json; },
     },
     {
       name: 'aox_schemas', title: 'Схемы данных индексаторов',
       description: 'Схемы подключённых индексаторов: типы записей, поля, по каким полям можно фильтровать (filter), искать текстом (search), оси вариантов. Нужны, чтобы составить запрос aox_search.',
-      input: { name: z.string().optional().describe('имя схемы; без него — все') },
+      input: z.object({ name: z.string().optional().describe('имя схемы; без него — все') }),
       async run(x) {
         const out: Record<string, Json> = {};
         for (const ix of a.indexers()) for (const s of ix.schemas) if (!x.name || s.name === x.name) out[s.name] = s.body as unknown as Json;
@@ -62,14 +62,14 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     {
       name: 'aox_search', title: 'Поиск',
       description: 'Поиск у всех подключённых индексаторов по схеме. Ответы индексаторов проверяются (подписи, соответствие запросу). Возвращает находки с короткими номерами (h1, h2…) для следующих шагов. near_me — искать в радиусе от зоны человека.',
-      input: {
+      input: z.object({
         schema: z.string().describe('имя схемы, например goods'),
         type: z.string().describe('тип записи из схемы'),
         filters: z.array(filterSchema).optional(),
         text: z.string().optional().describe('все слова должны встретиться в текстовых полях'),
         near_me_radius_m: z.number().int().positive().optional(),
         group: z.enum(['object', 'variant']).optional().describe('variant — по строке на каждый подходящий вариант'),
-      },
+      }),
       async run(x) {
         const t: QueryTemplate = { schema: String(x.schema), type: String(x.type) };
         if (x.filters) t.filters = x.filters as QueryTemplate['filters'];
@@ -90,13 +90,13 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     {
       name: 'aox_deals', title: 'Сделки',
       description: 'Заключённые соглашения человека: id, профиль, стороны.',
-      input: {},
+      input: z.object({}),
       async run() { return a.deals.agreements().map(d => ({ id: d.id, profile: d.agreement.offer.profile, roles: d.agreement.offer.roles, terms: d.agreement.offer.terms })) as unknown as Json; },
     },
     {
       name: 'aox_report', title: 'Сообщить факт по сделке',
       description: 'Подписать и отправить в леджер факт исполнения от имени человека по его сделке. Словарь событий задаёт профиль сферы (например, received — получил, disputed — спор).',
-      input: { agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() },
+      input: z.object({ agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() }),
       async run(x) {
         const e = await a.deals.fact(String(x.agreement) as never, String(x.event), (x.data ?? null) as Json);
         return { state: e.state, payouts: e.payouts } as unknown as Json;
@@ -104,8 +104,8 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_next_event', title: 'Дождаться события',
-      description: 'Ждать следующее событие после номера after: подтверждение человека, заключение сделки, блокировка оплаты, факты других сторон (передано, доставлено), выплаты. Возвращается сразу, как только событие произошло.',
-      input: { after: z.number().int().min(0).optional().describe('номер последнего полученного события; 0 — с начала') },
+      description: 'Ждать следующее событие после номера after: подтверждение человека, заключение сделки, блокировка оплаты, факты других сторон (передано, доставлено), выплаты. Возвращается сразу, как только событие произошло. Если клиент умеет подписываться на ресурсы, удобнее подписка на aox://events.',
+      input: z.object({ after: z.number().int().min(0).optional().describe('номер последнего полученного события; 0 — с начала') }),
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
   ];

@@ -1,13 +1,17 @@
-// Вход MCP: Streamable HTTP на /mcp. Без сессий: каждый запрос обслуживается отдельно.
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+// Вход MCP (спецификация 2026-07-28, SDK v2): Streamable HTTP на /mcp, без сессий.
+// События шлюза доставляются подписчикам ресурса aox://events (subscriptions/listen) сразу —
+// без опроса. Для клиентов без подписок есть инструмент aox_next_event (ожидание события).
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import type { Gateway } from './gateway.ts';
 import type { Tool } from './tools.ts';
 import { GUIDE } from './guide.ts';
 
+export const EVENTS_URI = 'aox://events';
+
 export function mcpHandler(gw: Gateway, tools: () => Tool[]) {
-  return async (req: Request): Promise<Response> => {
-    const server = new McpServer({ name: 'aox-gateway', version: '0.0.0' }, { instructions: GUIDE });
+  const factory = () => {
+    // resources.subscribe — подписчики ресурса aox://events получают уведомление в момент события
+    const server = new McpServer({ name: 'aox-gateway', version: '0.0.0' }, { instructions: GUIDE, capabilities: { resources: { subscribe: true, listChanged: true }, tools: { listChanged: true } } });
     for (const t of tools()) {
       server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.input }, async (args: Record<string, unknown>) => {
         try {
@@ -22,8 +26,12 @@ export function mcpHandler(gw: Gateway, tools: () => Tool[]) {
       async uri => ({ contents: [{ uri: uri.href, text: GUIDE }] }));
     server.registerResource('schemas', 'aox://schemas', { title: 'Схемы подключённых индексаторов', mimeType: 'application/json' },
       async uri => ({ contents: [{ uri: uri.href, text: JSON.stringify(Object.fromEntries(gw.agent.indexers().flatMap(i => i.schemas.map(s => [s.name, s.body]))), null, 2) }] }));
-    const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    await server.connect(transport);
-    return transport.handleRequest(req);
+    server.registerResource('events', EVENTS_URI, { title: 'События шлюза: подтверждения, сделки, оплата, доставка', mimeType: 'application/json' },
+      async uri => ({ contents: [{ uri: uri.href, text: JSON.stringify(gw.recentEvents(), null, 2) }] }));
+    return server;
   };
+  // json — ответ инструмента одним телом; keepAliveMs: 0 — никаких периодических «пингов» в потоках
+  const handler = createMcpHandler(factory, { responseMode: 'json', keepAliveMs: 0 });
+  const off = gw.onPush(() => handler.notify.resourceUpdated(EVENTS_URI));
+  return { fetch: (req: Request) => handler.fetch(req), close: async () => { off(); await handler.close(); } };
 }

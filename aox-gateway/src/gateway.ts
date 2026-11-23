@@ -61,13 +61,21 @@ export class Gateway {
 
   // ---------- события для ИИ ----------
 
-  /** Положить событие во входящие. Ждущие получают его сразу. */
+  private pushListeners = new Set<(e: GatewayEvent) => void>();
+  /** Каждое новое событие — сразу (для рассылки подписчикам MCP). */
+  onPush(fn: (e: GatewayEvent) => void): () => void { this.pushListeners.add(fn); return () => this.pushListeners.delete(fn); }
+
+  /** Положить событие во входящие. Ждущие и подписчики получают его сразу. */
   push(kind: string, data: Json): GatewayEvent {
     const e: GatewayEvent = { seq: this.events.length + 1, at: new Date().toISOString(), kind, data };
     this.events.push(e);
     for (const w of [...this.waiters]) w(e);
+    for (const fn of this.pushListeners) { try { fn(e); } catch { /* */ } }
     return e;
   }
+
+  /** Последние события (для ресурса aox://events). */
+  recentEvents(n = 50): GatewayEvent[] { return this.events.slice(-n); }
 
   /** Следующее событие после номера after. Если его ещё нет — ждать, пока появится (без опроса). */
   nextEvent(after = 0): Promise<GatewayEvent> {
