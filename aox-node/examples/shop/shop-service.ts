@@ -2,7 +2,7 @@
 import { AoxError, type Json, type Quote, type Offer } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
 import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
-import type { Did, EscrowPlan } from 'aox-core';
+import type { Did, EscrowPlan, EscrowUpdate } from 'aox-core';
 
 export interface ShopOptions {
   ledgers: Did[];
@@ -102,6 +102,8 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
 
     escrow(u) {
       const c = u.change;
+      // оплата заблокирована и в сделке есть арбитр — вносим залог-гарантию (размер — плата арбитру)
+      if (c.kind === 'opened') void depositBond(node, u, 'seller', opts.log);
       if (c.kind === 'opened') opts.log?.(`оплата по ${u.escrow.id} заблокирована (${u.escrow.locked} ${u.escrow.currency}) — можно собирать`);
       if (c.kind === 'fact' && c.fact.role === 'buyer') opts.log?.(`покупатель: ${c.fact.event}`);
       if (c.kind === 'payout' && c.to === node.did) opts.log?.(`выплачено нам: ${c.amount}`);
@@ -114,6 +116,16 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       for (const it of t.items as unknown as { sku: string; quantity: number }[]) sold.set(`${it.sku}@${from}`, (sold.get(`${it.sku}@${from}`) ?? 0) + it.quantity);
     },
   };
+}
+
+/** Залог-гарантия стороны: плата арбитру из плана. Без арбитра — не нужен. */
+export async function depositBond(node: Node, u: EscrowUpdate, role: string, log?: (s: string) => void) {
+  const d = node.deals().deal(u.escrow.id);
+  const plan = (d?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+  const fee = plan?.payouts.find(p => p.to === 'arbiter')?.cap;
+  if (!fee || u.escrow.deposits.some(x => x.role === role)) return;
+  try { await node.deposit(u.escrow.id, fee, role); log?.(`залог-гарантия внесён: ${fee}`); }
+  catch (e) { log?.(`не удалось внести залог-гарантию: ${(e as Error).message}`); }
 }
 
 /** Оплата: доверенный леджер и план ровно по профилю, с нашей суммой. */

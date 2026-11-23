@@ -3,6 +3,7 @@ import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quot
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
 import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
 import type { EscrowPlan } from 'aox-core';
+import { depositBond } from '../shop/shop-service.ts';
 
 export interface CarrierOptions { ledgers: Did[]; arbiters: Did[]; require_arbiter?: boolean; policy?: PlanPolicy; log?: (s: string) => void }
 
@@ -35,6 +36,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
     },
     escrow(u) {
       const c = u.change;
+      if (c.kind === 'opened') void depositBond(node, u, 'carrier', opts.log);
       if (c.kind === 'fact' && c.fact.event === 'handed_over') opts.log?.(`магазин передал заказ ${u.escrow.id} — можно забирать`);
       if (c.kind === 'payout' && c.to === node.did) opts.log?.(`выплачено нам: ${c.amount}`);
     },
