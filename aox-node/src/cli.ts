@@ -74,7 +74,9 @@ try {
       break;
     }
     case 'register': {
-      const r = await (await Node.open(dir)).register(need(o.indexer, '--indexer') as Did, (o.disclose ?? 'organization').split(','));
+      const n = await Node.open(dir);
+      const r = await n.register(need(o.indexer, '--indexer') as Did, (o.disclose ?? 'organization').split(','));
+      n.stopIndexers();   // разовая команда: подписку на квитанции держит служба узла, а не командная строка
       console.log(`зарегистрирован: дочитано до seq ${r.seq}, принято ${r.accepted.length}, отклонено ${r.rejected.length}`);
       for (const x of r.rejected) console.log(`  отклонено ${x.id}: ${x.errors.join('; ')}`);
       break;
