@@ -12,22 +12,23 @@ const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
 
   init                          создать личность человека (ключи)
   owner --file <owner.json>     задать зону и адрес доставки: { "zone": {...}, "address": {...} }
-  serve [--port 7700] --ledger <did>=<url> [--indexer <url> …]
+  serve [--port 7700] --ledger <did>=<url> --arbiter <did>=<url> [--indexer <url> …]
                                 поднять шлюз: MCP на /mcp, подтверждения для человека на /confirm
 `;
 const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string' }, arbiter: { type: 'string' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
     case 'init': console.log(`создан шлюз, did человека: ${(await Gateway.init(dir)).did}`); break;
     case 'owner': { if (!o.file) throw new Error('--file'); (await Gateway.open(dir)).setOwner(JSON.parse(readFileSync(o.file, 'utf8'))); console.log('сохранено'); break; }
     case 'serve': {
-      if (!o.ledger?.includes('=')) throw new Error('нужен --ledger <did>=<url>');
+      if (!o.ledger?.includes('=') || !o.arbiter?.includes('=')) throw new Error('нужны --ledger <did>=<url> и --arbiter <did>=<url>');
+      const arbiter = { did: o.arbiter.slice(0, o.arbiter.indexOf('=')) as Did, url: o.arbiter.slice(o.arbiter.indexOf('=') + 1) };
       const ledger = { did: o.ledger.slice(0, o.ledger.indexOf('=')) as Did, url: o.ledger.slice(o.ledger.indexOf('=') + 1) };
       const gw = await Gateway.open(dir);
       for (const u of o.indexer ?? []) await gw.agent.addIndexer(u);
-      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', ledgers: [ledger], extraTools: commerceTools({ ledger }) });
+      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', ledgers: [ledger], extraTools: commerceTools({ ledger, arbiter }) });
       console.log(`шлюз поднят — ссылка для любого ИИ-агента: ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;
     }

@@ -31,7 +31,9 @@ SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый за�
   - `aox_next_event` — дождаться следующего события.
 - **Инструменты сферы** — в [examples/](examples/). Пример — `commerce_prepare_purchase`:
   котировки магазина и доставки, затем запрос подтверждения человеку. После подтверждения
-  шлюз сам заключает соглашение на троих и блокирует оплату.
+  шлюз сам заключает соглашение (покупатель, магазин, доставка, арбитр) и блокирует
+  оплату. \`commerce_dispute\` — открыть спор: факт в леджер и заявление арбитру. Решение
+  приходит событием.
 - **События** (подтверждение, сделка заключена, оплата заблокирована, «передано»,
   «доставлено», выплаты, баланс) шлюз получает по подпискам AOX и **сразу** рассылает
   подписчикам MCP-ресурса `aox://events` (`subscriptions/listen` из спецификации
@@ -44,7 +46,7 @@ SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый за�
 bun install
 bun run cli init --data data/me
 bun run cli owner --data data/me --file owner.json     # { "zone": {...}, "address": {...} }
-bun run cli serve --data data/me --port 7700 --ledger <did>=<url> --indexer http://127.0.0.1:7300
+bun run cli serve --data data/me --port 7700 --ledger <did>=<url> --arbiter <did>=<url> --indexer http://127.0.0.1:7300
 # подключить Claude Code:
 claude mcp add --transport http aox http://127.0.0.1:7700/mcp
 ```
