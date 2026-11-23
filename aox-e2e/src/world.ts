@@ -66,8 +66,9 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const verifier = await Verifier.init(d('verifier'));
   const vs = verServe(verifier, P.verifier ?? 0); stops.push(vs);
   await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Удостоверяющий центр №1', kinds: ['person', 'organization'], url: url(vs) });
+  const accDecision = verifier.awaitAccreditation();          // решение придёт само
   await accreditor.approve(accreditor.applications()[0]!.id);
-  await verifier.refreshAccreditation();
+  await accDecision;
   const approveLast = async () => { await verifier.approve(verifier.applications().at(-1)!.id); };
 
   // леджер
@@ -88,8 +89,9 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     const server = nodeServe(node, port ?? 0, '127.0.0.1', behaviorOf(node)); stops.push(server);
     node.setConfig({ public_url: url(server) });
     await node.applyCredential(verifier.did, url(vs), claims);
+    const decision = node.awaitCredential();                 // паспорт придёт сам
     await approveLast();
-    await node.fetchCredential();
+    await decision;
     return { node, url: url(server), server };
   }
 
@@ -125,8 +127,9 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   // агент покупателя: паспорт человека, индексаторы, деньги
   const agent = await Agent.init(d('me'));
   await agent.applyCredential(verifier.did, url(vs), { name: 'Тест Тестов', birth_date: '1990-01-01' });
+  const personDecision = agent.awaitCredential();
   await approveLast();
-  await agent.fetchCredential();
+  await personDecision;
   for (const x of indexers) await agent.addIndexer(x.ix.did, x.url);
   ledger.mint(agent.did, o.buyerFunds ?? 1_000_000, 'RUB');
 

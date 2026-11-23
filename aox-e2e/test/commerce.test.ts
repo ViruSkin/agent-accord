@@ -165,7 +165,23 @@ describe('4. отказы', () => {
   });
 });
 
-describe('5. отзыв паспорта', () => {
+describe('5. обновление каталога', () => {
+  test('магазин изменил цену — индексатор получил запись сам, квитанция пришла магазину, поиск видит новую цену', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const changed = structuredClone(w.shopData) as any;
+    const hose = (changed.listings as { product_code: string; variants: { price: { amount: number } }[] }[]).find(l => l.product_code === 'hose-garden-1-2')!;
+    hose.variants[0]!.price.amount = 77700;
+    const shopGotReceipt = new Promise(res => { const off = w.shop.node.onReceipt(r => { if (r.indexer === w.indexers[0]!.ix.did && r.accepted.length) { off(); res(r); } }); });
+    const { publishCatalog } = await import('../../aox-node/examples/shop/publish-catalog.ts');
+    expect(await publishCatalog(w.shop.node, w.indexers[0]!.ix.did, 'goods', changed)).toBe(1);
+    await shopGotReceipt;                                         // никаких «sync»: индексатор подписан на журнал магазина
+    const { hits } = await w.agent.searchEverywhere(q('text-hose'));
+    const mine = hits.filter(h => h.author === w.shop.node.did && h.indexer === w.indexers[0]!.ix.did);
+    expect(mine.map(h => ((h.record.body as { variants: { price: { amount: number } }[] }).variants[0]!.price.amount))).toEqual([77700]);
+  });
+});
+
+describe('6. отзыв паспорта', () => {
   test('паспорт второго магазина отозван — индексатор узнаёт сразу по WebSocket, магазин пропадает из поиска', async () => {
     const shop2 = w.shop2!.node;
     const cred = shop2.credentialState()!.credential!;
