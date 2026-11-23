@@ -97,6 +97,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     const dec = a.awaitAccreditation();
     await accreditor.approve(accreditor.applications().find(p => p.verifier === a.did)!.id);
     await dec;
+    await a.node.watchLedger(ledger.did, url(ls));
     arbiters.push({ a, url: url(s) });
     add({ id: `arbiter${i}`, role: 'arbiter', name, did: a.did, url: url(s) }, a.node.keys);
   }
@@ -104,6 +105,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const insS = insurerServe(insurer, 0); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS) });
   ledger.mint(insurer.did, 50_000_000, cur);
+  await insurer.node.watchLedger(ledger.did, url(ls));
   add({ id: 'insurer', role: 'insurer', name: 'Lion Cargo Insurance', did: insurer.did, url: url(insS) }, insurer.node.keys);
   log('арбитры и страховщик');
 
@@ -131,6 +133,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     await verifier.approve(verifier.applications().at(-1)!.id);
     await dec;
     ledger.mint(node.did, 2_000_000, cur);
+    await node.watchLedger(ledger.did, url(ls));     // свой счёт и сделки — сразу по подписке
     const p = { id, role, name, did: node.did, url: url(server), node };
     add({ id, role, name, did: node.did, url: url(server), ...where }, node.keys);
     return p;
@@ -169,6 +172,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
 
   // покупатели: паспорт человека, оба индексатора, деньги
   const buyers: SimBuyer[] = [];
+  const unsubs: (() => void)[] = [];
   for (const b of spec.buyers) {
     const agent = await Agent.init(d(b.id));
     await agent.applyCredential(verifier.did, url(vs), { name: b.name, birth_date: b.birth_date });
@@ -178,6 +182,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     for (const ix of [indexers.goods, indexers.food]) await agent.addIndexer(ix.ix.did, ix.url);
     ledger.mint(agent.did, b.funds, cur);
     const feed = await arbiterFeed(agent.keys);
+    unsubs.push(await agent.deals.watchLedger(ledger.did, url(ls), {}));
     buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } } });
     add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }] }, agent.keys);
   }
@@ -189,6 +194,6 @@ export async function startSimWorld(spec: WorldSpec, o: {
   return {
     spec, ledger, ledgerUrl: url(ls), indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     balance: did => ledger.balance(did, cur),
-    stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); tapConn?.close(); },
+    stop: () => { for (const u of unsubs) u(); for (const s of [...shops, ...carriers]) s.node.stopWatching(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); tapConn?.close(); },
   };
 }
