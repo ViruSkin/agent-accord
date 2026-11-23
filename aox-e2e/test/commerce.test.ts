@@ -18,10 +18,16 @@ const logs: string[] = [];
 const doBuy = (query: QueryTemplate, quantity: number, extra: Partial<Parameters<typeof buy>[1]> = {}) =>
   buy(w.agent, { query, quantity, zone: order.zone, address: order.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, policy, log: s => logs.push(s), ...extra });
 
+/** Все изменения по сделкам покупателя приходят по подписке на леджер. */
+const agentHub = new Set<(u: EscrowUpdate) => void>();
+const onAgent = (fn: (u: EscrowUpdate) => void) => { agentHub.add(fn); return () => agentHub.delete(fn); };
+let stopAgentWatch: () => void = () => {};
+
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, second: true });
+  stopAgentWatch = await w.agent.deals.watchLedger(w.ledger.did, w.ledgerUrl, { escrow: u => agentHub.forEach(fn => fn(u)) });
 });
-afterAll(() => w?.stop());
+afterAll(() => { stopAgentWatch(); w?.stop(); });
 
 describe('1. паспорта и регистрация', () => {
   test('индексаторы приняли участников с паспортами организаций', () => {
@@ -76,6 +82,7 @@ describe('3. покупка', () => {
 
   test('весовой товар: дешевле во втором магазине, но туда нет доставки — берётся первый; выплаты по факту', async () => {
     const before = { me: w.rub(w.agent.did), shop: w.rub(w.shop.node.did), carrier: w.rub(w.carrier.node.did) };
+    const shopSawLock = when(f => w.shop.node.onEscrow(f), u => u.change.kind === 'opened');
     const r = await doBuy(screws, 500);
     expect(r.ok).toBe(true);
     expect(logs.some(l => l.includes('нет доставки'))).toBe(true);
@@ -89,8 +96,8 @@ describe('3. покупка', () => {
     await expect(unseal(addr, w.shop.node.keys)).rejects.toThrow();
     expect(await unseal(addr, w.carrier.node.keys)).toEqual(order.address);
 
-    // магазин видит заблокированную оплату и исполняет
-    expect((await w.shop.node.escrow(id)).state).toBe('locked');
+    // магазин узнал о блокировке оплаты сам (событие пришло во время покупки)
+    expect((await shopSawLock).escrow.id).toBe(id);
     const goods = Math.ceil(42000 * 512 / 1000);   // 512 г по 420 ₽/кг
     await w.shop.node.fact(id, 'picked', { amount: goods, weight_g: 512 });
     await w.shop.node.fact(id, 'handed_over');
@@ -105,34 +112,41 @@ describe('3. покупка', () => {
     expect(before.me - w.rub(w.agent.did)).toBe(goods + delivery);
   });
 
-  test('покупатель молчит после «доставлено» — выплата по сроку', async () => {
+  test('покупатель молчит после «доставлено» — выплата ровно по сроку', async () => {
     const r = await doBuy(q('paint-large'), 1);
     const id = r.agreementId as HashId;
     await w.shop.node.fact(id, 'handed_over');
+    const closed = when(onAgent, u => u.escrow?.id === id && u.change.kind === 'closed');
     await w.carrier.node.fact(id, 'delivered');
-    expect((await w.agent.deals.escrow(id)).state).toBe('locked');
-    await sleep(policy.confirm_ms + 400);
-    expect((await w.agent.deals.escrow(id)).state).toBe('settled');
+    const deliveredAt = Date.now();
+    const u = await closed;                                     // событие пришло само в момент срока
+    expect(u.escrow.state).toBe('settled');
+    expect(Date.now() - deliveredAt).toBeGreaterThanOrEqual(policy.confirm_ms - 50);
   });
 
   test('спор — автоматической выплаты нет, средства ждут', async () => {
     const r = await doBuy(q('warm-bulbs-near'), 2);
     const id = r.agreementId as HashId;
+    const changes: string[] = [];
+    const off = onAgent(u => { if (u.escrow?.id === id) changes.push(u.change.kind); });
     await w.shop.node.fact(id, 'handed_over');
     await w.carrier.node.fact(id, 'delivered');
     await w.agent.deals.fact(id, 'disputed', { reason: 'не тот товар' });
-    await sleep(policy.confirm_ms + 400);
-    const e = await w.agent.deals.escrow(id);
-    expect(e.state).toBe('locked');
-    expect(e.payouts.every(p => p.paid === null)).toBe(true);
+    // проверяем ОТСУТСТВИЕ события: тесту приходится переждать срок (в самой программе ожидания нет)
+    await sleep(policy.confirm_ms + 300);
+    off();
+    expect(changes).not.toContain('payout');
+    expect(changes).not.toContain('closed');
+    expect(w.ledger.escrow(id)!.state).toBe('locked');
   });
 
   test('магазин не передал заказ в срок — полный возврат', async () => {
     const before = w.rub(w.agent.did);
+    const refunded = when(onAgent, u => u.change.kind === 'closed' && u.escrow.state === 'refunded');
     const r = await doBuy(q('text-hose'), 1);
     expect(w.rub(w.agent.did)).toBeLessThan(before);
-    await sleep(policy.handover_ms + 400);
-    expect((await w.agent.deals.escrow(r.agreementId as HashId)).state).toBe('refunded');
+    const u = await refunded;                                   // событие пришло само в момент срока
+    expect(u.escrow.id).toBe(r.agreementId as HashId);
     expect(w.rub(w.agent.did)).toBe(before);
   });
 });

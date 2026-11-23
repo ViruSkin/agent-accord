@@ -29,16 +29,14 @@ console.log(`
 
   # исполнение (id соглашения — из вывода buy):
   cd ../aox-node
-  bun run cli escrow <id> --data ../aox-e2e/data/shop
   bun run cli fact <id> picked --payload '{"amount": 149000}' --data ../aox-e2e/data/shop
   bun run cli fact <id> handed_over --data ../aox-e2e/data/shop
   bun run cli fact <id> delivered --data ../aox-e2e/data/carrier
   cd ../aox-agent
   bun run cli fact <id> received --data ../aox-e2e/data/me
-  bun run cli escrow <id> --data ../aox-e2e/data/me
 
-  # балансы:
-  cd ../aox-ledger && bun run cli balance ${w.shop.node.did} --data ../aox-e2e/data/ledger
+  # изменения оплаты и балансы приходят сами: смотрите вывод watch у покупателя;
+  # оператор леджера видит свои книги: cd ../aox-ledger && bun run cli escrows --data ../aox-e2e/data/ledger
 
 Остановка — Ctrl+C.
 `);
