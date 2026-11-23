@@ -28,7 +28,6 @@ export interface WorldOptions {
   ports?: Partial<Record<'accreditor' | 'verifier' | 'ledger' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier', number>>;
   /** Сроки оплаты (ускоренные для тестов). */
   policy?: PlanPolicy;
-  ledgerTickMs?: number;
   /** Второй индексатор и второй магазин (только у первого индексатора). */
   second?: boolean;
   /** Сколько денег выдать покупателю, в копейках. */
@@ -73,7 +72,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   // леджер
   const ledger = await Ledger.init(d('ledger'));
-  const ls = ledgerServe(ledger, P.ledger ?? 0, '127.0.0.1', o.ledgerTickMs ?? 1000); stops.push(ls);
+  const ls = ledgerServe(ledger, P.ledger ?? 0); stops.push(ls);
 
   // индексаторы товаров
   const schema = json<Json>(join(REPO('aox-indexer'), 'examples/goods-indexer/schema.json'));

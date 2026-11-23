@@ -19,7 +19,7 @@ const doBuy = (query: QueryTemplate, quantity: number, extra: Partial<Parameters
   buy(w.agent, { query, quantity, zone: order.zone, address: order.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, policy, log: s => logs.push(s), ...extra });
 
 beforeAll(async () => {
-  w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, ledgerTickMs: 100, second: true });
+  w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, second: true });
 });
 afterAll(() => w?.stop());
 
