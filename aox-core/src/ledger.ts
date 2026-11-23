@@ -26,6 +26,8 @@ export interface EscrowView {
   deposits: { role: string; party: Did; amount: number; at: string; returned: number | null }[];
   refunded: number;
   facts: { event: string; role: string; party: Did; received_at: string; data: Json }[];
+  /** Справка о закрытии (после закрытия). */
+  closure: Closure | null;
 }
 
 const call = async (ch: Channel, keys: KeyPair, ledger: Did, type: string, body: Json, expect: string) =>
@@ -64,7 +66,7 @@ export type EscrowChange =
   | { kind: 'deposit'; role: string; amount: number }
   | { kind: 'deposit_returned'; role: string; amount: number }
   | { kind: 'cancelled'; role: string }
-  | { kind: 'closed'; state: EscrowState };
+  | { kind: 'closed'; state: EscrowState; closure?: Closure };
 
 export interface EscrowUpdate { escrow: EscrowView; change: EscrowChange }
 
@@ -88,3 +90,48 @@ export function watchLedger(ledgerUrl: string, keys: KeyPair, ledger: Did, on: {
 /** Только изменения эскроу. */
 export const watchEscrows = (ledgerUrl: string, keys: KeyPair, ledger: Did, onUpdate: (u: EscrowUpdate) => void, opts: { onError?: (e: Error) => void; onClose?: () => void } = {}) =>
   watchLedger(ledgerUrl, keys, ledger, { escrow: onUpdate }, opts);
+
+// ---------- справка о закрытии сделки ----------
+import { canonicalBytes } from './canonical.ts';
+import { isDid, signBytes, verifyBytes } from './identity.ts';
+import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+
+export const CLOSURE_SIG_DOMAIN = 'aox/closure/v0\n';
+
+/**
+ * Справка леджера о закрытой сделке: кто в каких ролях, чем закончилось. Без цен и условий.
+ * shares — доля максимума, полученная ролью (в сотых долях процента: 10000 = полностью, 0 = ничего).
+ */
+export interface UnsignedClosure {
+  v: 0;
+  ledger: Did;
+  agreement: HashId;
+  roles: Record<string, Did>;
+  state: 'settled' | 'refunded';
+  disputed: boolean;
+  ruled: boolean;
+  settled_by_agreement: boolean;
+  shares: Record<string, number>;
+  closed_at: string;
+}
+export interface Closure extends UnsignedClosure { sig: string }
+
+const CLOSURE_FIELDS = ['v', 'ledger', 'agreement', 'roles', 'state', 'disputed', 'ruled', 'settled_by_agreement', 'shares', 'closed_at'] as const;
+const closureBytes = (c: UnsignedClosure) => concat(utf8(CLOSURE_SIG_DOMAIN), canonicalBytes(Object.fromEntries(CLOSURE_FIELDS.map(k => [k, c[k]]))));
+
+export function signClosure(keys: KeyPair, c: Omit<UnsignedClosure, 'v' | 'ledger'>): Closure {
+  const u: UnsignedClosure = { v: 0, ledger: keys.did, ...c };
+  return { ...u, sig: toB64u(signBytes(keys.secretKey, closureBytes(u))) };
+}
+
+/** Проверка справки: подпись леджера и (если задан) что леджер из доверенных. */
+export function verifyClosure(raw: unknown, trustedLedgers?: Did[]): { ok: true; closure: Closure } | { ok: false; errors: string[] } {
+  const c = raw as Closure;
+  if (typeof raw !== 'object' || raw === null || c.v !== 0 || !isDid(c.ledger) || typeof c.agreement !== 'string' || typeof c.roles !== 'object') return { ok: false, errors: ['справка: неверный формат'] };
+  for (const k of Object.keys(c)) if (![...CLOSURE_FIELDS, 'sig'].includes(k as never)) return { ok: false, errors: [`справка: лишнее поле ${k}`] };
+  let sig: Uint8Array;
+  try { sig = fromB64u(c.sig); } catch { return { ok: false, errors: ['справка: sig'] }; }
+  if (sig.length !== 64 || !verifyBytes(c.ledger, sig, closureBytes(c))) return { ok: false, errors: ['справка: подпись леджера не сходится'] };
+  if (trustedLedgers && !trustedLedgers.includes(c.ledger)) return { ok: false, errors: ['справка: леджер не из доверенных'] };
+  return { ok: true, closure: c };
+}

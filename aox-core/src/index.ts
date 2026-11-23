@@ -20,3 +20,4 @@ export * from './ledger.ts';
 export * from './ws.ts';
 export * from './discovery.ts';
 export * from './arbitration.ts';
+export * from './reputation.ts';
