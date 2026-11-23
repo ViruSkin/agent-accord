@@ -11,7 +11,8 @@ export interface CarrierFile { organization_claims: Record<string, Json>; disclo
 type Geo = { lat_e6: number; lon_e6: number };
 
 export async function publishCard(node: Node, indexer: Did, data: CarrierFile, schema = 'goods') {
-  const last = (await node.log.list()).filter(r => r.type === 'commerce.carrier').at(-1);
+  const sid = node.schema(indexer, schema).id;
+  const last = (await node.log.list()).filter(r => r.type === 'commerce.carrier' && r.schema === sid).at(-1);
   if (last && same(last.body, data.card)) return 0;
   await node.publish(indexer, schema, 'commerce.carrier', data.card as Json);
   return 1;

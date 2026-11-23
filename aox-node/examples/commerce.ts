@@ -146,7 +146,11 @@ export function followAccreditedArbiters(feed: TrustFeed, list: Did[]): () => vo
 }
 
 /** Какой страховщик и на каких условиях устраивает магазин (сообщается в котировке магазина). */
-export interface InsuranceChoice { insurer: Did; url: string; premium_cap: ArbiterFeeCap }
+export interface InsuranceChoice {
+  insurer: Did; url: string; premium_cap: ArbiterFeeCap;
+  /** Страховать только заказы от этой суммы (мелочь страховать невыгодно: минимальный взнос больше потолка). */
+  min_goods?: number;
+}
 
 /**
  * Проверить страховку в предложении — одинаково у всех сторон. Страховка есть, только если магазин

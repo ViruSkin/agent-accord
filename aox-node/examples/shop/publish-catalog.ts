@@ -13,10 +13,12 @@ export interface ShopFile {
   listings: Json[];
 }
 
-/** Публикует только то, что изменилось по сравнению с уже опубликованным (по ключу объекта). */
+/** Публикует только то, что изменилось по сравнению с уже опубликованным под этой схемой (по ключу объекта). */
 export async function publishCatalog(node: Node, indexer: Did, schema: string, data: ShopFile): Promise<number> {
+  const sid = node.schema(indexer, schema).id;
   const published = new Map<string, string>();
   for (const r of await node.log.list()) {
+    if (r.schema !== sid) continue;
     const b = r.body as Record<string, Json>;
     const key = r.type === 'commerce.shop' ? 'shop' : String(b?.code ?? b?.product_code ?? '');
     published.set(`${r.type} ${key}`, JSON.stringify(r.body));

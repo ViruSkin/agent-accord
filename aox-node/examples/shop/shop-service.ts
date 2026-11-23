@@ -89,7 +89,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const terms: Body = { items: lines as unknown as Json, ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, goods_total: money(total, currency!) as unknown as Json,
         goods_max_total: money(max, currency!) as unknown as Json, parcel: parcelOf(parcelLines) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json,
-        ...(opts.insurance ? { insurance: opts.insurance as unknown as Json } : {}) };
+        ...(opts.insurance && max >= (opts.insurance.min_goods ?? 0) ? { insurance: opts.insurance as unknown as Json } : {}) };
       // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
       const hold = { until: Date.now() + ttl, items: new Map([...want].map(([sku, q]) => [`${sku}@${from}`, q])) };
       holds.set(req.id, hold);
