@@ -8,3 +8,5 @@ export * from './credential.ts';
 export * from './http.ts';
 export * from './logsync.ts';
 export * from './fs.ts';
+export * from './schema.ts';
+export * from './indexing.ts';

@@ -1,0 +1,58 @@
+// Сообщения и квитанции «участник ↔ индексатор». spec: 03
+import { canonicalBytes, HASH_ID_RE } from './canonical.ts';
+import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import type { RecordId } from './record.ts';
+
+export const MT_INDEXER_SCHEMAS = 'indexer.schemas';
+export const MT_INDEXER_SCHEMA_LIST = 'indexer.schema_list';
+export const MT_INDEXER_REGISTER = 'indexer.register';
+export const MT_INDEXER_SYNC = 'indexer.sync';
+export const MT_INDEXER_RECEIPT = 'indexer.receipt';
+
+export const RECEIPT_SIG_DOMAIN = 'aox/receipt/v0\n';
+
+/** Квитанция: индексатор подтверждает, что принял журнал автора до головы head и какие записи взял. */
+export interface UnsignedReceipt {
+  v: 0;
+  indexer: Did;
+  author: Did;
+  seq: number;          // seq головы журнала автора, до которой индексатор дочитал
+  head: RecordId;       // id этой головы
+  accepted: RecordId[]; // записи этой порции, принятые по схеме
+  rejected: { id: RecordId; errors: string[] }[];
+  accepted_at: string;
+}
+export interface Receipt extends UnsignedReceipt { sig: string }
+
+const FIELDS = ['v', 'indexer', 'author', 'seq', 'head', 'accepted', 'rejected', 'accepted_at'] as const;
+
+export function receiptSigningBytes(r: UnsignedReceipt): Uint8Array {
+  const u: Record<string, unknown> = {};
+  for (const k of FIELDS) u[k] = r[k];
+  return concat(utf8(RECEIPT_SIG_DOMAIN), canonicalBytes(u));
+}
+
+export function signReceipt(indexer: KeyPair, r: Omit<UnsignedReceipt, 'v' | 'indexer'>): Receipt {
+  const u: UnsignedReceipt = { v: 0, indexer: indexer.did, ...r };
+  return { ...u, sig: toB64u(signBytes(indexer.secretKey, receiptSigningBytes(u))) };
+}
+
+export function verifyReceipt(raw: unknown): { ok: true; receipt: Receipt } | { ok: false; errors: string[] } {
+  const r = raw as Receipt;
+  const e: string[] = [];
+  if (typeof raw !== 'object' || raw === null) return { ok: false, errors: ['квитанция — объект'] };
+  for (const k of Object.keys(r)) if (![...FIELDS, 'sig'].includes(k as never)) e.push(`${k}: лишнее поле`);
+  if (r.v !== 0) e.push('v: 0');
+  if (!isDid(r.indexer) || !isDid(r.author)) e.push('indexer, author: did');
+  if (!Number.isSafeInteger(r.seq) || r.seq < 0) e.push('seq: целое ≥ 0');
+  if (typeof r.head !== 'string' || !HASH_ID_RE.test(r.head)) e.push('head: id записи');
+  if (!Array.isArray(r.accepted) || !r.accepted.every(x => typeof x === 'string' && HASH_ID_RE.test(x))) e.push('accepted: список id');
+  if (!Array.isArray(r.rejected)) e.push('rejected: список');
+  if (typeof r.accepted_at !== 'string' || Number.isNaN(Date.parse(r.accepted_at))) e.push('accepted_at: время');
+  if (e.length) return { ok: false, errors: e };
+  let sig: Uint8Array;
+  try { sig = fromB64u(r.sig); } catch { return { ok: false, errors: ['sig: base64url'] }; }
+  if (sig.length !== 64 || !verifyBytes(r.indexer, sig, receiptSigningBytes(r))) return { ok: false, errors: ['sig: подпись не сходится'] };
+  return { ok: true, receipt: r };
+}
