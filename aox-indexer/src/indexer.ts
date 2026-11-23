@@ -26,7 +26,7 @@ export interface Participant {
   did: Did;
   url: string;
   claims: Record<string, Json>;
-  credential: { id: string; issuer: Did; expires_at: string } | null;
+  credential: { id: string; issuer: Did; expires_at: string; revoked?: boolean } | null;
   head: LogHead | null;
   registered_at: string;
   synced_at: string | null;
@@ -138,6 +138,24 @@ export class Indexer {
     return view;
   }
 
+  /**
+   * Перепроверить паспорта зарегистрированных участников: отозванные помечаются, и такие
+   * участники пропадают из поиска. Вызывать периодически и перед важными решениями.
+   */
+  async recheckCredentials(): Promise<{ revoked: Did[] }> {
+    if (!this.config.require_credential) return { revoked: [] };
+    const view = await this.trustView();
+    const revoked: Did[] = [];
+    for (const p of this.participants()) {
+      if (!p.credential || p.credential.revoked) continue;
+      if (view.isCredentialRevoked(p.credential.issuer, p.credential.id)) {
+        this.saveParticipant({ ...p, credential: { ...p.credential, revoked: true } });
+        revoked.push(p.did);
+      }
+    }
+    return { revoked };
+  }
+
   /** Регистрация: проверить паспорт, запомнить участника, забрать его журнал. */
   async register(from: Did, body: unknown): Promise<Receipt> {
     const b = (body ?? {}) as { url?: unknown; credential?: unknown; disclosures?: unknown };
@@ -163,7 +181,7 @@ export class Indexer {
   async sync(did: Did): Promise<Receipt> {
     const p = this.participant(did);
     if (!p) throw new AoxError('not_found', 'участник не зарегистрирован');
-    if (p.credential && Date.parse(p.credential.expires_at) <= Date.now()) throw new AoxError('forbidden', 'паспорт участника просрочен — нужна повторная регистрация');
+    if (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now())) throw new AoxError('forbidden', 'паспорт участника отозван или просрочен — нужна повторная регистрация');
     let fetched: { records: SignedRecord[]; head: LogHead | null };
     try { fetched = await fetchLog(this.channel(p.url), this.keys, did, p.head ?? undefined); }
     catch (e) { throw new AoxError('chain_mismatch', (e as Error).message); }
@@ -203,7 +221,7 @@ export class Indexer {
     const found: (SearchItem & { seq: number })[] = [];
     const context = new Map<Did, SignedRecord[]>();
     for (const p of this.participants()) {
-      if (p.credential && Date.parse(p.credential.expires_at) <= Date.now()) continue;   // просроченный паспорт — не показываем
+      if (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now())) continue;   // отозванный или просроченный паспорт — не показываем
       const cur = this.current(p.did).filter(c => c.schema === q.schema);
       const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
       const dist = authorDistance(schema, q, cur.map(c => c.record));

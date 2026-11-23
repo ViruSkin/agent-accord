@@ -31,7 +31,7 @@ await stateLog.append({ type: RT.accreditation, body: { verifier: verifier.did, 
 const stateSrv = serveLog(state, stateLog);
 
 const ix = await Indexer.init(dir, [schema], { accreditors: { [state.did]: url(stateSrv) }, required_claims: ['organization', 'legal_name'] });
-const ixSrv = startServer(ix, 0); servers.push(ixSrv);
+const ixSrv = startServer(ix, 0, '127.0.0.1', 0); servers.push(ixSrv);
 const ixCh = new HttpChannel(url(ixSrv));
 const schemaId = (await ix.schemas())[0]!.id;
 
@@ -146,5 +146,20 @@ describe('поиск', () => {
   test('неверный запрос — ошибка', async () => {
     const k = generateKeyPair();
     await expect(request(ixCh, k, createEnvelope(k, { to: ix.did, type: MT_INDEXER_SEARCH, body: { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'code', op: 'eq', value: 'X' }] } as never }))).rejects.toThrow(/bad_request/);
+  });
+});
+
+describe('перепроверка паспортов', () => {
+  test('паспорт отозван после регистрации — участник пропадает из поиска', async () => {
+    const n = await makeNode();
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'R', size: 7 } });
+    await register(n);
+    const q: SearchQuery = { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 7, max: 7 }] };
+    const found = async () => (await ix.search(q)).response.items.filter(i => i.author === n.k.did).length;
+    expect(await found()).toBe(1);
+    await verLog.append({ type: RT.credentialRevoke, body: { credential: n.credential.id, reason: 'test' } });
+    expect((await ix.recheckCredentials()).revoked).toEqual([n.k.did]);
+    expect(await found()).toBe(0);
+    await expect(request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }))).rejects.toThrow(/отозван/);
   });
 });
