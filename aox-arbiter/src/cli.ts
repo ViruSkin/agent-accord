@@ -11,6 +11,9 @@ const HELP = `aox-arbiter — арбитр AOX
   init [--public-url http://127.0.0.1:7800] [--name <название>] [--percent 2 --min 10000 --max 200000 --currency RUB]
                                            тариф: процент от суммы сделки, не меньше min и не больше max
                                            (в минимальных единицах); платит проигравший
+  apply-accreditation --accreditor <did>=<url> --ledger <did>=<url> --stake <сумма> [--currency RUB] --name <название>
+                                           депозит в леджере в пользу аккредитора и заявка на аккредитацию
+  accreditation-wait                       дождаться решения аккредитора (придёт само)
   serve [--port 7800] [--host 127.0.0.1]   согласие быть арбитром, приём заявлений и доказательств
   cases                                    дела
   show <id-сделки>                         дело и сделка целиком: условия, факты, заявления, доказательства
@@ -21,11 +24,19 @@ const HELP = `aox-arbiter — арбитр AOX
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' },
-  pay: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, percent: { type: 'string' }, min: { type: 'string' }, max: { type: 'string' }, currency: { type: 'string' } } });
+  pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, percent: { type: 'string' }, min: { type: 'string' }, max: { type: 'string' }, currency: { type: 'string' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
     case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.percent ? { tariff: { bp: Math.round(Number(o.percent) * 100), min: Number(o.min ?? 0), max: Number(o.max ?? 0), currency: o.currency ?? 'RUB' } } : {}) })).did}`); break;
+    case 'apply-accreditation': {
+      const pair = (s: string | undefined, what: string) => { if (!s?.includes('=')) throw new Error(what); return { did: s.slice(0, s.indexOf('=')) as never, url: s.slice(s.indexOf('=') + 1) }; };
+      const acc = pair(o.accreditor, '--accreditor <did>=<url>'), led = pair(o.ledger, '--ledger <did>=<url>');
+      const st = await (await Arbiter.open(dir)).applyForAccreditation({ accreditor: acc.did, url: acc.url, ledger: led, stake: Number(o.stake ?? 0), currency: o.currency ?? 'RUB', name: o.name ?? 'Арбитр' });
+      console.log(`заявка подана: ${st.application_id}; депозит ${st.stake.amount} ${st.stake.currency} заблокирован`);
+      process.exit(0);
+    }
+    case 'accreditation-wait': { console.log('жду решения аккредитора…'); console.log(`решение: ${await (await Arbiter.open(dir)).awaitAccreditation()}`); process.exit(0); }
     case 'serve': {
       const a = await Arbiter.open(dir);
       const s = startServer(a, Number(o.port ?? 7800), o.host ?? '127.0.0.1');

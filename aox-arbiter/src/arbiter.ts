@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   replyTo, AoxError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
-  tariffFee, type ArbiterTariff,
+  tariffFee, lockStake, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff, type StakeReceipt,
   type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type EscrowPlan, type Cond, type Offer, type ArbiterCase, type EscrowUpdate,
 } from 'aox-core';
 import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
@@ -52,6 +52,45 @@ export class Arbiter {
   }
   get did(): Did { return this.node.did; }
   get casesDir() { return join(this.node.dir, 'cases'); }
+
+  // ---------- аккредитация ----------
+
+  accreditation(): { accreditor: Did; url: string; application_id: string; status: string; stake: StakeReceipt } | null {
+    const p = join(this.node.dir, 'accreditation.json');
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
+  }
+
+  /** Заявка аккредитору: депозит в леджере в его пользу (расписка) и заявка с адресом арбитра. */
+  async applyForAccreditation(input: { accreditor: Did; url: string; ledger: { did: Did; url: string }; stake: number; currency: string; name: string }) {
+    const pub = this.node.config().public_url;
+    if (!pub) throw new Error('не задан public_url арбитра');
+    const stake = await lockStake(new HttpChannel(input.ledger.url), this.node.keys, input.ledger.did, { beneficiary: input.accreditor, amount: input.stake, currency: input.currency, purpose: 'arbiter accreditation' });
+    const res = await request(new HttpChannel(input.url), this.node.keys, createEnvelope(this.node.keys, { to: input.accreditor, type: 'accreditor.apply',
+      body: { role: 'arbiter', name: input.name, url: pub, stake } as unknown as Json }), 'accreditor.application');
+    const b = res.body as { id: string; status: string };
+    const st = { accreditor: input.accreditor, url: input.url, application_id: b.id, status: b.status, stake };
+    writeFileSync(join(this.node.dir, 'accreditation.json'), JSON.stringify(st, null, 2) + '\n');
+    return st;
+  }
+
+  /** Дождаться решения аккредитора — приходит само (accreditor.watch). */
+  awaitAccreditation(): Promise<string> {
+    const cur = this.accreditation();
+    if (!cur) return Promise.reject(new Error('заявка не подавалась'));
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const sub = subscribeStream(cur.url, this.node.keys, cur.accreditor, 'accreditor.watch', { id: cur.application_id }, {
+        onEvent: env => {
+          const s = (env.body as { status: string }).status;
+          if (s === 'pending') return;
+          writeFileSync(join(this.node.dir, 'accreditation.json'), JSON.stringify({ ...cur, status: s }, null, 2) + '\n');
+          done = true; sub.close(); resolve(s);
+        },
+        onError: e => { if (!done) reject(e); },
+        onClose: () => { if (!done) reject(new Error('соединение закрыто до решения')); },
+      });
+    });
+  }
 
   // ---------- дела ----------
 
