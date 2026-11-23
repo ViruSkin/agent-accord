@@ -1,0 +1,172 @@
+// Фреймворк агента человека: паспорт, индексаторы, поиск с проверкой, сравнение индексаторов. spec: 03, 09
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  createKeyFile, loadKeyFile, HttpChannel, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
+  applyForCredential, credentialStatus, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
+  type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
+  type IndexerSchema, type Channel, type Credential, type Disclosure,
+} from 'aox-core';
+
+export interface IndexerEntry { did: Did; url: string; schemas: IndexerSchema[]; added_at: string }
+
+/** Запрос без привязки к конкретному индексатору: схема указывается по имени. */
+export type QueryTemplate = Omit<SearchQuery, 'schema' | 'v'> & { v?: 0; schema: string };
+
+export interface Hit extends VerifiedHit { indexer: Did; schema: IndexerSchema }
+
+export interface SearchOutcome {
+  indexer: Did;
+  query: SearchQuery;
+  total: number;
+  hits: Hit[];
+  /** Ошибки проверки ответа: индексатор ответил неправильно — ответу не доверяем. */
+  errors: string[];
+}
+
+export interface PersonCredentialState {
+  verifier: Did; verifier_url: string; application_id: string; status: string;
+  credential: Credential | null; disclosures: Disclosure[] | null;
+}
+
+export type ChannelFactory = (url: string) => Channel;
+const fileOf = (did: Did) => did.slice('did:key:'.length);
+
+export class Agent {
+  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory) {}
+
+  static paths(dir: string) {
+    return { keys: join(dir, 'keys.json'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json') };
+  }
+  static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys); return Agent.open(dir); }
+  static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Agent> {
+    const p = Agent.paths(dir);
+    const keys = loadKeyFile(p.keys);
+    for (const d of [p.indexers, p.evidence]) mkdirSync(d, { recursive: true });
+    return new Agent(dir, keys, channel);
+  }
+  get did(): Did { return this.keys.did; }
+
+  // ---------- паспорт человека ----------
+
+  credentialState(): PersonCredentialState | null {
+    const p = Agent.paths(this.dir).credential;
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as PersonCredentialState : null;
+  }
+  private saveCredential(s: PersonCredentialState) { writeFileSync(Agent.paths(this.dir).credential, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 }); }
+
+  async applyCredential(verifier: Did, url: string, claims: Record<string, Json>): Promise<PersonCredentialState> {
+    const a = await applyForCredential(this.channel(url), this.keys, verifier, { kind: 'person', claims });
+    const s: PersonCredentialState = { verifier, verifier_url: url, application_id: a.id, status: a.status, credential: null, disclosures: null };
+    this.saveCredential(s);
+    return s;
+  }
+  async fetchCredential(): Promise<PersonCredentialState> {
+    const cur = this.credentialState();
+    if (!cur) throw new Error('заявка на паспорт не подавалась');
+    const a = await credentialStatus(this.channel(cur.verifier_url), this.keys, cur.verifier, cur.application_id);
+    const s: PersonCredentialState = { ...cur, status: a.status, credential: a.credential ?? cur.credential, disclosures: a.disclosures ?? cur.disclosures };
+    this.saveCredential(s);
+    return s;
+  }
+
+  // ---------- индексаторы ----------
+
+  private iPath(did: Did) { return join(Agent.paths(this.dir).indexers, `${fileOf(did)}.json`); }
+  indexers(): IndexerEntry[] {
+    const d = Agent.paths(this.dir).indexers;
+    return readdirSync(d).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(d, f), 'utf8')) as IndexerEntry);
+  }
+  indexer(did: Did): IndexerEntry {
+    if (!existsSync(this.iPath(did))) throw new Error(`индексатор ${did} не добавлен`);
+    return JSON.parse(readFileSync(this.iPath(did), 'utf8')) as IndexerEntry;
+  }
+  /** Добавить индексатор (или обновить его схемы). */
+  async addIndexer(did: Did, url: string): Promise<IndexerEntry> {
+    const e: IndexerEntry = { did, url, schemas: await fetchIndexerSchemas(this.channel(url), this.keys, did), added_at: new Date().toISOString() };
+    writeFileSync(this.iPath(did), JSON.stringify(e, null, 2) + '\n');
+    return e;
+  }
+
+  /** Схема индексатора по id или имени (последняя версия). */
+  schema(indexer: Did, ref: string): IndexerSchema | null {
+    const list = this.indexer(indexer).schemas;
+    return list.find(s => s.id === ref) ?? list.filter(s => s.name === ref).at(-1) ?? null;
+  }
+
+  /** Превратить шаблон в запрос к конкретному индексатору. null — у индексатора нет такой схемы. */
+  bind(indexer: Did, t: QueryTemplate): { query: SearchQuery; schema: IndexerSchema } | null {
+    const schema = this.schema(indexer, t.schema);
+    if (!schema) return null;
+    const query = { ...t, v: 0, schema: schema.id } as SearchQuery;
+    const e = queryErrors(schema.body, query);
+    if (e.length) throw new Error(`запрос не подходит под схему ${schema.name} индексатора ${indexer}: ${e.join('; ')}`);
+    return { query, schema };
+  }
+
+  // ---------- поиск ----------
+
+  /** Поиск у одного индексатора. Ответ проверяется целиком; подписанный ответ сохраняется как доказательство. */
+  async search(indexer: Did, query: SearchQuery, schema: IndexerSchema): Promise<SearchOutcome> {
+    const ix = this.indexer(indexer);
+    const res = await request(this.channel(ix.url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_SEARCH, body: query as unknown as Json }), MT_INDEXER_RESULTS);
+    const v = verifySearchResults(res.body, { indexer, query, schema: schema.body });
+    if (!v.ok) return { indexer, query, total: 0, hits: [], errors: v.errors };
+    this.saveEvidence(v.response, query);
+    return { indexer, query, total: v.response.total, hits: v.hits.map(h => ({ ...h, indexer, schema })), errors: [] };
+  }
+
+  /** Все страницы выдачи. */
+  async searchAllPages(indexer: Did, query: SearchQuery, schema: IndexerSchema, maxPages = 20): Promise<SearchOutcome> {
+    const out: SearchOutcome = { indexer, query, total: 0, hits: [], errors: [] };
+    let offset = query.offset ?? 0;
+    for (let i = 0; i < maxPages; i++) {
+      const page = await this.search(indexer, { ...query, offset }, schema);
+      out.total = page.total; out.hits.push(...page.hits); out.errors.push(...page.errors);
+      if (page.errors.length || out.hits.length >= page.total || page.hits.length === 0) break;
+      offset += page.hits.length;
+    }
+    return out;
+  }
+
+  /** Поиск по шаблону у всех добавленных индексаторов, где есть такая схема. Совпадающие записи объединяются. */
+  async searchEverywhere(t: QueryTemplate): Promise<{ outcomes: SearchOutcome[]; hits: Hit[] }> {
+    const outcomes: SearchOutcome[] = [];
+    for (const ix of this.indexers()) {
+      const b = this.bind(ix.did, t);
+      if (!b) continue;
+      try { outcomes.push(await this.searchAllPages(ix.did, b.query, b.schema)); }
+      catch (e) { outcomes.push({ indexer: ix.did, query: b.query, total: 0, hits: [], errors: [(e as Error).message] }); }
+    }
+    const seen = new Map<string, Hit>();
+    for (const o of outcomes) for (const h of o.hits) { const k = `${h.id} ${h.variants.join(',')}`; if (!seen.has(k)) seen.set(k, h); }
+    return { outcomes, hits: [...seen.values()] };
+  }
+
+  /**
+   * Сравнить выдачи индексаторов с одной и той же схемой: что один показал, а другой нет.
+   * Это сигнал о неполноте одного из них (или о разной свежести копий).
+   */
+  static compare(outcomes: SearchOutcome[]): { indexer: Did; missing: RecordId[] }[] {
+    const bySchema = new Map<RecordId, SearchOutcome[]>();
+    for (const o of outcomes) if (!o.errors.length) { const l = bySchema.get(o.query.schema) ?? []; l.push(o); bySchema.set(o.query.schema, l); }
+    const report: { indexer: Did; missing: RecordId[] }[] = [];
+    for (const group of bySchema.values()) {
+      if (group.length < 2) continue;
+      const all = new Set(group.flatMap(o => o.hits.map(h => h.id)));
+      for (const o of group) {
+        const mine = new Set(o.hits.map(h => h.id));
+        const missing = [...all].filter(id => !mine.has(id));
+        if (missing.length) report.push({ indexer: o.indexer, missing });
+      }
+    }
+    return report;
+  }
+
+  private saveEvidence(r: SearchResponse, q: SearchQuery) {
+    const name = `${r.at.replace(/[:.]/g, '-')}-${toHex(new TextEncoder().encode(queryHash(q))).slice(-12)}.json`;
+    writeFileSync(join(Agent.paths(this.dir).evidence, name), JSON.stringify({ query: q, response: r }, null, 2) + '\n');
+  }
+}
+
+export type { SchemaBody };
