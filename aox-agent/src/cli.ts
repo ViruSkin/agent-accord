@@ -20,7 +20,6 @@ const HELP = `aox-agent — агент человека
   deals                                         соглашения
   fund <id>                                     заблокировать оплату по соглашению
   fact <id> <событие> [--payload <json>]        сообщить факт (например, received или disputed)
-  escrow <id>                                   состояние оплаты
   watch                                         показывать изменения оплаты и факты по сделкам сразу (Ctrl+C — выход)
 `;
 
@@ -74,7 +73,6 @@ try {
       console.log('слежу за сделками…');
       break;
     }
-    case 'escrow': console.log(JSON.stringify(await (await Agent.open(dir)).deals.escrow(need(arg, 'id') as never), null, 2)); break;
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);
   }
 } catch (e) {
