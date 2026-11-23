@@ -71,7 +71,14 @@
               "location": "wh-1",
               "quantity": 300
             }
-          ]
+          ],
+          "package": {
+            "weight_g": 60,
+            "length_mm": 60,
+            "width_mm": 60,
+            "height_mm": 110,
+            "fragile": true
+          }
         },
         {
           "sku": "lamp-e27-9w-4000",
@@ -87,9 +94,20 @@
               "location": "wh-1",
               "quantity": 120
             }
-          ]
+          ],
+          "package": {
+            "weight_g": 60,
+            "length_mm": 60,
+            "width_mm": 60,
+            "height_mm": 110,
+            "fragile": true
+          }
         }
-      ]
+      ],
+      "specs": {
+        "socket": "e27",
+        "power_w": 9
+      }
     },
     {
       "product_code": "paint-int-white",
@@ -116,7 +134,13 @@
               "location": "store-1",
               "quantity": 12
             }
-          ]
+          ],
+          "package": {
+            "weight_g": 1200,
+            "length_mm": 110,
+            "width_mm": 110,
+            "height_mm": 120
+          }
         },
         {
           "sku": "paint-int-white-2.5",
@@ -137,9 +161,18 @@
               "location": "wh-1",
               "quantity": 60
             }
-          ]
+          ],
+          "package": {
+            "weight_g": 3300,
+            "length_mm": 160,
+            "width_mm": 160,
+            "height_mm": 190
+          }
         }
-      ]
+      ],
+      "specs": {
+        "finish": "matte"
+      }
     },
     {
       "product_code": "screws-wood-4x40",
@@ -165,7 +198,13 @@
               "location": "wh-1",
               "quantity": 25000
             }
-          ]
+          ],
+          "package": {
+            "weight_g": 1000,
+            "length_mm": 150,
+            "width_mm": 100,
+            "height_mm": 50
+          }
         }
       ]
     },
@@ -175,9 +214,6 @@
       "brand": "Полив",
       "category": "garden.hoses",
       "sale_unit": "piece",
-      "delivery_constraints": {
-        "fragile": false
-      },
       "variants": [
         {
           "sku": "hose-12-15m",
@@ -193,7 +229,13 @@
               "location": "wh-1",
               "quantity": 8
             }
-          ]
+          ],
+          "package": {
+            "weight_g": 2200,
+            "length_mm": 350,
+            "width_mm": 350,
+            "height_mm": 80
+          }
         },
         {
           "sku": "hose-12-25m",
@@ -209,7 +251,13 @@
               "location": "wh-1",
               "quantity": 0
             }
-          ]
+          ],
+          "package": {
+            "weight_g": 3500,
+            "length_mm": 400,
+            "width_mm": 400,
+            "height_mm": 100
+          }
         }
       ]
     }

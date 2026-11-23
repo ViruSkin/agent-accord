@@ -32,7 +32,14 @@
       "amount": 2500,
       "currency": "RUB"
     },
-    "speed_kmh": 25
+    "speed_kmh": 25,
+    "per_kg": {
+      "amount": 1000,
+      "currency": "RUB"
+    },
+    "max_weight_g": 30000,
+    "max_side_mm": 1200,
+    "fragile": true
   },
   "address_required": [
     "street",

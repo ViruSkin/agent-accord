@@ -1,7 +1,7 @@
 // Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса.
 import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, checkInsurance, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, checkInsurance, checkParcel, type Parcel, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
 import type { EscrowPlan, ArbiterFeeCap } from 'aox-core';
 import { depositBond } from '../shop/shop-service.ts';
 
@@ -18,20 +18,30 @@ export async function publishCard(node: Node, indexer: Did, data: CarrierFile, s
 }
 
 export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOptions): DealBehavior {
-  const card = data.card as unknown as { zone: { center: Geo; radius_m: number }; base_price: Money; per_km: Money; speed_kmh: number; services: string[] };
+  const card = data.card as unknown as { zone: { center: Geo; radius_m: number }; base_price: Money; per_km: Money; per_kg?: Money; speed_kmh: number; services: string[];
+    storage?: string[]; max_weight_g: number; max_side_mm: number; fragile?: boolean };
   return {
     async quote(req) {
-      const b = req.body as { from?: Geo; to?: Geo; service?: string };
-      if (!b?.from || !b?.to) throw new AoxError('bad_request', '{ from: geo, to: geo, service? }');
+      const b = req.body as { from?: Geo; to?: Geo; service?: string; parcel?: Parcel };
+      if (!b?.from || !b?.to || !b.parcel) throw new AoxError('bad_request', '{ from: geo, to: geo, parcel, service? } — посылку считает магазин в своей котировке');
+      const p = b.parcel;
+      if (![p.weight_g, p.volume_cm3, p.max_side_mm].every(n => Number.isSafeInteger(n) && n > 0)) throw new AoxError('bad_request', 'parcel: вес, объём, сторона — целые > 0');
+      // что можем везти: вес, габарит, хрупкое, хранение
+      if (p.weight_g > card.max_weight_g) throw new AoxError('cannot_carry', `тяжелее ${card.max_weight_g / 1000} кг`);
+      if (p.max_side_mm > card.max_side_mm) throw new AoxError('cannot_carry', `сторона больше ${card.max_side_mm} мм`);
+      if (p.fragile && !card.fragile) throw new AoxError('cannot_carry', 'хрупкое не возим');
+      if (p.storage !== 'ambient' && !(card.storage ?? ['ambient']).includes(p.storage)) throw new AoxError('cannot_carry', `нет режима ${p.storage}`);
       for (const [p, name] of [[b.from, 'откуда'], [b.to, 'куда']] as const)
         if (distanceM(card.zone.center, p) > card.zone.radius_m) throw new AoxError('out_of_zone', `точка «${name}» вне зоны обслуживания`);
       const service = b.service ?? 'standard';
       if (!card.services.includes(service)) throw new AoxError('bad_request', `нет услуги ${service}`);
       const d = distanceM(b.from, b.to);
       const km = Math.ceil(d / 1000);
-      const price = card.base_price.amount + card.per_km.amount * km * (service === 'express' ? 2 : 1);
+      // цена: подача + километры (срочная — вдвое) + каждый начатый килограмм
+      const price = card.base_price.amount + card.per_km.amount * km * (service === 'express' ? 2 : 1) + (card.per_kg?.amount ?? 0) * Math.ceil(p.weight_g / 1000);
       const eta = Math.max(1, Math.ceil((service === 'express' ? 1 : 3) + km / card.speed_kmh));
-      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, address_required: data.address_required,
+      if (p.max_hours && eta > p.max_hours) throw new AoxError('cannot_carry', `не успеем за ${p.max_hours} ч (нужно ${eta} ч)`);
+      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, parcel: p as unknown as Json, address_required: data.address_required,
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json } };
     },
     escrow(u) {
@@ -46,6 +56,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       const q = ctx.myQuotes.find(x => x.id === t.carrier_quote);
       if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
       const qt = q.terms as Body, del = t.delivery as Body;
+      checkParcel(offer);
       if (!same(del?.price, qt.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AoxError('forbidden', 'условия доставки не совпадают с котировкой');
       const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
       const plan = t.payment as unknown as EscrowPlan;

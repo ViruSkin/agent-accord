@@ -1,7 +1,7 @@
 // Пример: поведение магазина в сделках (котировки, резерв, согласие). Профиль commerce/v0.
 import { AoxError, type Json, type Quote, type Offer } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, checkInsurance, depositFor, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type Insurance, type InsuranceChoice } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, checkInsurance, depositFor, parcelOf, checkParcel, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type Insurance, type InsuranceChoice } from '../commerce.ts';
 import type { Did, EscrowPlan, EscrowUpdate, ArbiterFeeCap } from 'aox-core';
 
 export interface ShopOptions {
@@ -20,8 +20,8 @@ export interface ShopOptions {
 
 const QUOTE_TTL_MS = 10 * 60_000;
 
-interface Variant { sku: string; price: Money; quantity?: number; stock?: { location: string; quantity: number }[] }
-interface Listing { product_code: string; title: string; sale_unit: 'piece' | 'packed' | 'weight'; measure?: { unit: string; tolerance_pct?: number }; variants: Variant[] }
+interface Variant { sku: string; price: Money; quantity?: number; stock?: { location: string; quantity: number }[]; package?: Package }
+interface Listing { product_code: string; title: string; sale_unit: 'piece' | 'packed' | 'weight'; measure?: { unit: string; tolerance_pct?: number }; delivery_constraints?: { max_hours?: number }; variants: Variant[] }
 interface Location { code: string; name: string; geo: { lat_e6: number; lon_e6: number } }
 
 /** Действующие позиции и точки магазина — из его собственного журнала (последняя запись по ключу). */
@@ -56,6 +56,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const lines: Body[] = [];
       let currency: string | null = null, total = 0, max = 0;
       const want = new Map<string, number>();
+      const parcelLines: Parameters<typeof parcelOf>[0] = [];
       for (const it of b.items) {
         const l = listings.get(it.product_code);
         const v = l?.variants.find(x => x.sku === it.sku);
@@ -71,6 +72,9 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         lines.push({ product_code: l.product_code, sku: v.sku, title: l.title, sale_unit: l.sale_unit, quantity: it.quantity,
           unit_price: v.price as unknown as Json, total: money(line, currency) as unknown as Json, max_total: money(lineMax, currency) as unknown as Json });
         want.set(v.sku, it.quantity);
+        // посылка: для весовых упаковка — на 1000 единиц меры (кг), с допуском
+        if (!v.package) throw new AoxError('bad_request', `у ${v.sku} не указана упаковка — посчитать доставку нельзя`);
+        parcelLines.push({ pkg: v.package, units: l.sale_unit === 'weight' ? it.quantity * (100 + tol) / 100 / 1000 : it.quantity, ...(l.delivery_constraints?.max_hours ? { max_hours: l.delivery_constraints.max_hours } : {}) });
       }
       // точка отгрузки: указанная или первая, где хватает всего
       const candidates = b.ship_from ? [b.ship_from] : [...locations.keys()];
@@ -83,7 +87,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const loc = locations.get(from)!;
       const ttl = QUOTE_TTL_MS;
       const terms: Body = { items: lines as unknown as Json, ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, goods_total: money(total, currency!) as unknown as Json,
-        goods_max_total: money(max, currency!) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
+        goods_max_total: money(max, currency!) as unknown as Json, parcel: parcelOf(parcelLines) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json,
         ...(opts.insurance ? { insurance: opts.insurance as unknown as Json } : {}) };
       // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
@@ -101,6 +105,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       if (!same(t.items, qt.items) || !same(t.goods_max_total, qt.goods_max_total) || !same((t.delivery as Body | undefined)?.from, qt.ship_from))
         throw new AoxError('forbidden', 'условия не совпадают с нашей котировкой');
       if (!offer.roles.carrier) throw new AoxError('forbidden', 'нужна служба доставки');
+      checkParcel(offer);
       const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
       checkPlan(t, qt, opts, fee, checkInsurance(offer, fee));
     },

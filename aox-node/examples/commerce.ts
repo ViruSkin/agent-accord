@@ -181,3 +181,38 @@ export function depositFor(plan: EscrowPlan, role: string): number {
   const bond = role === 'seller' || role === 'carrier' ? fee : 0;
   return bond + plan.payouts.filter(p => p.from_deposit === role).reduce((s, p) => s + p.cap, 0);
 }
+
+// ---------- посылка ----------
+
+/** Упаковка единицы продажи (для весовых — на 1000 единиц меры). */
+export interface Package { weight_g: number; length_mm: number; width_mm: number; height_mm: number; fragile?: boolean; storage?: Storage }
+export type Storage = 'ambient' | 'cold' | 'frozen';
+/** Посылка заказа: её считает магазин, по ней перевозчик называет цену или отказывает. */
+export interface Parcel { weight_g: number; volume_cm3: number; max_side_mm: number; fragile: boolean; storage: Storage; max_hours: number | null }
+const STORAGE_RANK: Storage[] = ['ambient', 'cold', 'frozen'];
+
+/**
+ * Посылка из строк заказа: вес и объём складываются, наибольшая сторона — самая длинная у
+ * предметов, хрупкая — если хрупкое хоть что-то, хранение — самое строгое, срок — самый короткий.
+ * units — сколько упаковок: для штучных и фасованных — количество, для весовых — кг с допуском.
+ */
+export function parcelOf(lines: { pkg: Package; units: number; max_hours?: number }[]): Parcel {
+  let weight = 0, volume = 0, side = 0, fragile = false, storage: Storage = 'ambient', hours: number | null = null;
+  for (const { pkg, units, max_hours } of lines) {
+    weight += Math.ceil(pkg.weight_g * units);
+    volume += Math.ceil(pkg.length_mm * pkg.width_mm * pkg.height_mm * units / 1000);
+    side = Math.max(side, pkg.length_mm, pkg.width_mm, pkg.height_mm);
+    fragile ||= !!pkg.fragile;
+    if (pkg.storage && STORAGE_RANK.indexOf(pkg.storage) > STORAGE_RANK.indexOf(storage)) storage = pkg.storage;
+    if (max_hours) hours = hours === null ? max_hours : Math.min(hours, max_hours);
+  }
+  return { weight_g: weight, volume_cm3: volume, max_side_mm: side, fragile, storage, max_hours: hours };
+}
+
+/** Перевозчик в предложении везёт ту посылку, которую посчитал магазин. Проверяют и магазин, и перевозчик. */
+export function checkParcel(offer: Offer): void {
+  const t = offer.terms as Body;
+  const sq = offer.quotes.find(q => q.id === t.seller_quote), cq = offer.quotes.find(q => q.id === t.carrier_quote);
+  if (!sq || !cq) throw new AoxError('forbidden', 'нет котировок магазина и доставки');
+  if (!same((sq.terms as Body).parcel, (cq.terms as Body).parcel)) throw new AoxError('forbidden', 'перевозчик считал другую посылку, не ту, что магазин');
+}
