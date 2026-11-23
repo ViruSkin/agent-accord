@@ -32,7 +32,9 @@ export function commerceTools(o: CommerceOptions) {
       const pq = await quotePurchase(gw.agent, { hit, variant, quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}) });
       const s = pq.summary;
       const details = { item: s.title, sku: s.sku, quantity: s.quantity, ship_from: s.ship_from, goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
-        arbiter: s.arbiter, arbiter_fee_if_dispute: s.arbiter_fee } as unknown as Json;
+        arbiter: s.arbiter, arbiter_fee_if_dispute: s.arbiter_fee,
+        // груз застрахован магазином: покупатель за это не платит; если груз потеряют, магазину заплатит страховщик
+        cargo_insured_by_seller: s.insured } as unknown as Json;
       const c = gw.requestConfirmation(`Оплатить: ${s.title} × ${s.quantity}, до ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
         const r = await executePurchase(gw.agent, pq, { address: gw.owner().address!, zone: owner.zone!, ledger: o.ledger, ...(o.policy ? { policy: o.policy } : {}) });
         return r as unknown as Json;
