@@ -7,7 +7,8 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "demo": "bun src/demo.ts"
+    "demo": "bun src/demo.ts",
+    "local": "bun src/local.ts"
   },
   "devDependencies": {
     "@a2a-js/sdk": "^1.3.0",
