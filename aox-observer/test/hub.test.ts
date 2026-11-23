@@ -7,6 +7,8 @@ import type { ViewerMessage } from '../src/types.ts';
 import { generateWorld } from '../../aox-sim/src/spec.ts';
 import { startSimWorld, type SimWorld } from '../../aox-sim/src/world.ts';
 import { buy } from '../../aox-agent/examples/commerce/buy.ts';
+import { messages, deals, visible, balances, records } from '../web/src/lib/model.ts';
+import { describe as label } from '../web/src/lib/labels.ts';
 
 const dir = new URL('../.test-data/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
@@ -78,6 +80,27 @@ test('экран по WebSocket: снимок, затем новые событ�
   const ev = await next;
   expect(ev.type === 'event' && ev.event.record?.type).toBe('demo.ping');
   ws.close();
+});
+
+test('модель экрана: сделка с товаром и состоянием, сообщения без дублей, точка зрения участника', async () => {
+  await until(e => e.envelope?.type === 'ledger.update' && JSON.stringify(e.envelope.body).includes(deal));
+  const ev = hub.events() as never[];
+  const msgs = messages(ev);
+  expect(new Set(msgs.map(m => m.key)).size).toBe(msgs.length);
+  const d = deals(msgs).find(x => x.id === deal)!;
+  expect(d.escrow?.state).toBe('locked');
+  expect(d.title).toBeTruthy();
+  expect(Object.keys(d.roles)).toEqual(expect.arrayContaining(['buyer', 'seller', 'carrier']));
+  expect(balances(msgs).size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // все видят свой счёт
+  expect(records(ev).length).toBeGreaterThan(100);
+  // точка зрения курьера: только его сообщения; поиски покупателя ему не видны
+  const carrierDid = d.roles.carrier!;
+  const mine = messages(visible(ev, { kind: 'participant', did: carrierDid }));
+  expect(mine.length).toBeGreaterThan(0);
+  expect(mine.every(m => m.env.from === carrierDid || m.env.to === carrierDid)).toBe(true);
+  expect(mine.some(m => m.env.type === 'indexer.search' && m.env.from !== carrierDid)).toBe(false);
+  // подписи на английском для всех типов
+  for (const m of msgs) expect(label(m.env)).not.toMatch(/[а-яё]/i);   // текст ошибок участников — внутри конверта, подпись — по коду
 });
 
 test('запись проигрывается в другом хабе', async () => {

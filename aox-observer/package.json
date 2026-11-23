@@ -7,7 +7,8 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "hub": "bun src/cli.ts hub"
+    "hub": "bun src/cli.ts hub",
+    "web": "cd web && bun --bun run dev"
   },
   "dependencies": {
     "aox-core": "file:../aox-core"

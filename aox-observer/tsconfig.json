@@ -18,5 +18,8 @@
     "src",
     "test",
     "examples"
+  ],
+  "exclude": [
+    "web"
   ]
 }

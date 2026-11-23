@@ -41,4 +41,4 @@ bun run hub -- --replay recordings/demo.jsonl --speed 4   # проиграть �
 bun run hub -- --watch-dir ../aox-e2e/local-data/tap
 cd ../aox-e2e && AOX_TAP_DIR=local-data/tap bun run local
 ```
-Экран (TanStack Start + Tailwind + shadcn) — следующий шаг.
+Экран — `web/` (TanStack Start + Tailwind + shadcn, карта OpenStreetMap): см. `web/README.md`.
