@@ -27,7 +27,7 @@ beforeAll(async () => {
   gw = await Gateway.init(new URL('../.test-data/gateway/gw/', import.meta.url).pathname, { zone: order.zone, address: order.address });
   w.ledger.mint(gw.did, 500_000, 'RUB');
   const ledger = { did: w.ledger.did, url: w.ledgerUrl };
-  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })) }, policy }) });
+  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: w.buyerArbiters, policy }) });
   // клиент последней версии протокола (2026-07-28)
   mcp = new Client({ name: 'test-ai', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
   await mcp.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl)));

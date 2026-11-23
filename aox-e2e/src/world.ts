@@ -2,7 +2,7 @@
 // Репозитории должны лежать рядом: ../aox-core, ../aox-accreditor, ../aox-verifier, ../aox-indexer, ../aox-node, ../aox-agent, ../aox-ledger.
 import { rmSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, type Did, type Json } from '../../aox-core/src/index.ts';
+import { HttpChannel, TrustFeed, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
 import { Verifier } from '../../aox-verifier/src/verifier.ts';
@@ -13,7 +13,8 @@ import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
 import { publishCatalog, type ShopFile } from '../../aox-node/examples/shop/publish-catalog.ts';
 import { shopBehavior } from '../../aox-node/examples/shop/shop-service.ts';
 import { carrierBehavior, publishCard, type CarrierFile } from '../../aox-node/examples/carrier/carrier-service.ts';
-import type { PlanPolicy } from '../../aox-node/examples/commerce.ts';
+import { followAccreditedArbiters, type PlanPolicy } from '../../aox-node/examples/commerce.ts';
+import type { ArbiterChoice } from '../../aox-agent/examples/commerce/buy.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
 
@@ -51,6 +52,12 @@ export interface World {
   /** Правила магазина и доставки об арбитрах — можно менять на ходу в тестах. */
   shopArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
   carrierArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
+  /** Выбор арбитров покупателем: все, кого сейчас аккредитовал аккредитор (подписка). */
+  buyerArbiters: ArbiterChoice;
+  /** Депозит арбитра у аккредитора. */
+  arbiterStake: number;
+  /** Изменение картины доверия у любой из сторон (событие подписки на аккредитора). */
+  onTrustChange(fn: () => void): () => void;
   agent: Agent;
   policy: PlanPolicy;
   shopData: ShopFile; carrierData: CarrierFile;
@@ -92,10 +99,22 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     a.node.setConfig({ public_url: url(s) });
     arbitersList.push({ a, url: url(s) });
   }
-  const arbiters = arbitersList.map(x => x.a.did);
+  // аккредитация арбитров: депозит в леджере в пользу аккредитора, заявка, одобрение
+  const arbiterStake = 500_000;
+  accreditor.setConfig({ ledger: { did: ledger.did, url: url(ls) }, arbiter_min_stake: { amount: arbiterStake, currency: 'RUB' } });
+  for (const x of arbitersList) {
+    ledger.mint(x.a.did, arbiterStake, 'RUB');
+    await x.a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), ledger: { did: ledger.did, url: url(ls) }, stake: arbiterStake, currency: 'RUB', name: x.a.node.config().name ?? 'арбитр' });
+    const decision = x.a.awaitAccreditation();
+    await accreditor.approve(accreditor.applications().find(p => p.verifier === x.a.did)!.id);
+    await decision;
+  }
+  // стороны берут арбитров из журнала аккредитора: аккредитован — в списке, отозван — сразу выпал
+  const feedFor = async (keys: KeyPair) => { const f = new TrustFeed(keys, { [accreditor.did]: url(as) }); await f.start(); feeds.push(f); return f; };
+  const feeds: TrustFeed[] = [];
   // объекты правил передаются по ссылке: тесты могут переключать require_arbiter
-  const shopArbiterPolicy = { arbiters, require_arbiter: false };
-  const carrierArbiterPolicy = { arbiters, require_arbiter: false };
+  const shopArbiterPolicy = { arbiters: [] as Did[], require_arbiter: false };
+  const carrierArbiterPolicy = { arbiters: [] as Did[], require_arbiter: false };
 
   // индексаторы товаров
   const schema = json<Json>(join(REPO('aox-indexer'), 'examples/goods-indexer/schema.json'));
@@ -118,6 +137,9 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   }
 
   // магазин — у всех индексаторов
+  const tmpKeys = (await import('../../aox-core/src/index.ts')).generateKeyPair();
+  followAccreditedArbiters(await feedFor(tmpKeys), shopArbiterPolicy.arbiters);
+  followAccreditedArbiters(await feedFor(tmpKeys), carrierArbiterPolicy.arbiters);
   const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
   const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { ledgers: [ledger.did], policy })) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
@@ -159,11 +181,14 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   await personDecision;
   for (const x of indexers) await agent.addIndexer(x.ix.did, x.url);
   ledger.mint(agent.did, o.buyerFunds ?? 1_000_000, 'RUB');
+  const buyerFeed = await feedFor(agent.keys);
+  const buyerArbiters: ArbiterChoice = { get trusted() { return buyerFeed.arbiters(); } };
 
   return {
     dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), ledger, ledgerUrl: url(ls),
-    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy,
+    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
+    onTrustChange: fn => { const offs = feeds.map(f => f.onChange(fn)); return () => offs.forEach(o => o()); },
     rub: (did: Did) => ledger.balance(did, 'RUB'),
-    stop: () => { for (const s of stops) s.stop(true); },
+    stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); },
   };
 }

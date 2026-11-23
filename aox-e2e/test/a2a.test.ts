@@ -38,7 +38,7 @@ beforeAll(async () => {
   gw = await Gateway.init(new URL('../.test-data/a2a/gw/', import.meta.url).pathname, { zone: order.zone, address: order.address });
   w.ledger.mint(gw.did, 500_000, 'RUB');
   const ledger = { did: w.ledger.did, url: w.ledgerUrl };
-  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })) } }) });
+  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: w.buyerArbiters }) });
   client = await new ClientFactory().createFromUrl(srv.url);    // по одной ссылке: карточка агента
 });
 afterAll(() => { srv?.stop(true); w?.stop(); });

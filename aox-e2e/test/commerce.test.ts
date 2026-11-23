@@ -16,7 +16,7 @@ const policy = { confirm_ms: 800, handover_ms: 1500 };
 let w: World;
 const logs: string[] = [];
 const doBuy = (query: QueryTemplate, quantity: number, extra: Partial<Parameters<typeof buy>[1]> = {}) =>
-  buy(w.agent, { query, quantity, zone: order.zone, address: order.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })) }, policy, log: s => logs.push(s), ...extra });
+  buy(w.agent, { query, quantity, zone: order.zone, address: order.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, arbiters: w.buyerArbiters, policy, log: s => logs.push(s), ...extra });
 
 /** Все изменения по сделкам покупателя приходят по подписке на леджер. */
 const agentHub = new Set<(u: EscrowUpdate) => void>();
@@ -236,7 +236,7 @@ describe('3б. арбитр', () => {
   });
 
   test('у покупателя потолок ниже платы всех общих арбитров — сделка без арбитра (никто не требует)', async () => {
-    const r = await doBuy(q('paint-large'), 1, { arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })), fee_cap: { bp: 1, max: 100 } } });
+    const r = await doBuy(q('paint-large'), 1, { arbiters: { trusted: w.buyerArbiters.trusted, fee_cap: { bp: 1, max: 100 } } });
     expect(r.ok).toBe(true);
     expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
   });
@@ -324,6 +324,35 @@ describe('3г. отзывы и репутация', () => {
     expect(rep.ruled).toBe(1);
     expect(rep.arbiter_executor_share).toBe(0.5);       // магазину 0, доставке полностью
     expect(rep.by_role.arbiter!.deals).toBe(2);         // два автора — два отзыва по одному делу
+  });
+});
+
+describe('3д. аккредитация арбитров', () => {
+  test('арбитры — из журнала аккредитора: у всех сторон одинаковый список', () => {
+    const accredited = w.arbiters.map(x => x.a.did).sort();
+    expect([...w.shopArbiterPolicy.arbiters].sort()).toEqual(accredited);
+    expect(w.buyerArbiters.trusted.map(a => a.did).sort()).toEqual(accredited);
+  });
+
+  test('депозит ниже минимума — заявка не принимается', async () => {
+    const { Arbiter } = await import('../../aox-arbiter/src/index.ts');
+    const cheap = await Arbiter.init(new URL('../.test-data/commerce/cheap-arbiter/', import.meta.url).pathname, { public_url: 'http://127.0.0.1:1', tariff: { bp: 100, min: 0, max: 1000, currency: 'RUB' } });
+    w.ledger.mint(cheap.did, 1000, 'RUB');
+    await expect(cheap.applyForAccreditation({ accreditor: w.accreditor.did, url: w.accreditorUrl, ledger: { did: w.ledger.did, url: w.ledgerUrl }, stake: 1000, currency: 'RUB', name: 'дешёвый' })).rejects.toThrow(/депозит не меньше/);
+  });
+
+  test('отзыв аккредитации за предвзятость: арбитр сразу выпадает у всех, депозит изымается', async () => {
+    const arb = w.arbiters[0]!;
+    const acc0 = w.rub(w.accreditor.did);
+    // ждём события подписки, а не проверяем по кругу
+    const out = () => !w.shopArbiterPolicy.arbiters.includes(arb.a.did) && !w.carrierArbiterPolicy.arbiters.includes(arb.a.did) && !w.buyerArbiters.trusted.some(a => a.did === arb.a.did);
+    const gone = new Promise<void>(res => { const off = w.onTrustChange(() => { if (out()) { off(); res(); } }); });
+    await w.accreditor.revoke(arb.a.did, 'предвзятые решения', new Date(), { slash: true });
+    await gone;
+    expect(w.rub(w.accreditor.did) - acc0).toBe(w.arbiterStake);          // депозит изъят
+    // следующая покупка: дешёвого арбитра больше нет, дорогой не проходит по потолку — сделка без арбитра
+    const r = await doBuy(q('paint-large'), 1);
+    expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
   });
 });
 
