@@ -8,6 +8,8 @@ import {
   type IndexerSchema, type Channel, type Credential, type Disclosure,
 } from 'aox-core';
 
+import { AgentDeals } from './deals.ts';
+
 export interface IndexerEntry { did: Did; url: string; schemas: IndexerSchema[]; added_at: string }
 
 /** Запрос без привязки к конкретному индексатору: схема указывается по имени. */
@@ -46,6 +48,9 @@ export class Agent {
     return new Agent(dir, keys, channel);
   }
   get did(): Did { return this.keys.did; }
+
+  /** Сделки: котировки и соглашения. */
+  get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel); }
 
   // ---------- паспорт человека ----------
 
