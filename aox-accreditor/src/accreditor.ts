@@ -96,7 +96,7 @@ export class Accreditor {
     const rec = await this.log.append({ type: RT.accreditation, created_at: now.toISOString(), body: {
       verifier: a.verifier, kinds, valid_from: now.toISOString(),
       valid_until: new Date(now.getTime() + (opts.days ?? 365) * DAY).toISOString(),
-      deposit: null, name: a.name,
+      deposit: null, name: a.name, ...(a.url ? { url: a.url } : {}),
     } });
     const done: Application = { ...a, status: 'approved', decided_at: now.toISOString(), accreditation: recordId(rec) };
     this.save(done);
