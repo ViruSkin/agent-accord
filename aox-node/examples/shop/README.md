@@ -48,6 +48,7 @@ bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
   резервов. **Резерв** держится до срока котировки (10 минут);
 - **согласие** — только если товары, суммы и точка отгрузки совпадают с котировкой и в
   соглашении есть перевозчик;
+- **арбитр** — только из списка доверенных (`--arbiter`);
 - **оплата** — только через доверенный леджер (`--ledger <did>`) и ровно по плану профиля
   `commerce/v0` с суммой из котировки;
 - после заключения проданное вычитается из доступного остатка (в памяти примера);
@@ -55,5 +56,5 @@ bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
   затем `fact <id> handed_over`. Собирать стоит после события «оплата заблокирована» — оно приходит магазину само.
 
 ```bash
-bun examples/shop/shop-service.ts --data data/shop --port 7400 --ledger <did леджера>
+bun examples/shop/shop-service.ts --data data/shop --port 7400 --ledger <did леджера> --arbiter <did арбитра>
 ```

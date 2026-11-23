@@ -19,15 +19,18 @@ export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover
 
 export function commercePlan(p: { ledger: Did; ledger_url: string; currency: string; goods_max: number; delivery: number; policy?: PlanPolicy }): EscrowPlan {
   const pol = p.policy ?? DEFAULT_POLICY;
+  // выплаты: «получил» от покупателя; или срок после «доставлено», если нет спора; или решение арбитра
   const release: Cond = { any: [
     { fact: 'received', by: 'buyer' },
     { all: [{ after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] },
+    { fact: 'ruling', by: 'arbiter' },
   ] };
   return {
     mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency,
     payouts: [
-      { to: 'seller', cap: p.goods_max, amount_from: { fact: 'picked', by: 'seller', field: 'amount' }, release },
-      { to: 'carrier', cap: p.delivery, release },
+      // сумма: решение арбитра, если оно есть; иначе фактическая сумма продавца; иначе максимум
+      { to: 'seller', cap: p.goods_max, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release },
+      { to: 'carrier', cap: p.delivery, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'carrier' }], release },
     ],
     refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'handed_over', by: 'seller' } }] },
   };

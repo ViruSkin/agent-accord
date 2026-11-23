@@ -17,6 +17,6 @@ bun run cli init --data data/carrier --public-url http://127.0.0.1:7500
 bun run cli schemas --data data/carrier --indexer <did>=http://127.0.0.1:7300
 bun examples/carrier/publish-card.ts --data data/carrier --indexer <did>
 bun run cli register --data data/carrier --indexer <did> --disclose organization,legal_name
-bun examples/carrier/carrier-service.ts --data data/carrier --port 7500 --ledger <did леджера>
+bun examples/carrier/carrier-service.ts --data data/carrier --port 7500 --ledger <did леджера> --arbiter <did арбитра>
 # исполнение: bun run cli fact <id> picked_up / delivered --data data/carrier
 ```
