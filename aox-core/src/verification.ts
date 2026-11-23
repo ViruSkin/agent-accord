@@ -4,10 +4,9 @@ import { createEnvelope, type Channel } from './envelope.ts';
 import type { Did, KeyPair } from './identity.ts';
 import type { Json } from './canonical.ts';
 import type { Credential, CredentialKind, Disclosure } from './credential.ts';
-// MT_VERIFIER_STATUS — разовый запрос состояния; ждать решения — только через awaitCredential (подписка).
+// Решение по заявке приходит только по подписке (awaitCredential).
 
 export const MT_VERIFIER_APPLY = 'verifier.apply';
-export const MT_VERIFIER_STATUS = 'verifier.status';
 export const MT_VERIFIER_APPLICATION = 'verifier.application';
 export const MT_VERIFIER_WATCH = 'verifier.watch';
 

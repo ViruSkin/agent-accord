@@ -6,11 +6,9 @@ import type { HashId, Json } from './canonical.ts';
 import type { Agreement } from './agreement.ts';
 import type { Fact } from './fulfillment.ts';
 
-export const MT_LEDGER_BALANCE = 'ledger.balance';
 export const MT_LEDGER_TRANSFER = 'ledger.transfer';
 export const MT_LEDGER_ESCROW_OPEN = 'ledger.escrow.open';
 export const MT_LEDGER_FACT = 'ledger.fact';
-export const MT_LEDGER_ESCROW_STATUS = 'ledger.escrow.status';
 export const MT_LEDGER_ACCOUNT = 'ledger.account';
 export const MT_LEDGER_ESCROW = 'ledger.escrow';
 
@@ -30,9 +28,6 @@ export interface EscrowView {
 const call = async (ch: Channel, keys: KeyPair, ledger: Did, type: string, body: Json, expect: string) =>
   (await request(ch, keys, createEnvelope(keys, { to: ledger, type, body }), expect)).body;
 
-export const ledgerBalance = async (ch: Channel, keys: KeyPair, ledger: Did) =>
-  (await call(ch, keys, ledger, MT_LEDGER_BALANCE, null, MT_LEDGER_ACCOUNT)) as unknown as { did: Did; balances: Record<string, number> };
-
 export const ledgerTransfer = async (ch: Channel, keys: KeyPair, ledger: Did, to: Did, amount: number, currency: string) =>
   (await call(ch, keys, ledger, MT_LEDGER_TRANSFER, { to, amount, currency }, MT_LEDGER_ACCOUNT)) as unknown as { did: Did; balances: Record<string, number> };
 
@@ -44,8 +39,6 @@ export const openEscrow = async (ch: Channel, keys: KeyPair, ledger: Did, agreem
 export const submitFact = async (ch: Channel, keys: KeyPair, ledger: Did, fact: Fact) =>
   (await call(ch, keys, ledger, MT_LEDGER_FACT, { fact } as unknown as Json, MT_LEDGER_ESCROW)) as unknown as EscrowView;
 
-export const escrowStatus = async (ch: Channel, keys: KeyPair, ledger: Did, id: HashId) =>
-  (await call(ch, keys, ledger, MT_LEDGER_ESCROW_STATUS, { id }, MT_LEDGER_ESCROW)) as unknown as EscrowView;
 
 // ---------- рассылка изменений ----------
 import { subscribeStream, type StreamSubscription } from './ws.ts';
@@ -65,13 +58,23 @@ export type EscrowChange =
 
 export interface EscrowUpdate { escrow: EscrowView; change: EscrowChange }
 
+export interface AccountUpdate { did: Did; balances: Record<string, number> }
+
 /**
- * Подписаться на изменения всех эскроу, где мы — сторона. Сначала приходят снимки текущего
- * состояния (snapshot), затем каждое изменение в момент, когда оно произошло.
+ * Подписаться на леджер: свой счёт и все эскроу, где мы — сторона. Сначала приходят снимки
+ * (баланс и каждая сделка, kind = "snapshot"), затем каждое изменение в момент, когда оно произошло.
  */
-export function watchEscrows(ledgerUrl: string, keys: KeyPair, ledger: Did, onUpdate: (u: EscrowUpdate) => void, opts: { onError?: (e: Error) => void; onClose?: () => void } = {}): StreamSubscription {
+export function watchLedger(ledgerUrl: string, keys: KeyPair, ledger: Did, on: { escrow?: (u: EscrowUpdate) => void; account?: (a: AccountUpdate) => void },
+  opts: { onError?: (e: Error) => void; onClose?: () => void } = {}): StreamSubscription {
   return subscribeStream(ledgerUrl, keys, ledger, MT_LEDGER_SUBSCRIBE, null, {
-    onEvent: (env: Envelope) => { if (env.type === MT_LEDGER_UPDATE) onUpdate(env.body as unknown as EscrowUpdate); },
+    onEvent: (env: Envelope) => {
+      if (env.type === MT_LEDGER_UPDATE) on.escrow?.(env.body as unknown as EscrowUpdate);
+      if (env.type === MT_LEDGER_ACCOUNT) on.account?.(env.body as unknown as AccountUpdate);
+    },
     ...opts,
   });
 }
+
+/** Только изменения эскроу. */
+export const watchEscrows = (ledgerUrl: string, keys: KeyPair, ledger: Did, onUpdate: (u: EscrowUpdate) => void, opts: { onError?: (e: Error) => void; onClose?: () => void } = {}) =>
+  watchLedger(ledgerUrl, keys, ledger, { escrow: onUpdate }, opts);
