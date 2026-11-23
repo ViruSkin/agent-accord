@@ -58,7 +58,8 @@ export type Cond =
   | { all: Cond[] } | { any: Cond[] } | { not: Cond }
   | { after: { fact: string; by: string; ms: number } }       // прошло ms с момента факта
   | { deadline: { ms: number } }                               // прошло ms с блокировки средств
-  | { agree: { fact: string; by: string[] } };                 // все роли подписали факт с одинаковыми данными
+  | { agree: { fact: string; by: string[] } }                  // все роли подписали факт с одинаковыми данными
+  | { deposited: { by: string; min: number } };               // роль внесла в сделку залог не меньше min
 
 export interface AmountSource { fact: string; by: string; field: string }
 
@@ -124,6 +125,12 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
     else (v.by as unknown[]).forEach(role);
     return;
   }
+  if (keys === 'deposited') {
+    const v = o.deposited as Record<string, unknown> | null;
+    if (!Number.isSafeInteger(v?.min) || (v!.min as number) < 0) out.push(`${path}.deposited: { by, min }`);
+    role(v?.by);
+    return;
+  }
   if (keys === 'deadline') {
     const v = o.deadline as Record<string, unknown> | null;
     if (!Number.isSafeInteger(v?.ms) || (v!.ms as number) < 0) out.push(`${path}.deadline: { ms }`);
@@ -169,11 +176,15 @@ function firstFact(facts: ReceivedFact[], event: string, role: string): Received
   return facts.find(f => f.fact.event === event && f.fact.role === role);
 }
 
-export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number): boolean {
+/** Залог стороны в сделке (для условия deposited). */
+export interface DepositInfo { role: string; amount: number }
+
+export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = []): boolean {
   if ('fact' in c && 'by' in c) return !!firstFact(facts, c.fact, c.by);
-  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now));
-  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now));
-  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now);
+  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits));
+  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits));
+  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits);
+  if ('deposited' in c) return deposits.filter(d => d.role === c.deposited.by).reduce((s, d) => s + d.amount, 0) >= c.deposited.min;
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
   if ('agree' in c) {
