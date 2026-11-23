@@ -8,7 +8,7 @@ import {
   type KeyPair, type Envelope, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord,
   type LogHead, type Receipt, type CredentialKind, type Channel,
   queryErrors, matchRecord, authorDistance, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
-  type SearchQuery, type SearchItem, type SearchResultsBody,
+  type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
 } from 'aox-core';
 
 export interface IndexerConfig {
@@ -26,7 +26,7 @@ export interface Participant {
   did: Did;
   url: string;
   claims: Record<string, Json>;
-  credential: { id: string; issuer: Did; expires_at: string; revoked?: boolean } | null;
+  credential: { id: string; issuer: Did; kind: CredentialKind; issued_at: string; expires_at: string; revoked?: boolean } | null;
   head: LogHead | null;
   registered_at: string;
   synced_at: string | null;
@@ -121,6 +121,8 @@ export class Indexer {
 
   /** Картина доверия: журналы аккредиторов и верификаторов, которых они аккредитовали. */
   async trustView(): Promise<TrustView> {
+    if (!this.live) { try { await this.connectTrust(); } catch { /* недоступны — проверим по запросу ниже */ } }
+    if (this.live) return this.live.view;
     const view = new TrustView(Object.keys(this.config.accreditors) as Did[]);
     const verifierUrls = new Map<Did, string>();
     for (const [did, url] of Object.entries(this.config.accreditors) as [Did, string][]) {
@@ -138,22 +140,65 @@ export class Indexer {
     return view;
   }
 
+  // ---------- живое доверие: подписка на журналы аккредиторов и верификаторов ----------
+
+  private live: { view: TrustView; subs: Map<Did, LogSubscription> } | null = null;
+  private revokedListeners = new Set<(did: Did, reason: string) => void>();
+
+  /** Узнать, когда участник потерял паспорт (отзыв паспорта или аккредитации верификатора). */
+  onRevoked(fn: (did: Did, reason: string) => void): () => void { this.revokedListeners.add(fn); return () => this.revokedListeners.delete(fn); }
+
   /**
-   * Перепроверить паспорта зарегистрированных участников: отозванные помечаются, и такие
-   * участники пропадают из поиска. Вызывать периодически и перед важными решениями.
+   * Подключиться по WebSocket к журналам доверенных аккредиторов, а через записи
+   * аккредитации — к журналам верификаторов. Отзывы приходят сразу, и участник
+   * с отозванным паспортом в тот же момент пропадает из поиска. Никаких периодических проверок.
    */
-  async recheckCredentials(): Promise<{ revoked: Did[] }> {
-    if (!this.config.require_credential) return { revoked: [] };
-    const view = await this.trustView();
-    const revoked: Did[] = [];
+  async connectTrust(): Promise<void> {
+    if (this.live) return;
+    const view = new TrustView(Object.keys(this.config.accreditors) as Did[]);
+    const live = { view, subs: new Map<Did, LogSubscription>() };
+    this.live = live;
+    const lost = () => { if (this.live === live) { for (const s of live.subs.values()) s.close(); this.live = null; } };
+    const follow = async (did: Did, url: string): Promise<void> => {
+      if (live.subs.has(did)) return;
+      const pending: Promise<void>[] = [];
+      const sub = subscribeLog(url, this.keys, did, {
+        onRecords: records => {
+          view.ingest(records);
+          for (const r of records) {
+            const b = r.body as { verifier?: Did; url?: string };
+            if (r.type === RT.accreditation && b.verifier && typeof b.url === 'string' && view.isTrustRoot(r.author)) pending.push(follow(b.verifier, b.url).catch(() => {}));
+          }
+          this.revalidate();
+        },
+        onClose: lost,
+        onError: lost,
+      });
+      live.subs.set(did, sub);
+      await sub.ready;
+      await Promise.all(pending);
+    };
+    try {
+      await Promise.all((Object.entries(this.config.accreditors) as [Did, string][]).map(([d, u]) => follow(d, u)));
+    } catch (e) { lost(); throw e; }
+  }
+
+  /** Отключиться от журналов доверия. */
+  disconnectTrust(): void { if (this.live) { for (const s of this.live.subs.values()) s.close(); this.live = null; } }
+
+  /** Сверить паспорта участников с текущей картиной доверия. Вызывается на каждое новое событие доверия. */
+  private revalidate(): void {
+    const view = this.live?.view;
+    if (!view || !this.config.require_credential) return;
     for (const p of this.participants()) {
-      if (!p.credential || p.credential.revoked) continue;
-      if (view.isCredentialRevoked(p.credential.issuer, p.credential.id)) {
-        this.saveParticipant({ ...p, credential: { ...p.credential, revoked: true } });
-        revoked.push(p.did);
-      }
+      const c = p.credential;
+      if (!c || c.revoked) continue;
+      const reason = view.isCredentialRevoked(c.issuer, c.id) ? 'паспорт отозван'
+        : !view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at)) ? 'аккредитация верификатора отозвана' : null;
+      if (!reason) continue;
+      this.saveParticipant({ ...p, credential: { ...c, revoked: true } });
+      for (const fn of this.revokedListeners) fn(p.did, reason);
     }
-    return { revoked };
   }
 
   /** Регистрация: проверить паспорт, запомнить участника, забрать его журнал. */
@@ -170,7 +215,7 @@ export class Indexer {
       const missing = this.config.required_claims.filter(c => !(c in r.claims));
       if (missing.length) throw new AoxError('forbidden', `нужно раскрыть: ${missing.join(', ')}`);
       claims = r.claims;
-      credential = { id: r.credential.id, issuer: r.credential.issuer, expires_at: r.credential.expires_at };
+      credential = { id: r.credential.id, issuer: r.credential.issuer, kind: r.credential.kind, issued_at: r.credential.issued_at, expires_at: r.credential.expires_at };
     }
     const prev = this.participant(from);
     this.saveParticipant({ did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null });

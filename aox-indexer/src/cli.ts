@@ -47,7 +47,7 @@ try {
       console.log(`участников: ${ix.participants().length}`);
       break;
     }
-    case 'serve': { const ix = await Indexer.open(dir); const s = startServer(ix, Number(o.port ?? 7300), o.host ?? '127.0.0.1'); console.log(`индексатор ${ix.did} слушает http://${s.hostname}:${s.port}`); break; }
+    case 'serve': { const ix = await Indexer.open(dir); const s = await startServer(ix, Number(o.port ?? 7300), o.host ?? '127.0.0.1'); console.log(`индексатор ${ix.did} слушает http://${s.hostname}:${s.port}`); break; }
     case 'publish-schema': { if (!arg) throw new Error('нужен файл схемы'); console.log(await (await Indexer.open(dir)).publishSchema(readSchema(arg))); break; }
     case 'participants': {
       for (const p of (await Indexer.open(dir)).participants())

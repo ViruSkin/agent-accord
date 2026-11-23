@@ -5,7 +5,7 @@ import {
   selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, type SchemaBody, type Receipt, type KeyPair, type SignedRecord,
 } from 'aox-core';
-import { verifySearchResults, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
+import { serveParticipant, verifySearchResults, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
 import { Indexer, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ix/', import.meta.url).pathname;
@@ -13,7 +13,7 @@ rmSync(dir, { recursive: true, force: true });
 const servers: { stop(force?: boolean): void }[] = [];
 afterAll(() => { servers.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
 const url = (s: { port: number | undefined }) => `http://127.0.0.1:${s.port}`;
-const serveLog = (k: KeyPair, log: Log) => { const s = Bun.serve({ port: 0, fetch: createMessageServer(k, { [MT_LOG_GET]: e => handleLogGet(k, log, e) }) }); servers.push(s); return s; };
+const serveLog = (k: KeyPair, log: Log) => { const s = serveParticipant({ keys: k, handlers: { [MT_LOG_GET]: e => handleLogGet(k, log, e) }, log, port: 0 }); servers.push(s); return s; };
 
 // Схема из выдуманной сферы: фреймворк не должен зависеть от торговли.
 const schema: SchemaBody = { v: 0, name: 'workshop-demo', version: '1', record_types: {
@@ -31,7 +31,7 @@ await stateLog.append({ type: RT.accreditation, body: { verifier: verifier.did, 
 const stateSrv = serveLog(state, stateLog);
 
 const ix = await Indexer.init(dir, [schema], { accreditors: { [state.did]: url(stateSrv) }, required_claims: ['organization', 'legal_name'] });
-const ixSrv = startServer(ix, 0, '127.0.0.1', 0); servers.push(ixSrv);
+const ixSrv = await startServer(ix, 0); servers.push(ixSrv);
 const ixCh = new HttpChannel(url(ixSrv));
 const schemaId = (await ix.schemas())[0]!.id;
 
@@ -149,16 +149,17 @@ describe('поиск', () => {
   });
 });
 
-describe('перепроверка паспортов', () => {
-  test('паспорт отозван после регистрации — участник пропадает из поиска', async () => {
+describe('отзыв паспорта приходит по WebSocket', () => {
+  test('верификатор отозвал паспорт — участник сразу пропадает из поиска', async () => {
     const n = await makeNode();
     await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'R', size: 7 } });
     await register(n);
     const q: SearchQuery = { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 7, max: 7 }] };
     const found = async () => (await ix.search(q)).response.items.filter(i => i.author === n.k.did).length;
     expect(await found()).toBe(1);
+    const revoked = new Promise<string>(res => { const off = ix.onRevoked((d, why) => { if (d === n.k.did) { off(); res(why); } }); });
     await verLog.append({ type: RT.credentialRevoke, body: { credential: n.credential.id, reason: 'test' } });
-    expect((await ix.recheckCredentials()).revoked).toEqual([n.k.did]);
+    expect(await revoked).toBe('паспорт отозван');
     expect(await found()).toBe(0);
     await expect(request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }))).rejects.toThrow(/отозван/);
   });
