@@ -15,7 +15,7 @@ export const MT_LOG_PUSH = 'aox.log.push';
 export const wsUrl = (httpBase: string): string => { const u = new URL(WS_PATH, httpBase); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; return u.toString(); };
 
 interface Sub { did: Did; sendFrom: number }
-type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub } };
+type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub; offs?: (() => void)[] } };
 
 /**
  * Служба участника: HTTP API (POST /aox/v0/messages) и WebSocket (/aox/v0/ws) с подпиской
@@ -23,7 +23,13 @@ type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub } };
  * записи этого процесса — через Log.onAppend, записи другого процесса (командная строка
  * оператора) — по уведомлению файловой системы об изменении файла журнала.
  */
-export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string, MessageHandler>; log?: Log; logFile?: string; port: number; hostname?: string }) {
+/**
+ * Поток событий по WebSocket: подписчик прислал конверт типа потока, обработчик сразу
+ * получает функцию send для отправки ему подписанных событий. Возвращает отписку (при закрытии соединения).
+ */
+export type StreamHandler = (env: Envelope, send: (type: string, body: Json) => void) => (() => void) | void;
+
+export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string, MessageHandler>; log?: Log; logFile?: string; port: number; hostname?: string; streams?: Record<string, StreamHandler> }) {
   const { keys, log } = opts;
   const guard = new ReplayGuard();
   const http = createMessageServer(keys, opts.handlers, guard);
@@ -48,7 +54,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
   let watcher: FSWatcher | null = null;
   if (log && opts.logFile) { try { watcher = watch(opts.logFile, () => pushAll()); } catch { /* файла ещё нет */ } }
 
-  const server = Bun.serve<{ sub?: Sub }, never>({
+  const server = Bun.serve<{ sub?: Sub; offs?: (() => void)[] }, never>({
     port: opts.port, hostname: opts.hostname ?? '127.0.0.1',
     fetch(req, srv) {
       const url = new URL(req.url);
@@ -62,13 +68,22 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
         const v = verifyEnvelope(raw, { self: keys.did });
         if (!v.ok || !guard.accept(v.envelope)) { ws.close(); return; }
         const env = v.envelope;
+        const stream = opts.streams?.[env.type];
+        if (stream) {
+          const send = (type: string, body: Json) => ws.send(JSON.stringify(createEnvelope(keys, { to: env.from, type, body, reply_to: env.id })));
+          try {
+            const off = stream(env, send);
+            if (off) (ws.data.offs ??= []).push(off);
+          } catch (e) { ws.send(JSON.stringify(errorReply(keys, env, 'bad_request', (e as Error).message))); }
+          return;
+        }
         if (env.type !== MT_LOG_SUBSCRIBE || !log) { ws.send(JSON.stringify(errorReply(keys, env, 'unknown_type', 'по WebSocket доступна подписка на журнал'))); return; }
         const from = (env.body as { from_seq?: unknown } | null)?.from_seq;
         ws.data.sub = { did: env.from, sendFrom: Number.isSafeInteger(from) && (from as number) >= 0 ? from as number : 0 };
         subs.add(ws as unknown as Ws);
         push(ws as unknown as Ws, true);
       },
-      close(ws) { subs.delete(ws as unknown as Ws); },
+      close(ws) { subs.delete(ws as unknown as Ws); for (const off of ws.data.offs ?? []) off(); },
     },
   });
   return {
@@ -116,3 +131,35 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
 }
 
 export { MESSAGES_PATH };
+
+export interface StreamSubscription { close(): void; ready: Promise<void> }
+
+/**
+ * Подписаться на поток событий участника peer: отправить конверт type с телом body и
+ * получать подписанные события. Каждое событие проверяется: подпись, адресат — мы, отправитель — peer.
+ * ready — пришло первое событие (участник подтвердил подписку).
+ */
+export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type: string, body: Json, opts: {
+  onEvent: (env: Envelope) => void; onError?: (e: Error) => void; onClose?: () => void;
+}): StreamSubscription {
+  const ws = new WebSocket(wsUrl(httpBase));
+  let ok!: () => void, bad!: (e: Error) => void;
+  const ready = new Promise<void>((res, rej) => { ok = res; bad = rej; });
+  ready.catch(() => {});
+  const fail = (e: Error) => { opts.onError?.(e); bad(e); ws.close(); };
+  ws.onopen = () => ws.send(JSON.stringify(createEnvelope(keys, { to: peer, type, body })));
+  ws.onmessage = ev => {
+    let env: Envelope;
+    try {
+      const v = verifyEnvelope(JSON.parse(String(ev.data)), { self: keys.did });
+      if (!v.ok) throw new Error(v.errors.join('; '));
+      env = v.envelope;
+    } catch (e) { fail(new Error(`событие не прошло проверку: ${(e as Error).message}`)); return; }
+    if (env.from !== peer) { fail(new Error('событие не от того, на кого подписались')); return; }
+    if (env.type === 'aox.error') { fail(new Error(`подписка отклонена: ${JSON.stringify(env.body)}`)); return; }
+    opts.onEvent(env);
+    ok();
+  };
+  ws.onclose = () => { opts.onClose?.(); bad(new Error('соединение закрыто')); };
+  return { close: () => ws.close(), ready };
+}

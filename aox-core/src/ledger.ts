@@ -46,3 +46,32 @@ export const submitFact = async (ch: Channel, keys: KeyPair, ledger: Did, fact: 
 
 export const escrowStatus = async (ch: Channel, keys: KeyPair, ledger: Did, id: HashId) =>
   (await call(ch, keys, ledger, MT_LEDGER_ESCROW_STATUS, { id }, MT_LEDGER_ESCROW)) as unknown as EscrowView;
+
+// ---------- рассылка изменений ----------
+import { subscribeStream, type StreamSubscription } from './ws.ts';
+import type { Envelope } from './envelope.ts';
+
+export const MT_LEDGER_SUBSCRIBE = 'ledger.subscribe';
+export const MT_LEDGER_UPDATE = 'ledger.update';
+
+/** Что изменилось: блокировка, новый факт, выплата, возврат. snapshot — текущее состояние при подписке. */
+export type EscrowChange =
+  | { kind: 'snapshot' }
+  | { kind: 'opened' }
+  | { kind: 'fact'; fact: Fact }
+  | { kind: 'payout'; role: string; to: Did; amount: number }
+  | { kind: 'refund'; amount: number }
+  | { kind: 'closed'; state: EscrowState };
+
+export interface EscrowUpdate { escrow: EscrowView; change: EscrowChange }
+
+/**
+ * Подписаться на изменения всех эскроу, где мы — сторона. Сначала приходят снимки текущего
+ * состояния (snapshot), затем каждое изменение в момент, когда оно произошло.
+ */
+export function watchEscrows(ledgerUrl: string, keys: KeyPair, ledger: Did, onUpdate: (u: EscrowUpdate) => void, opts: { onError?: (e: Error) => void; onClose?: () => void } = {}): StreamSubscription {
+  return subscribeStream(ledgerUrl, keys, ledger, MT_LEDGER_SUBSCRIBE, null, {
+    onEvent: (env: Envelope) => { if (env.type === MT_LEDGER_UPDATE) onUpdate(env.body as unknown as EscrowUpdate); },
+    ...opts,
+  });
+}
