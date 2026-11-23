@@ -38,15 +38,19 @@ describe('рассылка изменений', () => {
     const got: Record<string, EscrowUpdate[]> = { client: [], baker: [], courier: [], stranger: [] };
     const stranger = generateKeyPair();
     const url = `http://127.0.0.1:${srv.port}`;
+    // каждая сторона ждёт события «закрыто» — по событию, без ожидания «на всякий случай»
+    const closedFor: Record<string, Promise<void>> = {};
+    const resolvers: Record<string, () => void> = {};
+    for (const n of ['client', 'baker', 'courier']) closedFor[n] = new Promise(r => { resolvers[n] = r; });
     const subs = ([['client', client], ['baker', baker], ['courier', courier], ['stranger', stranger]] as const)
-      .map(([n, k]) => watchEscrows(url, k, ledger.did, u => got[n]!.push(u)));
+      .map(([n, k]) => watchEscrows(url, k, ledger.did, u => { got[n]!.push(u); if (u.change.kind === 'closed') resolvers[n]?.(); }));
     await Promise.all(subs.map(s => s.ready));
     const a = deal();
     await openEscrow(ch, client, ledger.did, a);
     await fact(baker, a, 'baker', 'handed');
     await fact(courier, a, 'courier', 'brought');
     await fact(client, a, 'client', 'got');
-    await new Promise(r => setImmediate(r));
+    await Promise.all(Object.values(closedFor));
     const kinds = (n: string) => got[n]!.filter(u => u.escrow?.id === offerId(a.offer)).map(u => u.change.kind === 'fact' ? 'fact:' + u.change.fact.event : u.change.kind);
     for (const n of ['client', 'baker', 'courier']) expect(kinds(n)).toEqual(['opened', 'fact:handed', 'fact:brought', 'fact:got', 'payout', 'payout', 'closed']);
     expect(kinds('stranger')).toEqual([]);
