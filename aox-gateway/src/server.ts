@@ -3,6 +3,8 @@ import { serveParticipant, type Did } from 'aox-core';
 import type { Gateway } from './gateway.ts';
 import { coreTools, HitBook, type Tool } from './tools.ts';
 import { mcpHandler } from './mcp.ts';
+import { a2aHandler, AGENT_CARD_PATH, A2A_PATH } from './a2a.ts';
+import { aoxDoc } from './doc.ts';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
@@ -35,16 +37,22 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
       <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul></body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
   };
 
+  let base = '';
+  const a2a = a2aHandler(gw, tools, () => base);
+  const doc = async () => new Response(aoxDoc(base, tools()), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
     keys: gw.agent.keys, handlers: {}, port: o.port, hostname: o.hostname ?? '127.0.0.1',
-    info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/mcp' },
-    routes: { '/mcp': mcp.fetch, '/confirm': confirmPage },
+    info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/aox.md' },
+    routes: { '/mcp': mcp.fetch, '/confirm': confirmPage, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: a2a.rpc, '/aox.md': doc, '/': doc },
   });
   for (const l of o.ledgers ?? []) await gw.watchLedger(l.did, l.url);
-  const base = `http://${srv.hostname}:${srv.port}`;
+  base = `http://${srv.hostname}:${srv.port}`;
   return {
     ...srv,
+    url: base,
     mcpUrl: `${base}/mcp`,
+    agentCardUrl: `${base}${AGENT_CARD_PATH}`,
+    docUrl: `${base}/aox.md`,
     /** Только для человека. */
     confirmUrl: `${base}/confirm?token=${encodeURIComponent(gw.ownerToken)}`,
     stop(force?: boolean) { void mcp.close(); gw.stop(); srv.stop(force); },

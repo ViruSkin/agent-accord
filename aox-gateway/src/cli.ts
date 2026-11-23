@@ -28,7 +28,7 @@ try {
       const gw = await Gateway.open(dir);
       for (const u of o.indexer ?? []) await gw.agent.addIndexer(u);
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', ledgers: [ledger], extraTools: commerceTools({ ledger }) });
-      console.log(`шлюз поднят\n  для ИИ-агента (MCP):  ${s.mcpUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
+      console.log(`шлюз поднят — ссылка для любого ИИ-агента: ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;
     }
     default: console.log(HELP); if (cmd) process.exit(2);

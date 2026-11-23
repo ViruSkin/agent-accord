@@ -1,0 +1,29 @@
+// /aox.md — инструкция обычным текстом для любого агента, даже без MCP и A2A.
+import { z } from 'zod';
+import { GUIDE } from './guide.ts';
+import type { Tool } from './tools.ts';
+
+export function aoxDoc(base: string, tools: Tool[]): string {
+  const list = tools.map(t => `### \`${t.name}\` — ${t.title}\n${t.description}\n\n\`\`\`json\n${JSON.stringify(z.toJSONSchema(t.input), null, 2)}\n\`\`\``).join('\n\n');
+  return `${GUIDE}
+## Как подключиться
+
+| Протокол | Адрес |
+|---|---|
+| MCP (спецификация 2026-07-28, Streamable HTTP) | \`${base}/mcp\` |
+| A2A v1.0 (JSON-RPC, поток SSE) | карточка \`${base}/.well-known/agent-card.json\`, вызовы \`${base}/a2a\` |
+| AOX (сам протокол) | карточка участника \`${base}/.well-known/aox.json\` |
+
+**MCP:** подключите \`${base}/mcp\` как удалённый сервер. Инструменты ниже, события — ресурс
+\`aox://events\` (подписка) или инструмент \`aox_next_event\`.
+
+**A2A:** навык вызывается сообщением с частью \`data\`: \`{ "tool": "<имя>", "arguments": { … } }\`.
+Используйте потоковую отправку (\`SendStreamingMessage\`): статусы и результат приходят
+сразу. Покупка остаётся в работе, пока человек не подтвердит, затем завершается с id
+сделки. События по сделкам — навык \`aox_watch\` (поток, отмените, когда не нужен).
+
+## Инструменты
+
+${list}
+`;
+}
