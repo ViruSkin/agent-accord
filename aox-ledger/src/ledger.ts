@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, replyTo, AoxError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
   MT_LEDGER_BALANCE, MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ESCROW_STATUS, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW,
-  type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState,
+  type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond,
 } from 'aox-core';
 
 type Balances = Record<string, Record<string, number>>; // did → валюта → сумма
@@ -130,8 +130,33 @@ export class Ledger {
     return e;
   }
 
-  /** Проверить сроки по всем открытым эскроу. */
-  tick(): void { for (const e of this.escrows()) if (e.state === 'locked') this.evaluate(e); }
+/**
+   * Ближайший момент, когда по сроку может измениться состояние какого-то эскроу:
+   * «прошло N после факта» или «прошло N после блокировки». null — сроков впереди нет.
+   */
+  nextDeadline(): number | null {
+    const now = this.clock();
+    let next: number | null = null;
+    const visit = (c: Cond, e: Escrow) => {
+      if ('all' in c) c.all.forEach(x => visit(x, e));
+      else if ('any' in c) c.any.forEach(x => visit(x, e));
+      else if ('not' in c) visit(c.not, e);
+      else if ('after' in c) {
+        const f = e.facts.filter(x => x.fact.event === c.after.fact && x.fact.role === c.after.by).sort((a, b) => a.received_at - b.received_at)[0];
+        if (f) consider(f.received_at + c.after.ms);
+      } else if ('deadline' in c) consider(e.funded_at + c.deadline.ms);
+    };
+    const consider = (t: number) => { if (t > now && (next === null || t < next)) next = t; };
+    for (const e of this.escrows()) {
+      if (e.state !== 'locked') continue;
+      if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);
+      e.plan.payouts.forEach((po, i) => { if (!e.paid[i]) visit(po.release, e); });
+    }
+    return next;
+  }
+
+  /** Сработал срок: применить условия ко всем открытым эскроу (вызывается триггером в момент срока). */
+  fireDue(): void { for (const e of this.escrows()) if (e.state === 'locked') this.evaluate(e); }
 
   view(e: Escrow): EscrowView {
     const roles = e.agreement.offer.roles;

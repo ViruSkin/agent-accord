@@ -9,7 +9,7 @@ rmSync(dir, { recursive: true, force: true });
 let now = Date.parse('2026-11-23T12:00:00Z');
 const H = 3600_000;
 const ledger = await Ledger.init(dir, () => now);
-const srv = startServer(ledger, 0, '127.0.0.1', 60_000);
+const srv = startServer(ledger, 0, '127.0.0.1');
 afterAll(() => { srv.stop(true); rmSync(dir, { recursive: true, force: true }); });
 const ch = new HttpChannel(`http://127.0.0.1:${srv.port}`);
 
@@ -58,14 +58,23 @@ describe('леджер', () => {
     expect(e.refunded).toBe(300);
   });
 
+  test('ближайший срок считается по фактам', async () => {
+    const a = deal();
+    await openEscrow(ch, client, ledger.did, a);
+    expect(ledger.nextDeadline()).toBe(now + 48 * H);                    // срок передачи заказа
+    await fact(courier, a, 'courier', 'brought');
+    expect(ledger.nextDeadline()).toBe(now + 24 * H);                    // сутки на подтверждение — ближе
+    await fact(client, a, 'client', 'got');
+  });
+
   test('клиент молчит: выплата по сроку после «доставлено»', async () => {
     const a = deal();
     await openEscrow(ch, client, ledger.did, a);
     await fact(baker, a, 'baker', 'handed');
     await fact(courier, a, 'courier', 'brought');
-    now += 23 * H; ledger.tick();
+    now += 23 * H; ledger.fireDue();
     expect((await escrowStatus(ch, courier, ledger.did, offerId(a.offer))).state).toBe('locked');
-    now += 2 * H; ledger.tick();
+    now += 2 * H; ledger.fireDue();
     expect((await escrowStatus(ch, courier, ledger.did, offerId(a.offer))).state).toBe('settled');
   });
 
@@ -75,7 +84,7 @@ describe('леджер', () => {
     await fact(baker, a, 'baker', 'handed');
     await fact(courier, a, 'courier', 'brought');
     await fact(client, a, 'client', 'complaint', { text: 'не тот торт' });
-    now += 100 * H; ledger.tick();
+    now += 100 * H; ledger.fireDue();
     const s = await escrowStatus(ch, client, ledger.did, offerId(a.offer));
     expect(s.state).toBe('locked');
     expect(s.payouts.every(p => p.paid === null)).toBe(true);
@@ -85,7 +94,7 @@ describe('леджер', () => {
     const a = deal();
     const c0 = bal(client);
     await openEscrow(ch, client, ledger.did, a);
-    now += 49 * H; ledger.tick();
+    now += 49 * H; ledger.fireDue();
     expect((await escrowStatus(ch, client, ledger.did, offerId(a.offer))).state).toBe('refunded');
     expect(bal(client)).toBe(c0);
   });
