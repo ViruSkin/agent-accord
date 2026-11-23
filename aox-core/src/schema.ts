@@ -1,8 +1,12 @@
 // Мета-схема: язык, на котором индексатор описывает принимаемые данные. spec: 03 §Схемы индексатора
 import { isDid } from './identity.ts';
-import { HASH_ID_RE, type Json } from './canonical.ts';
+import { HASH_ID_RE, hashId, type HashId, type Json } from './canonical.ts';
 
-/** Тип записи в журнале индексатора, публикующей схему. Идентификатор схемы = id этой записи. */
+/**
+ * Тип записи в журнале индексатора, публикующей схему.
+ * Идентификатор схемы — хеш её тела (schemaId), поэтому одна и та же схема у разных
+ * индексаторов имеет один id, и участник публикует данные под неё один раз.
+ */
 export const RT_SCHEMA = 'aox.schema';
 export const SCHEMA_VERSION = 0;
 
@@ -168,3 +172,6 @@ export function validateBySchema(schema: SchemaBody, recordType: string, body: u
   objectErrors(spec.fields, body, 'body', out);
   return out;
 }
+
+/** Идентификатор схемы: sha256 от канонического тела. */
+export const schemaId = (s: SchemaBody): HashId => hashId(s);

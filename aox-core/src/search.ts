@@ -1,0 +1,287 @@
+// Поиск: язык запросов, сопоставление записи с запросом, подписанный ответ индексатора. spec: 03 §Поиск
+import { canonicalBytes, hashId, HASH_ID_RE, type HashId, type Json } from './canonical.ts';
+import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { recordId, verifyRecord, type RecordId, type SignedRecord } from './record.ts';
+import type { FieldSpec, SchemaBody } from './schema.ts';
+
+export const MT_INDEXER_SEARCH = 'indexer.search';
+export const MT_INDEXER_RESULTS = 'indexer.results';
+export const SEARCH_SIG_DOMAIN = 'aox/search/v0\n';
+export const SEARCH_LIMIT_DEFAULT = 50;
+export const SEARCH_LIMIT_MAX = 200;
+
+type Scalar = string | number | boolean;
+export type Filter =
+  | { path: string; op: 'eq'; value: Scalar }
+  | { path: string; op: 'in'; values: Scalar[] }
+  | { path: string; op: 'range'; min?: number | string; max?: number | string; currency?: string };
+
+export interface SearchQuery {
+  v: 0;
+  schema: RecordId;
+  type: string;
+  filters?: Filter[];
+  /** Все слова должны встретиться в полях с search: true. */
+  text?: string;
+  /** Зона поиска: у автора должна быть запись с geo-полем (filter: true) в пределах радиуса. */
+  near?: { lat_e6: number; lon_e6: number; radius_m: number };
+  /** object — по объекту (позиции), variant — по каждому подходящему варианту. */
+  group?: 'object' | 'variant';
+  offset?: number;
+  limit?: number;
+}
+
+const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const isScalar = (x: unknown): x is Scalar => typeof x === 'string' || typeof x === 'boolean' || Number.isSafeInteger(x);
+
+// ---------- пути ----------
+
+interface ResolvedPath { spec: FieldSpec | { type: 'map-value' }; variant: boolean; inner: string[] /* путь внутри варианта */ }
+
+/** Разбирает путь по схеме: проверяет, что поле существует и по нему можно фильтровать. */
+export function resolvePath(schema: SchemaBody, type: string, path: string): ResolvedPath | string {
+  const rt = schema.record_types[type];
+  if (!rt) return `тип ${type} не описан в схеме`;
+  const segs = path.split('.');
+  let fields: Record<string, FieldSpec> | undefined = rt.fields;
+  let cur: FieldSpec | undefined;
+  const variantField = rt.variants?.field;
+  let variant = false;
+  let inner: string[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i]!;
+    if (cur?.type === 'map') {
+      if (i !== segs.length - 1) return `${path}: после свойства map путь заканчивается`;
+      if (!cur.filter) return `${path}: поле не для фильтра`;
+      return { spec: { type: 'map-value' }, variant, inner: variant ? [...inner, s] : [] };
+    }
+    if (!fields || !(s in fields)) return `${path}: нет поля ${s}`;
+    cur = fields[s]!;
+    if (variant) inner.push(s);
+    if (i === 0 && s === variantField) { variant = true; inner = []; }
+    while (cur.type === 'array') cur = cur.items!;
+    fields = cur.type === 'object' ? cur.fields : undefined;
+  }
+  if (!cur) return `${path}: пустой путь`;
+  if (cur.type === 'map') return `${path}: укажите ключ свойства, например ${path}.<имя>`;
+  if (!cur.filter) return `${path}: поле не для фильтра`;
+  return { spec: cur, variant, inner };
+}
+
+export function queryErrors(schema: SchemaBody, q: unknown): string[] {
+  const e: string[] = [];
+  if (!isObj(q)) return ['запрос — объект'];
+  const allowed = ['v', 'schema', 'type', 'filters', 'text', 'near', 'group', 'offset', 'limit'];
+  for (const k of Object.keys(q)) if (!allowed.includes(k)) e.push(`${k}: лишнее поле`);
+  if (q.v !== 0) e.push('v: 0');
+  if (typeof q.schema !== 'string' || !HASH_ID_RE.test(q.schema)) e.push('schema: id схемы');
+  if (typeof q.type !== 'string' || !schema.record_types[q.type]) { e.push('type: тип записи из схемы'); return e; }
+  if (q.filters !== undefined) {
+    if (!Array.isArray(q.filters)) e.push('filters: список');
+    else q.filters.forEach((f, i) => {
+      if (!isObj(f) || typeof f.path !== 'string') { e.push(`filters[${i}]: { path, op, … }`); return; }
+      const r = resolvePath(schema, q.type as string, f.path);
+      if (typeof r === 'string') { e.push(`filters[${i}]: ${r}`); return; }
+      const t = r.spec.type;
+      if (f.op === 'eq') { if (!isScalar(f.value)) e.push(`filters[${i}].value: строка, целое или boolean`); if (['money', 'geo'].includes(t)) e.push(`filters[${i}]: для ${t} — только range`); }
+      else if (f.op === 'in') { if (!Array.isArray(f.values) || !f.values.length || !f.values.every(isScalar)) e.push(`filters[${i}].values: непустой список`); }
+      else if (f.op === 'range') {
+        if (!['integer', 'money', 'datetime', 'map-value'].includes(t) || (r.spec as FieldSpec).filter === true && t !== 'map-value') e.push(`filters[${i}]: range недоступен для этого поля`);
+        if (f.min === undefined && f.max === undefined) e.push(`filters[${i}]: нужен min или max`);
+        if (t === 'money' && typeof f.currency !== 'string') e.push(`filters[${i}].currency: обязательна для денег`);
+      } else e.push(`filters[${i}].op: eq | in | range`);
+    });
+  }
+  if (q.text !== undefined && (typeof q.text !== 'string' || q.text.length > 500)) e.push('text: строка до 500 символов');
+  if (q.near !== undefined) {
+    const n = q.near as Record<string, unknown>;
+    if (!isObj(n) || !Number.isSafeInteger(n.lat_e6) || !Number.isSafeInteger(n.lon_e6) || !Number.isSafeInteger(n.radius_m) || (n.radius_m as number) <= 0) e.push('near: { lat_e6, lon_e6, radius_m }');
+  }
+  if (q.group !== undefined && q.group !== 'object' && q.group !== 'variant') e.push('group: object | variant');
+  if (q.offset !== undefined && (!Number.isSafeInteger(q.offset) || (q.offset as number) < 0)) e.push('offset: целое ≥ 0');
+  if (q.limit !== undefined && (!Number.isSafeInteger(q.limit) || (q.limit as number) < 1 || (q.limit as number) > SEARCH_LIMIT_MAX)) e.push(`limit: 1..${SEARCH_LIMIT_MAX}`);
+  return e;
+}
+
+// ---------- сопоставление ----------
+
+function valuesAt(v: unknown, segs: string[]): unknown[] {
+  if (Array.isArray(v)) return v.flatMap(x => valuesAt(x, segs));
+  if (segs.length === 0) return [v];
+  if (!isObj(v)) return [];
+  return valuesAt(v[segs[0]!], segs.slice(1));
+}
+
+function test1(f: Filter, x: unknown): boolean {
+  if (f.op === 'eq') return x === f.value;
+  if (f.op === 'in') return f.values.includes(x as Scalar);
+  let n: number;
+  if (isObj(x) && 'amount' in x) { if (x.currency !== f.currency) return false; n = x.amount as number; }
+  else if (typeof x === 'string') { n = Date.parse(x); if (Number.isNaN(n)) return false; }
+  else if (typeof x === 'number') n = x;
+  else return false;
+  const lim = (b: number | string | undefined) => b === undefined ? undefined : typeof b === 'string' ? Date.parse(b) : b;
+  const mn = lim(f.min), mx = lim(f.max);
+  return (mn === undefined || n >= mn) && (mx === undefined || n <= mx);
+}
+
+function searchableText(fields: Record<string, FieldSpec>, v: unknown, out: string[]): void {
+  if (!isObj(v)) return;
+  for (const [k, spec] of Object.entries(fields)) {
+    const visit = (sp: FieldSpec, x: unknown): void => {
+      if (Array.isArray(x)) { x.forEach(y => visit(sp.type === 'array' ? sp.items! : sp, y)); return; }
+      if ((sp.type === 'string' || sp.type === 'text') && sp.search && typeof x === 'string') out.push(x.toLowerCase());
+      if (sp.type === 'object' && sp.fields) searchableText(sp.fields, x, out);
+    };
+    visit(spec, v[k]);
+  }
+}
+
+export interface MatchResult { variants: number[] }
+
+/** Подходит ли запись под запрос (без зоны поиска). null — не подходит. */
+export function matchRecord(schema: SchemaBody, q: SearchQuery, r: SignedRecord): MatchResult | null {
+  if (r.schema !== q.schema || r.type !== q.type || r.visibility !== 'public') return null;
+  const rt = schema.record_types[q.type];
+  if (!rt) return null;
+  const body = r.body as Record<string, unknown>;
+  const plain: Filter[] = [], perVariant: { f: Filter; inner: string[] }[] = [];
+  for (const f of q.filters ?? []) {
+    const res = resolvePath(schema, q.type, f.path);
+    if (typeof res === 'string') return null;
+    if (res.variant) perVariant.push({ f, inner: res.inner }); else plain.push(f);
+  }
+  for (const f of plain) if (!valuesAt(body, f.path.split('.')).some(x => test1(f, x))) return null;
+  if (q.text) {
+    const hay: string[] = []; searchableText(rt.fields, body, hay);
+    const all = hay.join(' ');
+    if (!q.text.toLowerCase().split(/\s+/).filter(Boolean).every(w => all.includes(w))) return null;
+  }
+  const vf = rt.variants?.field;
+  const list = vf && Array.isArray(body[vf]) ? body[vf] as unknown[] : [];
+  const variants: number[] = [];
+  list.forEach((item, i) => { if (perVariant.every(({ f, inner }) => valuesAt(item, inner).some(x => test1(f, x)))) variants.push(i); });
+  if (perVariant.length && variants.length === 0) return null;
+  return { variants };
+}
+
+/** Расстояние в метрах между точками в градусах × 10⁶. */
+export function distanceM(a: { lat_e6: number; lon_e6: number }, b: { lat_e6: number; lon_e6: number }): number {
+  const R = 6_371_000, rad = (x: number) => x / 1e6 * Math.PI / 180;
+  const dLat = rad(b.lat_e6 - a.lat_e6), dLon = rad(b.lon_e6 - a.lon_e6);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat_e6)) * Math.cos(rad(b.lat_e6)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)));
+}
+
+/** Все geo-точки (поля geo с filter: true) в записях автора. */
+export function geoPoints(schema: SchemaBody, records: SignedRecord[]): { lat_e6: number; lon_e6: number }[] {
+  const pts: { lat_e6: number; lon_e6: number }[] = [];
+  const walk = (fields: Record<string, FieldSpec>, v: unknown) => {
+    if (!isObj(v)) return;
+    for (const [k, sp] of Object.entries(fields)) {
+      const visit = (s: FieldSpec, x: unknown): void => {
+        if (Array.isArray(x)) { x.forEach(y => visit(s.type === 'array' ? s.items! : s, y)); return; }
+        if (s.type === 'geo' && s.filter && isObj(x)) pts.push(x as { lat_e6: number; lon_e6: number });
+        if (s.type === 'object' && s.fields) walk(s.fields, x);
+      };
+      visit(sp, v[k]);
+    }
+  };
+  for (const r of records) { const rt = schema.record_types[r.type]; if (rt) walk(rt.fields, r.body); }
+  return pts;
+}
+
+export function authorDistance(schema: SchemaBody, q: SearchQuery, authorRecords: SignedRecord[]): number | null {
+  if (!q.near) return null;
+  const ds = geoPoints(schema, authorRecords).map(p => distanceM(q.near!, p));
+  return ds.length ? Math.min(...ds) : null;
+}
+
+// ---------- подписанный ответ ----------
+
+export interface SearchItem { id: RecordId; author: Did; variants: number[]; distance_m: number | null }
+
+export interface UnsignedSearchResponse {
+  v: 0;
+  indexer: Did;
+  query_hash: HashId;
+  at: string;
+  total: number;
+  offset: number;
+  items: SearchItem[];
+  next_offset: number | null;
+  /** Что индексатор знает об авторах (раскрытые при регистрации утверждения паспорта). */
+  authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null }>;
+}
+export interface SearchResponse extends UnsignedSearchResponse { sig: string }
+
+const RESP_FIELDS = ['v', 'indexer', 'query_hash', 'at', 'total', 'offset', 'items', 'next_offset', 'authors'] as const;
+
+export function searchSigningBytes(r: UnsignedSearchResponse): Uint8Array {
+  const u: Record<string, unknown> = {};
+  for (const k of RESP_FIELDS) u[k] = r[k];
+  return concat(utf8(SEARCH_SIG_DOMAIN), canonicalBytes(u));
+}
+
+export const queryHash = (q: SearchQuery): HashId => hashId(q);
+
+export function signSearchResponse(keys: KeyPair, r: Omit<UnsignedSearchResponse, 'v' | 'indexer'>): SearchResponse {
+  const u: UnsignedSearchResponse = { v: 0, indexer: keys.did, ...r };
+  return { ...u, sig: toB64u(signBytes(keys.secretKey, searchSigningBytes(u))) };
+}
+
+/** Тело ответа indexer.results: подписанный ответ плюс сами записи (результаты и контекст авторов). */
+export interface SearchResultsBody { response: SearchResponse; records: SignedRecord[] }
+
+export interface VerifiedHit {
+  author: Did;
+  record: SignedRecord;
+  id: RecordId;
+  variants: number[];
+  distance_m: number | null;
+  /** Остальные записи автора под этой схемой: карточка, точки и т. п. */
+  context: SignedRecord[];
+  claims: Record<string, Json>;
+}
+
+/**
+ * Проверка ответа агентом: подпись индексатора, тот ли запрос, подписи записей,
+ * и что каждая запись действительно подходит под запрос (индексатор не подсунул лишнего).
+ */
+export function verifySearchResults(body: unknown, expected: { indexer: Did; query: SearchQuery; schema: SchemaBody }): { ok: true; response: SearchResponse; hits: VerifiedHit[] } | { ok: false; errors: string[] } {
+  const b = body as Partial<SearchResultsBody>;
+  if (!isObj(b) || !isObj(b.response) || !Array.isArray(b.records)) return { ok: false, errors: ['ожидается { response, records }'] };
+  const r = b.response as SearchResponse;
+  let sig: Uint8Array;
+  try { sig = fromB64u(r.sig); } catch { return { ok: false, errors: ['sig: base64url'] }; }
+  if (r.indexer !== expected.indexer || !isDid(r.indexer) || sig.length !== 64 || !verifyBytes(r.indexer, sig, searchSigningBytes(r))) return { ok: false, errors: ['подпись ответа не сходится'] };
+  if (r.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['ответ не на этот запрос'] };
+  const byId = new Map<RecordId, SignedRecord>();
+  const errors: string[] = [];
+  for (const rec of b.records as SignedRecord[]) {
+    const v = verifyRecord(rec);
+    if (!v.ok) { errors.push(`запись: ${v.errors.join('; ')}`); continue; }
+    byId.set(v.id, rec);
+  }
+  const byAuthor = new Map<Did, SignedRecord[]>();
+  for (const rec of byId.values()) if (rec.schema === expected.query.schema) {
+    const l = byAuthor.get(rec.author) ?? []; l.push(rec); byAuthor.set(rec.author, l);
+  }
+  const hits: VerifiedHit[] = [];
+  for (const it of r.items) {
+    const rec = byId.get(it.id);
+    if (!rec) { errors.push(`${it.id}: запись не приложена`); continue; }
+    if (rec.author !== it.author) { errors.push(`${it.id}: автор не совпадает`); continue; }
+    const m = matchRecord(expected.schema, expected.query, rec);
+    if (!m) { errors.push(`${it.id}: не подходит под запрос`); continue; }
+    if (it.variants.some(i => !m.variants.includes(i))) { errors.push(`${it.id}: варианты не подходят под запрос`); continue; }
+    const context = (byAuthor.get(rec.author) ?? []).filter(x => recordId(x) !== it.id && x.type !== expected.query.type);
+    if (expected.query.near) {
+      const d = authorDistance(expected.schema, expected.query, context);
+      if (d === null || d > expected.query.near.radius_m) { errors.push(`${it.id}: автор вне зоны поиска`); continue; }
+    }
+    hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {} });
+  }
+  return errors.length ? { ok: false, errors } : { ok: true, response: r, hits };
+}

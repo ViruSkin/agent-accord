@@ -56,3 +56,27 @@ export function verifyReceipt(raw: unknown): { ok: true; receipt: Receipt } | { 
   if (sig.length !== 64 || !verifyBytes(r.indexer, sig, receiptSigningBytes(r))) return { ok: false, errors: ['sig: подпись не сходится'] };
   return { ok: true, receipt: r };
 }
+
+// ---------- получение схем индексатора ----------
+import { request } from './http.ts';
+import { createEnvelope, type Channel } from './envelope.ts';
+import { verifyRecord, type SignedRecord } from './record.ts';
+import { schemaErrors, schemaId, RT_SCHEMA, type SchemaBody } from './schema.ts';
+
+export interface IndexerSchema { id: RecordId; name: string; version: string; body: SchemaBody }
+
+/** Запросить схемы индексатора и проверить их: подпись, автор, формат. */
+export async function fetchIndexerSchemas(channel: Channel, keys: KeyPair, indexer: Did): Promise<IndexerSchema[]> {
+  const res = await request(channel, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_SCHEMAS, body: null }), MT_INDEXER_SCHEMA_LIST);
+  const out: IndexerSchema[] = [];
+  for (const r of (res.body as unknown as { schemas: SignedRecord[] }).schemas ?? []) {
+    const v = verifyRecord(r);
+    if (!v.ok || r.author !== indexer || r.type !== RT_SCHEMA) throw new Error('индексатор прислал некорректную схему');
+    const body = r.body as unknown as SchemaBody;
+    const e = schemaErrors(body);
+    if (e.length) throw new Error(`схема ${body.name}: ${e.join('; ')}`);
+    const id = schemaId(body);
+    if (!out.some(s => s.id === id)) out.push({ id, name: body.name, version: body.version, body });
+  }
+  return out;
+}

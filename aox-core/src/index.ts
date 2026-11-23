@@ -10,3 +10,5 @@ export * from './logsync.ts';
 export * from './fs.ts';
 export * from './schema.ts';
 export * from './indexing.ts';
+export * from './search.ts';
+export * from './verification.ts';
