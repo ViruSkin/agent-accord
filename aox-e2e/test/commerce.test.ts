@@ -327,6 +327,79 @@ describe('3г. отзывы и репутация', () => {
   });
 });
 
+describe('3в-стр. страховка груза', () => {
+  /** Дождаться залогов ролей — они вносятся сами по событию «оплата заблокирована». */
+  const depositsOf = (id: HashId, roles: string[]) => new Promise<void>(res => {
+    const check = () => { const e = w.ledger.escrow(id); return !!e && roles.every(r => (e.deposits ?? []).some(d => d.role === r)); };
+    if (check()) return res();
+    const off = onAgent(u => { if (u.escrow?.id === id && u.change.kind === 'deposit' && check()) { off(); res(); } });
+  });
+  const planOf = (id: HashId) => (w.agent.deals.agreement(id)!.offer.terms as { payment: { payouts: { to: string; cap: number; from_deposit?: string }[] } }).payment.payouts;
+  const ALL = ['seller', 'carrier', 'insurer'];
+  afterAll(() => w.setShopInsurance(false));
+
+  test('магазин страхует груз: взнос из его залога, покупатель платит столько же, депозит страховщика вернулся', async () => {
+    w.setShopInsurance(true);
+    const b0 = w.rub(w.agent.did), s0 = w.rub(w.shop.node.did), i0 = w.rub(w.insurer.i.did);
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    const a = w.agent.deals.agreement(id)!;
+    expect(a.offer.roles.insurer).toBe(w.insurer.i.did);
+    const premium = planOf(id).find(p => p.to === 'insurer')!.cap;
+    const coverage = planOf(id).find(p => p.from_deposit === 'insurer')!.cap;
+    const goods = planOf(id).find(p => p.to === 'seller' && !p.from_deposit)!.cap;
+    expect(coverage).toBe(goods);                                       // покрытие — стоимость груза
+    expect(premium).toBe(Math.max(1000, Math.round(goods / 100)));     // 1%, не меньше 10 ₽
+    await depositsOf(id, ALL);
+    expect(w.ledger.escrow(id)!.locked).toBe((r.summary.total_max as { amount: number }).amount);   // страховка не в счёт покупателя
+    const closed = when(onAgent, u => u.escrow?.id === id && u.change.kind === 'closed');
+    await w.shop.node.fact(id, 'handed_over');
+    await w.agent.deals.fact(id, 'received');
+    await closed;
+    expect(w.rub(w.insurer.i.did) - i0).toBe(premium);
+    expect(w.rub(w.shop.node.did) - s0).toBe(goods - premium);
+    expect(b0 - w.rub(w.agent.did)).toBe((r.summary.total_max as { amount: number }).amount);
+  });
+
+  test('груз потерян при доставке: арбитр решает — покупателю всё назад, магазину возмещение из депозита страховщика', async () => {
+    const { openDispute, HttpChannel } = await import('../../aox-core/src/index.ts');
+    w.setShopInsurance(true);
+    const b0 = w.rub(w.agent.did), s0 = w.rub(w.shop.node.did), i0 = w.rub(w.insurer.i.did), c0 = w.rub(w.carrier.node.did);
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    const arb = w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter)!;
+    const fee = planOf(id).find(p => p.to === 'arbiter')!.cap, premium = planOf(id).find(p => p.to === 'insurer')!.cap;
+    const goods = planOf(id).find(p => p.to === 'seller' && !p.from_deposit)!.cap;
+    await depositsOf(id, ALL);
+    await w.shop.node.fact(id, 'handed_over');
+    await w.agent.deals.fact(id, 'disputed', { reason: 'посылка не пришла' });
+    await w.agent.deals.deposit(id, fee);
+    await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'посылка не пришла');
+    const closed = when(onAgent, u => u.escrow?.id === id && u.change.kind === 'closed');
+    // доставка потеряла груз: ей ничего, её залог — арбитру; магазину из оплаты 0, но возмещение
+    await arb.a.rule(id, { amounts: { seller: 0, carrier: 0, indemnity: goods }, forfeit: ['carrier'], reason: 'груз утерян при доставке' });
+    const c = (await closed).escrow;
+    expect(c.state).toBe('settled');
+    expect(w.rub(w.agent.did)).toBe(b0);                                // покупатель ничего не потерял
+    expect(w.rub(w.shop.node.did) - s0).toBe(goods - premium);          // возмещение минус взнос
+    expect(w.rub(w.insurer.i.did) - i0).toBe(premium - goods);          // страховщик заплатил
+    expect(w.rub(w.carrier.node.did) - c0).toBe(-fee);                  // виновный оплатил арбитра
+  });
+
+  test('страховщик проверяет условия: возмещение без решения независимой стороны — отказ', async () => {
+    const { createOffer, generateKeyPair } = await import('../../aox-core/src/index.ts');
+    const b = w.insurer.i.behavior();
+    const insured = generateKeyPair(), buyer = generateKeyPair();
+    const qt = { coverage: { amount: 10000, currency: 'RUB' }, premium: { amount: 1000, currency: 'RUB' }, insured: insured.did };
+    const roles = { buyer: buyer.did, seller: insured.did, insurer: w.insurer.i.did };
+    const bad = createOffer(buyer, { profile: 'x', roles, ttlMs: 60_000, terms: { payment: { mode: 'escrow', ledger: w.ledger.did, payer: 'buyer', currency: 'RUB', refund_all: { not: { fact: 'x', by: 'buyer' } },
+      payouts: [{ to: 'insurer', cap: 1000, release: { fact: 'ok', by: 'buyer' }, from_deposit: 'seller' },
+        // возмещение по слову самого застрахованного — страховщик не согласится
+        { to: 'seller', cap: 10000, release: { fact: 'lost', by: 'seller' }, from_deposit: 'insurer' }] } as never } });
+    await expect(b.accept!(bad, { roles: ['insurer'], myQuotes: [{ terms: qt } as never] })).rejects.toThrow(/независимой/);
+  });
+});
+
 describe('3д. аккредитация арбитров', () => {
   test('арбитры — из журнала аккредитора: у всех сторон одинаковый список', () => {
     const accredited = w.arbiters.map(x => x.a.did).sort();
@@ -350,9 +423,13 @@ describe('3д. аккредитация арбитров', () => {
     await w.accreditor.revoke(arb.a.did, 'предвзятые решения', new Date(), { slash: true });
     await gone;
     expect(w.rub(w.accreditor.did) - acc0).toBe(w.arbiterStake);          // депозит изъят
-    // следующая покупка: дешёвого арбитра больше нет, дорогой не проходит по потолку — сделка без арбитра
+    // следующая покупка: дешёвого арбитра больше нет, дорогой не проходит по потолку — сделка без арбитра;
+    // страховка без арбитра невозможна (возмещение — по его решению), поэтому и без страховщика
+    w.setShopInsurance(true);
     const r = await doBuy(q('paint-large'), 1);
+    w.setShopInsurance(false);
     expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
+    expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.insurer).toBeUndefined();
   });
 });
 

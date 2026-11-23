@@ -17,6 +17,8 @@ import { followAccreditedArbiters, type PlanPolicy } from '../../aox-node/exampl
 import type { ArbiterChoice } from '../../aox-agent/examples/commerce/buy.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
+import { Insurer, startServer as insurerServe } from '../../aox-insurer/src/index.ts';
+import type { InsuranceChoice } from '../../aox-node/examples/commerce.ts';
 
 export const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathname;
 const json = <T>(p: string) => JSON.parse(readFileSync(p, 'utf8')) as T;
@@ -27,7 +29,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 export interface WorldOptions {
   dir: string;
   /** Фиксированные порты (для ручной работы). По умолчанию — свободные. */
-  ports?: Partial<Record<'accreditor' | 'verifier' | 'ledger' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier' | 'arbiter' | 'arbiter2', number>>;
+  ports?: Partial<Record<'accreditor' | 'verifier' | 'ledger' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier' | 'arbiter' | 'arbiter2' | 'insurer', number>>;
   /** Сроки оплаты (ускоренные для тестов). */
   policy?: PlanPolicy;
   /** Второй индексатор и второй магазин (только у первого индексатора). */
@@ -56,6 +58,9 @@ export interface World {
   buyerArbiters: ArbiterChoice;
   /** Депозит арбитра у аккредитора. */
   arbiterStake: number;
+  insurer: { i: Insurer; url: string };
+  /** Магазин страхует груз у страховщика (true) или нет. По умолчанию — нет. */
+  setShopInsurance(on: boolean): void;
   /** Изменение картины доверия у любой из сторон (событие подписки на аккредитора). */
   onTrustChange(fn: () => void): () => void;
   agent: Agent;
@@ -99,6 +104,13 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     a.node.setConfig({ public_url: url(s) });
     arbitersList.push({ a, url: url(s) });
   }
+  // страховщик груза: тариф 1% от покрытия, 10–1000 ₽; капитал для депозитов покрытия
+  const insurer = await Insurer.init(d('insurer'), { name: 'Страховщик грузов', tariff: { bp: 100, min: 1000, max: 100_000, currency: 'RUB' }, max_coverage: 1_000_000 });
+  const insS = insurerServe(insurer, P.insurer ?? 0); stops.push(insS);
+  insurer.node.setConfig({ public_url: url(insS) });
+  ledger.mint(insurer.did, 3_000_000, 'RUB');
+  const insuranceChoice: InsuranceChoice = { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 50_000 } };
+
   // аккредитация арбитров: депозит в леджере в пользу аккредитора, заявка, одобрение
   const arbiterStake = 500_000;
   accreditor.setConfig({ ledger: { did: ledger.did, url: url(ls) }, arbiter_min_stake: { amount: arbiterStake, currency: 'RUB' } });
@@ -187,6 +199,8 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   return {
     dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), ledger, ledgerUrl: url(ls),
     indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
+    insurer: { i: insurer, url: url(insS) },
+    setShopInsurance: on => { (shopArbiterPolicy as { insurance?: InsuranceChoice | null }).insurance = on ? insuranceChoice : null; },
     onTrustChange: fn => { const offs = feeds.map(f => f.onChange(fn)); return () => offs.forEach(o => o()); },
     rub: (did: Did) => ledger.balance(did, 'RUB'),
     stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); },

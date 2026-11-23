@@ -9,7 +9,7 @@ const repo = (n: string) => join(ROOT, n);
 const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
-const P = { accreditor: 7100, verifier: 7200, indexer: 7300, shop: 7400, carrier: 7500, ledger: 7600, gateway: 7700, arbiter: 7800 };
+const P = { accreditor: 7100, verifier: 7200, indexer: 7300, shop: 7400, carrier: 7500, ledger: 7600, gateway: 7700, arbiter: 7800, insurer: 7900 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
 
@@ -102,10 +102,18 @@ try {
   const IDX = did('indexer');
 
   /** Организация: узел, паспорт организации у верификатора, схемы индексатора. */
-  async function organization(name: string, port: number, claims: unknown, service: string[], ready: string, publish: string[], disclose: string) {
+  // страховщик груза: 1% от покрытия, 10–1000 ₽; капитал 30 000 ₽ на депозиты покрытия
+  if (firstRun) {
+    await run('aox-insurer', ['src/cli.ts', 'init', '--data', join(D, 'insurer'), '--public-url', url(P.insurer), '--name', 'Страховщик грузов', '--percent', '1', '--min', '1000', '--max', '100000', '--currency', 'RUB', '--max-coverage', '1000000']);
+  }
+  await start('insurer', 'aox-insurer', ['src/cli.ts', 'serve', '--data', join(D, 'insurer'), '--port', String(P.insurer)], 'слушает');
+  const INS = did('insurer');
+  if (firstRun) await run('aox-ledger', ['src/cli.ts', 'mint', INS, '3000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
+
+  async function organization(name: string, port: number, claims: unknown, service: string[], ready: string, publish: string[], disclose: string, extra: string[] = []) {
     const dir = join(D, name);
     if (firstRun) await run('aox-node', ['src/cli.ts', 'init', '--data', dir, '--public-url', url(port)]);
-    await start(name, 'aox-node', [...service, '--data', dir, '--port', String(port), '--ledger', LED, '--accreditor', `${ACC}=${url(P.accreditor)}`], ready);
+    await start(name, 'aox-node', [...service, '--data', dir, '--port', String(port), '--ledger', LED, '--accreditor', `${ACC}=${url(P.accreditor)}`, ...extra], ready);
     if (!firstRun) return;
     writeFileSync(join(dir, 'claims.json'), JSON.stringify(claims));
     await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', dir, '--verifier', `${VER}=${url(P.verifier)}`, '--claims', join(dir, 'claims.json')]);
@@ -120,7 +128,7 @@ try {
   const shop = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/shop/shop.json'), 'utf8'));
   const carrier = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/carrier/carrier.json'), 'utf8'));
   log('магазин…');
-  await organization('shop', P.shop, shop.organization_claims, ['examples/shop/shop-service.ts'], 'принимает', ['examples/shop/publish-catalog.ts'], shop.disclose.join(','));
+  await organization('shop', P.shop, shop.organization_claims, ['examples/shop/shop-service.ts'], 'принимает', ['examples/shop/publish-catalog.ts'], shop.disclose.join(','), ['--insurer', `${INS}=${url(P.insurer)}`]);
   log('служба доставки…');
   await organization('carrier', P.carrier, carrier.organization_claims, ['examples/carrier/carrier-service.ts'], 'служба доставки', ['examples/carrier/publish-card.ts'], carrier.disclose.join(','));
 
@@ -148,6 +156,7 @@ try {
   магазин          ${url(P.shop)}      «Пример-Хозтовары»
   служба доставки  ${url(P.carrier)}
   леджер           ${url(P.ledger)}    у вас на счёте 10 000 ₽ (ненастоящих)
+  страховщик       ${url(P.insurer)}    страхует грузы магазина: 1% от покрытия, 10–1000 ₽; возмещение — из его депозита по решению арбитра
   арбитр           ${url(P.arbiter)}    аккредитован (депозит 5000 ₽), тариф 2%, 20–2000 ₽; дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
   шлюз             ${url(P.gateway)}
 
