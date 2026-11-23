@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, append
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, replyTo, AoxError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
-  signClosure, type Closure,
+  toB64u, signClosure, signStake, type Closure, type StakeReceipt, MT_LEDGER_STAKE, MT_LEDGER_STAKE_RESOLVE, MT_LEDGER_STAKE_RECEIPT,
   MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW, MT_LEDGER_ESCROW_DEPOSIT, rolesOf, forfeitedRoles,
   type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond, type EscrowChange, type StreamHandler,
   MT_LEDGER_SUBSCRIBE, MT_LEDGER_UPDATE,
@@ -41,7 +41,7 @@ export class Ledger {
   private emit(e: Escrow, change: EscrowChange) { for (const fn of this.listeners) { try { fn(e, change); } catch { /* подписчик не ломает леджер */ } } }
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), accounts: join(dir, 'accounts.json'), escrows: join(dir, 'escrows'), ops: join(dir, 'ops.jsonl') };
+    return { keys: join(dir, 'keys.json'), accounts: join(dir, 'accounts.json'), escrows: join(dir, 'escrows'), ops: join(dir, 'ops.jsonl'), stakes: join(dir, 'stakes.json') };
   }
   static async init(dir: string, clock?: () => number): Promise<Ledger> { createKeyFile(Ledger.paths(dir).keys); return Ledger.open(dir, clock); }
   static async open(dir: string, clock: () => number = () => Date.now()): Promise<Ledger> {
@@ -77,6 +77,38 @@ export class Ledger {
   /** Выпуск средств — только оператор симулятора (в концепте нет настоящих денег). */
   mint(to: Did, amount: number, currency: string) { if (!isDid(to)) throw new Error('did'); this.move(null, to, amount, currency, 'mint'); }
   transfer(from: Did, to: Did, amount: number, currency: string) { if (!isDid(to)) throw new AoxError('bad_request', 'to: did'); this.move(from, to, amount, currency, 'transfer'); }
+
+  // ---------- депозиты-гарантии вне сделок ----------
+
+  stakes(): Record<string, StakeReceipt> { const p = Ledger.paths(this.dir).stakes; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {}; }
+  private saveStakes(s: Record<string, StakeReceipt>) { writeFileSync(Ledger.paths(this.dir).stakes, JSON.stringify(s, null, 2) + '\n'); }
+
+  /** Участник блокирует депозит в пользу получателя (например, арбитр — у аккредитора). */
+  lockStake(from: Did, b: unknown): StakeReceipt {
+    const x = b as { beneficiary?: unknown; amount?: unknown; currency?: unknown; purpose?: unknown } | null;
+    if (!isDid(x?.beneficiary) || !Number.isSafeInteger(x!.amount) || (x!.amount as number) <= 0 || typeof x!.currency !== 'string') throw new AoxError('bad_request', '{ beneficiary, amount, currency, purpose }');
+    this.move(from, null, x!.amount as number, x!.currency as string, 'stake_lock');
+    const r = signStake(this.keys, { id: toB64u(crypto.getRandomValues(new Uint8Array(12))), party: from, beneficiary: x!.beneficiary as Did, amount: x!.amount as number,
+      currency: x!.currency as string, purpose: String(x!.purpose ?? ''), at: new Date(this.clock()).toISOString(), state: 'locked' });
+    const all = this.stakes(); all[r.id] = r; this.saveStakes(all);
+    return r;
+  }
+
+  /** Получатель депозита возвращает его владельцу или изымает себе (за нарушение). */
+  resolveStake(from: Did, b: unknown): StakeReceipt {
+    const x = b as { id?: unknown; action?: unknown } | null;
+    const all = this.stakes();
+    const s = typeof x?.id === 'string' ? all[x.id] : undefined;
+    if (!s) throw new AoxError('not_found', 'нет такого депозита');
+    if (s.beneficiary !== from) throw new AoxError('forbidden', 'распоряжается депозитом только получатель');
+    if (s.state !== 'locked') throw new AoxError('conflict', 'депозитом уже распорядились');
+    if (x!.action !== 'release' && x!.action !== 'slash') throw new AoxError('bad_request', 'action: release | slash');
+    this.move(null, x!.action === 'release' ? s.party : s.beneficiary, s.amount, s.currency, `stake_${x!.action}`);
+    const { sig: _s, v: _v, ledger: _l, ...rest } = s;
+    const r = signStake(this.keys, { ...rest, state: x!.action === 'release' ? 'released' : 'slashed', at: new Date(this.clock()).toISOString() });
+    all[r.id] = r; this.saveStakes(all);
+    return r;
+  }
 
   // ---------- эскроу ----------
 
@@ -278,6 +310,8 @@ export class Ledger {
         return replyTo(this.keys, env, { type: MT_LEDGER_ACCOUNT, body: account(env.from) });
       },
       [MT_LEDGER_ESCROW_OPEN]: async env => escrowReply(env, this.openEscrow(env.from, (env.body as { agreement?: unknown } | null)?.agreement)),
+      [MT_LEDGER_STAKE]: async env => replyTo(this.keys, env, { type: MT_LEDGER_STAKE_RECEIPT, body: { receipt: this.lockStake(env.from, env.body) } as unknown as Json }),
+      [MT_LEDGER_STAKE_RESOLVE]: async env => replyTo(this.keys, env, { type: MT_LEDGER_STAKE_RECEIPT, body: { receipt: this.resolveStake(env.from, env.body) } as unknown as Json }),
       [MT_LEDGER_ESCROW_DEPOSIT]: async env => {
         const b = env.body as { agreement?: unknown; amount?: unknown; role?: unknown } | null;
         return escrowReply(env, this.deposit(env.from, b?.agreement, b?.amount, b?.role));
