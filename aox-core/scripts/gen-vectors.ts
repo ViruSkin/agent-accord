@@ -1,6 +1,6 @@
 // Генерирует эталонные примеры в aox-protocol/test-vectors/v0/.
 // Запуск: bun run gen-vectors
-import { fromHex, toHex, keyPairFromSeed, signRecord, recordSigningBytes, recordId, canonicalString, type SignedRecord } from '../src/index.ts';
+import { verifyChain, fromHex, toHex, keyPairFromSeed, signRecord, recordSigningBytes, recordId, canonicalString, type SignedRecord } from '../src/index.ts';
 
 const out = new URL('../../aox-protocol/test-vectors/v0/', import.meta.url);
 
@@ -50,3 +50,29 @@ const vectors = {
 
 await Bun.write(new URL('records.json', out), JSON.stringify(vectors, null, 2) + '\n');
 console.log('записано:', new URL('records.json', out).pathname);
+
+// --- журналы ---
+const r3 = signRecord(shop, { seq: 3, prev: recordId(r2), type: 'example.note', created_at: '2026-11-23T10:07:00Z', body: { text: 'Четвёртая' } });
+const forkedR1 = signRecord(shop, { seq: 1, prev: recordId(r0), type: 'example.note', created_at: '2026-11-23T10:05:00Z', body: { text: 'Другая версия второй записи' } });
+const chain = [r0, r1, r2, r3];
+const head = (r: SignedRecord) => ({ author: r.author, seq: r.seq, id: recordId(r) });
+const logs = {
+  description: 'AOX v0: эталонные примеры журналов. См. aox-protocol/spec/02-records-and-journal.md §Журнал',
+  keys_from: 'records.json',
+  valid: [
+    { name: 'целый журнал с начала', records: chain, expected_head: head(r3) },
+    { name: 'продолжение от известной головы', anchor: head(r1), records: [r2, r3], expected_head: head(r3) },
+  ],
+  invalid: [
+    { name: 'пропуск записи', records: [r0, r2, r3] },
+    { name: 'перестановка', records: [r0, r2, r1, r3] },
+    { name: 'подменённая запись в середине', records: [r0, forkedR1, r2, r3] },
+    { name: 'не продолжает голову', anchor: head(r0), records: [r2, r3] },
+  ],
+  forks: [
+    { name: 'две версии seq 1', records: [r1, forkedR1] },
+  ],
+};
+for (const c of logs.valid) if (!verifyChain(c.records, c.anchor).ok) throw new Error('генератор: valid не проходит: ' + c.name);
+await Bun.write(new URL('logs.json', out), JSON.stringify(logs, null, 2) + '\n');
+console.log('записано:', new URL('logs.json', out).pathname);

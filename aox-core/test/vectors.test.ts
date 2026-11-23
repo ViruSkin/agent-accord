@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { fromHex, toHex, keyPairFromSeed, recordSigningBytes, verifyRecord, canonicalString, type SignedRecord } from '../src/index.ts';
+import { verifyChain, detectFork, fromHex, toHex, keyPairFromSeed, recordSigningBytes, verifyRecord, canonicalString, type SignedRecord } from '../src/index.ts';
 
 const path = process.env.AOX_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/records.json', import.meta.url));
 const present = existsSync(path);
@@ -31,5 +31,20 @@ describe.skipIf(!present)('эталонные примеры v0', () => {
 
   test('некорректные записи отклоняются', () => {
     for (const c of v.invalid) expect(verifyRecord(c.record).ok).toBe(false);
+  });
+});
+
+const logsPath = process.env.AOX_LOG_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/logs.json', import.meta.url));
+const logsPresent = existsSync(logsPath);
+describe.skipIf(!logsPresent)('эталонные примеры журналов v0', () => {
+  const v = logsPresent ? JSON.parse(readFileSync(logsPath, 'utf8')) : { valid: [], invalid: [], forks: [] };
+  test('корректные журналы', () => {
+    for (const c of v.valid) expect(verifyChain(c.records, c.anchor)).toEqual({ ok: true, head: c.expected_head });
+  });
+  test('некорректные журналы', () => {
+    for (const c of v.invalid) expect(verifyChain(c.records, c.anchor).ok).toBe(false);
+  });
+  test('развилки обнаруживаются', () => {
+    for (const c of v.forks) expect(detectFork(c.records[0], c.records[1])).not.toBeNull();
   });
 });
