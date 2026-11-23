@@ -35,7 +35,7 @@ SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый за�
   котировки магазина и доставки, затем запрос подтверждения человеку. После подтверждения
   шлюз сам заключает соглашение (покупатель, магазин, доставка, арбитр) и блокирует
   оплату. Арбитр выбирается жребием из общих с магазином и доставкой, чья плата укладывается в
-  потолки всех сторон (`--arbiter` — кому доверяет человек). `commerce_dispute` — открыть спор: факт в леджер, залог (плата арбитру)
+  потолки всех сторон (`--accreditor` — чьим аккредитациям арбитров доверяет человек). `commerce_dispute` — открыть спор: факт в леджер, залог (плата арбитру)
   и заявление арбитру; решение приходит событием. `commerce_settle` — мировой исход.
 - **События** (подтверждение, сделка заключена, оплата заблокирована, «передано»,
   «доставлено», выплаты, баланс) шлюз получает по подпискам AOX и **сразу** рассылает
@@ -49,7 +49,7 @@ SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый за�
 bun install
 bun run cli init --data data/me
 bun run cli owner --data data/me --file owner.json     # { "zone": {...}, "address": {...} }
-bun run cli serve --data data/me --port 7700 --ledger <did>=<url> --arbiter <did>=<url> --indexer http://127.0.0.1:7300
+bun run cli serve --data data/me --port 7700 --ledger <did>=<url> --accreditor <did>=<url> --indexer http://127.0.0.1:7300
 # подключить Claude Code:
 claude mcp add --transport http aox http://127.0.0.1:7700/mcp
 ```
