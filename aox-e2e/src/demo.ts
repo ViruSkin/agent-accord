@@ -29,8 +29,10 @@ console.log(`
   служба доставки   ${w.carrier.url}   ${w.carrier.node.did}
   агент покупателя  ${rel(w.dir)}me   ${w.agent.did}   баланс ${w.rub(w.agent.did) / 100} ₽
 
-ИИ-агент через шлюз (MCP):
-  ссылка для ИИ-агента:   ${gs.mcpUrl}
+ИИ-агент через шлюз — одна ссылка: ${gs.url}
+  MCP:                    ${gs.mcpUrl}
+  A2A (карточка агента):  ${gs.agentCardUrl}
+  обычным текстом:        ${gs.docUrl}
   подтверждения (только для вас, ссылку ИИ не давайте):
                           ${gs.confirmUrl}
   подключить Claude Code: claude mcp add --transport http aox ${gs.mcpUrl}
