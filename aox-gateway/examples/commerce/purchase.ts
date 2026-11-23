@@ -4,7 +4,7 @@ import { openDispute, HttpChannel, type Json, type Did, type HashId } from 'aox-
 import { quotePurchase, executePurchase, type ArbiterChoice } from '../../../aox-agent/examples/commerce/buy.ts';
 import type { PlanPolicy } from '../../../aox-agent/examples/commerce/plan.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import type { HitBook, Tool } from '../../src/tools.ts';
+import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
 
 export interface CommerceOptions {
   ledger: { did: Did; url: string };
@@ -44,12 +44,15 @@ export function commerceTools(o: CommerceOptions) {
     },
   }, {
     name: 'commerce_dispute', title: 'Открыть спор по сделке',
-    description: 'Если с заказом что-то не так (не тот товар, брак, не доставлено) — открыть спор: автоматическая выплата магазину и доставке останавливается. Если в сделке есть арбитр: шлюз вносит залог — плату арбитру (её платит проигравший; если человек прав, залог вернётся) — и отправляет арбитру заявление. Решение придёт событием (escrow.fact ruling, затем выплаты). Без арбитра — только мировой исход (commerce_settle). Только по словам человека.',
+    description: 'Если с заказом что-то не так (не тот товар, брак, не доставлено) — открыть спор: автоматическая выплата магазину и доставке останавливается. Если в сделке есть арбитр: шлюз вносит залог — плату арбитру (её платит проигравший; если человек прав, залог вернётся) — и отправляет арбитру заявление. Решение придёт событием (escrow.fact ruling, затем выплаты). Без арбитра — только мировой исход (commerce_settle). Спор подтверждает человек в шлюзе; результат — событием action.done.',
     input: z.object({ agreement: z.string(), reason: z.string().describe('что не так — словами человека') }),
     async run(x) {
       const id = String(x.agreement) as HashId;
       const a = gw.agent.deals.agreement(id);
       if (!a) throw new Error('нет такой сделки');
+      const fee0 = a.offer.roles.arbiter ? ((a.offer.quotes.find(q => q.issuer === a.offer.roles.arbiter)?.terms as { fee?: { amount: number } } | undefined)?.fee?.amount ?? 0) : 0;
+      // спор останавливает выплату и вносит залог из денег человека — только с его подтверждения
+      return askHuman(gw, `Открыть спор по сделке ${id.slice(0, 18)}…${fee0 ? ` (залог ${fee0 / 100} ₽ — вернётся, если вы правы)` : ''}`, { agreement: id, reason: String(x.reason), deposit: fee0 }, async () => {
       const arb = a.offer.roles.arbiter;
       const url = (a.offer.terms as { arbiter_url?: string }).arbiter_url;
       const e = await gw.agent.deals.fact(id, 'disputed', { reason: String(x.reason) });
@@ -58,14 +61,19 @@ export function commerceTools(o: CommerceOptions) {
       if (fee > 0) await gw.agent.deals.deposit(id, fee);           // залог: плата арбитру, проигравший платит
       const c = await openDispute(new HttpChannel(url), gw.agent.keys, arb, id, String(x.reason));
       return { payment: e.state, case: c.status, arbiter: arb, deposit: fee, next: 'Решение арбитра придёт событием. Если человек прав, залог вернётся.' } as unknown as Json;
+      });
     },
   }, {
     name: 'commerce_settle', title: 'Мировой исход',
-    description: 'Предложить мировой исход по сделке: сколько получат магазин и доставка (в минимальных единицах), остальное вернётся человеку. Исход наступает, когда магазин и доставка подпишут то же самое; тогда выплата сразу, арбитр не нужен (его плата отменяется). Только по словам человека.',
+    description: 'Предложить мировой исход по сделке: сколько получат магазин и доставка (в минимальных единицах), остальное вернётся человеку. Исход наступает, когда магазин и доставка подпишут то же самое; тогда выплата сразу, арбитр не нужен (его плата отменяется). Подтверждает человек в шлюзе.',
     input: z.object({ agreement: z.string(), seller: z.number().int().min(0), carrier: z.number().int().min(0) }),
     async run(x) {
-      const e = await gw.agent.deals.fact(String(x.agreement) as HashId, 'settlement', { seller: Number(x.seller), carrier: Number(x.carrier) });
-      return { payment: e.state, next: 'Ждём, когда магазин и доставка подпишут то же самое — придёт событие escrow.closed.' } as unknown as Json;
+      const id = String(x.agreement) as HashId, seller = Number(x.seller), carrier = Number(x.carrier);
+      if (!gw.agent.deals.agreement(id)) throw new Error('нет такой сделки');
+      return askHuman(gw, `Мировой исход: магазину ${seller / 100} ₽, доставке ${carrier / 100} ₽, остальное — вам`, { agreement: id, seller, carrier }, async () => {
+        const e = await gw.agent.deals.fact(id, 'settlement', { seller, carrier });
+        return { payment: e.state, next: 'Ждём, когда магазин и доставка подпишут то же самое — придёт событие escrow.closed.' } as unknown as Json;
+      });
     },
   }];
 }

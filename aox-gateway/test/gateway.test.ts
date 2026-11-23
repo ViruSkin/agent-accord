@@ -27,3 +27,12 @@ test('подтверждение: действие выполняется тол
   await gw.decide(d.id, false);
   expect(ran).toBe(1);
 });
+
+test('ключи подключения ИИ: хранится только хеш, отзыв действует сразу', () => {
+  const { id, token } = gw.addClient('ассистент');
+  expect(gw.authenticate(token)?.name).toBe('ассистент');
+  expect(gw.authenticate(token + 'x')).toBeNull();
+  expect(JSON.stringify(gw.clients())).not.toContain(token);
+  gw.revokeClient(id);
+  expect(gw.authenticate(token)).toBeNull();
+});

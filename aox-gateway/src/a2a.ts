@@ -33,7 +33,9 @@ export function agentCard(base: string, tools: Tool[]): AgentCard {
     supportedInterfaces: [{ url: base + A2A_PATH, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' }],
     provider: undefined, version: '0.0.0', documentationUrl: base + '/aox.md',
     capabilities: { streaming: true, pushNotifications: false, extensions: [] },
-    securitySchemes: {}, securityRequirements: [], defaultInputModes: ['application/json', 'text/plain'], defaultOutputModes: ['application/json', 'text/plain'],
+    // вызовы — с ключом подключения, который выдаёт человек
+    securitySchemes: { aox_key: { scheme: { $case: 'httpAuthSecurityScheme', value: { scheme: 'Bearer', bearerFormat: 'opaque', description: 'Ключ подключения, выданный человеком в его шлюзе' } } } },
+    securityRequirements: [{ schemes: { aox_key: { list: [] } } }], defaultInputModes: ['application/json', 'text/plain'], defaultOutputModes: ['application/json', 'text/plain'],
     skills, signatures: [],
   };
 }

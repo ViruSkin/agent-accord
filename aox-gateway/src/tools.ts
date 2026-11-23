@@ -101,18 +101,29 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_report', title: 'Сообщить факт по сделке',
-      description: 'Подписать и отправить в леджер факт исполнения от имени человека по его сделке. Словарь событий задаёт профиль сферы (например, received — получил, disputed — спор).',
+      description: 'Подготовить факт исполнения от имени человека по его сделке (словарь событий задаёт профиль сферы: например, received — получил, disputed — спор). Факт может сразу освободить выплату, поэтому его подтверждает человек в шлюзе; результат придёт событием action.done.',
       input: z.object({ agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() }),
       async run(x) {
-        const e = await a.deals.fact(String(x.agreement) as never, String(x.event), (x.data ?? null) as Json);
-        return { state: e.state, payouts: e.payouts } as unknown as Json;
+        const id = String(x.agreement), event = String(x.event), data = (x.data ?? null) as Json;
+        if (!a.deals.agreement(id as never)) throw new Error('нет такой сделки');
+        return askHuman(gw, `Сообщить «${event}» по сделке ${id.slice(0, 18)}…`, { agreement: id, event, data }, async () => {
+          const e = await a.deals.fact(id as never, event, data);
+          return { state: e.state, payouts: e.payouts } as unknown as Json;
+        });
       },
     },
     {
       name: 'aox_review', title: 'Отзыв о стороне сделки',
-      description: 'После закрытия сделки — отзыв от имени человека о магазине (seller), доставке (carrier) или арбитре (arbiter): оценка 1–5 и текст. Отзыв привязан к сделке справкой леджера, без покупки его не оставить. Только со слов человека.',
+      description: 'После закрытия сделки — отзыв от имени человека о магазине (seller), доставке (carrier) или арбитре (arbiter): оценка 1–5 и текст. Отзыв привязан к сделке справкой леджера, без покупки его не оставить. Отзыв публикуется от имени человека, поэтому его подтверждает человек; результат — событием action.done.',
       input: z.object({ agreement: z.string(), role: z.string(), rating: z.number().int().min(1).max(5), text: z.string() }),
-      async run(x) { const r = await a.review({ agreement: String(x.agreement), role: String(x.role), rating: Number(x.rating), text: String(x.text) }); return { written: r.record.seq, sent_to_indexers: r.sent.length } as unknown as Json; },
+      async run(x) {
+        const input = { agreement: String(x.agreement), role: String(x.role), rating: Number(x.rating), text: String(x.text) };
+        if (!a.closure(input.agreement)) throw new Error('сделка ещё не закрыта (нет справки леджера)');
+        return askHuman(gw, `Отзыв ${input.rating}★ о роли ${input.role}`, input as unknown as Json, async () => {
+          const r = await a.review(input);
+          return { written: r.record.seq, sent_to_indexers: r.sent.length } as unknown as Json;
+        });
+      },
     },
     {
       name: 'aox_reputation', title: 'Репутация участника',
@@ -127,6 +138,16 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
   ];
+}
+
+/**
+ * Действие, которое двигает деньги или говорит от имени человека, — только после его подтверждения
+ * в шлюзе. ИИ получает номер подтверждения; результат придёт событием action.done.
+ */
+export function askHuman(gw: Gateway, title: string, details: Json, action: () => Promise<Json>): Json {
+  const c = gw.requestConfirmation(title, details, action);
+  return { confirmation: c.id, status: 'ждёт подтверждения человека', summary: details,
+    next: 'Попроси человека подтвердить в шлюзе. Затем aox_next_event: придёт confirmation.confirmed или declined, затем action.done с результатом.' } as unknown as Json;
 }
 
 export type { Did };

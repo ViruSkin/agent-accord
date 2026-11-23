@@ -14,6 +14,10 @@ export function aoxDoc(base: string, tools: Tool[]): string {
 | A2A v1.0 (JSON-RPC, поток SSE) | карточка \`${base}/.well-known/agent-card.json\`, вызовы \`${base}/a2a\` |
 | AOX (сам протокол) | карточка участника \`${base}/.well-known/aox.json\` |
 
+**Ключ.** Вызовы MCP и A2A — только с ключом подключения: заголовок
+\`Authorization: Bearer <ключ>\`. Ключ выдаёт человек в своём шлюзе (\`cli client add <имя>\`) и
+может отозвать в любой момент. Без ключа — ответ 401.
+
 **MCP:** подключите \`${base}/mcp\` как удалённый сервер. Инструменты ниже, события — ресурс
 \`aox://events\` (подписка) или инструмент \`aox_next_event\`.
 

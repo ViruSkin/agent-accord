@@ -37,13 +37,21 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
       <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul></body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
   };
 
+  /** Вход ИИ — только с ключом подключения (Authorization: Bearer <ключ>). */
+  const needKey = (h: (req: Request) => Promise<Response> | Response) => async (req: Request): Promise<Response> => {
+    const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '');
+    if (!m || !gw.authenticate(m[1]!)) return Response.json({ error: 'нужен ключ подключения: заголовок Authorization: Bearer <ключ>. Ключ выдаёт человек в своём шлюзе (cli client add <имя>).' },
+      { status: 401, headers: { 'www-authenticate': 'Bearer realm="aox-gateway"' } });
+    return h(req);
+  };
+
   let base = '';
   const a2a = a2aHandler(gw, tools, () => base);
   const doc = async () => new Response(aoxDoc(base, tools()), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
     keys: gw.agent.keys, handlers: {}, port: o.port, hostname: o.hostname ?? '127.0.0.1',
     info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/aox.md' },
-    routes: { '/mcp': mcp.fetch, '/confirm': confirmPage, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: a2a.rpc, '/aox.md': doc, '/': doc },
+    routes: { '/mcp': needKey(mcp.fetch), '/confirm': confirmPage, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: needKey(a2a.rpc), '/aox.md': doc, '/': doc },
   });
   for (const l of o.ledgers ?? []) await gw.watchLedger(l.did, l.url);
   base = `http://${srv.hostname}:${srv.port}`;

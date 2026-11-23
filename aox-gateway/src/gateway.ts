@@ -25,6 +25,10 @@ export interface PendingConfirmation {
   status: 'pending' | 'confirmed' | 'declined';
 }
 
+/** Подключение ИИ-агента: имя для человека и хеш ключа. */
+export interface AiClient { id: string; name: string; hash: string; created_at: string; revoked_at: string | null }
+const hashToken = (t: string) => new Bun.CryptoHasher('sha256').update(t).digest('hex');
+
 export class Gateway {
   readonly agent: Agent;
   /** Ссылка для человека на страницу подтверждений. ИИ её не получает. */
@@ -38,7 +42,7 @@ export class Gateway {
 
   private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
 
-  static paths(dir: string) { return { owner: join(dir, 'owner.json'), token: join(dir, 'owner-token') }; }
+  static paths(dir: string) { return { owner: join(dir, 'owner.json'), token: join(dir, 'owner-token'), clients: join(dir, 'clients.json') }; }
 
   static async init(dir: string, owner: Partial<Owner> = {}): Promise<Gateway> {
     await Agent.init(dir);
@@ -60,6 +64,39 @@ export class Gateway {
   setOwner(o: Partial<Owner>) { writeFileSync(Gateway.paths(this.dir).owner, JSON.stringify({ ...this.owner(), ...o, require_confirmation: true }, null, 2) + '\n', { mode: 0o600 }); }
 
   get did(): Did { return this.agent.did; }
+
+  // ---------- подключения ИИ-агентов ----------
+  // ИИ подключается только с ключом, который выдал человек. Шлюз хранит не ключ, а его хеш.
+  // Список читается при каждом запросе: отзыв из командной строки действует со следующего запроса.
+
+  clients(): AiClient[] {
+    const p = Gateway.paths(this.dir).clients;
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as AiClient[] : [];
+  }
+  private saveClients(c: AiClient[]) { writeFileSync(Gateway.paths(this.dir).clients, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); }
+
+  /** Выдать ключ подключения ИИ-агенту. Ключ показывается один раз. */
+  addClient(name: string): { id: string; token: string } {
+    const token = 'aox_' + toB64u(crypto.getRandomValues(new Uint8Array(32)));
+    const id = toB64u(crypto.getRandomValues(new Uint8Array(6)));
+    this.saveClients([...this.clients(), { id, name, hash: hashToken(token), created_at: new Date().toISOString(), revoked_at: null }]);
+    return { id, token };
+  }
+
+  /** Отозвать ключ: этот ИИ больше не подключится. */
+  revokeClient(id: string): void {
+    const all = this.clients();
+    const c = all.find(x => x.id === id);
+    if (!c) throw new Error('нет такого подключения');
+    c.revoked_at ??= new Date().toISOString();
+    this.saveClients(all);
+  }
+
+  /** Чей это ключ: действующее подключение или null. */
+  authenticate(token: string): AiClient | null {
+    const h = hashToken(token);
+    return this.clients().find(c => c.hash === h && !c.revoked_at) ?? null;
+  }
 
   // ---------- события для ИИ ----------
 
