@@ -1,7 +1,6 @@
 // Внешний ИИ-агент через MCP: подключается к шлюзу по ссылке, ищет и покупает. Человек подтверждает оплату.
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
@@ -29,7 +28,8 @@ beforeAll(async () => {
   w.ledger.mint(gw.did, 500_000, 'RUB');
   const ledger = { did: w.ledger.did, url: w.ledgerUrl };
   srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, policy }) });
-  mcp = new Client({ name: 'test-ai', version: '0' });
+  // клиент последней версии протокола (2026-07-28)
+  mcp = new Client({ name: 'test-ai', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
   await mcp.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl)));
 });
 afterAll(async () => { await mcp?.close(); srv?.stop(true); w?.stop(); });
@@ -80,6 +80,19 @@ describe('ИИ-агент через MCP', () => {
     await call('aox_report', { agreement: id, event: 'received' });
     const closed = await waitFor(e => e.kind === 'escrow.closed');
     expect(closed.data.state).toBe('settled');
+  });
+
+  test('события приходят сами по подписке на aox://events (MCP 2026-07-28), без вызова инструментов', async () => {
+    const updates: string[] = [];
+    let got!: () => void; const arrived = new Promise<void>(r => { got = r; });
+    mcp.setNotificationHandler('notifications/resources/updated', (n: { params: { uri: string } }) => { updates.push(n.params.uri); got(); });
+    const sub = await mcp.listen({ resourceSubscriptions: ['aox://events'] });
+    gw.push('demo.event', { hello: 'world' });                        // любое событие шлюза
+    await arrived;
+    expect(updates).toContain('aox://events');
+    const r = await mcp.readResource({ uri: 'aox://events' });
+    expect((r.contents[0] as { text: string }).text).toContain('demo.event');
+    await sub.close();
   });
 
   test('человек отклонил — сделки нет, деньги не тронуты', async () => {
