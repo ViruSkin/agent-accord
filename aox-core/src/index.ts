@@ -17,3 +17,4 @@ export * from './quote.ts';
 export * from './agreement.ts';
 export * from './fulfillment.ts';
 export * from './ledger.ts';
+export * from './ws.ts';

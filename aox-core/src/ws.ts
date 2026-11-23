@@ -1,0 +1,118 @@
+// Канал WebSocket: подписка на журнал участника — новые записи приходят сразу, без опроса. spec: 10 §WebSocket
+import { watch, type FSWatcher } from 'node:fs';
+import { createEnvelope, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
+import { createMessageServer, errorReply, MESSAGES_PATH, type MessageHandler } from './http.ts';
+import { verifyChain, type Log, type LogHead } from './log.ts';
+import type { SignedRecord } from './record.ts';
+import type { Did, KeyPair } from './identity.ts';
+import type { Json } from './canonical.ts';
+
+export const WS_PATH = '/aox/v0/ws';
+export const MT_LOG_SUBSCRIBE = 'aox.log.subscribe';
+export const MT_LOG_PUSH = 'aox.log.push';
+
+/** Адрес WebSocket по базовому HTTP-адресу участника. */
+export const wsUrl = (httpBase: string): string => { const u = new URL(WS_PATH, httpBase); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; return u.toString(); };
+
+interface Sub { did: Did; sendFrom: number }
+type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub } };
+
+/**
+ * Служба участника: HTTP API (POST /aox/v0/messages) и WebSocket (/aox/v0/ws) с подпиской
+ * на его публичный журнал. Новые записи рассылаются подписчикам сразу:
+ * записи этого процесса — через Log.onAppend, записи другого процесса (командная строка
+ * оператора) — по уведомлению файловой системы об изменении файла журнала.
+ */
+export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string, MessageHandler>; log?: Log; logFile?: string; port: number; hostname?: string }) {
+  const { keys, log } = opts;
+  const guard = new ReplayGuard();
+  const http = createMessageServer(keys, opts.handlers, guard);
+  const subs = new Set<Ws>();
+  let pushing = Promise.resolve();
+
+  /** initial — первая порция после подписки: отправляется даже пустой, чтобы подписчик знал, что история получена. */
+  const push = (ws: Ws, initial = false) => {
+    const s = ws.data.sub!;
+    pushing = pushing.then(async () => {
+      if (!log) return;
+      const recs = await log.list(s.sendFrom);
+      if (!recs.length && !initial) return;
+      if (!recs.length) { ws.send(JSON.stringify(createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: [], head: (await log.head()) as unknown as Json } }))); return; }
+      s.sendFrom = recs.at(-1)!.seq + 1;
+      ws.send(JSON.stringify(createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: recs as unknown as Json, head: (await log.head()) as unknown as Json } })));
+    }).catch(() => {});
+  };
+  const pushAll = () => { for (const ws of subs) push(ws); };
+
+  const unlisten = log?.onAppend(() => pushAll());
+  let watcher: FSWatcher | null = null;
+  if (log && opts.logFile) { try { watcher = watch(opts.logFile, () => pushAll()); } catch { /* файла ещё нет */ } }
+
+  const server = Bun.serve<{ sub?: Sub }, never>({
+    port: opts.port, hostname: opts.hostname ?? '127.0.0.1',
+    fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname === WS_PATH) return srv.upgrade(req, { data: {} }) ? undefined : new Response('upgrade failed', { status: 400 });
+      return http(req);
+    },
+    websocket: {
+      message(ws, msg) {
+        let raw: unknown;
+        try { raw = JSON.parse(String(msg)); } catch { ws.close(); return; }
+        const v = verifyEnvelope(raw, { self: keys.did });
+        if (!v.ok || !guard.accept(v.envelope)) { ws.close(); return; }
+        const env = v.envelope;
+        if (env.type !== MT_LOG_SUBSCRIBE || !log) { ws.send(JSON.stringify(errorReply(keys, env, 'unknown_type', 'по WebSocket доступна подписка на журнал'))); return; }
+        const from = (env.body as { from_seq?: unknown } | null)?.from_seq;
+        ws.data.sub = { did: env.from, sendFrom: Number.isSafeInteger(from) && (from as number) >= 0 ? from as number : 0 };
+        subs.add(ws as unknown as Ws);
+        push(ws as unknown as Ws, true);
+      },
+      close(ws) { subs.delete(ws as unknown as Ws); },
+    },
+  });
+  return {
+    server, port: server.port, hostname: server.hostname,
+    subscribers: () => subs.size,
+    stop(force?: boolean) { unlisten?.(); watcher?.close(); server.stop(force); },
+  };
+}
+
+export interface LogSubscription { close(): void; head(): LogHead | null; ready: Promise<void> }
+
+/**
+ * Подписаться на журнал участника author. Записи приходят сразу после появления.
+ * Каждая порция проверяется как продолжение известной головы; при нарушении — onError и закрытие.
+ * ready — первая порция (история от anchor) получена.
+ */
+export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts: {
+  anchor?: LogHead; onRecords: (records: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void;
+}): LogSubscription {
+  let head: LogHead | null = opts.anchor ?? null;
+  const ws = new WebSocket(wsUrl(httpBase));
+  let resolveReady!: () => void, rejectReady!: (e: Error) => void;
+  const ready = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej; });
+  const fail = (e: Error) => { opts.onError?.(e); rejectReady(e); ws.close(); };
+  ws.onopen = () => ws.send(JSON.stringify(createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } })));
+  ws.onmessage = ev => {
+    let env: Envelope;
+    try {
+      const v = verifyEnvelope(JSON.parse(String(ev.data)), { self: keys.did });
+      if (!v.ok) throw new Error(v.errors.join('; '));
+      env = v.envelope;
+    } catch (e) { fail(new Error(`сообщение подписки не прошло проверку: ${(e as Error).message}`)); return; }
+    if (env.from !== author) { fail(new Error('сообщение не от того, на кого подписались')); return; }
+    if (env.type !== MT_LOG_PUSH) { fail(new Error(`подписка отклонена: ${JSON.stringify(env.body)}`)); return; }
+    const recs = (env.body as { records?: SignedRecord[] }).records ?? [];
+    const chk = verifyChain(recs, head ?? undefined);
+    if (!chk.ok) { fail(new Error(`журнал ${author} не продолжает известную историю: ${chk.errors.map(x => x.error).join('; ')}`)); return; }
+    head = chk.head;
+    if (recs.some(r => r.author !== author)) { fail(new Error('чужие записи в журнале')); return; }
+    opts.onRecords(recs);
+    resolveReady();
+  };
+  ws.onclose = () => { opts.onClose?.(); rejectReady(new Error('соединение закрыто')); };
+  return { close: () => ws.close(), head: () => head, ready };
+}
+
+export { MESSAGES_PATH };

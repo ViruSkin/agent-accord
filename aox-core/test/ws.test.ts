@@ -1,0 +1,71 @@
+import { describe, expect, test, afterAll } from 'bun:test';
+import { rmSync, mkdirSync } from 'node:fs';
+import { generateKeyPair, Log, MemoryLogStorage, FileLogStorage, serveParticipant, subscribeLog, type SignedRecord } from '../src/index.ts';
+
+const dir = new URL('../.test-data/ws/', import.meta.url).pathname;
+rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
+const stops: { stop(f?: boolean): void }[] = [];
+afterAll(() => { stops.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
+
+const waitFor = (pred: () => boolean) => new Promise<void>(res => { const check = () => pred() ? res() : queueMicrotask(() => setImmediate(check)); check(); });
+
+describe('подписка на журнал по WebSocket', () => {
+  test('пустой журнал: подписка готова, первая запись приходит', async () => {
+    const k = generateKeyPair(), me = generateKeyPair();
+    const log = await Log.open(k, new MemoryLogStorage());
+    const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
+    const got: SignedRecord[] = [];
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: r => got.push(...r) });
+    await sub.ready;
+    expect(got).toEqual([]);
+    await log.append({ type: 'demo.note', body: 'x' });
+    await waitFor(() => got.length === 1);
+    sub.close();
+  });
+
+  test('история и новые записи приходят сразу', async () => {
+    const k = generateKeyPair(), me = generateKeyPair();
+    const log = await Log.open(k, new MemoryLogStorage());
+    await log.append({ type: 'demo.note', body: 1 });
+    const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
+    const got: SignedRecord[] = [];
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: r => got.push(...r) });
+    await sub.ready;
+    expect(got.map(r => r.body)).toEqual([1]);
+    await log.append({ type: 'demo.note', body: 2 });
+    await waitFor(() => got.length === 2);
+    expect(sub.head()?.seq).toBe(1);
+    sub.close();
+  });
+
+  test('запись из другого процесса (файл журнала) тоже приходит', async () => {
+    const k = generateKeyPair(), me = generateKeyPair();
+    const path = dir + 'log.jsonl';
+    const log = await Log.open(k, new FileLogStorage(path));
+    await log.append({ type: 'demo.note', body: 'a' });
+    const srv = serveParticipant({ keys: k, handlers: {}, log, logFile: path, port: 0 }); stops.push(srv);
+    const got: SignedRecord[] = [];
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: r => got.push(...r) });
+    await sub.ready;
+    // «другой процесс»: свой объект Log на тот же файл
+    const other = await Log.open(k, new FileLogStorage(path));
+    await other.append({ type: 'demo.note', body: 'b' });
+    await waitFor(() => got.length === 2);
+    expect(got.map(r => r.body)).toEqual(['a', 'b']);
+    sub.close();
+  });
+
+  test('подписка от известной головы — только продолжение', async () => {
+    const k = generateKeyPair(), me = generateKeyPair();
+    const log = await Log.open(k, new MemoryLogStorage());
+    await log.append({ type: 'demo.note', body: 1 });
+    const h = await log.head();
+    await log.append({ type: 'demo.note', body: 2 });
+    const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
+    const got: SignedRecord[] = [];
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { anchor: h!, onRecords: r => got.push(...r) });
+    await sub.ready;
+    expect(got.map(r => r.body)).toEqual([2]);
+    sub.close();
+  });
+});

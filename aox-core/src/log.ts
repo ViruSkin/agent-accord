@@ -40,6 +40,10 @@ export type LogEntry = Omit<NewRecord, 'seq' | 'prev'>;
 /** Собственный журнал участника: сам ставит seq и prev, подписывает, сохраняет. */
 export class Log {
   private queue: Promise<unknown> = Promise.resolve();
+  private listeners = new Set<(r: SignedRecord) => void>();
+
+  /** Подписка на новые записи, добавленные через этот объект. Возвращает отписку. */
+  onAppend(fn: (r: SignedRecord) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
 
   private constructor(private readonly keys: KeyPair, private readonly storage: LogStorage) {}
 
@@ -57,6 +61,7 @@ export class Log {
       const head = await this.storage.head();
       const record = signRecord(this.keys, { ...entry, seq: head ? head.seq + 1 : 0, prev: head ? head.id : null });
       await this.storage.append(record, recordId(record));
+      for (const fn of this.listeners) { try { fn(record); } catch { /* слушатель не ломает журнал */ } }
       return record;
     });
     this.queue = run.catch(() => undefined);
