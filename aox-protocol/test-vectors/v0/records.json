@@ -1,0 +1,194 @@
+{
+  "description": "AOX v0: эталонные примеры записей. См. aox-protocol/spec/02-records-and-journal.md",
+  "keys": [
+    {
+      "name": "shop",
+      "seed_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "public_key_hex": "4fd099ccd47d7893dfe9ec24414ecb0d9b5420232aad30d91c465be33cbe65c4",
+      "did": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj"
+    },
+    {
+      "name": "alice",
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "public_key_hex": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+      "did": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+    }
+  ],
+  "valid": [
+    {
+      "record": {
+        "v": 0,
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 0,
+        "prev": null,
+        "type": "example.note",
+        "schema": null,
+        "body": {
+          "text": "Первая запись журнала",
+          "tags": [
+            "пример",
+            "v0"
+          ]
+        },
+        "visibility": "public",
+        "created_at": "2026-11-23T10:00:00Z",
+        "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+      },
+      "signing_input_hex": "616f782f7265636f72642f76300a7b22617574686f72223a226469643a6b65793a7a364d6b6a70706a7764313263537a646864754e4d66337265576778676b556e3757464d33706e413566336746634c6a222c22626f6479223a7b2274616773223a5b22d0bfd180d0b8d0bcd0b5d180222c227630225d2c2274657874223a22d09fd0b5d180d0b2d0b0d18f20d0b7d0b0d0bfd0b8d181d18c20d0b6d183d180d0bdd0b0d0bbd0b0227d2c22637265617465645f6174223a22323032362d31312d32335431303a30303a30305a222c2270726576223a6e756c6c2c22736368656d61223a6e756c6c2c22736571223a302c2274797065223a226578616d706c652e6e6f7465222c2276223a302c227669736962696c697479223a227075626c6963227d",
+      "canonical": "{\"author\":\"did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj\",\"body\":{\"tags\":[\"пример\",\"v0\"],\"text\":\"Первая запись журнала\"},\"created_at\":\"2026-11-23T10:00:00Z\",\"prev\":null,\"schema\":null,\"seq\":0,\"sig\":\"V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA\",\"type\":\"example.note\",\"v\":0,\"visibility\":\"public\"}",
+      "id": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0"
+    },
+    {
+      "record": {
+        "v": 0,
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 1,
+        "prev": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0",
+        "type": "example.note",
+        "schema": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "body": {
+          "text": "Вторая запись, ссылается на первую",
+          "count": 42,
+          "nested": {
+            "z": true,
+            "a": null
+          }
+        },
+        "visibility": "public",
+        "created_at": "2026-11-23T10:05:00.250Z",
+        "sig": "Y37Lt_n3_qiZg18czh_ozN-KHXSpt6grDahDiP9e6VdYwTJHdYzE3VZGITiFHhILATDKO4jE5tXhArTaUKeTAA"
+      },
+      "signing_input_hex": "616f782f7265636f72642f76300a7b22617574686f72223a226469643a6b65793a7a364d6b6a70706a7764313263537a646864754e4d66337265576778676b556e3757464d33706e413566336746634c6a222c22626f6479223a7b22636f756e74223a34322c226e6573746564223a7b2261223a6e756c6c2c227a223a747275657d2c2274657874223a22d092d182d0bed180d0b0d18f20d0b7d0b0d0bfd0b8d181d18c2c20d181d181d18bd0bbd0b0d0b5d182d181d18f20d0bdd0b020d0bfd0b5d180d0b2d183d18e227d2c22637265617465645f6174223a22323032362d31312d32335431303a30353a30302e3235305a222c2270726576223a227368613235363a61303931346638643965303264333537353034376134336561306262346132336538343063623837633266343565393333616166653365333734666239386630222c22736368656d61223a227368613235363a30303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030222c22736571223a312c2274797065223a226578616d706c652e6e6f7465222c2276223a302c227669736962696c697479223a227075626c6963227d",
+      "canonical": "{\"author\":\"did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj\",\"body\":{\"count\":42,\"nested\":{\"a\":null,\"z\":true},\"text\":\"Вторая запись, ссылается на первую\"},\"created_at\":\"2026-11-23T10:05:00.250Z\",\"prev\":\"sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0\",\"schema\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"seq\":1,\"sig\":\"Y37Lt_n3_qiZg18czh_ozN-KHXSpt6grDahDiP9e6VdYwTJHdYzE3VZGITiFHhILATDKO4jE5tXhArTaUKeTAA\",\"type\":\"example.note\",\"v\":0,\"visibility\":\"public\"}",
+      "id": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca"
+    },
+    {
+      "record": {
+        "v": 0,
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 2,
+        "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+        "type": "example.direct",
+        "schema": null,
+        "body": {
+          "text": "Адресовано конкретному участнику"
+        },
+        "visibility": {
+          "to": [
+            "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+          ]
+        },
+        "created_at": "2026-11-23T10:06:00Z",
+        "sig": "bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ"
+      },
+      "signing_input_hex": "616f782f7265636f72642f76300a7b22617574686f72223a226469643a6b65793a7a364d6b6a70706a7764313263537a646864754e4d66337265576778676b556e3757464d33706e413566336746634c6a222c22626f6479223a7b2274657874223a22d090d0b4d180d0b5d181d0bed0b2d0b0d0bdd0be20d0bad0bed0bdd0bad180d0b5d182d0bdd0bed0bcd18320d183d187d0b0d181d182d0bdd0b8d0bad183227d2c22637265617465645f6174223a22323032362d31312d32335431303a30363a30305a222c2270726576223a227368613235363a66323832613634643639326535393637353964363831633466616434343630613065366465306165313861666365333361393565623037636262313530316361222c22736368656d61223a6e756c6c2c22736571223a322c2274797065223a226578616d706c652e646972656374222c2276223a302c227669736962696c697479223a7b22746f223a5b226469643a6b65793a7a364d6b656852676637794a62676147665973646f41734b6442504533646a324359686f775164636a71534a67765664225d7d7d",
+      "canonical": "{\"author\":\"did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj\",\"body\":{\"text\":\"Адресовано конкретному участнику\"},\"created_at\":\"2026-11-23T10:06:00Z\",\"prev\":\"sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca\",\"schema\":null,\"seq\":2,\"sig\":\"bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ\",\"type\":\"example.direct\",\"v\":0,\"visibility\":{\"to\":[\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\"]}}",
+      "id": "sha256:bffd76fd61ba4c30389909b3e5f36bab47bd028ca8d15894830e29cabbdbc1ba"
+    }
+  ],
+  "invalid": [
+    {
+      "reason": "изменено тело после подписи",
+      "record": {
+        "v": 0,
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 1,
+        "prev": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0",
+        "type": "example.note",
+        "schema": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "body": {
+          "text": "Вторая запись, ссылается на первую",
+          "count": 43,
+          "nested": {
+            "z": true,
+            "a": null
+          }
+        },
+        "visibility": "public",
+        "created_at": "2026-11-23T10:05:00.250Z",
+        "sig": "Y37Lt_n3_qiZg18czh_ozN-KHXSpt6grDahDiP9e6VdYwTJHdYzE3VZGITiFHhILATDKO4jE5tXhArTaUKeTAA"
+      }
+    },
+    {
+      "reason": "подменён автор",
+      "record": {
+        "v": 0,
+        "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "seq": 0,
+        "prev": null,
+        "type": "example.note",
+        "schema": null,
+        "body": {
+          "text": "Первая запись журнала",
+          "tags": [
+            "пример",
+            "v0"
+          ]
+        },
+        "visibility": "public",
+        "created_at": "2026-11-23T10:00:00Z",
+        "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+      }
+    },
+    {
+      "reason": "лишнее поле",
+      "record": {
+        "v": 0,
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 0,
+        "prev": null,
+        "type": "example.note",
+        "schema": null,
+        "body": {
+          "text": "Первая запись журнала",
+          "tags": [
+            "пример",
+            "v0"
+          ]
+        },
+        "visibility": "public",
+        "created_at": "2026-11-23T10:00:00Z",
+        "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA",
+        "extra": 1
+      }
+    },
+    {
+      "reason": "дробное число в теле",
+      "record": {
+        "v": 0,
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 0,
+        "prev": null,
+        "type": "example.note",
+        "schema": null,
+        "body": {
+          "x": 1.5
+        },
+        "visibility": "public",
+        "created_at": "2026-11-23T10:00:00Z",
+        "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+      }
+    },
+    {
+      "reason": "prev у первой записи не null",
+      "record": {
+        "v": 0,
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 0,
+        "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+        "type": "example.note",
+        "schema": null,
+        "body": {
+          "text": "Первая запись журнала",
+          "tags": [
+            "пример",
+            "v0"
+          ]
+        },
+        "visibility": "public",
+        "created_at": "2026-11-23T10:00:00Z",
+        "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+      }
+    }
+  ]
+}
