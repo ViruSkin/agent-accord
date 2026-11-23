@@ -9,6 +9,7 @@ import {
   type LogHead, type Receipt, type CredentialKind, type Channel,
   queryErrors, matchRecord, authorDistance, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
+  verifyReview, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
 } from 'aox-core';
 
 export interface IndexerConfig {
@@ -18,6 +19,8 @@ export interface IndexerConfig {
   require_credential: CredentialKind | null;
   /** Утверждения, которые участник обязан раскрыть при регистрации. */
   required_claims: string[];
+  /** Леджеры, чьим справкам о закрытии индексатор доверяет при приёме отзывов. */
+  ledgers?: Did[];
 }
 
 export const DEFAULT_CONFIG: IndexerConfig = { accreditors: {}, require_credential: 'organization', required_claims: ['organization'] };
@@ -48,7 +51,7 @@ export class Indexer {
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), config: join(dir, 'config.json'),
-      participants: join(dir, 'participants'), copies: join(dir, 'copies') };
+      participants: join(dir, 'participants'), copies: join(dir, 'copies'), reviews: join(dir, 'reviews') };
   }
 
   /** Создать индексатор и опубликовать его схемы. */
@@ -66,7 +69,7 @@ export class Indexer {
     const p = Indexer.paths(dir);
     const keys = loadKeyFile(p.keys);
     const config = existsSync(p.config) ? { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(p.config, 'utf8')) } : DEFAULT_CONFIG;
-    for (const d of [p.participants, p.copies]) mkdirSync(d, { recursive: true });
+    for (const d of [p.participants, p.copies, p.reviews]) mkdirSync(d, { recursive: true });
     return new Indexer(dir, keys, await Log.open(keys, new FileLogStorage(p.log)), config, channel);
   }
 
@@ -304,6 +307,24 @@ export class Indexer {
     return receipt;
   }
 
+  // ---------- отзывы ----------
+
+  /** Принять копию отзыва: подпись автора, справка доверенного леджера, автор — сторона сделки. */
+  acceptReview(from: Did, record: unknown): { accepted: true } {
+    const v = verifyReview(record, this.config.ledgers ?? []);
+    if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
+    if (v.review.author !== from) throw new AoxError('forbidden', 'копию отзыва присылает его автор');
+    const p = join(Indexer.paths(this.dir).reviews, `${fileOf(v.body.subject)}.jsonl`);
+    if (existsSync(p) && readFileSync(p, 'utf8').includes(v.review.sig)) return { accepted: true };
+    appendFileSync(p, JSON.stringify(v.review) + '\n');
+    return { accepted: true };
+  }
+
+  reviews(subject: Did): SignedRecord[] {
+    const p = join(Indexer.paths(this.dir).reviews, `${fileOf(subject)}.jsonl`);
+    return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord) : [];
+  }
+
   // ---------- поиск ----------
 
   /**
@@ -373,6 +394,8 @@ export class Indexer {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_INDEXER_SCHEMAS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: (await this.schemas()).map(s => s.record) as unknown as Json } }),
       [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
+      [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
+      [MT_INDEXER_REVIEWS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews(String((env.body as { subject?: unknown } | null)?.subject) as Did) as unknown as Json } }),
       [MT_INDEXER_SEARCH]: async env => replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }),
     };
   }

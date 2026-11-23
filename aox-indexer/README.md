@@ -37,6 +37,8 @@
 | `aox.log.get` | кто угодно | журнал индексатора (схемы) |
 | `indexer.schemas` | кто угодно | `indexer.schema_list` — записи схем |
 | `indexer.register` | узел | `indexer.receipt`. Тело: `{ url, credential, disclosures }` |
+| `indexer.review` | автор отзыва | копия отзыва принята (проверка справки доверенного леджера) |
+| `indexer.reviews` | кто угодно | отзывы об участнике |
 | `indexer.watch` (WebSocket) | зарегистрированный узел | его квитанции в момент выдачи |
 
 ## Запуск
