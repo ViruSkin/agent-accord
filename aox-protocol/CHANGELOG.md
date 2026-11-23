@@ -1,6 +1,7 @@
 # Изменения спецификации
 
 ## [Unreleased]
+- 10: знакомство по ссылке — подписанная карточка участника `/.well-known/aox.json`.
 - Убраны запросы состояния: `verifier.status`, `accreditor.status`, `ledger.escrow.status`, `ledger.balance`. Состояние и изменения — только по подписке; баланс приходит в потоке леджера.
 - 03: `indexer.sync` убран — индексатор подписан на журналы участников, квитанции по `indexer.watch`. 09: решение по заявке приходит само (`verifier.watch`, `accreditor.watch`).
 - 05: леджер рассылает сторонам изменения сделки по WebSocket (`ledger.subscribe` / `ledger.update`). 10: общий механизм потоков событий.
