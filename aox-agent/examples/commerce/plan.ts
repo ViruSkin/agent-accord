@@ -1,6 +1,5 @@
-import type { Did, EscrowPlan, Cond } from 'aox-core';
-
-// План оплаты профиля commerce/v0. Одинаковый у покупателя, магазина и службы доставки:
+import type { Did, EscrowPlan, Cond, AmountSource } from 'aox-core';
+// План оплаты профиля commerce/v0. Одинаковый у покупателя, магазина, доставки и арбитра:
 // каждая сторона строит его сама и сверяет с тем, что в предложении.
 // Копия такой же функции в aox-node/examples/commerce.ts: стороны — независимые реализации одного профиля.
 export interface PlanPolicy {
@@ -11,22 +10,35 @@ export interface PlanPolicy {
 }
 export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
 
-export function commercePlan(p: { ledger: Did; ledger_url: string; currency: string; goods_max: number; delivery: number; policy?: PlanPolicy }): EscrowPlan {
+/**
+ * arbiter_fee — плата арбитру из его котировки; null — сделка без арбитра.
+ * Пути выплат: «получил»; срок после «доставлено» без спора; мировой исход (все стороны подписали
+ * одинаковый settlement); решение арбитра (если он есть).
+ */
+export function commercePlan(p: { ledger: Did; ledger_url: string; currency: string; goods_max: number; delivery: number; arbiter_fee: number | null; policy?: PlanPolicy }): EscrowPlan {
   const pol = p.policy ?? DEFAULT_POLICY;
-  // выплаты: «получил» от покупателя; или срок после «доставлено», если нет спора; или решение арбитра
-  const release: Cond = { any: [
-    { fact: 'received', by: 'buyer' },
-    { all: [{ after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] },
-    { fact: 'ruling', by: 'arbiter' },
-  ] };
+  const withArbiter = p.arbiter_fee !== null;
+  const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
+  const quietly: Cond = { all: [{ after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
+  const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
+  const release: Cond = { any: [{ fact: 'received', by: 'buyer' }, quietly, settled, ...(withArbiter ? [ruling] : [])] };
+  const from = (field: string, base: AmountSource[] = []): AmountSource[] => [
+    ...(withArbiter ? [{ fact: 'ruling', by: 'arbiter', field }] : []),
+    { fact: 'settlement', by: 'buyer', field },
+    ...base,
+  ];
+  const payouts: EscrowPlan['payouts'] = [
+    { to: 'seller', cap: p.goods_max, amount_from: from('seller', [{ fact: 'picked', by: 'seller', field: 'amount' }]), release },
+    { to: 'carrier', cap: p.delivery, amount_from: from('carrier'), release },
+  ];
+  // плата арбитру — из залогов (вносит открывший спор), только по решению; без спора или при мировом исходе отменяется
+  if (withArbiter) payouts.push({ to: 'arbiter', cap: p.arbiter_fee!, amount_from: { fact: 'ruling', by: 'arbiter', field: 'arbiter' }, release: ruling,
+    cancel: { any: [{ fact: 'received', by: 'buyer' }, quietly, settled] }, from_deposits: true });
   return {
-    mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency,
-    payouts: [
-      // сумма: решение арбитра, если оно есть; иначе фактическая сумма продавца; иначе максимум
-      { to: 'seller', cap: p.goods_max, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release },
-      { to: 'carrier', cap: p.delivery, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'carrier' }], release },
-    ],
+    mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency, payouts,
     refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'handed_over', by: 'seller' } }] },
+    // залог проигравшего спор (плата арбитру) удерживается по решению арбитра
+    ...(withArbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
   };
 }
 
