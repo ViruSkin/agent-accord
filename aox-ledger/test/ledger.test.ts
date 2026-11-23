@@ -160,7 +160,7 @@ describe('залоги, отмена выплаты, мировой исход',
         release: { any: [{ fact: 'got', by: 'client' }, { fact: 'ruling', by: 'arbiter' }, { agree: { fact: 'settle', by: ['client', 'baker'] } }] } },
       // плата арбитру: только по решению; отменяется, если сделка разрешилась без него
       { to: 'arbiter', cap: 100, amount_from: { fact: 'ruling', by: 'arbiter', field: 'arbiter' }, release: { fact: 'ruling', by: 'arbiter' },
-        cancel: { any: [{ fact: 'got', by: 'client' }, { agree: { fact: 'settle', by: ['client', 'baker'] } }] } },
+        cancel: { any: [{ fact: 'got', by: 'client' }, { agree: { fact: 'settle', by: ['client', 'baker'] } }] }, from_deposits: true },
     ],
     refund_all: { deadline: { ms: 1000 * H } }, forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } });
   const deal3 = (): Agreement => {
