@@ -1,6 +1,6 @@
 // Генерирует эталонные примеры в aox-protocol/test-vectors/v0/.
 // Запуск: bun run gen-vectors
-import { verifyChain, fromHex, toHex, keyPairFromSeed, signRecord, recordSigningBytes, recordId, canonicalString, type SignedRecord } from '../src/index.ts';
+import { createEnvelope, replyTo, signBytes, concat, utf8, canonicalBytes, toB64u, RECORD_SIG_DOMAIN, envelopeSigningBytes, verifyChain, fromHex, toHex, keyPairFromSeed, signRecord, recordSigningBytes, recordId, canonicalString, type SignedRecord } from '../src/index.ts';
 
 const out = new URL('../../aox-protocol/test-vectors/v0/', import.meta.url);
 
@@ -76,3 +76,26 @@ const logs = {
 for (const c of logs.valid) if (!verifyChain(c.records, c.anchor).ok) throw new Error('генератор: valid не проходит: ' + c.name);
 await Bun.write(new URL('logs.json', out), JSON.stringify(logs, null, 2) + '\n');
 console.log('записано:', new URL('logs.json', out).pathname);
+
+// --- конверты ---
+const t0 = new Date('2026-11-23T12:00:00Z');
+const e1 = createEnvelope(alice, { to: shop.did, type: 'example.request', id: 'AAECAwQFBgcICQoLDA0ODw', now: t0, ttlMs: 300_000, body: { q: 'пример запроса', limit: 10 } });
+const e2 = replyTo(shop, e1, { type: 'example.response', id: 'EBESExQVFhcYGRobHB0eHw', now: new Date('2026-11-23T12:00:01Z'), body: { items: [] } });
+const { sig: _s, ...e1u } = e1;
+const envelopes = {
+  description: 'AOX v0: эталонные примеры конвертов. См. aox-protocol/spec/10-envelope.md',
+  keys_from: 'records.json',
+  verify_at: '2026-11-23T12:00:30Z',
+  valid: [
+    { name: 'запрос', receiver: shop.did, envelope: e1, signing_input_hex: toHex(envelopeSigningBytes(e1)) },
+    { name: 'ответ', receiver: alice.did, envelope: e2, signing_input_hex: toHex(envelopeSigningBytes(e2)) },
+  ],
+  invalid: [
+    { name: 'изменено тело', receiver: shop.did, envelope: { ...e1, body: { q: 'другой запрос', limit: 10 } } },
+    { name: 'адресовано другому получателю', receiver: alice.did, envelope: e1 },
+    { name: 'подпись с префиксом записи', receiver: shop.did, envelope: { ...e1, sig: toB64u(signBytes(alice.secretKey, concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes(e1u)))) } },
+    { name: 'срок жизни больше суток', receiver: shop.did, envelope: createEnvelope(alice, { to: shop.did, type: 'example.request', id: 'ICEiIyQlJicoKSorLC0uLw', now: t0, ttlMs: 25 * 3600_000, body: null }) },
+  ],
+};
+await Bun.write(new URL('envelopes.json', out), JSON.stringify(envelopes, null, 2) + '\n');
+console.log('записано:', new URL('envelopes.json', out).pathname);

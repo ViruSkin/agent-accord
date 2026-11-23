@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { verifyChain, detectFork, fromHex, toHex, keyPairFromSeed, recordSigningBytes, verifyRecord, canonicalString, type SignedRecord } from '../src/index.ts';
+import { verifyEnvelope, envelopeSigningBytes, verifyChain, detectFork, fromHex, toHex, keyPairFromSeed, recordSigningBytes, verifyRecord, canonicalString, type SignedRecord } from '../src/index.ts';
 
 const path = process.env.AOX_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/records.json', import.meta.url));
 const present = existsSync(path);
@@ -46,5 +46,21 @@ describe.skipIf(!logsPresent)('эталонные примеры журнало�
   });
   test('развилки обнаруживаются', () => {
     for (const c of v.forks) expect(detectFork(c.records[0], c.records[1])).not.toBeNull();
+  });
+});
+
+const envPath = process.env.AOX_ENV_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/envelopes.json', import.meta.url));
+const envPresent = existsSync(envPath);
+describe.skipIf(!envPresent)('эталонные примеры конвертов v0', () => {
+  const v = envPresent ? JSON.parse(readFileSync(envPath, 'utf8')) : { valid: [], invalid: [], verify_at: '2026-01-01T00:00:00Z' };
+  const now = new Date(v.verify_at);
+  test('корректные конверты', () => {
+    for (const c of v.valid) {
+      expect(toHex(envelopeSigningBytes(c.envelope))).toBe(c.signing_input_hex);
+      expect(verifyEnvelope(c.envelope, { self: c.receiver, now }).ok).toBe(true);
+    }
+  });
+  test('некорректные конверты', () => {
+    for (const c of v.invalid) expect(verifyEnvelope(c.envelope, { self: c.receiver, now }).ok).toBe(false);
   });
 });
