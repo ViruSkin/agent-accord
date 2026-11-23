@@ -3,12 +3,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, RT, MT_LOG_GET, isDid, recordId, toB64u,
-  type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
+  type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'aox-core';
 
 export const MT_APPLY = 'accreditor.apply';
 export const MT_STATUS = 'accreditor.status';
 export const MT_APPLICATION = 'accreditor.application';
+/** Поток: верификатор получает решение по своей заявке в момент решения. */
+export const MT_WATCH = 'accreditor.watch';
 
 export type ApplicationStatus = 'pending' | 'approved' | 'rejected';
 export interface Application {
@@ -29,6 +31,10 @@ const KINDS: CredentialKind[] = ['person', 'organization'];
 const DAY = 86_400_000;
 
 export class Accreditor {
+  private appListeners = new Set<(a: Application) => void>();
+  onApplication(fn: (a: Application) => void): () => void { this.appListeners.add(fn); return () => this.appListeners.delete(fn); }
+  /** Сообщить подписчикам об изменении заявки (при решении и по уведомлению файловой системы). */
+  emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log) {}
 
   static paths(dir: string) {
@@ -100,6 +106,7 @@ export class Accreditor {
     } });
     const done: Application = { ...a, status: 'approved', decided_at: now.toISOString(), accreditation: recordId(rec) };
     this.save(done);
+    this.emitApplication(a.id);
     return done;
   }
 
@@ -108,6 +115,7 @@ export class Accreditor {
     if (a.status !== 'pending') throw new Error(`заявка уже ${a.status}`);
     const done: Application = { ...a, status: 'rejected', decided_at: now.toISOString(), reason };
     this.save(done);
+    this.emitApplication(a.id);
     return done;
   }
 
@@ -126,9 +134,19 @@ export class Accreditor {
 
   // ---------- сообщения ----------
 
-  private reply(req: Envelope, a: Application): Envelope {
-    const body: Record<string, Json> = { id: a.id, status: a.status, accreditation: a.accreditation, reason: a.reason };
-    return replyTo(this.keys, req, { type: MT_APPLICATION, body });
+  private body(a: Application): Record<string, Json> { return { id: a.id, status: a.status, accreditation: a.accreditation, reason: a.reason }; }
+  private reply(req: Envelope, a: Application): Envelope { return replyTo(this.keys, req, { type: MT_APPLICATION, body: this.body(a) }); }
+
+  /** Поток accreditor.watch: верификатор сразу получает состояние заявки, затем решение в момент решения. */
+  streams(): Record<string, StreamHandler> {
+    return {
+      [MT_WATCH]: (env, send) => {
+        const a = this.application(String((env.body as { id?: unknown } | null)?.id ?? ''));
+        if (a.verifier !== env.from) throw new Error('это не ваша заявка');
+        send(MT_APPLICATION, this.body(a));
+        return this.onApplication(x => { if (x.id === a.id) send(MT_APPLICATION, this.body(x)); });
+      },
+    };
   }
 
   handlers(): Record<string, MessageHandler> {
