@@ -22,7 +22,8 @@
 |---|---|---|
 | `aox.log.get` | кто угодно | журнал отзывов |
 | `verifier.apply` | агент или узел | `verifier.application` — `{ id, status }`. Тело: `{ kind, claims, audience? }` |
-| `verifier.status` | тот же заявитель | статус; после одобрения — `credential` и `disclosures` |
+| `verifier.watch` (WebSocket) | тот же заявитель | текущее состояние, затем решение — с `credential` и `disclosures` — в момент одобрения |
+| `verifier.status` | тот же заявитель | разовый запрос состояния |
 
 Адресный паспорт: в заявке указывается `audience` (did получателя). Срок по умолчанию —
 1 день, максимум 7.
@@ -33,7 +34,7 @@
 bun install
 bun run cli init
 bun run cli apply-accreditation --accreditor <did> --url http://127.0.0.1:7100 --name "Центр №1"
-bun run cli accreditation-status
+bun run cli accreditation-wait     # решение аккредитора придёт само
 bun run cli serve --port 7200
 bun run cli applications
 bun run cli show <id>        # что заявитель сообщил о себе

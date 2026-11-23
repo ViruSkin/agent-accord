@@ -3,7 +3,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import {
-  generateKeyPair, Log, MemoryLogStorage, createMessageServer, HttpChannel, request, createEnvelope, replyTo, handleLogGet, fetchLog,
+  generateKeyPair, Log, MemoryLogStorage, createMessageServer, serveParticipant, HttpChannel, request, createEnvelope, replyTo, handleLogGet, fetchLog,
   TrustView, verifyPresentation, createPresentation, selectDisclosures, recordId, RT, MT_LOG_GET,
   type Credential, type Disclosure, type Envelope,
 } from 'aox-core';
@@ -17,18 +17,22 @@ rmSync(dir, { recursive: true, force: true });
 const state = generateKeyPair();
 const stateLog = await Log.open(state, new MemoryLogStorage());
 let accApproved = false;
-const accSrv = Bun.serve({ port: 0, fetch: createMessageServer(state, {
+const accSrv = serveParticipant({ keys: state, port: 0, log: stateLog, handlers: {
   'accreditor.apply': async e => replyTo(state, e, { type: 'accreditor.application', body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'pending', accreditation: null, reason: null } }),
-  'accreditor.status': async e => {
-    if (!accApproved) {
-      const rec = await stateLog.append({ type: RT.accreditation, body: { verifier: e.from, kinds: ['person', 'organization'],
-        valid_from: new Date(Date.now() - 60_000).toISOString(), valid_until: new Date(Date.now() + 365 * 86_400_000).toISOString(), deposit: null } });
-      accApproved = !!rec;
-    }
-    return replyTo(state, e, { type: 'accreditor.application', body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'approved', accreditation: recordId((await stateLog.list())[0]!), reason: null } });
-  },
   [MT_LOG_GET]: e => handleLogGet(state, stateLog, e),
-}) });
+}, streams: {
+  // решение аккредитора приходит верификатору по подписке
+  'accreditor.watch': (e, send) => {
+    void (async () => {
+      if (!accApproved) {
+        await stateLog.append({ type: RT.accreditation, body: { verifier: e.from, kinds: ['person', 'organization'],
+          valid_from: new Date(Date.now() - 60_000).toISOString(), valid_until: new Date(Date.now() + 365 * 86_400_000).toISOString(), deposit: null } });
+        accApproved = true;
+      }
+      send('accreditor.application', { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'approved', accreditation: recordId((await stateLog.list())[0]!), reason: null });
+    })();
+  },
+} });
 const accUrl = `http://127.0.0.1:${accSrv.port}`;
 
 // --- верификатор ---
@@ -62,7 +66,7 @@ describe('верификатор', () => {
 
   test('аккредитация через аккредитора', async () => {
     await ver.applyForAccreditation(new HttpChannel(accUrl), state.did, accUrl, { name: 'Тестовый центр', kinds: ['person', 'organization'] });
-    expect((await ver.refreshAccreditation()).status).toBe('approved');
+    expect((await ver.awaitAccreditation()).status).toBe('approved');
   });
 
   let bundle: { credential: Credential; disclosures: Disclosure[] };
@@ -126,6 +130,28 @@ describe('верификатор', () => {
     expect(pub).not.toContain(holder.did);
     expect(pub).not.toContain('Мария');
     await expect(ver.revoke(bundle.credential.id, 'ещё раз')).rejects.toThrow(/уже отозван/);
+  });
+});
+
+describe('решение приходит заявителю само', () => {
+  test('заявитель подписан на заявку — паспорт приходит в момент одобрения', async () => {
+    const { subscribeStream } = await import('aox-core');
+    const k = generateKeyPair();
+    const { id } = await applyAndGet(k, { kind: 'person', claims: { name: 'Поток', birth_date: '2000-01-01' } });
+    const got: { status: string; credential?: Credential }[] = [];
+    let subscribed!: () => void;
+    const ready = new Promise<void>(r => { subscribed = r; });
+    const decided = new Promise<{ status: string; credential?: Credential }>(res => {
+      const sub = subscribeStream(`http://127.0.0.1:${verSrv.port}`, k, ver.did, 'verifier.watch', { id }, {
+        onEvent: env => { const b = env.body as unknown as { status: string; credential?: Credential }; got.push(b); if (b.status === 'pending') subscribed(); else { sub.close(); res(b); } },
+      });
+    });
+    await ready;               // подписка подтверждена — текущее состояние «ждёт»
+    await ver.approve(id);
+    const b = await decided;
+    expect(got[0]!.status).toBe('pending');
+    expect(b.status).toBe('approved');
+    expect(b.credential?.subject).toBe(k.did);
   });
 });
 

@@ -14,11 +14,12 @@ const HELP = `aox-verifier — верификатор AOX: проверяет л
 
   apply-accreditation --accreditor <did> --url <http://…> --name <имя> [--public-url <адрес этого верификатора>]
                       [--kinds person,organization] [--contact …]
-  accreditation-status                   спросить у аккредитора статус заявки
+  accreditation-wait                     дождаться решения аккредитора (придёт само)
 
   applications [--all]                   заявки на паспорт
   show <id>                              заявка целиком: что заявитель сообщил о себе
-  approve <id> [--days N]                выдать паспорт (обычный — 30 дней, адресный — 1 день, максимум 7)
+  approve <id> [--days N]                выдать паспорт (обычный — 30 дней, адресный — 1 день, максимум 7);
+                                         заявитель получит его сразу
   reject <id> --reason <текст>
   issued                                 выданные паспорта (без значений утверждений)
   revoke <id-паспорта> --reason <текст>  отозвать: запись в публичный журнал отзывов
@@ -58,7 +59,7 @@ try {
       console.log(`заявка подана: ${st.application_id}, статус ${st.status}`);
       break;
     }
-    case 'accreditation-status': { const st = await (await open()).refreshAccreditation(); console.log(`статус: ${st.status}${st.accreditation ? `, запись ${st.accreditation}` : ''}`); break; }
+    case 'accreditation-wait': { console.log('жду решения аккредитора…'); const st = await (await open()).awaitAccreditation(); console.log(`статус: ${st.status}${st.accreditation ? `, запись ${st.accreditation}` : ''}`); break; }
     case 'applications': {
       const list = (await open()).applications(o.all);
       if (!list.length) console.log('заявок нет');
@@ -68,7 +69,7 @@ try {
     case 'show': console.log(JSON.stringify((await open()).application(need(arg, 'id заявки')), null, 2)); break;
     case 'approve': {
       const r = await (await open()).approve(need(arg, 'id заявки'), o.days ? { days: Number(o.days) } : {});
-      console.log(`паспорт выдан: ${r.credential.id}, действует до ${r.credential.expires_at}\nзаявитель заберёт его запросом verifier.status`);
+      console.log(`паспорт выдан: ${r.credential.id}, действует до ${r.credential.expires_at}; заявитель получит его сразу`);
       break;
     }
     case 'reject': { (await open()).reject(need(arg, 'id заявки'), need(o.reason, '--reason')); console.log('отклонено'); break; }

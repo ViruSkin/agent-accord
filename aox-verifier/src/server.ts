@@ -1,7 +1,14 @@
+import { watch } from 'node:fs';
 import { serveParticipant } from 'aox-core';
 import { Verifier } from './verifier.ts';
 
-/** HTTP API и WebSocket: подписчики (индексаторы, магазины, агенты) получают отзывы паспортов сразу. */
+/**
+ * HTTP API и WebSocket: отзывы паспортов — подписчикам журнала сразу; решение по заявке и сам
+ * паспорт — заявителю сразу (verifier.watch). Решения оператора из командной строки (другой
+ * процесс) служба узнаёт по уведомлению файловой системы, без опроса.
+ */
 export function startServer(v: Verifier, port: number, hostname = '127.0.0.1') {
-  return serveParticipant({ keys: v.keys, handlers: v.handlers(), log: v.log, logFile: Verifier.paths(v.dir).log, port, hostname });
+  const srv = serveParticipant({ keys: v.keys, handlers: v.handlers(), streams: v.streams(), log: v.log, logFile: Verifier.paths(v.dir).log, port, hostname });
+  const w = watch(Verifier.paths(v.dir).apps, (_e, name) => { if (name?.endsWith('.json')) v.emitApplication(name.slice(0, -5)); });
+  return { ...srv, stop(force?: boolean) { w.close(); srv.stop(force); } };
 }

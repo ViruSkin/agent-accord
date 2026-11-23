@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, createEnvelope, request, HttpChannel, AoxError,
   issueCredential, isDid, toB64u, RT, MT_LOG_GET,
+  subscribeStream, type StreamHandler,
   type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type Json, type Credential, type Disclosure, type Channel,
 } from 'aox-core';
 
@@ -14,6 +15,9 @@ export const MT_APPLICATION = 'verifier.application';
 export const MT_ACC_APPLY = 'accreditor.apply';
 export const MT_ACC_STATUS = 'accreditor.status';
 export const MT_ACC_APPLICATION = 'accreditor.application';
+export const MT_ACC_WATCH = 'accreditor.watch';
+/** Поток: заявитель получает решение по своей заявке (и паспорт) в момент решения. */
+export const MT_WATCH = 'verifier.watch';
 
 const DAY = 86_400_000;
 export const DEFAULT_TTL_DAYS = 30;
@@ -70,6 +74,11 @@ export function deriveClaims(kind: CredentialKind, claims: Record<string, Json>,
 }
 
 export class Verifier {
+  private appListeners = new Set<(a: Application) => void>();
+  /** Изменение заявки (одобрена, отклонена) — в момент решения. Решения из командной строки приходят через watchApplications. */
+  onApplication(fn: (a: Application) => void): () => void { this.appListeners.add(fn); return () => this.appListeners.delete(fn); }
+  /** Сообщить подписчикам об изменении заявки (вызывается при решении и по уведомлению файловой системы). */
+  emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log) {}
 
   static paths(dir: string) {
@@ -111,15 +120,24 @@ export class Verifier {
     return st;
   }
 
-  async refreshAccreditation(channel?: Channel): Promise<AccreditationState> {
+  /** Дождаться решения аккредитора по нашей заявке: решение приходит по подписке в момент, когда его приняли. */
+  awaitAccreditation(): Promise<AccreditationState> {
     const cur = this.accreditation();
-    if (!cur) throw new Error('заявка на аккредитацию не подавалась');
-    const ch = channel ?? new HttpChannel(cur.url);
-    const res = await request(ch, this.keys, createEnvelope(this.keys, { to: cur.accreditor, type: MT_ACC_STATUS, body: { id: cur.application_id } }), MT_ACC_APPLICATION);
-    const b = res.body as { status: string; accreditation: string | null };
-    const st: AccreditationState = { ...cur, status: b.status, accreditation: b.accreditation, checked_at: new Date().toISOString() };
-    this.writeJson(Verifier.paths(this.dir).accreditation, st);
-    return st;
+    if (!cur) return Promise.reject(new Error('заявка на аккредитацию не подавалась'));
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const sub = subscribeStream(cur.url, this.keys, cur.accreditor, MT_ACC_WATCH, { id: cur.application_id }, {
+        onEvent: env => {
+          const b = env.body as { status: string; accreditation: string | null };
+          if (env.type !== MT_ACC_APPLICATION || b.status === 'pending') return;
+          const st: AccreditationState = { ...cur, status: b.status, accreditation: b.accreditation, checked_at: new Date().toISOString() };
+          this.writeJson(Verifier.paths(this.dir).accreditation, st);
+          done = true; sub.close(); resolve(st);
+        },
+        onError: e => { if (!done) reject(e); },
+        onClose: () => { if (!done) reject(new Error('соединение с аккредитором закрыто до решения')); },
+      });
+    });
   }
 
   // ---------- заявки на паспорт ----------
@@ -169,6 +187,7 @@ export class Verifier {
     // значения утверждений после выдачи у верификатора не хранятся
     const done: Application = { ...a, claims: {}, status: 'approved', decided_at: now.toISOString(), credential_id: credential.id };
     this.writeJson(this.appPath(a.id), done, true);
+    this.emitApplication(a.id);
     return { application: done, credential };
   }
 
@@ -177,6 +196,7 @@ export class Verifier {
     if (a.status !== 'pending') throw new Error(`заявка уже ${a.status}`);
     const done: Application = { ...a, claims: {}, status: 'rejected', decided_at: now.toISOString(), reason };
     this.writeJson(this.appPath(a.id), done, true);
+    this.emitApplication(a.id);
     return done;
   }
 
@@ -194,7 +214,7 @@ export class Verifier {
 
   // ---------- сообщения ----------
 
-  private reply(req: Envelope, a: Application): Envelope {
+  private applicationBody(a: Application): Record<string, Json> {
     const body: Record<string, Json> = { id: a.id, status: a.status, reason: a.reason };
     if (a.status === 'approved') {
       const bp = join(Verifier.paths(this.dir).bundles, `${a.id}.json`);
@@ -204,7 +224,21 @@ export class Verifier {
         body.disclosures = bundle.disclosures as unknown as Json;
       }
     }
-    return replyTo(this.keys, req, { type: MT_APPLICATION, body });
+    return body;
+  }
+
+  private reply(req: Envelope, a: Application): Envelope { return replyTo(this.keys, req, { type: MT_APPLICATION, body: this.applicationBody(a) }); }
+
+  /** Поток verifier.watch: заявитель сразу получает текущее состояние заявки, затем решение в момент решения. */
+  streams(): Record<string, StreamHandler> {
+    return {
+      [MT_WATCH]: (env, send) => {
+        const a = this.application(String((env.body as { id?: unknown } | null)?.id ?? ''));
+        if (a.subject !== env.from) throw new Error('это не ваша заявка');
+        send(MT_APPLICATION, this.applicationBody(a));
+        return this.onApplication(x => { if (x.id === a.id) send(MT_APPLICATION, this.applicationBody(x)); });
+      },
+    };
   }
 
   handlers(): Record<string, MessageHandler> {
