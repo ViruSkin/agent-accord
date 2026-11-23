@@ -7,9 +7,11 @@ import { startSimWorld } from './world.ts';
 const HELP = `aox-sim — сгенерированный мир AOX
 
   generate [--seed 42] [--out out/world.json]   описание мира: магазины, каталоги, перевозчики, покупатели
-  world [--seed 42] [--data data/world]          поднять мир в одном процессе (Ctrl+C — остановить)
+  world [--seed 42] [--data data/world] [--observer ws://127.0.0.1:7950/tap]
+                                                 поднять мир в одном процессе (Ctrl+C — остановить);
+                                                 --observer — копии всех сообщений в хаб наблюдателя
 `;
-const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: { seed: { type: 'string' }, out: { type: 'string' }, data: { type: 'string' } } });
+const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: { seed: { type: 'string' }, out: { type: 'string' }, data: { type: 'string' }, observer: { type: 'string' } } });
 const seed = Number(o.seed ?? 42);
 const money = (c: number) => `S$${(c / 100).toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -29,7 +31,7 @@ switch (cmd) {
     break;
   }
   case 'world': {
-    const w = await startSimWorld(generateWorld({ seed }), { dir: o.data ?? 'data/world', log: s => console.log('  ' + s) });
+    const w = await startSimWorld(generateWorld({ seed }), { dir: o.data ?? 'data/world', log: s => console.log('  ' + s), ...(o.observer ? { observer: o.observer } : {}) });
     console.log('\nМир поднят. Участники:');
     for (const p of w.participants) console.log(`  ${p.role.padEnd(10)} ${p.name.padEnd(44)} ${p.url}`);
     if (process.env.AOX_SIM_EXIT) { w.stop(); process.exit(0); }

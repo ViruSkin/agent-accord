@@ -2,7 +2,7 @@
 // покупатели с паспортами и деньгами. Участники — настоящий код соседних репозиториев, общение — по HTTP.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, TrustFeed, generateKeyPair, type Did, type Json, type KeyPair } from 'aox-core';
+import { HttpChannel, TrustFeed, generateKeyPair, tapTo, toB64u, type Did, type Json, type KeyPair } from 'aox-core';
 import { Accreditor, startServer as accServe } from '../../aox-accreditor/src/index.ts';
 import { statePolicy } from '../../aox-accreditor/examples/state/policy.ts';
 import { Verifier, startServer as verServe } from '../../aox-verifier/src/index.ts';
@@ -24,7 +24,8 @@ const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathna
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
-export interface Participant { id: string; role: string; name: string; did: Did; url: string }
+type Geo = { lat_e6: number; lon_e6: number };
+export interface Participant { id: string; role: string; name: string; did: Did; url: string; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number } }
 export interface SimOrg extends Participant { node: Node }
 export interface SimBuyer { id: string; spec: BuyerSpec; agent: Agent; arbiters: ArbiterChoice }
 export interface SimWorld {
@@ -44,7 +45,16 @@ export interface SimWorld {
   stop(): void;
 }
 
-export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: PlanPolicy; insurance?: boolean; log?: (s: string) => void }): Promise<SimWorld> {
+export async function startSimWorld(spec: WorldSpec, o: {
+  dir: string; policy?: PlanPolicy; insurance?: boolean; log?: (s: string) => void;
+  /** Хаб наблюдателя (ws://…/tap): копии всех сообщений и записей — туда. Только для демонстрации. */
+  observer?: string;
+  /** Передать наблюдателю ключи участников, чтобы режим «бога» мог открыть запечатанное. По умолчанию — да. */
+  reveal?: boolean;
+}): Promise<SimWorld> {
+  // отвод включается до запуска участников: наблюдатель увидит и выдачу паспортов, и аккредитации
+  const tapConn = o.observer ? tapTo(o.observer, 'aox-sim') : null;
+  const secrets = new Map<Did, KeyPair>();
   const log = o.log ?? (() => {});
   rmSync(o.dir, { recursive: true, force: true }); mkdirSync(o.dir, { recursive: true });
   const d = (n: string) => join(o.dir, n);
@@ -52,16 +62,16 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
   const feeds: TrustFeed[] = [];
   const participants: Participant[] = [];
   const policy = o.policy ?? { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
-  const add = (p: Participant) => { participants.push(p); return p; };
+  const add = (p: Participant, keys?: KeyPair) => { participants.push(p); if (keys) secrets.set(p.did, keys); return p; };
   const cur = spec.currency;
 
   // доверие: аккредитор «в роли государства», верификатор-«нотариус»
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, 0); stops.push(as);
-  add({ id: 'accreditor', role: 'accreditor', name: 'National Accreditation Registry', did: accreditor.did, url: url(as) });
+  add({ id: 'accreditor', role: 'accreditor', name: 'National Accreditation Registry', did: accreditor.did, url: url(as) }, accreditor.keys);
   const verifier = await Verifier.init(d('verifier'), notaryPolicy);
   const vs = verServe(verifier, 0); stops.push(vs);
-  add({ id: 'verifier', role: 'verifier', name: 'Trust Notary Services', did: verifier.did, url: url(vs) });
+  add({ id: 'verifier', role: 'verifier', name: 'Trust Notary Services', did: verifier.did, url: url(vs) }, verifier.keys);
   await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Trust Notary Services', kinds: ['person', 'organization'], url: url(vs), contact: 'claims@notary.example' });
   const accDecision = verifier.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
@@ -88,13 +98,13 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
     await accreditor.approve(accreditor.applications().find(p => p.verifier === a.did)!.id);
     await dec;
     arbiters.push({ a, url: url(s) });
-    add({ id: `arbiter${i}`, role: 'arbiter', name, did: a.did, url: url(s) });
+    add({ id: `arbiter${i}`, role: 'arbiter', name, did: a.did, url: url(s) }, a.node.keys);
   }
   const insurer = await Insurer.init(d('insurer'), { name: 'Lion Cargo Insurance', tariff: { bp: 100, min: 100, max: 10_000, currency: cur }, max_coverage: 10_000_000 });
   const insS = insurerServe(insurer, 0); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS) });
   ledger.mint(insurer.did, 50_000_000, cur);
-  add({ id: 'insurer', role: 'insurer', name: 'Lion Cargo Insurance', did: insurer.did, url: url(insS) });
+  add({ id: 'insurer', role: 'insurer', name: 'Lion Cargo Insurance', did: insurer.did, url: url(insS) }, insurer.node.keys);
   log('арбитры и страховщик');
 
   // индексаторы: общий и продуктовый — со своими схемами
@@ -112,7 +122,7 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
   // организации: паспорт у верификатора, служба, деньги на залоги
   const arbiterFeed = async (keys: KeyPair) => { const f = new TrustFeed(keys, { [accreditor.did]: url(as) }); await f.start(); feeds.push(f); return f; };
   const sharedFeed = await arbiterFeed(generateKeyPair());
-  async function org(id: string, role: string, name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<SimOrg> {
+  async function org(id: string, role: string, name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3], where: Pick<Participant, 'places' | 'zone'> = {}): Promise<SimOrg> {
     const node = await Node.init(d(id), { name });
     const server = nodeServe(node, 0, '127.0.0.1', behaviorOf(node)); stops.push(server);
     node.setConfig({ public_url: url(server) });
@@ -122,7 +132,7 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
     await dec;
     ledger.mint(node.did, 2_000_000, cur);
     const p = { id, role, name, did: node.did, url: url(server), node };
-    add({ id, role, name, did: node.did, url: url(server) });
+    add({ id, role, name, did: node.did, url: url(server), ...where }, node.keys);
     return p;
   }
   const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 100_000 }, min_goods: 20_000 };   // страхуем заказы от 200 SGD
@@ -131,7 +141,7 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
   for (const s of spec.shops) {
     const policyObj = { arbiters: [] as Did[], require_arbiter: false, ledgers: [ledger.did], policy, ...(insurance ? { insurance } : {}) };
     followAccreditedArbiters(sharedFeed, policyObj.arbiters);
-    const o2 = await org(s.id, 'shop', s.shop.name, s.organization_claims, n => ({ behavior: shopBehavior(n, policyObj) }));
+    const o2 = await org(s.id, 'shop', s.shop.name, s.organization_claims, n => ({ behavior: shopBehavior(n, policyObj) }), { places: s.locations.map(l => ({ name: l.name, geo: l.geo, kind: l.kind })) });
     for (const sch of s.schemas) {
       const ix = indexers[sch];
       await o2.node.fetchSchemas(ix.ix.did, ix.url);
@@ -146,7 +156,7 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
     const policyObj = { arbiters: [] as Did[], require_arbiter: false, ledgers: [ledger.did], policy };
     followAccreditedArbiters(sharedFeed, policyObj.arbiters);
     const data = c as unknown as CarrierFile;
-    const o2 = await org(c.id, 'carrier', c.card.name, c.organization_claims, n => ({ behavior: carrierBehavior(n, data, policyObj) }));
+    const o2 = await org(c.id, 'carrier', c.card.name, c.organization_claims, n => ({ behavior: carrierBehavior(n, data, policyObj) }), { zone: c.card.zone });
     for (const sch of ['goods', 'food'] as const) {
       const ix = indexers[sch];
       await o2.node.fetchSchemas(ix.ix.did, ix.url);
@@ -169,13 +179,16 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
     ledger.mint(agent.did, b.funds, cur);
     const feed = await arbiterFeed(agent.keys);
     buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } } });
-    add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '' });
+    add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }] }, agent.keys);
   }
   log(`покупатели: ${buyers.length}`);
+  // наблюдателю — кто есть кто и где (ключи — только если разрешено открывать запечатанное)
+  tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
+    participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey) } : {}) })) } });
 
   return {
     spec, ledger, ledgerUrl: url(ls), indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     balance: did => ledger.balance(did, cur),
-    stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); },
+    stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); tapConn?.close(); },
   };
 }
