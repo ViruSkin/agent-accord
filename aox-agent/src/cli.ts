@@ -16,11 +16,16 @@ const HELP = `aox-agent — агент человека
   search --query <файл.json> [--indexer <did>]  поиск по шаблону запроса (схема по имени); по умолчанию — везде
   credential-apply --verifier <did>=<url> --claims <файл.json>   заявка на паспорт человека
   credential-fetch
+
+  deals                                         соглашения
+  fund <id>                                     заблокировать оплату по соглашению
+  fact <id> <событие> [--payload <json>]        сообщить факт (например, received или disputed)
+  escrow <id>                                   состояние оплаты
 `;
 
-const { values: o, positionals: [cmd, arg] } = parseArgs({
+const { values: o, positionals: [cmd, arg, arg2] } = parseArgs({
   allowPositionals: true,
-  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, payload: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 const pair = (s: string): [Did, string] => { const i = s.indexOf('='); if (i < 0) throw new Error('ожидается <did>=<url>'); return [s.slice(0, i) as Did, s.slice(i + 1)]; };
@@ -55,6 +60,10 @@ try {
     }
     case 'credential-apply': { const [d, u] = pair(need(o.verifier, '--verifier')); const s = await (await Agent.open(dir)).applyCredential(d, u, JSON.parse(readFileSync(need(o.claims, '--claims'), 'utf8')) as Record<string, Json>); console.log(`заявка подана: ${s.application_id}`); break; }
     case 'credential-fetch': console.log(`статус: ${(await (await Agent.open(dir)).fetchCredential()).status}`); break;
+    case 'deals': for (const d of (await Agent.open(dir)).deals.agreements()) console.log(`${d.id}  ${d.agreement.offer.profile}  стороны: ${Object.keys(d.agreement.offer.roles).join(', ')}`); break;
+    case 'fund': { const e = await (await Agent.open(dir)).deals.fund(need(arg, 'id') as never); console.log(`заблокировано ${e.locked} ${e.currency}, состояние ${e.state}`); break; }
+    case 'fact': { const e = await (await Agent.open(dir)).deals.fact(need(arg, 'id') as never, need(arg2, 'событие'), o.payload ? JSON.parse(o.payload) as Json : null); console.log(`оплата: ${e.state}`); break; }
+    case 'escrow': console.log(JSON.stringify(await (await Agent.open(dir)).deals.escrow(need(arg, 'id') as never), null, 2)); break;
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);
   }
 } catch (e) {

@@ -2,6 +2,7 @@
 // Профиль commerce/v0. Выбор здесь простой (самое дешёвое); в настоящем агенте выбирает «мозг» вместе с человеком.
 import { seal, distanceM, type Did, type Json } from 'aox-core';
 import { Agent, type QueryTemplate, type Hit } from '../../src/index.ts';
+import { commercePlan, type PlanPolicy } from './plan.ts';
 
 export const PROFILE = 'commerce/v0';
 type Geo = { lat_e6: number; lon_e6: number };
@@ -15,10 +16,15 @@ export interface BuyInput {
   address: Body;                  // точный адрес — только перевозчику, в запечатанном виде
   carrierRadiusM?: number;
   service?: 'standard' | 'express';
+  /** Через какой леджер платить. */
+  ledger: { did: Did; url: string };
+  policy?: PlanPolicy;
+  /** Сразу заблокировать оплату после заключения (по умолчанию да). */
+  fund?: boolean;
   log?: (s: string) => void;
 }
 
-export interface BuyResult { ok: boolean; agreementId?: string; summary: Body; refusals?: { party: Did; reason: string }[] }
+export interface BuyResult { ok: boolean; agreementId?: string; summary: Body; refusals?: { party: Did; reason: string }[]; escrow?: { state: string; locked: number } }
 
 const variantPrice = (h: Hit, i: number) => ((h.record.body as Body).variants as unknown as { price: Money }[])[i]!.price.amount;
 
@@ -65,22 +71,30 @@ export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
     delivery: { from: from, to_zone: input.zone as unknown as Json, price: ct.price!, eta_hours: ct.eta_hours!, service: ct.service! },
     total_max: { amount: goodsMax.amount + dprice.amount, currency: goodsMax.currency },
     address: (await seal(input.address, [carrier.author])) as unknown as Json,
-    payment: { mode: 'escrow', ledger: null },   // блокировка средств — следующий шаг (сеть AOX)
+    payment: commercePlan({ ledger: input.ledger.did, ledger_url: input.ledger.url, currency: goodsMax.currency, goods_max: goodsMax.amount, delivery: dprice.amount, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
   };
   const r = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: pick.author, carrier: carrier.author }, terms, quotes: [sq, cq],
     urls: { [pick.author]: pick.url!, [carrier.author]: carrier.url! } });
   const summary: Body = { item: lb.title!, sku: variant.sku, quantity: input.quantity, goods_max_total: goodsMax as unknown as Json, delivery: dprice as unknown as Json, total_max: terms.total_max!, eta_hours: ct.eta_hours! };
-  return r.ok ? { ok: true, agreementId: r.id, summary } : { ok: false, summary, refusals: r.refusals };
+  if (!r.ok) return { ok: false, summary, refusals: r.refusals };
+  log(`соглашение заключено: ${r.id}`);
+  if (input.fund === false) return { ok: true, agreementId: r.id, summary };
+  // 5. блокировка оплаты в эскроу
+  const e = await agent.deals.fund(r.id);
+  log(`оплата заблокирована: ${e.locked / 100} ${e.currency}`);
+  return { ok: true, agreementId: r.id, summary, escrow: { state: e.state, locked: e.locked } };
 }
 
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { readFileSync } = await import('node:fs');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, query: { type: 'string' }, quantity: { type: 'string' }, order: { type: 'string' } } });
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, query: { type: 'string' }, quantity: { type: 'string' }, order: { type: 'string' }, ledger: { type: 'string' } } });
+  if (!o.ledger?.includes('=')) { console.error('нужен --ledger <did>=<url>'); process.exit(2); }
+  const [ldid, lurl] = [o.ledger.slice(0, o.ledger.indexOf('=')), o.ledger.slice(o.ledger.indexOf('=') + 1)];
   const order = JSON.parse(readFileSync(o.order ?? new URL('./order.json', import.meta.url).pathname, 'utf8')) as { zone: Geo; address: Body };
   const agent = await Agent.open(o.data ?? 'data/me');
   const query = JSON.parse(readFileSync(o.query ?? new URL('../queries/paint-large.json', import.meta.url).pathname, 'utf8')) as QueryTemplate;
-  const r = await buy(agent, { query, quantity: Number(o.quantity ?? 1), zone: order.zone, address: order.address, log: console.log });
+  const r = await buy(agent, { query, quantity: Number(o.quantity ?? 1), zone: order.zone, address: order.address, ledger: { did: ldid as Did, url: lurl }, log: console.log });
   console.log(r.ok ? `соглашение заключено: ${r.agreementId}` : `соглашения нет: ${JSON.stringify(r.refusals)}`);
   console.log(JSON.stringify(r.summary, null, 2));
 }

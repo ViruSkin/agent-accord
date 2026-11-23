@@ -27,10 +27,13 @@ bun run cli search --data data/me --query examples/queries/paint-large.json
    котировки, выбор — самая дешёвая;
 4. соглашение на троих: покупатель — магазин — служба доставки. Точный адрес из
    [commerce/order.json](commerce/order.json) запечатан для перевозчика: магазин и
-   индексатор его не видят.
+   индексатор его не видят;
+5. план оплаты по профилю ([commerce/plan.ts](commerce/plan.ts)) и блокировка средств в
+   леджере. Дальше покупатель подтверждает `received` или открывает `disputed`.
 
 Выбор «самое дешёвое» — заглушка. В настоящем агенте выбирает «мозг» вместе с человеком.
 
 ```bash
-bun examples/commerce/buy.ts --data data/me --query examples/queries/paint-large.json --quantity 1
+bun examples/commerce/buy.ts --data data/me --ledger <did>=http://127.0.0.1:7600 --query examples/queries/paint-large.json --quantity 1
+bun run cli fact <id> received --data data/me
 ```

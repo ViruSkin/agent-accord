@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   request, createEnvelope, verifyQuote, createOffer, verifyAcceptance, verifyAgreement, partiesOf, AoxError,
+  openEscrow, submitFact, escrowStatus, signFact, rolesOf,
   MT_QUOTE_REQUEST, MT_QUOTE, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
-  type KeyPair, type Did, type Json, type Quote, type Offer, type Acceptance, type Agreement, type HashId, type Channel,
+  type EscrowPlan, type EscrowView, type KeyPair, type Did, type Json, type Quote, type Offer, type Acceptance, type Agreement, type HashId, type Channel,
 } from 'aox-core';
 
 type ChannelFactory = (url: string) => Channel;
@@ -65,6 +66,34 @@ export class AgentDeals {
     await Promise.all(others.map(party => request(this.channel(input.urls[party]!), this.keys,
       createEnvelope(this.keys, { to: party, type: MT_AGREEMENT_COMPLETE, body: { agreement } as unknown as Json }), MT_AGREEMENT_STORED)));
     return { ok: true, id: v.id, agreement };
+  }
+
+  private plan(id: HashId): { a: Agreement; plan: EscrowPlan & { ledger_url: string } } {
+    const a = this.agreement(id);
+    if (!a) throw new Error('нет такого соглашения');
+    const plan = (a.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+    if (!plan?.ledger_url) throw new Error('в соглашении нет леджера');
+    return { a, plan: plan as EscrowPlan & { ledger_url: string } };
+  }
+
+  /** Заблокировать оплату по соглашению (мы — плательщик). */
+  async fund(id: HashId): Promise<EscrowView> {
+    const { a, plan } = this.plan(id);
+    return openEscrow(this.channel(plan.ledger_url), this.keys, plan.ledger, a);
+  }
+
+  /** Сообщить леджеру факт исполнения (например, «получил» или «спор»). */
+  async fact(id: HashId, event: string, data: Json = null, role?: string): Promise<EscrowView> {
+    const { a, plan } = this.plan(id);
+    const my = rolesOf(a.offer, this.keys.did);
+    const r = role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!r || !my.includes(r)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    return submitFact(this.channel(plan.ledger_url), this.keys, plan.ledger, signFact(this.keys, { agreement: id, role: r, event, data }));
+  }
+
+  async escrow(id: HashId): Promise<EscrowView> {
+    const { plan } = this.plan(id);
+    return escrowStatus(this.channel(plan.ledger_url), this.keys, plan.ledger, id);
   }
 
   private save(id: HashId, a: Agreement) {
