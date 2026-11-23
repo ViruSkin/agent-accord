@@ -44,6 +44,7 @@ export function commercePlan(p: { ledger: Did; ledger_url: string; currency: str
     cancel: { any: [{ fact: 'received', by: 'buyer' }, quietly, settled] }, from_deposits: true });
   return {
     mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency, payouts,
+    dispute_event: 'disputed', settlement_event: 'settlement',
     // полный возврат к сроку передачи: магазин не передал заказ — или (при арбитре) магазин или доставка
     // не внесли залог-гарантию в размере платы арбитру
     refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { any: [

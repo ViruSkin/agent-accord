@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, signFact, submitFact, depositToEscrow, rolesOf,
+  writeReview, sendReview, type Closure,
   type EscrowPlan, type EscrowView, type HashId, watchEscrows, type EscrowUpdate, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
@@ -202,6 +203,21 @@ export class Node {
 
   // ---------- сообщения ----------
 
+  saveClosure(c: Closure) { mkdirSync(join(this.dir, 'closures'), { recursive: true }); writeFileSync(join(this.dir, 'closures', `${c.agreement.replace(':', '-')}.json`), JSON.stringify(c, null, 2) + '\n'); }
+  closure(agreement: string): Closure | null {
+    const p = join(this.dir, 'closures', `${agreement.replace(':', '-')}.json`);
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Closure : null;
+  }
+
+  /** Отзыв о стороне закрытой сделки (например, об арбитре или покупателе): запись в журнал и копия индексаторам. */
+  async review(input: { agreement: string; role: string; rating: number; text: string }) {
+    const c = this.closure(input.agreement);
+    if (!c) throw new Error('сделка ещё не закрыта (нет справки леджера)');
+    const record = await writeReview(this.log, c, input);
+    for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), this.keys, ix.did, record); } catch { /* */ } }
+    return record;
+  }
+
   /** Внести залог в сделку (например, плату арбитру, чтобы оспорить претензию). */
   async deposit(agreementId: HashId, amount: number, role?: string): Promise<EscrowView> {
     const d = this.deals().deal(agreementId);
@@ -216,7 +232,10 @@ export class Node {
   /** Подписаться на леджер (один раз на леджер). Изменения по нашим сделкам приходят сразу. */
   async watchLedger(ledger: Did, url: string): Promise<void> {
     if (this.ledgerSubs.has(ledger)) return;
-    const sub = watchEscrows(url, this.keys, ledger, u => { for (const fn of this.escrowListeners) { try { fn(u); } catch { /* */ } } },
+    const sub = watchEscrows(url, this.keys, ledger, u => {
+      if (u.escrow?.closure) this.saveClosure(u.escrow.closure);   // справка о закрытии — для отзыва
+      for (const fn of this.escrowListeners) { try { fn(u); } catch { /* */ } }
+    },
       { onClose: () => this.ledgerSubs.delete(ledger), onError: () => this.ledgerSubs.delete(ledger) });
     this.ledgerSubs.set(ledger, sub);
     await sub.ready;

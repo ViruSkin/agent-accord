@@ -23,6 +23,7 @@ const HELP = `aox-node — узел организации AOX
   log                                          журнал
 
   deals                                        соглашения узла
+  review <id-соглашения> --role <роль> --rating 1..5 --text <текст>   отзыв о стороне закрытой сделки
   deposit <id-соглашения> <сумма>              внести залог в сделку (например, плату арбитру, чтобы оспорить спор)
   fact <id-соглашения> <событие> [--payload <json>] [--role <роль>]   сообщить леджеру факт исполнения
                                                (изменения оплаты узел получает сам: их печатает serve)
@@ -33,7 +34,7 @@ const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' },
     verifier: { type: 'string' }, claims: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
-    type: { type: 'string' }, file: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    type: { type: 'string' }, file: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
@@ -83,6 +84,7 @@ try {
       break;
     }
     case 'log': { for (const r of await (await Node.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body).slice(0, 160)}`); break; }
+    case 'review': { const r = await (await Node.open(dir)).review({ agreement: need(a1, 'id соглашения'), role: need(o.role, '--role'), rating: Number(need(o.rating, '--rating')), text: o.text ?? '' }); console.log(`отзыв записан: #${r.seq}`); process.exit(0); }
     case 'deposit': { const e = await (await Node.open(dir)).deposit(need(a1, 'id соглашения') as never, Number(need(a2, 'сумма')), o.role); console.log(`залог внесён; залоги: ${e.deposits.map(d => d.role + '=' + d.amount).join(', ')}`); break; }
     case 'deals': for (const d of (await Node.open(dir)).deals().deals()) console.log(`${d.id}  ${d.status}  роли: ${Object.entries(d.agreement.offer.roles).map(([r, x]) => r + (x === d.agreement.offer.author ? '*' : '')).join(', ')}  ${d.updated_at}`); break;
     case 'fact': {
