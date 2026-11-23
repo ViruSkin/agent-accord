@@ -19,6 +19,19 @@ const plan: EscrowPlan = { mode: 'escrow', ledger: generateKeyPair().did, payer:
 const rf = (k: typeof a, role: string, event: string, at: number, data: object | null = null): ReceivedFact =>
   ({ fact: signFact(k, { agreement: id, role, event, data: data as never }), received_at: at });
 
+describe('выбор арбитра', () => {
+  test('общий список и жребий по данным сделки: одинаково у всех сторон', async () => {
+    const { pickArbiter, commonArbiters } = await import('../src/index.ts');
+    const [x, y, z] = [generateKeyPair().did, generateKeyPair().did, generateKeyPair().did];
+    expect(commonArbiters([x, y, z], [z, y], [y, z, x])).toEqual([y, z]);
+    expect(commonArbiters([x], [y])).toEqual([]);
+    const p = pickArbiter([y, z], 'seed-1');
+    expect(p).toBe(pickArbiter([z, y], 'seed-1'));     // порядок списка не важен
+    expect([y, z]).toContain(p!);
+    expect(pickArbiter([], 's')).toBeNull();
+  });
+});
+
 describe('факты', () => {
   test('подпись и роль', () => {
     const f = signFact(b, { agreement: id, role: 'maker', event: 'made', data: { amount: 900 } });

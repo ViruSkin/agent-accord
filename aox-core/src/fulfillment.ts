@@ -74,6 +74,11 @@ export interface Payout {
   release: Cond;
   /** Выплата отменяется (не нужна), если выполнилось это раньше release. Например, плата арбитру без спора. */
   cancel?: Cond;
+  /**
+   * Выплата из залогов сторон, внесённых по ходу сделки (например, плата арбитру — её вносит открывший спор).
+   * Не входит в сумму, которую плательщик блокирует при открытии эскроу.
+   */
+  from_deposits?: boolean;
 }
 
 export interface EscrowPlan {
@@ -92,7 +97,8 @@ export interface EscrowPlan {
   forfeit_from?: AmountSource;
 }
 
-export const planTotal = (p: EscrowPlan): number => p.payouts.reduce((s, x) => s + x.cap, 0);
+/** Сколько плательщик блокирует при открытии: сумма выплат, кроме тех, что из залогов. */
+export const planTotal = (p: EscrowPlan): number => p.payouts.filter(x => !x.from_deposits).reduce((s, x) => s + x.cap, 0);
 
 function condErrors(c: unknown, path: string, roles: Set<string>, out: string[]): void {
   if (typeof c !== 'object' || c === null || Array.isArray(c)) { out.push(`${path}: условие`); return; }
@@ -144,6 +150,7 @@ export function planErrors(p: unknown, offer: Offer): string[] {
     }
     condErrors(po.release, `payouts[${i}].release`, roles, out);
     if (po.cancel !== undefined) condErrors(po.cancel, `payouts[${i}].cancel`, roles, out);
+    if (po.from_deposits !== undefined && typeof po.from_deposits !== 'boolean') out.push(`payouts[${i}].from_deposits`);
   });
   condErrors(x.refund_all, 'refund_all', roles, out);
   if (x.forfeit_from !== undefined && (typeof x.forfeit_from?.fact !== 'string' || !roles.has(x.forfeit_from.by) || typeof x.forfeit_from.field !== 'string')) out.push('forfeit_from');
