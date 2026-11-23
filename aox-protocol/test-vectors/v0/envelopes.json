@@ -1,0 +1,121 @@
+{
+  "description": "AOX v0: эталонные примеры конвертов. См. aox-protocol/spec/10-envelope.md",
+  "keys_from": "records.json",
+  "verify_at": "2026-11-23T12:00:30Z",
+  "valid": [
+    {
+      "name": "запрос",
+      "receiver": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+      "envelope": {
+        "v": 0,
+        "id": "AAECAwQFBgcICQoLDA0ODw",
+        "from": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "to": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "type": "example.request",
+        "reply_to": null,
+        "created_at": "2026-11-23T12:00:00.000Z",
+        "expires_at": "2026-11-23T12:05:00.000Z",
+        "body": {
+          "q": "пример запроса",
+          "limit": 10
+        },
+        "sig": "lq9UsLwKET-a4oaKcbo5MrnnJYmnZB_1OC3pJlKaL1paeRHfzSF_GaHKamoLSWQqohbhf_yfd8kZbhorcG-8BQ"
+      },
+      "signing_input_hex": "616f782f656e76656c6f70652f76300a7b22626f6479223a7b226c696d6974223a31302c2271223a22d0bfd180d0b8d0bcd0b5d18020d0b7d0b0d0bfd180d0bed181d0b0227d2c22637265617465645f6174223a22323032362d31312d32335431323a30303a30302e3030305a222c22657870697265735f6174223a22323032362d31312d32335431323a30353a30302e3030305a222c2266726f6d223a226469643a6b65793a7a364d6b656852676637794a62676147665973646f41734b6442504533646a324359686f775164636a71534a67765664222c226964223a2241414543417751464267634943516f4c4441304f4477222c227265706c795f746f223a6e756c6c2c22746f223a226469643a6b65793a7a364d6b6a70706a7764313263537a646864754e4d66337265576778676b556e3757464d33706e413566336746634c6a222c2274797065223a226578616d706c652e72657175657374222c2276223a307d"
+    },
+    {
+      "name": "ответ",
+      "receiver": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+      "envelope": {
+        "v": 0,
+        "id": "EBESExQVFhcYGRobHB0eHw",
+        "from": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "to": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "type": "example.response",
+        "reply_to": "AAECAwQFBgcICQoLDA0ODw",
+        "created_at": "2026-11-23T12:00:01.000Z",
+        "expires_at": "2026-11-23T12:05:01.000Z",
+        "body": {
+          "items": []
+        },
+        "sig": "Urtsv14ugifedDY-OHebi8R8nslZWkk6li4R7de4JaLaO7oDdAFjseikvI3mUIQigK0NHrqyvTCLXHt2YxhwAQ"
+      },
+      "signing_input_hex": "616f782f656e76656c6f70652f76300a7b22626f6479223a7b226974656d73223a5b5d7d2c22637265617465645f6174223a22323032362d31312d32335431323a30303a30312e3030305a222c22657870697265735f6174223a22323032362d31312d32335431323a30353a30312e3030305a222c2266726f6d223a226469643a6b65793a7a364d6b6a70706a7764313263537a646864754e4d66337265576778676b556e3757464d33706e413566336746634c6a222c226964223a2245424553457851564668635947526f62484230654877222c227265706c795f746f223a2241414543417751464267634943516f4c4441304f4477222c22746f223a226469643a6b65793a7a364d6b656852676637794a62676147665973646f41734b6442504533646a324359686f775164636a71534a67765664222c2274797065223a226578616d706c652e726573706f6e7365222c2276223a307d"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "изменено тело",
+      "receiver": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+      "envelope": {
+        "v": 0,
+        "id": "AAECAwQFBgcICQoLDA0ODw",
+        "from": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "to": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "type": "example.request",
+        "reply_to": null,
+        "created_at": "2026-11-23T12:00:00.000Z",
+        "expires_at": "2026-11-23T12:05:00.000Z",
+        "body": {
+          "q": "другой запрос",
+          "limit": 10
+        },
+        "sig": "lq9UsLwKET-a4oaKcbo5MrnnJYmnZB_1OC3pJlKaL1paeRHfzSF_GaHKamoLSWQqohbhf_yfd8kZbhorcG-8BQ"
+      }
+    },
+    {
+      "name": "адресовано другому получателю",
+      "receiver": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+      "envelope": {
+        "v": 0,
+        "id": "AAECAwQFBgcICQoLDA0ODw",
+        "from": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "to": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "type": "example.request",
+        "reply_to": null,
+        "created_at": "2026-11-23T12:00:00.000Z",
+        "expires_at": "2026-11-23T12:05:00.000Z",
+        "body": {
+          "q": "пример запроса",
+          "limit": 10
+        },
+        "sig": "lq9UsLwKET-a4oaKcbo5MrnnJYmnZB_1OC3pJlKaL1paeRHfzSF_GaHKamoLSWQqohbhf_yfd8kZbhorcG-8BQ"
+      }
+    },
+    {
+      "name": "подпись с префиксом записи",
+      "receiver": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+      "envelope": {
+        "v": 0,
+        "id": "AAECAwQFBgcICQoLDA0ODw",
+        "from": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "to": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "type": "example.request",
+        "reply_to": null,
+        "created_at": "2026-11-23T12:00:00.000Z",
+        "expires_at": "2026-11-23T12:05:00.000Z",
+        "body": {
+          "q": "пример запроса",
+          "limit": 10
+        },
+        "sig": "7ffIDUEJxxfltON4CWCT5nKpf7fwWW6Y4HE9QL5YdSp1tx7zRYTSIbMaP3dLeTKmdxvALJtGh-DbeBzBO9sgCQ"
+      }
+    },
+    {
+      "name": "срок жизни больше суток",
+      "receiver": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+      "envelope": {
+        "v": 0,
+        "id": "ICEiIyQlJicoKSorLC0uLw",
+        "from": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "to": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "type": "example.request",
+        "reply_to": null,
+        "created_at": "2026-11-23T12:00:00.000Z",
+        "expires_at": "2026-11-24T13:00:00.000Z",
+        "body": null,
+        "sig": "G-Ctw4VV_bLjyzdftZNX1pdoDf6Vwsec2YLXK4IMAFwPjrsVM4RWza57XCwxh7uBjKiD8HXQVQZDGoStXaw2AA"
+      }
+    }
+  ]
+}
