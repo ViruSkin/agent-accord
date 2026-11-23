@@ -5,6 +5,7 @@ import {
   selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, type SchemaBody, type Receipt, type KeyPair, type SignedRecord,
 } from 'aox-core';
+import { verifySearchResults, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
 import { Indexer, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ix/', import.meta.url).pathname;
@@ -17,7 +18,7 @@ const serveLog = (k: KeyPair, log: Log) => { const s = Bun.serve({ port: 0, fetc
 // Схема из выдуманной сферы: фреймворк не должен зависеть от торговли.
 const schema: SchemaBody = { v: 0, name: 'workshop-demo', version: '1', record_types: {
   'demo.profile': { fields: { title: { type: 'string', required: true } } },
-  'demo.item': { key: 'code', fields: { code: { type: 'string', required: true }, size: { type: 'integer', min: 1 } } },
+  'demo.item': { key: 'code', fields: { code: { type: 'string', required: true }, size: { type: 'integer', min: 1, filter: 'range' } } },
 } };
 
 // аккредитор и верификатор — на aox-core
@@ -55,7 +56,8 @@ describe('индексатор', () => {
     const k = generateKeyPair();
     const r = await request(ixCh, k, createEnvelope(k, { to: ix.did, type: MT_INDEXER_SCHEMAS, body: null }), MT_INDEXER_SCHEMA_LIST);
     const list = (r.body as unknown as { schemas: SignedRecord[] }).schemas;
-    expect(list.map(s => recordId(s))).toEqual([schemaId]);
+    expect(list.length).toBe(1);
+    expect((await ix.schemas())[0]!.id).toBe(schemaId);
   });
 
   test('регистрация с паспортом: журнал забран, записи проверены по схеме, выдана квитанция', async () => {
@@ -116,5 +118,33 @@ describe('индексатор', () => {
     const srv2 = Bun.serve({ port: n.srv.port!, fetch: createMessageServer(n.k, { [MT_LOG_GET]: e => handleLogGet(n.k, forged, e) }) });
     servers.push(srv2);
     await expect(request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }))).rejects.toThrow(/chain_mismatch/);
+  });
+});
+
+describe('поиск', () => {
+  const search = async (q: SearchQuery) => {
+    const k = generateKeyPair();
+    const res = await request(ixCh, k, createEnvelope(k, { to: ix.did, type: MT_INDEXER_SEARCH, body: q as never }), MT_INDEXER_RESULTS);
+    const v = verifySearchResults(res.body, { indexer: ix.did, query: q, schema });
+    if (!v.ok) throw new Error(v.errors.join('; '));
+    return v;
+  };
+
+  test('полная выдача по фильтру, текущие версии объектов, постранично', async () => {
+    const q: SearchQuery = { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 2 }], limit: 2 };
+    const all = await search({ ...q, limit: 200 });
+    // X обновлён до size 2 — в выдаче только текущая версия; старая size 1 не попадает
+    const bodies = all.hits.map(h => h.record.body as { code: string; size: number });
+    expect(bodies.every(b => b.size >= 2)).toBe(true);
+    expect(bodies.filter(b => b.code === 'X').length).toBe(1);
+    const p1 = await search(q);
+    expect(p1.response.total).toBe(all.response.total);
+    expect(p1.hits.length).toBe(Math.min(2, all.response.total));
+    expect(p1.response.authors[p1.hits[0]!.author]?.claims.legal_name).toBe('Мастерская-пример');
+  });
+
+  test('неверный запрос — ошибка', async () => {
+    const k = generateKeyPair();
+    await expect(request(ixCh, k, createEnvelope(k, { to: ix.did, type: MT_INDEXER_SEARCH, body: { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'code', op: 'eq', value: 'X' }] } as never }))).rejects.toThrow(/bad_request/);
   });
 });

@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, append
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, HttpChannel, fetchLog, TrustView,
-  verifyCredentialBundle, schemaErrors, validateBySchema, recordKey, signReceipt, recordId, isDid, RT, RT_SCHEMA, MT_LOG_GET,
+  verifyCredentialBundle, schemaErrors, schemaId, validateBySchema, recordKey, signReceipt, recordId, isDid, RT, RT_SCHEMA, MT_LOG_GET,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT,
   type KeyPair, type Envelope, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord,
   type LogHead, type Receipt, type CredentialKind, type Channel,
+  queryErrors, matchRecord, authorDistance, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
+  type SearchQuery, type SearchItem, type SearchResultsBody,
 } from 'aox-core';
 
 export interface IndexerConfig {
@@ -52,7 +54,7 @@ export class Indexer {
     createKeyFile(p.keys);
     writeFileSync(p.config, JSON.stringify({ ...DEFAULT_CONFIG, ...config }, null, 2) + '\n');
     const ix = await Indexer.open(dir);
-    for (const s of schemas) await ix.log.append({ type: RT_SCHEMA, body: s as unknown as Json });
+    for (const s of schemas) await ix.publishSchema(s);
     return ix;
   }
 
@@ -70,11 +72,20 @@ export class Indexer {
   async publishSchema(s: SchemaBody): Promise<RecordId> {
     const e = schemaErrors(s);
     if (e.length) throw new Error(e.join('; '));
-    return recordId(await this.log.append({ type: RT_SCHEMA, body: s as unknown as Json }));
+    const id = schemaId(s);
+    if ((await this.schemas()).some(x => x.id === id)) return id;
+    await this.log.append({ type: RT_SCHEMA, body: s as unknown as Json });
+    return id;
   }
 
   async schemas(): Promise<{ id: RecordId; record: SignedRecord; body: SchemaBody }[]> {
-    return (await this.log.list()).filter(r => r.type === RT_SCHEMA).map(r => ({ id: recordId(r), record: r, body: r.body as unknown as SchemaBody }));
+    const out: { id: RecordId; record: SignedRecord; body: SchemaBody }[] = [];
+    for (const r of (await this.log.list()).filter(r => r.type === RT_SCHEMA)) {
+      const body = r.body as unknown as SchemaBody;
+      const id = schemaId(body);
+      if (!out.some(s => s.id === id)) out.push({ id, record: r, body });
+    }
+    return out;
   }
 
   // ---------- участники ----------
@@ -176,6 +187,55 @@ export class Indexer {
     return signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
   }
 
+  // ---------- поиск ----------
+
+  /**
+   * Поиск по копиям. Возвращает **все** совпадения по фильтру (постранично) и
+   * записи-контекст авторов. Порядок: по расстоянию, если задана зона, иначе по автору и seq.
+   */
+  async search(q: SearchQuery): Promise<SearchResultsBody> {
+    const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
+    const schema = schemas.get(q.schema);
+    if (!schema) throw new AoxError('not_found', 'у индексатора нет такой схемы');
+    const errs = queryErrors(schema, q);
+    if (errs.length) throw new AoxError('bad_request', errs.join('; '));
+
+    const found: (SearchItem & { seq: number })[] = [];
+    const context = new Map<Did, SignedRecord[]>();
+    for (const p of this.participants()) {
+      if (p.credential && Date.parse(p.credential.expires_at) <= Date.now()) continue;   // просроченный паспорт — не показываем
+      const cur = this.current(p.did).filter(c => c.schema === q.schema);
+      const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
+      const dist = authorDistance(schema, q, ctx);
+      if (q.near && (dist === null || dist > q.near.radius_m)) continue;
+      for (const c of cur) {
+        if (c.record.type !== q.type) continue;
+        const m = matchRecord(schema, q, c.record);
+        if (!m) continue;
+        context.set(p.did, ctx);
+        if (q.group === 'variant' && m.variants.length) for (const v of m.variants) found.push({ id: c.id, author: p.did, variants: [v], distance_m: dist, seq: c.record.seq });
+        else found.push({ id: c.id, author: p.did, variants: m.variants, distance_m: dist, seq: c.record.seq });
+      }
+    }
+    found.sort((a, b) => (a.distance_m ?? 0) - (b.distance_m ?? 0) || a.author.localeCompare(b.author) || a.seq - b.seq);
+    const offset = q.offset ?? 0, limit = q.limit ?? SEARCH_LIMIT_DEFAULT;
+    const page = found.slice(offset, offset + limit);
+    const authorsInPage = [...new Set(page.map(x => x.author))];
+    const authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null }> = {};
+    for (const d of authorsInPage) { const p = this.participant(d)!; authors[d] = { claims: p.claims, credential_expires_at: p.credential?.expires_at ?? null }; }
+    const records = new Map<RecordId, SignedRecord>();
+    for (const it of page) {
+      const c = this.current(it.author).find(x => x.id === it.id);
+      if (c) records.set(c.id, c.record);
+    }
+    for (const d of authorsInPage) for (const r of context.get(d) ?? []) records.set(recordId(r), r);
+    const response = signSearchResponse(this.keys, {
+      query_hash: queryHash(q), at: new Date().toISOString(), total: found.length, offset,
+      items: page.map(({ seq: _s, ...x }) => x), next_offset: offset + limit < found.length ? offset + limit : null, authors,
+    });
+    return { response, records: [...records.values()] };
+  }
+
   // ---------- сообщения ----------
 
   handlers(): Record<string, MessageHandler> {
@@ -185,6 +245,7 @@ export class Indexer {
       [MT_INDEXER_SCHEMAS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: (await this.schemas()).map(s => s.record) as unknown as Json } }),
       [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
       [MT_INDEXER_SYNC]: async env => receipt(env, await this.sync(env.from)),
+      [MT_INDEXER_SEARCH]: async env => replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }),
     };
   }
 }
