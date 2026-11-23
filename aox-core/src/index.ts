@@ -7,3 +7,4 @@ export * from './envelope.ts';
 export * from './credential.ts';
 export * from './http.ts';
 export * from './logsync.ts';
+export * from './fs.ts';

@@ -6,7 +6,7 @@
 
 Нормативные определения — в `aox-protocol`; здесь только ссылки на разделы.
 
-Статус: **в работе**. Стек — TypeScript + Bun (ADR 0007). Готовы модули `identity`, `record`, `log`, `envelope`, `credential`, `http`, `logsync`.
+Статус: **в работе**. Стек — TypeScript + Bun (ADR 0007). Готовы модули `identity`, `record`, `log`, `envelope`, `credential`, `http`, `logsync`, `fs`.
 
 ## Запуск
 
@@ -30,6 +30,7 @@ bun run gen-vectors   # перегенерировать эталонные пр
 | `fulfillment` | Факты исполнения и их проверка по соглашению | 05 |
 | `credential` ✅ | Паспорта с выборочным раскрытием, аккредитации, отзывы, картина доверия `TrustView`, предъявление | 09 |
 | `http` ✅ | Канал HTTP: клиент `HttpChannel`, проверенный `request`, серверный обработчик `createMessageServer`, ошибки `aox.error` | 10 |
+| `fs` ✅ | Помощники концепта: журнал в файле JSONL (`FileLogStorage`), файл ключей с правами 0600 | 02 |
 | `logsync` ✅ | Чтение чужого журнала: `aox.log.get`, постраничная выдача и проверка цепочки | 02 |
 
 ## Интерфейсы расширения
