@@ -1,0 +1,104 @@
+// Пример: поведение магазина в сделках (котировки, резерв, согласие). Профиль commerce/v0.
+import { AoxError, type Json, type Quote, type Offer } from 'aox-core';
+import { Node, startServer, type DealBehavior } from '../../src/index.ts';
+import { PROFILE, money, same, type Body, type Money } from '../commerce.ts';
+
+const QUOTE_TTL_MS = 10 * 60_000;
+
+interface Variant { sku: string; price: Money; quantity?: number; stock?: { location: string; quantity: number }[] }
+interface Listing { product_code: string; title: string; sale_unit: 'piece' | 'packed' | 'weight'; measure?: { unit: string; tolerance_pct?: number }; variants: Variant[] }
+interface Location { code: string; name: string; geo: { lat_e6: number; lon_e6: number } }
+
+/** Действующие позиции и точки магазина — из его собственного журнала (последняя запись по ключу). */
+async function catalog(node: Node) {
+  const listings = new Map<string, Listing>(), locations = new Map<string, Location>();
+  for (const r of await node.log.list()) {
+    if (r.type === 'commerce.listing') listings.set((r.body as unknown as Listing).product_code, r.body as unknown as Listing);
+    if (r.type === 'commerce.location') locations.set((r.body as unknown as Location).code, r.body as unknown as Location);
+  }
+  return { listings, locations };
+}
+
+export function shopBehavior(node: Node): DealBehavior & { reserved(): Map<string, number> } {
+  // резерв: quote id → { sku@location → количество, до }
+  const holds = new Map<string, { until: number; items: Map<string, number> }>();
+  const sold = new Map<string, number>();
+  const reservedNow = () => {
+    const m = new Map<string, number>();
+    for (const [, h] of holds) if (h.until > Date.now()) for (const [k, n] of h.items) m.set(k, (m.get(k) ?? 0) + n);
+    for (const [k, n] of sold) m.set(k, (m.get(k) ?? 0) + n);
+    return m;
+  };
+
+  return {
+    reserved: reservedNow,
+
+    async quote(req) {
+      const b = req.body as { items?: { product_code: string; sku: string; quantity: number }[]; ship_from?: string };
+      if (!Array.isArray(b?.items) || !b.items.length) throw new AoxError('bad_request', 'items: [{ product_code, sku, quantity }]');
+      const { listings, locations } = await catalog(node);
+      const busy = reservedNow();
+      const lines: Body[] = [];
+      let currency: string | null = null, total = 0, max = 0;
+      const want = new Map<string, number>();
+      for (const it of b.items) {
+        const l = listings.get(it.product_code);
+        const v = l?.variants.find(x => x.sku === it.sku);
+        if (!l || !v) throw new AoxError('not_found', `нет товара ${it.product_code}/${it.sku}`);
+        if (!Number.isSafeInteger(it.quantity) || it.quantity <= 0) throw new AoxError('bad_request', 'quantity: целое > 0');
+        currency ??= v.price.currency;
+        if (v.price.currency !== currency) throw new AoxError('bad_request', 'разные валюты в одном заказе');
+        // весовой: quantity в единицах measure (г), цена за 1000 единиц
+        const line = l.sale_unit === 'weight' ? Math.ceil(v.price.amount * it.quantity / 1000) : v.price.amount * it.quantity;
+        const tol = l.sale_unit === 'weight' ? (l.measure?.tolerance_pct ?? 0) : 0;
+        const lineMax = Math.ceil(line * (100 + tol) / 100);
+        total += line; max += lineMax;
+        lines.push({ product_code: l.product_code, sku: v.sku, title: l.title, sale_unit: l.sale_unit, quantity: it.quantity,
+          unit_price: v.price as unknown as Json, total: money(line, currency) as unknown as Json, max_total: money(lineMax, currency) as unknown as Json });
+        want.set(v.sku, it.quantity);
+      }
+      // точка отгрузки: указанная или первая, где хватает всего
+      const candidates = b.ship_from ? [b.ship_from] : [...locations.keys()];
+      const from = candidates.find(code => [...want].every(([sku, q]) => {
+        const v = [...listings.values()].flatMap(l => l.variants).find(x => x.sku === sku)!;
+        const have = v.stock?.find(s => s.location === code)?.quantity ?? 0;
+        return have - (busy.get(`${sku}@${code}`) ?? 0) >= q;
+      }));
+      if (!from || !locations.has(from)) throw new AoxError('out_of_stock', 'нет нужного количества ни в одной точке');
+      const loc = locations.get(from)!;
+      const ttl = QUOTE_TTL_MS;
+      const terms: Body = { items: lines as unknown as Json, ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, goods_total: money(total, currency!) as unknown as Json,
+        goods_max_total: money(max, currency!) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id };
+      // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
+      const hold = { until: Date.now() + ttl, items: new Map([...want].map(([sku, q]) => [`${sku}@${from}`, q])) };
+      holds.set(req.id, hold);
+      return { profile: PROFILE, terms, ttlMs: ttl };
+    },
+
+    async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
+      if (!ctx.roles.includes('seller')) throw new AoxError('forbidden', 'в этом соглашении мы должны быть продавцом');
+      const t = offer.terms as Body;
+      const q = ctx.myQuotes.find(x => x.id === t.seller_quote);
+      if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
+      const qt = q.terms as Body;
+      if (!same(t.items, qt.items) || !same(t.goods_max_total, qt.goods_max_total) || !same((t.delivery as Body | undefined)?.from, qt.ship_from))
+        throw new AoxError('forbidden', 'условия не совпадают с нашей котировкой');
+      if (!offer.roles.carrier) throw new AoxError('forbidden', 'нужна служба доставки');
+    },
+
+    async concluded(a) {
+      const t = a.offer.terms as Body;
+      for (const q of a.offer.quotes) if (q.issuer === node.did) holds.delete((q.terms as Body).hold as string);
+      const from = ((t.delivery as Body).from as Body).code as string;
+      for (const it of t.items as unknown as { sku: string; quantity: number }[]) sold.set(`${it.sku}@${from}`, (sold.get(`${it.sku}@${from}`) ?? 0) + it.quantity);
+    },
+  };
+}
+
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' } } });
+  const node = await Node.open(o.data ?? 'data/shop');
+  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node) });
+  console.log(`магазин ${node.did} принимает котировки и предложения на http://${s.hostname}:${s.port}`);
+}

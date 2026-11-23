@@ -39,3 +39,18 @@ bun run cli register --data data/shop --indexer <did> --disclose organization,le
 bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
 bun run cli sync --data data/shop --indexer <did>
 ```
+
+## Сделки — [shop-service.ts](shop-service.ts)
+
+Поведение магазина в сделках (профиль `commerce/v0`):
+- **котировка** по запросу `{ items: [{ product_code, sku, quantity }], ship_from? }`. Цены
+  берутся из собственного журнала магазина. Для весового товара `quantity` — в граммах, а
+  `max_total` учитывает допуск. Точка отгрузки — первая, где хватает всего с учётом
+  резервов. **Резерв** держится до срока котировки (10 минут);
+- **согласие** — только если товары, суммы и точка отгрузки совпадают с котировкой и в
+  соглашении есть перевозчик;
+- после заключения проданное вычитается из доступного остатка (в памяти примера).
+
+```bash
+bun examples/shop/shop-service.ts --data data/shop --port 7400
+```

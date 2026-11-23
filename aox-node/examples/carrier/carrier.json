@@ -1,0 +1,43 @@
+{
+  "organization_claims": {
+    "legal_name": "ООО «Пример-Доставка»",
+    "registration_number": "1111111111111"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "card": {
+    "code": "city-courier",
+    "name": "Пример-Доставка: курьеры по городу",
+    "services": [
+      "standard",
+      "express"
+    ],
+    "storage": [
+      "ambient"
+    ],
+    "zone": {
+      "center": {
+        "lat_e6": 55751000,
+        "lon_e6": 37618000
+      },
+      "radius_m": 40000
+    },
+    "base_price": {
+      "amount": 19000,
+      "currency": "RUB"
+    },
+    "per_km": {
+      "amount": 2500,
+      "currency": "RUB"
+    },
+    "speed_kmh": 25
+  },
+  "address_required": [
+    "street",
+    "house",
+    "recipient",
+    "phone"
+  ]
+}

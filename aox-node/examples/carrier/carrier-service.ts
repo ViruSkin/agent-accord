@@ -1,0 +1,56 @@
+// Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса.
+import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did } from 'aox-core';
+import { Node, startServer, type DealBehavior } from '../../src/index.ts';
+import { PROFILE, money, same, type Body, type Money } from '../commerce.ts';
+
+export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
+type Geo = { lat_e6: number; lon_e6: number };
+
+export async function publishCard(node: Node, indexer: Did, data: CarrierFile, schema = 'goods') {
+  const last = (await node.log.list()).filter(r => r.type === 'commerce.carrier').at(-1);
+  if (last && same(last.body, data.card)) return 0;
+  await node.publish(indexer, schema, 'commerce.carrier', data.card as Json);
+  return 1;
+}
+
+export function carrierBehavior(node: Node, data: CarrierFile): DealBehavior {
+  const card = data.card as unknown as { zone: { center: Geo; radius_m: number }; base_price: Money; per_km: Money; speed_kmh: number; services: string[] };
+  return {
+    async quote(req) {
+      const b = req.body as { from?: Geo; to?: Geo; service?: string };
+      if (!b?.from || !b?.to) throw new AoxError('bad_request', '{ from: geo, to: geo, service? }');
+      for (const [p, name] of [[b.from, 'откуда'], [b.to, 'куда']] as const)
+        if (distanceM(card.zone.center, p) > card.zone.radius_m) throw new AoxError('out_of_zone', `точка «${name}» вне зоны обслуживания`);
+      const service = b.service ?? 'standard';
+      if (!card.services.includes(service)) throw new AoxError('bad_request', `нет услуги ${service}`);
+      const d = distanceM(b.from, b.to);
+      const km = Math.ceil(d / 1000);
+      const price = card.base_price.amount + card.per_km.amount * km * (service === 'express' ? 2 : 1);
+      const eta = Math.max(1, Math.ceil((service === 'express' ? 1 : 3) + km / card.speed_kmh));
+      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, address_required: data.address_required } };
+    },
+    async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
+      if (!ctx.roles.includes('carrier')) throw new AoxError('forbidden', 'в этом соглашении мы должны быть перевозчиком');
+      const t = offer.terms as Body;
+      const q = ctx.myQuotes.find(x => x.id === t.carrier_quote);
+      if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
+      const qt = q.terms as Body, del = t.delivery as Body;
+      if (!same(del?.price, qt.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AoxError('forbidden', 'условия доставки не совпадают с котировкой');
+      if (!isSealed(t.address)) throw new AoxError('forbidden', 'адрес должен быть запечатан для перевозчика');
+      let addr: Body;
+      try { addr = await unseal(t.address, node.keys) as Body; } catch { throw new AoxError('forbidden', 'адрес не открывается нашим ключом'); }
+      const missing = data.address_required.filter(k => !(k in addr));
+      if (missing.length) throw new AoxError('forbidden', `в адресе не хватает: ${missing.join(', ')}`);
+    },
+  };
+}
+
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { readFileSync } = await import('node:fs');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' } } });
+  const node = await Node.open(o.data ?? 'data/carrier');
+  const data = JSON.parse(readFileSync(o.file ?? new URL('./carrier.json', import.meta.url).pathname, 'utf8')) as CarrierFile;
+  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data) });
+  console.log(`служба доставки ${node.did} на http://${s.hostname}:${s.port}`);
+}
