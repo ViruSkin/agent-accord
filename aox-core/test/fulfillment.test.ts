@@ -30,6 +30,16 @@ describe('выбор арбитра', () => {
     expect([y, z]).toContain(p!);
     expect(pickArbiter([], 's')).toBeNull();
   });
+  test('тариф и потолок платы', async () => {
+    const { tariffFee, withinCap } = await import('../src/index.ts');
+    const t = { bp: 200, min: 10000, max: 200000, currency: 'XTS' };
+    expect(tariffFee(t, 100000)).toBe(10000);        // 2% = 2000 < минимума
+    expect(tariffFee(t, 3000000)).toBe(60000);       // 2%
+    expect(tariffFee(t, 50000000)).toBe(200000);     // упёрлось в максимум
+    expect(withinCap(60000, 3000000, { bp: 500, max: 100000 })).toBe(true);
+    expect(withinCap(60000, 1000000, { bp: 500, max: 100000 })).toBe(false); // 6% > 5%
+    expect(withinCap(150000, 9000000, { bp: 500, max: 100000 })).toBe(false); // больше max
+  });
 });
 
 describe('факты', () => {

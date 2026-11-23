@@ -50,3 +50,11 @@ export function pickArbiter(pool: Did[], seed: string): Did | null {
 
 /** Общие арбитры: те, что есть во всех списках. */
 export const commonArbiters = (...lists: Did[][]): Did[] => lists.reduce((acc, l) => acc.filter(d => l.includes(d)));
+
+/** Тариф арбитра: процент от суммы сделки (в сотых долях процента, 200 = 2%), не меньше min и не больше max. */
+export interface ArbiterTariff { bp: number; min: number; max: number; currency: string }
+/** Потолок платы арбитру, который принимает сторона: не больше bp от суммы сделки и не больше max. */
+export interface ArbiterFeeCap { bp: number; max: number }
+
+export const tariffFee = (t: ArbiterTariff, total: number): number => Math.min(t.max, Math.max(t.min, Math.round(total * t.bp / 10_000)));
+export const withinCap = (fee: number, total: number, cap: ArbiterFeeCap): boolean => fee <= cap.max && fee * 10_000 <= total * cap.bp;
