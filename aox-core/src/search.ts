@@ -24,7 +24,7 @@ export interface SearchQuery {
   filters?: Filter[];
   /** Все слова должны встретиться в полях с search: true. */
   text?: string;
-  /** Зона поиска: у автора должна быть запись с geo-полем (filter: true) в пределах радиуса. */
+  /** Зона поиска: у автора должна быть запись с geo-полем (filter: true) в пределах радиуса — сама найденная или другая (например, точка магазина). */
   near?: { lat_e6: number; lon_e6: number; radius_m: number };
   /** object — по объекту (позиции), variant — по каждому подходящему варианту. */
   group?: 'object' | 'variant';
@@ -280,7 +280,7 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
     if (it.variants.some(i => !m.variants.includes(i))) { errors.push(`${it.id}: варианты не подходят под запрос`); continue; }
     const context = (byAuthor.get(rec.author) ?? []).filter(x => recordId(x) !== it.id && x.type !== expected.query.type);
     if (expected.query.near) {
-      const d = authorDistance(expected.schema, expected.query, context);
+      const d = authorDistance(expected.schema, expected.query, [rec, ...context]);
       if (d === null || d > expected.query.near.radius_m) { errors.push(`${it.id}: автор вне зоны поиска`); continue; }
     }
     hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null });

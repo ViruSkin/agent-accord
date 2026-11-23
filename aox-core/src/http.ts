@@ -24,7 +24,7 @@ export class HttpChannel implements Channel {
 export type Requester = Channel;
 
 export class AoxError extends Error {
-  constructor(readonly code: string, message: string) { super(`${code}: ${message}`); }
+  constructor(readonly code: string, readonly detail: string) { super(`${code}: ${detail}`); }
 }
 
 /** Запрос с ожиданием ответа: ответ проверяется (подпись, адресат, reply_to, отправитель). */
@@ -68,7 +68,7 @@ export function createMessageServer(keys: KeyPair, handlers: Record<string, Mess
     try {
       out = h ? await h(env) : errorReply(keys, env, 'unknown_type', `неизвестный тип ${env.type}`);
     } catch (err) {
-      out = errorReply(keys, env, err instanceof AoxError ? err.code : 'internal', (err as Error).message);
+      out = err instanceof AoxError ? errorReply(keys, env, err.code, err.detail) : errorReply(keys, env, 'internal', (err as Error).message);
     }
     if (!out) return new Response(null, { status: 202 });
     return new Response(JSON.stringify(out), { status: 200, headers: { 'content-type': CONTENT_TYPE } });
