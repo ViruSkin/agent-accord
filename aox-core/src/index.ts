@@ -15,3 +15,5 @@ export * from './verification.ts';
 export * from './sealed.ts';
 export * from './quote.ts';
 export * from './agreement.ts';
+export * from './fulfillment.ts';
+export * from './ledger.ts';
