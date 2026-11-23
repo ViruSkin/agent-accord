@@ -81,7 +81,7 @@ try {
     await run('aox-accreditor', ['src/cli.ts', 'approve', appId, '--data', join(D, 'accreditor')]);
     await wait;
     await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'indexer'), '--schema', 'examples/goods-indexer/schema.json',
-      '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name']);
+      '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--ledger', LED]);
   }
   // арбитр
   if (firstRun) await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1', '--percent', '2', '--min', '2000', '--max', '200000', '--currency', 'RUB']);

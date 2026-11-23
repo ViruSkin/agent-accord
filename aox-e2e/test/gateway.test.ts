@@ -80,6 +80,13 @@ describe('ИИ-агент через MCP', () => {
     await call('aox_report', { agreement: id, event: 'received' });
     const closed = await waitFor(e => e.kind === 'escrow.closed');
     expect(closed.data.state).toBe('settled');
+    // отзыв через ИИ — и репутация магазина видна в следующем поиске
+    const rv = await call('aox_review', { agreement: id, role: 'seller', rating: 5, text: 'хорошая краска' });
+    expect(rv.sent_to_indexers).toBe(1);
+    const again = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }] });
+    const mine = again.hits.find((h: any) => h.seller === w.shop.node.did);
+    expect(mine.seller_reputation.reviewed_deals).toBe(1);
+    expect(mine.seller_reputation.rating).toBe(5);
   });
 
   test('события приходят сами по подписке на aox://events (MCP 2026-07-28), без вызова инструментов', async () => {
