@@ -25,7 +25,7 @@ describe('Log', () => {
   test('чужим ключом журнал не открыть', async () => {
     const st = new MemoryLogStorage();
     await (await Log.open(generateKeyPair(), st)).append(note('x'));
-    expect(Log.open(generateKeyPair(), st)).rejects.toThrow(/принадлежит/);
+    await expect(Log.open(generateKeyPair(), st)).rejects.toThrow(/принадлежит/);
   });
 });
 

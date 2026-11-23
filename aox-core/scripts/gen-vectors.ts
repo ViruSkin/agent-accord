@@ -1,6 +1,6 @@
 // Генерирует эталонные примеры в aox-protocol/test-vectors/v0/.
 // Запуск: bun run gen-vectors
-import { createEnvelope, replyTo, signBytes, concat, utf8, canonicalBytes, toB64u, RECORD_SIG_DOMAIN, envelopeSigningBytes, verifyChain, fromHex, toHex, keyPairFromSeed, signRecord, recordSigningBytes, recordId, canonicalString, type SignedRecord } from '../src/index.ts';
+import { issueCredential, createPresentation, selectDisclosures, RT, recordId as rid, createEnvelope, replyTo, signBytes, concat, utf8, canonicalBytes, toB64u, RECORD_SIG_DOMAIN, envelopeSigningBytes, verifyChain, fromHex, toHex, keyPairFromSeed, signRecord, recordSigningBytes, recordId, canonicalString, type SignedRecord } from '../src/index.ts';
 
 const out = new URL('../../aox-protocol/test-vectors/v0/', import.meta.url);
 
@@ -99,3 +99,36 @@ const envelopes = {
 };
 await Bun.write(new URL('envelopes.json', out), JSON.stringify(envelopes, null, 2) + '\n');
 console.log('записано:', new URL('envelopes.json', out).pathname);
+
+// --- паспорта ---
+// Ключи: shop играет аккредитора, alice — владельца; верификатор — отдельный seed.
+const accreditor = shop;
+const verifier = keyPairFromSeed(fromHex('c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf'));
+const receiver = keyPairFromSeed(fromHex('e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff'));
+const acc0 = signRecord(accreditor, { seq: 0, prev: null, type: RT.accreditation, created_at: '2026-01-01T00:00:00Z',
+  body: { verifier: verifier.did, kinds: ['person'], valid_from: '2026-01-01T00:00:00Z', valid_until: '2027-01-01T00:00:00Z', deposit: null } });
+const issued = issueCredential(verifier, {
+  subject: alice.did, kind: 'person', ttlMs: 30 * 86_400_000, now: new Date('2026-11-01T00:00:00Z'), id: 'MDEyMzQ1Njc4OWFiY2RlZg',
+  claims: { human: true, age_over_18: true, name: 'Пример Примеров' },
+  salts: { human: 'c2FsdC1odW1hbi0wMDAwMA', age_over_18: 'c2FsdC1hZ2UxOC0wMDAwMA', name: 'c2FsdC1uYW1lLTAwMDAwMA' },
+});
+const pres = createPresentation(alice, { to: receiver.did, credential: issued.credential, disclosures: selectDisclosures(issued.disclosures, ['age_over_18']),
+  now: new Date('2026-11-10T00:00:00Z') });
+const rev0 = signRecord(verifier, { seq: 0, prev: null, type: RT.credentialRevoke, created_at: '2026-11-15T00:00:00Z', body: { credential: issued.credential.id, reason: 'key_compromised' } });
+const creds = {
+  description: 'AOX v0: паспорта, аккредитация, выборочное раскрытие, отзыв. См. aox-protocol/spec/09-verification.md',
+  keys: [
+    { name: 'accreditor', seed_hex: toHex(accreditor.secretKey), did: accreditor.did },
+    { name: 'verifier', seed_hex: toHex(verifier.secretKey), did: verifier.did },
+    { name: 'holder', seed_hex: toHex(alice.secretKey), did: alice.did },
+    { name: 'receiver', seed_hex: toHex(receiver.secretKey), did: receiver.did },
+  ],
+  trust_roots: [accreditor.did],
+  accreditor_log: [acc0],
+  credential: issued.credential,
+  disclosures: issued.disclosures,
+  presentation: { verify_at: '2026-11-10T00:00:30Z', self: receiver.did, envelope: pres, expected_claims: { age_over_18: true } },
+  revocation: { verifier_log: [rev0], verify_at: '2026-11-16T00:00:00Z', expected: 'паспорт отозван' },
+};
+await Bun.write(new URL('credentials.json', out), JSON.stringify(creds, null, 2) + '\n');
+console.log('записано:', new URL('credentials.json', out).pathname);

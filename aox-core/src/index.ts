@@ -4,3 +4,6 @@ export * from './identity.ts';
 export * from './record.ts';
 export * from './log.ts';
 export * from './envelope.ts';
+export * from './credential.ts';
+export * from './http.ts';
+export * from './logsync.ts';

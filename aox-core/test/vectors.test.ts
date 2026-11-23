@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { verifyEnvelope, envelopeSigningBytes, verifyChain, detectFork, fromHex, toHex, keyPairFromSeed, recordSigningBytes, verifyRecord, canonicalString, type SignedRecord } from '../src/index.ts';
+import { TrustView, verifyPresentation, verifyCredential, disclosureDigest, verifyEnvelope, envelopeSigningBytes, verifyChain, detectFork, fromHex, toHex, keyPairFromSeed, recordSigningBytes, verifyRecord, canonicalString, type SignedRecord } from '../src/index.ts';
 
 const path = process.env.AOX_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/records.json', import.meta.url));
 const present = existsSync(path);
@@ -62,5 +62,26 @@ describe.skipIf(!envPresent)('эталонные примеры конверто
   });
   test('некорректные конверты', () => {
     for (const c of v.invalid) expect(verifyEnvelope(c.envelope, { self: c.receiver, now }).ok).toBe(false);
+  });
+});
+
+const credPath = process.env.AOX_CRED_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/credentials.json', import.meta.url));
+const credPresent = existsSync(credPath);
+describe.skipIf(!credPresent)('эталонные примеры паспортов v0', () => {
+  const v = credPresent ? JSON.parse(readFileSync(credPath, 'utf8')) : {};
+  test('раскрытия соответствуют хешам паспорта', () => {
+    for (const d of v.disclosures) expect(v.credential.digests).toContain(disclosureDigest(d));
+  });
+  test('предъявление проверяется и даёт только раскрытое', () => {
+    const view = new TrustView(v.trust_roots); view.ingest(v.accreditor_log);
+    const r = verifyPresentation(v.presentation.envelope, view, { self: v.presentation.self, now: new Date(v.presentation.verify_at) });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.claims).toEqual(v.presentation.expected_claims);
+  });
+  test('после отзыва паспорт недействителен', () => {
+    const view = new TrustView(v.trust_roots); view.ingest([...v.accreditor_log, ...v.revocation.verifier_log]);
+    const r = verifyCredential(v.credential, view, { now: new Date(v.revocation.verify_at) });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors).toContain(v.revocation.expected);
   });
 });
