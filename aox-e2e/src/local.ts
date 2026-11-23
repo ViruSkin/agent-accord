@@ -122,6 +122,8 @@ try {
     writeFileSync(join(gwDir, 'owner.input.json'), JSON.stringify({ zone: order.zone, address: order.address }));
     await run('aox-gateway', ['src/cli.ts', 'owner', '--data', gwDir, '--file', join(gwDir, 'owner.input.json')]);
     await run('aox-ledger', ['src/cli.ts', 'mint', did('gateway'), '1000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
+    // у магазина и доставки — деньги на залоги-гарантии (если в сделке есть арбитр)
+    for (const org of ['shop', 'carrier']) await run('aox-ledger', ['src/cli.ts', 'mint', did(org), '1000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
   }
   await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), '--ledger', `${LED}=${url(P.ledger)}`, '--arbiter', `${ARB}=${url(P.arbiter)}`, '--indexer', url(P.indexer)], 'шлюз поднят');
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());

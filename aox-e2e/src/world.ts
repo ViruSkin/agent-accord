@@ -146,6 +146,11 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   await publishCard(carrier.node, indexers[0]!.ix.did, carrierData);
   for (const x of indexers) { await carrier.node.fetchSchemas(x.ix.did, x.url); await carrier.node.register(x.ix.did, carrierData.disclose); }
 
+  // у магазина и доставки — деньги на залоги-гарантии
+  ledger.mint(shop.node.did, 1_000_000, 'RUB');
+  ledger.mint(carrier.node.did, 1_000_000, 'RUB');
+  if (shop2) ledger.mint(shop2.node.did, 1_000_000, 'RUB');
+
   // агент покупателя: паспорт человека, индексаторы, деньги
   const agent = await Agent.init(d('me'));
   await agent.applyCredential(verifier.did, url(vs), { name: 'Тест Тестов', birth_date: '1990-01-01' });
