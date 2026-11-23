@@ -26,7 +26,7 @@ export function startServer(l: Ledger, port: number, hostname = '127.0.0.1') {
   // после каждого сообщения (блокировка, факт) ближайший срок мог измениться
   const handlers: Record<string, MessageHandler> = {};
   for (const [type, h] of Object.entries(l.handlers())) handlers[type] = async env => { try { return await h(env); } finally { arm(); } };
-  const srv = serveParticipant({ keys: l.keys, handlers, streams: l.streams(), port, hostname });
+  const srv = serveParticipant({ keys: l.keys, handlers, streams: l.streams(), info: { role: 'ledger', name: 'Леджер AOX (симулятор)' }, port, hostname });
   arm();
   return { ...srv, stop(force?: boolean) { if (trigger) clearTimeout(trigger); srv.stop(force); } };
 }
