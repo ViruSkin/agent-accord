@@ -1,4 +1,5 @@
 // Канал WebSocket: подписка на журнал участника — новые записи приходят сразу, без опроса. spec: 10 §WebSocket
+import { tap } from './tap.ts';
 import { watch, type FSWatcher } from 'node:fs';
 import { createEnvelope, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
 import { createMessageServer, errorReply, MESSAGES_PATH, type MessageHandler } from './http.ts';
@@ -40,6 +41,8 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
   const http = createMessageServer(keys, opts.handlers, guard);
   const info = opts.info ? JSON.stringify(signInfo(keys, opts.info)) : null;
   const subs = new Set<Ws>();
+  /** Отправить конверт по WebSocket (с копией наблюдателю). */
+  const out = (ws: { send(s: string): unknown }, env: Envelope) => { tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: env }); ws.send(JSON.stringify(env)); };
   let pushing = Promise.resolve();
 
   /** initial — первая порция после подписки: отправляется даже пустой, чтобы подписчик знал, что история получена. */
@@ -49,9 +52,9 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
       if (!log) return;
       const recs = await log.list(s.sendFrom);
       if (!recs.length && !initial) return;
-      if (!recs.length) { ws.send(JSON.stringify(createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: [], head: (await log.head()) as unknown as Json } }))); return; }
+      if (!recs.length) { out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: [], head: (await log.head()) as unknown as Json } })); return; }
       s.sendFrom = recs.at(-1)!.seq + 1;
-      ws.send(JSON.stringify(createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: recs as unknown as Json, head: (await log.head()) as unknown as Json } })));
+      out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: recs as unknown as Json, head: (await log.head()) as unknown as Json } }));
     }).catch(() => {});
   };
   const pushAll = () => { for (const ws of subs) push(ws); };
@@ -77,16 +80,17 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
         const v = verifyEnvelope(raw, { self: keys.did });
         if (!v.ok || !guard.accept(v.envelope)) { ws.close(); return; }
         const env = v.envelope;
+        tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: env });
         const stream = opts.streams?.[env.type];
         if (stream) {
-          const send = (type: string, body: Json) => ws.send(JSON.stringify(createEnvelope(keys, { to: env.from, type, body, reply_to: env.id })));
+          const send = (type: string, body: Json) => out(ws, createEnvelope(keys, { to: env.from, type, body, reply_to: env.id }));
           try {
             const off = stream(env, send);
             if (off) (ws.data.offs ??= []).push(off);
-          } catch (e) { ws.send(JSON.stringify(errorReply(keys, env, 'bad_request', (e as Error).message))); }
+          } catch (e) { out(ws, errorReply(keys, env, 'bad_request', (e as Error).message)); }
           return;
         }
-        if (env.type !== MT_LOG_SUBSCRIBE || !log) { ws.send(JSON.stringify(errorReply(keys, env, 'unknown_type', 'по WebSocket доступна подписка на журнал'))); return; }
+        if (env.type !== MT_LOG_SUBSCRIBE || !log) { out(ws, errorReply(keys, env, 'unknown_type', 'по WebSocket доступна подписка на журнал')); return; }
         const from = (env.body as { from_seq?: unknown } | null)?.from_seq;
         ws.data.sub = { did: env.from, sendFrom: Number.isSafeInteger(from) && (from as number) >= 0 ? from as number : 0 };
         subs.add(ws as unknown as Ws);
@@ -117,7 +121,7 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
   let resolveReady!: () => void, rejectReady!: (e: Error) => void;
   const ready = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej; });
   const fail = (e: Error) => { opts.onError?.(e); rejectReady(e); ws.close(); };
-  ws.onopen = () => ws.send(JSON.stringify(createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } })));
+  ws.onopen = () => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
   ws.onmessage = ev => {
     let env: Envelope;
     try {
@@ -125,6 +129,7 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
       if (!v.ok) throw new Error(v.errors.join('; '));
       env = v.envelope;
     } catch (e) { fail(new Error(`сообщение подписки не прошло проверку: ${(e as Error).message}`)); return; }
+    tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: env });
     if (env.from !== author) { fail(new Error('сообщение не от того, на кого подписались')); return; }
     if (env.type !== MT_LOG_PUSH) { fail(new Error(`подписка отклонена: ${JSON.stringify(env.body)}`)); return; }
     const recs = (env.body as { records?: SignedRecord[] }).records ?? [];
@@ -156,7 +161,7 @@ export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type
   const ready = new Promise<void>((res, rej) => { ok = res; bad = rej; });
   ready.catch(() => {});
   const fail = (e: Error) => { opts.onError?.(e); bad(e); ws.close(); };
-  ws.onopen = () => ws.send(JSON.stringify(createEnvelope(keys, { to: peer, type, body })));
+  ws.onopen = () => { const e = createEnvelope(keys, { to: peer, type, body }); tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
   ws.onmessage = ev => {
     let env: Envelope;
     try {
@@ -164,6 +169,7 @@ export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type
       if (!v.ok) throw new Error(v.errors.join('; '));
       env = v.envelope;
     } catch (e) { fail(new Error(`событие не прошло проверку: ${(e as Error).message}`)); return; }
+    tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: env });
     if (env.from !== peer) { fail(new Error('событие не от того, на кого подписались')); return; }
     if (env.type === 'aox.error') { fail(new Error(`подписка отклонена: ${JSON.stringify(env.body)}`)); return; }
     opts.onEvent(env);

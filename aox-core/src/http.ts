@@ -1,4 +1,5 @@
 // Канал связи HTTP. spec: 10 §Каналы связи
+import { tap } from './tap.ts';
 import { replyTo, verifyEnvelope, ReplayGuard, type Channel, type Envelope } from './envelope.ts';
 import type { KeyPair } from './identity.ts';
 
@@ -29,11 +30,13 @@ export class AoxError extends Error {
 
 /** Запрос с ожиданием ответа: ответ проверяется (подпись, адресат, reply_to, отправитель). */
 export async function request(channel: Channel, keys: KeyPair, env: Envelope, expectType?: string): Promise<Envelope> {
+  tap({ seen_by: keys.did, dir: 'out', channel: 'http', envelope: env });
   const raw = await channel.send(env);
   if (!raw) throw new Error('ответ не пришёл сразу (202)');
   const v = verifyEnvelope(raw, { self: keys.did });
   if (!v.ok) throw new Error(`ответ не прошёл проверку: ${v.errors.join('; ')}`);
   const res = v.envelope;
+  tap({ seen_by: keys.did, dir: 'in', channel: 'http', envelope: res });
   if (res.from !== env.to) throw new Error('ответ не от того, кому писали');
   if (res.reply_to !== env.id) throw new Error('ответ не на это сообщение');
   if (res.type === MT_ERROR) {
@@ -63,6 +66,7 @@ export function createMessageServer(keys: KeyPair, handlers: Record<string, Mess
     if (!v.ok) return Response.json({ errors: v.errors }, { status: 400 });
     const env = v.envelope;
     if (!guard.accept(env)) return Response.json({ errors: ['повтор сообщения'] }, { status: 409 });
+    tap({ seen_by: keys.did, dir: 'in', channel: 'http', envelope: env });
     const h = handlers[env.type];
     let out: Envelope | null;
     try {
@@ -71,6 +75,7 @@ export function createMessageServer(keys: KeyPair, handlers: Record<string, Mess
       out = err instanceof AoxError ? errorReply(keys, env, err.code, err.detail) : errorReply(keys, env, 'internal', (err as Error).message);
     }
     if (!out) return new Response(null, { status: 202 });
+    tap({ seen_by: keys.did, dir: 'out', channel: 'http', envelope: out });
     return new Response(JSON.stringify(out), { status: 200, headers: { 'content-type': CONTENT_TYPE } });
   };
 }

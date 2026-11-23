@@ -1,4 +1,5 @@
 // Журнал участника. spec: 02 §Журнал
+import { tap } from './tap.ts';
 import { recordId, signRecord, verifyRecord, type NewRecord, type RecordId, type SignedRecord } from './record.ts';
 import type { Did, KeyPair } from './identity.ts';
 
@@ -61,6 +62,7 @@ export class Log {
       const head = await this.storage.head();
       const record = signRecord(this.keys, { ...entry, seq: head ? head.seq + 1 : 0, prev: head ? head.id : null });
       await this.storage.append(record, recordId(record));
+      tap({ seen_by: record.author, dir: 'record', channel: 'log', record });
       for (const fn of this.listeners) { try { fn(record); } catch { /* слушатель не ломает журнал */ } }
       return record;
     });
