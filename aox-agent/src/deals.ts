@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   request, createEnvelope, verifyQuote, createOffer, verifyAcceptance, verifyAgreement, partiesOf, AoxError,
-  openEscrow, submitFact, escrowStatus, signFact, rolesOf,
+  openEscrow, submitFact, escrowStatus, signFact, rolesOf, watchEscrows, type EscrowUpdate, type StreamSubscription,
   MT_QUOTE_REQUEST, MT_QUOTE, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
   type EscrowPlan, type EscrowView, type KeyPair, type Did, type Json, type Quote, type Offer, type Acceptance, type Agreement, type HashId, type Channel,
 } from 'aox-core';
@@ -94,6 +94,21 @@ export class AgentDeals {
   async escrow(id: HashId): Promise<EscrowView> {
     const { plan } = this.plan(id);
     return escrowStatus(this.channel(plan.ledger_url), this.keys, plan.ledger, id);
+  }
+
+  /**
+   * Подписаться на леджеры всех наших соглашений: изменения оплаты и факты других сторон
+   * («передано», «доставлено», «выплачено») приходят сразу. Возвращает отписку.
+   */
+  async watch(onUpdate: (u: EscrowUpdate) => void): Promise<() => void> {
+    const ledgers = new Map<Did, string>();
+    for (const { agreement } of this.agreements()) {
+      const p = (agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+      if (p?.ledger_url) ledgers.set(p.ledger, p.ledger_url);
+    }
+    const subs: StreamSubscription[] = [];
+    for (const [did, url] of ledgers) { const s = watchEscrows(url, this.keys, did, onUpdate); subs.push(s); await s.ready; }
+    return () => subs.forEach(s => s.close());
   }
 
   private save(id: HashId, a: Agreement) {

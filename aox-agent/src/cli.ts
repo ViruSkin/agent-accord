@@ -21,6 +21,7 @@ const HELP = `aox-agent — агент человека
   fund <id>                                     заблокировать оплату по соглашению
   fact <id> <событие> [--payload <json>]        сообщить факт (например, received или disputed)
   escrow <id>                                   состояние оплаты
+  watch                                         показывать изменения оплаты и факты по сделкам сразу (Ctrl+C — выход)
 `;
 
 const { values: o, positionals: [cmd, arg, arg2] } = parseArgs({
@@ -63,6 +64,16 @@ try {
     case 'deals': for (const d of (await Agent.open(dir)).deals.agreements()) console.log(`${d.id}  ${d.agreement.offer.profile}  стороны: ${Object.keys(d.agreement.offer.roles).join(', ')}`); break;
     case 'fund': { const e = await (await Agent.open(dir)).deals.fund(need(arg, 'id') as never); console.log(`заблокировано ${e.locked} ${e.currency}, состояние ${e.state}`); break; }
     case 'fact': { const e = await (await Agent.open(dir)).deals.fact(need(arg, 'id') as never, need(arg2, 'событие'), o.payload ? JSON.parse(o.payload) as Json : null); console.log(`оплата: ${e.state}`); break; }
+    case 'watch': {
+      const a = await Agent.open(dir);
+      await a.deals.watch(u => {
+        const c = u.change;
+        const what = c.kind === 'fact' ? `факт «${c.fact.event}» от ${c.fact.role}` : c.kind === 'payout' ? `выплата ${c.role}: ${c.amount}` : c.kind === 'refund' ? `возврат: ${c.amount}` : c.kind === 'closed' ? `закрыто: ${c.state}` : c.kind;
+        console.log(`${new Date().toISOString()}  ${u.escrow?.id ?? ''}  ${what}`);
+      });
+      console.log('слежу за сделками…');
+      break;
+    }
     case 'escrow': console.log(JSON.stringify(await (await Agent.open(dir)).deals.escrow(need(arg, 'id') as never), null, 2)); break;
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);
   }
