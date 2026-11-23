@@ -3,7 +3,7 @@
 //   quotePurchase  — котировка магазина и лучшая доставка до зоны покупателя;
 //   executePurchase — соглашение на троих (адрес запечатан для перевозчика) и блокировка оплаты;
 //   buy            — всё сразу: поиск, выбор самого дешёвого варианта с доставкой, покупка.
-import { seal, distanceM, pickArbiter, commonArbiters, type Did, type Json, type Quote } from 'aox-core';
+import { seal, distanceM, pickArbiter, commonArbiters, withinCap, type Did, type Json, type Quote, type ArbiterFeeCap } from 'aox-core';
 import { Agent, type QueryTemplate, type Hit } from '../../src/index.ts';
 import { commercePlan, type PlanPolicy } from './plan.ts';
 
@@ -19,6 +19,10 @@ export interface PurchaseQuote {
   arbiter: { did: Did; url: string; quote: Quote } | null;
   /** Наш список доверенных арбитров — попадает в условия, чтобы стороны могли проверить жребий. */
   arbiterPool: Did[];
+  /** Котировки всех общих арбитров — попадают в условия, чтобы стороны могли повторить отсев по плате. */
+  arbiterQuotes: Quote[];
+  /** Наш потолок платы арбитру. */
+  arbiterFeeCap: ArbiterFeeCap;
   /** Для показа человеку: что, сколько, откуда, доставка, итог. */
   summary: { title: string; sku: string; quantity: number; ship_from: string; goods_max: Money; delivery: Money; total_max: Money; eta_hours: number; reserved_until: string; arbiter: Did | null; arbiter_fee: Money | null };
 }
@@ -31,7 +35,11 @@ export interface ArbiterChoice {
   trusted: { did: Did; url: string }[];
   /** Без арбитра не покупать. */
   require?: boolean;
+  /** Сколько покупатель готов платить арбитру, если проиграет спор. По умолчанию — 5% и не больше 1000 ₽. */
+  fee_cap?: ArbiterFeeCap;
 }
+
+export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 500, max: 100_000 };
 
 export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: number; quantity: number; zone: Geo; schema: string; arbiters: ArbiterChoice; service?: 'standard' | 'express'; carrierRadiusM?: number; log?: (s: string) => void }): Promise<PurchaseQuote> {
   const log = input.log ?? (() => {});
@@ -57,27 +65,37 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   const ct = cq.terms as Body;
   const goods = st.goods_max_total as unknown as Money, delivery = ct.price as unknown as Money;
   if (goods.currency !== delivery.currency) throw new Error('разные валюты у магазина и доставки');
-  // арбитр: жребий из общих для покупателя, магазина и доставки (их списки — в котировках)
+  // арбитр: общие для покупателя, магазина и доставки → чья плата укладывается в потолки всех → жребий
   const mine = input.arbiters.trusted.map(a => a.did);
+  const myCap = input.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
+  const total = goods.amount + delivery.amount;
   const pool = commonArbiters((st.arbiters ?? []) as Did[], (ct.arbiters ?? []) as Did[], mine);
-  const pick = pickArbiter(pool, `${sq.id}|${cq.id}`);
+  const arbiterQuotes: Quote[] = [];
+  for (const d of pool) {
+    const a = input.arbiters.trusted.find(x => x.did === d)!;
+    arbiterQuotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: { amount: total, currency: goods.currency } }));
+  }
+  const fee = (q: Quote) => ((q.terms as Body).fee as unknown as Money).amount;
+  const caps = [st.arbiter_fee_cap ?? DEFAULT_FEE_CAP, ct.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap] as unknown as ArbiterFeeCap[];
+  const eligible = arbiterQuotes.filter(q => caps.every(c => withinCap(fee(q), total, c))).map(q => q.issuer);
+  const pick = pickArbiter(eligible, `${sq.id}|${cq.id}`);
   let arbiter: PurchaseQuote['arbiter'] = null;
   if (pick) {
     const a = input.arbiters.trusted.find(x => x.did === pick)!;
-    arbiter = { did: a.did, url: a.url, quote: await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: { amount: goods.amount + delivery.amount, currency: goods.currency } }) };
-    log(`арбитр по жребию из ${pool.length} общих: ${a.did.slice(0, 20)}…`);
+    arbiter = { did: a.did, url: a.url, quote: arbiterQuotes.find(q => q.issuer === pick)! };
+    log(`арбитр по жребию: общих ${pool.length}, по плате подходят ${eligible.length}; плата ${fee(arbiter.quote) / 100} ${goods.currency}`);
   } else if (input.arbiters.require || st.require_arbiter || ct.require_arbiter) {
-    throw new Error('нет общего арбитра, а без арбитра сделка невозможна');
+    throw new Error(pool.length ? 'у общих арбитров плата выше потолка, а без арбитра сделка невозможна' : 'нет общего арбитра, а без арбитра сделка невозможна');
   }
-  const fee = arbiter ? (arbiter.quote.terms as Body).fee as unknown as Money : null;
-  if (fee && fee.currency !== goods.currency) throw new Error('у арбитра другая валюта');
+  const arbiterFee = arbiter ? (arbiter.quote.terms as Body).fee as unknown as Money : null;
+  if (arbiterFee && arbiterFee.currency !== goods.currency) throw new Error('у арбитра другая валюта');
   return {
     seller: { did: hit.author, url: hit.url, quote: sq },
     carrier: { did: c.author, url: c.url!, quote: cq },
-    arbiter, arbiterPool: mine,
+    arbiter, arbiterPool: mine, arbiterQuotes, arbiterFeeCap: myCap,
     summary: { title: String(lb.title), sku: variant.sku, quantity: input.quantity, ship_from: String(from.name), goods_max: goods, delivery,
       total_max: { amount: goods.amount + delivery.amount, currency: goods.currency }, eta_hours: ct.eta_hours as number, reserved_until: String(st.reserved_until),
-      arbiter: arbiter?.did ?? null, arbiter_fee: fee },
+      arbiter: arbiter?.did ?? null, arbiter_fee: arbiterFee },
   };
 }
 
@@ -93,6 +111,8 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
     total_max: pq.summary.total_max as unknown as Json,
     address: (await seal(input.address, [pq.carrier.did])) as unknown as Json,
     arbiter_pool: pq.arbiterPool as unknown as Json,
+    arbiter_quotes: pq.arbiterQuotes as unknown as Json,
+    arbiter_fee_cap: pq.arbiterFeeCap as unknown as Json,
     ...(pq.arbiter ? { arbiter_url: pq.arbiter.url } : {}),
     payment: commercePlan({ ledger: input.ledger.did, ledger_url: input.ledger.url, currency: pq.summary.goods_max.currency, goods_max: pq.summary.goods_max.amount, delivery: pq.summary.delivery.amount, arbiter_fee: pq.summary.arbiter_fee?.amount ?? null, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
   };
