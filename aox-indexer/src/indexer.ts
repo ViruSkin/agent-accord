@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, HttpChannel, fetchLog, TrustView,
   verifyCredentialBundle, schemaErrors, schemaId, validateBySchema, recordKey, signReceipt, recordId, isDid, RT, RT_SCHEMA, MT_LOG_GET,
-  MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT,
+  MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, MT_INDEXER_RECEIPT, type StreamHandler,
   type KeyPair, type Envelope, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord,
   type LogHead, type Receipt, type CredentialKind, type Channel,
   queryErrors, matchRecord, authorDistance, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
@@ -30,6 +30,10 @@ export interface Participant {
   head: LogHead | null;
   registered_at: string;
   synced_at: string | null;
+  /** Последняя выданная квитанция. */
+  last_receipt?: Receipt | null;
+  /** История участника разошлась с известной индексатору — он исключён до разбирательства. */
+  diverged?: string;
 }
 
 export interface StoredCopy { record: SignedRecord; id: RecordId; schema: RecordId; key: string | null }
@@ -197,6 +201,7 @@ export class Indexer {
         : !view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at)) ? 'аккредитация верификатора отозвана' : null;
       if (!reason) continue;
       this.saveParticipant({ ...p, credential: { ...c, revoked: true } });
+      this.unfollow(p.did);
       for (const fn of this.revokedListeners) fn(p.did, reason);
     }
   }
@@ -218,22 +223,27 @@ export class Indexer {
       credential = { id: r.credential.id, issuer: r.credential.issuer, kind: r.credential.kind, issued_at: r.credential.issued_at, expires_at: r.credential.expires_at };
     }
     const prev = this.participant(from);
-    this.saveParticipant({ did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null });
-    return this.sync(from);
+    if (prev?.diverged) throw new AoxError('chain_mismatch', `история журнала участника разошлась: ${prev.diverged}`);
+    this.saveParticipant({ did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null, last_receipt: prev?.last_receipt ?? null });
+    return this.catchUp(from);
   }
 
-  /** Забрать новые записи участника от известной головы, проверить по схемам, выдать квитанцию. */
-  async sync(did: Did): Promise<Receipt> {
-    const p = this.participant(did);
-    if (!p) throw new AoxError('not_found', 'участник не зарегистрирован');
-    if (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now())) throw new AoxError('forbidden', 'паспорт участника отозван или просрочен — нужна повторная регистрация');
-    let fetched: { records: SignedRecord[]; head: LogHead | null };
-    try { fetched = await fetchLog(this.channel(p.url), this.keys, did, p.head ?? undefined); }
-    catch (e) { throw new AoxError('chain_mismatch', (e as Error).message); }
+  // ---------- приём записей участников ----------
+
+  private follows = new Map<Did, LogSubscription>();
+  private ingestQueue = new Map<Did, Promise<unknown>>();
+  private receiptListeners = new Set<(r: Receipt) => void>();
+
+  /** Квитанции в момент выдачи (после регистрации и после каждой новой порции записей участника). */
+  onReceipt(fn: (r: Receipt) => void): () => void { this.receiptListeners.add(fn); return () => this.receiptListeners.delete(fn); }
+
+  /** Проверить записи по схемам, сохранить принятые, выдать квитанцию. Записи уже проверены как цепочка. */
+  private async ingest(did: Did, records: SignedRecord[], head: LogHead): Promise<Receipt> {
+    const p = this.participant(did)!;
     const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
     const accepted: RecordId[] = [];
     const rejected: { id: RecordId; errors: string[] }[] = [];
-    for (const r of fetched.records) {
+    for (const r of records) {
       if (r.visibility !== 'public' || r.schema === null) continue;   // не для индексатора
       const id = recordId(r);
       const schema = schemas.get(r.schema as RecordId);
@@ -244,10 +254,54 @@ export class Indexer {
       appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n');
       accepted.push(id);
     }
+    const receipt = signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
+    this.saveParticipant({ ...p, head, synced_at: new Date().toISOString(), last_receipt: receipt });
+    for (const fn of this.receiptListeners) { try { fn(receipt); } catch { /* */ } }
+    return receipt;
+  }
+
+  /**
+   * Подписаться на журнал участника: новые записи (обновления каталога и т. п.) приходят
+   * сразу, индексатор принимает их и выдаёт квитанцию. Подмена истории — подписка
+   * закрывается, участник помечается как расходящийся.
+   */
+  async follow(did: Did): Promise<void> {
+    if (this.follows.has(did)) return;
+    const p = this.participant(did);
+    if (!p || p.credential?.revoked || p.diverged) return;
+    const sub = subscribeLog(p.url, this.keys, did, {
+      ...(p.head ? { anchor: p.head } : {}),
+      onRecords: recs => {
+        if (!recs.length) return;
+        const head = { author: did, seq: recs.at(-1)!.seq, id: recordId(recs.at(-1)!) };
+        const prev = this.ingestQueue.get(did) ?? Promise.resolve();
+        this.ingestQueue.set(did, prev.then(() => this.ingest(did, recs, head)).catch(() => {}));
+      },
+      onError: e => { const cur = this.participant(did); if (cur) this.saveParticipant({ ...cur, diverged: e.message }); this.unfollow(did); },
+      onClose: () => this.follows.delete(did),
+    });
+    this.follows.set(did, sub);
+    await sub.ready.catch(() => {});
+  }
+
+  unfollow(did: Did): void { this.follows.get(did)?.close(); this.follows.delete(did); }
+
+  /** Подписаться на всех действующих участников (например, при запуске службы). */
+  async followAll(): Promise<void> { await Promise.all(this.participants().map(p => this.follow(p.did))); }
+  stopFollowing(): void { for (const d of [...this.follows.keys()]) this.unfollow(d); }
+
+  /** Догнать журнал участника от известной головы (при регистрации) и подписаться на продолжение. */
+  private async catchUp(did: Did): Promise<Receipt> {
+    const p = this.participant(did)!;
+    this.unfollow(did);
+    let fetched: { records: SignedRecord[]; head: LogHead | null };
+    try { fetched = await fetchLog(this.channel(p.url), this.keys, did, p.head ?? undefined); }
+    catch (e) { this.saveParticipant({ ...p, diverged: (e as Error).message }); throw new AoxError('chain_mismatch', (e as Error).message); }
     const head = fetched.head;
     if (!head) throw new AoxError('bad_request', 'журнал участника пуст');
-    this.saveParticipant({ ...p, head, synced_at: new Date().toISOString() });
-    return signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
+    const receipt = await this.ingest(did, fetched.records, head);
+    await this.follow(did);
+    return receipt;
   }
 
   // ---------- поиск ----------
@@ -266,7 +320,7 @@ export class Indexer {
     const found: (SearchItem & { seq: number })[] = [];
     const context = new Map<Did, SignedRecord[]>();
     for (const p of this.participants()) {
-      if (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now())) continue;   // отозванный или просроченный паспорт — не показываем
+      if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) continue;   // отозванный или просроченный паспорт, разошедшаяся история — не показываем
       const cur = this.current(p.did).filter(c => c.schema === q.schema);
       const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
       const dist = authorDistance(schema, q, cur.map(c => c.record));
@@ -301,13 +355,24 @@ export class Indexer {
 
   // ---------- сообщения ----------
 
+  /** Поток indexer.watch: участник получает свои квитанции в момент выдачи. */
+  streams(): Record<string, StreamHandler> {
+    return {
+      [MT_INDEXER_WATCH]: (env, send) => {
+        const p = this.participant(env.from);
+        if (!p) throw new Error('участник не зарегистрирован');
+        send(MT_INDEXER_RECEIPT, (p.last_receipt ?? null) as unknown as Json);
+        return this.onReceipt(r => { if (r.author === env.from) send(MT_INDEXER_RECEIPT, r as unknown as Json); });
+      },
+    };
+  }
+
   handlers(): Record<string, MessageHandler> {
     const receipt = (env: Envelope, r: Receipt) => replyTo(this.keys, env, { type: MT_INDEXER_RECEIPT, body: r as unknown as Json });
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_INDEXER_SCHEMAS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: (await this.schemas()).map(s => s.record) as unknown as Json } }),
       [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
-      [MT_INDEXER_SYNC]: async env => receipt(env, await this.sync(env.from)),
       [MT_INDEXER_SEARCH]: async env => replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }),
     };
   }

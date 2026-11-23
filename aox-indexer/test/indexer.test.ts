@@ -2,7 +2,7 @@ import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, readFileSync } from 'node:fs';
 import {
   generateKeyPair, Log, MemoryLogStorage, createMessageServer, HttpChannel, request, createEnvelope, handleLogGet, issueCredential,
-  selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT,
+  selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, type SchemaBody, type Receipt, type KeyPair, type SignedRecord,
 } from 'aox-core';
 import { serveParticipant, verifySearchResults, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
@@ -82,10 +82,13 @@ describe('индексатор', () => {
     const n = await makeNode();
     await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'X', size: 1 } });
     await register(n);
+    // индексатор подписан на журнал узла: новые записи приходят сами, квитанция — в момент приёма
+    const got = new Promise<Receipt>(res => { const off = ix.onReceipt(r => { if (r.author === n.k.did && r.seq === 2) { off(); res(r); } }); });
     await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'X', size: 2 } });
     await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'Y', size: 5 } });
-    const res = await request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }), MT_INDEXER_RECEIPT);
-    expect((res.body as unknown as Receipt).accepted.length).toBe(2);
+    const accepted = (await got).accepted.length;
+    expect(accepted).toBeGreaterThanOrEqual(1);
+    await new Promise<void>(res => { if (ix.copies(n.k.did).length === 3) res(); else { const off = ix.onReceipt(() => { if (ix.copies(n.k.did).length === 3) { off(); res(); } }); } });
     const cur = ix.current(n.k.did).map(c => c.record.body);
     expect(cur).toEqual([{ code: 'X', size: 2 }, { code: 'Y', size: 5 }]);
     expect(ix.copies(n.k.did).length).toBe(3);
@@ -117,7 +120,8 @@ describe('индексатор', () => {
     n.srv.stop(true);
     const srv2 = Bun.serve({ port: n.srv.port!, fetch: createMessageServer(n.k, { [MT_LOG_GET]: e => handleLogGet(n.k, forged, e) }) });
     servers.push(srv2);
-    await expect(request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }))).rejects.toThrow(/chain_mismatch/);
+    await expect(register(n)).rejects.toThrow(/chain_mismatch/);
+    expect((await ix.search({ v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 9, max: 9 }] })).response.items.length).toBe(0);
   });
 });
 
@@ -161,6 +165,6 @@ describe('отзыв паспорта приходит по WebSocket', () => {
     await verLog.append({ type: RT.credentialRevoke, body: { credential: n.credential.id, reason: 'test' } });
     expect(await revoked).toBe('паспорт отозван');
     expect(await found()).toBe(0);
-    await expect(request(ixCh, n.k, createEnvelope(n.k, { to: ix.did, type: MT_INDEXER_SYNC, body: null }))).rejects.toThrow(/отозван/);
+    await expect(register(n)).rejects.toThrow(/отозван/);
   });
 });
