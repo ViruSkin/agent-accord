@@ -1,5 +1,8 @@
-// Пример: покупка с доставкой — поиск, выбор, котировки магазина и доставки, соглашение на троих.
-// Профиль commerce/v0. Выбор здесь простой (самое дешёвое); в настоящем агенте выбирает «мозг» вместе с человеком.
+// Пример: покупка с доставкой (профиль commerce/v0).
+// Три шага, которые можно вызывать по отдельности (так делает шлюз для внешних ИИ-агентов):
+//   quotePurchase  — котировка магазина и лучшая доставка до зоны покупателя;
+//   executePurchase — соглашение на троих (адрес запечатан для перевозчика) и блокировка оплаты;
+//   buy            — всё сразу: поиск, выбор самого дешёвого варианта с доставкой, покупка.
 import { seal, distanceM, type Did, type Json, type Quote } from 'aox-core';
 import { Agent, type QueryTemplate, type Hit } from '../../src/index.ts';
 import { commercePlan, type PlanPolicy } from './plan.ts';
@@ -9,86 +12,108 @@ type Geo = { lat_e6: number; lon_e6: number };
 type Money = { amount: number; currency: string };
 type Body = Record<string, Json>;
 
+export interface PurchaseQuote {
+  seller: { did: Did; url: string; quote: Quote };
+  carrier: { did: Did; url: string; quote: Quote };
+  /** Для показа человеку: что, сколько, откуда, доставка, итог. */
+  summary: { title: string; sku: string; quantity: number; ship_from: string; goods_max: Money; delivery: Money; total_max: Money; eta_hours: number; reserved_until: string };
+}
+
+const variantPrice = (h: Hit, i: number) => ((h.record.body as Body).variants as unknown as { price: Money }[])[i]!.price.amount;
+
+/** Котировка магазина по выбранной позиции и лучшая доставка до зоны покупателя. Ошибка — если магазин отказал или доставки нет. */
+export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: number; quantity: number; zone: Geo; schema: string; service?: 'standard' | 'express'; carrierRadiusM?: number; log?: (s: string) => void }): Promise<PurchaseQuote> {
+  const log = input.log ?? (() => {});
+  const { hit } = input;
+  if (!hit.url) throw new Error('у магазина неизвестен адрес');
+  const lb = hit.record.body as Body;
+  const variant = (lb.variants as unknown as { sku: string }[])[input.variant];
+  if (!variant) throw new Error('нет такого варианта');
+  const sq = await agent.deals.requestQuote(hit.author, hit.url, { items: [{ product_code: lb.product_code as string, sku: variant.sku, quantity: input.quantity }] });
+  const st = sq.terms as Body;
+  const from = st.ship_from as Body;
+  const { hits: carriers } = await agent.searchEverywhere({ schema: input.schema, type: 'commerce.carrier', near: { ...(from.geo as unknown as Geo), radius_m: input.carrierRadiusM ?? 50_000 } });
+  const quotes: { c: Hit; q: Quote }[] = [];
+  for (const c of carriers) {
+    const z = (c.record.body as Body).zone as unknown as { center: Geo; radius_m: number };
+    if (!c.url || distanceM(z.center, input.zone) > z.radius_m) continue;
+    try { quotes.push({ c, q: await agent.deals.requestQuote(c.author, c.url, { from: from.geo as Json, to: input.zone as unknown as Json, service: input.service ?? 'standard' }) }); }
+    catch (e) { log(`перевозчик ${c.author.slice(0, 20)}… отказал: ${(e as Error).message}`); }
+  }
+  if (!quotes.length) throw new Error(`нет доставки из «${from.name}» до зоны покупателя`);
+  quotes.sort((a, b) => ((a.q.terms as Body).price as unknown as Money).amount - ((b.q.terms as Body).price as unknown as Money).amount);
+  const { c, q: cq } = quotes[0]!;
+  const ct = cq.terms as Body;
+  const goods = st.goods_max_total as unknown as Money, delivery = ct.price as unknown as Money;
+  if (goods.currency !== delivery.currency) throw new Error('разные валюты у магазина и доставки');
+  return {
+    seller: { did: hit.author, url: hit.url, quote: sq },
+    carrier: { did: c.author, url: c.url!, quote: cq },
+    summary: { title: String(lb.title), sku: variant.sku, quantity: input.quantity, ship_from: String(from.name), goods_max: goods, delivery,
+      total_max: { amount: goods.amount + delivery.amount, currency: goods.currency }, eta_hours: ct.eta_hours as number, reserved_until: String(st.reserved_until) },
+  };
+}
+
+/** Соглашение на троих по котировкам и блокировка оплаты. Точный адрес видит только перевозчик. */
+export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { address: Body; zone: Geo; ledger: { did: Did; url: string }; policy?: PlanPolicy; fund?: boolean; log?: (s: string) => void }) {
+  const log = input.log ?? (() => {});
+  const st = pq.seller.quote.terms as Body, ct = pq.carrier.quote.terms as Body;
+  const terms: Body = {
+    seller_quote: pq.seller.quote.id, carrier_quote: pq.carrier.quote.id,
+    items: st.items!,
+    goods_max_total: st.goods_max_total!,
+    delivery: { from: st.ship_from!, to_zone: input.zone as unknown as Json, price: ct.price!, eta_hours: ct.eta_hours!, service: ct.service! },
+    total_max: pq.summary.total_max as unknown as Json,
+    address: (await seal(input.address, [pq.carrier.did])) as unknown as Json,
+    payment: commercePlan({ ledger: input.ledger.did, ledger_url: input.ledger.url, currency: pq.summary.goods_max.currency, goods_max: pq.summary.goods_max.amount, delivery: pq.summary.delivery.amount, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
+  };
+  const r = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: pq.seller.did, carrier: pq.carrier.did }, terms, quotes: [pq.seller.quote, pq.carrier.quote],
+    urls: { [pq.seller.did]: pq.seller.url, [pq.carrier.did]: pq.carrier.url } });
+  if (!r.ok) return { ok: false as const, refusals: r.refusals };
+  log(`соглашение заключено: ${r.id}`);
+  if (input.fund === false) return { ok: true as const, agreementId: r.id };
+  const e = await agent.deals.fund(r.id);
+  log(`оплата заблокирована: ${e.locked / 100} ${e.currency}`);
+  return { ok: true as const, agreementId: r.id, escrow: { state: e.state, locked: e.locked } };
+}
+
 export interface BuyInput {
-  query: QueryTemplate;           // что искать
-  quantity: number;               // сколько (для весового — в граммах)
-  zone: Geo;                      // примерная точка покупателя — её видят индексатор и служба доставки
-  address: Body;                  // точный адрес — только перевозчику, в запечатанном виде
-  carrierRadiusM?: number;
-  service?: 'standard' | 'express';
-  /** Через какой леджер платить. */
+  query: QueryTemplate;
+  quantity: number;
+  zone: Geo;
+  address: Body;
   ledger: { did: Did; url: string };
   policy?: PlanPolicy;
-  /** Сразу заблокировать оплату после заключения (по умолчанию да). */
   fund?: boolean;
+  carrierRadiusM?: number;
+  service?: 'standard' | 'express';
   log?: (s: string) => void;
 }
 
 export interface BuyResult { ok: boolean; agreementId?: string; summary: Body; refusals?: { party: Did; reason: string }[]; escrow?: { state: string; locked: number } }
 
-const variantPrice = (h: Hit, i: number) => ((h.record.body as Body).variants as unknown as { price: Money }[])[i]!.price.amount;
-
+/** Всё сразу: поиск у всех индексаторов, по цене — первый вариант, куда есть доставка; соглашение и оплата. */
 export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
   const log = input.log ?? (() => {});
-  // 1. поиск у всех индексаторов, по вариантам
   const { hits } = await agent.searchEverywhere({ ...input.query, group: 'variant' });
   const options = hits.filter(h => h.url && h.variants.length === 1);
   if (!options.length) throw new Error('ничего не найдено');
   options.sort((a, b) => variantPrice(a, a.variants[0]!) - variantPrice(b, b.variants[0]!));
   log(`найдено вариантов: ${options.length}`);
-
-  // 2–3. по порядку цены: котировка магазина, затем доставка до зоны покупателя. Нет доставки — следующий вариант.
-  let chosen: { pick: Hit; sq: Quote; carrier: Hit; cq: Quote } | null = null;
-  for (const pick of options) {
-    const lb = pick.record.body as Body;
-    const variant = (lb.variants as unknown as { sku: string }[])[pick.variants[0]!]!;
-    let sq: Quote;
-    try { sq = await agent.deals.requestQuote(pick.author, pick.url!, { items: [{ product_code: lb.product_code as string, sku: variant.sku, quantity: input.quantity }] }); }
-    catch (e) { log(`${lb.title} у ${pick.author.slice(0, 20)}…: магазин отказал — ${(e as Error).message}`); continue; }
-    const from = (sq.terms as Body).ship_from as Body;
-    const { hits: carriers } = await agent.searchEverywhere({ schema: input.query.schema, type: 'commerce.carrier', near: { ...(from.geo as unknown as Geo), radius_m: input.carrierRadiusM ?? 50_000 } });
-    const quotes: { c: Hit; q: Quote }[] = [];
-    for (const c of carriers) {
-      const z = (c.record.body as Body).zone as unknown as { center: Geo; radius_m: number };
-      if (!c.url || distanceM(z.center, input.zone) > z.radius_m) continue;
-      try { quotes.push({ c, q: await agent.deals.requestQuote(c.author, c.url, { from: from.geo as Json, to: input.zone as unknown as Json, service: input.service ?? 'standard' }) }); }
-      catch (e) { log(`перевозчик ${c.author.slice(0, 20)}… отказал: ${(e as Error).message}`); }
-    }
-    if (!quotes.length) { log(`${lb.title} у ${pick.author.slice(0, 20)}…: нет доставки из «${from.name}» до вашей зоны — пробую следующий`); continue; }
-    quotes.sort((a, b) => ((a.q.terms as Body).price as unknown as Money).amount - ((b.q.terms as Body).price as unknown as Money).amount);
-    chosen = { pick, sq, carrier: quotes[0]!.c, cq: quotes[0]!.q };
-    break;
+  let pq: PurchaseQuote | null = null;
+  for (const hit of options) {
+    const title = (hit.record.body as Body).title;
+    try { pq = await quotePurchase(agent, { hit, variant: hit.variants[0]!, quantity: input.quantity, zone: input.zone, schema: input.query.schema,
+      ...(input.service ? { service: input.service } : {}), ...(input.carrierRadiusM ? { carrierRadiusM: input.carrierRadiusM } : {}), log }); break; }
+    catch (e) { log(`${title} у ${hit.author.slice(0, 20)}…: ${(e as Error).message} — пробую следующий`); }
   }
-  if (!chosen) throw new Error('нет варианта с доставкой до вашей зоны');
-  const { pick, sq, carrier, cq } = chosen;
-  const lb = pick.record.body as Body;
-  const variant = (lb.variants as unknown as { sku: string }[])[pick.variants[0]!]!;
-  const st = sq.terms as Body, ct = cq.terms as Body;
-  const from = st.ship_from as Body;
-  log(`выбрано: ${lb.title} (${variant.sku}); товар до ${(st.goods_max_total as unknown as Money).amount / 100} ₽ из «${from.name}», резерв до ${st.reserved_until}; доставка ${(ct.price as unknown as Money).amount / 100} ₽, около ${ct.eta_hours} ч`);
-
-  // 4. соглашение на троих. Адрес запечатан для перевозчика.
-  const goodsMax = st.goods_max_total as unknown as Money, dprice = ct.price as unknown as Money;
-  if (goodsMax.currency !== dprice.currency) throw new Error('разные валюты у магазина и доставки');
-  const terms: Body = {
-    seller_quote: sq.id, carrier_quote: cq.id,
-    items: st.items!,
-    goods_max_total: st.goods_max_total!,
-    delivery: { from: from, to_zone: input.zone as unknown as Json, price: ct.price!, eta_hours: ct.eta_hours!, service: ct.service! },
-    total_max: { amount: goodsMax.amount + dprice.amount, currency: goodsMax.currency },
-    address: (await seal(input.address, [carrier.author])) as unknown as Json,
-    payment: commercePlan({ ledger: input.ledger.did, ledger_url: input.ledger.url, currency: goodsMax.currency, goods_max: goodsMax.amount, delivery: dprice.amount, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
-  };
-  const r = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: pick.author, carrier: carrier.author }, terms, quotes: [sq, cq],
-    urls: { [pick.author]: pick.url!, [carrier.author]: carrier.url! } });
-  const summary: Body = { item: lb.title!, sku: variant.sku, quantity: input.quantity, goods_max_total: goodsMax as unknown as Json, delivery: dprice as unknown as Json, total_max: terms.total_max!, eta_hours: ct.eta_hours! };
+  if (!pq) throw new Error('нет варианта с доставкой до вашей зоны');
+  const s = pq.summary;
+  log(`выбрано: ${s.title} (${s.sku}); товар до ${s.goods_max.amount / 100} ₽ из «${s.ship_from}», резерв до ${s.reserved_until}; доставка ${s.delivery.amount / 100} ₽, около ${s.eta_hours} ч`);
+  const summary: Body = { item: s.title, sku: s.sku, quantity: s.quantity, goods_max_total: s.goods_max as unknown as Json, delivery: s.delivery as unknown as Json, total_max: s.total_max as unknown as Json, eta_hours: s.eta_hours };
+  const r = await executePurchase(agent, pq, { address: input.address, zone: input.zone, ledger: input.ledger, ...(input.policy ? { policy: input.policy } : {}), ...(input.fund === false ? { fund: false } : {}), log });
   if (!r.ok) return { ok: false, summary, refusals: r.refusals };
-  log(`соглашение заключено: ${r.id}`);
-  if (input.fund === false) return { ok: true, agreementId: r.id, summary };
-  // 5. блокировка оплаты в эскроу
-  const e = await agent.deals.fund(r.id);
-  log(`оплата заблокирована: ${e.locked / 100} ${e.currency}`);
-  return { ok: true, agreementId: r.id, summary, escrow: { state: e.state, locked: e.locked } };
+  return { ok: true, agreementId: r.agreementId, summary, ...(r.escrow ? { escrow: r.escrow } : {}) };
 }
 
 if (import.meta.main) {
