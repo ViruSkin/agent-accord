@@ -7,7 +7,6 @@ import {
 } from 'aox-core';
 
 export const MT_APPLY = 'accreditor.apply';
-export const MT_STATUS = 'accreditor.status';
 export const MT_APPLICATION = 'accreditor.application';
 /** Поток: верификатор получает решение по своей заявке в момент решения. */
 export const MT_WATCH = 'accreditor.watch';
@@ -153,11 +152,6 @@ export class Accreditor {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, this.apply(env.from, env.body)),
-      [MT_STATUS]: async env => {
-        const a = this.application(String((env.body as { id?: unknown } | null)?.id ?? ''));
-        if (a.verifier !== env.from) throw new AoxError('forbidden', 'это не ваша заявка');
-        return this.reply(env, a);
-      },
     };
   }
 }

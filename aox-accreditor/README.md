@@ -26,7 +26,6 @@
 | `aox.log.get` | кто угодно | `aox.log.records` — публичный журнал |
 | `accreditor.apply` | верификатор | `accreditor.application` — `{ id, status }` |
 | `accreditor.watch` (WebSocket) | тот же верификатор | текущее состояние, затем решение в момент решения |
-| `accreditor.status` | тот же верификатор | разовый запрос состояния |
 
 ## Запуск
 
