@@ -139,11 +139,12 @@ describe('4. отказы', () => {
 });
 
 describe('5. отзыв паспорта', () => {
-  test('паспорт второго магазина отозван — он пропадает из поиска', async () => {
+  test('паспорт второго магазина отозван — индексатор узнаёт сразу по WebSocket, магазин пропадает из поиска', async () => {
     const shop2 = w.shop2!.node;
     const cred = shop2.credentialState()!.credential!;
+    const gone = new Promise<string>(res => { const off = w.indexers[0]!.ix.onRevoked((d, why) => { if (d === shop2.did) { off(); res(why); } }); });
     await w.verifier.revoke(cred.id, 'license_revoked');
-    expect((await w.indexers[0]!.ix.recheckCredentials()).revoked).toEqual([shop2.did]);
+    expect(await gone).toBe('паспорт отозван');   // пришло по WebSocket, без опроса
     const { hits } = await w.agent.searchEverywhere(q('paint-large'));
     expect(hits.some(h => h.author === shop2.did)).toBe(false);
     // в публичном журнале верификатора — только номер паспорта

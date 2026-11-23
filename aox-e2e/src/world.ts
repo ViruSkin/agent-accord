@@ -80,7 +80,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const indexers: World['indexers'] = [];
   for (const [i, port] of [[1, P.indexer], ...(o.second ? [[2, P.indexer2]] : [])] as [number, number | undefined][]) {
     const ix = await Indexer.init(d(`indexer${i}`), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'] });
-    const s = ixServe(ix, port ?? 0, '127.0.0.1', 0); stops.push(s);
+    const s = await ixServe(ix, port ?? 0); stops.push(s);
     indexers.push({ ix, url: url(s) });
   }
 
