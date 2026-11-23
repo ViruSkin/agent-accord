@@ -10,5 +10,7 @@ export function startServer(node: Node, port: number, hostname = '127.0.0.1', op
   const srv = serveParticipant({ keys: node.keys, handlers: { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }, log: node.log, logFile: Node.paths(node.dir).log, port, hostname });
   const off = opts.behavior?.escrow ? node.onEscrow(u => { void opts.behavior!.escrow!(u); }) : () => {};
   void node.watchLedgersOfDeals();
-  return { ...srv, stop(force?: boolean) { off(); node.stopWatching(); srv.stop(force); } };
+  // после перезапуска узла — снова представиться индексаторам, они переподпишутся на журнал
+  void node.reconnectIndexers();
+  return { ...srv, stop(force?: boolean) { off(); node.stopWatching(); node.stopIndexers(); srv.stop(force); } };
 }

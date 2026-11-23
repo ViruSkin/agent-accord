@@ -14,12 +14,12 @@ const HELP = `aox-node — узел организации AOX
   serve [--port 7400] [--host 127.0.0.1]       отдавать журнал (aox.log.get)
 
   credential-apply --verifier <did>=<url> --claims <файл.json>   заявка на паспорт организации
-  credential-fetch                             забрать паспорт, если выдан
+  credential-wait                              дождаться решения верификатора (паспорт придёт сам)
 
   schemas --indexer <did>=<url>                получить и запомнить схемы индексатора
   publish --indexer <did> --schema <имя|id> --type <тип> --file <тело.json>   опубликовать запись по схеме
   register --indexer <did> [--disclose organization,legal_name]   зарегистрироваться у индексатора
-  sync --indexer <did>                         сообщить индексатору о новых записях
+                                               (дальше индексатор сам получает новые записи по подписке)
   log                                          журнал
 
   deals                                        соглашения узла
@@ -59,10 +59,10 @@ try {
     case 'credential-apply': {
       const [did, url] = pair(need(o.verifier, '--verifier <did>=<url>'));
       const s = await (await Node.open(dir)).applyCredential(did, url, json(need(o.claims, '--claims')) as Record<string, Json>);
-      console.log(`заявка подана: ${s.application_id} (${s.status}). Ждите одобрения оператором верификатора, затем credential-fetch`);
+      console.log(`заявка подана: ${s.application_id} (${s.status}). Дождаться решения: credential-wait`);
       break;
     }
-    case 'credential-fetch': { const s = await (await Node.open(dir)).fetchCredential(); console.log(`статус: ${s.status}${s.credential ? ', паспорт ' + s.credential.id + ' до ' + s.credential.expires_at : ''}`); break; }
+    case 'credential-wait': { console.log('жду решения верификатора…'); const s = await (await Node.open(dir)).awaitCredential(); console.log(`статус: ${s.status}${s.credential ? ', паспорт ' + s.credential.id + ' до ' + s.credential.expires_at : ''}`); break; }
     case 'schemas': {
       const [did, url] = pair(need(o.indexer, '--indexer <did>=<url>'));
       for (const s of (await (await Node.open(dir)).fetchSchemas(did, url)).schemas) console.log(`${s.name} v${s.version}: ${s.id}  [${Object.keys(s.body.record_types).join(', ')}]`);
@@ -77,11 +77,6 @@ try {
       const r = await (await Node.open(dir)).register(need(o.indexer, '--indexer') as Did, (o.disclose ?? 'organization').split(','));
       console.log(`зарегистрирован: дочитано до seq ${r.seq}, принято ${r.accepted.length}, отклонено ${r.rejected.length}`);
       for (const x of r.rejected) console.log(`  отклонено ${x.id}: ${x.errors.join('; ')}`);
-      break;
-    }
-    case 'sync': {
-      const r = await (await Node.open(dir)).sync(need(o.indexer, '--indexer') as Did);
-      console.log(`дочитано до seq ${r.seq}, принято ${r.accepted.length}, отклонено ${r.rejected.length}`);
       break;
     }
     case 'log': { for (const r of await (await Node.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body).slice(0, 160)}`); break; }

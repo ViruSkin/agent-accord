@@ -1,8 +1,8 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, readFileSync } from 'node:fs';
 import {
-  generateKeyPair, Log, MemoryLogStorage, createMessageServer, replyTo, issueCredential, signReceipt, recordId, verifyChain, HttpChannel,
-  fetchLog, RT_SCHEMA, MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT, MT_INDEXER_SYNC,
+  generateKeyPair, Log, MemoryLogStorage, createMessageServer, serveParticipant, replyTo, issueCredential, signReceipt, recordId, verifyChain, HttpChannel,
+  fetchLog, RT_SCHEMA, MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type SchemaBody, type Json, type Disclosure, type Credential,
 } from 'aox-core';
 import { Node, startServer, MT_VERIFIER_APPLY, MT_VERIFIER_STATUS, MT_VERIFIER_APPLICATION } from '../src/index.ts';
@@ -17,13 +17,15 @@ const url = (s: { port: number | undefined }) => `http://127.0.0.1:${s.port}`;
 // --- подделка верификатора ---
 const verifier = generateKeyPair();
 let bundle: { credential: Credential; disclosures: Disclosure[] } | null = null;
-const verSrv = Bun.serve({ port: 0, fetch: createMessageServer(verifier, {
+const verSrv = serveParticipant({ keys: verifier, port: 0, handlers: {
   [MT_VERIFIER_APPLY]: async e => {
     bundle = issueCredential(verifier, { subject: e.from, kind: 'organization', ttlMs: 86_400_000, claims: { organization: true, ...((e.body as unknown as { claims: Record<string, Json> }).claims) } });
     return replyTo(verifier, e, { type: MT_VERIFIER_APPLICATION, body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'pending', reason: null } });
   },
   [MT_VERIFIER_STATUS]: async e => replyTo(verifier, e, { type: MT_VERIFIER_APPLICATION, body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'approved', reason: null, ...(bundle as unknown as Record<string, Json>) } }),
-}) }); stops.push(verSrv);
+}, streams: {
+  'verifier.watch': (e, send) => { send(MT_VERIFIER_APPLICATION, { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'approved', reason: null, ...(bundle as unknown as Record<string, Json>) }); },
+} }); stops.push(verSrv);
 
 // --- подделка индексатора со схемой из примера ---
 const ixKeys = generateKeyPair();
@@ -42,7 +44,6 @@ const receipt = async (e: { from: string }) => {
 const ixSrv = Bun.serve({ port: 0, fetch: createMessageServer(ixKeys, {
   [MT_INDEXER_SCHEMAS]: async e => replyTo(ixKeys, e, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: (await ixLog.list()) as unknown as Json } }),
   [MT_INDEXER_REGISTER]: async e => { lastRegister = e.body as Record<string, Json>; return replyTo(ixKeys, e, { type: MT_INDEXER_RECEIPT, body: (await receipt(e)) as unknown as Json }); },
-  [MT_INDEXER_SYNC]: async e => replyTo(ixKeys, e, { type: MT_INDEXER_RECEIPT, body: (await receipt(e)) as unknown as Json }),
 }) }); stops.push(ixSrv);
 const nodeSrv = startServer(node, 0); stops.push(nodeSrv);
 node.setConfig({ public_url: url(nodeSrv) });
@@ -52,7 +53,7 @@ const shop = JSON.parse(readFileSync(new URL('../examples/shop/shop.json', impor
 describe('узел', () => {
   test('паспорт организации: заявка и получение', async () => {
     await node.applyCredential(verifier.did, url(verSrv), shop.organization_claims);
-    const s = await node.fetchCredential();
+    const s = await node.awaitCredential();
     expect(s.status).toBe('approved');
     expect(s.credential?.subject).toBe(node.did);
   });
@@ -85,8 +86,8 @@ describe('узел', () => {
 
   test('квитанция с чужой историей отклоняется', async () => {
     lie = true;
-    await expect(node.sync(ixKeys.did)).rejects.toThrow(/другую историю/);
+    await expect(node.register(ixKeys.did, shop.disclose)).rejects.toThrow(/другую историю/);
     lie = false;
-    expect((await node.sync(ixKeys.did)).seq).toBe(7);
+    expect((await node.register(ixKeys.did, shop.disclose)).seq).toBe(7);
   });
 });

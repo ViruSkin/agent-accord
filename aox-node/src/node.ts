@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, signFact, submitFact, escrowStatus, rolesOf,
-  type EscrowPlan, type EscrowView, type HashId, watchEscrows, type EscrowUpdate, type StreamSubscription, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT, recordId,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, signFact, submitFact, escrowStatus, rolesOf,
+  type EscrowPlan, type EscrowView, type HashId, watchEscrows, type EscrowUpdate, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
 } from 'aox-core';
@@ -28,6 +28,8 @@ export interface IndexerState {
   schemas: { id: RecordId; name: string; version: string; body: SchemaBody }[];
   registered_at: string | null;
   last_receipt: Receipt | null;
+  /** Какие утверждения паспорта раскрыты этому индексатору. */
+  disclose?: string[];
 }
 
 export type ChannelFactory = (url: string) => Channel;
@@ -83,15 +85,12 @@ export class Node {
     return s;
   }
 
-  /** Спросить у верификатора статус; если паспорт выдан — сохранить. */
-  async fetchCredential(): Promise<CredentialState> {
+  /** Дождаться решения верификатора: паспорт приходит по подписке в момент одобрения. */
+  async awaitCredential(): Promise<CredentialState> {
     const cur = this.credentialState();
     if (!cur) throw new Error('заявка на паспорт не подавалась');
-    const res = await request(this.channel(cur.verifier_url), this.keys,
-      createEnvelope(this.keys, { to: cur.verifier, type: MT_VERIFIER_STATUS, body: { id: cur.application_id } }), MT_VERIFIER_APPLICATION);
-    const b = res.body as unknown as { status: string; credential?: Credential; disclosures?: Disclosure[] };
-    const s: CredentialState = { ...cur, status: b.status, credential: b.credential ?? cur.credential, disclosures: b.disclosures ?? cur.disclosures };
-    if (s.credential && s.credential.subject !== this.did) throw new Error('верификатор выдал паспорт не на этот узел');
+    const b = await awaitVerifierDecision(cur.verifier_url, this.keys, cur.verifier, cur.application_id);
+    const s: CredentialState = { ...cur, status: b.status, credential: b.credential ?? null, disclosures: b.disclosures ?? null };
     this.saveCredential(s);
     return s;
   }
@@ -152,17 +151,43 @@ export class Node {
       body.disclosures = selectDisclosures(cred.disclosures, disclose) as unknown as Json;
     }
     const r = await this.receive(ix, await request(this.channel(ix.url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_REGISTER, body, ttlMs: 60_000 }), MT_INDEXER_RECEIPT));
-    this.saveIndexer({ ...this.indexer(indexer), registered_at: new Date().toISOString(), last_receipt: r });
+    this.saveIndexer({ ...this.indexer(indexer), registered_at: new Date().toISOString(), last_receipt: r, disclose });
+    await this.watchIndexer(indexer);
     return r;
   }
 
-  /** Сообщить индексатору о новых записях. */
-  async sync(indexer: Did): Promise<Receipt> {
+  private indexerSubs = new Map<Did, StreamSubscription>();
+  private receiptListeners = new Set<(r: Receipt) => void>();
+
+  /** Квитанции индексаторов в момент выдачи: индексатор сам забирает новые записи узла по подписке. */
+  onReceipt(fn: (r: Receipt) => void): () => void { this.receiptListeners.add(fn); return () => this.receiptListeners.delete(fn); }
+
+  /** Получать квитанции индексатора сразу (WebSocket). */
+  async watchIndexer(indexer: Did): Promise<void> {
+    if (this.indexerSubs.has(indexer)) return;
     const ix = this.indexer(indexer);
-    const r = await this.receive(ix, await request(this.channel(ix.url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_SYNC, body: null }), MT_INDEXER_RECEIPT));
-    this.saveIndexer({ ...this.indexer(indexer), last_receipt: r });
-    return r;
+    const sub = subscribeStream(ix.url, this.keys, indexer, MT_INDEXER_WATCH, null, {
+      onEvent: async (env: Envelope) => {
+        if (env.type !== MT_INDEXER_RECEIPT || env.body === null) return;
+        try {
+          const r = await this.receive(this.indexer(indexer), env);
+          this.saveIndexer({ ...this.indexer(indexer), last_receipt: r });
+          for (const fn of this.receiptListeners) { try { fn(r); } catch { /* */ } }
+        } catch (e) { console.error(`квитанция индексатора не принята: ${(e as Error).message}`); }
+      },
+      onClose: () => this.indexerSubs.delete(indexer),
+      onError: () => this.indexerSubs.delete(indexer),
+    });
+    this.indexerSubs.set(indexer, sub);
+    await sub.ready.catch(() => {});
   }
+
+  /** При запуске узла: снова представиться индексаторам, у которых узел зарегистрирован, — они переподпишутся на журнал. */
+  async reconnectIndexers(disclose: string[] = ['organization']): Promise<void> {
+    for (const ix of this.indexers()) if (ix.registered_at) await this.register(ix.did, ix.disclose ?? disclose).catch(e => console.error(`индексатор ${ix.did}: ${(e as Error).message}`));
+  }
+
+  stopIndexers(): void { for (const s of this.indexerSubs.values()) s.close(); this.indexerSubs.clear(); }
 
   private async receive(ix: IndexerState, env: { body: Json }): Promise<Receipt> {
     const v = verifyReceipt(env.body);

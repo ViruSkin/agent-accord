@@ -25,8 +25,7 @@ bun run cli serve --data data/shop --port 7400            # в отдельно�
 # паспорт организации
 jq .organization_claims examples/shop/shop.json > /tmp/claims.json
 bun run cli credential-apply --data data/shop --verifier <did>=http://127.0.0.1:7200 --claims /tmp/claims.json
-#   … оператор верификатора: bun run cli approve <id>
-bun run cli credential-fetch --data data/shop
+bun run cli credential-wait --data data/shop     # паспорт придёт сам, когда оператор верификатора одобрит
 
 # схема и каталог
 bun run cli schemas --data data/shop --indexer <did>=http://127.0.0.1:7300
@@ -35,9 +34,9 @@ bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
 # регистрация (индексатор проверит паспорт и заберёт журнал)
 bun run cli register --data data/shop --indexer <did> --disclose organization,legal_name
 
-# после изменений в shop.json
+# после изменений в shop.json — только опубликовать: индексатор подписан на журнал
+# магазина и получает изменения сразу, квитанция приходит сама
 bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
-bun run cli sync --data data/shop --indexer <did>
 ```
 
 ## Сделки — [shop-service.ts](shop-service.ts)
