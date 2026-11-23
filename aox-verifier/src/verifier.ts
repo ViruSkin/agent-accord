@@ -1,4 +1,5 @@
-// Верификатор: проверяет людей и организации, выдаёт паспорта, ведёт журнал отзывов. spec: 09
+// Фреймворк верификатора: заявки, выдача паспортов, журнал отзывов, аккредитация. Как проверять и
+// какие утверждения выводить — правила конкретного верификатора (VerifierPolicy, примеры в examples/). spec: 09
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -49,27 +50,24 @@ export interface AccreditationState {
   accreditor: Did; url: string; application_id: string; status: string; accreditation: string | null; checked_at: string;
 }
 
-/** Производные утверждения: верификатор сам вычисляет «старше N», чтобы не раскрывать дату рождения. */
-export function deriveClaims(kind: CredentialKind, claims: Record<string, Json>, now: Date): Record<string, Json> {
-  const out: Record<string, Json> = { ...claims };
-  if (kind === 'person') {
-    out.human = true;
-    const bd = typeof claims.birth_date === 'string' ? new Date(claims.birth_date + 'T00:00:00Z') : null;
-    if (bd && !Number.isNaN(bd.getTime())) {
-      const age = (d: Date) => {
-        let a = d.getUTCFullYear() - bd.getUTCFullYear();
-        if (d.getUTCMonth() < bd.getUTCMonth() || (d.getUTCMonth() === bd.getUTCMonth() && d.getUTCDate() < bd.getUTCDate())) a--;
-        return a;
-      };
-      const a = age(now);
-      out.age_over_18 = a >= 18;
-      out.age_over_21 = a >= 21;
-    }
-  } else {
-    out.organization = true;
-  }
-  return out;
+/** Решение по заявке: выдать сразу, отказать или оставить оператору. */
+export type Decision = 'manual' | { approve: true; days?: number } | { reject: string };
+
+/** Правила конкретного верификатора. Всё необязательно: по умолчанию — решает оператор, утверждения как сообщены. */
+export interface VerifierPolicy {
+  /** Имя в карточке участника. */
+  name?: string;
+  /** Кого проверяем: людей, организации или обоих. */
+  kinds?: CredentialKind[];
+  /** Решение в момент поступления заявки (например, сверка с реестром). */
+  check?(a: Application): Decision | Promise<Decision>;
+  /** Утверждения в паспорт: из сообщённых — свои производные (например, «старше 18» вместо даты рождения). */
+  derive?(kind: CredentialKind, claims: Record<string, Json>, now: Date): Record<string, Json>;
 }
+
+/** Отметка вида, которую ставит любой верификатор: human — за агентом человек, organization — организация. */
+export const markKind = (kind: CredentialKind, claims: Record<string, Json>): Record<string, Json> =>
+  ({ ...claims, ...(kind === 'person' ? { human: true } : { organization: true }) });
 
 export class Verifier {
   private appListeners = new Set<(a: Application) => void>();
@@ -77,23 +75,23 @@ export class Verifier {
   onApplication(fn: (a: Application) => void): () => void { this.appListeners.add(fn); return () => this.appListeners.delete(fn); }
   /** Сообщить подписчикам об изменении заявки (вызывается при решении и по уведомлению файловой системы). */
   emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
-  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log) {}
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly policy: VerifierPolicy) {}
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'revocations.jsonl'), apps: join(dir, 'applications'),
       issued: join(dir, 'issued'), bundles: join(dir, 'bundles'), accreditation: join(dir, 'accreditation.json') };
   }
 
-  static async init(dir: string): Promise<Verifier> {
+  static async init(dir: string, policy: VerifierPolicy = {}): Promise<Verifier> {
     createKeyFile(Verifier.paths(dir).keys);
-    return Verifier.open(dir);
+    return Verifier.open(dir, policy);
   }
 
-  static async open(dir: string): Promise<Verifier> {
+  static async open(dir: string, policy: VerifierPolicy = {}): Promise<Verifier> {
     const p = Verifier.paths(dir);
     const keys = loadKeyFile(p.keys);
     for (const d of [p.apps, p.issued, p.bundles]) mkdirSync(d, { recursive: true });
-    return new Verifier(dir, keys, await Log.open(keys, new FileLogStorage(p.log)));
+    return new Verifier(dir, keys, await Log.open(keys, new FileLogStorage(p.log)), policy);
   }
 
   get did(): Did { return this.keys.did; }
@@ -153,6 +151,7 @@ export class Verifier {
   apply(subject: Did, body: unknown, now = new Date()): Application {
     const b = (body ?? {}) as { kind?: unknown; claims?: unknown; audience?: unknown };
     if (!KINDS.includes(b.kind as CredentialKind)) throw new AoxError('bad_request', 'kind: person | organization');
+    if (this.policy.kinds && !this.policy.kinds.includes(b.kind as CredentialKind)) throw new AoxError('forbidden', `проверяем только: ${this.policy.kinds.join(', ')}`);
     if (typeof b.claims !== 'object' || b.claims === null || Array.isArray(b.claims)) throw new AoxError('bad_request', 'claims: объект');
     if (b.audience !== undefined && b.audience !== null && !isDid(b.audience)) throw new AoxError('bad_request', 'audience: did');
     const a: Application = {
@@ -173,7 +172,7 @@ export class Verifier {
     const now = opts.now ?? new Date();
     const days = opts.days ?? (a.audience ? AUDIENCE_TTL_DAYS : DEFAULT_TTL_DAYS);
     if (a.audience && days > AUDIENCE_MAX_TTL_DAYS) throw new Error(`адресный паспорт — не дольше ${AUDIENCE_MAX_TTL_DAYS} дней`);
-    const claims = deriveClaims(a.kind, a.claims, now);
+    const claims = markKind(a.kind, this.policy.derive ? this.policy.derive(a.kind, a.claims, now) : a.claims);
     const { credential, disclosures } = issueCredential(this.keys, {
       subject: a.subject, kind: a.kind, claims, audience: a.audience, ttlMs: days * DAY, now, decoys: opts.decoys ?? 4,
     });
@@ -196,6 +195,14 @@ export class Verifier {
     this.writeJson(this.appPath(a.id), done, true);
     this.emitApplication(a.id);
     return done;
+  }
+
+  /** Решение по правилам в момент поступления заявки. Не аккредитованы — заявка ждёт оператора. */
+  async decideOnArrival(a: Application): Promise<Application> {
+    const d = (await this.policy.check?.(a)) ?? 'manual';
+    if (d === 'manual') return a;
+    if ('reject' in d) return this.reject(a.id, d.reject);
+    try { return (await this.approve(a.id, d.days ? { days: d.days } : {})).application; } catch { return this.application(a.id); }
   }
 
   issued(): IssuedEntry[] { return this.list<IssuedEntry>(Verifier.paths(this.dir).issued).sort((a, b) => a.issued_at.localeCompare(b.issued_at)); }
@@ -242,7 +249,7 @@ export class Verifier {
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
-      [MT_APPLY]: async env => this.reply(env, this.apply(env.from, env.body)),
+      [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(this.apply(env.from, env.body))),
     };
   }
 }

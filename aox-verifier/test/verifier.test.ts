@@ -7,7 +7,8 @@ import {
   TrustView, verifyPresentation, createPresentation, selectDisclosures, recordId, RT, MT_LOG_GET,
   type Credential, type Disclosure, type Envelope,
 } from 'aox-core';
-import { Verifier, MT_APPLY, MT_APPLICATION, deriveClaims } from '../src/verifier.ts';
+import { Verifier, MT_APPLY, MT_APPLICATION, markKind } from '../src/verifier.ts';
+import { notaryPolicy, ageClaims as deriveClaims } from '../examples/notary/policy.ts';
 import { awaitCredential } from 'aox-core';
 import { startServer } from '../src/server.ts';
 
@@ -37,7 +38,7 @@ const accSrv = serveParticipant({ keys: state, port: 0, log: stateLog, handlers:
 const accUrl = `http://127.0.0.1:${accSrv.port}`;
 
 // --- верификатор ---
-const ver = await Verifier.init(dir);
+const ver = await Verifier.init(dir, notaryPolicy);
 const verSrv = startServer(ver, 0);
 const verCh = new HttpChannel(`http://127.0.0.1:${verSrv.port}`);
 afterAll(() => { accSrv.stop(true); verSrv.stop(true); rmSync(dir, { recursive: true, force: true }); });
@@ -162,7 +163,7 @@ describe('производные утверждения', () => {
     const now = new Date('2026-06-15T00:00:00Z');
     expect(deriveClaims('person', { birth_date: '2008-06-15' }, now).age_over_18).toBe(true);
     expect(deriveClaims('person', { birth_date: '2008-06-16' }, now).age_over_18).toBe(false);
-    expect(deriveClaims('person', {}, now)).toEqual({ human: true });
-    expect(deriveClaims('organization', {}, now)).toEqual({ organization: true });
+    expect(deriveClaims('person', {}, now)).toEqual({});
+    expect(markKind('organization', {})).toEqual({ organization: true });     // отметку вида ставит фреймворк
   });
 });
