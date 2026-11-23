@@ -8,6 +8,8 @@ import {
   type Credential, type Disclosure, type Channel, type Visibility,
 } from 'aox-core';
 
+import { Deals, type DealBehavior } from './deals.ts';
+
 // сообщения верификатора (aox-verifier)
 export const MT_VERIFIER_APPLY = 'verifier.apply';
 export const MT_VERIFIER_STATUS = 'verifier.status';
@@ -173,8 +175,11 @@ export class Node {
 
   // ---------- сообщения ----------
 
-  handlers(): Record<string, MessageHandler> {
-    // В v0 узел отдаёт журнал целиком; закрытых записей в журнале узла пока нет (spec 02 §Чтение журнала).
-    return { [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env) };
+  /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
+  deals(behavior: DealBehavior = {}): Deals { return new Deals(this.dir, this.keys, behavior); }
+
+  handlers(behavior?: DealBehavior): Record<string, MessageHandler> {
+    // В v0 узел отдаёт журнал целиком; закрытые данные сделок хранятся не в журнале, а в data/agreements (spec 02, 04).
+    return { [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env), ...(behavior ? this.deals(behavior).handlers() : {}) };
   }
 }

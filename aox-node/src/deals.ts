@@ -1,0 +1,89 @@
+// Сделки узла: котировки, предложения, соглашения. spec: 04
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  signQuote, verifyOffer, acceptOffer, verifyAgreement, rolesOf, replyTo, AoxError,
+  MT_QUOTE_REQUEST, MT_QUOTE, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
+  type Envelope, type MessageHandler, type Json, type Quote, type Offer, type Agreement, type KeyPair, type HashId,
+} from 'aox-core';
+
+/** Поведение конкретного узла (магазина, службы доставки…). Отказ — бросить AoxError. */
+export interface DealBehavior {
+  /** Составить условия по запросу котировки. */
+  quote?(req: Envelope): Promise<{ profile: string; terms: Json; ttlMs: number }>;
+  /** Проверить предложение перед согласием: роли узла, его котировки в предложении, условия. */
+  accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }): Promise<void>;
+  /** Соглашение заключено: все стороны подписали. */
+  concluded?(agreement: Agreement): Promise<void>;
+}
+
+export type DealStatus = 'accepted' | 'concluded';
+export interface StoredDeal { id: HashId; status: DealStatus; agreement: Agreement; updated_at: string }
+
+const fname = (id: string) => id.replace(':', '-');
+
+export class Deals {
+  constructor(readonly dir: string, readonly keys: KeyPair, readonly behavior: DealBehavior) {
+    for (const d of [this.qDir, this.aDir]) mkdirSync(d, { recursive: true });
+  }
+  get qDir() { return join(this.dir, 'quotes'); }
+  get aDir() { return join(this.dir, 'agreements'); }
+
+  quote(id: string): Quote | null {
+    const p = join(this.qDir, `${id}.json`);
+    return /^[A-Za-z0-9_-]{22}$/.test(id) && existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Quote : null;
+  }
+  deal(id: HashId): StoredDeal | null {
+    const p = join(this.aDir, `${fname(id)}.json`);
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as StoredDeal : null;
+  }
+  deals(): StoredDeal[] {
+    return readdirSync(this.aDir).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.aDir, f), 'utf8')) as StoredDeal);
+  }
+  private save(d: StoredDeal) { writeFileSync(join(this.aDir, `${fname(d.id)}.json`), JSON.stringify(d, null, 2) + '\n', { mode: 0o600 }); }
+
+  handlers(): Record<string, MessageHandler> {
+    const h: Record<string, MessageHandler> = {
+      [MT_AGREEMENT_PROPOSE]: async env => {
+        const v = verifyOffer((env.body as { offer?: unknown } | null)?.offer);
+        if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
+        const offer = v.offer;
+        if (env.from !== offer.author) throw new AoxError('forbidden', 'предложение присылает его автор');
+        const roles = rolesOf(offer, this.keys.did);
+        if (!roles.length) throw new AoxError('forbidden', 'мы не сторона этого предложения');
+        const now = Date.now();
+        const myQuotes = offer.quotes.filter(q => q.issuer === this.keys.did);
+        for (const q of myQuotes) {
+          const stored = this.quote(q.id);
+          if (!stored || stored.sig !== q.sig) throw new AoxError('forbidden', `котировка ${q.id} не выдавалась нами`);
+          if (Date.parse(q.expires_at) <= now) throw new AoxError('expired', `котировка ${q.id} истекла`);
+        }
+        if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes });
+        const acceptance = acceptOffer(this.keys, offer);
+        this.save({ id: v.id, status: 'accepted', agreement: { offer, acceptances: [acceptance] }, updated_at: new Date().toISOString() });
+        return replyTo(this.keys, env, { type: MT_AGREEMENT_ACCEPT, body: { acceptance } as unknown as Json });
+      },
+      [MT_AGREEMENT_COMPLETE]: async env => {
+        const a = (env.body as { agreement?: Agreement } | null)?.agreement;
+        const v = verifyAgreement(a);
+        if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
+        if (!v.complete) throw new AoxError('bad_request', 'не все стороны подписали');
+        if (env.from !== v.offer.author) throw new AoxError('forbidden', 'о заключении сообщает автор предложения');
+        const mine = this.deal(v.id);
+        if (!mine) throw new AoxError('not_found', 'мы не давали согласия на это предложение');
+        if (mine.status !== 'concluded') {
+          this.save({ id: v.id, status: 'concluded', agreement: a!, updated_at: new Date().toISOString() });
+          if (this.behavior.concluded) await this.behavior.concluded(a!);
+        }
+        return replyTo(this.keys, env, { type: MT_AGREEMENT_STORED, body: { id: v.id } });
+      },
+    };
+    if (this.behavior.quote) h[MT_QUOTE_REQUEST] = async env => {
+      const r = await this.behavior.quote!(env);
+      const q = signQuote(this.keys, { to: env.from, profile: r.profile, request: env.body, terms: r.terms, ttlMs: r.ttlMs });
+      writeFileSync(join(this.qDir, `${q.id}.json`), JSON.stringify(q, null, 2) + '\n');
+      return replyTo(this.keys, env, { type: MT_QUOTE, body: { quote: q } as unknown as Json });
+    };
+    return h;
+  }
+}
