@@ -80,6 +80,12 @@ export interface Payout {
    * Не входит в сумму, которую плательщик блокирует при открытии эскроу.
    */
   from_deposits?: boolean;
+  /**
+   * Выплата из залога конкретной роли (например, страховое возмещение — из депозита страховщика,
+   * страховой взнос — из залога застрахованного). Не больше внесённого этой ролью; при закрытии
+   * залог этой роли возвращается за вычетом таких выплат. Не входит в блокировку плательщика.
+   */
+  from_deposit?: string;
 }
 
 export interface EscrowPlan {
@@ -102,7 +108,7 @@ export interface EscrowPlan {
 }
 
 /** Сколько плательщик блокирует при открытии: сумма выплат, кроме тех, что из залогов. */
-export const planTotal = (p: EscrowPlan): number => p.payouts.filter(x => !x.from_deposits).reduce((s, x) => s + x.cap, 0);
+export const planTotal = (p: EscrowPlan): number => p.payouts.filter(x => !x.from_deposits && x.from_deposit === undefined).reduce((s, x) => s + x.cap, 0);
 
 function condErrors(c: unknown, path: string, roles: Set<string>, out: string[]): void {
   if (typeof c !== 'object' || c === null || Array.isArray(c)) { out.push(`${path}: условие`); return; }
@@ -161,6 +167,8 @@ export function planErrors(p: unknown, offer: Offer): string[] {
     condErrors(po.release, `payouts[${i}].release`, roles, out);
     if (po.cancel !== undefined) condErrors(po.cancel, `payouts[${i}].cancel`, roles, out);
     if (po.from_deposits !== undefined && typeof po.from_deposits !== 'boolean') out.push(`payouts[${i}].from_deposits`);
+    if (po.from_deposit !== undefined && (typeof po.from_deposit !== 'string' || !roles.has(po.from_deposit))) out.push(`payouts[${i}].from_deposit: роль из соглашения`);
+    if (po.from_deposit !== undefined && po.from_deposits) out.push(`payouts[${i}]: from_deposit и from_deposits вместе`);
   });
   condErrors(x.refund_all, 'refund_all', roles, out);
   if (x.forfeit_from !== undefined && (typeof x.forfeit_from?.fact !== 'string' || !roles.has(x.forfeit_from.by) || typeof x.forfeit_from.field !== 'string')) out.push('forfeit_from');
