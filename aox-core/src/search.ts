@@ -212,7 +212,7 @@ export interface UnsignedSearchResponse {
   items: SearchItem[];
   next_offset: number | null;
   /** Что индексатор знает об авторах (раскрытые при регистрации утверждения паспорта). */
-  authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null }>;
+  authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null }>;
 }
 export interface SearchResponse extends UnsignedSearchResponse { sig: string }
 
@@ -243,6 +243,8 @@ export interface VerifiedHit {
   /** Остальные записи автора под этой схемой: карточка, точки и т. п. */
   context: SignedRecord[];
   claims: Record<string, Json>;
+  /** Адрес узла автора, как его знает индексатор (для прямых запросов: котировки, предложения). */
+  url: string | null;
 }
 
 /**
@@ -281,7 +283,7 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
       const d = authorDistance(expected.schema, expected.query, context);
       if (d === null || d > expected.query.near.radius_m) { errors.push(`${it.id}: автор вне зоны поиска`); continue; }
     }
-    hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {} });
+    hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null });
   }
   return errors.length ? { ok: false, errors } : { ok: true, response: r, hits };
 }

@@ -12,3 +12,6 @@ export * from './schema.ts';
 export * from './indexing.ts';
 export * from './search.ts';
 export * from './verification.ts';
+export * from './sealed.ts';
+export * from './quote.ts';
+export * from './agreement.ts';
