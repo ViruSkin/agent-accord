@@ -7,7 +7,8 @@ import {
   TrustView, verifyPresentation, createPresentation, selectDisclosures, recordId, RT, MT_LOG_GET,
   type Credential, type Disclosure, type Envelope,
 } from 'aox-core';
-import { Verifier, MT_APPLY, MT_STATUS, MT_APPLICATION, deriveClaims } from '../src/verifier.ts';
+import { Verifier, MT_APPLY, MT_APPLICATION, deriveClaims } from '../src/verifier.ts';
+import { awaitCredential } from 'aox-core';
 import { startServer } from '../src/server.ts';
 
 const dir = new URL('../.test-data/ver/', import.meta.url).pathname;
@@ -48,7 +49,12 @@ async function applyAndGet(k = holder, body: object): Promise<{ id: string; res:
   const r = await request(verCh, k, createEnvelope(k, { to: ver.did, type: MT_APPLY, body: body as never }), MT_APPLICATION);
   return { id: (r.body as { id: string }).id, res: r };
 }
-const status = (id: string, k = holder) => request(verCh, k, createEnvelope(k, { to: ver.did, type: MT_STATUS, body: { id } }), MT_APPLICATION);
+/** Решение по заявке приходит по подписке: начать ждать, затем одобрить. */
+const approved = async (id: string, k = holder, days?: number) => {
+  const decision = awaitCredential(`http://127.0.0.1:${verSrv.port}`, k, ver.did, id);
+  await ver.approve(id, days ? { days } : {});
+  return decision as unknown as Promise<{ status: string; credential: Credential; disclosures: Disclosure[] }>;
+};
 
 /** Картина доверия проверяющего: журналы аккредитора и верификатора, забранные по сети. */
 async function shopView(): Promise<TrustView> {
@@ -73,9 +79,7 @@ describe('верификатор', () => {
 
   test('заявка → одобрение → владелец забирает паспорт', async () => {
     const { id } = await applyAndGet(holder, { kind: 'person', claims: { name: 'Мария Тестова', birth_date: '1995-03-10', address: 'ул. Примерная, 1' } });
-    expect(((await status(id)).body as unknown as { status: string }).status).toBe('pending');
-    await ver.approve(id);
-    const b = (await status(id)).body as unknown as { status: string; credential: Credential; disclosures: Disclosure[] };
+    const b = await approved(id);
     expect(b.status).toBe('approved');
     bundle = { credential: b.credential, disclosures: b.disclosures };
     expect(b.disclosures.map(d => d.name).sort()).toEqual(['address', 'age_over_18', 'age_over_21', 'birth_date', 'human', 'name']);
@@ -86,7 +90,7 @@ describe('верификатор', () => {
 
   test('чужую заявку не забрать', async () => {
     const id = ver.applications(true).find(a => a.status === 'approved')!.id;
-    await expect(status(id, generateKeyPair())).rejects.toThrow(/forbidden/);
+    await expect(awaitCredential(`http://127.0.0.1:${verSrv.port}`, generateKeyPair(), ver.did, id)).rejects.toThrow(/не ваша/);
   });
 
   test('магазину предъявлено только «старше 18»', async () => {
@@ -100,8 +104,7 @@ describe('верификатор', () => {
     const office = generateKeyPair();
     const { id } = await applyAndGet(holder, { kind: 'person', audience: office.did, claims: { name: 'Мария Тестова', document: 'ТЕСТ-0001' } });
     await expect(ver.approve(id, { days: 30 })).rejects.toThrow(/не дольше/);
-    await ver.approve(id);
-    const b = (await status(id)).body as unknown as { credential: Credential; disclosures: Disclosure[] };
+    const b = await approved(id);
     expect(b.credential.audience).toBe(office.did);
     const view = await shopView();
     const ok = verifyPresentation(createPresentation(holder, { to: office.did, ...b }), view, { self: office.did });
@@ -112,8 +115,7 @@ describe('верификатор', () => {
   test('паспорт организации для узла', async () => {
     const node = generateKeyPair();
     const { id } = await applyAndGet(node, { kind: 'organization', claims: { legal_name: 'ООО «Пример»', registration_number: '0000000000' } });
-    await ver.approve(id);
-    const b = (await status(id, node)).body as unknown as { credential: Credential; disclosures: Disclosure[] };
+    const b = await approved(id, node);
     const r = verifyPresentation(createPresentation(node, { to: shop.did, credential: b.credential, disclosures: selectDisclosures(b.disclosures, ['organization', 'legal_name']) }),
       await shopView(), { self: shop.did });
     expect(r.ok && r.claims).toEqual({ organization: true, legal_name: 'ООО «Пример»' });

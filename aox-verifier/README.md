@@ -23,7 +23,6 @@
 | `aox.log.get` | кто угодно | журнал отзывов |
 | `verifier.apply` | агент или узел | `verifier.application` — `{ id, status }`. Тело: `{ kind, claims, audience? }` |
 | `verifier.watch` (WebSocket) | тот же заявитель | текущее состояние, затем решение — с `credential` и `disclosures` — в момент одобрения |
-| `verifier.status` | тот же заявитель | разовый запрос состояния |
 
 Адресный паспорт: в заявке указывается `audience` (did получателя). Срок по умолчанию —
 1 день, максимум 7.

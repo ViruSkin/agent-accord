@@ -9,11 +9,9 @@ import {
 } from 'aox-core';
 
 export const MT_APPLY = 'verifier.apply';
-export const MT_STATUS = 'verifier.status';
 export const MT_APPLICATION = 'verifier.application';
 // сообщения к аккредитору (aox-accreditor)
 export const MT_ACC_APPLY = 'accreditor.apply';
-export const MT_ACC_STATUS = 'accreditor.status';
 export const MT_ACC_APPLICATION = 'accreditor.application';
 export const MT_ACC_WATCH = 'accreditor.watch';
 /** Поток: заявитель получает решение по своей заявке (и паспорт) в момент решения. */
@@ -245,11 +243,6 @@ export class Verifier {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, this.apply(env.from, env.body)),
-      [MT_STATUS]: async env => {
-        const a = this.application(String((env.body as { id?: unknown } | null)?.id ?? ''));
-        if (a.subject !== env.from) throw new AoxError('forbidden', 'это не ваша заявка');
-        return this.reply(env, a);
-      },
     };
   }
 }
