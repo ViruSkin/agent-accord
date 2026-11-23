@@ -67,15 +67,16 @@ try {
     await run('aox-verifier', ['src/cli.ts', 'init', '--data', join(D, 'verifier')]);
     await run('aox-ledger', ['src/cli.ts', 'init', '--data', join(D, 'ledger')]);
   }
-  await start('accreditor', 'aox-accreditor', ['src/cli.ts', 'serve', '--data', join(D, 'accreditor'), '--port', String(P.accreditor)], 'слушает');
-  await start('verifier', 'aox-verifier', ['src/cli.ts', 'serve', '--data', join(D, 'verifier'), '--port', String(P.verifier)], 'слушает');
+  // аккредитор «в роли государства» и верификатор-«нотариус» — примеры из их репозиториев
+  await start('accreditor', 'aox-accreditor', ['examples/state/service.ts', '--data', join(D, 'accreditor'), '--port', String(P.accreditor)], 'слушает');
+  await start('verifier', 'aox-verifier', ['examples/notary/service.ts', '--data', join(D, 'verifier'), '--port', String(P.verifier)], 'слушает');
   await start('ledger', 'aox-ledger', ['src/cli.ts', 'serve', '--data', join(D, 'ledger'), '--port', String(P.ledger)], 'слушает');
   const [ACC, VER, LED] = [did('accreditor'), did('verifier'), did('ledger')];
 
   if (firstRun) {
     log('аккредитация верификатора…');
     await run('aox-verifier', ['src/cli.ts', 'apply-accreditation', '--data', join(D, 'verifier'), '--accreditor', ACC, '--url', url(P.accreditor),
-      '--name', 'Удостоверяющий центр №1', '--public-url', url(P.verifier), '--kinds', 'person,organization']);
+      '--name', 'Удостоверяющий центр №1', '--public-url', url(P.verifier), '--kinds', 'person,organization', '--contact', 'claims@uc1.example']);
     const appId = (await run('aox-accreditor', ['src/cli.ts', 'applications', '--data', join(D, 'accreditor')])).trim().split(/\s+/)[0]!;
     const wait = run('aox-verifier', ['src/cli.ts', 'accreditation-wait', '--data', join(D, 'verifier')]);
     await run('aox-accreditor', ['src/cli.ts', 'approve', appId, '--data', join(D, 'accreditor')]);

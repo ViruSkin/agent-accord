@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { HttpChannel, TrustFeed, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
+import { statePolicy } from '../../aox-accreditor/examples/state/policy.ts';
 import { Verifier } from '../../aox-verifier/src/verifier.ts';
 import { startServer as verServe } from '../../aox-verifier/src/server.ts';
+import { notaryPolicy } from '../../aox-verifier/examples/notary/policy.ts';
 import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
 import { Ledger, startServer as ledgerServe } from '../../aox-ledger/src/index.ts';
 import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
@@ -81,11 +83,12 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const d = (n: string) => join(o.dir, n);
 
   // аккредитор и верификатор
-  const accreditor = await Accreditor.init(d('accreditor'));
+  // аккредитор «в роли государства» и верификатор-«нотариус» — примеры из их репозиториев
+  const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, P.accreditor ?? 0); stops.push(as);
-  const verifier = await Verifier.init(d('verifier'));
+  const verifier = await Verifier.init(d('verifier'), notaryPolicy);
   const vs = verServe(verifier, P.verifier ?? 0); stops.push(vs);
-  await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Удостоверяющий центр №1', kinds: ['person', 'organization'], url: url(vs) });
+  await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Удостоверяющий центр №1', kinds: ['person', 'organization'], url: url(vs), contact: 'claims@uc1.example' });
   const accDecision = verifier.awaitAccreditation();          // решение придёт само
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accDecision;
