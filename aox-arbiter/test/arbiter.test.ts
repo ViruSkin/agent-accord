@@ -5,7 +5,7 @@ import { Arbiter, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/arb/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
-const arb = await Arbiter.init(dir, { fee: { amount: 500, currency: 'XTS' } });
+const arb = await Arbiter.init(dir, { tariff: { bp: 500, min: 100, max: 10000, currency: 'XTS' } });
 const srv = startServer(arb, 0);
 afterAll(() => { srv.stop(true); rmSync(dir, { recursive: true, force: true }); });
 const ch = new HttpChannel(`http://127.0.0.1:${srv.port}`);
@@ -22,8 +22,9 @@ const propose = (withRuling: boolean, fee = 500) => request(ch, client, createEn
 
 describe('арбитр', () => {
   test('котировка арбитра — его плата за дело', async () => {
-    quote = ((await request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: {} }), MT_QUOTE)).body as unknown as { quote: Quote }).quote;
-    expect(quote.terms).toEqual({ fee: { amount: 500, currency: 'XTS' } });
+    quote = ((await request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: { total: { amount: 10000, currency: 'XTS' } } }), MT_QUOTE)).body as unknown as { quote: Quote }).quote;
+    expect((quote.terms as { fee: unknown }).fee).toEqual({ amount: 500, currency: 'XTS' });   // 5% от 10000
+    await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: {} }), MT_QUOTE)).rejects.toThrow(/сумма сделки/);
   });
 
   test('соглашается быть арбитром, только если его решение освобождает выплаты и плата — по котировке', async () => {

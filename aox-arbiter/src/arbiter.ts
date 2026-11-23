@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   replyTo, AoxError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
+  tariffFee, type ArbiterTariff,
   type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type EscrowPlan, type Cond, type Offer, type ArbiterCase, type EscrowUpdate,
 } from 'aox-core';
 import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
@@ -27,22 +28,22 @@ export interface Ruling {
   reason: string;
 }
 
-export interface ArbiterConfig { fee: { amount: number; currency: string } }
+export interface ArbiterConfig { tariff: ArbiterTariff }
 
 export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
   private constructor(readonly node: Node) {}
 
-  static async init(dir: string, config: { public_url?: string | null; name?: string; fee?: { amount: number; currency: string } } = {}): Promise<Arbiter> {
+  static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff } = {}): Promise<Arbiter> {
     await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
-    writeFileSync(join(dir, 'arbiter.json'), JSON.stringify({ fee: config.fee ?? { amount: 0, currency: 'RUB' } }, null, 2) + '\n');
+    writeFileSync(join(dir, 'arbiter.json'), JSON.stringify({ tariff: config.tariff ?? { bp: 0, min: 0, max: 0, currency: 'RUB' } }, null, 2) + '\n');
     return Arbiter.open(dir);
   }
 
-  /** Плата арбитра за дело — сообщается в котировке, вносится в соглашение заранее. */
+  /** Тариф арбитра: плату за конкретную сделку он считает в котировке от суммы сделки. */
   config(): ArbiterConfig {
     const p = join(this.node.dir, 'arbiter.json');
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterConfig : { fee: { amount: 0, currency: 'RUB' } };
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterConfig : { tariff: { bp: 0, min: 0, max: 0, currency: 'RUB' } };
   }
   static async open(dir: string): Promise<Arbiter> {
     const n = await Node.open(dir);
@@ -129,21 +130,25 @@ export class Arbiter {
 
   /** Соглашаемся быть арбитром, только если решение арбитра действительно может изменить выплаты. */
   behavior(extra: DealBehavior = {}): DealBehavior {
-    const fee = () => this.config().fee;
+    const tariff = () => this.config().tariff;
     return {
       ...extra,
-      // котировка арбитра — его плата за дело (если спор случится)
-      async quote() { return { profile: 'arbiter/v0', terms: { fee: fee() as unknown as Json }, ttlMs: 10 * 60_000 }; },
+      // котировка арбитра — плата за дело для этой сделки по его тарифу (если спор случится)
+      async quote(req) {
+        const t = tariff();
+        const total = (req.body as { total?: { amount?: number; currency?: string } } | null)?.total;
+        if (!total || !Number.isSafeInteger(total.amount) || total.currency !== t.currency) throw new AoxError('bad_request', `нужна сумма сделки: { total: { amount, currency: "${t.currency}" } }`);
+        return { profile: 'arbiter/v0', terms: { fee: { amount: tariffFee(t, total.amount!), currency: t.currency }, total: total as Json, tariff: t as unknown as Json }, ttlMs: 10 * 60_000 };
+      },
       async accept(offer, ctx) {
         if (!ctx.roles.includes(ARBITER_ROLE)) throw new AoxError('forbidden', 'мы в соглашениях только арбитр');
         const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
         if (!plan || !plan.payouts.every(p => hasRuling(p.release))) throw new AoxError('forbidden', 'в плане оплаты решение арбитра должно освобождать каждую выплату');
-        const f = fee();
-        if (f.amount > 0) {
-          if (!ctx.myQuotes.length) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
-          const own = plan.payouts.find(p => p.to === ARBITER_ROLE);
-          if (!own || own.cap !== f.amount || plan.currency !== f.currency) throw new AoxError('forbidden', 'в плане оплаты нет нашей платы по котировке');
-        }
+        const q = ctx.myQuotes[0];
+        if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
+        const f = (q.terms as { fee: { amount: number; currency: string } }).fee;
+        const own = plan.payouts.find(p => p.to === ARBITER_ROLE);
+        if (f.amount > 0 && (!own || own.cap !== f.amount || plan.currency !== f.currency)) throw new AoxError('forbidden', 'в плане оплаты нет нашей платы по котировке');
         if (extra.accept) await extra.accept(offer, ctx);
       },
       escrow: (u: EscrowUpdate) => {

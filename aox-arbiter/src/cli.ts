@@ -8,8 +8,9 @@ const HELP = `aox-arbiter — арбитр AOX
 
 Использование: bun run cli <команда> [параметры]    данные: --data <папка> или AOX_DATA (по умолчанию ./data)
 
-  init [--public-url http://127.0.0.1:7800] [--name <название>] [--fee 50000 --currency RUB]
-                                           плата за дело — в минимальных единицах; платит проигравший
+  init [--public-url http://127.0.0.1:7800] [--name <название>] [--percent 2 --min 10000 --max 200000 --currency RUB]
+                                           тариф: процент от суммы сделки, не меньше min и не больше max
+                                           (в минимальных единицах); платит проигравший
   serve [--port 7800] [--host 127.0.0.1]   согласие быть арбитром, приём заявлений и доказательств
   cases                                    дела
   show <id-сделки>                         дело и сделка целиком: условия, факты, заявления, доказательства
@@ -20,11 +21,11 @@ const HELP = `aox-arbiter — арбитр AOX
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' },
-  pay: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, fee: { type: 'string' }, currency: { type: 'string' } } });
+  pay: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, percent: { type: 'string' }, min: { type: 'string' }, max: { type: 'string' }, currency: { type: 'string' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
-    case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.fee ? { fee: { amount: Number(o.fee), currency: o.currency ?? 'RUB' } } : {}) })).did}`); break;
+    case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.percent ? { tariff: { bp: Math.round(Number(o.percent) * 100), min: Number(o.min ?? 0), max: Number(o.max ?? 0), currency: o.currency ?? 'RUB' } } : {}) })).did}`); break;
     case 'serve': {
       const a = await Arbiter.open(dir);
       const s = startServer(a, Number(o.port ?? 7800), o.host ?? '127.0.0.1');
