@@ -5,7 +5,7 @@ import {
   request, createEnvelope, verifyQuote, createOffer, verifyAcceptance, verifyAgreement, partiesOf, AoxError,
   openEscrow, submitFact, signFact, rolesOf, depositToEscrow, watchEscrows, watchLedger, type EscrowUpdate, type AccountUpdate, type StreamSubscription,
   MT_QUOTE_REQUEST, MT_QUOTE, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
-  type EscrowPlan, type EscrowView, type KeyPair, type Did, type Json, type Quote, type Offer, type Acceptance, type Agreement, type HashId, type Channel,
+  type EscrowPlan, type EscrowView, type Closure, type KeyPair, type Did, type Json, type Quote, type Offer, type Acceptance, type Agreement, type HashId, type Channel,
 } from 'aox-core';
 
 type ChannelFactory = (url: string) => Channel;
@@ -27,7 +27,7 @@ export type ProposeResult =
 const fname = (id: string) => id.replace(':', '-');
 
 export class AgentDeals {
-  constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory) { mkdirSync(this.aDir, { recursive: true }); }
+  constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, private readonly onClosure: (c: Closure) => void = () => {}) { mkdirSync(this.aDir, { recursive: true }); }
   get aDir() { return join(this.dir, 'agreements'); }
 
   /** Котировка напрямую у узла. Проверяется подпись, что она от этого узла и выдана нам. */
@@ -99,7 +99,11 @@ export class AgentDeals {
 
   /** Подписаться на леджер: свой баланс и все свои сделки — снимок, затем каждое изменение сразу. */
   async watchLedger(ledger: Did, url: string, on: { escrow?: (u: EscrowUpdate) => void; account?: (a: AccountUpdate) => void }): Promise<() => void> {
-    const s = watchLedger(url, this.keys, ledger, on);
+    const s = watchLedger(url, this.keys, ledger, { ...on, escrow: u => {
+      // справка о закрытии — сохраняем для будущего отзыва (и при подписке: из снимков)
+      if (u.escrow?.closure) this.onClosure(u.escrow.closure);
+      on.escrow?.(u);
+    } });
     await s.ready;
     return () => s.close();
   }
@@ -115,7 +119,7 @@ export class AgentDeals {
       if (p?.ledger_url) ledgers.set(p.ledger, p.ledger_url);
     }
     const subs: StreamSubscription[] = [];
-    for (const [did, url] of ledgers) { const s = watchEscrows(url, this.keys, did, onUpdate); subs.push(s); await s.ready; }
+    for (const [did, url] of ledgers) { const s = watchEscrows(url, this.keys, did, u => { if (u.escrow?.closure) this.onClosure(u.escrow.closure); onUpdate(u); }); subs.push(s); await s.ready; }
     return () => subs.forEach(s => s.close());
   }
 

@@ -2,7 +2,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, HttpChannel, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
+  createKeyFile, loadKeyFile, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation,
+  type Closure, type Reputation, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
@@ -35,22 +36,47 @@ export type ChannelFactory = (url: string) => Channel;
 const fileOf = (did: Did) => did.slice('did:key:'.length);
 
 export class Agent {
-  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory) {}
+  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json') };
+    return { keys: join(dir, 'keys.json'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
   }
   static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys); return Agent.open(dir); }
   static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Agent> {
     const p = Agent.paths(dir);
     const keys = loadKeyFile(p.keys);
-    for (const d of [p.indexers, p.evidence]) mkdirSync(d, { recursive: true });
-    return new Agent(dir, keys, channel);
+    for (const d of [p.indexers, p.evidence, p.closures]) mkdirSync(d, { recursive: true });
+    return new Agent(dir, keys, channel, await Log.open(keys, new FileLogStorage(p.log)));
   }
   get did(): Did { return this.keys.did; }
 
-  /** Сделки: котировки и соглашения. */
-  get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel); }
+  /** Сделки: котировки и соглашения. Справки о закрытии сохраняются сами (для отзывов). */
+  get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, c => this.saveClosure(c)); }
+
+  // ---------- отзывы и репутация ----------
+
+  saveClosure(c: Closure) { writeFileSync(join(Agent.paths(this.dir).closures, `${c.agreement.replace(':', '-')}.json`), JSON.stringify(c, null, 2) + '\n'); }
+  closure(agreement: string): Closure | null {
+    const p = join(Agent.paths(this.dir).closures, `${agreement.replace(':', '-')}.json`);
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Closure : null;
+  }
+
+  /** Отзыв о стороне закрытой сделки: запись в свой журнал и копия всем подключённым индексаторам. */
+  async review(input: { agreement: string; role: string; rating: number; text: string }): Promise<{ record: SignedRecord; sent: Did[] }> {
+    const c = this.closure(input.agreement);
+    if (!c) throw new Error('сделка ещё не закрыта (нет справки леджера)');
+    const record = await writeReview(this.log, c, input);
+    const sent: Did[] = [];
+    for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), this.keys, ix.did, record); sent.push(ix.did); } catch { /* индексатор не принял */ } }
+    return { record, sent };
+  }
+
+  /** Репутация участника — считает сам агент по отзывам со всех индексаторов (дубли убираются). */
+  async reputation(subject: Did, trustedLedgers: Did[]): Promise<Reputation> {
+    const all = new Map<string, SignedRecord>();
+    for (const ix of this.indexers()) { try { for (const r of await fetchReviews(this.channel(ix.url), this.keys, ix.did, subject)) all.set(r.sig, r); } catch { /* */ } }
+    return computeReputation(subject, [...all.values()], { trustedLedgers });
+  }
 
   // ---------- паспорт человека ----------
 
