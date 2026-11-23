@@ -53,15 +53,23 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   const sq = await agent.deals.requestQuote(hit.author, hit.url, { items: [{ product_code: lb.product_code as string, sku: variant.sku, quantity: input.quantity }] });
   const st = sq.terms as Body;
   const from = st.ship_from as Body;
-  const { hits: carriers } = await agent.searchEverywhere({ schema: input.schema, type: 'commerce.carrier', near: { ...(from.geo as unknown as Geo), radius_m: input.carrierRadiusM ?? 50_000 } });
+  // посылку посчитал магазин: ищем только тех перевозчиков, кто может её везти (вес, габарит, хрупкое, хранение)
+  const parcel = st.parcel as unknown as { weight_g: number; max_side_mm: number; fragile: boolean; storage: string };
+  const filters = [
+    { path: 'max_weight_g', op: 'range' as const, min: parcel.weight_g },
+    { path: 'max_side_mm', op: 'range' as const, min: parcel.max_side_mm },
+    ...(parcel.fragile ? [{ path: 'fragile', op: 'eq' as const, value: true }] : []),
+    ...(parcel.storage !== 'ambient' ? [{ path: 'storage', op: 'eq' as const, value: parcel.storage }] : []),
+  ];
+  const { hits: carriers } = await agent.searchEverywhere({ schema: input.schema, type: 'commerce.carrier', filters, near: { ...(from.geo as unknown as Geo), radius_m: input.carrierRadiusM ?? 50_000 } });
   const quotes: { c: Hit; q: Quote }[] = [];
   for (const c of carriers) {
     const z = (c.record.body as Body).zone as unknown as { center: Geo; radius_m: number };
     if (!c.url || distanceM(z.center, input.zone) > z.radius_m) continue;
-    try { quotes.push({ c, q: await agent.deals.requestQuote(c.author, c.url, { from: from.geo as Json, to: input.zone as unknown as Json, service: input.service ?? 'standard' }) }); }
+    try { quotes.push({ c, q: await agent.deals.requestQuote(c.author, c.url, { from: from.geo as Json, to: input.zone as unknown as Json, service: input.service ?? 'standard', parcel: st.parcel! }) }); }
     catch (e) { log(`перевозчик ${c.author.slice(0, 20)}… отказал: ${(e as Error).message}`); }
   }
-  if (!quotes.length) throw new Error(`нет доставки из «${from.name}» до зоны покупателя`);
+  if (!quotes.length) throw new Error(`нет доставки из «${from.name}» до зоны покупателя для такой посылки (${parcel.weight_g / 1000} кг${parcel.storage !== 'ambient' ? ', ' + parcel.storage : ''}${parcel.fragile ? ', хрупкое' : ''})`);
   quotes.sort((a, b) => ((a.q.terms as Body).price as unknown as Money).amount - ((b.q.terms as Body).price as unknown as Money).amount);
   const { c, q: cq } = quotes[0]!;
   const ct = cq.terms as Body;
