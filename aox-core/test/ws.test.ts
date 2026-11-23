@@ -7,19 +7,26 @@ rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true 
 const stops: { stop(f?: boolean): void }[] = [];
 afterAll(() => { stops.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
 
-const waitFor = (pred: () => boolean) => new Promise<void>(res => { const check = () => pred() ? res() : queueMicrotask(() => setImmediate(check)); check(); });
+/** Сборщик записей подписки: ждать нужного числа записей — по событию, без проверок по кругу. */
+function collector() {
+  const got: SignedRecord[] = [];
+  const waiters: { n: number; res: () => void }[] = [];
+  const push = (r: SignedRecord[]) => { got.push(...r); for (const w of [...waiters]) if (got.length >= w.n) { waiters.splice(waiters.indexOf(w), 1); w.res(); } };
+  const until = (n: number) => got.length >= n ? Promise.resolve() : new Promise<void>(res => waiters.push({ n, res }));
+  return { got, push, until };
+}
 
 describe('подписка на журнал по WebSocket', () => {
   test('пустой журнал: подписка готова, первая запись приходит', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const log = await Log.open(k, new MemoryLogStorage());
     const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
-    const got: SignedRecord[] = [];
-    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: r => got.push(...r) });
+    const col = collector(); const got = col.got;
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: col.push });
     await sub.ready;
     expect(got).toEqual([]);
     await log.append({ type: 'demo.note', body: 'x' });
-    await waitFor(() => got.length === 1);
+    await col.until(1);
     sub.close();
   });
 
@@ -28,12 +35,12 @@ describe('подписка на журнал по WebSocket', () => {
     const log = await Log.open(k, new MemoryLogStorage());
     await log.append({ type: 'demo.note', body: 1 });
     const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
-    const got: SignedRecord[] = [];
-    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: r => got.push(...r) });
+    const col = collector(); const got = col.got;
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: col.push });
     await sub.ready;
     expect(got.map(r => r.body)).toEqual([1]);
     await log.append({ type: 'demo.note', body: 2 });
-    await waitFor(() => got.length === 2);
+    await col.until(2);
     expect(sub.head()?.seq).toBe(1);
     sub.close();
   });
@@ -44,13 +51,13 @@ describe('подписка на журнал по WebSocket', () => {
     const log = await Log.open(k, new FileLogStorage(path));
     await log.append({ type: 'demo.note', body: 'a' });
     const srv = serveParticipant({ keys: k, handlers: {}, log, logFile: path, port: 0 }); stops.push(srv);
-    const got: SignedRecord[] = [];
-    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: r => got.push(...r) });
+    const col = collector(); const got = col.got;
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: col.push });
     await sub.ready;
     // «другой процесс»: свой объект Log на тот же файл
     const other = await Log.open(k, new FileLogStorage(path));
     await other.append({ type: 'demo.note', body: 'b' });
-    await waitFor(() => got.length === 2);
+    await col.until(2);
     expect(got.map(r => r.body)).toEqual(['a', 'b']);
     sub.close();
   });
@@ -62,8 +69,8 @@ describe('подписка на журнал по WebSocket', () => {
     const h = await log.head();
     await log.append({ type: 'demo.note', body: 2 });
     const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
-    const got: SignedRecord[] = [];
-    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { anchor: h!, onRecords: r => got.push(...r) });
+    const col = collector(); const got = col.got;
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { anchor: h!, onRecords: col.push });
     await sub.ready;
     expect(got.map(r => r.body)).toEqual([2]);
     sub.close();
