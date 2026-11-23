@@ -1,0 +1,19 @@
+{
+  "name": "aox-observer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AOX observer (\"god mode\"): collects copies of all messages, journal records and ledger events from a simulation and streams them to a viewer",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "hub": "bun src/cli.ts hub"
+  },
+  "dependencies": {
+    "aox-core": "file:../aox-core"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}
