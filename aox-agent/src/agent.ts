@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, HttpChannel, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
 } from 'aox-core';
@@ -87,8 +87,11 @@ export class Agent {
     if (!existsSync(this.iPath(did))) throw new Error(`индексатор ${did} не добавлен`);
     return JSON.parse(readFileSync(this.iPath(did), 'utf8')) as IndexerEntry;
   }
-  /** Добавить индексатор (или обновить его схемы). */
-  async addIndexer(did: Did, url: string): Promise<IndexerEntry> {
+  /** Добавить индексатор по ссылке (или обновить его схемы). did узнаётся из подписанной карточки участника. */
+  async addIndexer(didOrUrl: Did | string, maybeUrl?: string): Promise<IndexerEntry> {
+    let did: Did, url: string;
+    if (maybeUrl) { did = didOrUrl as Did; url = maybeUrl; }
+    else { url = didOrUrl; const info = await discover(url); if (info.role !== 'indexer') throw new Error(`по ссылке не индексатор, а ${info.role}`); did = info.did; }
     const e: IndexerEntry = { did, url, schemas: await fetchIndexerSchemas(this.channel(url), this.keys, did), added_at: new Date().toISOString() };
     writeFileSync(this.iPath(did), JSON.stringify(e, null, 2) + '\n');
     return e;

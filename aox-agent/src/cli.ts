@@ -11,7 +11,7 @@ const HELP = `aox-agent — агент человека
 
   init                                          создать ключи
   info                                          did, паспорт, индексаторы
-  indexer-add <did>=<url>                       добавить индексатор (и получить его схемы)
+  indexer-add <url> | <did>=<url>               добавить индексатор по ссылке (и получить его схемы)
   schemas                                       схемы всех индексаторов
   search --query <файл.json> [--indexer <did>]  поиск по шаблону запроса (схема по имени); по умолчанию — везде
   credential-apply --verifier <did>=<url> --claims <файл.json>   заявка на паспорт человека
@@ -40,7 +40,7 @@ try {
       for (const ix of a.indexers()) console.log(`индексатор ${ix.did} ${ix.url}: ${ix.schemas.map(s => s.name + ' v' + s.version).join(', ')}`);
       break;
     }
-    case 'indexer-add': { const [d, u] = pair(need(arg, '<did>=<url>')); const e = await (await Agent.open(dir)).addIndexer(d, u); console.log(`добавлен, схемы: ${e.schemas.map(s => s.name).join(', ')}`); break; }
+    case 'indexer-add': { const v = need(arg, '<url>'); const e = v.startsWith('did:') ? await (await Agent.open(dir)).addIndexer(...pair(v)) : await (await Agent.open(dir)).addIndexer(v); console.log(`добавлен, схемы: ${e.schemas.map(s => s.name).join(', ')}`); break; }
     case 'schemas': for (const ix of (await Agent.open(dir)).indexers()) for (const s of ix.schemas) console.log(`${ix.did.slice(0, 24)}…  ${s.name} v${s.version}  [${Object.keys(s.body.record_types).join(', ')}]`); break;
     case 'search': {
       const a = await Agent.open(dir);
