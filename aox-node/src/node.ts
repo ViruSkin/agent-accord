@@ -2,9 +2,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyRecord, verifyReceipt,
-  schemaErrors, validateBySchema, selectDisclosures, RT_SCHEMA, MT_LOG_GET, MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST,
-  MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT, recordId,
+  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
 } from 'aox-core';
@@ -107,16 +106,7 @@ export class Node {
 
   /** Получить схемы индексатора и запомнить их. */
   async fetchSchemas(indexer: Did, url: string): Promise<IndexerState> {
-    const res = await request(this.channel(url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_SCHEMAS, body: null }), MT_INDEXER_SCHEMA_LIST);
-    const schemas: IndexerState['schemas'] = [];
-    for (const r of (res.body as unknown as { schemas: SignedRecord[] }).schemas) {
-      const v = verifyRecord(r);
-      if (!v.ok || r.author !== indexer || r.type !== RT_SCHEMA) throw new Error('индексатор прислал некорректную схему');
-      const body = r.body as unknown as SchemaBody;
-      const e = schemaErrors(body);
-      if (e.length) throw new Error(`схема ${body.name}: ${e.join('; ')}`);
-      schemas.push({ id: v.id, name: body.name, version: body.version, body });
-    }
+    const schemas = await fetchIndexerSchemas(this.channel(url), this.keys, indexer);
     let prev: IndexerState | null = null;
     try { prev = this.indexer(indexer); } catch { /* новый */ }
     const s: IndexerState = { did: indexer, url, schemas, registered_at: prev?.registered_at ?? null, last_receipt: prev?.last_receipt ?? null };
