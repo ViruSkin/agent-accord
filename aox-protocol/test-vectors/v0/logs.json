@@ -1,0 +1,414 @@
+{
+  "description": "AOX v0: эталонные примеры журналов. См. aox-protocol/spec/02-records-and-journal.md §Журнал",
+  "keys_from": "records.json",
+  "valid": [
+    {
+      "name": "целый журнал с начала",
+      "records": [
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 0,
+          "prev": null,
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Первая запись журнала",
+            "tags": [
+              "пример",
+              "v0"
+            ]
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:00:00Z",
+          "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 1,
+          "prev": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0",
+          "type": "example.note",
+          "schema": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "body": {
+            "text": "Вторая запись, ссылается на первую",
+            "count": 42,
+            "nested": {
+              "z": true,
+              "a": null
+            }
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:05:00.250Z",
+          "sig": "Y37Lt_n3_qiZg18czh_ozN-KHXSpt6grDahDiP9e6VdYwTJHdYzE3VZGITiFHhILATDKO4jE5tXhArTaUKeTAA"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 2,
+          "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+          "type": "example.direct",
+          "schema": null,
+          "body": {
+            "text": "Адресовано конкретному участнику"
+          },
+          "visibility": {
+            "to": [
+              "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+            ]
+          },
+          "created_at": "2026-11-23T10:06:00Z",
+          "sig": "bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 3,
+          "prev": "sha256:bffd76fd61ba4c30389909b3e5f36bab47bd028ca8d15894830e29cabbdbc1ba",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Четвёртая"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:07:00Z",
+          "sig": "-Gy8j4oudR3aljsR2mFoemZaLmuc6YdZuPR7Dl8lmHyWQE_V22PvJp0g-AsZznaMWUW-iWio1lSfixXZThFXDQ"
+        }
+      ],
+      "expected_head": {
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 3,
+        "id": "sha256:3e5896102449fd35f0809d9765666f5bdcad4dda1e2625e4ce8fffa42a713d06"
+      }
+    },
+    {
+      "name": "продолжение от известной головы",
+      "anchor": {
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 1,
+        "id": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca"
+      },
+      "records": [
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 2,
+          "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+          "type": "example.direct",
+          "schema": null,
+          "body": {
+            "text": "Адресовано конкретному участнику"
+          },
+          "visibility": {
+            "to": [
+              "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+            ]
+          },
+          "created_at": "2026-11-23T10:06:00Z",
+          "sig": "bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 3,
+          "prev": "sha256:bffd76fd61ba4c30389909b3e5f36bab47bd028ca8d15894830e29cabbdbc1ba",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Четвёртая"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:07:00Z",
+          "sig": "-Gy8j4oudR3aljsR2mFoemZaLmuc6YdZuPR7Dl8lmHyWQE_V22PvJp0g-AsZznaMWUW-iWio1lSfixXZThFXDQ"
+        }
+      ],
+      "expected_head": {
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 3,
+        "id": "sha256:3e5896102449fd35f0809d9765666f5bdcad4dda1e2625e4ce8fffa42a713d06"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "пропуск записи",
+      "records": [
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 0,
+          "prev": null,
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Первая запись журнала",
+            "tags": [
+              "пример",
+              "v0"
+            ]
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:00:00Z",
+          "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 2,
+          "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+          "type": "example.direct",
+          "schema": null,
+          "body": {
+            "text": "Адресовано конкретному участнику"
+          },
+          "visibility": {
+            "to": [
+              "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+            ]
+          },
+          "created_at": "2026-11-23T10:06:00Z",
+          "sig": "bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 3,
+          "prev": "sha256:bffd76fd61ba4c30389909b3e5f36bab47bd028ca8d15894830e29cabbdbc1ba",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Четвёртая"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:07:00Z",
+          "sig": "-Gy8j4oudR3aljsR2mFoemZaLmuc6YdZuPR7Dl8lmHyWQE_V22PvJp0g-AsZznaMWUW-iWio1lSfixXZThFXDQ"
+        }
+      ]
+    },
+    {
+      "name": "перестановка",
+      "records": [
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 0,
+          "prev": null,
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Первая запись журнала",
+            "tags": [
+              "пример",
+              "v0"
+            ]
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:00:00Z",
+          "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 2,
+          "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+          "type": "example.direct",
+          "schema": null,
+          "body": {
+            "text": "Адресовано конкретному участнику"
+          },
+          "visibility": {
+            "to": [
+              "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+            ]
+          },
+          "created_at": "2026-11-23T10:06:00Z",
+          "sig": "bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 1,
+          "prev": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0",
+          "type": "example.note",
+          "schema": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "body": {
+            "text": "Вторая запись, ссылается на первую",
+            "count": 42,
+            "nested": {
+              "z": true,
+              "a": null
+            }
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:05:00.250Z",
+          "sig": "Y37Lt_n3_qiZg18czh_ozN-KHXSpt6grDahDiP9e6VdYwTJHdYzE3VZGITiFHhILATDKO4jE5tXhArTaUKeTAA"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 3,
+          "prev": "sha256:bffd76fd61ba4c30389909b3e5f36bab47bd028ca8d15894830e29cabbdbc1ba",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Четвёртая"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:07:00Z",
+          "sig": "-Gy8j4oudR3aljsR2mFoemZaLmuc6YdZuPR7Dl8lmHyWQE_V22PvJp0g-AsZznaMWUW-iWio1lSfixXZThFXDQ"
+        }
+      ]
+    },
+    {
+      "name": "подменённая запись в середине",
+      "records": [
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 0,
+          "prev": null,
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Первая запись журнала",
+            "tags": [
+              "пример",
+              "v0"
+            ]
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:00:00Z",
+          "sig": "V8zhAehXlo0H9JVReZ-aBVpFb5yLP_26xuAntGnK4MfL78Tqkcn486z5nhSRfI0Jx8KwP2hnuAhbv8j1UzD6CA"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 1,
+          "prev": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Другая версия второй записи"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:05:00Z",
+          "sig": "QUnlvnI71f3pJdiQjqBJ5-ULtkNiVeiDich9ZnAoWf0TfV3gap4uDayQJAljnnA-eN07MvyoV4yfFeoWWaHNAw"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 2,
+          "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+          "type": "example.direct",
+          "schema": null,
+          "body": {
+            "text": "Адресовано конкретному участнику"
+          },
+          "visibility": {
+            "to": [
+              "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+            ]
+          },
+          "created_at": "2026-11-23T10:06:00Z",
+          "sig": "bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 3,
+          "prev": "sha256:bffd76fd61ba4c30389909b3e5f36bab47bd028ca8d15894830e29cabbdbc1ba",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Четвёртая"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:07:00Z",
+          "sig": "-Gy8j4oudR3aljsR2mFoemZaLmuc6YdZuPR7Dl8lmHyWQE_V22PvJp0g-AsZznaMWUW-iWio1lSfixXZThFXDQ"
+        }
+      ]
+    },
+    {
+      "name": "не продолжает голову",
+      "anchor": {
+        "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+        "seq": 0,
+        "id": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0"
+      },
+      "records": [
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 2,
+          "prev": "sha256:f282a64d692e596759d681c4fad4460a0e6de0ae18afce33a95eb07cbb1501ca",
+          "type": "example.direct",
+          "schema": null,
+          "body": {
+            "text": "Адресовано конкретному участнику"
+          },
+          "visibility": {
+            "to": [
+              "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+            ]
+          },
+          "created_at": "2026-11-23T10:06:00Z",
+          "sig": "bMyKz6V4rUQhDTPnjvg8HMAHXjy2Yll-EVNUWJIe-ki4Nz_GKwVxg7xivTN5KjdmRWBwuCPEjZoUyVP8OnRKDQ"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 3,
+          "prev": "sha256:bffd76fd61ba4c30389909b3e5f36bab47bd028ca8d15894830e29cabbdbc1ba",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Четвёртая"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:07:00Z",
+          "sig": "-Gy8j4oudR3aljsR2mFoemZaLmuc6YdZuPR7Dl8lmHyWQE_V22PvJp0g-AsZznaMWUW-iWio1lSfixXZThFXDQ"
+        }
+      ]
+    }
+  ],
+  "forks": [
+    {
+      "name": "две версии seq 1",
+      "records": [
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 1,
+          "prev": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0",
+          "type": "example.note",
+          "schema": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "body": {
+            "text": "Вторая запись, ссылается на первую",
+            "count": 42,
+            "nested": {
+              "z": true,
+              "a": null
+            }
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:05:00.250Z",
+          "sig": "Y37Lt_n3_qiZg18czh_ozN-KHXSpt6grDahDiP9e6VdYwTJHdYzE3VZGITiFHhILATDKO4jE5tXhArTaUKeTAA"
+        },
+        {
+          "v": 0,
+          "author": "did:key:z6Mkjppjwd12cSzdhduNMf3reWgxgkUn7WFM3pnA5f3gFcLj",
+          "seq": 1,
+          "prev": "sha256:a0914f8d9e02d3575047a43ea0bb4a23e840cb87c2f45e933aafe3e374fb98f0",
+          "type": "example.note",
+          "schema": null,
+          "body": {
+            "text": "Другая версия второй записи"
+          },
+          "visibility": "public",
+          "created_at": "2026-11-23T10:05:00Z",
+          "sig": "QUnlvnI71f3pJdiQjqBJ5-ULtkNiVeiDich9ZnAoWf0TfV3gap4uDayQJAljnnA-eN07MvyoV4yfFeoWWaHNAw"
+        }
+      ]
+    }
+  ]
+}
