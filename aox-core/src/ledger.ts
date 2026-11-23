@@ -135,3 +135,37 @@ export function verifyClosure(raw: unknown, trustedLedgers?: Did[]): { ok: true;
   if (trustedLedgers && !trustedLedgers.includes(c.ledger)) return { ok: false, errors: ['справка: леджер не из доверенных'] };
   return { ok: true, closure: c };
 }
+
+// ---------- депозиты-гарантии вне сделок (например, депозит арбитра у аккредитора) ----------
+export const MT_LEDGER_STAKE = 'ledger.stake';
+export const MT_LEDGER_STAKE_RESOLVE = 'ledger.stake.resolve';
+export const MT_LEDGER_STAKE_RECEIPT = 'ledger.stake.receipt';
+export const STAKE_SIG_DOMAIN = 'aox/stake/v0\n';
+
+/** Расписка леджера: участник заблокировал депозит в пользу получателя. Распорядиться им может только получатель. */
+export interface UnsignedStake { v: 0; ledger: Did; id: string; party: Did; beneficiary: Did; amount: number; currency: string; purpose: string; at: string; state: 'locked' | 'released' | 'slashed' }
+export interface StakeReceipt extends UnsignedStake { sig: string }
+const STAKE_FIELDS = ['v', 'ledger', 'id', 'party', 'beneficiary', 'amount', 'currency', 'purpose', 'at', 'state'] as const;
+const stakeBytes = (s: UnsignedStake) => concat(utf8(STAKE_SIG_DOMAIN), canonicalBytes(Object.fromEntries(STAKE_FIELDS.map(k => [k, s[k]]))));
+
+export function signStake(keys: KeyPair, s: Omit<UnsignedStake, 'v' | 'ledger'>): StakeReceipt {
+  const u: UnsignedStake = { v: 0, ledger: keys.did, ...s };
+  return { ...u, sig: toB64u(signBytes(keys.secretKey, stakeBytes(u))) };
+}
+export function verifyStake(raw: unknown, trustedLedgers?: Did[]): { ok: true; stake: StakeReceipt } | { ok: false; errors: string[] } {
+  const s = raw as StakeReceipt;
+  if (typeof raw !== 'object' || raw === null || s.v !== 0 || !isDid(s.ledger) || !isDid(s.party) || !isDid(s.beneficiary)) return { ok: false, errors: ['расписка: формат'] };
+  let sig: Uint8Array;
+  try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: ['расписка: sig'] }; }
+  if (sig.length !== 64 || !verifyBytes(s.ledger, sig, stakeBytes(s))) return { ok: false, errors: ['расписка: подпись леджера не сходится'] };
+  if (trustedLedgers && !trustedLedgers.includes(s.ledger)) return { ok: false, errors: ['расписка: леджер не из доверенных'] };
+  return { ok: true, stake: s };
+}
+
+/** Заблокировать депозит в пользу получателя. Ответ — подписанная расписка. */
+export const lockStake = async (ch: Channel, keys: KeyPair, ledger: Did, input: { beneficiary: Did; amount: number; currency: string; purpose: string }) =>
+  ((await call(ch, keys, ledger, MT_LEDGER_STAKE, input as unknown as Json, MT_LEDGER_STAKE_RECEIPT)) as unknown as { receipt: StakeReceipt }).receipt;
+
+/** Получатель распоряжается депозитом: вернуть владельцу или изъять себе. */
+export const resolveStake = async (ch: Channel, keys: KeyPair, ledger: Did, id: string, action: 'release' | 'slash') =>
+  ((await call(ch, keys, ledger, MT_LEDGER_STAKE_RESOLVE, { id, action }, MT_LEDGER_STAKE_RECEIPT)) as unknown as { receipt: StakeReceipt }).receipt;

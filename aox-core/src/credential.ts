@@ -11,6 +11,8 @@ export const CREDENTIAL_SIG_DOMAIN = 'aox/credential/v0\n';
 /** Типы записей в публичных журналах. */
 export const RT = {
   accreditation: 'aox.accreditation',
+  /** Аккредитация арбитра: { arbiter, valid_from, valid_until, url, name, stake }. */
+  arbiterAccreditation: 'aox.accreditation.arbiter',
   accreditationRevoke: 'aox.accreditation.revoke',
   credentialRevoke: 'aox.credential.revoke',
 } as const;
@@ -143,6 +145,9 @@ export function accreditationBodyErrors(b: unknown): string[] {
 
 interface AccreditationEntry { id: RecordId; accreditor: Did; body: AccreditationBody; revokedSince: number | null }
 
+export interface ArbiterAccreditationBody { arbiter: Did; valid_from: string; valid_until: string; url: string; name: string; stake: Json; [k: string]: Json }
+interface ArbiterEntry { id: RecordId; accreditor: Did; body: ArbiterAccreditationBody; revokedSince: number | null }
+
 /**
  * Картина доверия проверяющего: что он знает из журналов аккредиторов и верификаторов.
  * Записи сначала проверяются как цепочка (verifyChain), потом передаются сюда.
@@ -152,6 +157,7 @@ export class TrustView {
   private accreditations = new Map<RecordId, AccreditationEntry>();
   private pendingRevokes = new Map<RecordId, { accreditor: Did; since: number }>();
   private revoked = new Map<string, Set<string>>(); // issuer → id паспортов
+  private arbiters = new Map<RecordId, ArbiterEntry>();
 
   constructor(trustRoots: Did[]) { this.roots = new Set(trustRoots); }
 
@@ -171,11 +177,17 @@ export class TrustView {
         const entry: AccreditationEntry = { id: v.id, accreditor: r.author, body: r.body as AccreditationBody, revokedSince: null };
         if (pend && pend.accreditor === r.author) entry.revokedSince = pend.since;
         this.accreditations.set(v.id, entry);
+      } else if (r.type === RT.arbiterAccreditation) {
+        if (!this.roots.has(r.author)) { skipped.push('аккредитация арбитра от недоверенного аккредитора'); continue; }
+        const b = r.body as Partial<ArbiterAccreditationBody>;
+        if (!isDid(b?.arbiter) || !isTime(b.valid_from) || !isTime(b.valid_until) || typeof b.url !== 'string') { skipped.push('аккредитация арбитра: некорректное тело'); continue; }
+        const pend = this.pendingRevokes.get(v.id);
+        this.arbiters.set(v.id, { id: v.id, accreditor: r.author, body: b as ArbiterAccreditationBody, revokedSince: pend && pend.accreditor === r.author ? pend.since : null });
       } else if (r.type === RT.accreditationRevoke) {
         const b = r.body as Partial<AccreditationRevokeBody>;
         if (typeof b?.accreditation !== 'string' || !isTime(b.since)) { skipped.push('отзыв аккредитации: некорректное тело'); continue; }
         const since = Date.parse(b.since);
-        const a = this.accreditations.get(b.accreditation as RecordId);
+        const a = this.accreditations.get(b.accreditation as RecordId) ?? this.arbiters.get(b.accreditation as RecordId);
         if (a) { if (a.accreditor === r.author) a.revokedSince = Math.min(a.revokedSince ?? Infinity, since); else skipped.push('отзыв чужой аккредитации'); }
         else this.pendingRevokes.set(b.accreditation as RecordId, { accreditor: r.author, since });
       } else if (r.type === RT.credentialRevoke) {
@@ -199,6 +211,25 @@ export class TrustView {
       return { id: a.id, accreditor: a.accreditor };
     }
     return null;
+  }
+
+  /** Действующая на момент at аккредитация арбитра. */
+  arbiterAccreditation(arbiter: Did, at: Date = new Date()): { id: RecordId; accreditor: Did; url: string; name: string } | null {
+    const t = at.getTime();
+    for (const a of this.arbiters.values()) {
+      if (a.body.arbiter !== arbiter) continue;
+      if (t < Date.parse(a.body.valid_from) || t >= Date.parse(a.body.valid_until)) continue;
+      if (a.revokedSince !== null && t >= a.revokedSince) continue;
+      return { id: a.id, accreditor: a.accreditor, url: a.body.url, name: a.body.name };
+    }
+    return null;
+  }
+
+  /** Все арбитры, аккредитованные доверенными аккредиторами на момент at, с адресами. */
+  accreditedArbiters(at: Date = new Date()): { did: Did; url: string; name: string }[] {
+    const seen = new Map<Did, { did: Did; url: string; name: string }>();
+    for (const a of this.arbiters.values()) { const x = this.arbiterAccreditation(a.body.arbiter, at); if (x) seen.set(a.body.arbiter, { did: a.body.arbiter, url: x.url, name: x.name }); }
+    return [...seen.values()];
   }
 
   isCredentialRevoked(issuer: Did, credentialId: string): boolean {

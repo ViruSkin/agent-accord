@@ -21,3 +21,4 @@ export * from './ws.ts';
 export * from './discovery.ts';
 export * from './arbitration.ts';
 export * from './reputation.ts';
+export * from './trustfeed.ts';
