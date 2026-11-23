@@ -6,6 +6,7 @@ import { verifyChain, type Log, type LogHead } from './log.ts';
 import type { SignedRecord } from './record.ts';
 import type { Did, KeyPair } from './identity.ts';
 import type { Json } from './canonical.ts';
+import { signInfo, INFO_PATH } from './discovery.ts';
 
 export const WS_PATH = '/aox/v0/ws';
 export const MT_LOG_SUBSCRIBE = 'aox.log.subscribe';
@@ -29,10 +30,15 @@ type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub; offs?: (
  */
 export type StreamHandler = (env: Envelope, send: (type: string, body: Json) => void) => (() => void) | void;
 
-export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string, MessageHandler>; log?: Log; logFile?: string; port: number; hostname?: string; streams?: Record<string, StreamHandler> }) {
+export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string, MessageHandler>; log?: Log; logFile?: string; port: number; hostname?: string; streams?: Record<string, StreamHandler>;
+  /** Карточка участника для знакомства по ссылке (/.well-known/aox.json). */
+  info?: { role: string; name: string; docs?: string | null };
+  /** Дополнительные HTTP-маршруты (например, MCP шлюза). */
+  routes?: Record<string, (req: Request) => Response | Promise<Response>> }) {
   const { keys, log } = opts;
   const guard = new ReplayGuard();
   const http = createMessageServer(keys, opts.handlers, guard);
+  const info = opts.info ? JSON.stringify(signInfo(keys, opts.info)) : null;
   const subs = new Set<Ws>();
   let pushing = Promise.resolve();
 
@@ -59,6 +65,9 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
     fetch(req, srv) {
       const url = new URL(req.url);
       if (url.pathname === WS_PATH) return srv.upgrade(req, { data: {} }) ? undefined : new Response('upgrade failed', { status: 400 });
+      if (url.pathname === INFO_PATH && info) return new Response(info, { headers: { 'content-type': 'application/json' } });
+      const route = opts.routes?.[url.pathname];
+      if (route) return route(req);
       return http(req);
     },
     websocket: {

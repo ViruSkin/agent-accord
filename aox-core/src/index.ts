@@ -18,3 +18,4 @@ export * from './agreement.ts';
 export * from './fulfillment.ts';
 export * from './ledger.ts';
 export * from './ws.ts';
+export * from './discovery.ts';
