@@ -59,11 +59,17 @@ export type Cond =
   | { after: { fact: string; by: string; ms: number } }       // прошло ms с момента факта
   | { deadline: { ms: number } };                             // прошло ms с блокировки средств
 
+export interface AmountSource { fact: string; by: string; field: string }
+
 export interface Payout {
   to: string;            // роль получателя
   cap: number;           // максимум, в минимальных единицах
-  /** Сумма из факта: целое поле data[field] факта event от роли by, но не больше cap. Нет факта — cap. */
-  amount_from?: { fact: string; by: string; field: string };
+  /**
+   * Сумма из факта: целое поле data[field] факта event от роли by, но не больше cap.
+   * Можно дать список — действует первый источник, факт которого есть (например, сначала
+   * решение арбитра, потом фактическая сумма продавца). Нет ни одного факта — cap.
+   */
+  amount_from?: AmountSource | AmountSource[];
   release: Cond;
 }
 
@@ -118,7 +124,10 @@ export function planErrors(p: unknown, offer: Offer): string[] {
   else x.payouts.forEach((po, i) => {
     if (!roles.has(po.to)) out.push(`payouts[${i}].to: роль из соглашения`);
     if (!Number.isSafeInteger(po.cap) || po.cap < 0) out.push(`payouts[${i}].cap: целое ≥ 0`);
-    if (po.amount_from && (typeof po.amount_from.fact !== 'string' || !roles.has(po.amount_from.by) || typeof po.amount_from.field !== 'string')) out.push(`payouts[${i}].amount_from`);
+    if (po.amount_from !== undefined) {
+      const src = Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from];
+      if (!src.length || src.some(s => typeof s?.fact !== 'string' || !roles.has(s.by) || typeof s.field !== 'string')) out.push(`payouts[${i}].amount_from`);
+    }
     condErrors(po.release, `payouts[${i}].release`, roles, out);
   });
   condErrors(x.refund_all, 'refund_all', roles, out);
@@ -144,7 +153,11 @@ export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: 
 
 export function payoutAmount(po: Payout, facts: ReceivedFact[]): number {
   if (!po.amount_from) return po.cap;
-  const f = firstFact(facts, po.amount_from.fact, po.amount_from.by);
-  const v = (f?.fact.data as Record<string, unknown> | null)?.[po.amount_from.field];
-  return Number.isSafeInteger(v) ? Math.max(0, Math.min(po.cap, v as number)) : po.cap;
+  for (const s of Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from]) {
+    const f = firstFact(facts, s.fact, s.by);
+    if (!f) continue;
+    const v = (f.fact.data as Record<string, unknown> | null)?.[s.field];
+    return Number.isSafeInteger(v) ? Math.max(0, Math.min(po.cap, v as number)) : po.cap;
+  }
+  return po.cap;
 }

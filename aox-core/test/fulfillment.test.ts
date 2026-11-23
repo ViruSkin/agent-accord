@@ -50,6 +50,14 @@ describe('план эскроу', () => {
     expect(evalCond(plan.refund_all, [rf(b, 'maker', 'made', H)], t0, 49 * H)).toBe(false);
   });
 
+  test('сумма из списка источников: действует первый, чей факт есть', () => {
+    const po = { to: 'maker', cap: 1000, amount_from: [{ fact: 'ruling', by: 'client', field: 'maker' }, { fact: 'made', by: 'maker', field: 'amount' }], release: { fact: 'got', by: 'client' } };
+    expect(planErrors({ ...plan, payouts: [po] }, offer)).toEqual([]);
+    expect(payoutAmount(po, [rf(b, 'maker', 'made', 0, { amount: 900 })])).toBe(900);
+    expect(payoutAmount(po, [rf(b, 'maker', 'made', 0, { amount: 900 }), rf(a, 'client', 'ruling', 1, { maker: 300 })])).toBe(300);
+    expect(payoutAmount(po, [rf(a, 'client', 'ruling', 1, { maker: 0 })])).toBe(0);
+  });
+
   test('сумма из факта, не больше cap', () => {
     const po = plan.payouts[0]!;
     expect(payoutAmount(po, [])).toBe(1000);
