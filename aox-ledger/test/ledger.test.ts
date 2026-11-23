@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, escrowStatus, ledgerBalance, ledgerTransfer,
+import { watchEscrows, type EscrowUpdate, generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, escrowStatus, ledgerBalance, ledgerTransfer,
   type EscrowPlan, type Agreement, type KeyPair } from 'aox-core';
 import { Ledger, startServer } from '../src/index.ts';
 
@@ -32,13 +32,40 @@ const fact = (k: KeyPair, a: Agreement, role: string, event: string, data: objec
   submitFact(ch, k, ledger.did, signFact(k, { agreement: offerId(a.offer), role, event, data: data as never }));
 const bal = (k: KeyPair) => ledger.balance(k.did, 'XTS');
 
+describe('рассылка изменений', () => {
+  test('стороны сразу получают блокировку, факты, выплаты; посторонний — ничего', async () => {
+    ledger.mint(client.did, 100000, 'XTS');
+    const got: Record<string, EscrowUpdate[]> = { client: [], baker: [], courier: [], stranger: [] };
+    const stranger = generateKeyPair();
+    const url = `http://127.0.0.1:${srv.port}`;
+    const subs = ([['client', client], ['baker', baker], ['courier', courier], ['stranger', stranger]] as const)
+      .map(([n, k]) => watchEscrows(url, k, ledger.did, u => got[n]!.push(u)));
+    await Promise.all(subs.map(s => s.ready));
+    const a = deal();
+    await openEscrow(ch, client, ledger.did, a);
+    await fact(baker, a, 'baker', 'handed');
+    await fact(courier, a, 'courier', 'brought');
+    await fact(client, a, 'client', 'got');
+    await new Promise(r => setImmediate(r));
+    const kinds = (n: string) => got[n]!.filter(u => u.escrow?.id === offerId(a.offer)).map(u => u.change.kind === 'fact' ? 'fact:' + u.change.fact.event : u.change.kind);
+    for (const n of ['client', 'baker', 'courier']) expect(kinds(n)).toEqual(['opened', 'fact:handed', 'fact:brought', 'fact:got', 'payout', 'payout', 'closed']);
+    expect(kinds('stranger')).toEqual([]);
+    // факт в событии — подписанный оригинал стороны
+    const f = got.baker!.find(u => u.change.kind === 'fact' && u.change.fact.event === 'brought')!.change as { fact: { party: string } };
+    expect(f.fact.party).toBe(courier.did);
+    subs.forEach(s => s.close());
+  });
+});
+
 describe('леджер', () => {
   test('выпуск и перевод', async () => {
+    const b0 = bal(client);
     ledger.mint(client.did, 100000, 'XTS');
-    expect((await ledgerBalance(ch, client, ledger.did)).balances.XTS).toBe(100000);
+    expect((await ledgerBalance(ch, client, ledger.did)).balances.XTS).toBe(b0 + 100000);
+    const k0 = bal(baker);
     await ledgerTransfer(ch, client, ledger.did, baker.did, 100, 'XTS');
-    expect(bal(baker)).toBe(100);
-    await expect(ledgerTransfer(ch, baker, ledger.did, client.did, 1000, 'XTS')).rejects.toThrow(/insufficient_funds/);
+    expect(bal(baker)).toBe(k0 + 100);
+    await expect(ledgerTransfer(ch, baker, ledger.did, client.did, k0 + 1000, 'XTS')).rejects.toThrow(/insufficient_funds/);
   });
 
   test('счастливый путь: блокировка → факты → «получил» → выплаты, остаток назад', async () => {

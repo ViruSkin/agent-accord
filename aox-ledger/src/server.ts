@@ -5,7 +5,8 @@ import type { Ledger } from './ledger.ts';
 const MAX_DELAY = 2 ** 31 - 1;
 
 /**
- * Служба леджера. Сроки из соглашений обрабатываются **разовым триггером ровно в момент
+ * Служба леджера. Изменения эскроу рассылаются сторонам сделки по WebSocket в момент,
+ * когда они произошли (ledger.subscribe → ledger.update). Сроки из соглашений обрабатываются **разовым триггером ровно в момент
  * срока**: после каждого события леджер находит ближайший срок и ставит на него один триггер.
  * Никакого опроса.
  */
@@ -25,7 +26,7 @@ export function startServer(l: Ledger, port: number, hostname = '127.0.0.1') {
   // после каждого сообщения (блокировка, факт) ближайший срок мог измениться
   const handlers: Record<string, MessageHandler> = {};
   for (const [type, h] of Object.entries(l.handlers())) handlers[type] = async env => { try { return await h(env); } finally { arm(); } };
-  const srv = serveParticipant({ keys: l.keys, handlers, port, hostname });
+  const srv = serveParticipant({ keys: l.keys, handlers, streams: l.streams(), port, hostname });
   arm();
   return { ...srv, stop(force?: boolean) { if (trigger) clearTimeout(trigger); srv.stop(force); } };
 }

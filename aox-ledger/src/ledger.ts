@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, replyTo, AoxError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
   MT_LEDGER_BALANCE, MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ESCROW_STATUS, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW,
-  type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond,
+  type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond, type EscrowChange, type StreamHandler,
+  MT_LEDGER_SUBSCRIBE, MT_LEDGER_UPDATE,
 } from 'aox-core';
 
 type Balances = Record<string, Record<string, number>>; // did → валюта → сумма
@@ -25,7 +26,12 @@ export interface Escrow {
 const fname = (id: string) => id.replace(':', '-');
 
 export class Ledger {
+  private listeners = new Set<(e: Escrow, change: EscrowChange) => void>();
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly clock: () => number) {}
+
+  /** Каждое изменение эскроу — в момент, когда оно произошло. Возвращает отписку. */
+  onChange(fn: (e: Escrow, change: EscrowChange) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  private emit(e: Escrow, change: EscrowChange) { for (const fn of this.listeners) { try { fn(e, change); } catch { /* подписчик не ломает леджер */ } } }
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), accounts: join(dir, 'accounts.json'), escrows: join(dir, 'escrows'), ops: join(dir, 'ops.jsonl') };
@@ -87,6 +93,7 @@ export class Ledger {
     this.move(payer, null, total, plan.currency, 'escrow_lock');
     const e: Escrow = { id: v.id, agreement: agreement as Agreement, plan, payer, locked: total, funded_at: this.clock(), facts: [], paid: {}, refunded: 0, state: 'locked' };
     this.saveEscrow(e);
+    this.emit(e, { kind: 'opened' });
     return this.evaluate(e);
   }
 
@@ -98,8 +105,11 @@ export class Ledger {
     const errs = verifyFact(fact, e.agreement.offer, e.id);
     if (errs.length) throw new AoxError('bad_request', errs.join('; '));
     const ff = fact as ReceivedFact['fact'];
-    if (!e.facts.some(x => x.fact.sig === ff.sig)) e.facts.push({ fact: ff, received_at: this.clock() });
-    this.saveEscrow(e);
+    if (!e.facts.some(x => x.fact.sig === ff.sig)) {
+      e.facts.push({ fact: ff, received_at: this.clock() });
+      this.saveEscrow(e);
+      this.emit(e, { kind: 'fact', fact: ff });
+    }
     return this.evaluate(e);
   }
 
@@ -113,6 +123,8 @@ export class Ledger {
       this.move(null, e.payer, e.locked, cur, 'escrow_refund_all');
       e.refunded = e.locked; e.state = 'refunded';
       this.saveEscrow(e);
+      this.emit(e, { kind: 'refund', amount: e.locked });
+      this.emit(e, { kind: 'closed', state: e.state });
       return e;
     }
     e.plan.payouts.forEach((po, i) => {
@@ -120,11 +132,16 @@ export class Ledger {
       const amount = payoutAmount(po, e.facts);
       this.move(null, roles[po.to]!, amount, cur, `escrow_payout:${po.to}`);
       e.paid[i] = { amount, at: now };
+      this.saveEscrow(e);
+      this.emit(e, { kind: 'payout', role: po.to, to: roles[po.to]!, amount });
     });
     if (Object.keys(e.paid).length === e.plan.payouts.length) {
       const left = e.locked - Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
       if (left > 0) this.move(null, e.payer, left, cur, 'escrow_refund_rest');
       e.refunded = left; e.state = 'settled';
+      this.saveEscrow(e);
+      if (left > 0) this.emit(e, { kind: 'refund', amount: left });
+      this.emit(e, { kind: 'closed', state: e.state });
     }
     this.saveEscrow(e);
     return e;
@@ -165,6 +182,21 @@ export class Ledger {
       payouts: e.plan.payouts.map((po, i) => ({ role: po.to, to: roles[po.to]!, cap: po.cap, paid: e.paid[i]?.amount ?? null, paid_at: e.paid[i] ? new Date(e.paid[i]!.at).toISOString() : null })),
       refunded: e.refunded,
       facts: e.facts.map(f => ({ event: f.fact.event, role: f.fact.role, party: f.fact.party, received_at: new Date(f.received_at).toISOString(), data: f.fact.data })),
+    };
+  }
+
+  // ---------- рассылка изменений сторонам ----------
+
+  /** Поток ledger.subscribe: снимки эскроу подписчика, затем каждое изменение по его сделкам. */
+  streams(): Record<string, StreamHandler> {
+    return {
+      [MT_LEDGER_SUBSCRIBE]: (env, send) => {
+        const mine = (e: Escrow) => Object.values(e.agreement.offer.roles).includes(env.from);
+        const mineList = this.escrows().filter(mine);
+        if (!mineList.length) send(MT_LEDGER_UPDATE, { escrow: null, change: { kind: 'snapshot' } });
+        for (const e of mineList) send(MT_LEDGER_UPDATE, { escrow: this.view(e) as unknown as Json, change: { kind: 'snapshot' } });
+        return this.onChange((e, change) => { if (mine(e)) send(MT_LEDGER_UPDATE, { escrow: this.view(e) as unknown as Json, change: change as unknown as Json }); });
+      },
     };
   }
 
