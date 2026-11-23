@@ -23,7 +23,7 @@
 | 04 | [Переговоры и соглашение](spec/04-negotiation.md) | v0 |
 | 05 | [Исполнение и расчёт](spec/05-fulfillment-and-settlement.md) | v0 |
 | 06 | [Арбитраж](spec/06-arbitration.md) | v0 |
-| 07 | [Репутация](spec/07-reputation.md) | набросок |
+| 07 | [Репутация](spec/07-reputation.md) | v0 |
 | 08 | [Профили сфер](spec/08-domain-profiles.md) | набросок |
 | 09 | [Верификация и аккредитация](spec/09-verification.md) | v0 |
 | 10 | [Сообщения и конверт](spec/10-envelope.md) | v0 |
