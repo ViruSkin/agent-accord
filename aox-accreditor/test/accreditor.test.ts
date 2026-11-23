@@ -71,9 +71,9 @@ describe('аккредитор', () => {
   test('отклонение заявки', async () => {
     const k = generateKeyPair();
     const id = ((await apply(k)).body as { id: string }).id;
-    acc.reject(id, 'нет документов');
+    await acc.reject(id, 'нет документов');
     expect(acc.applications().find(a => a.id === id)).toBeUndefined();
-    expect(() => acc.reject(id, 'снова')).toThrow();
+    await expect(acc.reject(id, 'снова')).rejects.toThrow();
     expect(() => acc.application('нет-такой')).toThrow(AoxError);
   });
 });

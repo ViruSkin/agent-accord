@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, RT, MT_LOG_GET, isDid, recordId, toB64u,
+  verifyStake, resolveStake, HttpChannel, type StakeReceipt,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'aox-core';
 
@@ -12,9 +13,16 @@ export const MT_APPLICATION = 'accreditor.application';
 export const MT_WATCH = 'accreditor.watch';
 
 export type ApplicationStatus = 'pending' | 'approved' | 'rejected';
+/** Кого аккредитуют: верификатора паспортов или арбитра. */
+export type ApplicantRole = 'verifier' | 'arbiter';
+
 export interface Application {
   id: string;
+  role: ApplicantRole;
+  /** did заявителя (для совместимости поле называется verifier). */
   verifier: Did;
+  /** Для арбитра: расписка леджера о депозите в пользу аккредитора. */
+  stake: StakeReceipt | null;
   name: string;
   kinds: CredentialKind[];
   contact: string | null;
@@ -37,7 +45,7 @@ export class Accreditor {
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), apps: join(dir, 'applications') };
+    return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), apps: join(dir, 'applications'), config: join(dir, 'accreditor.json') };
   }
 
   static async init(dir: string): Promise<Accreditor> {
@@ -54,6 +62,13 @@ export class Accreditor {
   }
 
   get did(): Did { return this.keys.did; }
+
+  /** Настройки: леджер, где арбитры держат депозит, и его минимальный размер. */
+  config(): { ledger: { did: Did; url: string } | null; arbiter_min_stake: { amount: number; currency: string } } {
+    const p = Accreditor.paths(this.dir).config;
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : { ledger: null, arbiter_min_stake: { amount: 0, currency: 'RUB' } };
+  }
+  setConfig(c: Partial<ReturnType<Accreditor['config']>>) { writeFileSync(Accreditor.paths(this.dir).config, JSON.stringify({ ...this.config(), ...c }, null, 2) + '\n'); }
 
   // ---------- заявки ----------
 
@@ -75,14 +90,29 @@ export class Accreditor {
   private save(a: Application) { writeFileSync(this.appPath(a.id), JSON.stringify(a, null, 2) + '\n'); }
 
   apply(verifier: Did, body: unknown, now = new Date()): Application {
-    const b = (body ?? {}) as { name?: unknown; kinds?: unknown; contact?: unknown; url?: unknown };
+    const b = (body ?? {}) as { name?: unknown; kinds?: unknown; contact?: unknown; url?: unknown; role?: unknown; stake?: unknown };
     if (typeof b.name !== 'string' || !b.name.trim()) throw new AoxError('bad_request', 'name: обязательная строка');
-    const kinds = Array.isArray(b.kinds) && b.kinds.length ? b.kinds : null;
+    const role: ApplicantRole = b.role === 'arbiter' ? 'arbiter' : 'verifier';
+    let stake: StakeReceipt | null = null;
+    if (role === 'arbiter') {
+      // арбитр: адрес обязателен, депозит — расписка доверенного леджера в нашу пользу, не меньше минимума
+      if (typeof b.url !== 'string') throw new AoxError('bad_request', 'url: адрес арбитра обязателен');
+      const cfg = this.config();
+      if (!cfg.ledger) throw new AoxError('forbidden', 'аккредитор не принимает арбитров: не задан леджер для депозитов');
+      const v = verifyStake(b.stake, [cfg.ledger.did]);
+      if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
+      const s = v.stake;
+      if (s.party !== verifier || s.beneficiary !== this.did || s.state !== 'locked') throw new AoxError('bad_request', 'депозит должен быть заблокирован заявителем в пользу аккредитора');
+      if (s.currency !== cfg.arbiter_min_stake.currency || s.amount < cfg.arbiter_min_stake.amount) throw new AoxError('bad_request', `депозит не меньше ${cfg.arbiter_min_stake.amount} ${cfg.arbiter_min_stake.currency}`);
+      stake = s;
+    }
+    const kinds = role === 'arbiter' ? ['organization'] : Array.isArray(b.kinds) && b.kinds.length ? b.kinds : null;
     if (!kinds || !kinds.every(k => KINDS.includes(k as CredentialKind))) throw new AoxError('bad_request', 'kinds: список person | organization');
     const pending = this.applications().find(a => a.verifier === verifier);
     if (pending) return pending;
     const a: Application = {
       id: toB64u(crypto.getRandomValues(new Uint8Array(16))),
+      role, stake,
       verifier, name: b.name.trim(), kinds: [...new Set(kinds as CredentialKind[])],
       contact: typeof b.contact === 'string' ? b.contact : null,
       url: typeof b.url === 'string' ? b.url : null,
@@ -98,36 +128,51 @@ export class Accreditor {
     if (a.status !== 'pending') throw new Error(`заявка уже ${a.status}`);
     const now = opts.now ?? new Date();
     const kinds = opts.kinds ?? a.kinds;
-    const rec = await this.log.append({ type: RT.accreditation, created_at: now.toISOString(), body: {
-      verifier: a.verifier, kinds, valid_from: now.toISOString(),
-      valid_until: new Date(now.getTime() + (opts.days ?? 365) * DAY).toISOString(),
-      deposit: null, name: a.name, ...(a.url ? { url: a.url } : {}),
-    } });
+    const until = new Date(now.getTime() + (opts.days ?? 365) * DAY).toISOString();
+    const rec = (a.role ?? 'verifier') === 'arbiter'
+      ? await this.log.append({ type: RT.arbiterAccreditation, created_at: now.toISOString(), body: {
+          arbiter: a.verifier, valid_from: now.toISOString(), valid_until: until, url: a.url!, name: a.name, stake: a.stake as unknown as Json } })
+      : await this.log.append({ type: RT.accreditation, created_at: now.toISOString(), body: {
+          verifier: a.verifier, kinds, valid_from: now.toISOString(), valid_until: until,
+          deposit: null, name: a.name, ...(a.url ? { url: a.url } : {}) } });
     const done: Application = { ...a, status: 'approved', decided_at: now.toISOString(), accreditation: recordId(rec) };
     this.save(done);
     this.emitApplication(a.id);
     return done;
   }
 
-  reject(id: string, reason: string, now = new Date()): Application {
+  async reject(id: string, reason: string, now = new Date()): Promise<Application> {
     const a = this.application(id);
     if (a.status !== 'pending') throw new Error(`заявка уже ${a.status}`);
+    // отказ арбитру — депозит возвращается
+    if (a.stake) await this.resolve(a.stake.id, 'release');
     const done: Application = { ...a, status: 'rejected', decided_at: now.toISOString(), reason };
     this.save(done);
     this.emitApplication(a.id);
     return done;
   }
 
-  /** Отозвать все действующие аккредитации верификатора с даты since. */
-  async revoke(verifier: Did, reason: string, since?: Date): Promise<RecordId[]> {
-    if (!isDid(verifier)) throw new Error('verifier: не did');
+  private async resolve(stakeId: string, action: 'release' | 'slash') {
+    const l = this.config().ledger;
+    if (!l) throw new Error('не задан леджер');
+    return resolveStake(new HttpChannel(l.url), this.keys, l.did, stakeId, action);
+  }
+
+  /**
+   * Отозвать все действующие аккредитации участника (верификатора или арбитра) с даты since.
+   * slash — изъять депозит арбитра (за предвзятость или нарушение).
+   */
+  async revoke(verifier: Did, reason: string, since?: Date, opts: { slash?: boolean } = {}): Promise<RecordId[]> {
+    if (!isDid(verifier)) throw new Error('не did');
     const records = await this.log.list();
     const revoked = new Set(records.filter(r => r.type === RT.accreditationRevoke).map(r => (r.body as { accreditation: string }).accreditation));
-    const targets = records.filter(r => r.type === RT.accreditation && (r.body as { verifier: string }).verifier === verifier)
-      .map(r => recordId(r)).filter(id => !revoked.has(id));
+    const mine = (r: { type: string; body: unknown }) => (r.type === RT.accreditation && (r.body as { verifier: string }).verifier === verifier) || (r.type === RT.arbiterAccreditation && (r.body as { arbiter: string }).arbiter === verifier);
+    const targetRecs = records.filter(r => mine(r) && !revoked.has(recordId(r)));
+    const targets = targetRecs.map(r => recordId(r));
     if (!targets.length) throw new Error(`нет действующих аккредитаций у ${verifier}`);
     const at = (since ?? new Date()).toISOString();
     for (const id of targets) await this.log.append({ type: RT.accreditationRevoke, body: { accreditation: id, since: at, reason } });
+    if (opts.slash) for (const r of targetRecs) { const s = (r.body as { stake?: { id: string } }).stake; if (s?.id) await this.resolve(s.id, 'slash'); }
     return targets;
   }
 

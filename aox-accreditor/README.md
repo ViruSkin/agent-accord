@@ -5,6 +5,9 @@
 
 Спецификация: `aox-protocol/spec/09-verification.md`. Общий код — `aox-core`.
 
+## Арбитры
+`cli arbiters --ledger <did>=<url> --min-stake <сумма>` — принимать заявки арбитров с депозитом. Аккредитация арбитра — запись `aox.accreditation.arbiter` с его адресом; `revoke <did> --reason … --slash` — отозвать и изъять депозит.
+
 ## Как работает
 
 1. Верификатор отправляет заявку `accreditor.apply` (имя, виды паспортов, контакт).
