@@ -1,10 +1,18 @@
 // Пример: поведение магазина в сделках (котировки, резерв, согласие). Профиль commerce/v0.
 import { AoxError, type Json, type Quote, type Offer } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
 import type { Did, EscrowPlan } from 'aox-core';
 
-export interface ShopOptions { ledgers: Did[]; arbiters: Did[]; policy?: PlanPolicy; log?: (s: string) => void }
+export interface ShopOptions {
+  ledgers: Did[];
+  /** Арбитры, которых магазин принимает (сообщаются в котировке). */
+  arbiters: Did[];
+  /** Без арбитра не продаём. По умолчанию — нет: сделка без арбитра возможна, если общего нет. */
+  require_arbiter?: boolean;
+  policy?: PlanPolicy;
+  log?: (s: string) => void;
+}
 
 const QUOTE_TTL_MS = 10 * 60_000;
 
@@ -71,7 +79,8 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const loc = locations.get(from)!;
       const ttl = QUOTE_TTL_MS;
       const terms: Body = { items: lines as unknown as Json, ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, goods_total: money(total, currency!) as unknown as Json,
-        goods_max_total: money(max, currency!) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id };
+        goods_max_total: money(max, currency!) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
+        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false };
       // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
       const hold = { until: Date.now() + ttl, items: new Map([...want].map(([sku, q]) => [`${sku}@${from}`, q])) };
       holds.set(req.id, hold);
@@ -87,8 +96,8 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       if (!same(t.items, qt.items) || !same(t.goods_max_total, qt.goods_max_total) || !same((t.delivery as Body | undefined)?.from, qt.ship_from))
         throw new AoxError('forbidden', 'условия не совпадают с нашей котировкой');
       if (!offer.roles.carrier) throw new AoxError('forbidden', 'нужна служба доставки');
-      if (!offer.roles.arbiter || !opts.arbiters.includes(offer.roles.arbiter)) throw new AoxError('forbidden', 'арбитр должен быть из нашего списка доверенных');
-      checkPlan(t, qt, opts);
+      const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
+      checkPlan(t, qt, opts, fee);
     },
 
     escrow(u) {
@@ -108,11 +117,11 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
 }
 
 /** Оплата: доверенный леджер и план ровно по профилю, с нашей суммой. */
-function checkPlan(t: Body, qt: Body, opts: ShopOptions) {
+function checkPlan(t: Body, qt: Body, opts: ShopOptions, arbiterFee: number | null) {
   const plan = t.payment as unknown as EscrowPlan;
   if (!plan || !opts.ledgers.includes(plan.ledger)) throw new AoxError('forbidden', 'оплата должна идти через доверенный леджер');
   const goods = qt.goods_max_total as unknown as Money, delivery = (t.delivery as Body).price as unknown as Money;
-  const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: goods.currency, goods_max: goods.amount, delivery: delivery.amount, policy: opts.policy ?? DEFAULT_POLICY });
+  const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: goods.currency, goods_max: goods.amount, delivery: delivery.amount, arbiter_fee: arbiterFee, policy: opts.policy ?? DEFAULT_POLICY });
   if (!samePlan(plan, expect)) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v0');
 }
 

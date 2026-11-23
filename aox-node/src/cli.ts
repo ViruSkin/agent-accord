@@ -23,6 +23,7 @@ const HELP = `aox-node — узел организации AOX
   log                                          журнал
 
   deals                                        соглашения узла
+  deposit <id-соглашения> <сумма>              внести залог в сделку (например, плату арбитру, чтобы оспорить спор)
   fact <id-соглашения> <событие> [--payload <json>] [--role <роль>]   сообщить леджеру факт исполнения
                                                (изменения оплаты узел получает сам: их печатает serve)
 `;
@@ -82,6 +83,7 @@ try {
       break;
     }
     case 'log': { for (const r of await (await Node.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body).slice(0, 160)}`); break; }
+    case 'deposit': { const e = await (await Node.open(dir)).deposit(need(a1, 'id соглашения') as never, Number(need(a2, 'сумма')), o.role); console.log(`залог внесён; залоги: ${e.deposits.map(d => d.role + '=' + d.amount).join(', ')}`); break; }
     case 'deals': for (const d of (await Node.open(dir)).deals().deals()) console.log(`${d.id}  ${d.status}  роли: ${Object.entries(d.agreement.offer.roles).map(([r, x]) => r + (x === d.agreement.offer.author ? '*' : '')).join(', ')}  ${d.updated_at}`); break;
     case 'fact': {
       const e = await (await Node.open(dir)).fact(need(a1, 'id соглашения') as never, need(a2, 'событие'), o.payload ? JSON.parse(o.payload) as Json : null, o.role);

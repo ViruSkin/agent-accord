@@ -1,5 +1,5 @@
 // Общее для примеров сферы «торговля» (профиль commerce/v0). Не часть фреймворка.
-import type { Json, Did, EscrowPlan, Cond } from 'aox-core';
+import { AoxError, pickArbiter, commonArbiters, type Json, type Did, type EscrowPlan, type Cond, type AmountSource, type Offer } from 'aox-core';
 
 export const PROFILE = 'commerce/v0';
 export interface Money { amount: number; currency: string }
@@ -7,7 +7,7 @@ export const money = (amount: number, currency: string): Money => ({ amount, cur
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 export type Body = Record<string, Json>;
 
-// План оплаты профиля commerce/v0. Одинаковый у покупателя, магазина и службы доставки:
+// План оплаты профиля commerce/v0. Одинаковый у покупателя, магазина, доставки и арбитра:
 // каждая сторона строит его сама и сверяет с тем, что в предложении.
 export interface PlanPolicy {
   /** Сколько ждать подтверждения покупателя после «доставлено», прежде чем выплатить автоматически. */
@@ -17,22 +17,35 @@ export interface PlanPolicy {
 }
 export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
 
-export function commercePlan(p: { ledger: Did; ledger_url: string; currency: string; goods_max: number; delivery: number; policy?: PlanPolicy }): EscrowPlan {
+/**
+ * arbiter_fee — плата арбитру из его котировки; null — сделка без арбитра.
+ * Пути выплат: «получил»; срок после «доставлено» без спора; мировой исход (все стороны подписали
+ * одинаковый settlement); решение арбитра (если он есть).
+ */
+export function commercePlan(p: { ledger: Did; ledger_url: string; currency: string; goods_max: number; delivery: number; arbiter_fee: number | null; policy?: PlanPolicy }): EscrowPlan {
   const pol = p.policy ?? DEFAULT_POLICY;
-  // выплаты: «получил» от покупателя; или срок после «доставлено», если нет спора; или решение арбитра
-  const release: Cond = { any: [
-    { fact: 'received', by: 'buyer' },
-    { all: [{ after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] },
-    { fact: 'ruling', by: 'arbiter' },
-  ] };
+  const withArbiter = p.arbiter_fee !== null;
+  const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
+  const quietly: Cond = { all: [{ after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
+  const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
+  const release: Cond = { any: [{ fact: 'received', by: 'buyer' }, quietly, settled, ...(withArbiter ? [ruling] : [])] };
+  const from = (field: string, base: AmountSource[] = []): AmountSource[] => [
+    ...(withArbiter ? [{ fact: 'ruling', by: 'arbiter', field }] : []),
+    { fact: 'settlement', by: 'buyer', field },
+    ...base,
+  ];
+  const payouts: EscrowPlan['payouts'] = [
+    { to: 'seller', cap: p.goods_max, amount_from: from('seller', [{ fact: 'picked', by: 'seller', field: 'amount' }]), release },
+    { to: 'carrier', cap: p.delivery, amount_from: from('carrier'), release },
+  ];
+  // плата арбитру — из залогов (вносит открывший спор), только по решению; без спора или при мировом исходе отменяется
+  if (withArbiter) payouts.push({ to: 'arbiter', cap: p.arbiter_fee!, amount_from: { fact: 'ruling', by: 'arbiter', field: 'arbiter' }, release: ruling,
+    cancel: { any: [{ fact: 'received', by: 'buyer' }, quietly, settled] }, from_deposits: true });
   return {
-    mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency,
-    payouts: [
-      // сумма: решение арбитра, если оно есть; иначе фактическая сумма продавца; иначе максимум
-      { to: 'seller', cap: p.goods_max, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release },
-      { to: 'carrier', cap: p.delivery, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'carrier' }], release },
-    ],
+    mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency, payouts,
     refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'handed_over', by: 'seller' } }] },
+    // залог проигравшего спор (плата арбитру) удерживается по решению арбитра
+    ...(withArbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
   };
 }
 
@@ -40,4 +53,35 @@ export function commercePlan(p: { ledger: Did; ledger_url: string; currency: str
 export function samePlan(a: EscrowPlan, b: EscrowPlan): boolean {
   const strip = ({ ledger_url: _u, ...x }: EscrowPlan) => x;
   return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+}
+
+/** Как сторона относится к арбитру: кого принимает и обязателен ли он. Сообщается в котировке. */
+export interface ArbiterPolicy { arbiters: Did[]; require_arbiter: boolean }
+
+/** Жребий: seed — id котировок магазина и доставки, его видят все стороны. */
+export const arbiterSeed = (sellerQuote: string, carrierQuote: string) => `${sellerQuote}|${carrierQuote}`;
+
+/**
+ * Проверить арбитра в предложении. Арбитр должен быть выбран жребием из общих для всех сторон
+ * (списки магазина и доставки — в их котировках, список покупателя — в условиях). Если общих нет,
+ * сделка без арбитра допустима, только если никто его не требует. Возвращает плату арбитру или null.
+ */
+export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
+  const t = offer.terms as Body;
+  const sq = offer.quotes.find(q => q.id === t.seller_quote), cq = offer.quotes.find(q => q.id === t.carrier_quote);
+  if (!sq || !cq) throw new AoxError('forbidden', 'нет котировок магазина и доставки');
+  const st = sq.terms as Body, ct = cq.terms as Body;
+  const pool = commonArbiters((st.arbiters ?? []) as Did[], (ct.arbiters ?? []) as Did[], (t.arbiter_pool ?? []) as Did[]);
+  const expected = pickArbiter(pool, arbiterSeed(sq.id, cq.id));
+  const arb = offer.roles.arbiter ?? null;
+  if (arb !== expected) throw new AoxError('forbidden', expected ? 'арбитр должен быть выбран жребием из общего списка' : 'общего арбитра нет — сделка без арбитра');
+  if (!arb) {
+    if (me.require_arbiter || st.require_arbiter || ct.require_arbiter) throw new AoxError('forbidden', 'без арбитра не работаем, а общего арбитра нет');
+    return null;
+  }
+  if (!me.arbiters.includes(arb)) throw new AoxError('forbidden', 'арбитр не из нашего списка доверенных');
+  const aq = offer.quotes.find(q => q.issuer === arb);
+  const fee = (aq?.terms as Body | undefined)?.fee as unknown as Money | undefined;
+  if (!fee || !Number.isSafeInteger(fee.amount)) throw new AoxError('forbidden', 'нет котировки арбитра с его платой');
+  return fee.amount;
 }

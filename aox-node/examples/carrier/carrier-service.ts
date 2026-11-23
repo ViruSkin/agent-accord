@@ -1,10 +1,10 @@
 // Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса.
 import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
 import type { EscrowPlan } from 'aox-core';
 
-export interface CarrierOptions { ledgers: Did[]; arbiters: Did[]; policy?: PlanPolicy; log?: (s: string) => void }
+export interface CarrierOptions { ledgers: Did[]; arbiters: Did[]; require_arbiter?: boolean; policy?: PlanPolicy; log?: (s: string) => void }
 
 export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
 type Geo = { lat_e6: number; lon_e6: number };
@@ -30,7 +30,8 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       const km = Math.ceil(d / 1000);
       const price = card.base_price.amount + card.per_km.amount * km * (service === 'express' ? 2 : 1);
       const eta = Math.max(1, Math.ceil((service === 'express' ? 1 : 3) + km / card.speed_kmh));
-      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, address_required: data.address_required } };
+      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, address_required: data.address_required,
+        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false } };
     },
     escrow(u) {
       const c = u.change;
@@ -44,11 +45,11 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
       const qt = q.terms as Body, del = t.delivery as Body;
       if (!same(del?.price, qt.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AoxError('forbidden', 'условия доставки не совпадают с котировкой');
-      if (!offer.roles.arbiter || !opts.arbiters.includes(offer.roles.arbiter)) throw new AoxError('forbidden', 'арбитр должен быть из нашего списка доверенных');
+      const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
       const plan = t.payment as unknown as EscrowPlan;
       if (!plan || !opts.ledgers.includes(plan.ledger)) throw new AoxError('forbidden', 'оплата должна идти через доверенный леджер');
       const goods = t.goods_max_total as unknown as Money, price = del.price as unknown as Money;
-      const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: price.currency, goods_max: goods.amount, delivery: price.amount, policy: opts.policy ?? DEFAULT_POLICY });
+      const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: price.currency, goods_max: goods.amount, delivery: price.amount, arbiter_fee: fee, policy: opts.policy ?? DEFAULT_POLICY });
       if (!samePlan(plan, expect)) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v0');
       if (!isSealed(t.address)) throw new AoxError('forbidden', 'адрес должен быть запечатан для перевозчика');
       let addr: Body;

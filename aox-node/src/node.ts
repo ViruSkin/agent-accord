@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, signFact, submitFact, rolesOf,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, signFact, submitFact, depositToEscrow, rolesOf,
   type EscrowPlan, type EscrowView, type HashId, watchEscrows, type EscrowUpdate, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
@@ -201,6 +201,14 @@ export class Node {
   }
 
   // ---------- сообщения ----------
+
+  /** Внести залог в сделку (например, плату арбитру, чтобы оспорить претензию). */
+  async deposit(agreementId: HashId, amount: number, role?: string): Promise<EscrowView> {
+    const d = this.deals().deal(agreementId);
+    const plan = (d?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+    if (!d || !plan?.ledger_url) throw new Error('нет соглашения с леджером');
+    return depositToEscrow(this.channel(plan.ledger_url), this.keys, plan.ledger, agreementId, amount, role);
+  }
 
   /** Изменения оплаты по нашим сделкам — в момент, когда они произошли в леджере. */
   onEscrow(fn: (u: EscrowUpdate) => void): () => void { this.escrowListeners.add(fn); return () => this.escrowListeners.delete(fn); }
