@@ -46,8 +46,8 @@ export interface World {
   shop: Org; shop2: Org | null; carrier: Org;
   /** Два арбитра, которым доверяют все: конкретный выбирается жребием. */
   arbiters: { a: Arbiter; url: string }[];
-  /** Плата арбитра за дело (в минимальных единицах). */
-  arbiterFee: number;
+  /** Тарифы арбитров: первый — 2% (20–2000 ₽), второй — дорогой, 10% (от 300 ₽), обычно выше потолков сторон. */
+  arbiterTariffs: { bp: number; min: number; max: number; currency: string }[];
   /** Правила магазина и доставки об арбитрах — можно менять на ходу в тестах. */
   shopArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
   carrierArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
@@ -84,10 +84,10 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const ls = ledgerServe(ledger, P.ledger ?? 0); stops.push(ls);
 
   // арбитр: тоже организация с паспортом
-  const arbiterFee = 30000;
+  const arbiterTariffs = [{ bp: 200, min: 2000, max: 200000, currency: 'RUB' }, { bp: 1000, min: 30000, max: 500000, currency: 'RUB' }];
   const arbitersList: { a: Arbiter; url: string }[] = [];
   for (const [i, port] of [[1, P.arbiter], [2, P.arbiter2]] as [number, number | undefined][]) {
-    const a = await Arbiter.init(d(`arbiter${i}`), { name: `Третейский арбитр №${i}`, fee: { amount: arbiterFee, currency: 'RUB' } });
+    const a = await Arbiter.init(d(`arbiter${i}`), { name: `Третейский арбитр №${i}`, tariff: arbiterTariffs[i - 1]! });
     const s = arbiterServe(a, port ?? 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
     arbitersList.push({ a, url: url(s) });
@@ -162,7 +162,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   return {
     dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), ledger, ledgerUrl: url(ls),
-    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterFee, shopArbiterPolicy, carrierArbiterPolicy,
+    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy,
     rub: (did: Did) => ledger.balance(did, 'RUB'),
     stop: () => { for (const s of stops) s.stop(true); },
   };

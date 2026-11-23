@@ -84,7 +84,7 @@ try {
       '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name']);
   }
   // арбитр
-  if (firstRun) await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1', '--fee', '30000', '--currency', 'RUB']);
+  if (firstRun) await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1', '--percent', '2', '--min', '2000', '--max', '200000', '--currency', 'RUB']);
   await start('arbiter', 'aox-arbiter', ['src/cli.ts', 'serve', '--data', join(D, 'arbiter'), '--port', String(P.arbiter)], 'слушает');
   const ARB = did('arbiter');
 
@@ -138,7 +138,7 @@ try {
   магазин          ${url(P.shop)}      «Пример-Хозтовары»
   служба доставки  ${url(P.carrier)}
   леджер           ${url(P.ledger)}    у вас на счёте 10 000 ₽ (ненастоящих)
-  арбитр           ${url(P.arbiter)}    плата за дело 300 ₽ (платит проигравший); дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
+  арбитр           ${url(P.arbiter)}    тариф 2% от сделки, 20–2000 ₽ (платит проигравший); дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
   шлюз             ${url(P.gateway)}
 
 Ссылка для ИИ-агента: ${url(P.gateway)}

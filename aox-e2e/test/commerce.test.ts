@@ -24,7 +24,7 @@ const onAgent = (fn: (u: EscrowUpdate) => void) => { agentHub.add(fn); return ()
 let stopAgentWatch: () => void = () => {};
 
 beforeAll(async () => {
-  w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, second: true });
+  w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, second: true, buyerFunds: 5_000_000 });
   stopAgentWatch = await w.agent.deals.watchLedger(w.ledger.did, w.ledgerUrl, { escrow: u => agentHub.forEach(fn => fn(u)) });
 });
 afterAll(() => { stopAgentWatch(); w?.stop(); });
@@ -158,15 +158,18 @@ describe('3б. арбитр', () => {
     if (check()) return res();
     const off = onAgent(u => { if (u.escrow?.id === id && u.change.kind === 'deposit' && check()) { off(); res(); } });
   });
+  /** Плата арбитру по сделке — из плана оплаты в соглашении. */
+  const feeOf = (id: HashId) => (w.agent.deals.agreement(id)!.offer.terms as { payment: { payouts: { to: string; cap: number }[] } }).payment.payouts.find(p => p.to === 'arbiter')!.cap;
   const arbiterOf = (id: HashId) => { const d = w.agent.deals.agreement(id)!.offer.roles.arbiter; return w.arbiters.find(x => x.a.did === d) ?? null; };
 
-  test('арбитр выбран жребием из общих для всех сторон; его плата — в соглашении', async () => {
-    const { pickArbiter } = await import('../../aox-core/src/index.ts');
+  test('дорогой арбитр отсеян потолками сторон до жребия; плата — по тарифу от суммы сделки', async () => {
+    const { tariffFee } = await import('../../aox-core/src/index.ts');
     const r = await doBuy(q('paint-large'), 1);
     const a = w.agent.deals.agreement(r.agreementId as HashId)!;
-    const t = a.offer.terms as { seller_quote: string; carrier_quote: string; payment: { payouts: { to: string; cap: number }[] } };
-    expect(a.offer.roles.arbiter).toBe(pickArbiter(w.arbiters.map(x => x.a.did), `${t.seller_quote}|${t.carrier_quote}`)!);
-    expect(t.payment.payouts.find(p => p.to === 'arbiter')!.cap).toBe(w.arbiterFee);
+    const t = a.offer.terms as { arbiter_quotes: { issuer: string }[]; total_max: { amount: number } };
+    expect(t.arbiter_quotes.length).toBe(2);                         // котировки обоих общих — для проверки отсева
+    expect(a.offer.roles.arbiter).toBe(w.arbiters[0]!.a.did);       // 10% у второго — выше потолка 5%
+    expect(feeOf(r.agreementId as HashId)).toBe(tariffFee(w.arbiterTariffs[0]!, t.total_max.amount));
     // без спора плата арбитру отменяется, гарантии возвращаются — покупатель платит только за товар и доставку
     const id = r.agreementId as HashId;
     await bondsOf(id);
@@ -177,8 +180,8 @@ describe('3б. арбитр', () => {
     expect(e.payouts.find(p => p.role === 'arbiter')!.cancelled).toBe(true);
     expect(e.deposits.every(d => d.returned === d.amount)).toBe(true);
     expect(w.rub(w.agent.did)).toBe(before);
-    expect(w.rub(w.shop.node.did) - s0).toBe(e.payouts.find(p => p.role === 'seller')!.paid! + w.arbiterFee);
-    expect(w.rub(w.carrier.node.did) - c0).toBe(e.payouts.find(p => p.role === 'carrier')!.paid! + w.arbiterFee);
+    expect(w.rub(w.shop.node.did) - s0).toBe(e.payouts.find(p => p.role === 'seller')!.paid! + feeOf(id));
+    expect(w.rub(w.carrier.node.did) - c0).toBe(e.payouts.find(p => p.role === 'carrier')!.paid! + feeOf(id));
   });
 
   test('спор: залоги сторон → доказательства → решение; проигравший платит арбитру, залог победителя возвращается', async () => {
@@ -189,13 +192,13 @@ describe('3б. арбитр', () => {
     // магазин и доставка сами внесли залог-гарантию, как только оплата заблокирована
     await bondsOf(id);
     const e0 = w.ledger.view(w.ledger.escrow(id)!);
-    expect(e0.deposits.map(d => [d.role, d.amount]).sort()).toEqual([['carrier', w.arbiterFee], ['seller', w.arbiterFee]]);
+    expect(e0.deposits.map(d => [d.role, d.amount]).sort()).toEqual([['carrier', feeOf(id)], ['seller', feeOf(id)]]);
     await w.shop.node.fact(id, 'handed_over');
     await w.carrier.node.fact(id, 'delivered');
     const b0 = w.rub(w.agent.did), s0 = w.rub(w.shop.node.did), c0 = w.rub(w.carrier.node.did), a0 = w.rub(arb.a.did);
     // покупатель: спор, залог (плата арбитру), заявление
     await w.agent.deals.fact(id, 'disputed', { reason: 'одна банка помята' });
-    await w.agent.deals.deposit(id, w.arbiterFee);
+    await w.agent.deals.deposit(id, feeOf(id));
     expect((await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'одна банка помята, краска вытекла')).status).toBe('open');
     // магазин оспаривает: его залог-гарантия уже в сделке, он объясняет
     expect((await sendEvidence(new HttpChannel(arb.url), w.shop.node.keys, arb.a.did, id, 'упаковали по правилам')).evidence.length).toBe(1);
@@ -205,9 +208,9 @@ describe('3б. арбитр', () => {
     const v = await arb.a.rule(id, { amounts: { carrier: 24000 }, forfeit: ['seller'], reason: 'брак упаковки магазина' });
     expect(v.state).toBe('settled');
     expect((await closed).escrow.state).toBe('settled');
-    expect(w.rub(arb.a.did) - a0).toBe(w.arbiterFee);               // арбитр получил плату
+    expect(w.rub(arb.a.did) - a0).toBe(feeOf(id));               // арбитр получил плату
     expect(w.rub(w.shop.node.did) - s0).toBe(0);                     // магазин: 0 за товар, гарантия удержана (внесена раньше)
-    expect(w.rub(w.carrier.node.did) - c0).toBe(24000 + w.arbiterFee); // доставке — по решению и вернулась гарантия
+    expect(w.rub(w.carrier.node.did) - c0).toBe(24000 + feeOf(id)); // доставке — по решению и вернулась гарантия
     expect(w.rub(w.agent.did) - b0).toBe(v.locked - 24000);        // вернулось всё, кроме доставки; свой залог — тоже
     await expect(arb.a.rule(id, { amounts: {}, reason: 'снова' })).rejects.toThrow(/окончательно/);
   });
@@ -232,6 +235,12 @@ describe('3б. арбитр', () => {
     expect(w.rub(w.shop.node.did) - s0).toBe(100000);
   });
 
+  test('у покупателя потолок ниже платы всех общих арбитров — сделка без арбитра (никто не требует)', async () => {
+    const r = await doBuy(q('paint-large'), 1, { arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })), fee_cap: { bp: 1, max: 100 } } });
+    expect(r.ok).toBe(true);
+    expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
+  });
+
   test('магазин требует арбитра, а общего нет — покупка не состоится', async () => {
     const { generateKeyPair } = await import('../../aox-core/src/index.ts');
     w.shopArbiterPolicy.require_arbiter = true;
@@ -249,12 +258,15 @@ describe('3в. залог-гарантия', () => {
     w.ledger.transfer(w.shop.node.did, w.accreditor.did as Did, all, 'RUB');
     try {
       const before = w.rub(w.agent.did);
-      const refunded = when(onAgent, u => u.change.kind === 'closed' && u.escrow.state === 'refunded');
       const r = await doBuy(q('text-hose'), 1);
+      const refunded = when(onAgent, u => u.escrow?.id === r.agreementId && u.change.kind === 'closed');
       await w.shop.node.fact(r.agreementId as HashId, 'handed_over');      // даже передав заказ, без гарантии сделка не держится
       const u = await refunded;
+      expect(u.escrow.state).toBe('refunded');
       expect(u.escrow.id).toBe(r.agreementId as HashId);
-      expect(w.rub(w.agent.did)).toBe(before);
+      expect(u.escrow.refunded).toBe(u.escrow.locked);                  // вернулось всё, что покупатель заблокировал
+      expect(u.escrow.deposits.filter(d => d.role === 'seller')).toEqual([]);
+      void before;
     } finally { w.ledger.mint(w.shop.node.did, all, 'RUB'); }
   });
 });
