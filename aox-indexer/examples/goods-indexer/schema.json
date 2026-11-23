@@ -1,8 +1,8 @@
 {
   "v": 0,
   "name": "goods",
-  "version": "0.2",
-  "description": "Пример схемы индексатора товаров с доставкой",
+  "version": "0.3",
+  "description": "Пример схемы индексатора товаров с доставкой: ядро позиции, упаковка у каждого варианта, атрибуты по категориям",
   "record_types": {
     "commerce.shop": {
       "description": "Карточка магазина",
@@ -161,18 +161,8 @@
           "fields": {
             "max_hours": {
               "type": "integer",
-              "min": 1
-            },
-            "storage": {
-              "type": "enum",
-              "values": [
-                "ambient",
-                "cold",
-                "frozen"
-              ]
-            },
-            "fragile": {
-              "type": "boolean"
+              "min": 1,
+              "description": "довезти не дольше, ч (скоропортящееся)"
             }
           }
         },
@@ -222,9 +212,60 @@
                     }
                   }
                 }
+              },
+              "package": {
+                "type": "object",
+                "required": true,
+                "description": "упаковка одной единицы продажи; для весовых — на 1000 единиц меры (1 кг)",
+                "fields": {
+                  "weight_g": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "г",
+                    "filter": "range"
+                  },
+                  "length_mm": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "мм"
+                  },
+                  "width_mm": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "мм"
+                  },
+                  "height_mm": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "мм"
+                  },
+                  "fragile": {
+                    "type": "boolean",
+                    "filter": true
+                  },
+                  "storage": {
+                    "type": "enum",
+                    "values": [
+                      "ambient",
+                      "cold",
+                      "frozen"
+                    ],
+                    "filter": true,
+                    "description": "режим хранения при перевозке; нет — обычный"
+                  }
+                }
               }
             }
           }
+        },
+        "specs": {
+          "type": "map",
+          "filter": true,
+          "description": "атрибуты позиции по её категории (см. attribute_sets)"
         }
       },
       "variants": {
@@ -232,10 +273,403 @@
         "attributes": "attributes",
         "axes": [
           "size",
+          "size_ru",
+          "size_eu",
           "color",
           "volume",
-          "length"
+          "net_weight_g",
+          "length",
+          "color_temp_k",
+          "storage_gb"
         ]
+      },
+      "attribute_sets": {
+        "by": "category",
+        "listing_field": "specs",
+        "sets": {
+          "food": {
+            "description": "Продукты",
+            "listing": {
+              "composition": {
+                "type": "string",
+                "max": 2000,
+                "description": "состав"
+              },
+              "allergens": {
+                "type": "set",
+                "values": [
+                  "gluten",
+                  "milk",
+                  "eggs",
+                  "nuts",
+                  "peanuts",
+                  "soy",
+                  "fish",
+                  "shellfish",
+                  "sesame",
+                  "celery",
+                  "mustard",
+                  "sulphites",
+                  "lupin",
+                  "molluscs"
+                ],
+                "filter": true,
+                "description": "аллергены; фильтр none — «без …»"
+              },
+              "storage": {
+                "type": "enum",
+                "values": [
+                  "ambient",
+                  "cold",
+                  "frozen"
+                ],
+                "filter": true
+              },
+              "shelf_life_days": {
+                "type": "integer",
+                "min": 1,
+                "unit": "сут",
+                "filter": "range"
+              },
+              "origin_country": {
+                "type": "string",
+                "filter": true
+              },
+              "energy_kcal": {
+                "type": "integer",
+                "min": 0,
+                "unit": "ккал/100 г",
+                "filter": "range"
+              },
+              "protein_mg": {
+                "type": "integer",
+                "min": 0,
+                "unit": "мг/100 г"
+              },
+              "fat_mg": {
+                "type": "integer",
+                "min": 0,
+                "unit": "мг/100 г"
+              },
+              "carbs_mg": {
+                "type": "integer",
+                "min": 0,
+                "unit": "мг/100 г"
+              }
+            },
+            "variant": {
+              "net_weight_g": {
+                "type": "integer",
+                "min": 1,
+                "unit": "г",
+                "axis": true,
+                "filter": "range"
+              },
+              "volume": {
+                "type": "integer",
+                "min": 1,
+                "unit": "мл",
+                "axis": true,
+                "filter": "range"
+              },
+              "best_before": {
+                "type": "date",
+                "filter": "range",
+                "description": "годен до"
+              }
+            }
+          },
+          "food.dairy": {
+            "listing": {
+              "fat_pct10": {
+                "type": "integer",
+                "min": 0,
+                "max": 1000,
+                "unit": "% × 10",
+                "filter": "range"
+              }
+            }
+          },
+          "apparel": {
+            "description": "Одежда",
+            "listing": {
+              "gender": {
+                "type": "enum",
+                "values": [
+                  "men",
+                  "women",
+                  "unisex",
+                  "kids"
+                ],
+                "filter": true
+              },
+              "material": {
+                "type": "string",
+                "filter": true
+              },
+              "season": {
+                "type": "enum",
+                "values": [
+                  "summer",
+                  "winter",
+                  "demi",
+                  "all"
+                ],
+                "filter": true
+              }
+            },
+            "variant": {
+              "size": {
+                "type": "enum",
+                "values": [
+                  "XXS",
+                  "XS",
+                  "S",
+                  "M",
+                  "L",
+                  "XL",
+                  "XXL",
+                  "3XL"
+                ],
+                "axis": true,
+                "filter": true,
+                "description": "международный"
+              },
+              "size_ru": {
+                "type": "integer",
+                "min": 38,
+                "max": 70,
+                "axis": true,
+                "filter": "range",
+                "description": "российский"
+              },
+              "color": {
+                "type": "string",
+                "axis": true,
+                "filter": true
+              },
+              "height_cm": {
+                "type": "integer",
+                "min": 50,
+                "max": 220,
+                "unit": "см",
+                "filter": "range",
+                "description": "рост"
+              }
+            }
+          },
+          "apparel.shoes": {
+            "variant": {
+              "size_eu": {
+                "type": "integer",
+                "min": 16,
+                "max": 50,
+                "axis": true,
+                "filter": "range"
+              }
+            }
+          },
+          "electronics": {
+            "description": "Техника",
+            "listing": {
+              "model": {
+                "type": "string",
+                "filter": true
+              },
+              "warranty_months": {
+                "type": "integer",
+                "min": 0,
+                "max": 120,
+                "unit": "мес.",
+                "filter": "range",
+                "required": true
+              },
+              "power_w": {
+                "type": "integer",
+                "min": 0,
+                "unit": "Вт",
+                "filter": "range"
+              }
+            },
+            "variant": {
+              "color": {
+                "type": "string",
+                "axis": true,
+                "filter": true
+              }
+            }
+          },
+          "electronics.laptops": {
+            "listing": {
+              "screen_in10": {
+                "type": "integer",
+                "min": 70,
+                "max": 200,
+                "unit": "дюйм × 10",
+                "filter": "range"
+              },
+              "cpu": {
+                "type": "string",
+                "filter": true
+              },
+              "ram_gb": {
+                "type": "integer",
+                "min": 1,
+                "unit": "ГБ",
+                "filter": "range"
+              }
+            },
+            "variant": {
+              "storage_gb": {
+                "type": "integer",
+                "min": 1,
+                "unit": "ГБ",
+                "axis": true,
+                "filter": "range"
+              }
+            }
+          },
+          "electronics.phones": {
+            "listing": {
+              "screen_in10": {
+                "type": "integer",
+                "min": 30,
+                "max": 90,
+                "unit": "дюйм × 10",
+                "filter": "range"
+              }
+            },
+            "variant": {
+              "storage_gb": {
+                "type": "integer",
+                "min": 1,
+                "unit": "ГБ",
+                "axis": true,
+                "filter": "range"
+              }
+            }
+          },
+          "electronics.appliances": {
+            "listing": {
+              "energy_class": {
+                "type": "enum",
+                "values": [
+                  "a_plus_plus_plus",
+                  "a_plus_plus",
+                  "a_plus",
+                  "a",
+                  "b",
+                  "c",
+                  "d"
+                ],
+                "filter": true
+              },
+              "volume_l": {
+                "type": "integer",
+                "min": 1,
+                "unit": "л",
+                "filter": "range"
+              }
+            }
+          },
+          "home.furniture": {
+            "description": "Мебель",
+            "listing": {
+              "material": {
+                "type": "string",
+                "filter": true
+              },
+              "assembly_required": {
+                "type": "boolean",
+                "filter": true
+              }
+            },
+            "variant": {
+              "color": {
+                "type": "string",
+                "axis": true,
+                "filter": true
+              }
+            }
+          },
+          "paint": {
+            "description": "Краски",
+            "listing": {
+              "finish": {
+                "type": "enum",
+                "values": [
+                  "matte",
+                  "satin",
+                  "gloss"
+                ],
+                "filter": true
+              }
+            },
+            "variant": {
+              "volume": {
+                "type": "integer",
+                "min": 1,
+                "unit": "мл",
+                "axis": true,
+                "filter": "range"
+              },
+              "color": {
+                "type": "string",
+                "axis": true,
+                "filter": true
+              }
+            }
+          },
+          "lighting.bulbs": {
+            "listing": {
+              "socket": {
+                "type": "enum",
+                "values": [
+                  "e14",
+                  "e27",
+                  "gu10",
+                  "g9"
+                ],
+                "filter": true
+              },
+              "power_w": {
+                "type": "integer",
+                "min": 1,
+                "unit": "Вт",
+                "filter": "range"
+              }
+            },
+            "variant": {
+              "color_temp_k": {
+                "type": "integer",
+                "min": 1500,
+                "max": 10000,
+                "unit": "К",
+                "axis": true,
+                "filter": "range"
+              }
+            }
+          },
+          "garden.hoses": {
+            "variant": {
+              "length": {
+                "type": "integer",
+                "min": 1,
+                "unit": "м",
+                "axis": true,
+                "filter": "range"
+              }
+            }
+          },
+          "fasteners": {
+            "variant": {
+              "coating": {
+                "type": "string",
+                "filter": true
+              }
+            }
+          }
+        }
       }
     },
     "commerce.carrier": {
@@ -302,6 +736,30 @@
         "speed_kmh": {
           "type": "integer",
           "min": 1
+        },
+        "per_kg": {
+          "type": "money",
+          "description": "надбавка за каждый начатый килограмм"
+        },
+        "max_weight_g": {
+          "type": "integer",
+          "min": 1,
+          "unit": "г",
+          "filter": "range",
+          "required": true
+        },
+        "max_side_mm": {
+          "type": "integer",
+          "min": 1,
+          "unit": "мм",
+          "filter": "range",
+          "required": true,
+          "description": "наибольшая сторона посылки"
+        },
+        "fragile": {
+          "type": "boolean",
+          "filter": true,
+          "description": "берёт хрупкое"
         }
       }
     }
