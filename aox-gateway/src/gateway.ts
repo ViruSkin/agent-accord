@@ -33,6 +33,8 @@ export class Gateway {
   private waiters = new Set<(e: GatewayEvent) => void>();
   private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json> }>();
   private ledgerStops: (() => void)[] = [];
+  /** Леджеры, чьим справкам доверяем при подсчёте репутации. */
+  trustedLedgers: Did[] = [];
 
   private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
 
@@ -88,6 +90,7 @@ export class Gateway {
 
   /** Подписаться на леджер: баланс и все сделки человека — во входящие сразу. */
   async watchLedger(ledger: Did, url: string): Promise<void> {
+    if (!this.trustedLedgers.includes(ledger)) this.trustedLedgers.push(ledger);
     this.ledgerStops.push(await this.agent.deals.watchLedger(ledger, url, {
       escrow: u => { if (u.change.kind !== 'snapshot') this.push(`escrow.${u.change.kind}`, { agreement: u.escrow.id, state: u.escrow.state, change: u.change as unknown as Json }); },
       account: a => this.push('account', { balances: a.balances }),
