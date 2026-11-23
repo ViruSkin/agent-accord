@@ -1,0 +1,46 @@
+// Ручная демонстрация: весь мир AOX на фиксированных портах, данные в ./data.
+// Запуск: bun run demo   (остановка — Ctrl+C). AOX_DEMO_EXIT=1 — поднять, показать и сразу выйти.
+import { startWorld } from './world.ts';
+
+const dir = new URL('../data/', import.meta.url).pathname;
+const w = await startWorld({ dir, second: true, ports: { accreditor: 7100, verifier: 7200, indexer: 7300, indexer2: 7301, shop: 7400, shop2: 7401, carrier: 7500, ledger: 7600 } });
+const rel = (p: string) => p.replace(new URL('../../', import.meta.url).pathname, '../');
+
+console.log(`
+Мир AOX поднят. Данные: ${dir}
+
+  аккредитор        ${w.accreditorUrl}   ${w.accreditor.did}
+  верификатор       ${w.verifierUrl}   ${w.verifier.did}
+  леджер            ${w.ledgerUrl}   ${w.ledger.did}
+  индексатор 1      ${w.indexers[0]!.url}   ${w.indexers[0]!.ix.did}
+  индексатор 2      ${w.indexers[1]!.url}   ${w.indexers[1]!.ix.did}
+  магазин           ${w.shop.url}   ${w.shop.node.did}
+  магазин 2         ${w.shop2!.url}   ${w.shop2!.node.did}   (другой город, только у индексатора 1)
+  служба доставки   ${w.carrier.url}   ${w.carrier.node.did}
+  агент покупателя  ${rel(w.dir)}me   ${w.agent.did}   баланс ${w.rub(w.agent.did) / 100} ₽
+
+Попробуйте (в другом терминале):
+
+  cd ../aox-agent
+  bun run cli search --data ../aox-e2e/data/me --query examples/queries/paint-large.json
+  bun examples/commerce/buy.ts --data ../aox-e2e/data/me --ledger ${w.ledger.did}=${w.ledgerUrl} --query examples/queries/paint-large.json --quantity 1
+  bun run cli deals --data ../aox-e2e/data/me
+
+  # исполнение (id соглашения — из вывода buy):
+  cd ../aox-node
+  bun run cli escrow <id> --data ../aox-e2e/data/shop
+  bun run cli fact <id> picked --payload '{"amount": 149000}' --data ../aox-e2e/data/shop
+  bun run cli fact <id> handed_over --data ../aox-e2e/data/shop
+  bun run cli fact <id> delivered --data ../aox-e2e/data/carrier
+  cd ../aox-agent
+  bun run cli fact <id> received --data ../aox-e2e/data/me
+  bun run cli escrow <id> --data ../aox-e2e/data/me
+
+  # балансы:
+  cd ../aox-ledger && bun run cli balance ${w.shop.node.did} --data ../aox-e2e/data/ledger
+
+Остановка — Ctrl+C.
+`);
+
+if (process.env.AOX_DEMO_EXIT) { w.stop(); process.exit(0); }
+process.on('SIGINT', () => { w.stop(); console.log('\nостановлено'); process.exit(0); });

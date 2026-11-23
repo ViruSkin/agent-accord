@@ -1,0 +1,16 @@
+{
+  "name": "aox-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AOX end-to-end scenarios: all participants from sibling repositories",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "demo": "bun src/demo.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

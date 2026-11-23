@@ -1,0 +1,140 @@
+// «Мир» AOX: все участники из соседних репозиториев, поднятые в одном процессе.
+// Репозитории должны лежать рядом: ../aox-core, ../aox-accreditor, ../aox-verifier, ../aox-indexer, ../aox-node, ../aox-agent, ../aox-ledger.
+import { rmSync, readFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { HttpChannel, type Did, type Json } from '../../aox-core/src/index.ts';
+import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
+import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
+import { Verifier } from '../../aox-verifier/src/verifier.ts';
+import { startServer as verServe } from '../../aox-verifier/src/server.ts';
+import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
+import { Ledger, startServer as ledgerServe } from '../../aox-ledger/src/index.ts';
+import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
+import { publishCatalog, type ShopFile } from '../../aox-node/examples/shop/publish-catalog.ts';
+import { shopBehavior } from '../../aox-node/examples/shop/shop-service.ts';
+import { carrierBehavior, publishCard, type CarrierFile } from '../../aox-node/examples/carrier/carrier-service.ts';
+import type { PlanPolicy } from '../../aox-node/examples/commerce.ts';
+import { Agent } from '../../aox-agent/src/index.ts';
+
+export const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathname;
+const json = <T>(p: string) => JSON.parse(readFileSync(p, 'utf8')) as T;
+
+type Stoppable = { stop(force?: boolean): void; port: number | undefined };
+const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
+
+export interface WorldOptions {
+  dir: string;
+  /** Фиксированные порты (для ручной работы). По умолчанию — свободные. */
+  ports?: Partial<Record<'accreditor' | 'verifier' | 'ledger' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier', number>>;
+  /** Сроки оплаты (ускоренные для тестов). */
+  policy?: PlanPolicy;
+  ledgerTickMs?: number;
+  /** Второй индексатор и второй магазин (только у первого индексатора). */
+  second?: boolean;
+  /** Сколько денег выдать покупателю, в копейках. */
+  buyerFunds?: number;
+}
+
+export interface Org { node: Node; url: string; server: Stoppable }
+
+export interface World {
+  dir: string;
+  accreditor: Accreditor; accreditorUrl: string;
+  verifier: Verifier; verifierUrl: string;
+  ledger: Ledger; ledgerUrl: string;
+  indexers: { ix: Indexer; url: string }[];
+  shop: Org; shop2: Org | null; carrier: Org;
+  agent: Agent;
+  policy: PlanPolicy;
+  shopData: ShopFile; carrierData: CarrierFile;
+  /** Выдать паспорт: последняя заявка у верификатора одобряется. */
+  approveLast(): Promise<void>;
+  rub(did: Did): number;
+  stop(): void;
+}
+
+export async function startWorld(o: WorldOptions): Promise<World> {
+  rmSync(o.dir, { recursive: true, force: true });
+  mkdirSync(o.dir, { recursive: true });
+  const stops: Stoppable[] = [];
+  const P = o.ports ?? {};
+  const policy = o.policy ?? { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
+  const d = (n: string) => join(o.dir, n);
+
+  // аккредитор и верификатор
+  const accreditor = await Accreditor.init(d('accreditor'));
+  const as = accServe(accreditor, P.accreditor ?? 0); stops.push(as);
+  const verifier = await Verifier.init(d('verifier'));
+  const vs = verServe(verifier, P.verifier ?? 0); stops.push(vs);
+  await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Удостоверяющий центр №1', kinds: ['person', 'organization'], url: url(vs) });
+  await accreditor.approve(accreditor.applications()[0]!.id);
+  await verifier.refreshAccreditation();
+  const approveLast = async () => { await verifier.approve(verifier.applications().at(-1)!.id); };
+
+  // леджер
+  const ledger = await Ledger.init(d('ledger'));
+  const ls = ledgerServe(ledger, P.ledger ?? 0, '127.0.0.1', o.ledgerTickMs ?? 1000); stops.push(ls);
+
+  // индексаторы товаров
+  const schema = json<Json>(join(REPO('aox-indexer'), 'examples/goods-indexer/schema.json'));
+  const indexers: World['indexers'] = [];
+  for (const [i, port] of [[1, P.indexer], ...(o.second ? [[2, P.indexer2]] : [])] as [number, number | undefined][]) {
+    const ix = await Indexer.init(d(`indexer${i}`), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'] });
+    const s = ixServe(ix, port ?? 0, '127.0.0.1', 0); stops.push(s);
+    indexers.push({ ix, url: url(s) });
+  }
+
+  async function org(name: string, port: number | undefined, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<Org> {
+    const node = await Node.init(d(name));
+    const server = nodeServe(node, port ?? 0, '127.0.0.1', behaviorOf(node)); stops.push(server);
+    node.setConfig({ public_url: url(server) });
+    await node.applyCredential(verifier.did, url(vs), claims);
+    await approveLast();
+    await node.fetchCredential();
+    return { node, url: url(server), server };
+  }
+
+  // магазин — у всех индексаторов
+  const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
+  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, { ledgers: [ledger.did], policy }) }));
+  await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
+  await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
+  for (const x of indexers) { await shop.node.fetchSchemas(x.ix.did, x.url); await shop.node.register(x.ix.did, shopData.disclose); }
+
+  // второй магазин — другой город, дешевле, только у первого индексатора
+  let shop2: Org | null = null;
+  if (o.second) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const s2 = structuredClone(shopData) as any;
+    s2.organization_claims = { ...s2.organization_claims, legal_name: 'ООО «Второй-Пример»' };
+    s2.shop = { ...s2.shop, name: 'Второй-Пример' };
+    s2.locations = [{ code: 'st', name: 'Точка', kind: 'store', address: 'другой город', geo: { lat_e6: 59_930_000, lon_e6: 30_360_000 } }];
+    for (const l of s2.listings) for (const v of l.variants) { v.price.amount = Math.round(v.price.amount * 0.9); v.stock = [{ location: 'st', quantity: 100_000 }]; }
+    shop2 = await org('shop2', P.shop2, s2.organization_claims, n => ({ behavior: shopBehavior(n, { ledgers: [ledger.did], policy }) }));
+    await shop2.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
+    await publishCatalog(shop2.node, indexers[0]!.ix.did, 'goods', s2);
+    await shop2.node.register(indexers[0]!.ix.did, s2.disclose);
+  }
+
+  // служба доставки
+  const carrierData = json<CarrierFile>(join(REPO('aox-node'), 'examples/carrier/carrier.json'));
+  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, { ledgers: [ledger.did], policy }) }));
+  await carrier.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
+  await publishCard(carrier.node, indexers[0]!.ix.did, carrierData);
+  for (const x of indexers) { await carrier.node.fetchSchemas(x.ix.did, x.url); await carrier.node.register(x.ix.did, carrierData.disclose); }
+
+  // агент покупателя: паспорт человека, индексаторы, деньги
+  const agent = await Agent.init(d('me'));
+  await agent.applyCredential(verifier.did, url(vs), { name: 'Тест Тестов', birth_date: '1990-01-01' });
+  await approveLast();
+  await agent.fetchCredential();
+  for (const x of indexers) await agent.addIndexer(x.ix.did, x.url);
+  ledger.mint(agent.did, o.buyerFunds ?? 1_000_000, 'RUB');
+
+  return {
+    dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), ledger, ledgerUrl: url(ls),
+    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast,
+    rub: (did: Did) => ledger.balance(did, 'RUB'),
+    stop: () => { for (const s of stops) s.stop(true); },
+  };
+}

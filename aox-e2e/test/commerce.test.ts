@@ -1,0 +1,155 @@
+// Сквозные сценарии торговли: настоящий код всех репозиториев, общение по HTTP.
+import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { unseal, verifyAgreement, RT, type HashId, type Did } from '../../aox-core/src/index.ts';
+import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
+import { buy } from '../../aox-agent/examples/commerce/buy.ts';
+import { startWorld, REPO, type World } from '../src/world.ts';
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const q = (name: string) => JSON.parse(readFileSync(join(REPO('aox-agent'), `examples/queries/${name}.json`), 'utf8')) as QueryTemplate;
+const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
+const screws: QueryTemplate = { schema: 'goods', type: 'commerce.listing', filters: [{ path: 'sale_unit', op: 'eq', value: 'weight' }] };
+const policy = { confirm_ms: 800, handover_ms: 1500 };
+
+let w: World;
+const logs: string[] = [];
+const doBuy = (query: QueryTemplate, quantity: number, extra: Partial<Parameters<typeof buy>[1]> = {}) =>
+  buy(w.agent, { query, quantity, zone: order.zone, address: order.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, policy, log: s => logs.push(s), ...extra });
+
+beforeAll(async () => {
+  w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, ledgerTickMs: 100, second: true });
+});
+afterAll(() => w?.stop());
+
+describe('1. паспорта и регистрация', () => {
+  test('индексаторы приняли участников с паспортами организаций', () => {
+    const names = (i: number) => w.indexers[i]!.ix.participants().map(p => p.claims.legal_name).sort();
+    expect(names(0)).toEqual(['ООО «Второй-Пример»', 'ООО «Пример-Доставка»', 'ООО «Пример-Хозтовары»']);
+    expect(names(1)).toEqual(['ООО «Пример-Доставка»', 'ООО «Пример-Хозтовары»']);
+  });
+  test('у покупателя паспорт человека', () => {
+    expect(w.agent.credentialState()?.status).toBe('approved');
+    expect(w.agent.credentialState()?.disclosures?.map(d => d.name)).toContain('age_over_18');
+  });
+});
+
+describe('2. поиск', () => {
+  test('везде, с проверкой ответов; второй индексатор не знает второй магазин', async () => {
+    const { outcomes, hits } = await w.agent.searchEverywhere(q('paint-large'));
+    expect(outcomes.every(o => o.errors.length === 0)).toBe(true);
+    expect(new Set(hits.map(h => h.author)).size).toBe(2);
+    const cmp = Agent.compare(outcomes);
+    expect(cmp.length).toBe(1);
+    expect(cmp[0]!.indexer).toBe(w.indexers[1]!.ix.did);
+  });
+});
+
+describe('3. покупка', () => {
+  test('весовой товар: дешевле во втором магазине, но туда нет доставки — берётся первый; выплаты по факту', async () => {
+    const before = { me: w.rub(w.agent.did), shop: w.rub(w.shop.node.did), carrier: w.rub(w.carrier.node.did) };
+    const r = await doBuy(screws, 500);
+    expect(r.ok).toBe(true);
+    expect(logs.some(l => l.includes('нет доставки'))).toBe(true);
+    const id = r.agreementId as HashId;
+    const a = w.agent.deals.agreement(id)!;
+    expect(a.offer.roles.seller).toBe(w.shop.node.did);
+    expect(verifyAgreement(a).ok).toBe(true);
+
+    // адрес видит только перевозчик
+    const addr = (a.offer.terms as { address: never }).address;
+    await expect(unseal(addr, w.shop.node.keys)).rejects.toThrow();
+    expect(await unseal(addr, w.carrier.node.keys)).toEqual(order.address);
+
+    // магазин видит заблокированную оплату и исполняет
+    expect((await w.shop.node.escrow(id)).state).toBe('locked');
+    const goods = Math.ceil(42000 * 512 / 1000);   // 512 г по 420 ₽/кг
+    await w.shop.node.fact(id, 'picked', { amount: goods, weight_g: 512 });
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'picked_up');
+    await w.carrier.node.fact(id, 'delivered');
+    const e = await w.agent.deals.fact(id, 'received');
+    expect(e.state).toBe('settled');
+    const delivery = e.payouts.find(p => p.role === 'carrier')!.paid!;
+    expect(e.payouts.find(p => p.role === 'seller')!.paid).toBe(goods);
+    expect(w.rub(w.shop.node.did) - before.shop).toBe(goods);
+    expect(w.rub(w.carrier.node.did) - before.carrier).toBe(delivery);
+    expect(before.me - w.rub(w.agent.did)).toBe(goods + delivery);
+  });
+
+  test('покупатель молчит после «доставлено» — выплата по сроку', async () => {
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'delivered');
+    expect((await w.agent.deals.escrow(id)).state).toBe('locked');
+    await sleep(policy.confirm_ms + 400);
+    expect((await w.agent.deals.escrow(id)).state).toBe('settled');
+  });
+
+  test('спор — автоматической выплаты нет, средства ждут', async () => {
+    const r = await doBuy(q('warm-bulbs-near'), 2);
+    const id = r.agreementId as HashId;
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'delivered');
+    await w.agent.deals.fact(id, 'disputed', { reason: 'не тот товар' });
+    await sleep(policy.confirm_ms + 400);
+    const e = await w.agent.deals.escrow(id);
+    expect(e.state).toBe('locked');
+    expect(e.payouts.every(p => p.paid === null)).toBe(true);
+  });
+
+  test('магазин не передал заказ в срок — полный возврат', async () => {
+    const before = w.rub(w.agent.did);
+    const r = await doBuy(q('text-hose'), 1);
+    expect(w.rub(w.agent.did)).toBeLessThan(before);
+    await sleep(policy.handover_ms + 400);
+    expect((await w.agent.deals.escrow(r.agreementId as HashId)).state).toBe('refunded');
+    expect(w.rub(w.agent.did)).toBe(before);
+  });
+});
+
+describe('4. отказы', () => {
+  test('нет столько товара', async () => {
+    await expect(doBuy(q('paint-large'), 10_000)).rejects.toThrow(/нет варианта/);
+    expect(logs.some(l => l.includes('out_of_stock'))).toBe(true);
+  });
+  test('покупатель вне зоны доставки', async () => {
+    await expect(doBuy(q('paint-large'), 1, { zone: { lat_e6: 43_000_000, lon_e6: 131_900_000 } })).rejects.toThrow(/нет варианта/);
+  });
+  test('недоверенный леджер — стороны не соглашаются, деньги не тронуты', async () => {
+    const before = w.rub(w.agent.did);
+    const r = await doBuy(q('paint-large'), 1, { ledger: { did: w.agent.did, url: w.ledgerUrl } });
+    expect(r.ok).toBe(false);
+    expect(r.refusals!.map(x => x.reason).join()).toMatch(/доверенный леджер/);
+    expect(w.rub(w.agent.did)).toBe(before);
+  });
+  test('план оплаты не по правилам профиля — отказ', async () => {
+    const r = await doBuy(q('paint-large'), 1, { policy: { confirm_ms: 1, handover_ms: 999_999_999 } });
+    expect(r.ok).toBe(false);
+    expect(r.refusals!.map(x => x.reason).join()).toMatch(/план оплаты/);
+  });
+  test('не хватает денег — соглашение есть, но оплата не блокируется', async () => {
+    const poor = w.rub(w.agent.did);
+    w.ledger.transfer(w.agent.did, w.accreditor.did as Did, poor - 100, 'RUB');
+    await expect(doBuy(q('paint-large'), 1)).rejects.toThrow(/insufficient_funds/);
+    w.ledger.mint(w.agent.did, poor, 'RUB');
+  });
+});
+
+describe('5. отзыв паспорта', () => {
+  test('паспорт второго магазина отозван — он пропадает из поиска', async () => {
+    const shop2 = w.shop2!.node;
+    const cred = shop2.credentialState()!.credential!;
+    await w.verifier.revoke(cred.id, 'license_revoked');
+    expect((await w.indexers[0]!.ix.recheckCredentials()).revoked).toEqual([shop2.did]);
+    const { hits } = await w.agent.searchEverywhere(q('paint-large'));
+    expect(hits.some(h => h.author === shop2.did)).toBe(false);
+    // в публичном журнале верификатора — только номер паспорта
+    const pub = JSON.stringify(await w.verifier.log.list());
+    expect(pub).toContain(cred.id);
+    expect(pub).not.toContain(shop2.did);
+    expect((await w.verifier.log.list()).every(r => r.type === RT.credentialRevoke)).toBe(true);
+  });
+});
