@@ -21,7 +21,7 @@ function hasRuling(c: Cond): boolean {
 }
 
 export interface Ruling {
-  /** Сколько выплатить каждой роли (кроме самого арбитра — его плата берётся из соглашения). */
+  /** Сколько выплатить каждой роли и другие суммы из плана (например, indemnity — страховое возмещение); плата арбитру берётся из соглашения. */
   amounts: Record<string, number>;
   /** Чьи залоги удержать: проигравшая сторона оплачивает арбитра. */
   forfeit?: string[];
@@ -148,9 +148,12 @@ export class Arbiter {
     if (!d) throw new Error('нет такой сделки');
     if (this.case(id)?.status === 'ruled') throw new Error('решение по делу уже вынесено — оно окончательно');
     const plan = (d.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-    const allowed = new Set(plan?.payouts.map(p => p.to) ?? []);
+    // поля решения — те, из которых план берёт суммы (выплаты ролям, возмещение и т. п.)
+    const allowed = new Set<string>();
+    for (const p of plan?.payouts ?? []) for (const s of p.amount_from === undefined ? [] : Array.isArray(p.amount_from) ? p.amount_from : [p.amount_from])
+      if (s.fact === RULING_EVENT && s.by === ARBITER_ROLE) allowed.add(s.field);
     for (const [role, amount] of Object.entries(r.amounts)) {
-      if (!allowed.has(role)) throw new Error(`в плане оплаты нет выплаты роли ${role}`);
+      if (!allowed.has(role)) throw new Error(`в плане оплаты нет суммы «${role}» из решения`);
       if (!Number.isSafeInteger(amount) || amount < 0) throw new Error(`${role}: сумма — целое ≥ 0`);
     }
     if (r.forfeit?.some(x => !(x in d.agreement.offer.roles))) throw new Error('forfeit: роли из соглашения');
