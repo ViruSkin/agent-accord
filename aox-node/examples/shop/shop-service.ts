@@ -4,7 +4,7 @@ import { Node, startServer, type DealBehavior } from '../../src/index.ts';
 import { PROFILE, money, same, commercePlan, samePlan, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
 import type { Did, EscrowPlan } from 'aox-core';
 
-export interface ShopOptions { ledgers: Did[]; policy?: PlanPolicy }
+export interface ShopOptions { ledgers: Did[]; policy?: PlanPolicy; log?: (s: string) => void }
 
 const QUOTE_TTL_MS = 10 * 60_000;
 
@@ -90,6 +90,13 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       checkPlan(t, qt, opts);
     },
 
+    escrow(u) {
+      const c = u.change;
+      if (c.kind === 'opened') opts.log?.(`оплата по ${u.escrow.id} заблокирована (${u.escrow.locked} ${u.escrow.currency}) — можно собирать`);
+      if (c.kind === 'fact' && c.fact.role === 'buyer') opts.log?.(`покупатель: ${c.fact.event}`);
+      if (c.kind === 'payout' && c.to === node.did) opts.log?.(`выплачено нам: ${c.amount}`);
+    },
+
     async concluded(a) {
       const t = a.offer.terms as Body;
       for (const q of a.offer.quotes) if (q.issuer === node.did) holds.delete((q.terms as Body).hold as string);
@@ -113,6 +120,6 @@ if (import.meta.main) {
   const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string', multiple: true } } });
   if (!o.ledger?.length) { console.error('нужен --ledger <did> (доверенный леджер)'); process.exit(2); }
   const node = await Node.open(o.data ?? 'data/shop');
-  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { ledgers: o.ledger as Did[] }) });
+  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { ledgers: o.ledger as Did[], log: console.log }) });
   console.log(`магазин ${node.did} принимает котировки и предложения на http://${s.hostname}:${s.port}`);
 }

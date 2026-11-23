@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   signQuote, verifyOffer, acceptOffer, verifyAgreement, rolesOf, replyTo, AoxError,
   MT_QUOTE_REQUEST, MT_QUOTE, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
-  type Envelope, type MessageHandler, type Json, type Quote, type Offer, type Agreement, type KeyPair, type HashId,
+  type Envelope, type MessageHandler, type Json, type Quote, type Offer, type Agreement, type KeyPair, type HashId, type EscrowUpdate,
 } from 'aox-core';
 
 /** Поведение конкретного узла (магазина, службы доставки…). Отказ — бросить AoxError. */
@@ -15,6 +15,8 @@ export interface DealBehavior {
   accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }): Promise<void>;
   /** Соглашение заключено: все стороны подписали. */
   concluded?(agreement: Agreement): Promise<void>;
+  /** Изменение оплаты по сделке (блокировка, факт другой стороны, выплата) — в момент события. */
+  escrow?(update: EscrowUpdate): void | Promise<void>;
 }
 
 export type DealStatus = 'accepted' | 'concluded';

@@ -4,7 +4,7 @@ import { Node, startServer, type DealBehavior } from '../../src/index.ts';
 import { PROFILE, money, same, commercePlan, samePlan, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
 import type { EscrowPlan } from 'aox-core';
 
-export interface CarrierOptions { ledgers: Did[]; policy?: PlanPolicy }
+export interface CarrierOptions { ledgers: Did[]; policy?: PlanPolicy; log?: (s: string) => void }
 
 export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
 type Geo = { lat_e6: number; lon_e6: number };
@@ -31,6 +31,11 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       const price = card.base_price.amount + card.per_km.amount * km * (service === 'express' ? 2 : 1);
       const eta = Math.max(1, Math.ceil((service === 'express' ? 1 : 3) + km / card.speed_kmh));
       return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, address_required: data.address_required } };
+    },
+    escrow(u) {
+      const c = u.change;
+      if (c.kind === 'fact' && c.fact.event === 'handed_over') opts.log?.(`магазин передал заказ ${u.escrow.id} — можно забирать`);
+      if (c.kind === 'payout' && c.to === node.did) opts.log?.(`выплачено нам: ${c.amount}`);
     },
     async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
       if (!ctx.roles.includes('carrier')) throw new AoxError('forbidden', 'в этом соглашении мы должны быть перевозчиком');
@@ -60,6 +65,6 @@ if (import.meta.main) {
   if (!o.ledger?.length) { console.error('нужен --ledger <did> (доверенный леджер)'); process.exit(2); }
   const node = await Node.open(o.data ?? 'data/carrier');
   const data = JSON.parse(readFileSync(o.file ?? new URL('./carrier.json', import.meta.url).pathname, 'utf8')) as CarrierFile;
-  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { ledgers: o.ledger as Did[] }) });
+  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { ledgers: o.ledger as Did[], log: console.log }) });
   console.log(`служба доставки ${node.did} на http://${s.hostname}:${s.port}`);
 }

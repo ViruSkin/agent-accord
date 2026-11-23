@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, signFact, submitFact, escrowStatus, rolesOf,
-  type EscrowPlan, type EscrowView, type HashId, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT, recordId,
+  type EscrowPlan, type EscrowView, type HashId, watchEscrows, type EscrowUpdate, type StreamSubscription, MT_INDEXER_SYNC, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
 } from 'aox-core';
@@ -34,6 +34,8 @@ export type ChannelFactory = (url: string) => Channel;
 const fileOf = (did: Did) => did.slice('did:key:'.length);
 
 export class Node {
+  private ledgerSubs = new Map<Did, StreamSubscription>();
+  private escrowListeners = new Set<(u: EscrowUpdate) => void>();
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {}
 
   static paths(dir: string) {
@@ -176,6 +178,28 @@ export class Node {
 
   // ---------- сообщения ----------
 
+  /** Изменения оплаты по нашим сделкам — в момент, когда они произошли в леджере. */
+  onEscrow(fn: (u: EscrowUpdate) => void): () => void { this.escrowListeners.add(fn); return () => this.escrowListeners.delete(fn); }
+
+  /** Подписаться на леджер (один раз на леджер). Изменения по нашим сделкам приходят сразу. */
+  async watchLedger(ledger: Did, url: string): Promise<void> {
+    if (this.ledgerSubs.has(ledger)) return;
+    const sub = watchEscrows(url, this.keys, ledger, u => { for (const fn of this.escrowListeners) { try { fn(u); } catch { /* */ } } },
+      { onClose: () => this.ledgerSubs.delete(ledger), onError: () => this.ledgerSubs.delete(ledger) });
+    this.ledgerSubs.set(ledger, sub);
+    await sub.ready;
+  }
+
+  /** Подписаться на леджеры всех заключённых сделок (например, после перезапуска узла). */
+  async watchLedgersOfDeals(): Promise<void> {
+    for (const d of this.deals().deals()) {
+      const plan = (d.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+      if (d.status === 'concluded' && plan?.ledger_url) await this.watchLedger(plan.ledger, plan.ledger_url).catch(() => {});
+    }
+  }
+
+  stopWatching(): void { for (const s of this.ledgerSubs.values()) s.close(); this.ledgerSubs.clear(); }
+
   /** Сообщить леджеру факт исполнения по заключённому соглашению. */
   async fact(agreementId: HashId, event: string, data: Json = null, role?: string): Promise<EscrowView> {
     const d = this.deals().deal(agreementId);
@@ -198,7 +222,15 @@ export class Node {
   }
 
   /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
-  deals(behavior: DealBehavior = {}): Deals { return new Deals(this.dir, this.keys, behavior); }
+  deals(behavior: DealBehavior = {}): Deals {
+    // после заключения — подписка на леджер из плана оплаты, чтобы узнавать об оплате и фактах сразу
+    const withWatch: DealBehavior = { ...behavior, concluded: async a => {
+      const plan = (a.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+      if (plan?.ledger_url) await this.watchLedger(plan.ledger, plan.ledger_url).catch(() => {});
+      if (behavior.concluded) await behavior.concluded(a);
+    } };
+    return new Deals(this.dir, this.keys, withWatch);
+  }
 
   handlers(behavior?: DealBehavior): Record<string, MessageHandler> {
     // В v0 узел отдаёт журнал целиком; закрытые данные сделок хранятся не в журнале, а в data/agreements (spec 02, 04).

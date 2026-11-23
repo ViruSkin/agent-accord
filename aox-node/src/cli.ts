@@ -49,7 +49,13 @@ try {
       for (const ix of n.indexers()) console.log(`индексатор ${ix.did} (${ix.url}): схемы ${ix.schemas.map(s => s.name + ' v' + s.version).join(', ')}; ${ix.registered_at ? 'зарегистрирован, дочитано до seq ' + ix.last_receipt?.seq : 'не зарегистрирован'}`);
       break;
     }
-    case 'serve': { const n = await Node.open(dir); const s = startServer(n, Number(o.port ?? 7400), o.host ?? '127.0.0.1'); console.log(`узел ${n.did} слушает http://${s.hostname}:${s.port}`); break; }
+    case 'serve': {
+      const n = await Node.open(dir);
+      const s = startServer(n, Number(o.port ?? 7400), o.host ?? '127.0.0.1');
+      n.onEscrow(u => console.log(`${new Date().toISOString()}  ${u.escrow?.id ?? ''}  ${u.change.kind === 'fact' ? 'факт «' + u.change.fact.event + '» от ' + u.change.fact.role : u.change.kind}`));
+      console.log(`узел ${n.did} слушает http://${s.hostname}:${s.port}`);
+      break;
+    }
     case 'credential-apply': {
       const [did, url] = pair(need(o.verifier, '--verifier <did>=<url>'));
       const s = await (await Node.open(dir)).applyCredential(did, url, json(need(o.claims, '--claims')) as Record<string, Json>);
