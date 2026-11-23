@@ -13,7 +13,7 @@ const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce
 const gw = await Gateway.init(dir + 'gateway', { zone: order.zone, address: order.address });
 w.ledger.mint(gw.did, 1_000_000, 'RUB');
 const ledger = { did: w.ledger.did, url: w.ledgerUrl };
-const gs = await startGateway(gw, { port: 7700, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiter: { did: w.arbiter.did, url: w.arbiterUrl } }) });
+const gs = await startGateway(gw, { port: 7700, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })) } }) });
 const rel = (p: string) => p.replace(new URL('../../', import.meta.url).pathname, '../');
 
 console.log(`

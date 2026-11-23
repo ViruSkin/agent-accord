@@ -27,7 +27,7 @@ beforeAll(async () => {
   gw = await Gateway.init(new URL('../.test-data/gateway/gw/', import.meta.url).pathname, { zone: order.zone, address: order.address });
   w.ledger.mint(gw.did, 500_000, 'RUB');
   const ledger = { did: w.ledger.did, url: w.ledgerUrl };
-  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiter: { did: w.arbiter.did, url: w.arbiterUrl }, policy }) });
+  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })) }, policy }) });
   // клиент последней версии протокола (2026-07-28)
   mcp = new Client({ name: 'test-ai', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
   await mcp.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl)));
@@ -99,7 +99,9 @@ describe('ИИ-агент через MCP', () => {
     const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', text: 'лампа' });
     const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 2 });
-    expect(prep.summary.arbiter).toBe(w.arbiter.did);
+    const arb = w.arbiters.find(x => x.a.did === prep.summary.arbiter)!;
+    expect(arb).toBeDefined();
+    expect(prep.summary.arbiter_fee_if_dispute.amount).toBe(w.arbiterFee);
     const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'yes');
     await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
     const done = await waitFor(e => e.kind === 'action.done' && e.data.id === prep.confirmation);
@@ -108,8 +110,9 @@ describe('ИИ-агент через MCP', () => {
     await w.carrier.node.fact(id, 'delivered');
     const d = await call('commerce_dispute', { agreement: id, reason: 'пришли лампы не той цветовой температуры' });
     expect(d.case).toBe('open');
-    expect(w.arbiter.case(id)?.statement).toContain('цветовой');
-    await w.arbiter.rule(id, { amounts: { carrier: 1 }, reason: 'товар не тот — магазину ничего, доставке 1 коп.' });
+    expect(d.deposit).toBe(w.arbiterFee);                              // шлюз внёс залог — плату арбитру
+    expect(arb.a.case(id)?.statement).toContain('цветовой');
+    await arb.a.rule(id, { amounts: { carrier: 1 }, forfeit: ['seller'], reason: 'товар не тот — магазину ничего, доставке 1 коп.' });
     const ruling = await waitFor(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.fact.event === 'ruling');
     expect(ruling.data.change.fact.data.reason).toContain('не тот');
     const closed = await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);

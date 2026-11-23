@@ -16,7 +16,7 @@ const policy = { confirm_ms: 800, handover_ms: 1500 };
 let w: World;
 const logs: string[] = [];
 const doBuy = (query: QueryTemplate, quantity: number, extra: Partial<Parameters<typeof buy>[1]> = {}) =>
-  buy(w.agent, { query, quantity, zone: order.zone, address: order.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, arbiter: { did: w.arbiter.did, url: w.arbiterUrl }, policy, log: s => logs.push(s), ...extra });
+  buy(w.agent, { query, quantity, zone: order.zone, address: order.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, arbiters: { trusted: w.arbiters.map(x => ({ did: x.a.did, url: x.url })) }, policy, log: s => logs.push(s), ...extra });
 
 /** Все изменения по сделкам покупателя приходят по подписке на леджер. */
 const agentHub = new Set<(u: EscrowUpdate) => void>();
@@ -152,42 +152,81 @@ describe('3. покупка', () => {
 });
 
 describe('3б. арбитр', () => {
-  test('спор → заявление и доказательства → решение арбитра → леджер выплачивает по решению сразу', async () => {
+  const arbiterOf = (id: HashId) => { const d = w.agent.deals.agreement(id)!.offer.roles.arbiter; return w.arbiters.find(x => x.a.did === d) ?? null; };
+
+  test('арбитр выбран жребием из общих для всех сторон; его плата — в соглашении', async () => {
+    const { pickArbiter } = await import('../../aox-core/src/index.ts');
     const r = await doBuy(q('paint-large'), 1);
+    const a = w.agent.deals.agreement(r.agreementId as HashId)!;
+    const t = a.offer.terms as { seller_quote: string; carrier_quote: string; payment: { payouts: { to: string; cap: number }[] } };
+    expect(a.offer.roles.arbiter).toBe(pickArbiter(w.arbiters.map(x => x.a.did), `${t.seller_quote}|${t.carrier_quote}`)!);
+    expect(t.payment.payouts.find(p => p.to === 'arbiter')!.cap).toBe(w.arbiterFee);
+    // без спора плата арбитру отменяется — покупатель платит только за товар и доставку
     const id = r.agreementId as HashId;
-    const a = w.agent.deals.agreement(id)!;
-    expect(a.offer.roles.arbiter).toBe(w.arbiter.did);
-    expect(verifyAgreement(a).ok && verifyAgreement(a)).toBeTruthy();
+    const before = w.rub(w.agent.did);
     await w.shop.node.fact(id, 'handed_over');
-    await w.carrier.node.fact(id, 'delivered');
-    // покупатель: спор в леджер и заявление арбитру
-    const { openDispute, sendEvidence, HttpChannel } = await import('../../aox-core/src/index.ts');
-    await w.agent.deals.fact(id, 'disputed', { reason: 'одна банка помята' });
-    const opened = await openDispute(new HttpChannel(w.arbiterUrl), w.agent.keys, w.arbiter.did, id, 'одна банка помята, краска частично вытекла');
-    expect(opened.status).toBe('open');
-    // магазин отвечает арбитру
-    const c = await sendEvidence(new HttpChannel(w.arbiterUrl), w.shop.node.keys, w.arbiter.did, id, 'упаковали по правилам, повреждение при доставке');
-    expect(c.evidence.length).toBe(1);
-    // посторонний к делу не допущен
-    const stranger = (await import('../../aox-core/src/index.ts')).generateKeyPair();
-    await expect(sendEvidence(new HttpChannel(w.arbiterUrl), stranger, w.arbiter.did, id, 'x')).rejects.toThrow(/не сторона/);
-    // решение: магазину 1000 ₽, доставке 0, остаток (с ценой доставки) — покупателю
-    const before = w.rub(w.agent.did), shopBefore = w.rub(w.shop.node.did);
-    const closed = when(onAgent, u => u.escrow?.id === id && u.change.kind === 'closed');
-    const view = await w.arbiter.rule(id, { amounts: { seller: 100000 }, reason: 'повреждение при доставке; магазину — частично' });
-    expect(view.state).toBe('settled');
-    expect((await closed).escrow.state).toBe('settled');          // покупатель узнал сразу
-    expect(w.rub(w.shop.node.did) - shopBefore).toBe(100000);
-    expect(w.rub(w.agent.did) - before).toBe(view.locked - 100000);
-    expect(w.arbiter.case(id)?.status).toBe('ruled');
-    await expect(w.arbiter.rule(id, { amounts: { seller: 1 }, reason: 'снова' })).rejects.toThrow();
+    const e = await w.agent.deals.fact(id, 'received');
+    expect(e.state).toBe('settled');
+    expect(e.payouts.find(p => p.role === 'arbiter')!.cancelled).toBe(true);
+    expect(w.rub(w.agent.did)).toBe(before);
   });
 
-  test('арбитр не из списка доверенных — магазин и доставка не соглашаются', async () => {
-    const fake = (await import('../../aox-core/src/index.ts')).generateKeyPair();
-    const r = await doBuy(q('paint-large'), 1, { arbiter: { did: fake.did, url: w.arbiterUrl } });
-    expect(r.ok).toBe(false);
-    expect(r.refusals!.map(x => x.reason).join()).toMatch(/доверенных|арбитр/);
+  test('спор: залоги сторон → доказательства → решение; проигравший платит арбитру, залог победителя возвращается', async () => {
+    const { openDispute, sendEvidence, HttpChannel, generateKeyPair } = await import('../../aox-core/src/index.ts');
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    const arb = arbiterOf(id)!;
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'delivered');
+    w.ledger.mint(w.shop.node.did, w.arbiterFee, 'RUB');
+    const b0 = w.rub(w.agent.did), s0 = w.rub(w.shop.node.did), c0 = w.rub(w.carrier.node.did), a0 = w.rub(arb.a.did);
+    // покупатель: спор, залог (плата арбитру), заявление
+    await w.agent.deals.fact(id, 'disputed', { reason: 'одна банка помята' });
+    await w.agent.deals.deposit(id, w.arbiterFee);
+    expect((await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'одна банка помята, краска вытекла')).status).toBe('open');
+    // магазин оспаривает: тоже вносит залог и объясняет
+    await w.shop.node.deposit(id, w.arbiterFee);
+    expect((await sendEvidence(new HttpChannel(arb.url), w.shop.node.keys, arb.a.did, id, 'упаковали по правилам')).evidence.length).toBe(1);
+    await expect(sendEvidence(new HttpChannel(arb.url), generateKeyPair(), arb.a.did, id, 'x')).rejects.toThrow(/не сторона/);
+    // решение: прав покупатель — магазину 0, доставке полностью; залог магазина удержан (он платит арбитру)
+    const closed = when(onAgent, u => u.escrow?.id === id && u.change.kind === 'closed');
+    const v = await arb.a.rule(id, { amounts: { carrier: 24000 }, forfeit: ['seller'], reason: 'брак упаковки магазина' });
+    expect(v.state).toBe('settled');
+    expect((await closed).escrow.state).toBe('settled');
+    expect(w.rub(arb.a.did) - a0).toBe(w.arbiterFee);               // арбитр получил плату
+    expect(w.rub(w.shop.node.did) - s0).toBe(-w.arbiterFee);         // магазин: 0 за товар и потерял залог
+    expect(w.rub(w.carrier.node.did) - c0).toBe(24000);
+    expect(w.rub(w.agent.did) - b0).toBe(v.locked - 24000);        // вернулось всё, кроме доставки; свой залог — тоже
+    await expect(arb.a.rule(id, { amounts: {}, reason: 'снова' })).rejects.toThrow(/окончательно/);
+  });
+
+  test('общего арбитра нет: сделка без арбитра, если никто не требует; спор — только мировым исходом', async () => {
+    const { generateKeyPair } = await import('../../aox-core/src/index.ts');
+    const stranger = generateKeyPair();
+    const r = await doBuy(q('paint-large'), 1, { arbiters: { trusted: [{ did: stranger.did, url: w.arbiters[0]!.url }] } });
+    expect(r.ok).toBe(true);
+    const id = r.agreementId as HashId;
+    expect(w.agent.deals.agreement(id)!.offer.roles.arbiter).toBeUndefined();
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'delivered');
+    await w.agent.deals.fact(id, 'disputed', { reason: 'не тот оттенок' });
+    // мировой исход: все трое подписали одно и то же
+    const s0 = w.rub(w.shop.node.did);
+    await w.agent.deals.fact(id, 'settlement', { seller: 100000, carrier: 24000 });
+    await w.shop.node.fact(id, 'settlement', { seller: 100000, carrier: 24000 });
+    const closed = when(onAgent, u => u.escrow?.id === id && u.change.kind === 'closed');
+    await w.carrier.node.fact(id, 'settlement', { seller: 100000, carrier: 24000 });
+    expect((await closed).escrow.state).toBe('settled');
+    expect(w.rub(w.shop.node.did) - s0).toBe(100000);
+  });
+
+  test('магазин требует арбитра, а общего нет — покупка не состоится', async () => {
+    const { generateKeyPair } = await import('../../aox-core/src/index.ts');
+    w.shopArbiterPolicy.require_arbiter = true;
+    try {
+      await expect(doBuy(q('paint-large'), 1, { arbiters: { trusted: [{ did: generateKeyPair().did, url: w.arbiters[0]!.url }] } })).rejects.toThrow(/нет варианта/);
+      expect(logs.some(l => l.includes('общего арбитра'))).toBe(true);
+    } finally { w.shopArbiterPolicy.require_arbiter = false; }
   });
 });
 

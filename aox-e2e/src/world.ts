@@ -26,7 +26,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 export interface WorldOptions {
   dir: string;
   /** Фиксированные порты (для ручной работы). По умолчанию — свободные. */
-  ports?: Partial<Record<'accreditor' | 'verifier' | 'ledger' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier' | 'arbiter', number>>;
+  ports?: Partial<Record<'accreditor' | 'verifier' | 'ledger' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier' | 'arbiter' | 'arbiter2', number>>;
   /** Сроки оплаты (ускоренные для тестов). */
   policy?: PlanPolicy;
   /** Второй индексатор и второй магазин (только у первого индексатора). */
@@ -44,7 +44,13 @@ export interface World {
   ledger: Ledger; ledgerUrl: string;
   indexers: { ix: Indexer; url: string }[];
   shop: Org; shop2: Org | null; carrier: Org;
-  arbiter: Arbiter; arbiterUrl: string;
+  /** Два арбитра, которым доверяют все: конкретный выбирается жребием. */
+  arbiters: { a: Arbiter; url: string }[];
+  /** Плата арбитра за дело (в минимальных единицах). */
+  arbiterFee: number;
+  /** Правила магазина и доставки об арбитрах — можно менять на ходу в тестах. */
+  shopArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
+  carrierArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
   agent: Agent;
   policy: PlanPolicy;
   shopData: ShopFile; carrierData: CarrierFile;
@@ -78,10 +84,18 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const ls = ledgerServe(ledger, P.ledger ?? 0); stops.push(ls);
 
   // арбитр: тоже организация с паспортом
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский арбитр №1' });
-  const ars = arbiterServe(arbiter, P.arbiter ?? 0); stops.push(ars);
-  arbiter.node.setConfig({ public_url: url(ars) });
-  const arbiters = [arbiter.did];
+  const arbiterFee = 30000;
+  const arbitersList: { a: Arbiter; url: string }[] = [];
+  for (const [i, port] of [[1, P.arbiter], [2, P.arbiter2]] as [number, number | undefined][]) {
+    const a = await Arbiter.init(d(`arbiter${i}`), { name: `Третейский арбитр №${i}`, fee: { amount: arbiterFee, currency: 'RUB' } });
+    const s = arbiterServe(a, port ?? 0); stops.push(s);
+    a.node.setConfig({ public_url: url(s) });
+    arbitersList.push({ a, url: url(s) });
+  }
+  const arbiters = arbitersList.map(x => x.a.did);
+  // объекты правил передаются по ссылке: тесты могут переключать require_arbiter
+  const shopArbiterPolicy = { arbiters, require_arbiter: false };
+  const carrierArbiterPolicy = { arbiters, require_arbiter: false };
 
   // индексаторы товаров
   const schema = json<Json>(join(REPO('aox-indexer'), 'examples/goods-indexer/schema.json'));
@@ -105,7 +119,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   // магазин — у всех индексаторов
   const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
-  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, { ledgers: [ledger.did], arbiters, policy }) }));
+  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { ledgers: [ledger.did], policy })) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
   for (const x of indexers) { await shop.node.fetchSchemas(x.ix.did, x.url); await shop.node.register(x.ix.did, shopData.disclose); }
@@ -119,7 +133,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     s2.shop = { ...s2.shop, name: 'Второй-Пример' };
     s2.locations = [{ code: 'st', name: 'Точка', kind: 'store', address: 'другой город', geo: { lat_e6: 59_930_000, lon_e6: 30_360_000 } }];
     for (const l of s2.listings) for (const v of l.variants) { v.price.amount = Math.round(v.price.amount * 0.9); v.stock = [{ location: 'st', quantity: 100_000 }]; }
-    shop2 = await org('shop2', P.shop2, s2.organization_claims, n => ({ behavior: shopBehavior(n, { ledgers: [ledger.did], arbiters, policy }) }));
+    shop2 = await org('shop2', P.shop2, s2.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { ledgers: [ledger.did], policy })) }));
     await shop2.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
     await publishCatalog(shop2.node, indexers[0]!.ix.did, 'goods', s2);
     await shop2.node.register(indexers[0]!.ix.did, s2.disclose);
@@ -127,7 +141,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   // служба доставки
   const carrierData = json<CarrierFile>(join(REPO('aox-node'), 'examples/carrier/carrier.json'));
-  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, { ledgers: [ledger.did], arbiters, policy }) }));
+  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { ledgers: [ledger.did], policy })) }));
   await carrier.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCard(carrier.node, indexers[0]!.ix.did, carrierData);
   for (const x of indexers) { await carrier.node.fetchSchemas(x.ix.did, x.url); await carrier.node.register(x.ix.did, carrierData.disclose); }
@@ -143,7 +157,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   return {
     dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), ledger, ledgerUrl: url(ls),
-    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiter, arbiterUrl: url(ars),
+    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterFee, shopArbiterPolicy, carrierArbiterPolicy,
     rub: (did: Did) => ledger.balance(did, 'RUB'),
     stop: () => { for (const s of stops) s.stop(true); },
   };
