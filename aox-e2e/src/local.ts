@@ -152,6 +152,15 @@ try {
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
+  // для наблюдателя (AOX_TAP_DIR): кто есть кто — по did из ключей участников
+  if (process.env.AOX_TAP_DIR) {
+    const reg = (id: string, role: string, name: string, port: number) => ({ id, role, name, did: did(id), url: url(port) });
+    writeFileSync(join(process.env.AOX_TAP_DIR, 'registry.json'), JSON.stringify({ participants: [
+      reg('accreditor', 'accreditor', 'Аккредитор', P.accreditor), reg('verifier', 'verifier', 'Верификатор', P.verifier), reg('indexer', 'indexer', 'Индексатор', P.indexer),
+      reg('shop', 'shop', 'Магазин', P.shop), reg('carrier', 'carrier', 'Доставка', P.carrier), reg('ledger', 'ledger', 'Леджер', P.ledger),
+      reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
+    ] }));
+  }
   const aiKey = keyFile();
   console.log(`
 Локальная сеть AOX поднята: каждый участник — свой процесс (PID в aox/.pids/local.pids, журналы в aox-e2e/local-data/logs).
