@@ -23,8 +23,10 @@ export interface PurchaseQuote {
   arbiterQuotes: Quote[];
   /** Наш потолок платы арбитру. */
   arbiterFeeCap: ArbiterFeeCap;
+  /** Страховщик груза, которого назвал магазин, и его котировка. Покупатель за страховку не платит. null — без страховки. */
+  insurance: { did: Did; url: string; quote: Quote } | null;
   /** Для показа человеку: что, сколько, откуда, доставка, итог. */
-  summary: { title: string; sku: string; quantity: number; ship_from: string; goods_max: Money; delivery: Money; total_max: Money; eta_hours: number; reserved_until: string; arbiter: Did | null; arbiter_fee: Money | null };
+  summary: { title: string; sku: string; quantity: number; ship_from: string; goods_max: Money; delivery: Money; total_max: Money; eta_hours: number; reserved_until: string; arbiter: Did | null; arbiter_fee: Money | null; insured: { insurer: Did; coverage: Money } | null };
 }
 
 const variantPrice = (h: Hit, i: number) => ((h.record.body as Body).variants as unknown as { price: Money }[])[i]!.price.amount;
@@ -89,13 +91,23 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   }
   const arbiterFee = arbiter ? (arbiter.quote.terms as Body).fee as unknown as Money : null;
   if (arbiterFee && arbiterFee.currency !== goods.currency) throw new Error('у арбитра другая валюта');
+  // страховка груза: страховщика назвал магазин; возможна только при арбитре — возмещение по его решению
+  const choice = st.insurance as unknown as { insurer: Did; url: string; premium_cap: ArbiterFeeCap } | undefined;
+  let insurance: PurchaseQuote['insurance'] = null;
+  if (choice && arbiter) {
+    const iq = await agent.deals.requestQuote(choice.insurer, choice.url, { profile: PROFILE, coverage: goods as unknown as Json, insured: hit.author });
+    const prem = ((iq.terms as Body).premium as unknown as Money).amount;
+    if (!withinCap(prem, goods.amount, choice.premium_cap)) throw new Error('взнос страховщику выше потолка магазина');
+    insurance = { did: choice.insurer, url: choice.url, quote: iq };
+    log(`груз застрахован магазином: покрытие ${goods.amount / 100} ${goods.currency}`);
+  }
   return {
     seller: { did: hit.author, url: hit.url, quote: sq },
     carrier: { did: c.author, url: c.url!, quote: cq },
-    arbiter, arbiterPool: mine, arbiterQuotes, arbiterFeeCap: myCap,
+    arbiter, arbiterPool: mine, arbiterQuotes, arbiterFeeCap: myCap, insurance,
     summary: { title: String(lb.title), sku: variant.sku, quantity: input.quantity, ship_from: String(from.name), goods_max: goods, delivery,
       total_max: { amount: goods.amount + delivery.amount, currency: goods.currency }, eta_hours: ct.eta_hours as number, reserved_until: String(st.reserved_until),
-      arbiter: arbiter?.did ?? null, arbiter_fee: arbiterFee },
+      arbiter: arbiter?.did ?? null, arbiter_fee: arbiterFee, insured: insurance ? { insurer: insurance.did, coverage: goods } : null },
   };
 }
 
@@ -114,11 +126,12 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
     arbiter_quotes: pq.arbiterQuotes as unknown as Json,
     arbiter_fee_cap: pq.arbiterFeeCap as unknown as Json,
     ...(pq.arbiter ? { arbiter_url: pq.arbiter.url } : {}),
-    payment: commercePlan({ ledger: input.ledger.did, ledger_url: input.ledger.url, currency: pq.summary.goods_max.currency, goods_max: pq.summary.goods_max.amount, delivery: pq.summary.delivery.amount, arbiter_fee: pq.summary.arbiter_fee?.amount ?? null, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
+    payment: commercePlan({ ledger: input.ledger.did, ledger_url: input.ledger.url, currency: pq.summary.goods_max.currency, goods_max: pq.summary.goods_max.amount, delivery: pq.summary.delivery.amount, arbiter_fee: pq.summary.arbiter_fee?.amount ?? null,
+      insurance: pq.insurance ? { premium: ((pq.insurance.quote.terms as Body).premium as unknown as Money).amount, coverage: pq.summary.goods_max.amount } : null, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
   };
-  const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, carrier: pq.carrier.did, ...(pq.arbiter ? { arbiter: pq.arbiter.did } : {}) };
-  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.arbiter ? [pq.arbiter.quote] : [])],
-    urls: { [pq.seller.did]: pq.seller.url, [pq.carrier.did]: pq.carrier.url, ...(pq.arbiter ? { [pq.arbiter.did]: pq.arbiter.url } : {}) } });
+  const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, carrier: pq.carrier.did, ...(pq.arbiter ? { arbiter: pq.arbiter.did } : {}), ...(pq.insurance ? { insurer: pq.insurance.did } : {}) };
+  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.arbiter ? [pq.arbiter.quote] : []), ...(pq.insurance ? [pq.insurance.quote] : [])],
+    urls: { [pq.seller.did]: pq.seller.url, [pq.carrier.did]: pq.carrier.url, ...(pq.arbiter ? { [pq.arbiter.did]: pq.arbiter.url } : {}), ...(pq.insurance ? { [pq.insurance.did]: pq.insurance.url } : {}) } });
   if (!r.ok) return { ok: false as const, refusals: r.refusals };
   log(`соглашение заключено: ${r.id}`);
   if (input.fund === false) return { ok: true as const, agreementId: r.id };
@@ -162,7 +175,7 @@ export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
   if (!pq) throw new Error('нет варианта с доставкой до вашей зоны');
   const s = pq.summary;
   log(`выбрано: ${s.title} (${s.sku}); товар до ${s.goods_max.amount / 100} ₽ из «${s.ship_from}», резерв до ${s.reserved_until}; доставка ${s.delivery.amount / 100} ₽, около ${s.eta_hours} ч`);
-  const summary: Body = { item: s.title, sku: s.sku, quantity: s.quantity, goods_max_total: s.goods_max as unknown as Json, delivery: s.delivery as unknown as Json, total_max: s.total_max as unknown as Json, eta_hours: s.eta_hours, arbiter: s.arbiter, arbiter_fee: s.arbiter_fee as unknown as Json };
+  const summary: Body = { item: s.title, sku: s.sku, quantity: s.quantity, goods_max_total: s.goods_max as unknown as Json, delivery: s.delivery as unknown as Json, total_max: s.total_max as unknown as Json, eta_hours: s.eta_hours, arbiter: s.arbiter, arbiter_fee: s.arbiter_fee as unknown as Json, insured: s.insured as unknown as Json };
   const r = await executePurchase(agent, pq, { address: input.address, zone: input.zone, ledger: input.ledger, ...(input.policy ? { policy: input.policy } : {}), ...(input.fund === false ? { fund: false } : {}), log });
   if (!r.ok) return { ok: false, summary, refusals: r.refusals };
   return { ok: true, agreementId: r.agreementId, summary, ...(r.escrow ? { escrow: r.escrow } : {}) };

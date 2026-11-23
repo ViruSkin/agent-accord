@@ -11,12 +11,20 @@ export interface PlanPolicy {
 export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
 
 /**
+ * Страхование груза магазина (только при арбитре): взнос страховщику — из залога магазина, когда
+ * сделка закрыта; возмещение магазину — из депозита страховщика, только по решению арбитра (поле
+ * indemnity). Покупатель за страховку не платит и ничего не теряет.
+ */
+export interface Insurance { premium: number; coverage: number }
+
+/**
  * arbiter_fee — плата арбитру из его котировки; null — сделка без арбитра. При арбитре магазин и доставка
  * вносят залог-гарантию в размере платы: если проиграют спор, из него платят арбитру.
  * Пути выплат: «получил»; срок после «доставлено» без спора; мировой исход (все стороны подписали
  * одинаковый settlement); решение арбитра (если он есть).
+ * В refund_all — ещё и залоги к сроку передачи: магазина (плата арбитру + взнос), доставки, страховщика (покрытие).
  */
-export function commercePlan(p: { ledger: Did; ledger_url: string; currency: string; goods_max: number; delivery: number; arbiter_fee: number | null; policy?: PlanPolicy }): EscrowPlan {
+export function commercePlan(p: { ledger: Did; ledger_url: string; currency: string; goods_max: number; delivery: number; arbiter_fee: number | null; insurance?: Insurance | null; policy?: PlanPolicy }): EscrowPlan {
   const pol = p.policy ?? DEFAULT_POLICY;
   const withArbiter = p.arbiter_fee !== null;
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
@@ -35,6 +43,12 @@ export function commercePlan(p: { ledger: Did; ledger_url: string; currency: str
   // плата арбитру — из залогов (вносит открывший спор), только по решению; без спора или при мировом исходе отменяется
   if (withArbiter) payouts.push({ to: 'arbiter', cap: p.arbiter_fee!, amount_from: { fact: 'ruling', by: 'arbiter', field: 'arbiter' }, release: ruling,
     cancel: { any: [{ fact: 'received', by: 'buyer' }, quietly, settled] }, from_deposits: true });
+  const ins = withArbiter ? p.insurance ?? null : null;
+  if (ins) {
+    payouts.push({ to: 'insurer', cap: ins.premium, release, from_deposit: 'seller' });
+    payouts.push({ to: 'seller', cap: ins.coverage, amount_from: { fact: 'ruling', by: 'arbiter', field: 'indemnity' }, release: ruling,
+      cancel: { any: [{ fact: 'received', by: 'buyer' }, quietly, settled] }, from_deposit: 'insurer' });
+  }
   return {
     mode: 'escrow', ledger: p.ledger, ledger_url: p.ledger_url, payer: 'buyer', currency: p.currency, payouts,
     dispute_event: 'disputed', settlement_event: 'settlement',
@@ -42,7 +56,8 @@ export function commercePlan(p: { ledger: Did; ledger_url: string; currency: str
     // не внесли залог-гарантию в размере платы арбитру
     refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { any: [
       { not: { fact: 'handed_over', by: 'seller' } },
-      ...(withArbiter ? [{ not: { deposited: { by: 'seller', min: p.arbiter_fee! } } }, { not: { deposited: { by: 'carrier', min: p.arbiter_fee! } } }] : []),
+      ...(withArbiter ? [{ not: { deposited: { by: 'seller', min: p.arbiter_fee! + (ins?.premium ?? 0) } } }, { not: { deposited: { by: 'carrier', min: p.arbiter_fee! } } }] : []),
+      ...(ins ? [{ not: { deposited: { by: 'insurer', min: ins.coverage } } }] : []),
     ] }] },
     // залог проигравшего спор (плата арбитру) удерживается по решению арбитра
     ...(withArbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
