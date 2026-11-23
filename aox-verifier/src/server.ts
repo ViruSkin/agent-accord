@@ -8,7 +8,7 @@ import { Verifier } from './verifier.ts';
  * процесс) служба узнаёт по уведомлению файловой системы, без опроса.
  */
 export function startServer(v: Verifier, port: number, hostname = '127.0.0.1') {
-  const srv = serveParticipant({ keys: v.keys, handlers: v.handlers(), streams: v.streams(), log: v.log, logFile: Verifier.paths(v.dir).log, port, hostname });
+  const srv = serveParticipant({ keys: v.keys, handlers: v.handlers(), streams: v.streams(), info: { role: 'verifier', name: 'Верификатор AOX' }, log: v.log, logFile: Verifier.paths(v.dir).log, port, hostname });
   const w = watch(Verifier.paths(v.dir).apps, (_e, name) => { if (name?.endsWith('.json')) v.emitApplication(name.slice(0, -5)); });
   return { ...srv, stop(force?: boolean) { w.close(); srv.stop(force); } };
 }
