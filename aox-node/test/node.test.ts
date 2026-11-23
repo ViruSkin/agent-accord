@@ -5,7 +5,7 @@ import {
   fetchLog, RT_SCHEMA, MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type SchemaBody, type Json, type Disclosure, type Credential,
 } from 'aox-core';
-import { Node, startServer, MT_VERIFIER_APPLY, MT_VERIFIER_STATUS, MT_VERIFIER_APPLICATION } from '../src/index.ts';
+import { Node, startServer, MT_VERIFIER_APPLY, MT_VERIFIER_APPLICATION } from '../src/index.ts';
 import { publishCatalog, type ShopFile } from '../examples/shop/publish-catalog.ts';
 
 const dir = new URL('../.test-data/node/', import.meta.url).pathname;
@@ -22,7 +22,6 @@ const verSrv = serveParticipant({ keys: verifier, port: 0, handlers: {
     bundle = issueCredential(verifier, { subject: e.from, kind: 'organization', ttlMs: 86_400_000, claims: { organization: true, ...((e.body as unknown as { claims: Record<string, Json> }).claims) } });
     return replyTo(verifier, e, { type: MT_VERIFIER_APPLICATION, body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'pending', reason: null } });
   },
-  [MT_VERIFIER_STATUS]: async e => replyTo(verifier, e, { type: MT_VERIFIER_APPLICATION, body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'approved', reason: null, ...(bundle as unknown as Record<string, Json>) } }),
 }, streams: {
   'verifier.watch': (e, send) => { send(MT_VERIFIER_APPLICATION, { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'approved', reason: null, ...(bundle as unknown as Record<string, Json>) }); },
 } }); stops.push(verSrv);

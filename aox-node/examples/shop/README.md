@@ -52,7 +52,7 @@ bun examples/shop/publish-catalog.ts --data data/shop --indexer <did>
   `commerce/v0` с суммой из котировки;
 - после заключения проданное вычитается из доступного остатка (в памяти примера);
 - исполнение — командами узла: `bun run cli fact <id> picked --payload '{"amount": …}'`,
-  затем `fact <id> handed_over`. Собирать стоит после `escrow <id>` = `locked`.
+  затем `fact <id> handed_over`. Собирать стоит после события «оплата заблокирована» — оно приходит магазину само.
 
 ```bash
 bun examples/shop/shop-service.ts --data data/shop --port 7400 --ledger <did леджера>

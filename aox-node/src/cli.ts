@@ -24,7 +24,7 @@ const HELP = `aox-node — узел организации AOX
 
   deals                                        соглашения узла
   fact <id-соглашения> <событие> [--payload <json>] [--role <роль>]   сообщить леджеру факт исполнения
-  escrow <id-соглашения>                       состояние оплаты по соглашению
+                                               (изменения оплаты узел получает сам: их печатает serve)
 `;
 
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
@@ -86,7 +86,6 @@ try {
       console.log(`оплата: ${e.state}; выплаты: ${e.payouts.map(p => p.role + '=' + (p.paid ?? '—')).join(', ')}`);
       break;
     }
-    case 'escrow': console.log(JSON.stringify(await (await Node.open(dir)).escrow(need(a1, 'id соглашения') as never), null, 2)); break;
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);
   }
 } catch (e) {

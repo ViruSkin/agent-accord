@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, signFact, submitFact, escrowStatus, rolesOf,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, signFact, submitFact, rolesOf,
   type EscrowPlan, type EscrowView, type HashId, watchEscrows, type EscrowUpdate, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
@@ -13,7 +13,6 @@ import { Deals, type DealBehavior } from './deals.ts';
 
 // сообщения верификатора (aox-verifier)
 export const MT_VERIFIER_APPLY = 'verifier.apply';
-export const MT_VERIFIER_STATUS = 'verifier.status';
 export const MT_VERIFIER_APPLICATION = 'verifier.application';
 
 export interface NodeConfig { public_url: string | null }
@@ -236,14 +235,6 @@ export class Node {
     const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
     if (!plan?.ledger_url) throw new Error('в соглашении нет леджера');
     return submitFact(this.channel(plan.ledger_url), this.keys, plan.ledger, signFact(this.keys, { agreement: agreementId, role: r, event, data }));
-  }
-
-  /** Состояние эскроу по соглашению. */
-  async escrow(agreementId: HashId): Promise<EscrowView> {
-    const d = this.deals().deal(agreementId);
-    const plan = (d?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-    if (!d || !plan?.ledger_url) throw new Error('нет соглашения с леджером');
-    return escrowStatus(this.channel(plan.ledger_url), this.keys, plan.ledger, agreementId);
   }
 
   /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
