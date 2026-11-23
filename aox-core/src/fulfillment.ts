@@ -57,7 +57,8 @@ export type Cond =
   | { fact: string; by: string }                              // есть факт event от роли
   | { all: Cond[] } | { any: Cond[] } | { not: Cond }
   | { after: { fact: string; by: string; ms: number } }       // прошло ms с момента факта
-  | { deadline: { ms: number } };                             // прошло ms с блокировки средств
+  | { deadline: { ms: number } }                               // прошло ms с блокировки средств
+  | { agree: { fact: string; by: string[] } };                 // все роли подписали факт с одинаковыми данными
 
 export interface AmountSource { fact: string; by: string; field: string }
 
@@ -71,6 +72,8 @@ export interface Payout {
    */
   amount_from?: AmountSource | AmountSource[];
   release: Cond;
+  /** Выплата отменяется (не нужна), если выполнилось это раньше release. Например, плата арбитру без спора. */
+  cancel?: Cond;
 }
 
 export interface EscrowPlan {
@@ -82,6 +85,11 @@ export interface EscrowPlan {
   payouts: Payout[];
   /** Если выполнилось до первой выплаты — всё возвращается плательщику. */
   refund_all: Cond;
+  /**
+   * Залоги сторон в сделке (например, плата арбитру при споре) возвращаются внёсшим, кроме ролей,
+   * перечисленных в этом поле факта (например, решения арбитра: forfeit = ["seller"]).
+   */
+  forfeit_from?: AmountSource;
 }
 
 export const planTotal = (p: EscrowPlan): number => p.payouts.reduce((s, x) => s + x.cap, 0);
@@ -102,6 +110,12 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
     const v = o.after as Record<string, unknown> | null;
     if (typeof v?.fact !== 'string' || !Number.isSafeInteger(v.ms) || (v.ms as number) < 0) out.push(`${path}.after: { fact, by, ms }`);
     role(v?.by);
+    return;
+  }
+  if (keys === 'agree') {
+    const v = o.agree as Record<string, unknown> | null;
+    if (typeof v?.fact !== 'string' || !Array.isArray(v.by) || v.by.length < 2) out.push(`${path}.agree: { fact, by: [роль, роль, …] }`);
+    else (v.by as unknown[]).forEach(role);
     return;
   }
   if (keys === 'deadline') {
@@ -129,16 +143,23 @@ export function planErrors(p: unknown, offer: Offer): string[] {
       if (!src.length || src.some(s => typeof s?.fact !== 'string' || !roles.has(s.by) || typeof s.field !== 'string')) out.push(`payouts[${i}].amount_from`);
     }
     condErrors(po.release, `payouts[${i}].release`, roles, out);
+    if (po.cancel !== undefined) condErrors(po.cancel, `payouts[${i}].cancel`, roles, out);
   });
   condErrors(x.refund_all, 'refund_all', roles, out);
+  if (x.forfeit_from !== undefined && (typeof x.forfeit_from?.fact !== 'string' || !roles.has(x.forfeit_from.by) || typeof x.forfeit_from.field !== 'string')) out.push('forfeit_from');
   return out;
 }
 
 /** Факт, как его видит леджер: с моментом получения. */
 export interface ReceivedFact { fact: Fact; received_at: number }
 
+// порядок фактов — порядок, в котором их получил леджер (при равном времени тоже однозначен)
+function lastFact(facts: ReceivedFact[], event: string, role: string): ReceivedFact | undefined {
+  return facts.filter(f => f.fact.event === event && f.fact.role === role).at(-1);
+}
+
 function firstFact(facts: ReceivedFact[], event: string, role: string): ReceivedFact | undefined {
-  return facts.filter(f => f.fact.event === event && f.fact.role === role).sort((a, b) => a.received_at - b.received_at)[0];
+  return facts.find(f => f.fact.event === event && f.fact.role === role);
 }
 
 export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number): boolean {
@@ -148,13 +169,31 @@ export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: 
   if ('not' in c) return !evalCond(c.not, facts, fundedAt, now);
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
+  if ('agree' in c) {
+    // сравниваются последние подписи: стороны могут пересмотреть свои предложения, пока не сошлись
+    const datas = c.agree.by.map(r => lastFact(facts, c.agree.fact, r));
+    if (datas.some(f => !f)) return false;
+    const canon = datas.map(f => JSON.stringify(sortKeys(f!.fact.data)));
+    return canon.every(x => x === canon[0]);
+  }
   return false;
+}
+
+const sortKeys = (v: unknown): unknown => Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v as object).sort().map(k => [k, sortKeys((v as Record<string, unknown>)[k])])) : v;
+
+/** Роли, чьи залоги не возвращаются (по полю факта forfeit_from). */
+export function forfeitedRoles(plan: EscrowPlan, facts: ReceivedFact[]): string[] {
+  const s = plan.forfeit_from;
+  if (!s) return [];
+  const f = lastFact(facts, s.fact, s.by);
+  const v = (f?.fact.data as Record<string, unknown> | null)?.[s.field];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 
 export function payoutAmount(po: Payout, facts: ReceivedFact[]): number {
   if (!po.amount_from) return po.cap;
   for (const s of Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from]) {
-    const f = firstFact(facts, s.fact, s.by);
+    const f = lastFact(facts, s.fact, s.by);
     if (!f) continue;
     const v = (f.fact.data as Record<string, unknown> | null)?.[s.field];
     return Number.isSafeInteger(v) ? Math.max(0, Math.min(po.cap, v as number)) : po.cap;

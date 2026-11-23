@@ -9,6 +9,7 @@ import type { Fact } from './fulfillment.ts';
 export const MT_LEDGER_TRANSFER = 'ledger.transfer';
 export const MT_LEDGER_ESCROW_OPEN = 'ledger.escrow.open';
 export const MT_LEDGER_FACT = 'ledger.fact';
+export const MT_LEDGER_ESCROW_DEPOSIT = 'ledger.escrow.deposit';
 export const MT_LEDGER_ACCOUNT = 'ledger.account';
 export const MT_LEDGER_ESCROW = 'ledger.escrow';
 
@@ -20,7 +21,9 @@ export interface EscrowView {
   currency: string;
   locked: number;
   funded_at: string;
-  payouts: { role: string; to: Did; cap: number; paid: number | null; paid_at: string | null }[];
+  payouts: { role: string; to: Did; cap: number; paid: number | null; paid_at: string | null; cancelled: boolean }[];
+  /** Залоги сторон в сделке. */
+  deposits: { role: string; party: Did; amount: number; at: string; returned: number | null }[];
   refunded: number;
   facts: { event: string; role: string; party: Did; received_at: string; data: Json }[];
 }
@@ -34,6 +37,10 @@ export const ledgerTransfer = async (ch: Channel, keys: KeyPair, ledger: Did, to
 /** Заблокировать средства по соглашению (делает плательщик). */
 export const openEscrow = async (ch: Channel, keys: KeyPair, ledger: Did, agreement: Agreement) =>
   (await call(ch, keys, ledger, MT_LEDGER_ESCROW_OPEN, { agreement } as unknown as Json, MT_LEDGER_ESCROW)) as unknown as EscrowView;
+
+/** Внести залог в сделку (например, плату арбитру при открытии спора). */
+export const depositToEscrow = async (ch: Channel, keys: KeyPair, ledger: Did, agreement: HashId, amount: number, role?: string) =>
+  (await call(ch, keys, ledger, MT_LEDGER_ESCROW_DEPOSIT, { agreement, amount, ...(role ? { role } : {}) }, MT_LEDGER_ESCROW)) as unknown as EscrowView;
 
 /** Сообщить леджеру факт исполнения. */
 export const submitFact = async (ch: Channel, keys: KeyPair, ledger: Did, fact: Fact) =>
@@ -54,6 +61,9 @@ export type EscrowChange =
   | { kind: 'fact'; fact: Fact }
   | { kind: 'payout'; role: string; to: Did; amount: number }
   | { kind: 'refund'; amount: number }
+  | { kind: 'deposit'; role: string; amount: number }
+  | { kind: 'deposit_returned'; role: string; amount: number }
+  | { kind: 'cancelled'; role: string }
   | { kind: 'closed'; state: EscrowState };
 
 export interface EscrowUpdate { escrow: EscrowView; change: EscrowChange }
