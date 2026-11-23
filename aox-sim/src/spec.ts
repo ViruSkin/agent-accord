@@ -1,7 +1,8 @@
 // Описание мира: магазины с каталогами и точками, перевозчики, покупатели. Чистые данные (JSON),
 // одинаковые при одном и том же seed. Поднимает мир — world.ts.
 import type { Rand } from './random.ts';
-import { makeRand, offset } from './random.ts';
+import { makeRand } from './random.ts';
+import { SINGAPORE, DISTRICTS, addressIn, personName, phoneSG, uen, type District } from './singapore.ts';
 import type { Listing } from './catalog/types.ts';
 import { foodListings } from './catalog/food.ts';
 import { apparelListings, shoeListings } from './catalog/apparel.ts';
@@ -23,25 +24,29 @@ export interface ShopSpec {
 }
 export interface CarrierSpec {
   id: string;
-  organization_claims: { legal_name: string; registration_number: string };
+  organization_claims: { legal_name: string; registration_number: string; address: string };
   disclose: string[];
   address_required: string[];
   card: { code: string; name: string; services: ('standard' | 'express')[]; storage: ('ambient' | 'cold' | 'frozen')[]; zone: { center: Geo; radius_m: number };
-    base_price: { amount: number; currency: 'RUB' }; per_km: { amount: number; currency: 'RUB' }; per_kg: { amount: number; currency: 'RUB' };
+    base_price: { amount: number; currency: 'SGD' }; per_km: { amount: number; currency: 'SGD' }; per_kg: { amount: number; currency: 'SGD' };
     speed_kmh: number; max_weight_g: number; max_side_mm: number; fragile: boolean };
 }
-export interface BuyerSpec { id: string; name: string; birth_date: string; zone: Geo; address: { street: string; house: string; flat: string; recipient: string; phone: string }; funds: number }
-export interface WorldSpec { seed: number; today: string; city: { name: string; center: Geo }; shops: ShopSpec[]; carriers: CarrierSpec[]; buyers: BuyerSpec[] }
+export interface BuyerSpec { id: string; name: string; birth_date: string; district: string; zone: Geo;
+  address: { street: string; house: string; flat: string; postal_code: string; recipient: string; phone: string }; funds: number }
+export interface WorldSpec { seed: number; today: string; currency: 'SGD'; city: { name: string; center: Geo }; shops: ShopSpec[]; carriers: CarrierSpec[]; buyers: BuyerSpec[] }
 
-const HOURS = ['Mo-Su 08:00-22:00', 'Mo-Su 09:00-21:00', 'Mo-Fr 10:00-20:00; Sa-Su 10:00-18:00', 'Mo-Su 00:00-24:00'];
-const regNum = (r: Rand) => String(r.int(1_000_000, 9_999_999)) + String(r.int(100_000, 999_999));
+const HOURS = ['Mo-Su 08:00-22:00', 'Mo-Su 10:00-22:00', 'Mo-Fr 09:00-19:00; Sa-Su 10:00-18:00', 'Mo-Su 00:00-24:00'];
+const byName = (n: string) => DISTRICTS.find(d => d.name === n)!;
 
-function locations(r: Rand, center: Geo, n: number, maxM: number, withWarehouse: boolean): Location[] {
-  const L: Location[] = [];
-  for (let i = 0; i < n; i++) {
-    const wh = withWarehouse && i === n - 1;
-    L.push({ code: wh ? 'wh-1' : `st-${i + 1}`, name: wh ? 'Склад' : `Магазин на ${r.f.location.street()}`, kind: wh ? 'warehouse' : 'store',
-      address: `${r.f.location.street()}, ${r.f.location.buildingNumber()}`, geo: offset(center, r.int(500, maxM), r.int(0, 359)), hours: wh ? 'Mo-Fr 08:00-18:00' : r.pick(HOURS) });
+/** Точки магазина: магазины в указанных районах, склад — в промышленной зоне. */
+function locations(r: Rand, districts: string[], warehouse: boolean): Location[] {
+  const L: Location[] = districts.map((dn, i) => {
+    const a = addressIn(r, byName(dn));
+    return { code: `st-${i + 1}`, name: `${dn} outlet`, kind: 'store' as const, address: a.line, geo: a.geo, hours: r.pick(HOURS) };
+  });
+  if (warehouse) {
+    const a = addressIn(r, byName(r.pick(['Pioneer', 'Paya Lebar', 'Woodlands'])));
+    L.push({ code: 'wh-1', name: 'Warehouse', kind: 'warehouse', address: a.line, geo: a.geo, hours: 'Mo-Fr 08:00-18:00' });
   }
   return L;
 }
@@ -52,67 +57,72 @@ function stock(r: Rand, listings: Listing[], locs: Location[]) {
     v.stock = locs.map(loc => ({ location: loc.code, quantity: l.sale_unit === 'weight' ? r.int(5, 200) * 1000 : r.chance(0.15) ? 0 : r.int(1, loc.kind === 'warehouse' ? 200 : 30) }));
 }
 
-const SHOPS: { kind: ShopKind; name: (r: Rand) => string; desc: string; make: (r: Rand, p: string, today: Date) => Listing[]; locs: number; wh: boolean; schemas: ('goods' | 'food')[] }[] = [
-  { kind: 'grocery', name: r => `Продукты «${r.pick(['У дома', 'Каждый день', 'Свежесть', 'Корзинка'])}»`, desc: 'Продукты у дома: молочное, хлеб, овощи и фрукты, мясо, заморозка, бакалея.',
-    make: (r, p, t) => foodListings(r, p, 22, t), locs: 3, wh: false, schemas: ['goods', 'food'] },
-  { kind: 'farm', name: r => `Фермерская лавка «${r.pick(['Луговое', 'Подворье', 'Своё хозяйство'])}»`, desc: 'Фермерские продукты: молочное, мясо, овощи.',
-    make: (r, p, t) => foodListings(r, p, 10, t, ['food.dairy', 'food.meat', 'food.produce', 'food.eggs']), locs: 1, wh: false, schemas: ['goods', 'food'] },
-  { kind: 'apparel', name: r => `Одежда «${r.pick(['Город', 'Линия', 'Ткань и нить'])}»`, desc: 'Одежда на каждый день: футболки, джинсы, куртки, свитеры.',
-    make: (r, p) => apparelListings(r, p, 9), locs: 2, wh: true, schemas: ['goods'] },
-  { kind: 'shoes', name: r => `Обувь «${r.pick(['Шаг', 'Подошва', 'Тропа'])}»`, desc: 'Кроссовки, ботинки, туфли — все размеры.',
-    make: (r, p) => shoeListings(r, p, 5), locs: 1, wh: true, schemas: ['goods'] },
-  { kind: 'electronics', name: r => `Электроника «${r.pick(['Квант', 'Сигнал', 'Чип'])}»`, desc: 'Ноутбуки, смартфоны, телевизоры, аудио. Официальная гарантия.',
-    make: (r, p) => gadgetListings(r, p, 16), locs: 1, wh: true, schemas: ['goods'] },
-  { kind: 'appliances', name: r => `Бытовая техника «${r.pick(['Дом-техника', 'Мир техники'])}»`, desc: 'Холодильники, стиральные машины, кухонная и мелкая техника.',
-    make: (r, p) => applianceListings(r, p, 12), locs: 1, wh: true, schemas: ['goods'] },
-  { kind: 'furniture', name: r => `Мебель «${r.pick(['Сосновый бор', 'Уют', 'Комната'])}»`, desc: 'Мебель, текстиль, свет. Доставка до двери.',
-    make: (r, p) => furnitureListings(r, p, 11), locs: 1, wh: true, schemas: ['goods'] },
-  { kind: 'hardware', name: r => `Хозтовары «${r.pick(['Мастерская', 'Всё для дома'])}»`, desc: 'Краски, свет, крепёж на развес, шланги, инструмент.',
-    make: (r, p) => hardwareListings(r, p), locs: 2, wh: true, schemas: ['goods'] },
+interface ShopDef { kind: ShopKind; names: string[]; desc: string; make: (r: Rand, p: string, today: Date) => Listing[]; districts: string[][]; wh: boolean; schemas: ('goods' | 'food')[] }
+const SHOPS: ShopDef[] = [
+  { kind: 'grocery', names: ['Daily Fresh Mart', 'Neighbourhood Grocer', 'Basket & Co.'], desc: 'Your neighbourhood supermarket: dairy, bakery, fresh produce, meat and seafood, frozen food and pantry staples.',
+    make: (r, p, t) => foodListings(r, p, 22, t), districts: [['Toa Payoh', 'Tampines', 'Jurong East'], ['Ang Mo Kio', 'Bedok', 'Clementi']], wh: false, schemas: ['goods', 'food'] },
+  { kind: 'farm', names: ['Kampong Farm Store', 'Green Acre Produce'], desc: 'Fresh produce, eggs and dairy from regional farms.',
+    make: (r, p, t) => foodListings(r, p, 9, t, ['food.dairy', 'food.meat', 'food.produce', 'food.eggs']), districts: [['Bukit Timah'], ['Serangoon']], wh: false, schemas: ['goods', 'food'] },
+  { kind: 'apparel', names: ['Urban Thread', 'Monsoon Wear'], desc: 'Everyday clothing for the tropics: tees, shirts, dresses, jeans and rain jackets.',
+    make: (r, p) => apparelListings(r, p, 9), districts: [['Orchard', 'Bugis']], wh: true, schemas: ['goods'] },
+  { kind: 'shoes', names: ['Stride Shoes', 'Sole Street'], desc: 'Sneakers, loafers, sandals and heels in all sizes.',
+    make: (r, p) => shoeListings(r, p, 5), districts: [['Orchard']], wh: true, schemas: ['goods'] },
+  { kind: 'electronics', names: ['Circuit Lane Electronics', 'Byte Avenue'], desc: 'Laptops, smartphones, TVs and audio. Local warranty on every item.',
+    make: (r, p) => gadgetListings(r, p, 16), districts: [['Bugis'], ['Jurong East']], wh: true, schemas: ['goods'] },
+  { kind: 'appliances', names: ['HomeTech Appliances', 'Kitchen & Home Electric'], desc: 'Refrigerators, washers, kitchen appliances, air purifiers and fans.',
+    make: (r, p) => applianceListings(r, p, 12), districts: [['Paya Lebar']], wh: true, schemas: ['goods'] },
+  { kind: 'furniture', names: ['Teak & Rattan Living', 'Nest Furniture'], desc: 'Furniture, bedding and lighting. Delivered to your door.',
+    make: (r, p) => furnitureListings(r, p, 11), districts: [['Queenstown']], wh: true, schemas: ['goods'] },
+  { kind: 'hardware', names: ['Fix-It Hardware', 'The Tool Shed'], desc: 'Paint, lighting, screws by weight, garden hoses and power tools.',
+    make: (r, p) => hardwareListings(r, p), districts: [['Geylang', 'Woodlands']], wh: true, schemas: ['goods'] },
 ];
 
 function carriers(r: Rand, center: Geo): CarrierSpec[] {
-  const money = (a: number) => ({ amount: a, currency: 'RUB' as const });
-  const base = (id: string, legal: string, card: Omit<CarrierSpec['card'], 'zone'> & { radius_m: number }): CarrierSpec => {
-    const { radius_m, ...c } = card;
-    return { id, organization_claims: { legal_name: legal, registration_number: regNum(r) }, disclose: ['organization', 'legal_name'],
-      address_required: ['street', 'house', 'recipient', 'phone'], card: { ...c, zone: { center, radius_m } } };
+  const money = (a: number) => ({ amount: a, currency: 'SGD' as const });
+  const base = (id: string, legal: string, card: Omit<CarrierSpec['card'], 'zone'> & { radius_m: number; zone_center?: Geo }): CarrierSpec => {
+    const { radius_m, zone_center, ...c } = card;
+    const a = addressIn(r, byName(r.pick(['Pioneer', 'Paya Lebar', 'Woodlands'])));
+    return { id, organization_claims: { legal_name: legal, registration_number: uen(r), address: a.line }, disclose: ['organization', 'legal_name'],
+      address_required: ['street', 'house', 'postal_code', 'recipient', 'phone'], card: { ...c, zone: { center: zone_center ?? center, radius_m } } };
   };
   return [
-    base('walker', `ООО «${r.pick(['Шагом', 'Рядом'])}»`, { code: 'walk', name: 'Пешие курьеры: рядом и быстро', services: ['standard', 'express'], storage: ['ambient'], radius_m: 6_000,
-      base_price: money(9_900), per_km: money(3_000), per_kg: money(1_500), speed_kmh: 5, max_weight_g: 8_000, max_side_mm: 500, fragile: true }),
-    base('cold', `ООО «${r.pick(['Холодок', 'Полярная доставка'])}»`, { code: 'cold', name: 'Доставка продуктов: холод и заморозка', services: ['standard', 'express'], storage: ['ambient', 'cold', 'frozen'], radius_m: 25_000,
-      base_price: money(24_900), per_km: money(2_000), per_kg: money(1_000), speed_kmh: 25, max_weight_g: 25_000, max_side_mm: 800, fragile: true }),
-    base('parcel', `ООО «${r.pick(['Посылка', 'Почтовый двор'])}»`, { code: 'parcel', name: 'Посылки по городу и области', services: ['standard'], storage: ['ambient'], radius_m: 60_000,
-      base_price: money(19_000), per_km: money(1_200), per_kg: money(800), speed_kmh: 15, max_weight_g: 30_000, max_side_mm: 1_200, fragile: true }),
-    base('freight', `ООО «${r.pick(['Грузовой', 'Тяжеловес'])}»`, { code: 'freight', name: 'Грузоперевозки: мебель и крупная техника', services: ['standard'], storage: ['ambient'], radius_m: 80_000,
-      base_price: money(99_000), per_km: money(4_000), per_kg: money(200), speed_kmh: 30, max_weight_g: 500_000, max_side_mm: 2_600, fragile: true }),
+    base('walker', `${r.pick(['Footstep', 'Nearby'])} Couriers Pte. Ltd.`, { code: 'walk', name: 'On-foot couriers: central, fast, light', services: ['standard', 'express'], storage: ['ambient'], radius_m: 6_000,
+      zone_center: byName('Toa Payoh').geo, base_price: money(390), per_km: money(80), per_kg: money(50), speed_kmh: 5, max_weight_g: 8_000, max_side_mm: 500, fragile: true }),
+    base('cold', `${r.pick(['ColdLink', 'Polar Express'])} Logistics Pte. Ltd.`, { code: 'cold', name: 'Grocery delivery: chilled & frozen', services: ['standard', 'express'], storage: ['ambient', 'cold', 'frozen'], radius_m: 25_000,
+      base_price: money(690), per_km: money(50), per_kg: money(30), speed_kmh: 25, max_weight_g: 25_000, max_side_mm: 800, fragile: true }),
+    base('parcel', `${r.pick(['Parcel Point', 'Island Post'])} Pte. Ltd.`, { code: 'parcel', name: 'Island-wide parcel delivery', services: ['standard'], storage: ['ambient'], radius_m: 30_000,
+      base_price: money(490), per_km: money(30), per_kg: money(25), speed_kmh: 15, max_weight_g: 30_000, max_side_mm: 1_200, fragile: true }),
+    base('freight', `${r.pick(['Heavy Haul', 'Big Box Movers'])} Pte. Ltd.`, { code: 'freight', name: 'Bulky delivery: furniture & large appliances', services: ['standard'], storage: ['ambient'], radius_m: 35_000,
+      base_price: money(4_900), per_km: money(150), per_kg: money(5), speed_kmh: 30, max_weight_g: 500_000, max_side_mm: 2_600, fragile: true }),
   ];
 }
 
 export function generateWorld(opts: { seed?: number; today?: Date } = {}): WorldSpec {
   const seed = opts.seed ?? 42, r = makeRand(seed), today = opts.today ?? new Date();
-  const center = { lat_e6: 55_751_000, lon_e6: 37_618_000 };
-  const city = { name: 'Примерск', center };   // вымышленный город: настоящие названия путали бы с координатами
+  const center = SINGAPORE.center;
   const shops: ShopSpec[] = SHOPS.map((s, i) => {
+    const name = r.pick(s.names);
     const listings = s.make(r, `s${i + 1}`, today);
-    const locs = locations(r, center, s.locs, s.kind === 'farm' ? 15_000 : 9_000, s.wh);
+    const locs = locations(r, r.pick(s.districts), s.wh);
     stock(r, listings, locs);
-    const legal = r.f.company.name();
+    const hq = addressIn(r, byName(r.pick(DISTRICTS.filter(d => !d.hdb)).name));
     return {
       id: s.kind, kind: s.kind,
-      organization_claims: { legal_name: legal, registration_number: regNum(r), address: `г. ${city.name}, ${r.f.location.street()}, ${r.f.location.buildingNumber()}` },
+      organization_claims: { legal_name: `${name} Pte. Ltd.`, registration_number: uen(r), address: hq.line },
       disclose: ['organization', 'legal_name'],
-      shop: { name: s.name(r), description: s.desc, contacts: { phone: r.f.phone.number(), email: r.f.internet.email().toLowerCase() }, delivery: { own: false, partners: [] } },
+      shop: { name, description: s.desc, contacts: { phone: phoneSG(r), email: `hello@${name.toLowerCase().replace(/[^a-z]+/g, '')}.example` }, delivery: { own: false, partners: [] } },
       locations: locs, listings, schemas: s.schemas,
     };
   });
+  const homes = DISTRICTS.filter(d => d.hdb);
+  const used = new Set<string>();
+  const uniqueName = () => { for (;;) { const n = personName(r); if (!used.has(n)) { used.add(n); return n; } } };
   const buyers: BuyerSpec[] = Array.from({ length: 10 }, (_, i) => {
-    const sex = r.pick(['male', 'female'] as const), name = r.f.person.fullName({ sex });
-    return { id: `buyer${i + 1}`, name, birth_date: r.f.date.birthdate({ min: 18, max: 75, mode: 'age' }).toISOString().slice(0, 10),
-      zone: offset(center, r.int(300, i < 6 ? 5_000 : 20_000), r.int(0, 359)),
-      address: { street: r.f.location.street(), house: r.f.location.buildingNumber(), flat: String(r.int(1, 300)), recipient: name, phone: r.f.phone.number() },
-      funds: r.int(30, 300) * 1_000_00 };
+    const name = uniqueName(), d: District = i < 6 ? r.pick(homes.filter(x => ['Toa Payoh', 'Bishan', 'Ang Mo Kio', 'Serangoon'].includes(x.name))) : r.pick(homes);
+    const a = addressIn(r, d);
+    return { id: `buyer${i + 1}`, name, birth_date: r.f.date.birthdate({ min: 18, max: 75, mode: 'age' }).toISOString().slice(0, 10), district: d.name, zone: a.geo,
+      address: { street: a.street, house: a.house, flat: a.flat, postal_code: a.postal_code, recipient: name, phone: phoneSG(r) },
+      funds: r.int(20, 80) * 100_00 };   // 2 000 – 8 000 SGD
   });
-  return { seed, today: today.toISOString().slice(0, 10), city, shops, carriers: carriers(r, center), buyers };
+  return { seed, today: today.toISOString().slice(0, 10), currency: SINGAPORE.currency, city: { name: SINGAPORE.name, center }, shops, carriers: carriers(r, center), buyers };
 }

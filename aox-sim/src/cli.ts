@@ -11,7 +11,7 @@ const HELP = `aox-sim — сгенерированный мир AOX
 `;
 const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: { seed: { type: 'string' }, out: { type: 'string' }, data: { type: 'string' } } });
 const seed = Number(o.seed ?? 42);
-const rub = (k: number) => `${(k / 100).toLocaleString('ru-RU')} ₽`;
+const money = (c: number) => `S$${(c / 100).toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 switch (cmd) {
   case 'generate': {
@@ -19,13 +19,13 @@ switch (cmd) {
     const out = o.out ?? 'out/world.json';
     mkdirSync(out.replace(/\/[^/]*$/, ''), { recursive: true });
     writeFileSync(out, JSON.stringify(w, null, 2) + '\n');
-    console.log(`город ${w.city.name}, seed ${seed} → ${out}`);
+    console.log(`${w.city.name}, seed ${seed} → ${out}`);
     for (const s of w.shops) {
       const prices = s.listings.flatMap(l => l.variants.map(v => v.price.amount));
-      console.log(`  ${s.shop.name.padEnd(36)} ${String(s.listings.length).padStart(3)} позиций, ${String(prices.length).padStart(3)} вариантов, ${rub(Math.min(...prices))} – ${rub(Math.max(...prices))}  [${s.schemas.join(', ')}]`);
+      console.log(`  ${s.shop.name.padEnd(36)} ${String(s.listings.length).padStart(3)} listings, ${String(prices.length).padStart(3)} variants, ${money(Math.min(...prices))} – ${money(Math.max(...prices))}  [${s.schemas.join(', ')}]  ${s.locations.map(l => l.name).join(', ')}`);
     }
-    for (const c of w.carriers) console.log(`  ${c.card.name.padEnd(44)} до ${c.card.max_weight_g / 1000} кг, сторона до ${c.card.max_side_mm} мм, ${c.card.storage.join('/')}, радиус ${c.card.zone.radius_m / 1000} км`);
-    console.log(`  покупателей: ${w.buyers.length}`);
+    for (const c of w.carriers) console.log(`  ${c.card.name.padEnd(44)} ≤${c.card.max_weight_g / 1000} kg, side ≤${c.card.max_side_mm} mm, ${c.card.storage.join('/')}, radius ${c.card.zone.radius_m / 1000} km`);
+    for (const b of w.buyers) console.log(`  ${b.name.padEnd(36)} ${b.district}`);
     break;
   }
   case 'world': {

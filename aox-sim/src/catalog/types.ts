@@ -1,5 +1,5 @@
 // Позиция каталога по схеме goods v0.3 (aox-indexer/examples/goods-indexer).
-export interface Money { amount: number; currency: 'RUB' }
+export interface Money { amount: number; currency: 'SGD' }
 export interface Package { weight_g: number; length_mm: number; width_mm: number; height_mm: number; fragile?: boolean; storage?: 'ambient' | 'cold' | 'frozen' }
 export interface Variant { sku: string; attributes: Record<string, string | number | boolean | string[]>; quantity?: number; price: Money; package: Package; stock: { location: string; quantity: number }[] }
 export interface Listing {
@@ -9,7 +9,7 @@ export interface Listing {
   specs?: Record<string, string | number | boolean | string[]>;
   variants: Variant[];
 }
-export const rub = (amount: number): Money => ({ amount, currency: 'RUB' });
+export const sgd = (amount: number): Money => ({ amount, currency: 'SGD' });
 export const pkg = (weight_g: number, l: number, w: number, h: number, extra: Partial<Package> = {}): Package =>
   ({ weight_g, length_mm: l, width_mm: w, height_mm: h, ...extra });
 /** Код из названия: латиница не нужна, хватает номера. */

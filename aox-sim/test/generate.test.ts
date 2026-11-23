@@ -34,12 +34,22 @@ test('каждая позиция проходит схему goods, проду�
   for (const c of w.carriers) expect(validateBySchema(goods, 'commerce.carrier', c.card)).toEqual([]);
 });
 
+test('Сингапур: английские названия, доллары SGD, настоящие районы и индексы', () => {
+  const w = generateWorld({ seed: 42, today });
+  expect(w.currency).toBe('SGD');
+  const text = JSON.stringify(w.shops.map(s => [s.shop, s.listings.map(l => [l.title, l.specs, l.variants.map(v => v.attributes)])]));
+  expect(text).not.toMatch(/[а-яё]/i);
+  for (const s of w.shops) for (const l of s.listings) for (const v of l.variants) expect(v.price.currency).toBe('SGD');
+  for (const b of w.buyers) { expect(b.address.postal_code).toMatch(/^\d{6}$/); expect(Math.abs(b.zone.lat_e6 - 1_352_100)).toBeLessThan(150_000); }
+  expect(w.shops[0]!.organization_claims.legal_name).toMatch(/Pte\. Ltd\.$/);
+});
+
 test('реалистичность: холодное — холодильником, крупное — грузовой, хрупкое помечено', () => {
   const w = generateWorld({ seed: 42, today });
   const all = w.shops.flatMap(s => s.listings);
-  const fridge = all.find(l => l.title.startsWith('Холодильник'))!;
+  const fridge = all.find(l => l.title.includes('Refrigerator'))!;
   expect(fridge.variants[0]!.package.length_mm).toBeGreaterThan(1200);        // только грузовая
-  expect(all.find(l => l.title.startsWith('Пельмени'))?.variants[0]!.package.storage ?? 'frozen').toBe('frozen');
+  expect(all.find(l => l.title.includes('Dumplings'))?.variants[0]!.package.storage ?? 'frozen').toBe('frozen');
   expect(all.filter(l => l.category === 'electronics.laptops').every(l => l.variants.every(v => v.package.fragile))).toBe(true);
   const jacket = all.find(l => l.category === 'apparel.outerwear');
   if (jacket) expect(new Set(jacket.variants.map(v => v.attributes.size)).size).toBeGreaterThan(2);

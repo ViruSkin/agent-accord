@@ -1,10 +1,10 @@
 // Случайность с зерном: один и тот же seed — один и тот же мир.
-import { Faker, ru, base } from '@faker-js/faker';
+import { Faker, en, base } from '@faker-js/faker';
 
 export type Rand = ReturnType<typeof makeRand>;
 
 export function makeRand(seed: number) {
-  const f = new Faker({ locale: [ru, base] });
+  const f = new Faker({ locale: [en, base] });
   f.seed(seed);
   const int = (min: number, max: number) => f.number.int({ min, max });
   return {
@@ -13,13 +13,14 @@ export function makeRand(seed: number) {
     pick: <T>(xs: readonly T[]): T => f.helpers.arrayElement(xs as T[]),
     picks: <T>(xs: readonly T[], min: number, max: number): T[] => f.helpers.arrayElements(xs as T[], { min: Math.min(min, xs.length), max: Math.min(max, xs.length) }),
     chance: (p: number) => f.number.float({ min: 0, max: 1 }) < p,
-    /** Цена в копейках «как в магазине»: …9,00 ₽ или …90 ₽. */
-    price: (minRub: number, maxRub: number) => {
-      const r = int(minRub, maxRub);
-      return r >= 100 ? (Math.floor(r / 10) * 10 + 9) * 100 : r * 100 + 90;
+    /**
+     * Цена в центах «как в магазине»: до 100 — кратно 5 центам (3.20, 4.95),
+     * от 100 — целые доллары на …9 (129.00, 1299.00). Границы — в долларах.
+     */
+    price: (min: number, max: number) => {
+      const c = int(Math.round(min * 100), Math.round(max * 100));
+      return c < 10_000 ? Math.max(5, Math.round(c / 5) * 5) : (Math.floor(c / 1000) * 10 + 9) * 100;
     },
-    /** Множитель вокруг 1 (разброс в процентах), для цен разных магазинов. */
-    jitter: (pct: number) => 1 + int(-pct, pct) / 100,
   };
 }
 

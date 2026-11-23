@@ -39,7 +39,8 @@ export interface SimWorld {
   /** Все участники: кто, в какой роли, did и адрес — для наблюдателя и сценариев. */
   participants: Participant[];
   policy: PlanPolicy;
-  rub(did: Did): number;
+  /** Баланс в валюте мира (центы). */
+  balance(did: Did): number;
   stop(): void;
 }
 
@@ -52,15 +53,16 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
   const participants: Participant[] = [];
   const policy = o.policy ?? { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
   const add = (p: Participant) => { participants.push(p); return p; };
+  const cur = spec.currency;
 
   // доверие: аккредитор «в роли государства», верификатор-«нотариус»
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, 0); stops.push(as);
-  add({ id: 'accreditor', role: 'accreditor', name: statePolicy.name!, did: accreditor.did, url: url(as) });
+  add({ id: 'accreditor', role: 'accreditor', name: 'National Accreditation Registry', did: accreditor.did, url: url(as) });
   const verifier = await Verifier.init(d('verifier'), notaryPolicy);
   const vs = verServe(verifier, 0); stops.push(vs);
-  add({ id: 'verifier', role: 'verifier', name: notaryPolicy.name!, did: verifier.did, url: url(vs) });
-  await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: notaryPolicy.name!, kinds: ['person', 'organization'], url: url(vs), contact: 'claims@notary.example' });
+  add({ id: 'verifier', role: 'verifier', name: 'Trust Notary Services', did: verifier.did, url: url(vs) });
+  await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Trust Notary Services', kinds: ['person', 'organization'], url: url(vs), contact: 'claims@notary.example' });
   const accDecision = verifier.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accDecision;
@@ -69,30 +71,30 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
   // деньги
   const ledger = await Ledger.init(d('ledger'));
   const ls = ledgerServe(ledger, 0); stops.push(ls);
-  add({ id: 'ledger', role: 'ledger', name: 'Сеть AOX (симулятор)', did: ledger.did, url: url(ls) });
+  add({ id: 'ledger', role: 'ledger', name: 'AOX network (simulated)', did: ledger.did, url: url(ls) });
 
   // арбитры (аккредитованы с депозитом) и страховщик
   const arbiters: SimWorld['arbiters'] = [];
   const stake = 500_000;
-  accreditor.setConfig({ ledger: { did: ledger.did, url: url(ls) }, arbiter_min_stake: { amount: stake, currency: 'RUB' } });
-  for (const [i, tariff] of [[1, { bp: 200, min: 2000, max: 200_000 }], [2, { bp: 300, min: 3000, max: 300_000 }]] as const) {
-    const name = `Третейский арбитр №${i}`;
-    const a = await Arbiter.init(d(`arbiter${i}`), { name, tariff: { ...tariff, currency: 'RUB' } });
+  accreditor.setConfig({ ledger: { did: ledger.did, url: url(ls) }, arbiter_min_stake: { amount: stake, currency: cur } });
+  for (const [i, tariff] of [[1, { bp: 200, min: 500, max: 20_000 }], [2, { bp: 300, min: 800, max: 30_000 }]] as const) {
+    const name = `${['Straits', 'Merlion'][i - 1]} Arbitration`;
+    const a = await Arbiter.init(d(`arbiter${i}`), { name, tariff: { ...tariff, currency: cur } });
     const s = arbiterServe(a, 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
-    ledger.mint(a.did, stake, 'RUB');
-    await a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), ledger: { did: ledger.did, url: url(ls) }, stake, currency: 'RUB', name });
+    ledger.mint(a.did, stake, cur);
+    await a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), ledger: { did: ledger.did, url: url(ls) }, stake, currency: cur, name });
     const dec = a.awaitAccreditation();
     await accreditor.approve(accreditor.applications().find(p => p.verifier === a.did)!.id);
     await dec;
     arbiters.push({ a, url: url(s) });
     add({ id: `arbiter${i}`, role: 'arbiter', name, did: a.did, url: url(s) });
   }
-  const insurer = await Insurer.init(d('insurer'), { name: 'Страховщик грузов', tariff: { bp: 100, min: 1000, max: 100_000, currency: 'RUB' }, max_coverage: 10_000_000 });
+  const insurer = await Insurer.init(d('insurer'), { name: 'Lion Cargo Insurance', tariff: { bp: 100, min: 100, max: 10_000, currency: cur }, max_coverage: 10_000_000 });
   const insS = insurerServe(insurer, 0); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS) });
-  ledger.mint(insurer.did, 50_000_000, 'RUB');
-  add({ id: 'insurer', role: 'insurer', name: 'Страховщик грузов', did: insurer.did, url: url(insS) });
+  ledger.mint(insurer.did, 50_000_000, cur);
+  add({ id: 'insurer', role: 'insurer', name: 'Lion Cargo Insurance', did: insurer.did, url: url(insS) });
   log('арбитры и страховщик');
 
   // индексаторы: общий и продуктовый — со своими схемами
@@ -104,8 +106,8 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
     add({ id, role: 'indexer', name, did: ix.did, url: url(s) });
     return { ix, url: url(s) };
   };
-  const indexers = { goods: await mkIx('indexer-goods', 'Индексатор товаров', await schema('examples/goods-indexer/schema.json')),
-    food: await mkIx('indexer-food', 'Продуктовый индексатор', await schema('examples/food-indexer/schema.json')) };
+  const indexers = { goods: await mkIx('indexer-goods', 'Goods Index', await schema('examples/goods-indexer/schema.json')),
+    food: await mkIx('indexer-food', 'Food Index', await schema('examples/food-indexer/schema.json')) };
 
   // организации: паспорт у верификатора, служба, деньги на залоги
   const arbiterFeed = async (keys: KeyPair) => { const f = new TrustFeed(keys, { [accreditor.did]: url(as) }); await f.start(); feeds.push(f); return f; };
@@ -118,12 +120,12 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
     const dec = node.awaitCredential();
     await verifier.approve(verifier.applications().at(-1)!.id);
     await dec;
-    ledger.mint(node.did, 2_000_000, 'RUB');
+    ledger.mint(node.did, 2_000_000, cur);
     const p = { id, role, name, did: node.did, url: url(server), node };
     add({ id, role, name, did: node.did, url: url(server) });
     return p;
   }
-  const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 100_000 }, min_goods: 500_000 };   // страхуем заказы от 5000 ₽
+  const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 100_000 }, min_goods: 20_000 };   // страхуем заказы от 200 SGD
 
   const shops: SimWorld['shops'] = [];
   for (const s of spec.shops) {
@@ -164,7 +166,7 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
     await verifier.approve(verifier.applications().at(-1)!.id);
     await dec;
     for (const ix of [indexers.goods, indexers.food]) await agent.addIndexer(ix.ix.did, ix.url);
-    ledger.mint(agent.did, b.funds, 'RUB');
+    ledger.mint(agent.did, b.funds, cur);
     const feed = await arbiterFeed(agent.keys);
     buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } } });
     add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '' });
@@ -173,7 +175,7 @@ export async function startSimWorld(spec: WorldSpec, o: { dir: string; policy?: 
 
   return {
     spec, ledger, ledgerUrl: url(ls), indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
-    rub: did => ledger.balance(did, 'RUB'),
+    balance: did => ledger.balance(did, cur),
     stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); },
   };
 }
