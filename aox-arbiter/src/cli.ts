@@ -8,21 +8,23 @@ const HELP = `aox-arbiter — арбитр AOX
 
 Использование: bun run cli <команда> [параметры]    данные: --data <папка> или AOX_DATA (по умолчанию ./data)
 
-  init [--public-url http://127.0.0.1:7800] [--name <название>]
+  init [--public-url http://127.0.0.1:7800] [--name <название>] [--fee 50000 --currency RUB]
+                                           плата за дело — в минимальных единицах; платит проигравший
   serve [--port 7800] [--host 127.0.0.1]   согласие быть арбитром, приём заявлений и доказательств
   cases                                    дела
   show <id-сделки>                         дело и сделка целиком: условия, факты, заявления, доказательства
-  rule <id-сделки> --pay seller=<сумма>,carrier=<сумма> --reason <текст>
-                                           вынести решение (суммы в минимальных единицах; не указанным — 0,
-                                           остаток вернётся плательщику). Леджер выплатит сразу.
+  rule <id-сделки> --pay seller=<сумма>,carrier=<сумма> [--forfeit buyer|seller] --reason <текст>
+                                           вынести решение: суммы в минимальных единицах (не указанным — 0);
+                                           --forfeit — чей залог удержать (проигравший платит арбитру);
+                                           остальное вернётся. Леджер выплатит сразу.
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' },
-  pay: { type: 'string' }, reason: { type: 'string' } } });
+  pay: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, fee: { type: 'string' }, currency: { type: 'string' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
-    case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}) })).did}`); break;
+    case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.fee ? { fee: { amount: Number(o.fee), currency: o.currency ?? 'RUB' } } : {}) })).did}`); break;
     case 'serve': {
       const a = await Arbiter.open(dir);
       const s = startServer(a, Number(o.port ?? 7800), o.host ?? '127.0.0.1');
@@ -40,7 +42,7 @@ try {
     case 'rule': {
       if (!arg || !o.pay || !o.reason) throw new Error('rule <id> --pay seller=…,carrier=… --reason …');
       const amounts = Object.fromEntries(o.pay.split(',').map(kv => { const [k, v] = kv.split('='); return [k!, Number(v)]; }));
-      const v = await (await Arbiter.open(dir)).rule(arg as HashId, { amounts, reason: o.reason });
+      const v = await (await Arbiter.open(dir)).rule(arg as HashId, { amounts, reason: o.reason, ...(o.forfeit ? { forfeit: o.forfeit.split(',') } : {}) });
       console.log(`решение вынесено; оплата: ${v.state}; выплаты: ${v.payouts.map(p => p.role + '=' + (p.paid ?? '—')).join(', ')}; возврат: ${v.refunded}`);
       process.exit(0);
     }

@@ -19,15 +19,30 @@ function hasRuling(c: Cond): boolean {
   return false;
 }
 
-export interface Ruling { amounts: Record<string, number>; reason: string }
+export interface Ruling {
+  /** Сколько выплатить каждой роли (кроме самого арбитра — его плата берётся из соглашения). */
+  amounts: Record<string, number>;
+  /** Чьи залоги удержать: проигравшая сторона оплачивает арбитра. */
+  forfeit?: string[];
+  reason: string;
+}
+
+export interface ArbiterConfig { fee: { amount: number; currency: string } }
 
 export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
   private constructor(readonly node: Node) {}
 
-  static async init(dir: string, config: { public_url?: string | null; name?: string } = {}): Promise<Arbiter> {
+  static async init(dir: string, config: { public_url?: string | null; name?: string; fee?: { amount: number; currency: string } } = {}): Promise<Arbiter> {
     await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
+    writeFileSync(join(dir, 'arbiter.json'), JSON.stringify({ fee: config.fee ?? { amount: 0, currency: 'RUB' } }, null, 2) + '\n');
     return Arbiter.open(dir);
+  }
+
+  /** Плата арбитра за дело — сообщается в котировке, вносится в соглашение заранее. */
+  config(): ArbiterConfig {
+    const p = join(this.node.dir, 'arbiter.json');
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterConfig : { fee: { amount: 0, currency: 'RUB' } };
   }
   static async open(dir: string): Promise<Arbiter> {
     const n = await Node.open(dir);
@@ -98,8 +113,12 @@ export class Arbiter {
       if (!allowed.has(role)) throw new Error(`в плане оплаты нет выплаты роли ${role}`);
       if (!Number.isSafeInteger(amount) || amount < 0) throw new Error(`${role}: сумма — целое ≥ 0`);
     }
-    const data: Record<string, Json> = { ...r.amounts, reason: r.reason };
+    if (r.forfeit?.some(x => !(x in d.agreement.offer.roles))) throw new Error('forfeit: роли из соглашения');
+    const data: Record<string, Json> = { ...r.amounts, reason: r.reason, forfeit: (r.forfeit ?? []) as Json };
     for (const role of allowed) if (!(role in data)) data[role] = 0;   // не указано — не выплачивать
+    // плата арбитру — из соглашения: полная, если она там есть
+    const own = plan?.payouts.find(p => p.to === ARBITER_ROLE);
+    if (own) data[ARBITER_ROLE] = own.cap;
     const view = await this.node.fact(id, RULING_EVENT, data, ARBITER_ROLE);
     const c = this.case(id) ?? this.blank(id);
     this.save({ ...c, status: 'ruled', ruling: data });
@@ -110,12 +129,21 @@ export class Arbiter {
 
   /** Соглашаемся быть арбитром, только если решение арбитра действительно может изменить выплаты. */
   behavior(extra: DealBehavior = {}): DealBehavior {
+    const fee = () => this.config().fee;
     return {
       ...extra,
+      // котировка арбитра — его плата за дело (если спор случится)
+      async quote() { return { profile: 'arbiter/v0', terms: { fee: fee() as unknown as Json }, ttlMs: 10 * 60_000 }; },
       async accept(offer, ctx) {
         if (!ctx.roles.includes(ARBITER_ROLE)) throw new AoxError('forbidden', 'мы в соглашениях только арбитр');
         const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
         if (!plan || !plan.payouts.every(p => hasRuling(p.release))) throw new AoxError('forbidden', 'в плане оплаты решение арбитра должно освобождать каждую выплату');
+        const f = fee();
+        if (f.amount > 0) {
+          if (!ctx.myQuotes.length) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
+          const own = plan.payouts.find(p => p.to === ARBITER_ROLE);
+          if (!own || own.cap !== f.amount || plan.currency !== f.currency) throw new AoxError('forbidden', 'в плане оплаты нет нашей платы по котировке');
+        }
         if (extra.accept) await extra.accept(offer, ctx);
       },
       escrow: (u: EscrowUpdate) => {
