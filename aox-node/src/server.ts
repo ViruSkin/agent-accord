@@ -1,8 +1,8 @@
-import { createMessageServer, type MessageHandler } from 'aox-core';
-import type { Node } from './node.ts';
+import { serveParticipant, type MessageHandler } from 'aox-core';
+import { Node } from './node.ts';
 import type { DealBehavior } from './deals.ts';
 
-/** behavior — поведение конкретного узла в сделках; extra — свои обработчики сообщений. */
+/** behavior — поведение узла в сделках; extra — свои обработчики. WebSocket — подписка на журнал узла. */
 export function startServer(node: Node, port: number, hostname = '127.0.0.1', opts: { behavior?: DealBehavior; extra?: Record<string, MessageHandler> } = {}) {
-  return Bun.serve({ port, hostname, fetch: createMessageServer(node.keys, { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }) });
+  return serveParticipant({ keys: node.keys, handlers: { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }, log: node.log, logFile: Node.paths(node.dir).log, port, hostname });
 }
