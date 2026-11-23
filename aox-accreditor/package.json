@@ -11,5 +11,7 @@
   },
   "dependencies": {
     "aox-core": "file:../aox-core"
-  }
+  },
+  "main": "src/index.ts",
+  "types": "src/index.ts"
 }

@@ -1,4 +1,5 @@
-// Аккредитор: реестр аккредитованных верификаторов. spec: 09
+// Фреймворк аккредитора: заявки, журнал аккредитаций и отзывов, депозиты арбитров. Кого принимать и
+// как решать — правила конкретного аккредитора (AccreditorPolicy, примеры в examples/). spec: 09, 06
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -35,6 +36,18 @@ export interface Application {
 }
 
 const KINDS: CredentialKind[] = ['person', 'organization'];
+
+/** Решение по заявке: аккредитовать сразу (на days дней), отказать или оставить оператору. */
+export type Decision = 'manual' | { approve: true; days?: number } | { reject: string };
+
+/** Правила конкретного аккредитора. По умолчанию — принимает и верификаторов, и арбитров, решает оператор. */
+export interface AccreditorPolicy {
+  name?: string;
+  /** Кого аккредитуем. */
+  roles?: ApplicantRole[];
+  /** Решение в момент поступления заявки (депозит арбитра к этому моменту уже проверен). */
+  check?(a: Application): Decision | Promise<Decision>;
+}
 const DAY = 86_400_000;
 
 export class Accreditor {
@@ -42,23 +55,23 @@ export class Accreditor {
   onApplication(fn: (a: Application) => void): () => void { this.appListeners.add(fn); return () => this.appListeners.delete(fn); }
   /** Сообщить подписчикам об изменении заявки (при решении и по уведомлению файловой системы). */
   emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
-  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log) {}
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly policy: AccreditorPolicy) {}
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), apps: join(dir, 'applications'), config: join(dir, 'accreditor.json') };
   }
 
-  static async init(dir: string): Promise<Accreditor> {
+  static async init(dir: string, policy: AccreditorPolicy = {}): Promise<Accreditor> {
     const p = Accreditor.paths(dir);
     createKeyFile(p.keys);
-    return Accreditor.open(dir);
+    return Accreditor.open(dir, policy);
   }
 
-  static async open(dir: string): Promise<Accreditor> {
+  static async open(dir: string, policy: AccreditorPolicy = {}): Promise<Accreditor> {
     const p = Accreditor.paths(dir);
     const keys = loadKeyFile(p.keys);
     mkdirSync(p.apps, { recursive: true });
-    return new Accreditor(dir, keys, await Log.open(keys, new FileLogStorage(p.log)));
+    return new Accreditor(dir, keys, await Log.open(keys, new FileLogStorage(p.log)), policy);
   }
 
   get did(): Did { return this.keys.did; }
@@ -93,6 +106,7 @@ export class Accreditor {
     const b = (body ?? {}) as { name?: unknown; kinds?: unknown; contact?: unknown; url?: unknown; role?: unknown; stake?: unknown };
     if (typeof b.name !== 'string' || !b.name.trim()) throw new AoxError('bad_request', 'name: обязательная строка');
     const role: ApplicantRole = b.role === 'arbiter' ? 'arbiter' : 'verifier';
+    if (this.policy.roles && !this.policy.roles.includes(role)) throw new AoxError('forbidden', `аккредитуем только: ${this.policy.roles.join(', ')}`);
     let stake: StakeReceipt | null = null;
     if (role === 'arbiter') {
       // арбитр: адрес обязателен, депозит — расписка доверенного леджера в нашу пользу, не меньше минимума
@@ -120,6 +134,15 @@ export class Accreditor {
     };
     this.save(a);
     return a;
+  }
+
+  /** Решение по правилам в момент поступления заявки. */
+  async decideOnArrival(a: Application): Promise<Application> {
+    if (a.status !== 'pending') return a;
+    const d = (await this.policy.check?.(a)) ?? 'manual';
+    if (d === 'manual') return a;
+    if ('reject' in d) return this.reject(a.id, d.reject);
+    return this.approve(a.id, d.days ? { days: d.days } : {});
   }
 
   /** Одобрить заявку: в журнал пишется аккредитация. */
@@ -196,7 +219,7 @@ export class Accreditor {
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
-      [MT_APPLY]: async env => this.reply(env, this.apply(env.from, env.body)),
+      [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(this.apply(env.from, env.body))),
     };
   }
 }
