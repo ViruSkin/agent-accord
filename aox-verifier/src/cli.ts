@@ -12,7 +12,8 @@ const HELP = `aox-verifier — верификатор AOX: проверяет л
   info                                   did, аккредитация, число выданных и отозванных
   serve [--port 7200] [--host 127.0.0.1] принимать сообщения (POST /aox/v0/messages)
 
-  apply-accreditation --accreditor <did> --url <http://…> --name <имя> [--kinds person,organization] [--contact …]
+  apply-accreditation --accreditor <did> --url <http://…> --name <имя> [--public-url <адрес этого верификатора>]
+                      [--kinds person,organization] [--contact …]
   accreditation-status                   спросить у аккредитора статус заявки
 
   applications [--all]                   заявки на паспорт
@@ -29,7 +30,7 @@ const { values: o, positionals: [cmd, arg] } = parseArgs({
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, days: { type: 'string' },
     reason: { type: 'string' }, accreditor: { type: 'string' }, url: { type: 'string' }, name: { type: 'string' }, kinds: { type: 'string' },
-    contact: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    contact: { type: 'string' }, 'public-url': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
@@ -52,7 +53,7 @@ try {
     case 'apply-accreditation': {
       const url = need(o.url, '--url');
       const st = await (await open()).applyForAccreditation(new HttpChannel(url), need(o.accreditor, '--accreditor') as Did, url, {
-        name: need(o.name, '--name'), kinds: (o.kinds ?? 'person,organization').split(',') as CredentialKind[], ...(o.contact ? { contact: o.contact } : {}),
+        name: need(o.name, '--name'), ...(o['public-url'] ? { url: o['public-url'] } : {}), kinds: (o.kinds ?? 'person,organization').split(',') as CredentialKind[], ...(o.contact ? { contact: o.contact } : {}),
       });
       console.log(`заявка подана: ${st.application_id}, статус ${st.status}`);
       break;
