@@ -1,0 +1,52 @@
+// Служба шлюза: MCP для ИИ-агентов, страница подтверждений для человека, карточка участника.
+import { serveParticipant, type Did } from 'aox-core';
+import type { Gateway } from './gateway.ts';
+import { coreTools, HitBook, type Tool } from './tools.ts';
+import { mcpHandler } from './mcp.ts';
+
+const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+export interface GatewayServerOptions {
+  port: number;
+  hostname?: string;
+  /** Инструменты сфер (например, покупка с доставкой). */
+  extraTools?: (gw: Gateway, book: HitBook) => Tool[];
+  /** Леджеры, на которые подписаться сразу (события по сделкам и баланс). */
+  ledgers?: { did: Did; url: string }[];
+}
+
+export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
+  const book = new HitBook();
+  const tools = () => [...coreTools(gw, book), ...(o.extraTools?.(gw, book) ?? [])];
+  const mcp = mcpHandler(gw, tools);
+  const tokenOk = (req: Request) => new URL(req.url).searchParams.get('token') === gw.ownerToken;
+
+  const confirmPage = async (req: Request): Promise<Response> => {
+    if (!tokenOk(req)) return new Response('нужна личная ссылка владельца', { status: 403 });
+    const url = new URL(req.url);
+    if (req.method === 'POST') {
+      const f = await req.formData();
+      await gw.decide(String(f.get('id')), f.get('decision') === 'yes').catch(() => {});
+      return Response.redirect(`${url.origin}/confirm?token=${encodeURIComponent(gw.ownerToken)}`, 303);
+    }
+    const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' ? `
+      <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Подтвердить</button> <button name="decision" value="no">Отклонить</button></form>` : ''}</li>`).join('');
+    return new Response(`<!doctype html><meta charset="utf-8"><title>AOX — подтверждения</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
+      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul></body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  };
+
+  const srv = serveParticipant({
+    keys: gw.agent.keys, handlers: {}, port: o.port, hostname: o.hostname ?? '127.0.0.1',
+    info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/mcp' },
+    routes: { '/mcp': mcp, '/confirm': confirmPage },
+  });
+  for (const l of o.ledgers ?? []) await gw.watchLedger(l.did, l.url);
+  const base = `http://${srv.hostname}:${srv.port}`;
+  return {
+    ...srv,
+    mcpUrl: `${base}/mcp`,
+    /** Только для человека. */
+    confirmUrl: `${base}/confirm?token=${encodeURIComponent(gw.ownerToken)}`,
+    stop(force?: boolean) { gw.stop(); srv.stop(force); },
+  };
+}

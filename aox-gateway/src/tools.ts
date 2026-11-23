@@ -1,0 +1,114 @@
+// Инструменты шлюза для ИИ-агентов — общие, без знания сферы. Сферы добавляют свои (examples/).
+import { z } from 'zod';
+import type { Json, Did } from 'aox-core';
+import { describeHit, type Hit, type QueryTemplate } from '../../aox-agent/src/index.ts';
+import type { Gateway } from './gateway.ts';
+
+export interface Tool {
+  name: string;
+  title: string;
+  description: string;
+  input: z.ZodRawShape;
+  run(args: Record<string, unknown>): Promise<Json>;
+}
+
+/** Найденное запоминается под короткими номерами, чтобы ИИ мог сослаться на позицию. */
+export class HitBook {
+  private hits = new Map<string, Hit>();
+  private n = 0;
+  put(h: Hit): string { const id = `h${++this.n}`; this.hits.set(id, h); return id; }
+  get(id: string): Hit { const h = this.hits.get(id); if (!h) throw new Error(`нет находки ${id} — сначала aox_search`); return h; }
+}
+
+const filterSchema = z.object({
+  path: z.string().describe('путь к полю по схеме, через точку; для свойств вариантов: variants.attributes.<имя>'),
+  op: z.enum(['eq', 'in', 'range']),
+  value: z.union([z.string(), z.number(), z.boolean()]).optional(),
+  values: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  min: z.union([z.number(), z.string()]).optional(),
+  max: z.union([z.number(), z.string()]).optional(),
+  currency: z.string().optional(),
+});
+
+export function coreTools(gw: Gateway, book: HitBook): Tool[] {
+  const a = gw.agent;
+  return [
+    {
+      name: 'aox_whoami', title: 'Кто я в AOX',
+      description: 'Идентичность человека в AOX (did), паспорт, подключённые индексаторы, есть ли зона и адрес доставки. Вызывай первым.',
+      input: {},
+      async run() {
+        const c = a.credentialState(), o = gw.owner();
+        return { did: a.did, passport: c ? c.status : 'нет', indexers: a.indexers().map(i => ({ did: i.did, url: i.url, schemas: i.schemas.map(s => s.name) })),
+          zone_set: !!o.zone, address_set: !!o.address, payments_need_human_confirmation: true } as unknown as Json;
+      },
+    },
+    {
+      name: 'aox_add_indexer', title: 'Подключить индексатор',
+      description: 'Подключить индексатор по ссылке. Шлюз сам узнает его did и схемы данных.',
+      input: { url: z.string().describe('ссылка на индексатор, например http://127.0.0.1:7300') },
+      async run(x) { const e = await a.addIndexer(String(x.url)); return { did: e.did, schemas: e.schemas.map(s => ({ name: s.name, version: s.version, record_types: Object.keys(s.body.record_types) })) } as unknown as Json; },
+    },
+    {
+      name: 'aox_schemas', title: 'Схемы данных индексаторов',
+      description: 'Схемы подключённых индексаторов: типы записей, поля, по каким полям можно фильтровать (filter), искать текстом (search), оси вариантов. Нужны, чтобы составить запрос aox_search.',
+      input: { name: z.string().optional().describe('имя схемы; без него — все') },
+      async run(x) {
+        const out: Record<string, Json> = {};
+        for (const ix of a.indexers()) for (const s of ix.schemas) if (!x.name || s.name === x.name) out[s.name] = s.body as unknown as Json;
+        return out;
+      },
+    },
+    {
+      name: 'aox_search', title: 'Поиск',
+      description: 'Поиск у всех подключённых индексаторов по схеме. Ответы индексаторов проверяются (подписи, соответствие запросу). Возвращает находки с короткими номерами (h1, h2…) для следующих шагов. near_me — искать в радиусе от зоны человека.',
+      input: {
+        schema: z.string().describe('имя схемы, например goods'),
+        type: z.string().describe('тип записи из схемы'),
+        filters: z.array(filterSchema).optional(),
+        text: z.string().optional().describe('все слова должны встретиться в текстовых полях'),
+        near_me_radius_m: z.number().int().positive().optional(),
+        group: z.enum(['object', 'variant']).optional().describe('variant — по строке на каждый подходящий вариант'),
+      },
+      async run(x) {
+        const t: QueryTemplate = { schema: String(x.schema), type: String(x.type) };
+        if (x.filters) t.filters = x.filters as QueryTemplate['filters'];
+        if (x.text) t.text = String(x.text);
+        if (x.group) t.group = x.group as 'object' | 'variant';
+        if (x.near_me_radius_m) {
+          const z0 = gw.owner().zone;
+          if (!z0) throw new Error('зона человека не задана — поиск рядом невозможен');
+          t.near = { ...z0, radius_m: Number(x.near_me_radius_m) };
+        }
+        const { outcomes, hits } = await a.searchEverywhere(t);
+        return {
+          indexers: outcomes.map(o => ({ indexer: o.indexer, found: o.total, problems: o.errors })),
+          hits: hits.map(h => ({ id: book.put(h), summary: describeHit(h), seller: h.author, seller_claims: h.claims, variants: h.variants, distance_m: h.distance_m, record: h.record.body })),
+        } as unknown as Json;
+      },
+    },
+    {
+      name: 'aox_deals', title: 'Сделки',
+      description: 'Заключённые соглашения человека: id, профиль, стороны.',
+      input: {},
+      async run() { return a.deals.agreements().map(d => ({ id: d.id, profile: d.agreement.offer.profile, roles: d.agreement.offer.roles, terms: d.agreement.offer.terms })) as unknown as Json; },
+    },
+    {
+      name: 'aox_report', title: 'Сообщить факт по сделке',
+      description: 'Подписать и отправить в леджер факт исполнения от имени человека по его сделке. Словарь событий задаёт профиль сферы (например, received — получил, disputed — спор).',
+      input: { agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() },
+      async run(x) {
+        const e = await a.deals.fact(String(x.agreement) as never, String(x.event), (x.data ?? null) as Json);
+        return { state: e.state, payouts: e.payouts } as unknown as Json;
+      },
+    },
+    {
+      name: 'aox_next_event', title: 'Дождаться события',
+      description: 'Ждать следующее событие после номера after: подтверждение человека, заключение сделки, блокировка оплаты, факты других сторон (передано, доставлено), выплаты. Возвращается сразу, как только событие произошло.',
+      input: { after: z.number().int().min(0).optional().describe('номер последнего полученного события; 0 — с начала') },
+      async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
+    },
+  ];
+}
+
+export type { Did };

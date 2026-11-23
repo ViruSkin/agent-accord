@@ -1,0 +1,116 @@
+// Шлюз: даёт любому внешнему ИИ-агенту действовать в AOX от имени человека.
+// Ключи, паспорт и счёт человека остаются в шлюзе. ИИ просит — шлюз подписывает по правилам человека.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { toB64u, type Did, type Json } from 'aox-core';
+import { Agent } from '../../aox-agent/src/index.ts';
+
+/** Что человек разрешил и что о нём известно шлюзу. Не уходит к ИИ целиком. */
+export interface Owner {
+  /** Примерная точка для поиска рядом и для котировок доставки (не точный адрес). */
+  zone: { lat_e6: number; lon_e6: number } | null;
+  /** Точный адрес: уходит только перевозчику, в запечатанном виде. ИИ его не видит. */
+  address: Record<string, Json> | null;
+  /** Каждая оплата — только после подтверждения человеком (в концепте всегда да). */
+  require_confirmation: true;
+}
+
+export interface GatewayEvent { seq: number; at: string; kind: string; data: Json }
+
+export interface PendingConfirmation {
+  id: string;
+  title: string;
+  details: Json;
+  created_at: string;
+  status: 'pending' | 'confirmed' | 'declined';
+}
+
+export class Gateway {
+  readonly agent: Agent;
+  /** Ссылка для человека на страницу подтверждений. ИИ её не получает. */
+  readonly ownerToken: string;
+  private events: GatewayEvent[] = [];
+  private waiters = new Set<(e: GatewayEvent) => void>();
+  private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json> }>();
+  private ledgerStops: (() => void)[] = [];
+
+  private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
+
+  static paths(dir: string) { return { owner: join(dir, 'owner.json'), token: join(dir, 'owner-token') }; }
+
+  static async init(dir: string, owner: Partial<Owner> = {}): Promise<Gateway> {
+    await Agent.init(dir);
+    writeFileSync(Gateway.paths(dir).owner, JSON.stringify({ zone: null, address: null, require_confirmation: true, ...owner }, null, 2) + '\n', { mode: 0o600 });
+    return Gateway.open(dir);
+  }
+
+  static async open(dir: string): Promise<Gateway> {
+    const agent = await Agent.open(dir);
+    const tp = Gateway.paths(dir).token;
+    if (!existsSync(tp)) writeFileSync(tp, toB64u(crypto.getRandomValues(new Uint8Array(24))) + '\n', { mode: 0o600 });
+    return new Gateway(dir, agent, readFileSync(tp, 'utf8').trim());
+  }
+
+  owner(): Owner {
+    const p = Gateway.paths(this.dir).owner;
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Owner : { zone: null, address: null, require_confirmation: true };
+  }
+  setOwner(o: Partial<Owner>) { writeFileSync(Gateway.paths(this.dir).owner, JSON.stringify({ ...this.owner(), ...o, require_confirmation: true }, null, 2) + '\n', { mode: 0o600 }); }
+
+  get did(): Did { return this.agent.did; }
+
+  // ---------- события для ИИ ----------
+
+  /** Положить событие во входящие. Ждущие получают его сразу. */
+  push(kind: string, data: Json): GatewayEvent {
+    const e: GatewayEvent = { seq: this.events.length + 1, at: new Date().toISOString(), kind, data };
+    this.events.push(e);
+    for (const w of [...this.waiters]) w(e);
+    return e;
+  }
+
+  /** Следующее событие после номера after. Если его ещё нет — ждать, пока появится (без опроса). */
+  nextEvent(after = 0): Promise<GatewayEvent> {
+    const ready = this.events.find(e => e.seq > after);
+    if (ready) return Promise.resolve(ready);
+    return new Promise(res => { const w = (e: GatewayEvent) => { if (e.seq > after) { this.waiters.delete(w); res(e); } }; this.waiters.add(w); });
+  }
+
+  lastSeq(): number { return this.events.length; }
+
+  /** Подписаться на леджер: баланс и все сделки человека — во входящие сразу. */
+  async watchLedger(ledger: Did, url: string): Promise<void> {
+    this.ledgerStops.push(await this.agent.deals.watchLedger(ledger, url, {
+      escrow: u => { if (u.change.kind !== 'snapshot') this.push(`escrow.${u.change.kind}`, { agreement: u.escrow.id, state: u.escrow.state, change: u.change as unknown as Json }); },
+      account: a => this.push('account', { balances: a.balances }),
+    }));
+  }
+
+  // ---------- подтверждения человека ----------
+
+  /**
+   * Попросить человека подтвердить действие (например, оплату). ИИ не может подтвердить сам:
+   * подтверждение — только со страницы шлюза по личной ссылке человека.
+   */
+  requestConfirmation(title: string, details: Json, action: () => Promise<Json>): PendingConfirmation {
+    const id = toB64u(crypto.getRandomValues(new Uint8Array(9)));
+    const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action };
+    this.pending.set(id, p);
+    this.push('confirmation.requested', { id, title, details });
+    return { id, title, details, created_at: p.created_at, status: 'pending' };
+  }
+
+  confirmations(): PendingConfirmation[] { return [...this.pending.values()].map(({ action: _a, ...x }) => x); }
+
+  async decide(id: string, confirm: boolean): Promise<void> {
+    const p = this.pending.get(id);
+    if (!p || p.status !== 'pending') throw new Error('нет такого ожидающего подтверждения');
+    p.status = confirm ? 'confirmed' : 'declined';
+    this.push(confirm ? 'confirmation.confirmed' : 'confirmation.declined', { id, title: p.title });
+    if (!confirm) return;
+    try { this.push('action.done', { id, result: await p.action() }); }
+    catch (e) { this.push('action.failed', { id, error: (e as Error).message }); }
+  }
+
+  stop() { for (const s of this.ledgerStops) s(); this.ledgerStops = []; }
+}
