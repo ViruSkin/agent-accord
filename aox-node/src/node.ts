@@ -15,7 +15,7 @@ import { Deals, type DealBehavior } from './deals.ts';
 export const MT_VERIFIER_APPLY = 'verifier.apply';
 export const MT_VERIFIER_APPLICATION = 'verifier.application';
 
-export interface NodeConfig { public_url: string | null }
+export interface NodeConfig { public_url: string | null; name?: string }
 
 export interface CredentialState {
   verifier: Did; verifier_url: string; application_id: string; status: string;
