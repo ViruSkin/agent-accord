@@ -1,5 +1,5 @@
 // Общее для примеров сферы «торговля» (профиль commerce/v0). Не часть фреймворка.
-import { AoxError, pickArbiter, commonArbiters, withinCap, verifyQuote, type Json, type Did, type EscrowPlan, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap } from 'aox-core';
+import { AoxError, pickArbiter, commonArbiters, withinCap, verifyQuote, type TrustFeed, type Json, type Did, type EscrowPlan, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap } from 'aox-core';
 
 export const PROFILE = 'commerce/v0';
 export interface Money { amount: number; currency: string }
@@ -118,4 +118,14 @@ export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
   const aq = offer.quotes.find(q => q.issuer === arb);
   if (!aq || (aq.terms as Body).fee === undefined || ((aq.terms as Body).fee as unknown as Money).amount !== fees.get(arb)) throw new AoxError('forbidden', 'котировка выбранного арбитра не совпадает');
   return fees.get(arb)!;
+}
+
+/**
+ * Держать список арбитров стороны равным списку аккредитованных сейчас: подписка на журналы
+ * доверенных аккредиторов. Новая аккредитация или отзыв — список меняется сразу.
+ */
+export function followAccreditedArbiters(feed: TrustFeed, list: Did[]): () => void {
+  const sync = () => { const now = feed.arbiters().map(a => a.did); list.splice(0, list.length, ...now); };
+  sync();
+  return feed.onChange(sync);
 }

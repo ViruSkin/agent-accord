@@ -65,10 +65,19 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { readFileSync } = await import('node:fs');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' }, ledger: { type: 'string', multiple: true }, arbiter: { type: 'string', multiple: true } } });
-  if (!o.ledger?.length || !o.arbiter?.length) { console.error('нужны --ledger <did> и --arbiter <did> (доверенные)'); process.exit(2); }
-  const node = await Node.open(o.data ?? 'data/carrier');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' }, ledger: { type: 'string', multiple: true }, accreditor: { type: 'string', multiple: true } } });
+  if (!o.ledger?.length || !o.accreditor?.length) { console.error('нужны --ledger <did> и --accreditor <did>=<url> (доверенные)'); process.exit(2); }
+  const { TrustFeed } = await import('aox-core');
+  const { followAccreditedArbiters } = await import('../commerce.ts');
+  const __node = await Node.open(o.data ?? 'data/carrier');
+  const node = __node;
+  // арбитры — все, кого сейчас аккредитовали доверенные аккредиторы (подписка на их журналы)
+  const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
+  const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>);
+  await feed.start();
+  const arbiters: Did[] = [];
+  followAccreditedArbiters(feed, arbiters);
   const data = JSON.parse(readFileSync(o.file ?? new URL('./carrier.json', import.meta.url).pathname, 'utf8')) as CarrierFile;
-  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { ledgers: o.ledger as Did[], arbiters: o.arbiter as Did[], log: console.log }) });
+  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { ledgers: o.ledger as Did[], arbiters, log: console.log }) });
   console.log(`служба доставки ${node.did} на http://${s.hostname}:${s.port}`);
 }

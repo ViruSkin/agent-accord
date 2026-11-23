@@ -141,9 +141,18 @@ function checkPlan(t: Body, qt: Body, opts: ShopOptions, arbiterFee: number | nu
 
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string', multiple: true }, arbiter: { type: 'string', multiple: true } } });
-  if (!o.ledger?.length || !o.arbiter?.length) { console.error('нужны --ledger <did> и --arbiter <did> (доверенные)'); process.exit(2); }
-  const node = await Node.open(o.data ?? 'data/shop');
-  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { ledgers: o.ledger as Did[], arbiters: o.arbiter as Did[], log: console.log }) });
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string', multiple: true }, accreditor: { type: 'string', multiple: true } } });
+  if (!o.ledger?.length || !o.accreditor?.length) { console.error('нужны --ledger <did> и --accreditor <did>=<url> (доверенные)'); process.exit(2); }
+  const { TrustFeed } = await import('aox-core');
+  const { followAccreditedArbiters } = await import('../commerce.ts');
+  const __node = await Node.open(o.data ?? 'data/shop');
+  const node = __node;
+  // арбитры — все, кого сейчас аккредитовали доверенные аккредиторы (подписка на их журналы)
+  const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
+  const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>);
+  await feed.start();
+  const arbiters: Did[] = [];
+  followAccreditedArbiters(feed, arbiters);
+  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { ledgers: o.ledger as Did[], arbiters, log: console.log }) });
   console.log(`магазин ${node.did} принимает котировки и предложения на http://${s.hostname}:${s.port}`);
 }
