@@ -1,8 +1,8 @@
 // Пример: поведение магазина в сделках (котировки, резерв, согласие). Профиль commerce/v0.
 import { AoxError, type Json, type Quote, type Offer } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
-import type { Did, EscrowPlan, EscrowUpdate } from 'aox-core';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import type { Did, EscrowPlan, EscrowUpdate, ArbiterFeeCap } from 'aox-core';
 
 export interface ShopOptions {
   ledgers: Did[];
@@ -10,6 +10,8 @@ export interface ShopOptions {
   arbiters: Did[];
   /** Без арбитра не продаём. По умолчанию — нет: сделка без арбитра возможна, если общего нет. */
   require_arbiter?: boolean;
+  /** Сколько магазин готов платить арбитру, если проиграет спор. По умолчанию — 5% и не больше 1000 ₽. */
+  arbiter_fee_cap?: ArbiterFeeCap;
   policy?: PlanPolicy;
   log?: (s: string) => void;
 }
@@ -80,7 +82,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const ttl = QUOTE_TTL_MS;
       const terms: Body = { items: lines as unknown as Json, ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, goods_total: money(total, currency!) as unknown as Json,
         goods_max_total: money(max, currency!) as unknown as Json, reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
-        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false };
+        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json };
       // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
       const hold = { until: Date.now() + ttl, items: new Map([...want].map(([sku, q]) => [`${sku}@${from}`, q])) };
       holds.set(req.id, hold);

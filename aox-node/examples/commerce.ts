@@ -1,5 +1,5 @@
 // Общее для примеров сферы «торговля» (профиль commerce/v0). Не часть фреймворка.
-import { AoxError, pickArbiter, commonArbiters, type Json, type Did, type EscrowPlan, type Cond, type AmountSource, type Offer } from 'aox-core';
+import { AoxError, pickArbiter, commonArbiters, withinCap, verifyQuote, type Json, type Did, type EscrowPlan, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap } from 'aox-core';
 
 export const PROFILE = 'commerce/v0';
 export interface Money { amount: number; currency: string }
@@ -61,33 +61,60 @@ export function samePlan(a: EscrowPlan, b: EscrowPlan): boolean {
   return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
 }
 
-/** Как сторона относится к арбитру: кого принимает и обязателен ли он. Сообщается в котировке. */
-export interface ArbiterPolicy { arbiters: Did[]; require_arbiter: boolean }
+/** Потолок платы арбитру по умолчанию: не больше 5% от сделки и не больше 1000 ₽. */
+export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 500, max: 100_000 };
+
+/** Как сторона относится к арбитру: кого принимает, обязателен ли он, сколько готова за него платить. Сообщается в котировке. */
+export interface ArbiterPolicy { arbiters: Did[]; require_arbiter: boolean; fee_cap?: ArbiterFeeCap }
 
 /** Жребий: seed — id котировок магазина и доставки, его видят все стороны. */
 export const arbiterSeed = (sellerQuote: string, carrierQuote: string) => `${sellerQuote}|${carrierQuote}`;
 
 /**
- * Проверить арбитра в предложении. Арбитр должен быть выбран жребием из общих для всех сторон
- * (списки магазина и доставки — в их котировках, список покупателя — в условиях). Если общих нет,
- * сделка без арбитра допустима, только если никто его не требует. Возвращает плату арбитру или null.
+ * Отсев и жребий — одинаково у всех сторон:
+ *  1) общие арбитры — те, что в списках покупателя, магазина и доставки;
+ *  2) из них — те, чья плата для этой сделки укладывается в потолки всех трёх;
+ *  3) из оставшихся — жребий по id котировок.
+ * fees — плата каждого кандидата из его подписанной котировки.
+ */
+export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; total: number; seed: string }): { pool: Did[]; eligible: Did[]; pick: Did | null } {
+  const pool = commonArbiters(...input.lists);
+  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => withinCap(input.fees.get(d)!, input.total, c)));
+  return { pool, eligible, pick: pickArbiter(eligible, input.seed) };
+}
+
+/**
+ * Проверить арбитра в предложении. Покупатель обязан приложить подписанные котировки **всех**
+ * общих арбитров (terms.arbiter_quotes), чтобы любая сторона могла повторить отсев по плате и жребий.
+ * Если подходящих нет, сделка без арбитра допустима, только если никто его не требует. Возвращает плату или null.
  */
 export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
   const t = offer.terms as Body;
   const sq = offer.quotes.find(q => q.id === t.seller_quote), cq = offer.quotes.find(q => q.id === t.carrier_quote);
   if (!sq || !cq) throw new AoxError('forbidden', 'нет котировок магазина и доставки');
   const st = sq.terms as Body, ct = cq.terms as Body;
-  const pool = commonArbiters((st.arbiters ?? []) as Did[], (ct.arbiters ?? []) as Did[], (t.arbiter_pool ?? []) as Did[]);
-  const expected = pickArbiter(pool, arbiterSeed(sq.id, cq.id));
+  const lists = [(st.arbiters ?? []) as Did[], (ct.arbiters ?? []) as Did[], (t.arbiter_pool ?? []) as Did[]];
+  const caps = [st.arbiter_fee_cap, ct.arbiter_fee_cap, t.arbiter_fee_cap].map(c => (c ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap);
+  const total = ((st.goods_max_total as unknown as Money).amount) + ((ct.price as unknown as Money).amount);
+  const fees = new Map<Did, number>();
+  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
+    const v = verifyQuote(q, { to: offer.author });
+    if (!v.ok) throw new AoxError('forbidden', `котировка арбитра: ${v.errors.join('; ')}`);
+    const qt = q.terms as Body;
+    if ((qt.total as unknown as Money)?.amount !== total) throw new AoxError('forbidden', 'котировка арбитра — на другую сумму сделки');
+    fees.set(q.issuer, (qt.fee as unknown as Money).amount);
+  }
+  const { pool, pick } = drawArbiter({ lists, caps, fees, total, seed: arbiterSeed(sq.id, cq.id) });
+  const missing = pool.filter(d => !fees.has(d));
+  if (missing.length) throw new AoxError('forbidden', 'нужны котировки всех общих арбитров — иначе отсев нельзя проверить');
   const arb = offer.roles.arbiter ?? null;
-  if (arb !== expected) throw new AoxError('forbidden', expected ? 'арбитр должен быть выбран жребием из общего списка' : 'общего арбитра нет — сделка без арбитра');
+  if (arb !== pick) throw new AoxError('forbidden', pick ? 'арбитр должен быть выбран жребием среди общих с подходящей платой' : 'подходящего общего арбитра нет — сделка без арбитра');
   if (!arb) {
-    if (me.require_arbiter || st.require_arbiter || ct.require_arbiter) throw new AoxError('forbidden', 'без арбитра не работаем, а общего арбитра нет');
+    if (me.require_arbiter || st.require_arbiter || ct.require_arbiter) throw new AoxError('forbidden', 'без арбитра не работаем, а подходящего общего арбитра нет');
     return null;
   }
   if (!me.arbiters.includes(arb)) throw new AoxError('forbidden', 'арбитр не из нашего списка доверенных');
   const aq = offer.quotes.find(q => q.issuer === arb);
-  const fee = (aq?.terms as Body | undefined)?.fee as unknown as Money | undefined;
-  if (!fee || !Number.isSafeInteger(fee.amount)) throw new AoxError('forbidden', 'нет котировки арбитра с его платой');
-  return fee.amount;
+  if (!aq || (aq.terms as Body).fee === undefined || ((aq.terms as Body).fee as unknown as Money).amount !== fees.get(arb)) throw new AoxError('forbidden', 'котировка выбранного арбитра не совпадает');
+  return fees.get(arb)!;
 }

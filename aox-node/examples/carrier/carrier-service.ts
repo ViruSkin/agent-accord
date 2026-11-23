@@ -1,11 +1,11 @@
 // Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса.
 import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did } from 'aox-core';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, type Body, type Money, type PlanPolicy } from '../commerce.ts';
-import type { EscrowPlan } from 'aox-core';
+import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
+import type { EscrowPlan, ArbiterFeeCap } from 'aox-core';
 import { depositBond } from '../shop/shop-service.ts';
 
-export interface CarrierOptions { ledgers: Did[]; arbiters: Did[]; require_arbiter?: boolean; policy?: PlanPolicy; log?: (s: string) => void }
+export interface CarrierOptions { ledgers: Did[]; arbiters: Did[]; require_arbiter?: boolean; arbiter_fee_cap?: ArbiterFeeCap; policy?: PlanPolicy; log?: (s: string) => void }
 
 export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
 type Geo = { lat_e6: number; lon_e6: number };
@@ -32,7 +32,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       const price = card.base_price.amount + card.per_km.amount * km * (service === 'express' ? 2 : 1);
       const eta = Math.max(1, Math.ceil((service === 'express' ? 1 : 3) + km / card.speed_kmh));
       return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, address_required: data.address_required,
-        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false } };
+        arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json } };
     },
     escrow(u) {
       const c = u.change;
