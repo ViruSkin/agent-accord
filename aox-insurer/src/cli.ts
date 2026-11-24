@@ -26,8 +26,10 @@ try {
     }
     case 'serve': {
       const i = await Insurer.open(dir);
+      const c = i.node.config().chain;
+      if (c) await i.node.connectChain(c);
       const s = startServer(i, Number(o.port ?? 7900), o.host ?? '127.0.0.1');
-      i.node.onEscrow(u => { if (u.change.kind === 'deposit' && u.change.role === 'insurer') console.log(`${new Date().toISOString()}  покрытие внесено в ${u.escrow.id}: ${u.change.amount}`); });
+      i.node.onEscrow(e => { if (e.kind === 'deposit' && e.change.role === 'insurer') console.log(`${new Date().toISOString()}  покрытие внесено в ${e.escrow}`); });
       console.log(`страховщик ${i.did} слушает http://${s.hostname}:${s.port}`);
       break;
     }

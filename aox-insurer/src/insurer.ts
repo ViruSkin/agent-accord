@@ -1,10 +1,16 @@
 // Фреймворк страховщика: берёт на себя риск стороны сделки за взнос. Обязательство обеспечено
-// его собственным депозитом в эскроу сделки: возмещение леджер выплачивает из этого депозита по
+// его собственным залогом в закрытом эскроу сделки (строка «возмещение»): её забирает застрахованный по
 // факту независимой стороны (решению арбитра), поэтому платёжеспособность страховщика проверять не нужно.
+// Покрытие и взнос запечатаны для покупателя, застрахованного и страховщика: курьер их не видит.
 // Страховщик — организация: построен на фреймворке узла (aox-node). spec: 05 (выплаты из залога роли)
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, tariffFee, type ArbiterTariff, type Did, type Json, type EscrowPlan, type Cond, type Offer, type EscrowUpdate } from 'aox-core';
+import { AoxError, tariffFee, seal, unseal, isSealed, type ArbiterTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'aox-core';
+import type { DealEvent, PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
+
+interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
+const paymentOf = (offer: Offer) => (offer.terms as { payment?: ChainPayment } | null)?.payment;
+interface Part { coverage: { amount: number; currency: string }; premium: { amount: number; currency: string } }
 import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
 
 export const INSURER_ROLE = 'insurer';
@@ -36,13 +42,18 @@ export class Insurer {
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as InsurerConfig : { tariff: { bp: 0, min: 0, max: 0, currency: 'RUB' }, max_coverage: 0 };
   }
 
-  /** Сколько мы должны внести в сделку: сумма возмещений из нашего депозита. */
-  static coverageOf(plan: EscrowPlan): number { return plan.payouts.filter(p => p.from_deposit === INSURER_ROLE).reduce((s, p) => s + p.cap, 0); }
+  /** Условия из нашей котировки (запечатаны и для нас). */
+  private async part(q: { terms: Json }): Promise<Part | null> {
+    const s = (q.terms as { sealed?: unknown }).sealed;
+    if (!isSealed(s)) return null;
+    try { return await unseal(s, this.node.keys) as unknown as Part; } catch { return null; }
+  }
 
   behavior(extra: DealBehavior = {}): DealBehavior {
     const me = this.did;
     const cfg = () => this.config();
     const node = this.node;
+    const self = this;
     return {
       ...extra,
       // котировка: взнос за покрытие указанной суммы для указанного застрахованного
@@ -52,34 +63,44 @@ export class Insurer {
         if (!b?.coverage || !Number.isSafeInteger(b.coverage.amount) || b.coverage.currency !== c.tariff.currency || typeof b.insured !== 'string')
           throw new AoxError('bad_request', `{ coverage: { amount, currency: "${c.tariff.currency}" }, insured: did }`);
         if (b.coverage.amount! > c.max_coverage) throw new AoxError('forbidden', `покрытие больше ${c.max_coverage}`);
-        return { profile: 'insurer/v0', ttlMs: 10 * 60_000, terms: { coverage: b.coverage as Json, premium: { amount: tariffFee(c.tariff, b.coverage.amount!), currency: c.tariff.currency }, insured: b.insured, tariff: c.tariff as unknown as Json } };
+        const part = { coverage: b.coverage, premium: { amount: tariffFee(c.tariff, b.coverage.amount!), currency: c.tariff.currency } };
+        return { profile: 'insurer/v0', ttlMs: 10 * 60_000, terms: { sealed: await seal(part as unknown as Json, [...new Set([req.from, b.insured as Did, me])]) as unknown as Json, insured: b.insured, tariff: c.tariff as unknown as Json,
+          deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json } };
       },
       async accept(offer: Offer, ctx) {
         if (!ctx.roles.includes(INSURER_ROLE) || ctx.roles.length !== 1) throw new AoxError('forbidden', 'мы в соглашениях только страховщик');
         const q = ctx.myQuotes[0];
         if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
-        const qt = q.terms as { coverage: { amount: number; currency: string }; premium: { amount: number; currency: string }; insured: Did };
+        const qt = q.terms as unknown as { insured: Did; deal_key: Did; pay_to: ShieldedAddress };
+        const part = await self.part(q);
+        if (!part) throw new AoxError('forbidden', 'наша котировка не открывается');
         const insuredRole = Object.entries(offer.roles).find(([, d]) => d === qt.insured)?.[0];
         if (!insuredRole) throw new AoxError('forbidden', 'застрахованный — не сторона сделки');
-        const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
-        if (!plan || plan.currency !== qt.premium.currency) throw new AoxError('forbidden', 'нет плана оплаты в нашей валюте');
-        const premium = plan.payouts.find(p => p.to === INSURER_ROLE);
-        if (!premium || premium.cap !== qt.premium.amount || premium.amount_from !== undefined) throw new AoxError('forbidden', 'в плане нет нашего взноса по котировке');
-        const claims = plan.payouts.filter(p => p.from_deposit === INSURER_ROLE);
-        if (claims.some(p => p.to !== insuredRole)) throw new AoxError('forbidden', 'возмещение — только застрахованному');
-        if (Insurer.coverageOf(plan) !== qt.coverage.amount) throw new AoxError('forbidden', 'покрытие в плане не совпадает с котировкой');
-        if (!claims.every(p => independentRelease(p.release, offer.roles, me, qt.insured))) throw new AoxError('forbidden', 'возмещение — только по факту независимой стороны (решению арбитра)');
+        const p = paymentOf(offer);
+        if (!p?.plan || p.currency !== part.premium.currency) throw new AoxError('forbidden', 'нет плана оплаты в нашей валюте');
+        const premium = p.plan.payouts.find(x => x.to === INSURER_ROLE);
+        if (!premium || premium.from_deposit !== insuredRole || premium.amount_from !== undefined) throw new AoxError('forbidden', 'в плане нет нашего взноса из залога застрахованного');
+        const claims = p.plan.payouts.filter(x => x.from_deposit === INSURER_ROLE);
+        if (!claims.length || claims.some(x => x.to !== insuredRole)) throw new AoxError('forbidden', 'возмещение — только застрахованному');
+        if (!claims.every(x => independentRelease(x.release, offer.roles, me, qt.insured))) throw new AoxError('forbidden', 'возмещение — только по факту независимой стороны (решению арбитра)');
+        if (p.keys?.[INSURER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[INSURER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключ или адрес страховщика — не из нашей котировки');
         if (extra.accept) await extra.accept(offer, ctx);
       },
-      // оплата заблокирована — вносим депозит в размере покрытия: обязательство обеспечено сразу
-      escrow: async (u: EscrowUpdate) => {
-        const c = u.change;
-        const plan = (node.deals().deal(u.escrow.id)?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-        if (c.kind === 'opened' && plan && !u.escrow.deposits.some(d => d.role === INSURER_ROLE)) {
-          const cov = Insurer.coverageOf(plan);
-          if (cov > 0) { try { await node.deposit(u.escrow.id, cov, INSURER_ROLE); } catch { /* не хватает средств — сделка вернётся к сроку */ } }
+      // оплата заблокирована — вносим залог в размере покрытия (строка «возмещение» застрахованному): обязательство обеспечено сразу
+      escrow: async (e: DealEvent) => {
+        const d = node.deals().deal(e.escrow as HashId);
+        if (e.kind === 'opened' && d) {
+          const offer = d.agreement.offer, p = paymentOf(offer);
+          const q = offer.quotes.find(x => x.issuer === me);
+          const part = q ? await self.part(q) : null;
+          const insuredRole = Object.entries(offer.roles).find(([, x]) => x === (q?.terms as { insured?: Did } | undefined)?.insured)?.[0];
+          const idx = p?.plan.payouts.findIndex(x => x.from_deposit === INSURER_ROLE) ?? -1;
+          if (p && part && insuredRole && idx >= 0 && p.pay_to[insuredRole]) {
+            try { await node.deposit(e.escrow as HashId, INSURER_ROLE, p.currency, [{ payout: idx, cap: part.coverage.amount, to: p.pay_to[insuredRole]! }]); }
+            catch { /* не хватает средств — магазин не передаст товар, сделка вернётся к сроку */ }
+          }
         }
-        if (extra.escrow) return extra.escrow(u);
+        if (extra.escrow) return extra.escrow(e);
       },
     };
   }
