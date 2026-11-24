@@ -695,7 +695,13 @@ export class Machine {
     if (e.state !== 'locked' || !e.lines.every(l => l.state === 'claimed') || e.plan.payouts.some((_, i) => !e.done[i])) return;
     e.state = 'closed';
     const has = (ev?: string) => !!ev && e.facts.some(f => f.fact.event === ev);
-    e.closure = { chain: this.s.chain, agreement: e.id, roles: e.keys, disputed: has(e.plan.dispute_event), ruled: e.facts.some(f => f.fact.event === 'ruling' && f.fact.role === 'arbiter'), closed_at: this.time } as unknown as Json;
+    const ruling = e.facts.filter(f => f.fact.event === 'ruling' && f.fact.role === 'arbiter').at(-1);
+    const forfeit = (ruling?.fact.data as { forfeit?: unknown } | null)?.forfeit;
+    const settlers = new Set(e.facts.filter(f => f.fact.event === e.plan.settlement_event).map(f => f.fact.role));
+    // справка о закрытии (spec 07): роли — одноразовые ключи, сумм нет; её подписывают валидаторы
+    e.closure = { v: 1, chain: this.s.ledger, agreement: e.id, keys: e.keys, refunded: Object.values(e.done).every(x => x === 'refunded'),
+      disputed: has(e.plan.dispute_event), ruled: !!ruling, settled_by_agreement: !!e.plan.settlement_event && settlers.size >= 2,
+      forfeit: Array.isArray(forfeit) ? forfeit.filter((x): x is string => typeof x === 'string') : [], closed_at: this.time } as unknown as Json;
     this.changeP(e, { kind: 'closed', closure: e.closure });
   }
 

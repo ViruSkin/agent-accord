@@ -4,7 +4,7 @@
 // ADR 0009 п. 21, ADR 0010.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPairFromSeed, toB64u, fromB64u, signFact, type Did, type Json, type KeyPair, type Fact } from 'aox-core';
+import { keyPairFromSeed, toB64u, fromB64u, signFact, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'aox-core';
 import { ChainClient, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
@@ -194,6 +194,19 @@ export class Party {
     await job.catch(() => {});
     this.inFlight--;
     for (const c of this.idleChecks) c();
+  }
+
+  /** Сеть, как её видит наш узел: did сети и текущие валидаторы (для проверки справок, spec 07). */
+  async trustedChain(): Promise<{ chain: Did; validators: Did[] }> {
+    const s = await (await fetch(new URL('/status', this.client.url))).json() as { ledger: Did; validators: Did[] };
+    return { chain: s.ledger, validators: s.validators };
+  }
+
+  /** Справка о закрытии сделки — закрытие, подписанное валидаторами сети (для отзывов, spec 07). */
+  async closureCert(escrow: string): Promise<ClosureCert> {
+    const res = await fetch(new URL(`/closure?id=${encodeURIComponent(escrow)}`, this.client.url));
+    if (!res.ok) throw new Error('сделка ещё не закрыта');
+    return await res.json() as ClosureCert;
   }
 
   /** Сколько строк нам ещё положено забрать (разрешены, но не забраны) и сколько забираем сейчас. */

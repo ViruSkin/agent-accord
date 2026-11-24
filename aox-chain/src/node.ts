@@ -3,7 +3,7 @@
 // кто запустится позже — подключится к нам сам. Повторных попыток по таймеру нет.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
+import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
 import { genesisState, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
 import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed } from './block.ts';
 import { Consensus, type ConsensusMsg } from './consensus.ts';
@@ -31,7 +31,8 @@ type P2P = ConsensusMsg
   | { t: 'tx'; tx: Tx }
   | { t: 'get_blocks'; from: number }
   | { t: 'blocks'; items: { block: Block; commit: Commit }[] }
-  | { t: 'decided'; block: Block; commit: Commit };
+  | { t: 'decided'; block: Block; commit: Commit }
+  | { t: 'closure_sig'; escrow: string; validator: Did; sig: string };
 
 export const WATCH_DOMAIN = 'aox/watch/v0\n';
 export const watchBytes = (w: { chain: string; did: Did; at: number }) => concat(utf8(WATCH_DOMAIN), canonicalBytes({ chain: w.chain, did: w.did, at: w.at }));
@@ -71,6 +72,8 @@ export class ChainNode {
   private outputs: { index: number; cm: string; note: NoteCipher }[] = [];
   private nullifiers: string[] = [];
   private members: { index: number; leaf: string }[] = [];
+  /** Подписи валидаторов под справками о закрытии сделок (spec 07). */
+  private closureSigs = new Map<string, Map<Did, string>>();
   /** Сообщения узлов обрабатываются по порядку, с проверкой доказательств перед исполнением. */
   private inbox: Promise<void> = Promise.resolve();
 
@@ -190,6 +193,7 @@ export class ChainNode {
     if (announce) this.broadcast({ t: 'decided', block: b, commit: c });
     this.consensus.reset(this.state.height + 1);
     this.deliver(b, v.exec);
+    this.signClosures(v.exec.events);
     for (const fn of this.blockListeners) { try { fn(b, v.exec.events, v.exec.results); } catch { /* подписчик не ломает узел */ } }
     this.armDeadline();
     if (this.hasWork()) queueMicrotask(() => this.consensus.wake());
@@ -253,9 +257,37 @@ export class ChainNode {
         return;
       }
       case 'decided': await this.checkProofs(m.block?.txs ?? []); this.accept(m.block, m.commit); return;
+      case 'closure_sig': this.addClosureSig(m.escrow, m.validator, m.sig); return;
       case 'proposal': await this.checkProofs(m.p?.block?.txs ?? []); this.consensus.receive(m); return;
       case 'vote': this.consensus.receive(m); return;
     }
+  }
+
+  // ---------- справки о закрытии ----------
+  /** Закрылась сделка: валидатор подписывает справку и рассылает подпись другим валидаторам. */
+  private signClosures(events: ChainEvent[]) {
+    for (const e of events) if (e.kind === 'pescrow' && e.change.kind === 'closed') this.ownClosureSig(e.id);
+  }
+  private ownClosureSig(escrow: string) {
+    const c = this.state.pescrows[escrow]?.closure as unknown as ChainClosure | undefined;
+    if (!c || !validatorsOf(this.state).includes(this.did) || this.closureSigs.get(escrow)?.has(this.did)) return;
+    const s = signChainClosure(this.o.keys, c);
+    this.addClosureSig(escrow, s.validator, s.sig);
+    this.broadcast({ t: 'closure_sig', escrow, validator: s.validator, sig: s.sig });
+  }
+  private addClosureSig(escrow: string, validator: Did, sig: string) {
+    const c = this.state.pescrows[escrow]?.closure as unknown as ChainClosure | undefined;
+    if (!c || !validatorsOf(this.state).includes(validator)) return;
+    try { if (!verifyBytes(validator, fromB64u(sig), closureCertBytes(c))) return; } catch { return; }
+    let m = this.closureSigs.get(escrow); if (!m) this.closureSigs.set(escrow, m = new Map());
+    m.set(validator, sig);
+  }
+  /** Справка о закрытии: закрытие из состояния сети и собранные подписи валидаторов. */
+  closureCert(escrow: string): { closure: ChainClosure; sigs: { validator: Did; sig: string }[] } | null {
+    const c = this.state.pescrows[escrow]?.closure as unknown as ChainClosure | undefined;
+    if (!c) return null;
+    this.ownClosureSig(escrow);
+    return { closure: c, sigs: [...(this.closureSigs.get(escrow) ?? new Map<Did, string>()).entries()].map(([validator, sig]) => ({ validator, sig })) };
   }
 
   // ---------- подписчики ----------
@@ -287,6 +319,10 @@ export class ChainNode {
             console.error('узел: сбой при приёме операции', (e as Error).stack);
             return Response.json({ ok: false, error: `сбой узла: ${(e as Error).message}` }, { status: 500 });
           }
+        }
+        if (url.pathname === '/closure') {
+          const cert = node.closureCert(url.searchParams.get('id') ?? '');
+          return cert ? Response.json(cert) : Response.json({ error: 'сделка не закрыта' }, { status: 404 });
         }
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });
