@@ -104,11 +104,12 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
       description: 'Подготовить факт исполнения от имени человека по его сделке (словарь событий задаёт профиль сферы: например, received — получил, disputed — спор). Факт может сразу освободить выплату, поэтому его подтверждает человек в шлюзе; результат придёт событием action.done.',
       input: z.object({ agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() }),
       async run(x) {
-        const id = String(x.agreement), event = String(x.event), data = (x.data ?? null) as Json;
+        const id = String(x.agreement), event = String(x.event), data = (x.data ?? {}) as Record<string, Json>;
         if (!a.deals.agreement(id as never)) throw new Error('нет такой сделки');
         return askHuman(gw, `Сообщить «${event}» по сделке ${id.slice(0, 18)}…`, { agreement: id, event, data }, async () => {
-          const e = await a.deals.fact(id as never, event, data);
-          return { state: e.state, payouts: e.payouts } as unknown as Json;
+          const r = await a.deals.fact(id as never, event, data);
+          if (!r.ok) throw new Error(r.error ?? 'сеть не приняла факт');
+          return { accepted_in_block: r.height } as unknown as Json;
         });
       },
     },

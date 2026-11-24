@@ -1,13 +1,14 @@
-// Пример: инструмент «покупка с доставкой» (профиль commerce/v0) для ИИ-агентов через шлюз.
+// Пример: инструмент «покупка с доставкой» (профиль commerce/v1) для ИИ-агентов через шлюз. Оплата — закрытое эскроу сети AOX.
 import { z } from 'zod';
 import { openDispute, HttpChannel, type Json, type Did, type HashId } from 'aox-core';
-import { quotePurchase, executePurchase, type ArbiterChoice } from '../../../aox-agent/examples/commerce/buy.ts';
+import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../aox-agent/examples/commerce/buy.ts';
 import type { PlanPolicy } from '../../../aox-agent/examples/commerce/plan.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
 
 export interface CommerceOptions {
-  ledger: { did: Did; url: string };
+  /** Сеть AOX: did сети, узел, имя. */
+  chain: ChainRef;
   /** Арбитры, которым доверяет человек; конкретный выбирается жребием из общих со сторонами. */
   arbiters: ArbiterChoice;
   schema?: string;
@@ -36,7 +37,7 @@ export function commerceTools(o: CommerceOptions) {
         // груз застрахован магазином: покупатель за это не платит; если груз потеряют, магазину заплатит страховщик
         cargo_insured_by_seller: s.insured } as unknown as Json;
       const c = gw.requestConfirmation(`Оплатить: ${s.title} × ${s.quantity}, до ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
-        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address!, zone: owner.zone!, ledger: o.ledger, ...(o.policy ? { policy: o.policy } : {}) });
+        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address!, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}) });
         return r as unknown as Json;
       });
       return { confirmation: c.id, status: 'ждёт подтверждения человека', summary: details,
@@ -56,11 +57,12 @@ export function commerceTools(o: CommerceOptions) {
       const arb = a.offer.roles.arbiter;
       const url = (a.offer.terms as { arbiter_url?: string }).arbiter_url;
       const e = await gw.agent.deals.fact(id, 'disputed', { reason: String(x.reason) });
-      if (!arb || !url) return { payment: e.state, arbiter: null, next: 'В сделке нет арбитра: автоматическая выплата остановлена, договоритесь с магазином и доставкой — commerce_settle.' } as unknown as Json;
+      if (!e.ok) throw new Error(e.error ?? 'сеть не приняла спор');
+      if (!arb || !url) return { payment: 'locked', arbiter: null, next: 'В сделке нет арбитра: автоматическая выплата остановлена, договоритесь с магазином и доставкой — commerce_settle.' } as unknown as Json;
       const fee = ((a.offer.quotes.find(q => q.issuer === arb)?.terms as { fee?: { amount: number } } | undefined)?.fee?.amount) ?? 0;
-      if (fee > 0) await gw.agent.deals.deposit(id, fee);           // залог: плата арбитру, проигравший платит
+      if (fee > 0) { const d = await disputeDeposit(gw.agent, id); if (!d.ok) throw new Error(`залог не внесён: ${d.error}`); }   // залог: плата арбитру, проигравший платит
       const c = await openDispute(new HttpChannel(url), gw.agent.keys, arb, id, String(x.reason));
-      return { payment: e.state, case: c.status, arbiter: arb, deposit: fee, next: 'Решение арбитра придёт событием. Если человек прав, залог вернётся.' } as unknown as Json;
+      return { payment: 'locked', case: c.status, arbiter: arb, deposit: fee, next: 'Решение арбитра придёт событием. Если человек прав, залог вернётся.' } as unknown as Json;
       });
     },
   }, {
@@ -69,10 +71,14 @@ export function commerceTools(o: CommerceOptions) {
     input: z.object({ agreement: z.string(), seller: z.number().int().min(0), carrier: z.number().int().min(0) }),
     async run(x) {
       const id = String(x.agreement) as HashId, seller = Number(x.seller), carrier = Number(x.carrier);
-      if (!gw.agent.deals.agreement(id)) throw new Error('нет такой сделки');
-      return askHuman(gw, `Мировой исход: магазину ${seller / 100} ₽, доставке ${carrier / 100} ₽, остальное — вам`, { agreement: id, seller, carrier }, async () => {
-        const e = await gw.agent.deals.fact(id, 'settlement', { seller, carrier });
-        return { payment: e.state, next: 'Ждём, когда магазин и доставка подпишут то же самое — придёт событие escrow.closed.' } as unknown as Json;
+      const a = gw.agent.deals.agreement(id);
+      if (!a) throw new Error('нет такой сделки');
+      // суммы — скрытые: их открытия получают три стороны мировой
+      const all = [a.offer.roles.buyer!, a.offer.roles.seller!, a.offer.roles.carrier!];
+      return askHuman(gw, `Мировой исход: магазину ${seller / 100}, доставке ${carrier / 100}, остальное — вам`, { agreement: id, seller, carrier }, async () => {
+        const e = await gw.agent.deals.fact(id, 'settlement', {}, undefined, { seller: { value: seller, to: all }, carrier: { value: carrier, to: all } });
+        if (!e.ok) throw new Error(e.error ?? 'сеть не приняла предложение');
+        return { payment: 'locked', next: 'Ждём, когда магазин и доставка подпишут то же самое — придёт событие escrow.closed.' } as unknown as Json;
       });
     },
   }];

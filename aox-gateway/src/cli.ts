@@ -15,13 +15,13 @@ const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
   client add <имя>              выдать ключ подключения ИИ-агенту (показывается один раз)
   client list                   подключения ИИ-агентов
   client revoke <id>            отозвать ключ: этот ИИ больше не подключится
-  serve [--port 7700] --ledger <did>=<url> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …]
+  serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …]
                                 арбитры — все, кого аккредитовали ваши доверенные аккредиторы; конкретный —
                                 жребием из общих со сторонами
                                 поднять шлюз: MCP на /mcp, подтверждения для человека на /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, ledger: { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -38,14 +38,14 @@ try {
       break;
     }
     case 'serve': {
-      if (!o.ledger?.includes('=')) throw new Error('нужен --ledger <did>=<url>');
+      if (!o.chain?.includes('=') || !o['chain-id']) throw new Error('нужны --chain <did сети>=<url узла> и --chain-id <имя сети>');
       const { TrustFeed } = await import('aox-core');
-      const ledger = { did: o.ledger.slice(0, o.ledger.indexOf('=')) as Did, url: o.ledger.slice(o.ledger.indexOf('=') + 1) };
+      const chain = { did: o.chain.slice(0, o.chain.indexOf('=')) as Did, url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] };
       const gw = await Gateway.open(dir);
       const feed = new TrustFeed(gw.agent.keys, Object.fromEntries((o.accreditor ?? []).map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>);
       await feed.start();
       for (const u of o.indexer ?? []) await gw.agent.addIndexer(u);
-      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } }) });
+      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } }) });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');
       console.log(`шлюз поднят — ссылка для любого ИИ-агента (подключается с ключом): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;

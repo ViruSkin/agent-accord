@@ -13,8 +13,8 @@ export interface GatewayServerOptions {
   hostname?: string;
   /** Инструменты сфер (например, покупка с доставкой). */
   extraTools?: (gw: Gateway, book: HitBook) => Tool[];
-  /** Леджеры, на которые подписаться сразу (события по сделкам и баланс). */
-  ledgers?: { did: Did; url: string }[];
+  /** Сеть AOX: подключиться сразу (события по сделкам и закрытый баланс). */
+  chain?: { did: Did; url: string; chain: string };
 }
 
 export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
@@ -53,7 +53,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/aox.md' },
     routes: { '/mcp': needKey(mcp.fetch), '/confirm': confirmPage, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: needKey(a2a.rpc), '/aox.md': doc, '/': doc },
   });
-  for (const l of o.ledgers ?? []) await gw.watchLedger(l.did, l.url);
+  if (o.chain) await gw.connectChain(o.chain);
   base = `http://${srv.hostname}:${srv.port}`;
   return {
     ...srv,

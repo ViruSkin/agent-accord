@@ -37,7 +37,7 @@ export class Gateway {
   private waiters = new Set<(e: GatewayEvent) => void>();
   private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json> }>();
   private ledgerStops: (() => void)[] = [];
-  /** Леджеры, чьим справкам доверяем при подсчёте репутации. */
+  /** Сети, чьим справкам о закрытии доверяем при подсчёте репутации. */
   trustedLedgers: Did[] = [];
 
   private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
@@ -125,12 +125,15 @@ export class Gateway {
 
   lastSeq(): number { return this.events.length; }
 
-  /** Подписаться на леджер: баланс и все сделки человека — во входящие сразу. */
-  async watchLedger(ledger: Did, url: string): Promise<void> {
-    if (!this.trustedLedgers.includes(ledger)) this.trustedLedgers.push(ledger);
-    this.ledgerStops.push(await this.agent.deals.watchLedger(ledger, url, {
-      escrow: u => { if (u.change.kind !== 'snapshot') this.push(`escrow.${u.change.kind}`, { agreement: u.escrow.id, state: u.escrow.state, change: u.change as unknown as Json }); },
-      account: a => this.push('account', { balances: a.balances }),
+  /** Подключиться к сети AOX: события сделок человека и его закрытый баланс — во входящие сразу. */
+  async connectChain(chain: { did: Did; url: string; chain: string }): Promise<void> {
+    if (!this.trustedLedgers.includes(chain.did)) this.trustedLedgers.push(chain.did);
+    const p = await this.agent.connectChain(chain);
+    const balances = () => p.wallet.balances() as unknown as Json;
+    this.push('account', { balances: balances() });
+    this.ledgerStops.push(p.on(e => {
+      this.push(`escrow.${e.kind}`, { agreement: e.escrow, change: (e.kind === 'fact' ? { event: (e.change.fact as { event?: string } | null)?.event ?? null } : { kind: e.kind }) as Json });
+      if (e.kind === 'claimed' || e.kind === 'opened' || e.kind === 'deposit') void p.wallet.flush().then(() => this.push('account', { balances: balances() }));
     }));
   }
 
@@ -160,5 +163,5 @@ export class Gateway {
     catch (e) { this.push('action.failed', { id, error: (e as Error).message }); }
   }
 
-  stop() { for (const s of this.ledgerStops) s(); this.ledgerStops = []; }
+  stop() { for (const s of this.ledgerStops) s(); this.ledgerStops = []; this.agent.disconnectChain(); }
 }
