@@ -24,9 +24,10 @@ const HELP = `aox-node — узел организации AOX
 
   deals                                        соглашения узла
   review <id-соглашения> --role <роль> --rating 1..5 --text <текст>   отзыв о стороне закрытой сделки
-  deposit <id-соглашения> <сумма>              внести залог в сделку (например, плату арбитру, чтобы оспорить спор)
-  fact <id-соглашения> <событие> [--payload <json>] [--role <роль>]   сообщить леджеру факт исполнения
-                                               (изменения оплаты узел получает сам: их печатает serve)
+  chain --url <url узла сети> --id <имя сети>   подключение к сети AOX (запоминается)
+  fact <id-соглашения> <событие> [--payload <json>] [--role <роль>]   факт исполнения в сеть
+                                               (события сделок узел получает сам: их печатает serve;
+                                               залоги и свои выплаты узел вносит и забирает сам)
 `;
 
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
@@ -34,7 +35,7 @@ const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' },
     verifier: { type: 'string' }, claims: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
-    type: { type: 'string' }, file: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    type: { type: 'string' }, file: { type: 'string' }, url: { type: 'string' }, id: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
@@ -51,10 +52,13 @@ try {
       for (const ix of n.indexers()) console.log(`индексатор ${ix.did} (${ix.url}): схемы ${ix.schemas.map(s => s.name + ' v' + s.version).join(', ')}; ${ix.registered_at ? 'зарегистрирован, дочитано до seq ' + ix.last_receipt?.seq : 'не зарегистрирован'}`);
       break;
     }
+    case 'chain': { const n = await Node.open(dir); n.setConfig({ chain: { url: need(o.url, '--url'), chain: need(o.id, '--id') } }); console.log('сеть запомнена'); break; }
     case 'serve': {
       const n = await Node.open(dir);
+      const c = n.config().chain;
+      if (c) await n.connectChain(c);
       const s = startServer(n, Number(o.port ?? 7400), o.host ?? '127.0.0.1');
-      n.onEscrow(u => console.log(`${new Date().toISOString()}  ${u.escrow?.id ?? ''}  ${u.change.kind === 'fact' ? 'факт «' + u.change.fact.event + '» от ' + u.change.fact.role : u.change.kind}`));
+      n.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'факт «' + String((e.change.fact as { event?: string } | null)?.event) + '»' : e.kind}`));
       console.log(`узел ${n.did} слушает http://${s.hostname}:${s.port}`);
       break;
     }
@@ -85,11 +89,15 @@ try {
     }
     case 'log': { for (const r of await (await Node.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body).slice(0, 160)}`); break; }
     case 'review': { const r = await (await Node.open(dir)).review({ agreement: need(a1, 'id соглашения'), role: need(o.role, '--role'), rating: Number(need(o.rating, '--rating')), text: o.text ?? '' }); console.log(`отзыв записан: #${r.seq}`); process.exit(0); }
-    case 'deposit': { const e = await (await Node.open(dir)).deposit(need(a1, 'id соглашения') as never, Number(need(a2, 'сумма')), o.role); console.log(`залог внесён; залоги: ${e.deposits.map(d => d.role + '=' + d.amount).join(', ')}`); break; }
     case 'deals': for (const d of (await Node.open(dir)).deals().deals()) console.log(`${d.id}  ${d.status}  роли: ${Object.entries(d.agreement.offer.roles).map(([r, x]) => r + (x === d.agreement.offer.author ? '*' : '')).join(', ')}  ${d.updated_at}`); break;
     case 'fact': {
-      const e = await (await Node.open(dir)).fact(need(a1, 'id соглашения') as never, need(a2, 'событие'), o.payload ? JSON.parse(o.payload) as Json : null, o.role);
-      console.log(`оплата: ${e.state}; выплаты: ${e.payouts.map(p => p.role + '=' + (p.paid ?? '—')).join(', ')}`);
+      const n = await Node.open(dir);
+      const c = n.config().chain;
+      if (!c) throw new Error('узел не подключён к сети: chain --url … --id …');
+      await n.connectChain(c);
+      const r = await n.fact(need(a1, 'id соглашения') as never, need(a2, 'событие'), o.payload ? JSON.parse(o.payload) as Record<string, Json> : {}, o.role);
+      n.stopWatching();
+      console.log(r.ok ? `факт в блоке ${r.height}` : `отказ: ${r.error}`);
       break;
     }
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);

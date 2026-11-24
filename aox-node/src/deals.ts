@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import {
   signQuote, verifyOffer, acceptOffer, verifyAgreement, rolesOf, replyTo, AoxError,
   MT_QUOTE_REQUEST, MT_QUOTE, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
-  type Envelope, type MessageHandler, type Json, type Quote, type Offer, type Agreement, type KeyPair, type HashId, type EscrowUpdate,
+  type Envelope, type MessageHandler, type Json, type Quote, type Offer, type Agreement, type KeyPair, type HashId, type Did,
 } from 'aox-core';
+import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 
 /** Поведение конкретного узла (магазина, службы доставки…). Отказ — бросить AoxError. */
 export interface DealBehavior {
@@ -15,8 +16,8 @@ export interface DealBehavior {
   accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }): Promise<void>;
   /** Соглашение заключено: все стороны подписали. */
   concluded?(agreement: Agreement): Promise<void>;
-  /** Изменение оплаты по сделке (блокировка, факт другой стороны, выплата) — в момент события. */
-  escrow?(update: EscrowUpdate): void | Promise<void>;
+  /** Событие сделки в сети (блокировка, наша строка, факт другой стороны, выплата) — в момент события. */
+  escrow?(event: DealEvent): void | Promise<void>;
 }
 
 export type DealStatus = 'accepted' | 'concluded';
@@ -25,7 +26,8 @@ export interface StoredDeal { id: HashId; status: DealStatus; agreement: Agreeme
 const fname = (id: string) => id.replace(':', '-');
 
 export class Deals {
-  constructor(readonly dir: string, readonly keys: KeyPair, readonly behavior: DealBehavior) {
+  /** party — сторона в сети (может появиться позже, после подключения узла к сети). */
+  constructor(readonly dir: string, readonly keys: KeyPair, readonly behavior: DealBehavior, private readonly partyOf: () => Party | null = () => null) {
     for (const d of [this.qDir, this.aDir]) mkdirSync(d, { recursive: true });
   }
   get qDir() { return join(this.dir, 'quotes'); }
@@ -61,6 +63,9 @@ export class Deals {
           if (Date.parse(q.expires_at) <= now) throw new AoxError('expired', `котировка ${q.id} истекла`);
         }
         if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes });
+        // ключ сделки из нашей котировки теперь — ключ этой сделки в сети
+        const keys = ((offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+        for (const r of roles) if (keys[r]) this.partyOf()?.bindKey(keys[r]!, v.id);
         const acceptance = acceptOffer(this.keys, offer);
         this.save({ id: v.id, status: 'accepted', agreement: { offer, acceptances: [acceptance] }, updated_at: new Date().toISOString() });
         return replyTo(this.keys, env, { type: MT_AGREEMENT_ACCEPT, body: { acceptance } as unknown as Json });

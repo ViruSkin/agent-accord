@@ -1,11 +1,13 @@
-// Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса.
-import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did } from 'aox-core';
+// Пример: служба доставки — карточка, котировки по расстоянию, согласие с проверкой адреса, оплата через сеть.
+// Цену доставки перевозчик запечатывает для покупателя; состав и цены товара он не видит.
+import { AoxError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did, type HashId } from 'aox-core';
+import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, money, same, commercePlan, samePlan, checkArbiter, checkInsurance, checkParcel, type Parcel, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy } from '../commerce.ts';
-import type { EscrowPlan, ArbiterFeeCap } from 'aox-core';
-import { depositBond } from '../shop/shop-service.ts';
+import { PROFILE, PAYOUT, money, same, checkArbiter, checkInsurance, checkParcel, checkPayment, openPart, sealFor, type Parcel, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type ChainPayment } from '../commerce.ts';
+import type { ArbiterFeeCap } from 'aox-core';
+import { feeOf } from '../shop/shop-service.ts';
 
-export interface CarrierOptions { ledgers: Did[]; arbiters: Did[]; require_arbiter?: boolean; arbiter_fee_cap?: ArbiterFeeCap; policy?: PlanPolicy; log?: (s: string) => void }
+export interface CarrierOptions { chains: Did[]; arbiters: Did[]; require_arbiter?: boolean; arbiter_fee_cap?: ArbiterFeeCap; policy?: PlanPolicy; log?: (s: string) => void }
 
 export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
 type Geo = { lat_e6: number; lon_e6: number };
@@ -42,14 +44,26 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       const price = card.base_price.amount + card.per_km.amount * km * (service === 'express' ? 2 : 1) + (card.per_kg?.amount ?? 0) * Math.ceil(p.weight_g / 1000);
       const eta = Math.max(1, Math.ceil((service === 'express' ? 1 : 3) + km / card.speed_kmh));
       if (p.max_hours && eta > p.max_hours) throw new AoxError('cannot_carry', `не успеем за ${p.max_hours} ч (нужно ${eta} ч)`);
-      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: money(price, card.base_price.currency) as unknown as Json, eta_hours: eta, parcel: p as unknown as Json, address_required: data.address_required,
+      // цена — только покупателю (и нам)
+      const sealedPrice = await sealFor({ price: money(price, card.base_price.currency) } as unknown as Json, [req.from, node.did]);
+      return { profile: PROFILE, ttlMs: 10 * 60_000, terms: { from: b.from, to: b.to, distance_m: d, service, price: sealedPrice, eta_hours: eta, parcel: p as unknown as Json, address_required: data.address_required,
+        deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json,
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json } };
     },
-    escrow(u) {
-      const c = u.change;
-      if (c.kind === 'opened') void depositBond(node, u, 'carrier', opts.log);
-      if (c.kind === 'fact' && c.fact.event === 'handed_over') opts.log?.(`магазин передал заказ ${u.escrow.id} — можно забирать`);
-      if (c.kind === 'payout' && c.to === node.did) opts.log?.(`выплачено нам: ${c.amount}`);
+    async escrow(e: DealEvent) {
+      // открытие нашей строки: сверяем с ценой из котировки и вносим залог-гарантию (плата арбитру)
+      if (e.kind !== 'line' || !e.line?.opening || e.line.payout !== PAYOUT.carrier || e.line.opening.recipient.owner !== node.payTo().owner) return;
+      const d = node.deals().deal(e.escrow as HashId);
+      if (!d) return;
+      const offer = d.agreement.offer, t = offer.terms as Body, p = t.payment as unknown as ChainPayment;
+      const price = await openPart<{ price: Money }>((t.delivery as Body).price, node.keys);
+      if (!price || e.line.opening.cap !== price.price.amount) { opts.log?.(`строка оплаты по ${e.escrow} не та — не забираем`); return; }
+      opts.log?.(`оплата доставки по ${e.escrow} заблокирована для нас — можно забирать, когда магазин передаст`);
+      const fee = feeOf(offer);
+      if (fee !== null && p.pay_to.arbiter) {
+        const r = await node.deposit(e.escrow as HashId, 'carrier', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        opts.log?.(r.ok ? `залог-гарантия внесён: ${fee}` : `не удалось внести залог-гарантию: ${r.error}`);
+      }
     },
     async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
       if (!ctx.roles.includes('carrier')) throw new AoxError('forbidden', 'в этом соглашении мы должны быть перевозчиком');
@@ -58,13 +72,13 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
       const qt = q.terms as Body, del = t.delivery as Body;
       checkParcel(offer);
-      if (!same(del?.price, qt.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AoxError('forbidden', 'условия доставки не совпадают с котировкой');
+      const mine = await openPart<{ price: Money }>(qt.price, node.keys), theirs = await openPart<{ price: Money }>(del?.price, node.keys);
+      if (!mine || !theirs || !same(theirs.price, mine.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AoxError('forbidden', 'условия доставки не совпадают с котировкой');
       const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
-      const plan = t.payment as unknown as EscrowPlan;
-      if (!plan || !opts.ledgers.includes(plan.ledger)) throw new AoxError('forbidden', 'оплата должна идти через доверенный леджер');
-      const goods = t.goods_max_total as unknown as Money, price = del.price as unknown as Money;
-      const expect = commercePlan({ ledger: plan.ledger, ledger_url: plan.ledger_url ?? '', currency: price.currency, goods_max: goods.amount, delivery: price.amount, arbiter_fee: fee, insurance: checkInsurance(offer, fee), policy: opts.policy ?? DEFAULT_POLICY });
-      if (!samePlan(plan, expect)) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v0');
+      // страховку курьер проверяет только по участникам: её условия ему не открыты и не нужны
+      await checkInsurance(offer, fee, null, null);
+      const p = checkPayment(offer, { role: 'carrier', quote: q, chains: opts.chains, policy: opts.policy ?? DEFAULT_POLICY, arbiter: fee !== null, insurance: !!offer.roles.insurer });
+      if (p.currency !== mine.price.currency) throw new AoxError('forbidden', 'валюта оплаты не та');
       if (!isSealed(t.address)) throw new AoxError('forbidden', 'адрес должен быть запечатан для перевозчика');
       let addr: Body;
       try { addr = await unseal(t.address, node.keys) as Body; } catch { throw new AoxError('forbidden', 'адрес не открывается нашим ключом'); }
@@ -77,12 +91,14 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { readFileSync } = await import('node:fs');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' }, ledger: { type: 'string', multiple: true }, accreditor: { type: 'string', multiple: true } } });
-  if (!o.ledger?.length || !o.accreditor?.length) { console.error('нужны --ledger <did> и --accreditor <did>=<url> (доверенные)'); process.exit(2); }
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true } } });
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('нужны --chain <did сети>=<url узла> --chain-id <имя сети> и --accreditor <did>=<url> (доверенные)'); process.exit(2); }
   const { TrustFeed } = await import('aox-core');
   const { followAccreditedArbiters } = await import('../commerce.ts');
   const __node = await Node.open(o.data ?? 'data/carrier');
   const node = __node;
+  const chainDid = o.chain.slice(0, o.chain.indexOf('=')) as Did;
+  await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
   // арбитры — все, кого сейчас аккредитовали доверенные аккредиторы (подписка на их журналы)
   const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
   const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>);
@@ -90,6 +106,6 @@ if (import.meta.main) {
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
   const data = JSON.parse(readFileSync(o.file ?? new URL('./carrier.json', import.meta.url).pathname, 'utf8')) as CarrierFile;
-  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { ledgers: o.ledger as Did[], arbiters, log: console.log }) });
+  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { chains: [chainDid], arbiters, log: console.log }) });
   console.log(`служба доставки ${node.did} на http://${s.hostname}:${s.port}`);
 }

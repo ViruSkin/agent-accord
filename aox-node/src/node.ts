@@ -3,20 +3,21 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, signFact, submitFact, depositToEscrow, rolesOf,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
   writeReview, sendReview, type Closure,
-  type EscrowPlan, type EscrowView, type HashId, watchEscrows, type EscrowUpdate, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
+  type HashId, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
 } from 'aox-core';
 
+import { Party, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 // сообщения верификатора (aox-verifier)
 export const MT_VERIFIER_APPLY = 'verifier.apply';
 export const MT_VERIFIER_APPLICATION = 'verifier.application';
 
-export interface NodeConfig { public_url: string | null; name?: string }
+export interface NodeConfig { public_url: string | null; name?: string; /** Сеть AOX: узел сети и имя сети. */ chain?: { url: string; chain: string } }
 
 export interface CredentialState {
   verifier: Did; verifier_url: string; application_id: string; status: string;
@@ -36,8 +37,9 @@ export type ChannelFactory = (url: string) => Channel;
 const fileOf = (did: Did) => did.slice('did:key:'.length);
 
 export class Node {
-  private ledgerSubs = new Map<Did, StreamSubscription>();
-  private escrowListeners = new Set<(u: EscrowUpdate) => void>();
+  private escrowListeners = new Set<(e: DealEvent) => void>();
+  /** Сторона в сети AOX: кошелёк, ключи сделок, свои строки эскроу. null — узел не подключён к сети. */
+  party: Party | null = null;
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {}
 
   static paths(dir: string) {
@@ -218,61 +220,46 @@ export class Node {
     return record;
   }
 
-  /** Внести залог в сделку (например, плату арбитру, чтобы оспорить претензию). */
-  async deposit(agreementId: HashId, amount: number, role?: string): Promise<EscrowView> {
-    const d = this.deals().deal(agreementId);
-    const plan = (d?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-    if (!d || !plan?.ledger_url) throw new Error('нет соглашения с леджером');
-    return depositToEscrow(this.channel(plan.ledger_url), this.keys, plan.ledger, agreementId, amount, role);
+  /** Подключиться к сети AOX: кошелёк, ключи сделок, события своих сделок — по подписке. */
+  async connectChain(o: { url: string; chain: string }): Promise<Party> {
+    if (this.party) return this.party;
+    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain });
+    this.party = p;
+    p.on(e => {
+      if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
+      for (const fn of this.escrowListeners) { try { fn(e); } catch { /* */ } }
+    });
+    return p;
+  }
+  private chain(): Party { if (!this.party) throw new Error('узел не подключён к сети AOX'); return this.party; }
+  /** Закрытый адрес узла для выплат (сообщается в котировках). */
+  payTo(): ShieldedAddress { return this.chain().address; }
+  /** Одноразовый ключ сделки по ссылке (например, id запроса котировки). */
+  dealKey(ref: string): Did { return this.chain().dealKey(ref).did; }
+
+  /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, взнос, покрытие). */
+  async deposit(agreementId: HashId, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[]): Promise<TxResult> {
+    return this.chain().deposit(agreementId, role, currency, lines);
   }
 
-  /** Изменения оплаты по нашим сделкам — в момент, когда они произошли в леджере. */
-  onEscrow(fn: (u: EscrowUpdate) => void): () => void { this.escrowListeners.add(fn); return () => this.escrowListeners.delete(fn); }
+  /** Изменения по нашим сделкам в сети — в момент, когда они произошли. */
+  onEscrow(fn: (e: DealEvent) => void): () => void { this.escrowListeners.add(fn); return () => this.escrowListeners.delete(fn); }
 
-  /** Подписаться на леджер (один раз на леджер). Изменения по нашим сделкам приходят сразу. */
-  async watchLedger(ledger: Did, url: string): Promise<void> {
-    if (this.ledgerSubs.has(ledger)) return;
-    const sub = watchEscrows(url, this.keys, ledger, u => {
-      if (u.escrow?.closure) this.saveClosure(u.escrow.closure);   // справка о закрытии — для отзыва
-      for (const fn of this.escrowListeners) { try { fn(u); } catch { /* */ } }
-    },
-      { onClose: () => this.ledgerSubs.delete(ledger), onError: () => this.ledgerSubs.delete(ledger) });
-    this.ledgerSubs.set(ledger, sub);
-    await sub.ready;
-  }
+  stopWatching(): void { this.party?.close(); this.party = null; }
 
-  /** Подписаться на леджеры всех заключённых сделок (например, после перезапуска узла). */
-  async watchLedgersOfDeals(): Promise<void> {
-    for (const d of this.deals().deals()) {
-      const plan = (d.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-      if (d.status === 'concluded' && plan?.ledger_url) await this.watchLedger(plan.ledger, plan.ledger_url).catch(() => {});
-    }
-  }
-
-  stopWatching(): void { for (const s of this.ledgerSubs.values()) s.close(); this.ledgerSubs.clear(); }
-
-  /** Сообщить леджеру факт исполнения по заключённому соглашению. */
-  async fact(agreementId: HashId, event: string, data: Json = null, role?: string): Promise<EscrowView> {
+  /** Факт исполнения по заключённому соглашению; amounts — скрытые суммы (открытия — указанным сторонам). */
+  async fact(agreementId: HashId, event: string, data: Record<string, Json> = {}, role?: string, amounts: Record<string, { value: number; to: Did[] }> = {}): Promise<TxResult> {
     const d = this.deals().deal(agreementId);
     if (!d || d.status !== 'concluded') throw new Error('нет заключённого соглашения с таким id');
-    const offer = d.agreement.offer;
-    const my = rolesOf(offer, this.did);
+    const my = rolesOf(d.agreement.offer, this.did);
     const r = role ?? (my.length === 1 ? my[0]! : undefined);
     if (!r || !my.includes(r)) throw new Error(`укажите роль: ${my.join(', ')}`);
-    const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
-    if (!plan?.ledger_url) throw new Error('в соглашении нет леджера');
-    return submitFact(this.channel(plan.ledger_url), this.keys, plan.ledger, signFact(this.keys, { agreement: agreementId, role: r, event, data }));
+    return this.chain().fact(agreementId, r, event, data, amounts);
   }
 
   /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
   deals(behavior: DealBehavior = {}): Deals {
-    // после заключения — подписка на леджер из плана оплаты, чтобы узнавать об оплате и фактах сразу
-    const withWatch: DealBehavior = { ...behavior, concluded: async a => {
-      const plan = (a.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-      if (plan?.ledger_url) await this.watchLedger(plan.ledger, plan.ledger_url).catch(() => {});
-      if (behavior.concluded) await behavior.concluded(a);
-    } };
-    return new Deals(this.dir, this.keys, withWatch);
+    return new Deals(this.dir, this.keys, behavior, () => this.party);
   }
 
   handlers(behavior?: DealBehavior): Record<string, MessageHandler> {
