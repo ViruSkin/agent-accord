@@ -59,34 +59,36 @@ export function commitOk(c: Commit, validators: Did[], chain: string): boolean {
 export interface Executed { state: State; events: ChainEvent[]; results: { id: HashId; ok: boolean; code: string | null; error: string | null }[] }
 
 /** Исполнить блок на копии состояния. Время — время блока. */
-export function execute(s: State, txs: Tx[], time: number, id: () => HashId | null = () => null): Executed {
+export type ProofCheck = (id: HashId) => boolean;
+
+export function execute(s: State, txs: Tx[], time: number, proofOk?: ProofCheck): Executed {
   const next = structuredClone(s);
-  const m = new Machine(next, time);
+  const m = new Machine(next, time, proofOk);
   m.begin();
   const results = txs.map(tx => { const r = m.apply(tx); return { id: hashId(tx as unknown as Json), ...r }; });
   next.height = s.height + 1;
   next.time = time;
-  next.last = id();
+  next.last = null;
   return { state: next, events: m.events, results };
 }
 
 /** Собрать блок: исполнить операции и записать хеш получившегося состояния. */
-export function buildBlock(s: State, txs: Tx[], time: number, proposer: Did): { block: Block; exec: Executed } {
-  const draft = execute(s, txs, time);
+export function buildBlock(s: State, txs: Tx[], time: number, proposer: Did, proofOk?: ProofCheck): { block: Block; exec: Executed } {
+  const draft = execute(s, txs, time, proofOk);
   const block: Block = { v: 0, chain: s.chain, height: s.height + 1, time, prev: s.last, proposer, txs, state: stateHash({ ...draft.state, last: null }) };
   draft.state.last = blockId(block);
   return { block, exec: draft };
 }
 
 /** Проверить чужой блок: та же высота, тот же предыдущий, время растёт, состояние сходится. */
-export function verifyBlock(s: State, b: Block, now: number): { ok: true; exec: Executed } | { ok: false; error: string } {
+export function verifyBlock(s: State, b: Block, now: number, proofOk?: ProofCheck): { ok: true; exec: Executed } | { ok: false; error: string } {
   if (b?.v !== 0 || b.chain !== s.chain) return { ok: false, error: 'другая сеть' };
   if (b.height !== s.height + 1) return { ok: false, error: 'высота' };
   if (b.prev !== s.last) return { ok: false, error: 'предыдущий блок' };
   if (!Number.isSafeInteger(b.time) || b.time <= s.time) return { ok: false, error: 'время блока не растёт' };
   if (b.time > now + s.params.max_drift_ms) return { ok: false, error: 'время блока из будущего' };
   if (!Array.isArray(b.txs) || new Set(b.txs.map(t => t.sig)).size !== b.txs.length) return { ok: false, error: 'повтор операций в блоке' };
-  const exec = execute(s, b.txs, b.time);
+  const exec = execute(s, b.txs, b.time, proofOk);
   if (stateHash({ ...exec.state, last: null }) !== b.state) return { ok: false, error: 'состояние после блока не сходится' };
   exec.state.last = blockId(b);
   return { ok: true, exec };

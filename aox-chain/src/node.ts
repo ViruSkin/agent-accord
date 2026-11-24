@@ -9,6 +9,10 @@ import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, ty
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
+import { verify as verifyProof, type PublicInputs } from './zk.ts';
+import type { NoteCipher } from './notes.ts';
+
+const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem']);
 
 export interface Peer { did: Did; url: string }
 type P2P = ConsensusMsg
@@ -49,6 +53,14 @@ export class ChainNode {
   private blocksPath: string;
   private now: () => number;
   private syncing = false;
+  /** Операции, чьи доказательства проверены. Проверка асинхронная — до исполнения блока. */
+  private verified = new Set<HashId>();
+  private proofOk = (id: HashId) => this.verified.has(id);
+  /** Закрытые записи и метки траты — для снимка кошелькам. */
+  private outputs: { index: number; cm: string; note: NoteCipher }[] = [];
+  private nullifiers: string[] = [];
+  /** Сообщения узлов обрабатываются по порядку, с проверкой доказательств перед исполнением. */
+  private inbox: Promise<void> = Promise.resolve();
 
   constructor(private o: NodeOptions) {
     this.now = o.clock ?? (() => Date.now());
@@ -61,15 +73,17 @@ export class ChainNode {
     if (existsSync(this.blocksPath)) for (const line of readFileSync(this.blocksPath, 'utf8').split('\n')) {
       if (!line.trim()) continue;
       const { block } = JSON.parse(line) as { block: Block };
-      const v = verifyBlock(this.state, block, block.time);
+      // свои блоки уже проверены при решении
+      const v = verifyBlock(this.state, block, block.time, () => true);
       if (!v.ok) throw new Error(`блок ${block.height}: ${v.error}`);
       this.state = v.exec.state;
+      this.notePool(v.exec.events);
     }
     this.consensus = new Consensus({
       keys: o.keys, chain: o.genesis.chain,
       validators: () => validatorsOf(this.state),
       build: () => this.build(),
-      valid: b => verifyBlock(this.state, b, this.now()).ok,
+      valid: b => verifyBlock(this.state, b, this.now(), this.proofOk).ok,
       broadcast: m => this.broadcast(m),
       decide: (b, c) => this.commit(b, c, true),
       behind: h => this.requestSync(h),
@@ -94,12 +108,28 @@ export class ChainNode {
   }
 
   // ---------- операции ----------
+  private notePool(events: ChainEvent[]) {
+    for (const e of events) if (e.kind === 'pool') { this.outputs.push(...e.outputs); this.nullifiers.push(...e.nullifiers); }
+  }
+
+  /** Проверить доказательства закрытых операций (один раз на операцию). */
+  private async checkProofs(txs: Tx[]): Promise<void> {
+    await Promise.all(txs.map(async tx => {
+      if (!SHIELDED.has(tx.type)) return;
+      const id = txId(tx);
+      if (this.verified.has(id)) return;
+      const b = tx.body as { proof?: unknown; inputs?: PublicInputs };
+      if (typeof b?.proof === 'string' && b.inputs && await verifyProof(b.proof, b.inputs)) this.verified.add(id);
+    }));
+  }
+
   /** Принять операцию в очередь и разослать узлам. */
-  submit(tx: Tx, gossip = true): { ok: true; id: HashId } | { ok: false; error: string } {
+  async submit(tx: Tx, gossip = true): Promise<{ ok: true; id: HashId } | { ok: false; error: string }> {
     const errs = txErrors(tx, this.state.chain);
     if (errs.length) return { ok: false, error: errs.join('; ') };
     const id = txId(tx);
     if (this.state.seen[id] !== undefined) return { ok: false, error: 'операция уже принята' };
+    if (SHIELDED.has(tx.type)) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'доказательство не проходит' }; }
     if (!this.mempool.has(id)) {
       this.mempool.set(id, tx);
       if (gossip) this.broadcast({ t: 'tx', tx });
@@ -111,7 +141,7 @@ export class ChainNode {
   private build(): Block {
     const txs = [...this.mempool.values()].sort((a, b) => a.at - b.at || (a.sig < b.sig ? -1 : 1)).slice(0, 2000);
     const time = Math.max(this.now(), this.state.time + 1);
-    return buildBlock(this.state, txs, time, this.did).block;
+    return buildBlock(this.state, txs, time, this.did, this.proofOk).block;
   }
 
   private hasWork() {
@@ -131,11 +161,12 @@ export class ChainNode {
 
   // ---------- решение ----------
   private commit(b: Block, c: Commit, announce: boolean) {
-    const v = verifyBlock(this.state, b, Math.max(this.now(), b.time));
+    const v = verifyBlock(this.state, b, Math.max(this.now(), b.time), this.proofOk);
     if (!v.ok) throw new Error(`решённый блок не исполняется: ${v.error}`);
     appendFileSync(this.blocksPath, JSON.stringify({ block: b, commit: c }) + '\n');
     this.state = v.exec.state;
-    for (const tx of b.txs) this.mempool.delete(txId(tx));
+    this.notePool(v.exec.events);
+    for (const tx of b.txs) { const id = txId(tx); this.mempool.delete(id); this.verified.delete(id); }
     for (const [id, tx] of this.mempool) if (this.state.seen[id] !== undefined || this.state.time - tx.at > this.state.params.tx_ttl_ms) this.mempool.delete(id);
     if (announce) this.broadcast({ t: 'decided', block: b, commit: c });
     this.consensus.reset(this.state.height + 1);
@@ -176,6 +207,10 @@ export class ChainNode {
   private onPeer(sock: Sock, raw: string) {
     let m: P2P;
     try { m = JSON.parse(raw) as P2P; } catch { return; }
+    this.inbox = this.inbox.then(() => this.handlePeer(sock, m)).catch(() => {});
+  }
+
+  private async handlePeer(sock: Sock, m: P2P) {
     switch (m.t) {
       case 'hello':
         if (!isDid(m.did)) return;
@@ -183,7 +218,7 @@ export class ChainNode {
         if (m.height > this.state.height) sock.send(JSON.stringify({ t: 'get_blocks', from: this.state.height + 1 }));
         // ответить своим приветствием по входящему соединению, чтобы и нас знали
         return;
-      case 'tx': this.submit(m.tx, false); return;
+      case 'tx': await this.submit(m.tx, false); return;
       case 'get_blocks': {
         if (!Number.isSafeInteger(m.from) || m.from < 1) return;
         const lines = existsSync(this.blocksPath) ? readFileSync(this.blocksPath, 'utf8').split('\n').filter(Boolean) : [];
@@ -193,22 +228,24 @@ export class ChainNode {
       }
       case 'blocks': {
         let n = 0;
+        await this.checkProofs((m.items ?? []).flatMap(it => it.block?.txs ?? []));
         for (const it of m.items ?? []) { if (it.block.height <= this.state.height) continue; if (!this.accept(it.block, it.commit)) break; n++; }
         if (n === SYNC_BATCH) sock.send(JSON.stringify({ t: 'get_blocks', from: this.state.height + 1 }));
         return;
       }
-      case 'decided': this.accept(m.block, m.commit); return;
-      case 'proposal': case 'vote': this.consensus.receive(m); return;
+      case 'decided': await this.checkProofs(m.block?.txs ?? []); this.accept(m.block, m.commit); return;
+      case 'proposal': await this.checkProofs(m.p?.block?.txs ?? []); this.consensus.receive(m); return;
+      case 'vote': this.consensus.receive(m); return;
     }
   }
 
   // ---------- подписчики ----------
   private deliver(b: Block, exec: Executed) {
     for (const [sock, did] of this.watchers) {
-      const mine = exec.events.filter(e => e.to.includes(did));
+      const mine = exec.events.filter(e => e.to.includes(did) || (e.kind === 'pool'));
       if (!mine.length) continue;
       const account = mine.some(e => e.kind === 'account');
-      try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => e), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
+      try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
     }
   }
 
@@ -221,7 +258,7 @@ export class ChainNode {
         if (url.pathname === '/p2p' || url.pathname === '/watch') return srv.upgrade(req, { data: { kind: url.pathname === '/p2p' ? 'p2p' : 'watch' } }) ? undefined : new Response('upgrade', { status: 400 });
         if (url.pathname === '/tx' && req.method === 'POST') {
           let tx: Tx; try { tx = await req.json() as Tx; } catch { return Response.json({ ok: false, error: 'json' }, { status: 400 }); }
-          const r = node.submit(tx);
+          const r = await node.submit(tx);
           return Response.json(r, { status: r.ok ? 202 : 400 });
         }
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
@@ -238,7 +275,7 @@ export class ChainNode {
           try { ok = w.chain === node.state.chain && isDid(w.did) && Math.abs(node.now() - w.at) < 120_000 && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w)); } catch { ok = false; }
           if (!ok) { ws.close(); return; }
           node.watchers.set(ws as unknown as Sock, w.did);
-          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did) }));
+          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers } }));
         },
         close(ws) {
           node.watchers.delete(ws as unknown as Sock);

@@ -7,6 +7,8 @@ import {
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, type Tx } from './tx.ts';
+import { appendLeaf, assetField, bindField, hex, isFieldHex, unhex, ZEROS, DEPTH, type PublicInputs } from './zk.ts';
+import { isNoteCipher, type NoteCipher } from './notes.ts';
 
 export interface Limit { burst: number; per_min: number }
 
@@ -74,9 +76,14 @@ export interface State {
   /** Позиция эмитента по валюте: выпущено минус погашено у него (с поправкой на клиринг). */
   issuers: Record<string, Record<string, { position: number; issued: number; redeemed: number }>>;
   reserves: Record<string, Record<string, { amount: number; until: number; by: Did; at: number }>>;
-  redemptions: Record<string, { holder: Did; issuer: Did; currency: string; amount: number; at: number; paid_at: number | null }>;
+  /** Гашение: из закрытого кошелька держатель не назван — эмитенту он предъявляет claim вне сети. */
+  redemptions: Record<string, { holder: Did | null; claim: string | null; issuer: Did; currency: string; amount: number; at: number; paid_at: number | null }>;
   escrows: Record<string, Escrow>;
   stakes: Record<string, Stake>;
+  /** Закрытые кошельки: дерево записей (хранится только край), известные корни, метки траты. */
+  pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
+    /** Сколько денег в закрытых кошельках по валютам: вход и выход открыты, поэтому сумма известна (как «турникет»). */
+    supply: Record<string, number> };
 }
 
 /** Событие для подписчиков: кому оно (to) и что случилось. */
@@ -85,7 +92,9 @@ export type ChainEvent =
   | { kind: 'account'; to: Did[] }
   | { kind: 'escrow'; id: HashId; change: EscrowChange; to: Did[] }
   | { kind: 'redemption'; id: string; state: 'pending' | 'paid'; to: Did[] }
-  | { kind: 'stake'; id: string; state: Stake['state']; to: Did[] };
+  | { kind: 'stake'; id: string; state: Stake['state']; to: Did[] }
+  /** Новые закрытые записи и метки траты — всем подписчикам: кошелёк сам узнаёт свои записи. */
+  | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher }[]; nullifiers: string[]; to: Did[]; all: true };
 
 export class TxError extends Error { constructor(readonly code: string, msg: string) { super(msg); } }
 const fail = (code: string, msg: string): never => { throw new TxError(code, msg); };
@@ -94,7 +103,8 @@ export function genesisState(g: Genesis): State {
   const accreditations: State['accreditations'] = {};
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
   return { chain: g.chain, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
-    accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {} };
+    accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {},
+    pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
 }
 
 export const stateHash = (s: State): HashId => hashId(s as unknown as Json);
@@ -117,7 +127,11 @@ const cur = (c: unknown): string => (typeof c === 'string' && /^[A-Z]{3}$/.test(
  */
 export class Machine {
   readonly events: ChainEvent[] = [];
-  constructor(readonly s: State, readonly time: number) {}
+  /**
+   * proofOk — проверено ли доказательство операции (проверка асинхронная, узел делает её заранее,
+   * до исполнения блока). Без проверяющего закрытые операции отвергаются.
+   */
+  constructor(readonly s: State, readonly time: number, private proofOk: (id: HashId) => boolean = () => false) {}
 
   private emit(e: ChainEvent) { this.events.push(e); }
 
@@ -264,7 +278,7 @@ export class Machine {
         this.move(from, null, amount, c);
         const p = this.s.issuers[c]?.[b.issuer as string] ?? { position: 0, issued: 0, redeemed: 0 };
         (this.s.issuers[c] ??= {})[b.issuer as string] = { position: p.position - amount, issued: p.issued, redeemed: p.redeemed + amount };
-        this.s.redemptions[id] = { holder: from, issuer: b.issuer as Did, currency: c, amount, at: this.time, paid_at: null };
+        this.s.redemptions[id] = { holder: from, claim: null, issuer: b.issuer as Did, currency: c, amount, at: this.time, paid_at: null };
         this.emit({ kind: 'redemption', id, state: 'pending', to: [from, b.issuer as Did] });
         return;
       }
@@ -274,7 +288,7 @@ export class Machine {
         if (r!.issuer !== from) fail('forbidden', 'выплату подтверждает эмитент');
         if (r!.paid_at !== null) fail('conflict', 'уже выплачено');
         r!.paid_at = this.time;
-        this.emit({ kind: 'redemption', id: b.id as string, state: 'paid', to: [r!.holder, from] });
+        this.emit({ kind: 'redemption', id: b.id as string, state: 'paid', to: r!.holder ? [r!.holder, from] : [from] });
         return;
       }
       case 'clearing.settle': {
@@ -320,8 +334,96 @@ export class Machine {
         this.emit({ kind: 'stake', id: st!.id, state: st!.state, to: [st!.party, st!.beneficiary] });
         return;
       }
+      case 'shield.mint': case 'shield.deposit': case 'shield.transfer': case 'shield.withdraw': case 'shield.redeem':
+        return this.shielded(tx, id);
       default: fail('bad_request', `неизвестная операция ${String(tx.type)}`);
     }
+  }
+
+  // ---------- закрытые кошельки (ADR 0009 п. 18) ----------
+  private shielded(tx: Tx, id: HashId) {
+    const b = tx.body as { proof?: unknown; inputs?: PublicInputs; notes?: unknown[]; currency?: unknown; amount?: unknown; to?: unknown; issuer?: unknown; claim?: unknown };
+    const p = b.inputs as PublicInputs;
+    if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 2 || !p.nf.every(isFieldHex) || !Array.isArray(p.cm) || p.cm.length !== 2 || !p.cm.every(isFieldHex)
+      || !Number.isSafeInteger(p.pub_in) || !Number.isSafeInteger(p.pub_out) || p.pub_in < 0 || p.pub_out < 0 || !isFieldHex(p.asset) || !isFieldHex(p.binding)
+      || !Array.isArray(b.notes) || b.notes.length !== 2 || !b.notes.every(isNoteCipher)) fail('bad_request', '{ proof, inputs, notes[2] }');
+    const pool = this.s.pool;
+    if (!pool.roots[p.root]) fail('bad_request', 'неизвестный корень дерева записей');
+    if (p.nf[0] === p.nf[1]) fail('double_spend', 'одна запись дважды');
+    for (const nf of p.nf) if (pool.nullifiers[nf]) fail('double_spend', 'запись уже потрачена');
+    const amountOf = () => posInt(b.amount, 'amount');
+    const assetIs = (c: string) => { if (unhex(p.asset) !== assetField(c)) fail('bad_request', 'валюта доказательства не та'); };
+    switch (tx.type) {
+      case 'shield.transfer':
+        if (p.pub_in !== 0 || p.pub_out !== 0) fail('bad_request', 'перевод не вводит и не выводит деньги');
+        break;
+      case 'shield.mint': {
+        // выпуск открыт (сумма и валюта видны — по ним сверяется резерв), получатель — нет
+        const c = cur(b.currency), amount = amountOf();
+        if (!hasRole(this.s, tx.from, 'issuer', this.time)) fail('forbidden', 'выпускает аккредитованный эмитент');
+        if (p.pub_in !== amount || p.pub_out !== 0) fail('bad_request', 'сумма выпуска не совпала с доказательством');
+        assetIs(c);
+        const r = this.s.reserves[c]?.[tx.from];
+        if (!r || r.until <= this.time) fail('no_reserve', 'нет действующего подтверждения резерва');
+        const pos = this.s.issuers[c]?.[tx.from] ?? { position: 0, issued: 0, redeemed: 0 };
+        if (pos.position + amount > r!.amount) fail('over_reserve', `выпуск сверх резерва: позиция ${pos.position}, резерв ${r!.amount}`);
+        if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+        (this.s.issuers[c] ??= {})[tx.from] = { position: pos.position + amount, issued: pos.issued + amount, redeemed: pos.redeemed };
+        break;
+      }
+      case 'shield.deposit': {
+        const c = cur(b.currency), amount = amountOf();
+        if (p.pub_in !== amount || p.pub_out !== 0) fail('bad_request', 'сумма не совпала с доказательством');
+        assetIs(c);
+        if (this.bal(tx.from, c) < amount) fail('insufficient_funds', 'недостаточно средств на открытом счёте');
+        if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+        this.move(tx.from, null, amount, c);
+        break;
+      }
+      case 'shield.withdraw': {
+        const c = cur(b.currency), amount = amountOf();
+        if (!isDid(b.to)) fail('bad_request', 'to: did');
+        if (p.pub_out !== amount || p.pub_in !== 0) fail('bad_request', 'сумма не совпала с доказательством');
+        assetIs(c);
+        if (unhex(p.binding) !== bindField(`withdraw:${b.to as string}`)) fail('bad_request', 'доказательство привязано к другому получателю');
+        if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+        this.move(null, b.to as string, amount, c);
+        break;
+      }
+      case 'shield.redeem': {
+        // гашение открыто (сумма, валюта, эмитент), держатель — нет: эмитенту он предъявляет прообраз claim
+        const c = cur(b.currency), amount = amountOf();
+        if (!isDid(b.issuer) || !hasRole(this.s, b.issuer as string, 'issuer', this.time)) fail('bad_request', 'issuer: аккредитованный эмитент');
+        if (typeof b.claim !== 'string' || !/^[0-9a-f]{64}$/.test(b.claim)) fail('bad_request', 'claim: sha256 hex');
+        if (p.pub_out !== amount || p.pub_in !== 0) fail('bad_request', 'сумма не совпала с доказательством');
+        assetIs(c);
+        if (unhex(p.binding) !== bindField(`redeem:${b.issuer as string}:${b.claim as string}`)) fail('bad_request', 'доказательство привязано к другому гашению');
+        if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+        const pos = this.s.issuers[c]?.[b.issuer as string] ?? { position: 0, issued: 0, redeemed: 0 };
+        (this.s.issuers[c] ??= {})[b.issuer as string] = { position: pos.position - amount, issued: pos.issued, redeemed: pos.redeemed + amount };
+        this.s.redemptions[id] = { holder: null, claim: b.claim as string, issuer: b.issuer as Did, currency: c, amount, at: this.time, paid_at: null };
+        this.emit({ kind: 'redemption', id, state: 'pending', to: [b.issuer as Did] });
+        break;
+      }
+    }
+    if (tx.type === 'shield.transfer' && !this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+    // принять: метки траты, новые записи в дерево, учёт денег в пуле
+    if (tx.type !== 'shield.transfer') {
+      const c = b.currency as string;
+      const next = (pool.supply[c] ?? 0) + p.pub_in - p.pub_out;
+      if (next < 0) fail('internal', 'в пуле меньше нуля');
+      pool.supply[c] = next;
+    }
+    for (const nf of p.nf) pool.nullifiers[nf] = true;
+    const frontier = pool.frontier.map(unhex);
+    const outputs: { index: number; cm: string; note: NoteCipher }[] = [];
+    p.cm.forEach((cm, i) => {
+      const root = appendLeaf(frontier, pool.size, unhex(cm));
+      outputs.push({ index: pool.size, cm, note: b.notes![i] as NoteCipher });
+      pool.size++; pool.root = hex(root); pool.roots[pool.root] = true;
+    });
+    pool.frontier = frontier.map(hex);
+    this.emit({ kind: 'pool', outputs, nullifiers: [...p.nf], to: [], all: true });
   }
 
   // ---------- эскроу (spec 05) ----------

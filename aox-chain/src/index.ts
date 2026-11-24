@@ -6,3 +6,6 @@ export * from './node.ts';
 export * from './views.ts';
 export * from './client.ts';
 export * from './money.ts';
+export * from './zk.ts';
+export * from './notes.ts';
+export * from './wallet.ts';

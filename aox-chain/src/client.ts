@@ -9,6 +9,8 @@ export type ClientEvent = Record<string, unknown> & { kind: string };
 
 export class ChainClient {
   account: AccountView | null = null;
+  /** Снимок закрытых записей при подключении (для кошелька). */
+  pool: { outputs: { index: number; cm: string; note: unknown }[]; nullifiers: string[] } = { outputs: [], nullifiers: [] };
   height = 0;
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
@@ -26,7 +28,8 @@ export class ChainClient {
       ws.onerror = () => reject(new Error('узел недоступен'));
       ws.onclose = () => reject(new Error('узел закрыл подписку'));
       ws.onmessage = ev => {
-        const m = JSON.parse(String(ev.data)) as { t: string; height: number; account?: AccountView; events?: ClientEvent[] };
+        const m = JSON.parse(String(ev.data)) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool'] };
+        if (m.pool) c.pool = m.pool;
         c.height = m.height;
         if (m.account) c.account = m.account;
         if (m.t === 'snapshot') { resolve(c); return; }

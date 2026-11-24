@@ -11,7 +11,8 @@ export type TxType =
   | 'issue' | 'redeem' | 'redeem.paid' | 'clearing.settle'
   | 'transfer'
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
-  | 'stake.lock' | 'stake.resolve';
+  | 'stake.lock' | 'stake.resolve'
+  | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem';   // закрытые кошельки
 
 export interface UnsignedTx {
   v: 0;
