@@ -12,7 +12,12 @@
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "aox-core": [
+        "../aox-core/src/index.ts"
+      ]
+    }
   },
   "include": [
     "src",

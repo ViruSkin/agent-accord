@@ -1,8 +1,12 @@
 // «Мир» AOX: все участники из соседних репозиториев, поднятые в одном процессе.
-// Репозитории должны лежать рядом: ../aox-core, ../aox-accreditor, ../aox-verifier, ../aox-indexer, ../aox-node, ../aox-agent, ../aox-ledger.
+// Репозитории должны лежать рядом: ../aox-core, ../aox-chain, ../aox-accreditor, ../aox-verifier, ../aox-indexer, ../aox-node, ../aox-agent,
+// ../aox-arbiter, ../aox-insurer. Деньги — валюта AOX ¤RUB (каталоги примеров в рублях) в сети AOX (один валидатор),
+// выпускает эмитент мира.
+export const CUR = 'RUB';
 import { rmSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, TrustFeed, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { HttpChannel, TrustFeed, generateKeyPair, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
 import { statePolicy } from '../../aox-accreditor/examples/state/policy.ts';
@@ -10,7 +14,6 @@ import { Verifier } from '../../aox-verifier/src/verifier.ts';
 import { startServer as verServe } from '../../aox-verifier/src/server.ts';
 import { notaryPolicy } from '../../aox-verifier/examples/notary/policy.ts';
 import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
-import { Ledger, startServer as ledgerServe } from '../../aox-ledger/src/index.ts';
 import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
 import { publishCatalog, type ShopFile } from '../../aox-node/examples/shop/publish-catalog.ts';
 import { shopBehavior } from '../../aox-node/examples/shop/shop-service.ts';
@@ -31,12 +34,12 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 export interface WorldOptions {
   dir: string;
   /** Фиксированные порты (для ручной работы). По умолчанию — свободные. */
-  ports?: Partial<Record<'accreditor' | 'verifier' | 'ledger' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier' | 'arbiter' | 'arbiter2' | 'insurer', number>>;
+  ports?: Partial<Record<'accreditor' | 'verifier' | 'chain' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier' | 'arbiter' | 'arbiter2' | 'insurer', number>>;
   /** Сроки оплаты (ускоренные для тестов). */
   policy?: PlanPolicy;
   /** Второй индексатор и второй магазин (только у первого индексатора). */
   second?: boolean;
-  /** Сколько денег выдать покупателю, в копейках. */
+  /** Сколько денег выдать покупателю (¤THB, в сатангах). */
   buyerFunds?: number;
 }
 
@@ -46,12 +49,16 @@ export interface World {
   dir: string;
   accreditor: Accreditor; accreditorUrl: string;
   verifier: Verifier; verifierUrl: string;
-  ledger: Ledger; ledgerUrl: string;
+  /** Сеть AOX: did сети (в соглашениях), узел, имя; сам узел-валидатор. */
+  chain: { did: Did; url: string; chain: string }; chainNode: ChainNode;
+  /** Эмитент мира: выпускает ¤THB в закрытые кошельки (mint) и на открытые счета (issue). */
+  issuer: Party;
+  mint(to: ShieldedAddress, amount: number): Promise<void>;
   indexers: { ix: Indexer; url: string }[];
   shop: Org; shop2: Org | null; carrier: Org;
   /** Два арбитра, которым доверяют все: конкретный выбирается жребием. */
   arbiters: { a: Arbiter; url: string }[];
-  /** Тарифы арбитров: первый — 2% (20–2000 ₽), второй — дорогой, 10% (от 300 ₽), обычно выше потолков сторон. */
+  /** Тарифы арбитров: первый — 2% (20–2000 ₽), второй — дорогой: не меньше 1500 ₽, выше потолков сторон (1000 ₽). */
   arbiterTariffs: { bp: number; min: number; max: number; currency: string }[];
   /** Правила магазина и доставки об арбитрах — можно менять на ходу в тестах. */
   shopArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
@@ -70,7 +77,8 @@ export interface World {
   shopData: ShopFile; carrierData: CarrierFile;
   /** Выдать паспорт: последняя заявка у верификатора одобряется. */
   approveLast(): Promise<void>;
-  rub(did: Did): number;
+  /** Закрытый баланс стороны (¤RUB). */
+  bal(p: Party | null): number;
   stop(): void;
 }
 
@@ -94,32 +102,48 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   await accDecision;
   const approveLast = async () => { await verifier.approve(verifier.applications().at(-1)!.id); };
 
-  // леджер
-  const ledger = await Ledger.init(d('ledger'));
-  const ls = ledgerServe(ledger, P.ledger ?? 0); stops.push(ls);
+  // сеть AOX: один валидатор; аккредитор сети, эмитент и верификатор резерва — в генезисе
+  const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
+  const YEAR = 365 * 86_400_000, t0 = Date.now();
+  const genesis: Genesis = { v: 0, chain: 'aox-e2e', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
+    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
+    params: DEFAULT_PARAMS };
+  const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: P.chain ?? 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
+  const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
+  const rv = await ChainClient.connect(chain.url, reserveVerifier, chain.chain);
+  await rv.must('reserve.attest', { issuer: issuerKeys.did, currency: CUR, amount: 1_000_000_000_00, until: t0 + YEAR });
+  rv.close();
+  const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
+  const parties: Party[] = [issuer];
+  /** Выпустить ¤THB в закрытый кошелёк. */
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  /** Выпустить ¤THB на открытый счёт (депозит арбитра у аккредитора — открытая операция). */
+  const issue = async (to: Did, amount: number) => { await issuer.client.must('issue', { to, currency: CUR, amount }); };
 
   // арбитр: тоже организация с паспортом
-  const arbiterTariffs = [{ bp: 200, min: 2000, max: 200000, currency: 'RUB' }, { bp: 1000, min: 30000, max: 500000, currency: 'RUB' }];
+  const arbiterTariffs = [{ bp: 200, min: 2000, max: 200000, currency: CUR }, { bp: 1000, min: 150_000, max: 500000, currency: CUR }];
   const arbitersList: { a: Arbiter; url: string }[] = [];
   for (const [i, port] of [[1, P.arbiter], [2, P.arbiter2]] as [number, number | undefined][]) {
     const a = await Arbiter.init(d(`arbiter${i}`), { name: `Третейский арбитр №${i}`, tariff: arbiterTariffs[i - 1]! });
     const s = arbiterServe(a, port ?? 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
+    parties.push(await a.node.connectChain(chain));
     arbitersList.push({ a, url: url(s) });
   }
-  // страховщик груза: тариф 1% от покрытия, 10–1000 ₽; капитал для депозитов покрытия
-  const insurer = await Insurer.init(d('insurer'), { name: 'Страховщик грузов', tariff: { bp: 100, min: 1000, max: 100_000, currency: 'RUB' }, max_coverage: 1_000_000 });
+  // страховщик груза: тариф 1% от покрытия, 10–1000 ₽; капитал для залогов покрытия
+  const insurer = await Insurer.init(d('insurer'), { name: 'Страховщик грузов', tariff: { bp: 100, min: 1000, max: 100_000, currency: CUR }, max_coverage: 1_000_000 });
   const insS = insurerServe(insurer, P.insurer ?? 0); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS) });
-  ledger.mint(insurer.did, 3_000_000, 'RUB');
+  parties.push(await insurer.node.connectChain(chain));
+  await mint(insurer.node.payTo(), 3_000_000);
   const insuranceChoice: InsuranceChoice = { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 50_000 } };
 
-  // аккредитация арбитров: депозит в леджере в пользу аккредитора, заявка, одобрение
+  // аккредитация арбитров: депозит-гарантия в сети AOX в пользу аккредитора (открытая операция), заявка, одобрение
   const arbiterStake = 500_000;
-  accreditor.setConfig({ ledger: { did: ledger.did, url: url(ls) }, arbiter_min_stake: { amount: arbiterStake, currency: 'RUB' } });
+  accreditor.setConfig({ chain, arbiter_min_stake: { amount: arbiterStake, currency: CUR } });
   for (const x of arbitersList) {
-    ledger.mint(x.a.did, arbiterStake, 'RUB');
-    await x.a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), ledger: { did: ledger.did, url: url(ls) }, stake: arbiterStake, currency: 'RUB', name: x.a.node.config().name ?? 'арбитр' });
+    await issue(x.a.did, arbiterStake);
+    await x.a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: arbiterStake, currency: CUR, name: x.a.node.config().name ?? 'арбитр' });
     const decision = x.a.awaitAccreditation();
     await accreditor.approve(accreditor.applications().find(p => p.verifier === x.a.did)!.id);
     await decision;
@@ -135,7 +159,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const schema = json<Json>(join(REPO('aox-indexer'), 'examples/goods-indexer/schema.json'));
   const indexers: World['indexers'] = [];
   for (const [i, port] of [[1, P.indexer], ...(o.second ? [[2, P.indexer2]] : [])] as [number, number | undefined][]) {
-    const ix = await Indexer.init(d(`indexer${i}`), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'], ledgers: [ledger.did] });
+    const ix = await Indexer.init(d(`indexer${i}`), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'], ledgers: [chain.did] });
     const s = await ixServe(ix, port ?? 0); stops.push(s);
     indexers.push({ ix, url: url(s) });
   }
@@ -144,6 +168,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     const node = await Node.init(d(name));
     const server = nodeServe(node, port ?? 0, '127.0.0.1', behaviorOf(node)); stops.push(server);
     node.setConfig({ public_url: url(server) });
+    parties.push(await node.connectChain(chain));
     await node.applyCredential(verifier.did, url(vs), claims);
     const decision = node.awaitCredential();                 // паспорт придёт сам
     await approveLast();
@@ -156,7 +181,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   followAccreditedArbiters(await feedFor(tmpKeys), shopArbiterPolicy.arbiters);
   followAccreditedArbiters(await feedFor(tmpKeys), carrierArbiterPolicy.arbiters);
   const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
-  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { ledgers: [ledger.did], policy })) }));
+  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
   for (const x of indexers) { await shop.node.fetchSchemas(x.ix.did, x.url); await shop.node.register(x.ix.did, shopData.disclose); }
@@ -170,7 +195,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     s2.shop = { ...s2.shop, name: 'Второй-Пример' };
     s2.locations = [{ code: 'st', name: 'Точка', kind: 'store', address: 'другой город', geo: { lat_e6: 59_930_000, lon_e6: 30_360_000 } }];
     for (const l of s2.listings) for (const v of l.variants) { v.price.amount = Math.round(v.price.amount * 0.9); v.stock = [{ location: 'st', quantity: 100_000 }]; }
-    shop2 = await org('shop2', P.shop2, s2.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { ledgers: [ledger.did], policy })) }));
+    shop2 = await org('shop2', P.shop2, s2.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })) }));
     await shop2.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
     await publishCatalog(shop2.node, indexers[0]!.ix.did, 'goods', s2);
     await shop2.node.register(indexers[0]!.ix.did, s2.disclose);
@@ -178,15 +203,15 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   // служба доставки
   const carrierData = json<CarrierFile>(join(REPO('aox-node'), 'examples/carrier/carrier.json'));
-  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { ledgers: [ledger.did], policy })) }));
+  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { chains: [chain.did], policy })) }));
   await carrier.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCard(carrier.node, indexers[0]!.ix.did, carrierData);
   for (const x of indexers) { await carrier.node.fetchSchemas(x.ix.did, x.url); await carrier.node.register(x.ix.did, carrierData.disclose); }
 
-  // у магазина и доставки — деньги на залоги-гарантии
-  ledger.mint(shop.node.did, 1_000_000, 'RUB');
-  ledger.mint(carrier.node.did, 1_000_000, 'RUB');
-  if (shop2) ledger.mint(shop2.node.did, 1_000_000, 'RUB');
+  // у магазина и доставки — деньги на залоги (плата арбитру, страховой взнос)
+  await mint(shop.node.payTo(), 1_000_000);
+  await mint(carrier.node.payTo(), 1_000_000);
+  if (shop2) await mint(shop2.node.payTo(), 1_000_000);
 
   // агент покупателя: паспорт человека, индексаторы, деньги
   const agent = await Agent.init(d('me'));
@@ -195,17 +220,20 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   await approveLast();
   await personDecision;
   for (const x of indexers) await agent.addIndexer(x.ix.did, x.url);
-  ledger.mint(agent.did, o.buyerFunds ?? 1_000_000, 'RUB');
+  parties.push(await agent.connectChain(chain));
+  await mint(agent.payTo(), o.buyerFunds ?? 1_000_000);
+  // дождаться, пока все увидят свои деньги (по событиям сети)
+  await Promise.all([[agent.party!, o.buyerFunds ?? 1_000_000], [shop.node.party!, 1_000_000], [carrier.node.party!, 1_000_000], [insurer.node.party!, 3_000_000]].map(([p, m]) => (p as Party).wallet.waitBalance(CUR, m as number)));
   const buyerFeed = await feedFor(agent.keys);
   const buyerArbiters: ArbiterChoice = { get trusted() { return buyerFeed.arbiters(); } };
 
   return {
-    dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), ledger, ledgerUrl: url(ls),
+    dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, issuer, mint,
     indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
     insurer: { i: insurer, url: url(insS) },
     setShopInsurance: on => { (shopArbiterPolicy as { insurance?: InsuranceChoice | null }).insurance = on ? insuranceChoice : null; },
     onTrustChange: fn => { const offs = feeds.map(f => f.onChange(fn)); return () => offs.forEach(o => o()); },
-    rub: (did: Did) => ledger.balance(did, 'RUB'),
-    stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); },
+    bal: (p: Party | null) => p?.wallet.balance(CUR) ?? 0,
+    stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
   };
 }
