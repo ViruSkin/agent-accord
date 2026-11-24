@@ -5,9 +5,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   replyTo, AoxError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
-  tariffFee, lockStake, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff, type StakeReceipt,
-  type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type EscrowPlan, type Cond, type Offer, type ArbiterCase, type EscrowUpdate,
+  tariffFee, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
+  type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
 } from 'aox-core';
+import type { DealEvent, PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
+
+/** Оплата в соглашении: закрытое эскроу сети AOX (план без сумм). */
+interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
+const paymentOf = (offer: Offer) => (offer.terms as { payment?: ChainPayment } | null)?.payment;
 import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
 
 const fname = (id: string) => id.replace(':', '-');
@@ -55,16 +60,19 @@ export class Arbiter {
 
   // ---------- аккредитация ----------
 
-  accreditation(): { accreditor: Did; url: string; application_id: string; status: string; stake: StakeReceipt } | null {
+  accreditation(): { accreditor: Did; url: string; application_id: string; status: string; stake: { id: string } } | null {
     const p = join(this.node.dir, 'accreditation.json');
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
   }
 
-  /** Заявка аккредитору: депозит в леджере в его пользу (расписка) и заявка с адресом арбитра. */
-  async applyForAccreditation(input: { accreditor: Did; url: string; ledger: { did: Did; url: string }; stake: number; currency: string; name: string }) {
+  /** Заявка аккредитору: депозит-гарантия в сети AOX в его пользу (открытая операция) и заявка с адресом арбитра. */
+  async applyForAccreditation(input: { accreditor: Did; url: string; stake: number; currency: string; name: string }) {
     const pub = this.node.config().public_url;
     if (!pub) throw new Error('не задан public_url арбитра');
-    const stake = await lockStake(new HttpChannel(input.ledger.url), this.node.keys, input.ledger.did, { beneficiary: input.accreditor, amount: input.stake, currency: input.currency, purpose: 'arbiter accreditation' });
+    if (!this.node.party) throw new Error('арбитр не подключён к сети AOX');
+    const r = await this.node.party.client.send('stake.lock', { beneficiary: input.accreditor, amount: input.stake, currency: input.currency, purpose: 'arbiter accreditation' });
+    if (!r.ok) throw new Error(`депозит не заблокирован: ${r.error}`);
+    const stake = { id: r.id };
     const res = await request(new HttpChannel(input.url), this.node.keys, createEnvelope(this.node.keys, { to: input.accreditor, type: 'accreditor.apply',
       body: { role: 'arbiter', name: input.name, url: pub, stake } as unknown as Json }), 'accreditor.application');
     const b = res.body as { id: string; status: string };
@@ -140,31 +148,35 @@ export class Arbiter {
   }
 
   /**
-   * Вынести решение: сколько выплатить каждой роли (в минимальных единицах). Остаток леджер
-   * вернёт плательщику. Решение — подписанный факт ruling; леджер применяет его сразу.
+   * Вынести решение: сколько выплатить каждой роли (в минимальных единицах). Остаток вернётся тому,
+   * кто внёс строку. Решение — факт ruling в сети; суммы в нём — хеши, их открытия получают только те,
+   * кого сумма касается (получатель выплаты и тот, кто её обеспечил).
    */
   async rule(id: HashId, r: Ruling) {
     const d = this.node.deals().deal(id);
     if (!d) throw new Error('нет такой сделки');
     if (this.case(id)?.status === 'ruled') throw new Error('решение по делу уже вынесено — оно окончательно');
-    const plan = (d.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
-    // поля решения — те, из которых план берёт суммы (выплаты ролям, возмещение и т. п.)
-    const allowed = new Set<string>();
+    const offer = d.agreement.offer, plan = paymentOf(offer)?.plan;
+    // поля решения — те, из которых план берёт суммы (выплаты ролям, возмещение и т. п.); кому открыть каждую сумму
+    const allowed = new Map<string, Did[]>();
     for (const p of plan?.payouts ?? []) for (const s of p.amount_from === undefined ? [] : Array.isArray(p.amount_from) ? p.amount_from : [p.amount_from])
-      if (s.fact === RULING_EVENT && s.by === ARBITER_ROLE) allowed.add(s.field);
+      if (s.fact === RULING_EVENT && s.by === ARBITER_ROLE) {
+        const to = [offer.roles[p.to], offer.roles[p.from_deposit ?? plan!.payer]].filter((x): x is Did => !!x);
+        allowed.set(s.field, [...new Set([...(allowed.get(s.field) ?? []), ...to])]);
+      }
     for (const [role, amount] of Object.entries(r.amounts)) {
       if (!allowed.has(role)) throw new Error(`в плане оплаты нет суммы «${role}» из решения`);
       if (!Number.isSafeInteger(amount) || amount < 0) throw new Error(`${role}: сумма — целое ≥ 0`);
     }
-    if (r.forfeit?.some(x => !(x in d.agreement.offer.roles))) throw new Error('forfeit: роли из соглашения');
-    const data: Record<string, Json> = { ...r.amounts, reason: r.reason, forfeit: (r.forfeit ?? []) as Json };
-    for (const role of allowed) if (!(role in data)) data[role] = 0;   // не указано — не выплачивать
-    // плата арбитру — из соглашения: полная, если она там есть
-    const own = plan?.payouts.find(p => p.to === ARBITER_ROLE);
-    if (own) data[ARBITER_ROLE] = own.cap;
-    const view = await this.node.fact(id, RULING_EVENT, data, ARBITER_ROLE);
+    if (r.forfeit?.some(x => !(x in offer.roles))) throw new Error('forfeit: роли из соглашения');
+    const data: Record<string, Json> = { reason: r.reason, forfeit: (r.forfeit ?? []) as Json };
+    const amounts: Record<string, { value: number; to: Did[] }> = {};
+    for (const [field, to] of allowed) amounts[field] = { value: r.amounts[field] ?? 0, to };   // не указано — не выплачивать
+    const view = await this.node.fact(id, RULING_EVENT, data, ARBITER_ROLE, amounts);
+    if (!view.ok) throw new Error(`решение не принято сетью: ${view.error}`);
+    const ruling: Record<string, Json> = { ...data, ...r.amounts };
     const c = this.case(id) ?? this.blank(id);
-    this.save({ ...c, status: 'ruled', ruling: data });
+    this.save({ ...c, status: 'ruled', ruling });
     return view;
   }
 
@@ -173,6 +185,7 @@ export class Arbiter {
   /** Соглашаемся быть арбитром, только если решение арбитра действительно может изменить выплаты. */
   behavior(extra: DealBehavior = {}): DealBehavior {
     const tariff = () => this.config().tariff;
+    const self = this;
     return {
       ...extra,
       // котировка арбитра — плата за дело для этой сделки по его тарифу (если спор случится)
@@ -180,24 +193,26 @@ export class Arbiter {
         const t = tariff();
         const total = (req.body as { total?: { amount?: number; currency?: string } } | null)?.total;
         if (!total || !Number.isSafeInteger(total.amount) || total.currency !== t.currency) throw new AoxError('bad_request', `нужна сумма сделки: { total: { amount, currency: "${t.currency}" } }`);
-        return { profile: 'arbiter/v0', terms: { fee: { amount: tariffFee(t, total.amount!), currency: t.currency }, total: total as Json, tariff: t as unknown as Json }, ttlMs: 10 * 60_000 };
+        // плата открыта (её сверяют все стороны), сумма сделки — только покупателю и нам
+        return { profile: 'arbiter/v0', terms: { fee: { amount: tariffFee(t, total.amount!), currency: t.currency }, total: await seal(total as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
+          deal_key: self.node.dealKey(`quote:${req.id}`), pay_to: self.node.payTo() as unknown as Json }, ttlMs: 10 * 60_000 };
       },
       async accept(offer, ctx) {
         if (!ctx.roles.includes(ARBITER_ROLE)) throw new AoxError('forbidden', 'мы в соглашениях только арбитр');
-        const plan = (offer.terms as { payment?: EscrowPlan } | null)?.payment;
-        if (!plan || !plan.payouts.every(p => hasRuling(p.release))) throw new AoxError('forbidden', 'в плане оплаты решение арбитра должно освобождать каждую выплату');
+        const p = paymentOf(offer);
+        if (!p?.plan || !p.plan.payouts.every(x => hasRuling(x.release))) throw new AoxError('forbidden', 'в плане оплаты решение арбитра должно освобождать каждую выплату');
         const q = ctx.myQuotes[0];
         if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
-        const f = (q.terms as { fee: { amount: number; currency: string } }).fee;
-        const own = plan.payouts.find(p => p.to === ARBITER_ROLE);
-        if (f.amount > 0 && (!own || own.cap !== f.amount || plan.currency !== f.currency)) throw new AoxError('forbidden', 'в плане оплаты нет нашей платы по котировке');
+        const qt = q.terms as unknown as { fee: { amount: number; currency: string }; deal_key: Did; pay_to: ShieldedAddress };
+        if (qt.fee.amount > 0 && (!p.plan.payouts.some(x => x.to === ARBITER_ROLE) || p.currency !== qt.fee.currency)) throw new AoxError('forbidden', 'в плане оплаты нет нашей платы');
+        if (p.keys?.[ARBITER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[ARBITER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключ или адрес арбитра — не из нашей котировки');
         if (extra.accept) await extra.accept(offer, ctx);
       },
-      escrow: (u: EscrowUpdate) => {
-        // спор, о котором сообщили в леджер, открывает дело, даже если заявления ещё нет
-        const ch = u.change;
-        if (ch.kind === 'fact' && /disput/.test(ch.fact.event) && !this.case(u.escrow.id)) this.save(this.blank(u.escrow.id));
-        if (extra.escrow) return extra.escrow(u);
+      escrow: (e: DealEvent) => {
+        // спор, о котором сообщили в сеть, открывает дело, даже если заявления ещё нет
+        const f = e.change.fact as { event?: string } | undefined;
+        if (e.kind === 'fact' && /disput/.test(f?.event ?? '') && this.node.deals().deal(e.escrow as HashId) && !this.case(e.escrow as HashId)) this.save(this.blank(e.escrow as HashId));
+        if (extra.escrow) return extra.escrow(e);
       },
     };
   }

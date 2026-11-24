@@ -11,7 +11,7 @@ const HELP = `aox-arbiter — арбитр AOX
   init [--public-url http://127.0.0.1:7800] [--name <название>] [--percent 2 --min 10000 --max 200000 --currency RUB]
                                            тариф: процент от суммы сделки, не меньше min и не больше max
                                            (в минимальных единицах); платит проигравший
-  apply-accreditation --accreditor <did>=<url> --ledger <did>=<url> --stake <сумма> [--currency RUB] --name <название>
+  apply-accreditation --accreditor <did>=<url> --stake <сумма> [--currency THB] --name <название>   (депозит — в сети AOX из настроек узла)
                                            депозит в леджере в пользу аккредитора и заявка на аккредитацию
   accreditation-wait                       дождаться решения аккредитора (придёт само)
   serve [--port 7800] [--host 127.0.0.1]   согласие быть арбитром, приём заявлений и доказательств
@@ -31,14 +31,21 @@ try {
     case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.percent ? { tariff: { bp: Math.round(Number(o.percent) * 100), min: Number(o.min ?? 0), max: Number(o.max ?? 0), currency: o.currency ?? 'RUB' } } : {}) })).did}`); break;
     case 'apply-accreditation': {
       const pair = (s: string | undefined, what: string) => { if (!s?.includes('=')) throw new Error(what); return { did: s.slice(0, s.indexOf('=')) as never, url: s.slice(s.indexOf('=') + 1) }; };
-      const acc = pair(o.accreditor, '--accreditor <did>=<url>'), led = pair(o.ledger, '--ledger <did>=<url>');
-      const st = await (await Arbiter.open(dir)).applyForAccreditation({ accreditor: acc.did, url: acc.url, ledger: led, stake: Number(o.stake ?? 0), currency: o.currency ?? 'RUB', name: o.name ?? 'Арбитр' });
-      console.log(`заявка подана: ${st.application_id}; депозит ${st.stake.amount} ${st.stake.currency} заблокирован`);
+      const acc = pair(o.accreditor, '--accreditor <did>=<url>');
+      const a = await Arbiter.open(dir);
+      const c = a.node.config().chain;
+      if (!c) throw new Error('арбитр не подключён к сети: aox-node chain --url … --id …');
+      await a.node.connectChain(c);
+      const st = await a.applyForAccreditation({ accreditor: acc.did, url: acc.url, stake: Number(o.stake ?? 0), currency: o.currency ?? 'THB', name: o.name ?? 'Арбитр' });
+      a.node.stopWatching();
+      console.log(`заявка подана: ${st.application_id}; депозит ${o.stake} ${o.currency ?? 'THB'} заблокирован (операция ${st.stake.id})`);
       process.exit(0);
     }
     case 'accreditation-wait': { console.log('жду решения аккредитора…'); console.log(`решение: ${await (await Arbiter.open(dir)).awaitAccreditation()}`); process.exit(0); }
     case 'serve': {
       const a = await Arbiter.open(dir);
+      const c = a.node.config().chain;
+      if (c) await a.node.connectChain(c);
       const s = startServer(a, Number(o.port ?? 7800), o.host ?? '127.0.0.1');
       a.onCase(c => console.log(`${new Date().toISOString()}  дело ${c.agreement}: ${c.status}${c.statement ? ' — ' + c.statement : ''}`));
       console.log(`арбитр ${a.did} слушает http://${s.hostname}:${s.port}`);
@@ -54,8 +61,13 @@ try {
     case 'rule': {
       if (!arg || !o.pay || !o.reason) throw new Error('rule <id> --pay seller=…,carrier=… --reason …');
       const amounts = Object.fromEntries(o.pay.split(',').map(kv => { const [k, v] = kv.split('='); return [k!, Number(v)]; }));
-      const v = await (await Arbiter.open(dir)).rule(arg as HashId, { amounts, reason: o.reason, ...(o.forfeit ? { forfeit: o.forfeit.split(',') } : {}) });
-      console.log(`решение вынесено; оплата: ${v.state}; выплаты: ${v.payouts.map(p => p.role + '=' + (p.paid ?? '—')).join(', ')}; возврат: ${v.refunded}`);
+      const a = await Arbiter.open(dir);
+      const c = a.node.config().chain;
+      if (!c) throw new Error('арбитр не подключён к сети: aox-node chain --url … --id …');
+      await a.node.connectChain(c);
+      const v = await a.rule(arg as HashId, { amounts, reason: o.reason, ...(o.forfeit ? { forfeit: o.forfeit.split(',') } : {}) });
+      a.node.stopWatching();
+      console.log(`решение вынесено (блок ${v.height}); стороны заберут свои строки сами`);
       process.exit(0);
     }
     default: console.log(HELP); if (cmd) process.exit(2);
