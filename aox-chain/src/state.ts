@@ -8,7 +8,7 @@ import {
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
-import { appendLeaf, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
+import { appendLeaf, merklePath, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 
 export interface Limit { burst: number; per_min: number }
@@ -125,9 +125,13 @@ export interface State {
   /** Закрытые кошельки: дерево записей (хранится только край), известные корни, метки траты. */
   pescrows: Record<string, PEscrow>;
   /** Список участников с паспортом для анонимного лимита: дерево листов H(H(secret), quota). */
-  members: { size: number; frontier: string[]; root: string; roots: Record<string, true> };
-  /** Паспорта, уже внесённые в список (один паспорт — один лист). */
-  enrolled: Record<string, true>;
+  /**
+   * Хранятся все листы: при отзыве или истечении паспорта лист обнуляется, корень пересчитывается,
+   * и действительным остаётся только новый корень — старые доказательства больше не проходят.
+   */
+  members: { leaves: string[]; root: string; roots: Record<string, true> };
+  /** Паспорта, внесённые в список (один паспорт — один лист): номер листа и срок паспорта. */
+  enrolled: Record<string, { index: number; expires: number }>;
   /** Метки операций по минутам: повтор — превышение лимита. */
   rate: Record<string, Record<string, true>>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
@@ -155,7 +159,7 @@ export function genesisState(g: Genesis): State {
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
   return { chain: g.chain, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
     accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, pescrows: {},
-    members: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true } }, enrolled: {}, rate: {},
+    members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true } }, enrolled: {}, rate: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
 }
 
@@ -259,6 +263,17 @@ export class Machine {
     return null;
   }
 
+  /** Убрать паспорт из анонимного списка: лист — ноль, корень пересчитан, прежние корни недействительны. */
+  private dropMember(key: string) {
+    const en = this.s.enrolled[key];
+    const m = this.s.members;
+    if (!en || m.leaves[en.index] === hex(0n)) return;
+    m.leaves[en.index] = hex(0n);
+    m.root = hex(merklePath(m.leaves.map(unhex), 0).root);
+    m.roots = { [m.root]: true };
+    this.emit({ kind: 'member', index: en.index, leaf: hex(0n), to: [], all: true });
+  }
+
   /** Проверить паспорт владельца: подпись, аккредитация верификатора, срок, отзыв; лимит из утверждения ops. */
   private passportOf(from: Did, b: Record<string, unknown>): { key: string; issuer: Did; kind: string; limit: Limit; expires: number } {
     const c = b.credential as Credential, ds = (b.disclosures ?? []) as Disclosure[];
@@ -289,6 +304,8 @@ export class Machine {
     for (const [id, exp] of Object.entries(this.s.seen)) if (exp <= this.time) delete this.s.seen[id];
     const epoch = Math.floor(this.time / EPOCH_MS);
     for (const k of Object.keys(this.s.rate)) if (Number(k) < epoch - 1) delete this.s.rate[k];
+    // истёкшие паспорта выходят из анонимного списка по времени блока
+    for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time) this.dropMember(key);
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
     for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') this.evaluateP(e);
   }
@@ -345,19 +362,20 @@ export class Machine {
         const p = this.passportOf(from, b);
         if (!isFieldHex(b.secret_hash)) fail('bad_request', 'secret_hash: поле');
         if (this.s.enrolled[p.key]) fail('conflict', 'этот паспорт уже в списке');
-        this.s.enrolled[p.key] = true;
         this.s.passports[from] = p;
-        const m = this.s.members, leaf = memberLeaf(unhex(b.secret_hash as string), p.limit.per_min);
-        const frontier = m.frontier.map(unhex);
-        const root = appendLeaf(frontier, m.size, leaf);
-        this.emit({ kind: 'member', index: m.size, leaf: hex(leaf), to: [], all: true });
-        m.size++; m.frontier = frontier.map(hex); m.root = hex(root); m.roots[m.root] = true;
+        const m = this.s.members, leaf = hex(memberLeaf(unhex(b.secret_hash as string), p.limit.per_min));
+        this.s.enrolled[p.key] = { index: m.leaves.length, expires: p.expires };
+        this.emit({ kind: 'member', index: m.leaves.length, leaf, to: [], all: true });
+        m.leaves.push(leaf);
+        m.root = hex(merklePath(m.leaves.map(unhex), 0).root); m.roots[m.root] = true;
         return;
       }
       case 'passport.revoke': {
         if (typeof b.id !== 'string') fail('bad_request', '{ id }');
         if (!hasRole(this.s, from, 'verifier', this.time)) fail('forbidden', 'отзывает верификатор');
-        this.s.revoked[`${from}#${b.id as string}`] = true;
+        const key = `${from}#${b.id as string}`;
+        this.s.revoked[key] = true;
+        this.dropMember(key);
         return;
       }
       // ----- эмитенты -----

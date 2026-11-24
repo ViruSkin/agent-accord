@@ -73,4 +73,29 @@ describe('анонимный отправитель: лимит по паспо�
     await Promise.all(nodes.map(n => new Promise<void>(r => { if (n.height >= nodes[0]!.height) r(); else n.onBlock(() => { if (n.height >= nodes[0]!.height) r(); }); })));
     expect(new Set(nodes.map(n => stateHash(n.state))).size).toBe(1);
   }, 60_000);
+
+  test('отзыв паспорта: лист уходит из списка, старые доказательства не проходят — ни у отозванного, ни у других', async () => {
+    const bp = passport(W.verifier, bob.did, 'person');
+    expect((await B.w.enroll(bp)).ok).toBe(true);
+    // доказательства, построенные до отзыва (по старому корню списка)
+    const aliceOld = await A.w.rateLimited('transfer', { to: bob.did, currency: 'THB', amount: 1 }, generateKeyPair(), 0);
+    const bobOld = await B.w.rateLimited('transfer', { to: alice.did, currency: 'THB', amount: 1 }, generateKeyPair(), 0);
+    // верификатор отзывает паспорт Алисы
+    const v = await connect(W.verifier, 3);
+    const aliceId = (nodes[0]!.state.passports[alice.did]!.key).split('#')[1]!;
+    const gone = new Promise<void>(r => A.c.on(e => { if (e.kind === 'member' && BigInt(e.leaf as string) === 0n) r(); }));
+    expect((await v.send('passport.revoke', { id: aliceId })).ok).toBe(true);
+    await gone;
+    expect(A.w.anonymous).toBe(false);
+    expect((await A.c.sendTx(aliceOld)).error).toContain('неизвестный список');
+    // у Боба старое доказательство тоже не проходит, новое — проходит (до проверки денег)
+    expect((await B.c.sendTx(bobOld)).error).toContain('неизвестный список');
+    const bobNew = await B.w.rateLimited('transfer', { to: alice.did, currency: 'THB', amount: 1 }, generateKeyPair(), 1);
+    expect((await B.c.sendTx(bobNew)).error).toContain('недостаточно');
+    // Алиса без анонимного списка по-прежнему может платить — но уже от своего did
+    const r = await A.w.send(B.w.address, 5_00, 'THB');
+    expect(r.ok).toBe(true);
+    const last = (await txsOf()).filter(t => t.type === 'shield.transfer').at(-1)!;
+    expect(last.from).toBe(alice.did);
+  }, 120_000);
 });
