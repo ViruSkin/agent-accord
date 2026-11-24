@@ -10,7 +10,7 @@ export const CRS_PATH = new URL('../crs', import.meta.url).pathname;
 export const DEPTH = 20;
 // модуль поля BN254 (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -83,10 +83,17 @@ export const lineCommitment = (cap: bigint, asset: bigint, escrow: bigint, index
 export const amountCommitment = (value: bigint, blind: bigint) => hash([value, blind], TAG.AMOUNT);
 /** Сделка как поле. */
 export const escrowField = (id: string) => fieldOf(enc.encode(id));
+/** Лист списка участников с паспортом: H(H(secret), quota). */
+export const memberLeaf = (secretHash: bigint, quota: number) => hash([secretHash, BigInt(quota)], TAG.MEMBER);
+export const secretHashOf = (secret: bigint) => hash([secret], TAG.SECRET);
+export const rateNullifier = (secret: bigint, epoch: number, k: number) => hash([secret, BigInt(epoch), BigInt(k)], TAG.RATE);
+/** Минута сети: окно лимита. */
+export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- доказательства ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit';
+export interface RateInputs { root: string; epoch: number; nf: string; msg: string }
 export interface PublicInputs { root: string; nf: [string, string]; cm: [string, string]; pub_in: number; pub_out: number; asset: string; binding: string }
 export interface LockInputs { root: string; nf: [string, string]; cm_change: string; line_cm: [string, string, string, string]; escrow: string;
   /** Номер выплаты плана для каждой строки (99 — пустая строка). */
@@ -96,7 +103,7 @@ export interface LockInputs { root: string; nf: [string, string]; cm_change: str
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // с нулевым разглашением
@@ -110,6 +117,7 @@ function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
 
 export const transferPublic = (p: PublicInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, p.binding];
 export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min))];
+export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 
 /** Построить доказательство (у кошелька). */

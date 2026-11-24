@@ -1,0 +1,6 @@
+[package]
+name = "ratelimit"
+type = "bin"
+authors = ["AOX"]
+
+[dependencies]

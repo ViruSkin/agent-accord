@@ -1,11 +1,13 @@
 // Закрытый кошелёк: записи, доказательства, переводы без раскрытия сумм и сторон. ADR 0009 п. 18
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, utf8, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
-import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, type PublicInputs, type LockInputs, type ClaimInputs } from './zk.ts';
+import { concat, utf8, generateKeyPair, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
+import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
+import { signTx, rateMessage, type Tx } from './tx.ts';
+import { DEFAULT_PARAMS } from './state.ts';
 import type { PlanPublic } from './state.ts';
 import { decryptNote, encryptNote, type NoteCipher } from './notes.ts';
-import type { ChainClient, TxResult } from './client.ts';
 import type { TxType } from './tx.ts';
+import type { ChainClient, TxResult } from './client.ts';
 
 /** Закрытый адрес: did (для шифрования записи) и владелец записи (поле). Передаётся плательщику напрямую. */
 export interface ShieldedAddress { did: Did; owner: string }
@@ -33,11 +35,53 @@ export class Wallet {
   private client: ChainClient | null = null;
   private queue: Promise<void> = Promise.resolve();
   private waiters = new Set<() => void>();
+  /** Анонимный лимит: секрет участника, его лимит в минуту, листы списка и счётчик операций по минутам. */
+  readonly secret: bigint;
+  private quota = 0;
+  private memberLeaves: bigint[] = [];
+  private used = new Map<number, number>();
 
   constructor(readonly keys: KeyPair) {
     // ключ трат выводится из ключа AOX: один ключ человека — и подписи, и закрытый кошелёк
     this.sk = fieldOf(sha256(concat(keys.secretKey, utf8('aox/shielded/sk/v0'))));
     this.owner = ownerOf(this.sk);
+    this.secret = fieldOf(sha256(concat(keys.secretKey, utf8('aox/member/v0'))));
+  }
+
+  /** Внесён ли паспорт в список: тогда закрытые операции уходят без имени отправителя. */
+  get anonymous(): boolean { return this.quota > 0 && this.myLeaf() >= 0; }
+  private myLeaf(): number { const l = memberLeaf(secretHashOf(this.secret), this.quota); return this.memberLeaves.findIndex(x => x === l); }
+
+  /**
+   * Внести паспорт в список для анонимных операций. Один раз: операция подписана did владельца
+   * (сеть проверяет паспорт), дальше закрытые операции этот did не называют.
+   */
+  async enroll(passport: { credential: Credential; disclosures: Disclosure[] }): Promise<TxResult> {
+    if (!this.client) throw new Error('кошелёк не подключён');
+    const ops = passport.disclosures.find(d => d.name === 'ops')?.value as { per_min?: number } | undefined;
+    const quota = ops?.per_min ?? (passport.credential.kind === 'organization' ? DEFAULT_PARAMS.limits.organization.per_min : DEFAULT_PARAMS.limits.person.per_min);
+    const r = await this.client.send('passport.enroll', { ...passport, secret_hash: hex(secretHashOf(this.secret)) } as unknown as Json);
+    if (r.ok) { this.quota = quota; await this.until(() => this.myLeaf() >= 0); }
+    return r;
+  }
+
+  /**
+   * Подписать операцию одноразовым ключом (или signer) и приложить доказательство лимита:
+   * «мой паспорт в списке, это моя k-я операция в этой минуте». k можно задать (для проверок).
+   */
+  async rateLimited(type: TxType, body: Record<string, unknown>, signer: KeyPair = generateKeyPair(), forceK?: number): Promise<Tx> {
+    if (!this.client) throw new Error('кошелёк не подключён');
+    const at = Date.now(), epoch = Math.floor(at / EPOCH_MS);
+    const k = forceK ?? (this.used.get(epoch) ?? 0);
+    if (k >= this.quota) throw new Error('лимит операций в эту минуту исчерпан');
+    if (forceK === undefined) this.used.set(epoch, k + 1);
+    const index = this.myLeaf();
+    const { path, root } = merklePath(this.memberLeaves, index);
+    const msg = fieldOf(rateMessage({ v: 0, chain: this.client.chain, from: signer.did, type, body: body as Json, at }));
+    const inputs: RateInputs = { root: hex(root), epoch, nf: hex(rateNullifier(this.secret, epoch, k)), msg: hex(msg) };
+    const proof = await proveWith('ratelimit', { secret: hex(this.secret), quota: String(this.quota), k: String(k), index: String(index), path: path.map(hex),
+      root: inputs.root, epoch: String(epoch), nf: inputs.nf, msg: inputs.msg }, ratePublic(inputs));
+    return signTx(signer, { chain: this.client.chain, type, body: { ...body, rl: { proof, inputs } } as unknown as Json, at });
   }
   get address(): ShieldedAddress { return { did: this.keys.did, owner: hex(this.owner) }; }
 
@@ -45,7 +89,11 @@ export class Wallet {
   async attach(client: ChainClient) {
     this.client = client;
     const initial = client.pool;
-    client.on(e => { if (e.kind === 'pool') this.enqueue(e.outputs as never, e.nullifiers as string[]); });
+    for (const m of client.members) this.memberLeaves[m.index] = unhex(m.leaf);
+    client.on(e => {
+      if (e.kind === 'pool') this.enqueue(e.outputs as never, e.nullifiers as string[]);
+      if (e.kind === 'member') { this.memberLeaves[e.index as number] = unhex(e.leaf as string); for (const w of [...this.waiters]) w(); }
+    });
     this.enqueue(initial.outputs as never, initial.nullifiers);
     await this.queue;
   }
@@ -109,7 +157,9 @@ export class Wallet {
 
   private async submit(type: TxType, body: Record<string, unknown>, spentNfs: string[]): Promise<TxResult> {
     if (!this.client) throw new Error('кошелёк не подключён');
-    const r = await this.client.send(type, body as unknown as Json);
+    // закрытые траты — без имени отправителя, если паспорт внесён в список (выпуск и пополнение — открытые по смыслу)
+    const anon = this.anonymous && (type === 'shield.transfer' || type === 'shield.withdraw' || type === 'shield.redeem');
+    const r = anon ? await this.client.sendTx(await this.rateLimited(type, body)) : await this.client.send(type, body as unknown as Json);
     if (r.ok) await this.until(() => spentNfs.every(nf => this.spent.has(nf)));
     return r;
   }
@@ -193,7 +243,9 @@ export class Wallet {
       root: pub.root, nf: pub.nf, cm_change: pub.cm_change, line_cm: pub.line_cm, escrow: pub.escrow, line_index: pub.line_index.map(String), total_min: String(pub.total_min),
     }, lockPublic(pub));
     const notes = [await encryptNote({ value: change, currency: o.currency, rho: hex(changeRho), owner: hex(this.owner) }, this.keys.did)];
-    const r = await client.send(type, { ...extra, escrow: o.escrow, proof, inputs: pub, notes } as unknown as Json);
+    const txBody = { ...extra, escrow: o.escrow, proof, inputs: pub, notes };
+    // блокировку плательщика подписывает его одноразовый ключ сделки; лимит — доказательством по паспорту
+    const r = type === 'shield.escrow.open' && this.anonymous ? await client.sendTx(await this.rateLimited(type, txBody, client.keys)) : await client.send(type, txBody as unknown as Json);
     if (r.ok) await this.until(() => ins.filter(n => n.value).every(n => this.spent.has(n.nf)));
     const openings = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
     return { ...r, openings };

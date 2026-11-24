@@ -6,7 +6,7 @@ export const TX_SIG_DOMAIN = 'aox/tx/v0\n';
 /** Виды операций. Комиссий нет ни у одной. */
 export type TxType =
   | 'accredit' | 'unaccredit'                         // аккредитор: роли организаций (узел, эмитент, верификатор…)
-  | 'passport.bind' | 'passport.revoke'               // владелец привязывает паспорт; верификатор отзывает
+  | 'passport.bind' | 'passport.revoke' | 'passport.enroll'               // владелец привязывает паспорт; верификатор отзывает
   | 'reserve.attest'                                  // верификатор подтверждает резерв эмитента
   | 'issue' | 'redeem' | 'redeem.paid' | 'clearing.settle'
   | 'transfer'
@@ -35,6 +35,12 @@ export function signTx(keys: KeyPair, input: { chain: string; type: TxType; body
 }
 
 export const txId = (t: Tx): HashId => hashId(t);
+
+/** Хеш операции без доказательства лимита — к нему привязано доказательство лимита (body.rl). */
+export function rateMessage(t: UnsignedTx): Uint8Array {
+  const { rl: _rl, ...body } = (t.body ?? {}) as Record<string, Json>;
+  return canonicalBytes({ chain: t.chain, from: t.from, type: t.type, at: t.at, body });
+}
 
 /** Проверка формы и подписи (без состояния сети). */
 export function txErrors(raw: unknown, chain: string): string[] {

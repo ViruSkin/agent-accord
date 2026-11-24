@@ -1,6 +1,6 @@
 // Клиент сети: подписывает операции, отправляет узлу и узнаёт итог по подписке — без опроса.
 import type { Did, HashId, Json, KeyPair } from 'aox-core';
-import { signTx, txId, type TxType } from './tx.ts';
+import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
 import type { AccountView } from './views.ts';
 
@@ -11,6 +11,8 @@ export class ChainClient {
   account: AccountView | null = null;
   /** Снимок закрытых записей при подключении (для кошелька). */
   pool: { outputs: { index: number; cm: string; note: unknown }[]; nullifiers: string[] } = { outputs: [], nullifiers: [] };
+  /** Снимок списка участников с паспортом (для анонимного лимита). */
+  members: { index: number; leaf: string }[] = [];
   height = 0;
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
@@ -28,8 +30,9 @@ export class ChainClient {
       ws.onerror = () => reject(new Error('узел недоступен'));
       ws.onclose = () => reject(new Error('узел закрыл подписку'));
       ws.onmessage = ev => {
-        const m = JSON.parse(String(ev.data)) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool'] };
+        const m = JSON.parse(String(ev.data)) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members'] };
         if (m.pool) c.pool = m.pool;
+        if (m.members) c.members = m.members;
         c.height = m.height;
         if (m.account) c.account = m.account;
         if (m.t === 'snapshot') { resolve(c); return; }
@@ -46,7 +49,11 @@ export class ChainClient {
 
   /** Отправить операцию. Обещание исполняется, когда операция попала в решённый блок. */
   async send(type: TxType, body: Json, at?: number): Promise<TxResult> {
-    const tx = signTx(this.keys, { chain: this.chain, type, body, ...(at !== undefined ? { at } : {}) });
+    return this.sendTx(signTx(this.keys, { chain: this.chain, type, body, ...(at !== undefined ? { at } : {}) }));
+  }
+
+  /** Отправить готовую операцию (например, подписанную одноразовым ключом — анонимную). */
+  async sendTx(tx: Tx): Promise<TxResult> {
     const id = txId(tx);
     const done = new Promise<TxResult>(r => this.waiting.set(id, r));
     const res = await fetch(new URL('/tx', this.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tx) });

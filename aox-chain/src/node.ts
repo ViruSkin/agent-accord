@@ -9,7 +9,7 @@ import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, ty
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { verifyWith, transferPublic, lockPublic, claimPublic, type PublicInputs, type LockInputs, type ClaimInputs } from './zk.ts';
+import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
 const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim']);
@@ -70,6 +70,7 @@ export class ChainNode {
   /** Закрытые записи и метки траты — для снимка кошелькам. */
   private outputs: { index: number; cm: string; note: NoteCipher }[] = [];
   private nullifiers: string[] = [];
+  private members: { index: number; leaf: string }[] = [];
   /** Сообщения узлов обрабатываются по порядку, с проверкой доказательств перед исполнением. */
   private inbox: Promise<void> = Promise.resolve();
 
@@ -120,17 +121,24 @@ export class ChainNode {
 
   // ---------- операции ----------
   private notePool(events: ChainEvent[]) {
-    for (const e of events) if (e.kind === 'pool') { this.outputs.push(...e.outputs); this.nullifiers.push(...e.nullifiers); }
+    for (const e of events) {
+      if (e.kind === 'pool') { this.outputs.push(...e.outputs); this.nullifiers.push(...e.nullifiers); }
+      if (e.kind === 'member') this.members.push({ index: e.index, leaf: e.leaf });
+    }
   }
 
   /** Проверить доказательства закрытых операций (один раз на операцию). */
   private async checkProofs(txs: Tx[]): Promise<void> {
     await Promise.all(txs.map(async tx => {
-      if (!SHIELDED.has(tx.type)) return;
+      const rl = (tx.body as { rl?: { proof?: unknown; inputs?: RateInputs } } | null)?.rl;
+      if (!SHIELDED.has(tx.type) && !rl) return;
       const id = txId(tx);
       if (this.verified.has(id)) return;
-      const p = proofOf(tx);
-      if (p && p.list.every(x => typeof x === 'string' && /^0x[0-9a-f]{64}$/.test(x)) && await verifyWith(p.circuit, p.proof, p.list)) this.verified.add(id);
+      const hexOk = (l: string[]) => l.every(x => typeof x === 'string' && /^0x[0-9a-f]{64}$/.test(x));
+      const checks: Promise<boolean>[] = [];
+      if (SHIELDED.has(tx.type)) { const p = proofOf(tx); checks.push(p && hexOk(p.list) ? verifyWith(p.circuit, p.proof, p.list) : Promise.resolve(false)); }
+      if (rl) { let l: string[] = []; try { l = ratePublic(rl.inputs as RateInputs); } catch { l = []; } checks.push(typeof rl.proof === 'string' && l.length && hexOk(l) ? verifyWith('ratelimit', rl.proof, l) : Promise.resolve(false)); }
+      if ((await Promise.all(checks)).every(Boolean)) this.verified.add(id);
     }));
   }
 
@@ -140,7 +148,7 @@ export class ChainNode {
     if (errs.length) return { ok: false, error: errs.join('; ') };
     const id = txId(tx);
     if (this.state.seen[id] !== undefined) return { ok: false, error: 'операция уже принята' };
-    if (SHIELDED.has(tx.type)) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'доказательство не проходит' }; }
+    if (SHIELDED.has(tx.type) || (tx.body as { rl?: unknown } | null)?.rl) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'доказательство не проходит' }; }
     if (!this.mempool.has(id)) {
       this.mempool.set(id, tx);
       if (gossip) this.broadcast({ t: 'tx', tx });
@@ -253,7 +261,7 @@ export class ChainNode {
   // ---------- подписчики ----------
   private deliver(b: Block, exec: Executed) {
     for (const [sock, did] of this.watchers) {
-      const mine = exec.events.filter(e => e.to.includes(did) || (e.kind === 'pool'));
+      const mine = exec.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
       if (!mine.length) continue;
       const account = mine.some(e => e.kind === 'account');
       try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
@@ -286,7 +294,7 @@ export class ChainNode {
           try { ok = w.chain === node.state.chain && isDid(w.did) && Math.abs(node.now() - w.at) < 120_000 && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w)); } catch { ok = false; }
           if (!ok) { ws.close(); return; }
           node.watchers.set(ws as unknown as Sock, w.did);
-          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers } }));
+          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members }));
         },
         close(ws) {
           node.watchers.delete(ws as unknown as Sock);
