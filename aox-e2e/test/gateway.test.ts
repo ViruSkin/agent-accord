@@ -1,11 +1,13 @@
 // Внешний ИИ-агент через MCP: подключается к шлюзу по ссылке, ищет и покупает. Человек подтверждает оплату.
-import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+// доказательства с нулевым разглашением строятся секундами: всем сценариям — с запасом
+setDefaultTimeout(120_000);
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
 import { commerceTools } from '../../aox-gateway/examples/commerce/purchase.ts';
-import { startWorld, REPO, type World } from '../src/world.ts';
+import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
 const policy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
@@ -32,14 +34,14 @@ async function waitFor(pred: (e: { kind: string; data: any }) => boolean) {
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/gateway/', import.meta.url).pathname, policy });
   gw = await Gateway.init(new URL('../.test-data/gateway/gw/', import.meta.url).pathname, { zone: order.zone, address: order.address });
-  w.ledger.mint(gw.did, 500_000, 'RUB');
-  const ledger = { did: w.ledger.did, url: w.ledgerUrl };
-  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: w.buyerArbiters, policy }) });
+  srv = await startGateway(gw, { port: 0, chain: w.chain, extraTools: commerceTools({ chain: w.chain, arbiters: w.buyerArbiters, policy }) });
+  await w.mint(gw.agent.payTo(), 500_000);
+  await gw.agent.party!.wallet.waitBalance(CUR, 500_000);
   key = gw.addClient('тестовый ИИ').token;      // ключ подключения выдаёт человек
   // клиент последней версии протокола (2026-07-28)
   mcp = new Client({ name: 'test-ai', version: '0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
   await mcp.connect(new StreamableHTTPClientTransport(new URL(srv.mcpUrl), { requestInit: { headers: { Authorization: `Bearer ${key}` } } }));
-});
+}, 120_000);
 afterAll(async () => { await mcp?.close(); srv?.stop(true); w?.stop(); });
 
 describe('доступ к шлюзу', () => {
@@ -91,28 +93,22 @@ describe('ИИ-агент через MCP', () => {
     const done = await waitFor(e => e.kind === 'action.done' || e.kind === 'action.failed');
     expect(done.kind).toBe('action.done');
     const id = done.data.result.agreementId;
-    expect(done.data.result.escrow.state).toBe('locked');
+    expect(done.data.result.escrow.height).toBeGreaterThan(0);        // оплата заблокирована в сети
 
     // магазин и курьер исполняют — ИИ узнаёт событиями
     await w.shop.node.fact(id, 'handed_over');
     await w.carrier.node.fact(id, 'delivered');
-    const delivered = await waitFor(e => e.kind === 'escrow.fact' && e.data.change.fact.event === 'delivered');
+    const delivered = await waitFor(e => e.kind === 'escrow.fact' && e.data.change.event === 'delivered');
     expect(delivered.data.agreement).toBe(id);
 
     // человек сказал «получил» — ИИ готовит факт; без подтверждения человека деньги не двигаются
     const rep = await call('aox_report', { agreement: id, event: 'received' });
     expect(rep.status).toBe('ждёт подтверждения человека');
-    expect(w.ledger.escrow(id)!.state).toBe('locked');
+    expect(gw.agent.party!.deal(id)!.closed).toBe(false);
     const res = (await approve(rep.confirmation))!;
-    expect(res.data.result.state).toBe('settled');                    // подтверждено — выплата сразу
-    expect(w.ledger.escrow(id)!.state).toBe('settled');
-    // отзыв через ИИ — и репутация магазина видна в следующем поиске
-    const rv = await call('aox_review', { agreement: id, role: 'seller', rating: 5, text: 'хорошая краска' });
-    expect((await approve(rv.confirmation))!.data.result.sent_to_indexers).toBe(1);
-    const again = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }] });
-    const mine = again.hits.find((h: any) => h.seller === w.shop.node.did);
-    expect(mine.seller_reputation.reviewed_deals).toBe(1);
-    expect(mine.seller_reputation.rating).toBe(5);
+    expect(res.data.result.accepted_in_block).toBeGreaterThan(0);      // подтверждено — факт в сети
+    await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);   // стороны забрали свои строки, сделка закрыта
+    // отзывы через ИИ — после справки о закрытии, подписанной валидаторами (шаг M5 плана)
   });
 
   test('события приходят сами по подписке на aox://events (MCP 2026-07-28), без вызова инструментов', async () => {
@@ -149,21 +145,20 @@ describe('ИИ-агент через MCP', () => {
     expect(d.deposit).toBe(fee);                                       // шлюз внёс залог — плату арбитру
     expect(arb.a.case(id)?.statement).toContain('цветовой');
     await arb.a.rule(id, { amounts: { carrier: 1 }, forfeit: ['seller'], reason: 'товар не тот — магазину ничего, доставке 1 коп.' });
-    const ruling = await waitFor(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.fact.event === 'ruling');
-    expect(ruling.data.change.fact.data.reason).toContain('не тот');
-    const closed = await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);
-    expect(closed.data.state).toBe('settled');
+    await waitFor(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'ruling');
+    expect(String(gw.agent.party!.deal(id)!.facts.find(f => f.event === 'ruling')!.data && (gw.agent.party!.deal(id)!.facts.find(f => f.event === 'ruling')!.data as { reason: string }).reason)).toContain('не тот');
+    await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);
   });
 
   test('человек отклонил — сделки нет, деньги не тронуты', async () => {
     const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', text: 'шланг', group: 'variant' });
     const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
-    const before = w.rub(gw.did);
+    const before = w.bal(gw.agent.party);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1 });
     const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'no');
     await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
     const e = await waitFor(x => x.kind === 'confirmation.declined');
     expect(e.data.id).toBe(prep.confirmation);
-    expect(w.rub(gw.did)).toBe(before);
+    expect(w.bal(gw.agent.party)).toBe(before);
   });
 });

@@ -167,7 +167,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   async function org(name: string, port: number | undefined, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<Org> {
     const node = await Node.init(d(name));
     const server = nodeServe(node, port ?? 0, '127.0.0.1', behaviorOf(node)); stops.push(server);
-    node.setConfig({ public_url: url(server) });
+    node.setConfig({ public_url: url(server), chain: { url: chain.url, chain: chain.chain } });
     parties.push(await node.connectChain(chain));
     await node.applyCredential(verifier.did, url(vs), claims);
     const decision = node.awaitCredential();                 // паспорт придёт сам

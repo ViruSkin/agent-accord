@@ -1,5 +1,7 @@
 // Схема v0.3: упаковка у вариантов, атрибуты по категориям, доставка по посылке.
-import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+// доказательства с нулевым разглашением строятся секундами: всем сценариям — с запасом
+setDefaultTimeout(120_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HashId, Quote } from '../../aox-core/src/index.ts';
@@ -16,11 +18,10 @@ const QS: Record<string, F> = {
 };
 const q = (name: string): QueryTemplate => ({ schema: 'goods', type: 'commerce.listing', filters: QS[name]! });
 let w: World;
-const ledger = () => ({ did: w.ledger.did, url: w.ledgerUrl });
 
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/parcel/', import.meta.url).pathname, buyerFunds: 5_000_000 });
-});
+}, 120_000);
 afterAll(() => w?.stop());
 
 /** Котировка покупки по первой найденной позиции. */
@@ -46,8 +47,8 @@ describe('посылка', () => {
     expect(parcelOf(light.carrier.quote)).toEqual(parcelOf(light.seller.quote));
     // цена = подача 190 ₽ + 25 ₽ за км + 10 ₽ за каждый начатый кг (3,3 кг → 4, 13,2 кг → 14)
     const check = (x: Awaited<ReturnType<typeof pq>>, kg: number) => {
-      const t = x.carrier.quote.terms as { price: { amount: number }; distance_m: number };
-      expect(t.price.amount).toBe(19000 + 2500 * Math.ceil(t.distance_m / 1000) + 1000 * kg);
+      const t = x.carrier.quote.terms as { distance_m: number };
+      expect(x.carrier.price.amount).toBe(19000 + 2500 * Math.ceil(t.distance_m / 1000) + 1000 * kg);
     };
     check(light, 4); check(heavy, 14);
   });
@@ -66,15 +67,16 @@ describe('посылка', () => {
     const light = await pq('paint', 1);
     // посылка в котировке перевозчика — от другой (лёгкой) покупки, дешевле
     const forged = { ...real, carrier: light.carrier };
-    const r = await executePurchase(w.agent, forged, { address: order.address, zone: order.zone, ledger: ledger(), fund: false });
+    const r = await executePurchase(w.agent, forged, { address: order.address, zone: order.zone, chain: w.chain, fund: false });
     expect(r.ok).toBe(false);
     expect(JSON.stringify(r)).toContain('другую посылку');
   });
 
   test('обычная покупка с новой схемой проходит до конца', async () => {
-    const r = await buy(w.agent, { query: q('hose'), quantity: 1, zone: order.zone, address: order.address, ledger: ledger(), arbiters: w.buyerArbiters });
+    const r = await buy(w.agent, { query: q('hose'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters });
     expect(r.ok).toBe(true);
-    expect(w.ledger.escrow(r.agreementId as HashId)!.state).toBe('locked');
+    await w.agent.party!.idle();                                       // события сети разобраны
+    expect(w.agent.party!.deal(r.agreementId as HashId)!.lines.length).toBeGreaterThanOrEqual(2);   // строки магазину и доставке в сети
   });
 });
 

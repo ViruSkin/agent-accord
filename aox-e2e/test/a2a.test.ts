@@ -1,12 +1,14 @@
 // Внешний агент по протоколу A2A v1.0: карточка агента, навыки, задачи с потоком событий.
-import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+// доказательства с нулевым разглашением строятся секундами: всем сценариям — с запасом
+setDefaultTimeout(120_000);
 import { ClientFactory, ClientFactoryOptions, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
 import { Role, TaskState, type Part, type StreamResponse } from '@a2a-js/sdk';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
 import { commerceTools } from '../../aox-gateway/examples/commerce/purchase.ts';
-import { startWorld, REPO, type World } from '../src/world.ts';
+import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
 let w: World, gw: Gateway, srv: Awaited<ReturnType<typeof startGateway>>;
@@ -36,14 +38,14 @@ async function skill(tool: string, args: Record<string, unknown>, onEvent?: (e: 
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/a2a/', import.meta.url).pathname });
   gw = await Gateway.init(new URL('../.test-data/a2a/gw/', import.meta.url).pathname, { zone: order.zone, address: order.address });
-  w.ledger.mint(gw.did, 500_000, 'RUB');
-  const ledger = { did: w.ledger.did, url: w.ledgerUrl };
-  srv = await startGateway(gw, { port: 0, ledgers: [ledger], extraTools: commerceTools({ ledger, arbiters: w.buyerArbiters }) });
+  srv = await startGateway(gw, { port: 0, chain: w.chain, extraTools: commerceTools({ chain: w.chain, arbiters: w.buyerArbiters }) });
+  await w.mint(gw.agent.payTo(), 500_000);
+  await gw.agent.party!.wallet.waitBalance(CUR, 500_000);
   // по одной ссылке: карточка агента (открыта); вызовы — с ключом, который выдал человек
   const key = gw.addClient('A2A-агент').token;
   const authFetch: typeof fetch = ((input: string | URL | Request, init: RequestInit = {}) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), authorization: `Bearer ${key}` } })) as typeof fetch;
   client = await new ClientFactory(ClientFactoryOptions.createFrom(ClientFactoryOptions.default, { transports: [new JsonRpcTransportFactory({ fetchImpl: authFetch })] })).createFromUrl(srv.url);
-});
+}, 120_000);
 afterAll(() => { srv?.stop(true); w?.stop(); });
 
 describe('ИИ-агент через A2A', () => {
@@ -80,17 +82,17 @@ describe('ИИ-агент через A2A', () => {
     });
     expect(asked).toBe(true);
     expect(buy.last).toBe(TaskState.TASK_STATE_COMPLETED);
-    const action = buy.artifacts.find(a => a.name === 'action')!.value as { ok: boolean; agreementId: string; escrow: { state: string } };
+    const action = buy.artifacts.find(a => a.name === 'action')!.value as { ok: boolean; agreementId: string; escrow: { height: number } };
     expect(action.ok).toBe(true);
-    expect(action.escrow.state).toBe('locked');
+    expect(action.escrow.height).toBeGreaterThan(0);                     // оплата заблокирована в сети
 
     // поток событий по сделкам: курьер доставил — событие приходит в задачу aox_watch сразу
     let watchTask = '';
     const watch = skill('aox_watch', { after: gw.lastSeq() }, async e => {
       if (e.payload?.$case === 'task') { watchTask = e.payload.value.id; await w.carrier.node.fact(action.agreementId as never, 'delivered'); }
       if (e.payload?.$case === 'artifactUpdate') {
-        const ev = partData(e.payload.value.artifact?.parts) as { kind: string; data: { change?: { fact?: { event: string } } } };
-        if (ev.kind === 'escrow.fact' && ev.data.change?.fact?.event === 'delivered') await client.cancelTask({ tenant: '', id: watchTask, metadata: undefined });
+        const ev = partData(e.payload.value.artifact?.parts) as { kind: string; data: { change?: { event?: string } } };
+        if (ev.kind === 'escrow.fact' && ev.data.change?.event === 'delivered') await client.cancelTask({ tenant: '', id: watchTask, metadata: undefined });
       }
     });
     const wr = await watch;

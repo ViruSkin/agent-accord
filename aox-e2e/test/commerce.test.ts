@@ -1,6 +1,8 @@
 // Сквозные сценарии торговли: настоящий код всех репозиториев, общение по HTTP, оплата — закрытое эскроу сети AOX.
 // Каждая сторона видит только свою часть соглашения; выплаты стороны забирают сами.
-import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+// доказательства с нулевым разглашением строятся секундами: всем сценариям — с запасом
+setDefaultTimeout(120_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { unseal, verifyAgreement, generateKeyPair, tariffFee, openDispute, sendEvidence, HttpChannel, createOffer, type HashId, type Did, type Json, type Envelope } from '../../aox-core/src/index.ts';
