@@ -29,15 +29,15 @@ interface Need { label: string; schema: 'goods' | 'food'; query: (r: Rand) => Qu
 
 const q = (path: string, op: 'eq' | 'range', v: unknown) => (op === 'eq' ? { path, op, value: v } : { path, op, ...(v as object) }) as never;
 const NEEDS: Need[] = [
-  { label: 'groceries', schema: 'food', query: r => [q('category', 'eq', r.pick(['food.dairy', 'food.bakery', 'food.produce', 'food.grocery', 'food.frozen', 'food.soy', 'food.sweets']))], quantity: r => r.int(1, 3) },
+  { label: 'groceries', schema: 'food', query: r => [q('category', 'eq', r.pick(['food.dairy', 'food.drinks', 'food.snacks', 'food.bakery', 'food.produce', 'food.meat', 'food.seafood', 'food.grocery', 'food.frozen', 'food.eggs', 'food.sweets']))], quantity: r => r.int(1, 3) },
   { label: 'something without milk or gluten', schema: 'food', query: () => [{ path: 'specs.allergens', op: 'none', values: ['milk', 'gluten'] } as never], quantity: () => 2 },
-  { label: 'clothes', schema: 'goods', query: r => [q('category', 'eq', r.pick(['apparel.tshirts', 'apparel.shirts', 'apparel.dresses', 'apparel.outerwear', 'apparel.jeans'])), q('variants.attributes.size', 'eq', r.pick(['S', 'M', 'L']))], quantity: () => 1 },
+  { label: 'clothes', schema: 'goods', query: r => [q('category', 'eq', r.pick(['apparel.tshirts', 'apparel.shorts', 'apparel.hoodies', 'apparel.outerwear', 'apparel.sportswear'])), q('variants.attributes.size', 'eq', r.pick(['S', 'M', 'L']))], quantity: () => 1 },
   { label: 'shoes', schema: 'goods', query: r => { const s = r.int(37, 44); return [q('category', 'eq', 'apparel.shoes'), q('variants.attributes.size_eu', 'range', { min: s, max: s })]; }, quantity: () => 1 },
-  { label: 'gadget', schema: 'goods', query: r => [q('category', 'eq', r.pick(['electronics.audio', 'electronics.phones', 'electronics.laptops']))], quantity: () => 1, big: true },
-  { label: 'kitchen appliance', schema: 'goods', query: r => [q('category', 'eq', r.pick(['electronics.kitchen', 'electronics.climate']))], quantity: () => 1 },
+  { label: 'gadget', schema: 'goods', query: r => [q('category', 'eq', r.pick(['electronics.audio', 'electronics.phones', 'electronics.laptops', 'electronics.tablets', 'electronics.accessories']))], quantity: () => 1, big: true },
+  { label: 'kitchen appliance', schema: 'goods', query: r => [q('category', 'eq', r.pick(['electronics.kitchen', 'electronics.climate', 'electronics.cleaning']))], quantity: () => 1 },
   { label: 'furniture', schema: 'goods', query: r => [q('category', 'eq', r.pick(['home.furniture', 'home.textile', 'home.lighting']))], quantity: () => 1, big: true },
   { label: 'big appliance', schema: 'goods', query: () => [q('category', 'eq', 'electronics.appliances')], quantity: () => 1, big: true },
-  { label: 'DIY', schema: 'goods', query: r => [q('category', 'eq', r.pick(['paint.interior', 'lighting.bulbs', 'tools.power', 'garden.hoses']))], quantity: r => r.int(1, 2) },
+  { label: 'DIY', schema: 'goods', query: r => [q('category', 'eq', r.pick(['paint.interior', 'lighting.bulbs', 'tools.power', 'garden.hoses', 'fasteners.screws']))], quantity: r => r.int(1, 2) },
 ];
 const DEFAULT_MIX: Record<Story, number> = { happy: 60, silent: 12, wrong_item: 10, lost: 8, settlement: 10 };
 
@@ -170,7 +170,7 @@ export class Director {
     let need = this.r.pick(NEEDS);
     if (story === 'lost') need = this.r.pick(NEEDS.filter(n => n.big));
     // мало денег — «зарплата»
-    if (this.w.balance(b.agent.did) < 2_000_00) this.w.ledger.mint(b.agent.did, 5_000_00, this.w.spec.currency);
+    if (this.w.balance(b.agent.did) < 10_000_00) this.w.ledger.mint(b.agent.did, 50_000_00, this.w.spec.currency);   // < 10 000 ฿ — ещё 50 000 ฿
     try {
       // как человек: смотрит выдачу и берёт что понравилось (не обязательно самое дешёвое)
       const { hits } = await b.agent.searchEverywhere({ schema: need.schema, type: 'commerce.listing', filters: need.query(this.r), group: 'variant' });
@@ -178,7 +178,9 @@ export class Director {
       const quantity = need.quantity(this.r);
       for (const hit of options) {
         try {
-          const pq = await quotePurchase(b.agent, { hit, variant: this.r.pick(hit.variants), quantity, zone: b.spec.zone, schema: need.schema, arbiters: b.arbiters });
+          // на развес — граммы: от 300 г до 2 кг
+          const byWeight = (hit.record.body as { sale_unit?: string }).sale_unit === 'weight';
+          const pq = await quotePurchase(b.agent, { hit, variant: this.r.pick(hit.variants), quantity: byWeight ? this.r.int(3, 20) * 100 : quantity, zone: b.spec.zone, schema: need.schema, arbiters: b.arbiters });
           const r = await executePurchase(b.agent, pq, { address: b.spec.address, zone: b.spec.zone, ledger: { did: this.w.ledger.did, url: this.w.ledgerUrl }, policy: this.w.policy });
           if (!r.ok) continue;
           const id = r.agreementId as HashId;
@@ -202,7 +204,7 @@ export class Director {
         made++;
         await this.shop(b);
         if (!revoked && o.revokeArbiterAfter !== undefined && made >= o.revokeArbiterAfter) { revoked = true; void this.revokeArbiter(); }
-        await this.pause(15, 40);
+        await this.pause(30, 90);   // покупка раз в одну-полторы минуты на человека — успеваешь следить
       }
     };
     await Promise.all(this.w.buyers.map(loop));

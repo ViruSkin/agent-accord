@@ -25,7 +25,9 @@ type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
 type Geo = { lat_e6: number; lon_e6: number };
-export interface Participant { id: string; role: string; name: string; did: Did; url: string; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number } }
+/** Что о себе показывает участник на экране наблюдателя (витрина, адрес, карточка доставки). */
+export type Profile = Record<string, Json>;
+export interface Participant { id: string; role: string; name: string; did: Did; url: string; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number }; profile?: Profile }
 export interface SimOrg extends Participant { node: Node }
 export interface SimBuyer { id: string; spec: BuyerSpec; agent: Agent; arbiters: ArbiterChoice;
   /** Изменения по сделкам покупателя — сразу по подписке на леджер. */
@@ -88,10 +90,10 @@ export async function startSimWorld(spec: WorldSpec, o: {
 
   // арбитры (аккредитованы с депозитом) и страховщик
   const arbiters: SimWorld['arbiters'] = [];
-  const stake = 500_000;
+  const stake = 5_000_000;   // 50 000 ฿
   accreditor.setConfig({ ledger: { did: ledger.did, url: url(ls) }, arbiter_min_stake: { amount: stake, currency: cur } });
-  for (const [i, tariff] of [[1, { bp: 200, min: 500, max: 20_000 }], [2, { bp: 300, min: 800, max: 30_000 }]] as const) {
-    const name = `${['Straits', 'Merlion'][i - 1]} Arbitration`;
+  for (const [i, tariff] of [[1, { bp: 200, min: 10_000, max: 400_000 }], [2, { bp: 300, min: 15_000, max: 600_000 }]] as const) {
+    const name = `${['Andaman', 'Siam Trade'][i - 1]} Arbitration`;
     const a = await Arbiter.init(d(`arbiter${i}`), { name, tariff: { ...tariff, currency: cur } });
     const s = arbiterServe(a, 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
@@ -104,12 +106,12 @@ export async function startSimWorld(spec: WorldSpec, o: {
     arbiters.push({ a, url: url(s) });
     add({ id: `arbiter${i}`, role: 'arbiter', name, did: a.did, url: url(s) }, a.node.keys);
   }
-  const insurer = await Insurer.init(d('insurer'), { name: 'Lion Cargo Insurance', tariff: { bp: 100, min: 100, max: 10_000, currency: cur }, max_coverage: 10_000_000 });
+  const insurer = await Insurer.init(d('insurer'), { name: 'Andaman Cargo Insurance', tariff: { bp: 100, min: 2_000, max: 300_000, currency: cur }, max_coverage: 100_000_000 });
   const insS = insurerServe(insurer, 0); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS) });
-  ledger.mint(insurer.did, 50_000_000, cur);
+  ledger.mint(insurer.did, 500_000_000, cur);
   await insurer.node.watchLedger(ledger.did, url(ls));
-  add({ id: 'insurer', role: 'insurer', name: 'Lion Cargo Insurance', did: insurer.did, url: url(insS) }, insurer.node.keys);
+  add({ id: 'insurer', role: 'insurer', name: 'Andaman Cargo Insurance', did: insurer.did, url: url(insS) }, insurer.node.keys);
   log('арбитры и страховщик');
 
   // индексаторы: общий и продуктовый — со своими схемами
@@ -127,7 +129,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   // организации: паспорт у верификатора, служба, деньги на залоги
   const arbiterFeed = async (keys: KeyPair) => { const f = new TrustFeed(keys, { [accreditor.did]: url(as) }); await f.start(); feeds.push(f); return f; };
   const sharedFeed = await arbiterFeed(generateKeyPair());
-  async function org(id: string, role: string, name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3], where: Pick<Participant, 'places' | 'zone'> = {}): Promise<SimOrg> {
+  async function org(id: string, role: string, name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3], where: Pick<Participant, 'places' | 'zone' | 'profile'> = {}): Promise<SimOrg> {
     const node = await Node.init(d(id), { name });
     const server = nodeServe(node, 0, '127.0.0.1', behaviorOf(node)); stops.push(server);
     node.setConfig({ public_url: url(server) });
@@ -135,23 +137,26 @@ export async function startSimWorld(spec: WorldSpec, o: {
     const dec = node.awaitCredential();
     await verifier.approve(verifier.applications().at(-1)!.id);
     await dec;
-    ledger.mint(node.did, 2_000_000, cur);
+    ledger.mint(node.did, 50_000_000, cur);    // 500 000 ฿ на залоги
     await node.watchLedger(ledger.did, url(ls));     // свой счёт и сделки — сразу по подписке
     const p = { id, role, name, did: node.did, url: url(server), node };
     add({ id, role, name, did: node.did, url: url(server), ...where }, node.keys);
     return p;
   }
-  const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 100_000 }, min_goods: 20_000 };   // страхуем заказы от 200 SGD
+  const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 500_000 }, min_goods: 500_000 };   // страхуем заказы от 5 000 ฿
 
   const shops: SimWorld['shops'] = [];
   for (const s of spec.shops) {
     const policyObj = { arbiters: [] as Did[], require_arbiter: false, ledgers: [ledger.did], policy, ...(insurance ? { insurance } : {}) };
     followAccreditedArbiters(sharedFeed, policyObj.arbiters);
-    const o2 = await org(s.id, 'shop', s.shop.name, s.organization_claims, n => ({ behavior: shopBehavior(n, policyObj) }), { places: s.locations.map(l => ({ name: l.name, geo: l.geo, kind: l.kind })) });
+    const o2 = await org(s.id, 'shop', s.shop.name, s.organization_claims, n => ({ behavior: shopBehavior(n, policyObj) }), { places: s.locations.map(l => ({ name: l.name, geo: l.geo, kind: l.kind })),
+      profile: { kind: s.kind, description: s.shop.description, locations: s.locations.map(l => ({ code: l.code, name: l.name, address: l.address, hours: l.hours, kind: l.kind })) } });
     for (const sch of s.schemas) {
       const ix = indexers[sch];
       await o2.node.fetchSchemas(ix.ix.did, ix.url);
-      await publishCatalog(o2.node, ix.ix.did, sch, s as unknown as ShopFile);
+      // в продуктовый индекс — только продукты (у гипермаркета есть и техника)
+      const file = sch === 'food' ? { ...s, listings: s.listings.filter(l => l.category.startsWith('food.')) } : s;
+      await publishCatalog(o2.node, ix.ix.did, sch, file as unknown as ShopFile);
       await o2.node.register(ix.ix.did, s.disclose);
     }
     shops.push({ ...o2, spec: s });
@@ -162,7 +167,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
     const policyObj = { arbiters: [] as Did[], require_arbiter: false, ledgers: [ledger.did], policy };
     followAccreditedArbiters(sharedFeed, policyObj.arbiters);
     const data = c as unknown as CarrierFile;
-    const o2 = await org(c.id, 'carrier', c.card.name, c.organization_claims, n => ({ behavior: carrierBehavior(n, data, policyObj) }), { zone: c.card.zone });
+    const o2 = await org(c.id, 'carrier', c.card.name, c.organization_claims, n => ({ behavior: carrierBehavior(n, data, policyObj) }), { zone: c.card.zone,
+      profile: { services: c.card.services, storage: c.card.storage, max_weight_g: c.card.max_weight_g, max_side_mm: c.card.max_side_mm, fragile: c.card.fragile, base_price: c.card.base_price, per_km: c.card.per_km, per_kg: c.card.per_kg } });
     for (const sch of ['goods', 'food'] as const) {
       const ix = indexers[sch];
       await o2.node.fetchSchemas(ix.ix.did, ix.url);
@@ -188,7 +194,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     const ls2 = new Set<(u: EscrowUpdate) => void>();
     unsubs.push(await agent.deals.watchLedger(ledger.did, url(ls), { escrow: u => { for (const fn of ls2) { try { fn(u); } catch { /* */ } } } }));
     buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } }, onEscrow: fn => { ls2.add(fn); return () => ls2.delete(fn); } });
-    add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }] }, agent.keys);
+    add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }], profile: { area: b.district, address: b.address_line, phone: b.address.phone } }, agent.keys);
   }
   log(`покупатели: ${buyers.length}`);
   // наблюдателю — кто есть кто и где (ключи — только если разрешено открывать запечатанное)

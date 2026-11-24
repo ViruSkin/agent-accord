@@ -1,70 +1,56 @@
-// Техника: ноутбуки, телефоны, телевизоры, аудио; крупная и мелкая бытовая техника. Цены — SGD.
-// Крупное (холодильник, стиральная машина) — только грузовой доставкой: сторона больше 1,2 м или вес больше 30 кг.
+// Техника. Banana IT — смартфоны, ноутбуки, планшеты, аудио, аксессуары.
+// Бытовая техника (крупная — только грузовой доставкой) — в HomePro и Big C.
 import type { Rand } from '../random.ts';
-import { code, pkg, sgd, type Listing } from './types.ts';
+import { code, pkg, thb, type Listing } from './types.ts';
 
-export const TECH_BRANDS = ['Qubitron', 'Orbitex', 'Voltra', 'Lumio', 'Kairo', 'Nimbus Tech'];
-const CPUS = ['8-core 3.2 GHz', '6-core 4.0 GHz', '10-core 3.6 GHz', '12-core 4.4 GHz'];
-const COLORS = ['black', 'silver', 'blue', 'white', 'green'];
+type V = { attrs: Record<string, string | number>; price: number };
+interface Item { title: string; brand: string; cat: string; specs: Record<string, string | number>; colors: string[]; storages?: [number, number][]; price?: number; pkg: [number, number, number, number]; fragile?: boolean }
 
-function laptop(r: Rand, pc: string): Listing {
-  const screen = r.pick([140, 156, 160]), ram = r.pick([8, 16, 32]), brand = r.pick(TECH_BRANDS), model = `${r.pick(['Pro', 'Air', 'Book', 'Work'])} ${screen / 10 | 0}`;
-  const base = r.price(899, 1499) + ram * 3_000;
-  return { product_code: pc, title: `${brand} ${model} Laptop, ${screen / 10}", ${ram} GB RAM`, brand, category: 'electronics.laptops', sale_unit: 'piece',
-    specs: { model, warranty_months: r.pick([12, 24]), screen_in10: screen, cpu: r.pick(CPUS), ram_gb: ram, power_w: 65 },
-    variants: [256, 512, 1024].map((st, j) => ({ sku: `${pc}-${st}`, attributes: { storage_gb: st, color: 'silver' }, price: sgd(base + j * 15_000),
-      package: pkg(2700, 450, 330, 80, { fragile: true }), stock: [] })) };
-}
-function phone(r: Rand, pc: string): Listing {
-  const brand = r.pick(TECH_BRANDS), model = `${r.pick(['Nova', 'Star', 'Lite', 'Max'])} ${r.int(5, 14)}`, base = r.price(299, 1199);
-  const colors = r.picks(COLORS, 2, 3);
-  return { product_code: pc, title: `${brand} ${model} Smartphone`, brand, category: 'electronics.phones', sale_unit: 'piece',
-    specs: { model, warranty_months: 12, screen_in10: r.int(61, 69) },
-    variants: colors.flatMap((color, ci) => [128, 256, 512].map((st, j) => ({ sku: `${pc}-${ci + 1}-${st}`, attributes: { storage_gb: st, color },
-      price: sgd(base + j * 15_000), package: pkg(450, 190, 100, 60, { fragile: true }), stock: [] }))) };
-}
-function tv(r: Rand, pc: string): Listing {
-  const inch = r.pick([43, 55, 65]), brand = r.pick(TECH_BRANDS);
-  const box = ({ 43: [11_000, 1080, 660, 140], 55: [17_000, 1400, 850, 150], 65: [25_000, 1600, 980, 170] } as Record<number, [number, number, number, number]>)[inch]!;
-  return { product_code: pc, title: `${brand} ${inch}" 4K Smart TV`, brand, category: 'electronics.tv', sale_unit: 'piece',
-    specs: { model: `TV-${inch}${r.int(10, 99)}`, warranty_months: 24, power_w: inch * 2 },
-    variants: [{ sku: `${pc}-1`, attributes: { color: 'black' }, price: sgd(r.price(inch * 10, inch * 25)), package: pkg(box[0], box[1], box[2], box[3], { fragile: true }), stock: [] }] };
-}
-function audio(r: Rand, pc: string): Listing {
-  const brand = r.pick(TECH_BRANDS), kind = r.pick(['Wireless Earbuds', 'Portable Speaker', 'Over-Ear Headphones']);
-  return { product_code: pc, title: `${brand} ${kind}`, brand, category: 'electronics.audio', sale_unit: 'piece',
-    specs: { model: `A-${r.int(100, 999)}`, warranty_months: 12 },
-    variants: r.picks(COLORS, 1, 3).map((color, j) => ({ sku: `${pc}-${j + 1}`, attributes: { color }, price: sgd(r.price(39, 399)), package: pkg(400, 200, 150, 80), stock: [] })) };
-}
-
-/** Ноутбуки, телефоны, ТВ, аудио. */
-export function gadgetListings(r: Rand, prefix: string, n: number): Listing[] {
-  const makers = [laptop, phone, tv, audio];
-  return Array.from({ length: n }, (_, i) => makers[i % makers.length]!(r, code(prefix, i + 1)));
-}
-
-interface Appl { title: string; cat: string; pkg: [number, number, number, number]; fragile?: boolean; price: [number, number]; power: [number, number]; volume?: [number, number]; energy?: boolean }
-const APPLIANCES: Appl[] = [
-  { title: 'Two-Door Refrigerator', cat: 'electronics.appliances', pkg: [68_000, 1850, 650, 700], price: [699, 1899], power: [100, 200], volume: [280, 450], energy: true },
-  { title: 'Front Load Washing Machine', cat: 'electronics.appliances', pkg: [63_000, 850, 600, 600], price: [499, 1299], power: [1800, 2300], volume: [7, 10], energy: true },
-  { title: 'Dishwasher', cat: 'electronics.appliances', pkg: [45_000, 850, 600, 600], price: [599, 1199], power: [1800, 2100], energy: true },
-  { title: 'Microwave Oven', cat: 'electronics.kitchen', pkg: [12_000, 500, 400, 320], fragile: true, price: [89, 299], power: [700, 1000], volume: [20, 30] },
-  { title: 'Rice Cooker', cat: 'electronics.kitchen', pkg: [3_500, 350, 300, 280], price: [49, 249], power: [500, 900], volume: [1, 2] },
-  { title: 'Electric Kettle', cat: 'electronics.kitchen', pkg: [1_400, 250, 200, 250], price: [25, 89], power: [1800, 2200], volume: [1, 2] },
-  { title: 'Espresso Machine', cat: 'electronics.kitchen', pkg: [9_500, 450, 300, 400], fragile: true, price: [299, 1299], power: [1350, 1500] },
-  { title: 'Air Purifier', cat: 'electronics.climate', pkg: [8_000, 450, 350, 650], price: [199, 699], power: [30, 60] },
-  { title: 'Stand Fan', cat: 'electronics.climate', pkg: [5_500, 700, 400, 150], price: [49, 169], power: [40, 60] },
-  { title: 'Cordless Vacuum Cleaner', cat: 'electronics.cleaning', pkg: [4_800, 800, 300, 200], price: [199, 799], power: [300, 600] },
+const IT: Item[] = [
+  { title: 'iPhone 16', brand: 'Apple', cat: 'electronics.phones', specs: { model: 'iPhone 16', warranty_months: 12, screen_in10: 61 }, colors: ['black', 'white', 'teal'], storages: [[128, 29900], [256, 33900], [512, 41900]], pkg: [400, 180, 95, 55], fragile: true },
+  { title: 'iPhone 16 Pro', brand: 'Apple', cat: 'electronics.phones', specs: { model: 'iPhone 16 Pro', warranty_months: 12, screen_in10: 63 }, colors: ['black titanium', 'natural titanium', 'desert titanium'], storages: [[128, 39900], [256, 43900], [512, 51900]], pkg: [450, 180, 95, 55], fragile: true },
+  { title: 'Samsung Galaxy S25', brand: 'Samsung', cat: 'electronics.phones', specs: { model: 'SM-S931', warranty_months: 12, screen_in10: 62 }, colors: ['navy', 'icy blue', 'mint'], storages: [[256, 29900], [512, 33900]], pkg: [420, 180, 95, 55], fragile: true },
+  { title: 'Samsung Galaxy A56 5G', brand: 'Samsung', cat: 'electronics.phones', specs: { model: 'SM-A566', warranty_months: 12, screen_in10: 67 }, colors: ['awesome graphite', 'awesome lightgray'], storages: [[128, 13990], [256, 15490]], pkg: [450, 180, 95, 55], fragile: true },
+  { title: 'Xiaomi Redmi Note 14 Pro 5G', brand: 'Xiaomi', cat: 'electronics.phones', specs: { model: 'Redmi Note 14 Pro 5G', warranty_months: 15, screen_in10: 67 }, colors: ['midnight black', 'ocean blue'], storages: [[256, 10990], [512, 12990]], pkg: [480, 180, 95, 60], fragile: true },
+  { title: 'OPPO Reno13 5G', brand: 'OPPO', cat: 'electronics.phones', specs: { model: 'Reno13 5G', warranty_months: 12, screen_in10: 66 }, colors: ['luminous blue', 'plume purple'], storages: [[256, 15990]], pkg: [450, 180, 95, 55], fragile: true },
+  { title: 'MacBook Air 13" M4, 16 GB', brand: 'Apple', cat: 'electronics.laptops', specs: { model: 'MacBook Air M4', warranty_months: 12, screen_in10: 136, cpu: 'Apple M4, 10-core', ram_gb: 16, power_w: 30 }, colors: ['midnight', 'sky blue', 'silver'], storages: [[256, 39900], [512, 46900]], pkg: [1900, 360, 260, 70], fragile: true },
+  { title: 'ASUS Vivobook 15, Core i5, 16 GB', brand: 'ASUS', cat: 'electronics.laptops', specs: { model: 'X1504VA', warranty_months: 24, screen_in10: 156, cpu: 'Intel Core i5-1335U', ram_gb: 16, power_w: 45 }, colors: ['quiet blue'], storages: [[512, 18990]], pkg: [2600, 450, 330, 80], fragile: true },
+  { title: 'Lenovo IdeaPad Slim 3, Ryzen 5, 16 GB', brand: 'Lenovo', cat: 'electronics.laptops', specs: { model: '15ABR8', warranty_months: 24, screen_in10: 156, cpu: 'AMD Ryzen 5 7530U', ram_gb: 16, power_w: 65 }, colors: ['arctic grey'], storages: [[512, 17490]], pkg: [2500, 450, 330, 80], fragile: true },
+  { title: 'Acer Nitro V 15 Gaming Laptop, RTX 4050', brand: 'Acer', cat: 'electronics.laptops', specs: { model: 'ANV15-51', warranty_months: 36, screen_in10: 156, cpu: 'Intel Core i5-13420H', ram_gb: 16, power_w: 135 }, colors: ['obsidian black'], storages: [[512, 29990]], pkg: [3400, 500, 350, 90], fragile: true },
+  { title: 'iPad 11" (A16), Wi-Fi', brand: 'Apple', cat: 'electronics.tablets', specs: { model: 'iPad A16', warranty_months: 12 }, colors: ['blue', 'silver'], storages: [[128, 12900], [256, 16400]], pkg: [800, 280, 200, 50], fragile: true },
+  { title: 'AirPods 4', brand: 'Apple', cat: 'electronics.audio', specs: { model: 'AirPods 4', warranty_months: 12 }, colors: ['white'], price: 4990, pkg: [200, 110, 110, 50] },
+  { title: 'AirPods Pro 2', brand: 'Apple', cat: 'electronics.audio', specs: { model: 'AirPods Pro 2 (USB-C)', warranty_months: 12 }, colors: ['white'], price: 8990, pkg: [220, 110, 110, 50] },
+  { title: 'JBL Flip 6 Portable Speaker', brand: 'JBL', cat: 'electronics.audio', specs: { model: 'Flip 6', warranty_months: 12 }, colors: ['black', 'blue', 'red'], price: 3990, pkg: [750, 220, 100, 100] },
+  { title: 'Sony WH-1000XM5 Wireless Headphones', brand: 'Sony', cat: 'electronics.audio', specs: { model: 'WH-1000XM5', warranty_months: 12 }, colors: ['black', 'silver'], price: 12990, pkg: [700, 270, 220, 90] },
+  { title: 'Logitech MX Master 3S Mouse', brand: 'Logitech', cat: 'electronics.accessories', specs: { model: 'MX Master 3S', warranty_months: 12 }, colors: ['graphite', 'pale grey'], price: 3690, pkg: [300, 170, 120, 70] },
 ];
 
-/** Бытовая техника: крупная и мелкая. */
-export function applianceListings(r: Rand, prefix: string, n: number): Listing[] {
-  return Array.from({ length: n }, (_, i) => {
-    const a = APPLIANCES[i % APPLIANCES.length]!, pc = code(prefix, i + 1), brand = r.pick(TECH_BRANDS);
-    return { product_code: pc, title: `${brand} ${a.title}`, brand, category: a.cat, sale_unit: 'piece',
-      specs: { model: `${brand.slice(0, 2).toUpperCase()}-${r.int(100, 9999)}`, warranty_months: r.pick([12, 24, 36]), power_w: r.int(a.power[0], a.power[1]),
-        ...(a.energy ? { energy_class: r.pick(['a_plus_plus', 'a_plus', 'a']) } : {}), ...(a.volume ? { volume_l: r.int(a.volume[0], a.volume[1]) } : {}) },
-      variants: r.picks(['white', 'silver', 'black'], 1, 2).map((color, j) => ({ sku: `${pc}-${j + 1}`, attributes: { color },
-        price: sgd(r.price(a.price[0], a.price[1])), package: pkg(a.pkg[0], a.pkg[1], a.pkg[2], a.pkg[3], a.fragile ? { fragile: true } : {}), stock: [] })) };
+export function itListings(r: Rand, prefix: string): Listing[] {
+  return IT.map((it, i) => {
+    const pc = code(prefix, i + 1);
+    const vs: V[] = it.storages ? it.colors.flatMap(color => it.storages!.map(([st, p]) => ({ attrs: { storage_gb: st, color }, price: p }))) : it.colors.map(color => ({ attrs: { color }, price: it.price! }));
+    return { product_code: pc, title: it.title, brand: it.brand, category: it.cat, sale_unit: 'piece' as const, specs: it.specs,
+      variants: vs.map((v, j) => ({ sku: pc + '-' + (j + 1), attributes: v.attrs, price: thb(v.price), package: pkg(it.pkg[0], it.pkg[1], it.pkg[2], it.pkg[3], it.fragile ? { fragile: true } : {}), stock: [] })) };
+  }).map(l => (void r, l));
+}
+
+interface Appl { title: string; brand: string; cat: string; model: string; warranty: number; power: number; price: number; colors: string[]; pkg: [number, number, number, number]; fragile?: boolean; energy?: string; volume_l?: number }
+export const APPLIANCES: Record<string, Appl> = {
+  fridge: { title: 'Hitachi 2-Door Inverter Refrigerator 14.4 cu.ft', brand: 'Hitachi', cat: 'electronics.appliances', model: 'R-VX400PF', warranty: 12, power: 120, price: 14990, colors: ['brilliant silver'], pkg: [68_000, 1750, 700, 750], energy: 'a_plus', volume_l: 407 },
+  washer: { title: 'Samsung Front Load Washing Machine 9 kg', brand: 'Samsung', cat: 'electronics.appliances', model: 'WW90T', warranty: 24, power: 2000, price: 13990, colors: ['white', 'inox'], pkg: [70_000, 850, 650, 600], energy: 'a_plus_plus', volume_l: 9 },
+  microwave: { title: 'Sharp Microwave Oven 20 L', brand: 'Sharp', cat: 'electronics.kitchen', model: 'R-2200F', warranty: 12, power: 800, price: 2490, colors: ['silver'], pkg: [12_000, 500, 400, 320], fragile: true, volume_l: 20 },
+  ricecooker: { title: 'Sharp Rice Cooker 1.8 L', brand: 'Sharp', cat: 'electronics.kitchen', model: 'KS-19ET', warranty: 12, power: 700, price: 990, colors: ['white'], pkg: [3_500, 350, 300, 280], volume_l: 2 },
+  kettle: { title: 'Tefal Electric Kettle 1.7 L', brand: 'Tefal', cat: 'electronics.kitchen', model: 'KO2001', warranty: 24, power: 2200, price: 790, colors: ['white'], pkg: [1_400, 250, 200, 250] },
+  fan: { title: 'Hatari Stand Fan 16"', brand: 'Hatari', cat: 'electronics.climate', model: 'HT-S16M7', warranty: 36, power: 50, price: 1190, colors: ['white', 'grey'], pkg: [5_500, 700, 400, 150] },
+  purifier: { title: 'Philips Air Purifier 2000 Series', brand: 'Philips', cat: 'electronics.climate', model: 'AC2887', warranty: 24, power: 56, price: 6990, colors: ['white'], pkg: [8_000, 450, 350, 650] },
+  vacuum: { title: 'Electrolux Cordless Stick Vacuum', brand: 'Electrolux', cat: 'electronics.cleaning', model: 'EFP71512', warranty: 24, power: 300, price: 5990, colors: ['grey'], pkg: [4_800, 800, 300, 200] },
+};
+
+export function applianceListings(prefix: string, keys: string[], start = 0): Listing[] {
+  return keys.map((k, i) => {
+    const a = APPLIANCES[k]!, pc = code(prefix, start + i + 1);
+    return { product_code: pc, title: a.title, brand: a.brand, category: a.cat, sale_unit: 'piece' as const,
+      specs: { model: a.model, warranty_months: a.warranty, power_w: a.power, ...(a.energy ? { energy_class: a.energy } : {}), ...(a.volume_l ? { volume_l: a.volume_l } : {}) },
+      variants: a.colors.map((color, j) => ({ sku: pc + '-' + (j + 1), attributes: { color }, price: thb(a.price), package: pkg(a.pkg[0], a.pkg[1], a.pkg[2], a.pkg[3], a.fragile ? { fragile: true } : {}), stock: [] })) };
   });
 }

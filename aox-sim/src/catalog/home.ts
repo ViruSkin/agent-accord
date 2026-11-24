@@ -1,63 +1,54 @@
-// Дом: мебель (крупная — большие коробки), текстиль, свет; хозтовары: краски, лампы, крепёж на развес, шланги, инструмент. Цены — SGD.
+// HomePro: краски (объём × цвет), лампы, крепёж на развес, шланги, инструмент, мебель и текстиль.
 import type { Rand } from '../random.ts';
-import { code, pkg, sgd, type Listing } from './types.ts';
+import { code, pkg, thb, type Listing } from './types.ts';
 
-export const HOME_BRANDS = ['Hearth & Home', 'Cozy Nest', 'Workshop Co.', 'Pine Grove', 'BrushWorks', 'Lumen'];
-interface Furn { title: string; cat: string; material: string[]; assembly: boolean; pkg: [number, number, number, number]; price: [number, number]; colors: string[]; fragile?: boolean }
-const FURNITURE: Furn[] = [
-  { title: '3-Seater Sofa Bed', cat: 'home.furniture', material: ['velvet', 'linen blend', 'faux leather'], assembly: false, pkg: [78_000, 2200, 950, 900], price: [599, 1599], colors: ['grey', 'beige', 'forest green'] },
-  { title: 'Rattan Armchair', cat: 'home.furniture', material: ['natural rattan'], assembly: false, pkg: [12_000, 900, 800, 800], price: [199, 499], colors: ['natural'] },
-  { title: 'Teak Dining Table', cat: 'home.furniture', material: ['solid teak', 'engineered wood'], assembly: true, pkg: [32_000, 1650, 950, 130], price: [399, 1299], colors: ['teak', 'white'] },
-  { title: 'Wooden Dining Chair', cat: 'home.furniture', material: ['solid rubberwood'], assembly: true, pkg: [6_500, 900, 500, 450], price: [69, 159], colors: ['natural', 'black'] },
-  { title: '2-Door Wardrobe', cat: 'home.furniture', material: ['engineered wood'], assembly: true, pkg: [86_000, 2000, 600, 450], price: [299, 899], colors: ['white', 'walnut'] },
-  { title: '5-Tier Bookshelf', cat: 'home.furniture', material: ['engineered wood', 'steel'], assembly: true, pkg: [14_000, 1800, 400, 100], price: [79, 199], colors: ['white', 'black'] },
-  { title: 'Queen Bed Frame', cat: 'home.furniture', material: ['solid pine'], assembly: true, pkg: [46_000, 2050, 1650, 150], price: [399, 999], colors: ['natural', 'white'] },
-  { title: 'Cotton Bedsheet Set (Queen)', cat: 'home.textile', material: ['100% cotton'], assembly: false, pkg: [1_400, 400, 300, 80], price: [39, 99], colors: ['white', 'grey', 'sage'] },
-  { title: 'Memory Foam Pillow', cat: 'home.textile', material: ['memory foam'], assembly: false, pkg: [1_200, 650, 450, 150], price: [29, 79], colors: ['white'] },
-  { title: 'Ceramic Table Lamp', cat: 'home.lighting', material: ['ceramic'], assembly: false, pkg: [2_200, 400, 250, 250], price: [39, 129], colors: ['white', 'terracotta'], fragile: true },
-  { title: 'Round Wall Mirror', cat: 'home.decor', material: ['glass, metal frame'], assembly: false, pkg: [7_500, 900, 900, 70], price: [69, 199], colors: ['gold', 'black'], fragile: true },
-];
-
-export function furnitureListings(r: Rand, prefix: string, n: number): Listing[] {
-  return Array.from({ length: n }, (_, i) => {
-    const f = FURNITURE[i % FURNITURE.length]!, pc = code(prefix, i + 1), price = r.price(f.price[0], f.price[1]);
-    return { product_code: pc, title: f.title, brand: r.pick(HOME_BRANDS), category: f.cat, sale_unit: 'piece',
-      specs: (f.cat === 'home.furniture' ? { material: r.pick(f.material), assembly_required: f.assembly } : {}) as Listing['specs'],
-      variants: f.colors.map((color, j) => ({ sku: `${pc}-${j + 1}`, attributes: { color }, price: sgd(price),
-        package: pkg(f.pkg[0], f.pkg[1], f.pkg[2], f.pkg[3], f.fragile ? { fragile: true } : {}), stock: [] })) };
-  });
-}
-
-/** Хозтовары: краски (объём × цвет), лампы (цветовая температура), крепёж на развес, шланги (длина), инструмент. */
-export function hardwareListings(r: Rand, prefix: string): Listing[] {
-  const paintColors = ['white', 'ivory', 'pale grey', 'mint'];
+export function homeListings(r: Rand, prefix: string): Listing[] {
   const L: Listing[] = [];
-  let k = 0;
-  const pc = () => code(prefix, ++k);
-  for (const [title, finish] of [['Interior Wall Paint', 'matte'], ['All-Purpose Enamel', 'gloss'], ['Kitchen & Bathroom Paint', 'satin']] as const) {
-    const p = pc(), b1 = r.price(12.9, 24.9), b2 = r.price(29.9, 59.9);
-    L.push({ product_code: p, title, brand: r.pick(HOME_BRANDS), category: 'paint.interior', sale_unit: 'packed', measure: { unit: 'ml' }, specs: { finish },
-      variants: r.picks(paintColors, 2, 3).flatMap((color, ci) => [[1000, b1, [1300, 110, 110, 130]], [5000, b2, [6300, 190, 190, 220]]].map(([v, price, box]) => ({
-        sku: `${p}-${ci + 1}-${v}`, attributes: { volume: v as number, color }, quantity: v as number, price: sgd(price as number),
-        package: pkg(...(box as [number, number, number, number])), stock: [] }))) });
-  }
-  for (const [socket, power] of [['e27', 9], ['e14', 6], ['gu10', 5]] as const) {
-    const p = pc(), price = r.price(2.9, 7.9);
-    L.push({ product_code: p, title: `LED Bulb ${socket.toUpperCase()} ${power}W`, brand: 'Lumen', category: 'lighting.bulbs', sale_unit: 'piece', specs: { socket, power_w: power },
-      variants: [2700, 4000, 6500].map(t => ({ sku: `${p}-${t}`, attributes: { color_temp_k: t }, price: sgd(price), package: pkg(60, 60, 60, 110, { fragile: true }), stock: [] })) });
-  }
-  for (const [title, coating] of [['Wood Screws 4×40 mm', 'zinc'], ['Self-Drilling Metal Screws 4.2×19 mm', 'phosphate'], ['Common Nails 3×70 mm', 'bright']] as const) {
+  const pc = () => code(prefix, L.length + 1);
+  // краски: галлон (3.785 л) и бак 9 л
+  for (const [title, brand, finish, gal, bucket, colors] of [
+    ['TOA 4 Seasons Interior Paint', 'TOA', 'matte', 690, 1490, ['white', 'ivory', 'pale grey', 'mint']],
+    ['TOA SuperShield Exterior Paint', 'TOA', 'satin', 1290, 2790, ['white', 'cream', 'sky blue']],
+    ['Beger Cool All Seasons Paint', 'Beger', 'gloss', 890, 1990, ['white', 'beige']],
+  ] as [string, string, string, number, number, string[]][]) {
     const p = pc();
-    L.push({ product_code: p, title: `${title}, by weight`, category: 'fasteners.screws', sale_unit: 'weight', measure: { unit: 'g', tolerance_pct: 5 },
-      variants: [{ sku: `${p}-1`, attributes: { coating }, price: sgd(r.price(8.9, 15.9)), package: pkg(1000, 150, 100, 50), stock: [] }] });
+    L.push({ product_code: p, title, brand, category: 'paint.interior', sale_unit: 'packed', measure: { unit: 'ml' }, specs: { finish },
+      variants: colors.slice(0, r.int(2, colors.length)).flatMap((color, ci) => ([[3785, gal, [5000, 190, 190, 200]], [9000, bucket, [11000, 260, 260, 300]]] as [number, number, number[]][]).map(([v, price, box]) => ({
+        sku: p + '-' + (ci + 1) + '-' + v, attributes: { volume: v, color }, quantity: v, price: thb(price),
+        package: pkg(box[0]!, box[1]!, box[2]!, box[3]!), stock: [] }))) });
+  }
+  for (const [title, socket, power, price] of [['Philips LED Bulb E27 9W', 'e27', 9, 99], ['Philips LED Bulb E27 13W', 'e27', 13, 139], ['Philips LED Bulb E14 5W', 'e14', 5, 119], ['Lamptan LED Spotlight GU10 5W', 'gu10', 5, 89]] as [string, string, number, number][]) {
+    const p = pc();
+    L.push({ product_code: p, title, brand: title.split(' ')[0], category: 'lighting.bulbs', sale_unit: 'piece', specs: { socket, power_w: power },
+      variants: [3000, 6500].map(t => ({ sku: p + '-' + t, attributes: { color_temp_k: t }, price: thb(price), package: pkg(60, 60, 60, 110, { fragile: true }), stock: [] })) });
+  }
+  for (const [title, coating, price] of [['Stainless Steel Wood Screws 4×40 mm, by weight', 'stainless', 290], ['Self-Drilling Roofing Screws 5.5×25 mm, by weight', 'zinc', 220], ['Common Nails 3 inch, by weight', 'bright', 75]] as [string, string, number][]) {
+    const p = pc();
+    L.push({ product_code: p, title, category: 'fasteners.screws', sale_unit: 'weight', measure: { unit: 'g', tolerance_pct: 5 },
+      variants: [{ sku: p + '-1', attributes: { coating }, price: thb(price), package: pkg(1000, 150, 100, 50), stock: [] }] });
   }
   { const p = pc();
-    L.push({ product_code: p, title: 'Garden Hose 1/2"', brand: 'Pine Grove', category: 'garden.hoses', sale_unit: 'piece',
-      variants: [[15, 2200, 350], [25, 3500, 400], [50, 6800, 450]].map(([m, w, s]) => ({ sku: `${p}-${m}`, attributes: { length: m! }, price: sgd(r.price(m! * 1.2, m! * 2)), package: pkg(w!, s!, s!, 100), stock: [] })) }); }
-  for (const [title, w] of [['Cordless Drill Driver 18V', 2400], ['Rotary Hammer Drill', 4200], ['Electric Jigsaw', 2600]] as const) {
+    L.push({ product_code: p, title: 'Spring Garden Hose 1/2 inch', brand: 'Spring', category: 'garden.hoses', sale_unit: 'piece',
+      variants: ([[10, 1500, 300, 259], [20, 2800, 350, 459], [30, 4100, 400, 659]] as number[][]).map(([m, w, s, price]) => ({ sku: p + '-' + m, attributes: { length: m! }, price: thb(price!), package: pkg(w!, s!, s!, 100), stock: [] })) }); }
+  for (const [title, brand, w, price] of [['Bosch GSR 120-LI Cordless Drill Driver 12V', 'Bosch', 2400, 2990], ['Makita HR2470 Rotary Hammer', 'Makita', 4200, 4590], ['Bosch PST 650 Jigsaw', 'Bosch', 2600, 2290]] as [string, string, number, number][]) {
     const p = pc();
-    L.push({ product_code: p, title, brand: r.pick(HOME_BRANDS), category: 'tools.power', sale_unit: 'piece',
-      variants: [{ sku: `${p}-1`, attributes: {}, price: sgd(r.price(59, 299)), package: pkg(w, 400, 300, 120), stock: [] }] });
+    L.push({ product_code: p, title, brand, category: 'tools.power', sale_unit: 'piece',
+      variants: [{ sku: p + '-1', attributes: {}, price: thb(price), package: pkg(w, 400, 300, 120), stock: [] }] });
+  }
+  // мебель и текстиль
+  for (const [title, cat, material, assembly, box, price, colors, fragile] of [
+    ['3-Seater Fabric Sofa', 'home.furniture', 'polyester fabric, wood frame', false, [62_000, 2050, 900, 850], 12900, ['grey', 'beige'], false],
+    ['Teak Dining Table, 6 seats', 'home.furniture', 'solid teak', true, [38_000, 1700, 950, 140], 15900, ['natural teak'], false],
+    ['Rattan Armchair', 'home.furniture', 'natural rattan', false, [12_000, 900, 800, 800], 3490, ['natural'], false],
+    ['2-Door Wardrobe', 'home.furniture', 'particle board, melamine', true, [80_000, 1900, 600, 450], 5990, ['white', 'oak'], false],
+    ['Queen Bed Frame 5 ft', 'home.furniture', 'rubberwood', true, [46_000, 2050, 1600, 150], 7990, ['natural', 'white'], false],
+    ['Cotton Bedsheet Set, Queen 5 ft', 'home.textile', '100% cotton', false, [1_400, 400, 300, 80], 1290, ['white', 'grey', 'sage'], false],
+    ['Ceramic Table Lamp', 'home.lighting', 'ceramic', false, [2_200, 400, 250, 250], 890, ['white', 'terracotta'], true],
+  ] as [string, string, string, boolean, number[], number, string[], boolean][]) {
+    const p = pc();
+    L.push({ product_code: p, title, category: cat, sale_unit: 'piece',
+      specs: (cat === 'home.furniture' ? { material, assembly_required: assembly } : {}) as Listing['specs'],
+      variants: colors.map((color, j) => ({ sku: p + '-' + (j + 1), attributes: { color }, price: thb(price), package: pkg(box[0]!, box[1]!, box[2]!, box[3]!, fragile ? { fragile: true } : {}), stock: [] })) });
   }
   return L;
 }

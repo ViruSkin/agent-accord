@@ -16,6 +16,9 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const record = join(ROOT, 'aox-sim', 'out', 'recordings', `${stamp}.jsonl`);
 const log = (s: string) => console.log(`${new Date().toISOString().slice(11, 19)}  ${s}`);
 
+// свой PID — в общий файл: остановить можно только по нему (kill <PID>), файл убирается при остановке
+mkdirSync(join(ROOT, '.pids'), { recursive: true });
+appendFileSync(PIDS, `${process.pid} bun src/run.ts ${process.argv.slice(2).join(' ')} (aox-sim) ${new Date().toISOString()}\n`);
 const hub = startHub({ port: Number(o['hub-port'] ?? 7950), record });
 log(`хаб наблюдателя: ${hub.url} (запись: ${record})`);
 log('поднимаю мир Сингапура…');
@@ -32,7 +35,6 @@ if (!o['no-web']) {
   if (!existsSync(join(WEB, 'node_modules'))) log(`экран: сначала установите зависимости — cd ${WEB} && bun install`);
   else {
     web = Bun.spawn(['bun', '--bun', 'run', 'dev'], { cwd: WEB, stdout: 'ignore', stderr: 'ignore' });
-    mkdirSync(join(ROOT, '.pids'), { recursive: true });
     appendFileSync(PIDS, `${web.pid} bun --bun run dev (aox-observer/web) ${new Date().toISOString()}\n`);
     log('экран: http://localhost:3000  ← откройте в браузере');
   }
@@ -45,7 +47,8 @@ const stop = async () => {
   stopping = true;
   log('останавливаю…');
   director.stop(); world.stop(); hub.stop();
-  if (web) { web.kill(); await web.exited; rmSync(PIDS, { force: true }); }
+  if (web) { web.kill(); await web.exited; }
+  rmSync(PIDS, { force: true });
   process.exit(0);
 };
 process.on('SIGINT', () => void stop());

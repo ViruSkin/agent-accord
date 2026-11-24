@@ -25,15 +25,15 @@ async function purchase(buyerIdx: number, schema: 'goods' | 'food', category: st
 describe('мир', () => {
   test('все участники на месте', () => {
     const roles = w.participants.map(p => p.role);
-    expect(roles.filter(r => r === 'shop').length).toBe(8);
-    expect(roles.filter(r => r === 'carrier').length).toBe(4);
+    expect(roles.filter(r => r === 'shop').length).toBe(6);
+    expect(roles.filter(r => r === 'carrier').length).toBe(8);
     expect(roles.filter(r => r === 'indexer').length).toBe(2);
-    expect(roles.filter(r => r === 'buyer').length).toBe(10);
+    expect(roles.filter(r => r === 'buyer').length).toBe(12);
   });
 
-  test('молоко через продуктовый индексатор — везёт только холодильник', async () => {
+  test('молоко через продуктовый индексатор — везёт только LINE MAN (холод)', async () => {
     const { carrier, a } = await purchase(0, 'food', 'food.dairy');
-    expect(carrier).toBe('cold');
+    expect(carrier).toBe('lineman');
     expect(a.offer.roles.insurer).toBeUndefined();             // мелочь не страхуют
   });
 
@@ -43,21 +43,21 @@ describe('мир', () => {
     for (const h of hits) expect((h.record.body as { specs: { allergens: string[] } }).specs.allergens).not.toContainAnyValues(['milk', 'gluten']);
   });
 
-  test('диван — только грузовая доставка', async () => {
+  test('диван — только грузовая доставка (Lalamove)', async () => {
     const { carrier, a } = await purchase(1, 'goods', 'home.furniture', [{ path: 'variants.package.weight_g', op: 'range', min: 60_000 }]);
-    expect(carrier).toBe('freight');
+    expect(carrier).toBe('lalamove');
     expect(a.offer.roles.insurer).toBe(w.insurer.i.did);       // дорогой груз застрахован магазином
     expect(((a.offer.quotes.find(q => q.issuer === a.offer.roles.seller)!.terms) as { parcel: { weight_g: number } }).parcel.weight_g).toBeGreaterThan(60_000);
   });
 
   test('холодильник — грузовая; ноутбук — хрупкая посылка', async () => {
-    expect((await purchase(2, 'goods', 'electronics.appliances', [{ path: 'specs.volume_l', op: 'range', min: 100 }])).carrier).toBe('freight');
+    expect((await purchase(2, 'goods', 'electronics.appliances', [{ path: 'specs.volume_l', op: 'range', min: 100 }])).carrier).toBe('lalamove');
     const nb = await purchase(3, 'goods', 'electronics.laptops');
     expect(((nb.a.offer.quotes.find(q => q.issuer === nb.a.offer.roles.seller)!.terms) as { parcel: { fragile: boolean } }).parcel.fragile).toBe(true);
-    expect(nb.carrier).not.toBe('freight');
+    expect(nb.carrier).not.toBe('lalamove');
   });
 
-  test('куртка размера M — по атрибутам категории', async () => {
+  test('куртка Nike размера M — по атрибутам категории', async () => {
     const { r } = await purchase(4, 'goods', 'apparel.outerwear', [{ path: 'variants.attributes.size', op: 'eq', value: 'M' }]);
     expect(String(r.summary.sku)).toContain('-M');
   });

@@ -1,17 +1,19 @@
 // Описание мира: магазины с каталогами и точками, перевозчики, покупатели. Чистые данные (JSON),
 // одинаковые при одном и том же seed. Поднимает мир — world.ts.
+// Город — Пхукет. Магазины и службы доставки — настоящие сети (для узнаваемости в демонстрации);
+// цены, остатки, реквизиты и люди — вымышленные, это не данные этих компаний.
 import type { Rand } from './random.ts';
-import { makeRand } from './random.ts';
-import { SINGAPORE, DISTRICTS, addressIn, personName, phoneSG, uen, type District } from './singapore.ts';
+import { makeRand, offset } from './random.ts';
+import { PHUKET, AREAS, areaByName, addressIn, personName, phoneTH, regNo, type Area, type Geo } from './phuket.ts';
 import type { Listing } from './catalog/types.ts';
 import { foodListings } from './catalog/food.ts';
-import { apparelListings, shoeListings } from './catalog/apparel.ts';
-import { gadgetListings, applianceListings } from './catalog/electronics.ts';
-import { furnitureListings, hardwareListings } from './catalog/home.ts';
+import { nikeListings } from './catalog/apparel.ts';
+import { itListings, applianceListings } from './catalog/electronics.ts';
+import { homeListings } from './catalog/home.ts';
 
-export type Geo = { lat_e6: number; lon_e6: number };
+export type { Geo };
 export interface Location { code: string; name: string; kind: 'store' | 'warehouse' | 'pickup'; address: string; geo: Geo; hours: string }
-export type ShopKind = 'grocery' | 'farm' | 'apparel' | 'shoes' | 'electronics' | 'appliances' | 'furniture' | 'hardware';
+export type ShopKind = 'convenience' | 'hypermarket' | 'wholesale' | 'home' | 'sports' | 'electronics';
 export interface ShopSpec {
   id: string; kind: ShopKind;
   organization_claims: { legal_name: string; registration_number: string; address: string };
@@ -22,107 +24,113 @@ export interface ShopSpec {
   /** Под какие схемы публикуется каталог: общая goods и (для продуктов) food. */
   schemas: ('goods' | 'food')[];
 }
+type Money = { amount: number; currency: string };
 export interface CarrierSpec {
   id: string;
   organization_claims: { legal_name: string; registration_number: string; address: string };
   disclose: string[];
   address_required: string[];
   card: { code: string; name: string; services: ('standard' | 'express')[]; storage: ('ambient' | 'cold' | 'frozen')[]; zone: { center: Geo; radius_m: number };
-    base_price: { amount: number; currency: 'SGD' }; per_km: { amount: number; currency: 'SGD' }; per_kg: { amount: number; currency: 'SGD' };
-    speed_kmh: number; max_weight_g: number; max_side_mm: number; fragile: boolean };
+    base_price: Money; per_km: Money; per_kg: Money; speed_kmh: number; max_weight_g: number; max_side_mm: number; fragile: boolean };
 }
 export interface BuyerSpec { id: string; name: string; birth_date: string; district: string; zone: Geo;
-  address: { street: string; house: string; flat: string; postal_code: string; recipient: string; phone: string }; funds: number }
-export interface WorldSpec { seed: number; today: string; currency: 'SGD'; city: { name: string; center: Geo }; shops: ShopSpec[]; carriers: CarrierSpec[]; buyers: BuyerSpec[] }
+  address: { street: string; house: string; flat: string; postal_code: string; recipient: string; phone: string }; address_line: string; funds: number }
+export interface WorldSpec { seed: number; today: string; currency: string; city: { name: string; center: Geo }; shops: ShopSpec[]; carriers: CarrierSpec[]; buyers: BuyerSpec[] }
 
-const HOURS = ['Mo-Su 08:00-22:00', 'Mo-Su 10:00-22:00', 'Mo-Fr 09:00-19:00; Sa-Su 10:00-18:00', 'Mo-Su 00:00-24:00'];
-const byName = (n: string) => DISTRICTS.find(d => d.name === n)!;
-
-/** Точки магазина: магазины в указанных районах, склад — в промышленной зоне. */
-function locations(r: Rand, districts: string[], warehouse: boolean): Location[] {
-  const L: Location[] = districts.map((dn, i) => {
-    const a = addressIn(r, byName(dn));
-    return { code: `st-${i + 1}`, name: `${dn} outlet`, kind: 'store' as const, address: a.line, geo: a.geo, hours: r.pick(HOURS) };
+/** Точка магазина: здание (торговый центр) или номер дома на настоящей улице района. */
+interface Branch { name: string; area: string; road: string; building?: string; hours: string; kind?: Location['kind'] }
+function branches(r: Rand, list: Branch[]): Location[] {
+  return list.map((b, i) => {
+    const a = areaByName(b.area);
+    const head = b.building ? b.building + ', ' : r.int(1, 199) + '/' + r.int(1, 99) + ' ';
+    return { code: (b.kind === 'warehouse' ? 'wh-' : 'st-') + (i + 1), name: b.name, kind: b.kind ?? 'store',
+      address: head + b.road + ', ' + a.name + ', ' + a.district + ', Phuket ' + a.postal, geo: offset(a.geo, r.int(50, 600), r.int(0, 359)), hours: b.hours };
   });
-  if (warehouse) {
-    const a = addressIn(r, byName(r.pick(['Pioneer', 'Paya Lebar', 'Woodlands'])));
-    L.push({ code: 'wh-1', name: 'Warehouse', kind: 'warehouse', address: a.line, geo: a.geo, hours: 'Mo-Fr 08:00-18:00' });
-  }
-  return L;
 }
 
 /** Остатки: по каждой точке — от нуля до запаса; весовые — в граммах. */
 function stock(r: Rand, listings: Listing[], locs: Location[]) {
   for (const l of listings) for (const v of l.variants)
-    v.stock = locs.map(loc => ({ location: loc.code, quantity: l.sale_unit === 'weight' ? r.int(5, 200) * 1000 : r.chance(0.15) ? 0 : r.int(1, loc.kind === 'warehouse' ? 200 : 30) }));
+    v.stock = locs.map(loc => ({ location: loc.code, quantity: l.sale_unit === 'weight' ? r.int(5, 200) * 1000 : r.chance(0.12) ? 0 : r.int(1, loc.kind === 'warehouse' ? 200 : 40) }));
 }
 
-interface ShopDef { kind: ShopKind; names: string[]; desc: string; make: (r: Rand, p: string, today: Date) => Listing[]; districts: string[][]; wh: boolean; schemas: ('goods' | 'food')[] }
+interface ShopDef { id: string; kind: ShopKind; name: string; legal: string; desc: string; email: string; make: (r: Rand, today: Date) => Listing[]; branches: Branch[]; schemas: ('goods' | 'food')[] }
+const H24 = 'Mo-Su 00:00-24:00', MALL = 'Mo-Su 10:30-21:30', STORE = 'Mo-Su 09:00-21:00';
 const SHOPS: ShopDef[] = [
-  { kind: 'grocery', names: ['Daily Fresh Mart', 'Neighbourhood Grocer', 'Basket & Co.'], desc: 'Your neighbourhood supermarket: dairy, bakery, fresh produce, meat and seafood, frozen food and pantry staples.',
-    make: (r, p, t) => foodListings(r, p, 22, t), districts: [['Toa Payoh', 'Tampines', 'Jurong East'], ['Ang Mo Kio', 'Bedok', 'Clementi']], wh: false, schemas: ['goods', 'food'] },
-  { kind: 'farm', names: ['Kampong Farm Store', 'Green Acre Produce'], desc: 'Fresh produce, eggs and dairy from regional farms.',
-    make: (r, p, t) => foodListings(r, p, 9, t, ['food.dairy', 'food.meat', 'food.produce', 'food.eggs']), districts: [['Bukit Timah'], ['Serangoon']], wh: false, schemas: ['goods', 'food'] },
-  { kind: 'apparel', names: ['Urban Thread', 'Monsoon Wear'], desc: 'Everyday clothing for the tropics: tees, shirts, dresses, jeans and rain jackets.',
-    make: (r, p) => apparelListings(r, p, 9), districts: [['Orchard', 'Bugis']], wh: true, schemas: ['goods'] },
-  { kind: 'shoes', names: ['Stride Shoes', 'Sole Street'], desc: 'Sneakers, loafers, sandals and heels in all sizes.',
-    make: (r, p) => shoeListings(r, p, 5), districts: [['Orchard']], wh: true, schemas: ['goods'] },
-  { kind: 'electronics', names: ['Circuit Lane Electronics', 'Byte Avenue'], desc: 'Laptops, smartphones, TVs and audio. Local warranty on every item.',
-    make: (r, p) => gadgetListings(r, p, 16), districts: [['Bugis'], ['Jurong East']], wh: true, schemas: ['goods'] },
-  { kind: 'appliances', names: ['HomeTech Appliances', 'Kitchen & Home Electric'], desc: 'Refrigerators, washers, kitchen appliances, air purifiers and fans.',
-    make: (r, p) => applianceListings(r, p, 12), districts: [['Paya Lebar']], wh: true, schemas: ['goods'] },
-  { kind: 'furniture', names: ['Teak & Rattan Living', 'Nest Furniture'], desc: 'Furniture, bedding and lighting. Delivered to your door.',
-    make: (r, p) => furnitureListings(r, p, 11), districts: [['Queenstown']], wh: true, schemas: ['goods'] },
-  { kind: 'hardware', names: ['Fix-It Hardware', 'The Tool Shed'], desc: 'Paint, lighting, screws by weight, garden hoses and power tools.',
-    make: (r, p) => hardwareListings(r, p), districts: [['Geylang', 'Woodlands']], wh: true, schemas: ['goods'] },
+  { id: '7-eleven', kind: 'convenience', name: '7-Eleven', legal: 'CP ALL Public Company Limited', email: 'demo@7-eleven.example',
+    desc: 'Convenience store around the corner: drinks, snacks, ready meals and daily essentials. Delivered within hours.',
+    make: (r, t) => foodListings(r, '7e', t, { coke: [0], water: [0, 1], m150: [0], nescafe: [0], lactasoy: [0], meiji: [0], bulgaria: [0], lays: [0], snickers: [0], mama: [0], bread: [0], cpbasil: [0], cpwonton: [0], magnum: [0], eggs10: [0] }, 1, 4),
+    branches: [{ name: '7-Eleven Patong', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', hours: H24 }, { name: '7-Eleven Kata', area: 'Kata', road: 'Kata Road', hours: H24 },
+      { name: '7-Eleven Chalong', area: 'Chalong', road: 'Chao Fah West Road', hours: H24 }, { name: '7-Eleven Phuket Town', area: 'Phuket Town', road: 'Phang Nga Road', hours: H24 },
+      { name: '7-Eleven Kathu', area: 'Kathu', road: 'Vichitsongkram Road', hours: H24 }], schemas: ['goods', 'food'] },
+  { id: 'big-c', kind: 'hypermarket', name: 'Big C', legal: 'Big C Supercenter Public Company Limited', email: 'demo@bigc.example',
+    desc: 'Hypermarket: fresh produce, meat and seafood, groceries, household goods and small appliances.',
+    make: (r, t) => { const f = foodListings(r, 'bc', t, { coke: [0], water: [0, 1], lactasoy: [1], meiji: [0, 1], bulgaria: [0], lays: [0, 1], snickers: [0], mama: [1], bread: [0], eggs10: [0], rice5: [0], fishsauce: [0], soyoil: [0],
+      pineapple: [0], mango: [0], banana: [0], limes: [0], morningglory: [0], porkbelly: [0], chicken: [0], shrimp: [0], salmon: [0] }, 0.95); return [...f, ...applianceListings('bc', ['ricecooker', 'kettle', 'fan', 'microwave'], f.length)]; },
+    branches: [{ name: 'Big C Supercenter Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', hours: 'Mo-Su 09:00-22:00' }, { name: 'Big C Patong', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', building: 'Jungceylon', hours: 'Mo-Su 10:00-22:00' }], schemas: ['goods', 'food'] },
+  { id: 'makro', kind: 'wholesale', name: 'Makro', legal: 'CP Axtra Public Company Limited', email: 'demo@makro.example',
+    desc: 'Wholesale for restaurants, hotels and families: cases, trays and bulk packs at wholesale prices.',
+    make: (r, t) => foodListings(r, 'mk', t, { coke24: [0], water12: [0], mama: [2], eggs30: [0], rice15: [0], palmoil: [0], fishsauce: [0], porkbelly: [0], chicken: [0], shrimp: [0], salmonkg: [0], wings: [0] }, 0.88),
+    branches: [{ name: 'Makro Phuket', area: 'Wichit', road: 'Chao Fah East Road', hours: 'Mo-Su 06:00-22:00' }, { name: 'Makro Thalang', area: 'Thalang', road: 'Thepkasattri Road', hours: 'Mo-Su 06:00-21:00' }], schemas: ['goods', 'food'] },
+  { id: 'homepro', kind: 'home', name: 'HomePro', legal: 'Home Product Center Public Company Limited', email: 'demo@homepro.example',
+    desc: 'Home improvement: paint, lighting, tools and hardware, appliances, furniture and bedding.',
+    make: r => { const h = homeListings(r, 'hp'); return [...h, ...applianceListings('hp', ['fridge', 'washer', 'microwave', 'fan', 'purifier', 'vacuum'], h.length)]; },
+    branches: [{ name: 'HomePro Phuket', area: 'Ratsada', road: 'Thepkasattri Road', hours: STORE }, { name: 'HomePro Chalong', area: 'Chalong', road: 'Chao Fah West Road', hours: STORE },
+      { name: 'HomePro Distribution Centre', area: 'Thalang', road: 'Thalang-Bang Rong Road', hours: 'Mo-Sa 08:00-18:00', kind: 'warehouse' }], schemas: ['goods'] },
+  { id: 'nike', kind: 'sports', name: 'Nike', legal: 'Nike (Thailand) Limited', email: 'demo@nike.example',
+    desc: 'Running, training and lifestyle shoes and apparel.',
+    make: r => nikeListings(r, 'nk'),
+    branches: [{ name: 'Nike Central Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', building: 'Central Phuket Floresta', hours: MALL }], schemas: ['goods'] },
+  { id: 'banana-it', kind: 'electronics', name: 'Banana IT', legal: 'Com7 Public Company Limited', email: 'demo@bananait.example',
+    desc: 'Smartphones, laptops, tablets, audio and accessories with official warranty.',
+    make: r => itListings(r, 'bn'),
+    branches: [{ name: 'Banana IT Central Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', building: 'Central Phuket Festival', hours: MALL }, { name: 'Banana IT Jungceylon', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', building: 'Jungceylon', hours: 'Mo-Su 11:00-22:00' }], schemas: ['goods'] },
 ];
 
+/** Службы доставки: мотокурьеры (быстро, до 10–20 кг; LINE MAN — с термосумкой), посылочные (дёшево, к завтрашнему дню), грузовая (крупное). */
 function carriers(r: Rand, center: Geo): CarrierSpec[] {
-  const money = (a: number) => ({ amount: a, currency: 'SGD' as const });
-  const base = (id: string, legal: string, card: Omit<CarrierSpec['card'], 'zone'> & { radius_m: number; zone_center?: Geo }): CarrierSpec => {
-    const { radius_m, zone_center, ...c } = card;
-    const a = addressIn(r, byName(r.pick(['Pioneer', 'Paya Lebar', 'Woodlands'])));
-    return { id, organization_claims: { legal_name: legal, registration_number: uen(r), address: a.line }, disclose: ['organization', 'legal_name'],
-      address_required: ['street', 'house', 'postal_code', 'recipient', 'phone'], card: { ...c, zone: { center: zone_center ?? center, radius_m } } };
-  };
+  const m = (baht: number) => ({ amount: Math.round(baht * 100), currency: 'THB' });
+  const island = { center, radius_m: 35_000 };
+  const C = (id: string, name: string, legal: string, c: { services: CarrierSpec['card']['services']; storage?: CarrierSpec['card']['storage']; base: number; km: number; kg: number; speed: number; kgMax: number; side: number; fragile: boolean }): CarrierSpec => ({
+    id, organization_claims: { legal_name: legal, registration_number: regNo(r), address: 'Bangkok, Thailand' }, disclose: ['organization', 'legal_name'],
+    address_required: ['street', 'house', 'postal_code', 'recipient', 'phone'],
+    card: { code: id, name, services: c.services, storage: c.storage ?? ['ambient'], zone: island, base_price: m(c.base), per_km: m(c.km), per_kg: m(c.kg),
+      speed_kmh: c.speed, max_weight_g: c.kgMax * 1000, max_side_mm: c.side, fragile: c.fragile } });
   return [
-    base('walker', `${r.pick(['Footstep', 'Nearby'])} Couriers Pte. Ltd.`, { code: 'walk', name: 'On-foot couriers: central, fast, light', services: ['standard', 'express'], storage: ['ambient'], radius_m: 6_000,
-      zone_center: byName('Toa Payoh').geo, base_price: money(390), per_km: money(80), per_kg: money(50), speed_kmh: 5, max_weight_g: 8_000, max_side_mm: 500, fragile: true }),
-    base('cold', `${r.pick(['ColdLink', 'Polar Express'])} Logistics Pte. Ltd.`, { code: 'cold', name: 'Grocery delivery: chilled & frozen', services: ['standard', 'express'], storage: ['ambient', 'cold', 'frozen'], radius_m: 25_000,
-      base_price: money(690), per_km: money(50), per_kg: money(30), speed_kmh: 25, max_weight_g: 25_000, max_side_mm: 800, fragile: true }),
-    base('parcel', `${r.pick(['Parcel Point', 'Island Post'])} Pte. Ltd.`, { code: 'parcel', name: 'Island-wide parcel delivery', services: ['standard'], storage: ['ambient'], radius_m: 30_000,
-      base_price: money(490), per_km: money(30), per_kg: money(25), speed_kmh: 15, max_weight_g: 30_000, max_side_mm: 1_200, fragile: true }),
-    base('freight', `${r.pick(['Heavy Haul', 'Big Box Movers'])} Pte. Ltd.`, { code: 'freight', name: 'Bulky delivery: furniture & large appliances', services: ['standard'], storage: ['ambient'], radius_m: 35_000,
-      base_price: money(4_900), per_km: money(150), per_kg: money(5), speed_kmh: 30, max_weight_g: 500_000, max_side_mm: 2_600, fragile: true }),
+    C('grab', 'Grab Express', 'Grabtaxi (Thailand) Co., Ltd.', { services: ['standard', 'express'], base: 35, km: 7, kg: 0, speed: 30, kgMax: 10, side: 500, fragile: true }),
+    C('lineman', 'LINE MAN', 'LINE Man (Thailand) Co., Ltd.', { services: ['standard', 'express'], storage: ['ambient', 'cold', 'frozen'], base: 45, km: 8, kg: 3, speed: 25, kgMax: 20, side: 600, fragile: true }),
+    C('flash', 'Flash Express', 'Flash Express Co., Ltd.', { services: ['standard'], base: 25, km: 1, kg: 10, speed: 1, kgMax: 50, side: 1200, fragile: true }),
+    C('kex', 'KEX Express', 'KEX Express (Thailand) Public Company Limited', { services: ['standard'], base: 45, km: 1, kg: 6, speed: 1, kgMax: 30, side: 1000, fragile: true }),
+    C('jt', 'J&T Express', 'J&T Express (Thailand) Co., Ltd.', { services: ['standard'], base: 24, km: 0, kg: 11, speed: 1, kgMax: 30, side: 1000, fragile: false }),
+    C('thaipost', 'Thailand Post EMS', 'Thailand Post Co., Ltd.', { services: ['standard'], base: 30, km: 0.5, kg: 8, speed: 1, kgMax: 20, side: 600, fragile: true }),
+    C('lex', 'LEX TH', 'Lazada Express Co., Ltd.', { services: ['standard'], base: 18, km: 1, kg: 13, speed: 1, kgMax: 20, side: 800, fragile: false }),
+    C('lalamove', 'Lalamove', 'Lalamove (Thailand) Co., Ltd.', { services: ['standard', 'express'], base: 350, km: 25, kg: 0.5, speed: 30, kgMax: 1000, side: 2600, fragile: true }),
   ];
 }
 
 export function generateWorld(opts: { seed?: number; today?: Date } = {}): WorldSpec {
   const seed = opts.seed ?? 42, r = makeRand(seed), today = opts.today ?? new Date();
-  const center = SINGAPORE.center;
-  const shops: ShopSpec[] = SHOPS.map((s, i) => {
-    const name = r.pick(s.names);
-    const listings = s.make(r, `s${i + 1}`, today);
-    const locs = locations(r, r.pick(s.districts), s.wh);
+  const center = PHUKET.center;
+  const shops: ShopSpec[] = SHOPS.map(s => {
+    const listings = s.make(r, today);
+    const locs = branches(r, s.branches);
     stock(r, listings, locs);
-    const hq = addressIn(r, byName(r.pick(DISTRICTS.filter(d => !d.hdb)).name));
     return {
-      id: s.kind, kind: s.kind,
-      organization_claims: { legal_name: `${name} Pte. Ltd.`, registration_number: uen(r), address: hq.line },
+      id: s.id, kind: s.kind,
+      organization_claims: { legal_name: s.legal, registration_number: regNo(r), address: 'Bangkok, Thailand' },
       disclose: ['organization', 'legal_name'],
-      shop: { name, description: s.desc, contacts: { phone: phoneSG(r), email: `hello@${name.toLowerCase().replace(/[^a-z]+/g, '')}.example` }, delivery: { own: false, partners: [] } },
+      shop: { name: s.name, description: s.desc, contacts: { phone: phoneTH(r), email: s.email }, delivery: { own: false, partners: [] } },
       locations: locs, listings, schemas: s.schemas,
     };
   });
-  const homes = DISTRICTS.filter(d => d.hdb);
   const used = new Set<string>();
   const uniqueName = () => { for (;;) { const n = personName(r); if (!used.has(n)) { used.add(n); return n; } } };
-  const buyers: BuyerSpec[] = Array.from({ length: 10 }, (_, i) => {
-    const name = uniqueName(), d: District = i < 6 ? r.pick(homes.filter(x => ['Toa Payoh', 'Bishan', 'Ang Mo Kio', 'Serangoon'].includes(x.name))) : r.pick(homes);
-    const a = addressIn(r, d);
-    return { id: `buyer${i + 1}`, name, birth_date: r.f.date.birthdate({ min: 18, max: 75, mode: 'age' }).toISOString().slice(0, 10), district: d.name, zone: a.geo,
-      address: { street: a.street, house: a.house, flat: a.flat, postal_code: a.postal_code, recipient: name, phone: phoneSG(r) },
-      funds: r.int(20, 80) * 100_00 };   // 2 000 – 8 000 SGD
+  const buyers: BuyerSpec[] = Array.from({ length: 12 }, (_, i) => {
+    const name = uniqueName(), area: Area = r.pick(AREAS.filter(a => a.residential));
+    const a = addressIn(r, area);
+    return { id: 'buyer' + (i + 1), name, birth_date: r.f.date.birthdate({ min: 18, max: 75, mode: 'age' }).toISOString().slice(0, 10), district: area.name, zone: a.geo,
+      address: { street: a.street, house: a.house, flat: a.flat, postal_code: a.postal_code, recipient: name, phone: phoneTH(r) }, address_line: a.line,
+      funds: r.int(3, 15) * 10_000_00 };   // 30 000 – 150 000 ฿
   });
-  return { seed, today: today.toISOString().slice(0, 10), currency: SINGAPORE.currency, city: { name: SINGAPORE.name, center }, shops, carriers: carriers(r, center), buyers };
+  return { seed, today: today.toISOString().slice(0, 10), currency: PHUKET.currency, city: { name: PHUKET.name, center }, shops, carriers: carriers(r, center), buyers };
 }
