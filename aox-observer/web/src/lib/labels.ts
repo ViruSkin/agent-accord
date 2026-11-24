@@ -3,8 +3,8 @@ import type { Envelope } from './types'
 
 type Body = Record<string, unknown>
 const obj = (x: unknown): Body => (x && typeof x === 'object' ? x as Body : {})
-export const money = (amount: unknown, currency: unknown = 'SGD') =>
-  typeof amount === 'number' ? `${currency === 'SGD' ? 'S$' : String(currency) + ' '}${(amount / 100).toLocaleString('en-SG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'
+import { describeQuery, errorText, fmt } from './store'
+export const money = (amount: unknown, currency: unknown = 'THB') => fmt(typeof amount === 'number' ? amount : null, String(currency))
 
 /** Kind of message for colour and filtering. */
 export type Category = 'trust' | 'catalog' | 'search' | 'deal' | 'money' | 'dispute' | 'journal' | 'other'
@@ -33,10 +33,20 @@ export function describe(env: Envelope): string {
     case 'accreditor.application': return `accreditation: ${b.status}`
     case 'indexer.register': return 'registers with the index'
     case 'indexer.receipt': return 'index receipt'
-    case 'indexer.search': { const q = obj(b.query); return `search ${q.type ?? ''}${q.text ? ` "${q.text}"` : ''}${Array.isArray(q.filters) ? ` (${q.filters.length} filters)` : ''}` }
-    case 'indexer.results': return `${Array.isArray(b.hits) ? b.hits.length : '?'} results`
+    case 'indexer.search': return b.type === 'commerce.carrier' ? 'search for delivery services' : 'search: ' + describeQuery(b)
+    case 'indexer.results': return String(obj(b.response).total ?? '?') + ' results'
     case 'node.quote.request': return b.parcel ? `delivery quote request (${(obj(b.parcel).weight_g as number) / 1000} kg)` : b.coverage ? 'insurance quote request' : b.total ? 'arbitration quote request' : `quote request: ${(b.items as unknown[] | undefined)?.length ?? '?'} item(s)`
     case 'node.quote': { const t = obj(obj(b.quote).terms); return t.goods_max_total ? `quote: goods up to ${money(obj(t.goods_max_total).amount)}` : t.price ? `delivery quote: ${money(obj(t.price).amount)}, ${t.eta_hours} h` : t.fee ? `arbiter fee ${money(obj(t.fee).amount)}` : t.premium ? `insurance premium ${money(obj(t.premium).amount)}` : 'quote' }
+    case 'agreement.stored': return 'stores the signed agreement'
+    case 'indexer.review': return `publishes a review: ${String(obj(obj(obj(b.record).body)).rating ?? '?')}★`
+    case 'indexer.schemas': return 'asks for the index schemas'
+    case 'indexer.schema_list': return 'index schemas'
+    case 'indexer.watch': return 'asks the index to follow its journal'
+    case 'verifier.watch': case 'accreditor.watch': return 'waits for the decision'
+    case 'aox.log.get': return 'reads a journal'
+    case 'aox.log.records': return `journal records: ${(b.records as unknown[] | undefined)?.length ?? 0}`
+    case 'ledger.stake.receipt': return 'stake receipt'
+    case 'ledger.stake.resolve': return 'resolves a stake'
     case 'agreement.propose': return `proposes a deal to ${Object.keys(obj(obj(b.offer).roles)).length} parties`
     case 'agreement.accept': return 'accepts and signs'
     case 'agreement.complete': return 'deal concluded — all parties signed'
@@ -52,7 +62,7 @@ export function describe(env: Envelope): string {
     case 'arbiter.case': return `case ${b.status}`
     case 'aox.log.subscribe': return 'subscribes to the journal'
     case 'aox.log.push': return `journal: ${(b.records as unknown[] | undefined)?.length ?? 0} new record(s)`
-    case 'aox.error': return `error: ${String(b.code).replaceAll('_', ' ')}`
+    case 'aox.error': return 'declined: ' + errorText(String(b.code))
     default: return env.type
   }
 }

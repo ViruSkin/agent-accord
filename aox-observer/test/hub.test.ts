@@ -7,7 +7,7 @@ import type { ViewerMessage } from '../src/types.ts';
 import { generateWorld } from '../../aox-sim/src/spec.ts';
 import { startSimWorld, type SimWorld } from '../../aox-sim/src/world.ts';
 import { buy } from '../../aox-agent/examples/commerce/buy.ts';
-import { messages, deals, visible, balances, records } from '../web/src/lib/model.ts';
+import { WorldStore } from '../web/src/lib/store.ts';
 import { describe as label } from '../web/src/lib/labels.ts';
 
 const dir = new URL('../.test-data/', import.meta.url).pathname;
@@ -35,7 +35,7 @@ const until = (pred: (e: ReturnType<typeof hub.events>[number]) => boolean) => n
 
 test('реестр: все участники с ролями, местами на карте; ключи наружу не уходят', async () => {
   const reg = hub.registry();
-  expect(reg.world?.name).toBe('Singapore');
+  expect(reg.world?.name).toBe('Phuket');
   expect(reg.participants.filter(p => p.role === 'shop').every(p => p.places?.length)).toBe(true);
   expect(reg.participants.filter(p => p.role === 'carrier').every(p => p.zone)).toBe(true);
   expect(reg.participants.filter(p => p.secret).length).toBeGreaterThan(20);
@@ -45,18 +45,18 @@ test('реестр: все участники с ролями, местами н
 
 test('видны все ступени сделки: котировки, предложение, оплата, события леджера, записи журналов', async () => {
   await until(e => e.envelope?.type === 'ledger.update' && JSON.stringify(e.envelope.body).includes(deal));
-  const types = new Set(hub.events().map(e => e.envelope?.type ?? `record:${e.record!.type}`));
+  const types = new Set(hub.events().filter(e => !e.ref).map(e => e.envelope?.type ?? `record:${e.record!.type}`));
   for (const t of ['verifier.apply', 'accreditor.apply', 'node.quote.request', 'node.quote', 'agreement.propose', 'ledger.escrow.open', 'ledger.update', 'indexer.search', 'aox.log.push', 'record:commerce.listing', 'record:aox.accreditation'])
     expect(types.has(t)).toBe(true);
 });
 
-test('кто как видит: одно сообщение — у отправителя и у получателя', () => {
+test('кто как видит: одно сообщение — у отправителя и у получателя; вторая копия — ссылкой', () => {
   const sent = hub.events().filter(e => e.envelope?.type === 'agreement.propose');
-  const ids = new Set(sent.map(e => e.envelope!.id));
-  for (const id of ids) {
-    const both = sent.filter(e => e.envelope!.id === id);
+  for (const first of sent) {
+    const both = hub.events().filter(e => e.envelope?.id === first.envelope!.id || e.ref === first.envelope!.id);
     expect(new Set(both.map(e => e.seen_by)).size).toBe(2);              // покупатель отправил, сторона получила
-    expect(both.some(e => e.dir === 'out' && e.seen_by === both[0]!.envelope!.from)).toBe(true);
+    expect(both.filter(e => e.envelope).length).toBe(1);                  // сам конверт — один раз
+    expect(both.some(e => e.dir === 'out' && e.seen_by === first.envelope!.from)).toBe(true);
   }
 });
 
@@ -82,25 +82,29 @@ test('экран по WebSocket: снимок, затем новые событ�
   ws.close();
 });
 
-test('модель экрана: сделка с товаром и состоянием, сообщения без дублей, точка зрения участника', async () => {
+test('модель экрана: заказ с товаром и состоянием, без дублей, точка зрения участника', async () => {
   await until(e => e.envelope?.type === 'ledger.update' && JSON.stringify(e.envelope.body).includes(deal));
-  const ev = hub.events() as never[];
-  const msgs = messages(ev);
-  expect(new Set(msgs.map(m => m.key)).size).toBe(msgs.length);
-  const d = deals(msgs).find(x => x.id === deal)!;
-  expect(d.escrow?.state).toBe('locked');
-  expect(d.title).toBeTruthy();
-  expect(Object.keys(d.roles)).toEqual(expect.arrayContaining(['buyer', 'seller', 'carrier']));
-  expect(balances(msgs).size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // все видят свой счёт
-  expect(records(ev).length).toBeGreaterThan(100);
-  // точка зрения курьера: только его сообщения; поиски покупателя ему не видны
-  const carrierDid = d.roles.carrier!;
-  const mine = messages(visible(ev, { kind: 'participant', did: carrierDid }));
+  const s = new WorldStore();
+  s.setRegistry(hub.registry());
+  for (const e of hub.events()) s.ingest(e as never);
+  expect(new Set(s.msgList.map(m => m.key)).size).toBe(s.msgList.length);
+  const o = s.order(deal)!;
+  expect(o.escrow?.state).toBe('locked');
+  expect(o.items[0]!.title).toBeTruthy();
+  expect(o.trail?.steps.some(x => x.kind === 'search')).toBe(true);           // как покупатель искал и выбирал
+  expect(Object.keys(o.roles)).toEqual(expect.arrayContaining(['buyer', 'seller', 'carrier']));
+  expect(s.balances.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // все видят свой счёт
+  expect(s.records.length).toBeGreaterThan(100);
+  // точка зрения курьера: его копии сообщений; поиски покупателя ему не видны
+  const carrierDid = o.roles.carrier!;
+  const mine = s.msgList.filter(m => m.seenBy.includes(carrierDid));
   expect(mine.length).toBeGreaterThan(0);
   expect(mine.every(m => m.env.from === carrierDid || m.env.to === carrierDid)).toBe(true);
-  expect(mine.some(m => m.env.type === 'indexer.search' && m.env.from !== carrierDid)).toBe(false);
+  expect(mine.some(m => m.env.type === 'indexer.search')).toBe(false);
+  // курьер получил предложение — по его копии можно открыть адрес его ключом
+  expect(o.offerSeq[carrierDid]).toBeGreaterThan(0);
   // подписи на английском для всех типов
-  for (const m of msgs) expect(label(m.env)).not.toMatch(/[а-яё]/i);   // текст ошибок участников — внутри конверта, подпись — по коду
+  for (const m of s.msgList) expect(label(m.env)).not.toMatch(/[а-яё]/i);
 });
 
 test('запись проигрывается в другом хабе', async () => {

@@ -168,5 +168,4 @@
 
 
 /* map: keep Leaflet panes below popovers (select, tooltips) */
-.leaflet-container { isolation: isolate; z-index: 0; font: inherit; }
 html, body { height: 100%; }

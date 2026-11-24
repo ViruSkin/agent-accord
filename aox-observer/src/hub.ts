@@ -17,10 +17,20 @@ export interface HubOptions {
    * плюс registry.json — кто есть кто. Новые строки хаб читает по уведомлению файловой системы.
    */
   watchDir?: string;
+  /** Сколько последних событий держать в памяти (в файл пишется всё). По умолчанию 200 000. */
+  maxEvents?: number;
+  /** Сколько последних событий отдавать экрану при подключении. По умолчанию 30 000. */
+  snapshotEvents?: number;
 }
 
 export function startHub(o: HubOptions) {
-  const events: ObservedEvent[] = [];
+  // в памяти — последние события (кольцо); номер события сквозной: events[i] имеет seq = base + i + 1
+  let events: ObservedEvent[] = [];
+  let base = 0;
+  const maxEvents = o.maxEvents ?? 200_000, snapshotEvents = o.snapshotEvents ?? 30_000;
+  // один и тот же конверт видят отправитель и получатель: второй раз — только ссылка на него
+  const envSeq = new Map<string, number>();
+  const bySeq = (seq: number) => events[seq - base - 1];
   let registry: Registry = { participants: [] };
   const viewers = new Set<Sock>();
   let replaying = false;
@@ -29,10 +39,20 @@ export function startHub(o: HubOptions) {
   const broadcast = (m: ViewerMessage) => { const s = JSON.stringify(m); for (const v of viewers) v.send(s); };
   const listeners = new Set<(e: ObservedEvent) => void>();
 
-  const ingest = (ev: TapEvent, source: string, recordIt = true): ObservedEvent => {
-    const e: ObservedEvent = { ...ev, seq: events.length + 1, source };
+  const ingest = (ev: TapEvent & { ref?: string }, source: string, recordIt = true): ObservedEvent => {
+    const seq = base + events.length + 1;
+    let e: ObservedEvent = { ...ev, seq, source };
+    if (ev.envelope) {
+      if (envSeq.has(ev.envelope.id)) { const { envelope, ...rest } = e; e = { ...rest, ref: envelope!.id }; }
+      else envSeq.set(ev.envelope.id, seq);
+    }
     events.push(e);
-    if (recordIt) rec({ type: 'tap', source, event: ev });
+    if (events.length > maxEvents * 1.25) {
+      const drop = events.length - maxEvents;
+      for (const x of events.slice(0, drop)) if (x.envelope && envSeq.get(x.envelope.id) === x.seq) envSeq.delete(x.envelope.id);
+      events = events.slice(drop); base += drop;
+    }
+    if (recordIt) { const { seq: _q, source: _s, ...line } = e; rec({ type: 'tap', source, event: line }); }
     broadcast({ type: 'event', event: e });
     for (const fn of listeners) fn(e);
     return e;
@@ -48,7 +68,8 @@ export function startHub(o: HubOptions) {
 
   /** Режим «бога»: открыть всё запечатанное в конверте события ключами участников симуляции. */
   async function reveal(seq: number) {
-    const e = events[seq - 1];
+    const ev = bySeq(seq);
+    const e = ev && !ev.envelope && ev.ref ? bySeq(envSeq.get(ev.ref) ?? -1) : ev;
     const out: { path: string; recipients: Did[]; value: unknown; opened_by: Did | null }[] = [];
     const ks = keys();
     const walk = async (x: unknown, path: string): Promise<void> => {
@@ -74,14 +95,18 @@ export function startHub(o: HubOptions) {
       if (u.pathname === '/live') return srv.upgrade(req, { data: { kind: 'live' } }) ? undefined : new Response('upgrade failed', { status: 400 });
       const cors = { 'access-control-allow-origin': '*' };
       if (u.pathname === '/registry') return Response.json(publicRegistry(), { headers: cors });
-      if (u.pathname === '/events') return Response.json(events.slice(Number(u.searchParams.get('after') ?? 0)), { headers: cors });
+      if (u.pathname === '/events') return Response.json(events.slice(Math.max(0, Number(u.searchParams.get('after') ?? 0) - base)), { headers: cors });
       return new Response('AOX observer hub: WebSocket /tap (sources), /live (viewers); GET /registry, /events', { headers: cors });
     },
     websocket: {
       open(ws) {
         if (ws.data.kind === 'live') {
           viewers.add(ws);
-          ws.send(JSON.stringify({ type: 'snapshot', registry: publicRegistry(), events, replay: replaying } satisfies ViewerMessage));
+          // недавняя история; первое упоминание конверта из ссылки — целиком, чтобы экран мог его прочесть
+          const recent = events.slice(-snapshotEvents);
+          const from = recent[0]?.seq ?? 0;
+          const snap = recent.map(e => (e.ref && (envSeq.get(e.ref) ?? 0) < from ? { ...e, envelope: bySeq(envSeq.get(e.ref) ?? -1)?.envelope, ref: undefined } : e));
+          ws.send(JSON.stringify({ type: 'snapshot', registry: publicRegistry(), events: snap, replay: replaying } satisfies ViewerMessage));
         }
       },
       async message(ws, raw) {

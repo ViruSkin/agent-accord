@@ -9,12 +9,15 @@ export interface ObservedEvent {
   seq: number; source: string; at: string; seen_by: Did
   dir: 'out' | 'in' | 'record'; channel: 'http' | 'ws' | 'log'
   envelope?: Envelope; record?: SignedRecord
+  /** The same envelope was already sent (seen by the other side): only its id. */
+  ref?: string
 }
 
 export interface ParticipantInfo {
   id: string; role: string; name: string; did: Did; url: string
   places?: { name: string; geo: Geo; kind: string }[]
   zone?: { center: Geo; radius_m: number }
+  profile?: Record<string, unknown>
 }
 export interface Registry { world?: { name: string; center: Geo; currency: string }; participants: ParticipantInfo[] }
 

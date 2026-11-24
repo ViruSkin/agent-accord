@@ -1,0 +1,313 @@
+// Live world model built incrementally from the observer stream: every event is processed once.
+// Orders, shopping trails, balances, catalogs and reviews — what each participant's own code saw.
+import type { Did, Envelope, ObservedEvent, ParticipantInfo, Registry, SignedRecord } from './types'
+
+type Body = Record<string, unknown>
+const obj = (x: unknown): Body => (x && typeof x === 'object' ? x as Body : {})
+const num = (x: unknown) => (typeof x === 'number' ? x : null)
+const amt = (x: unknown) => num(obj(x).amount)
+
+export interface Msg { key: string; seq: number; at: string; env: Envelope; channel: string; seenBy: Did[]; seqBy: Record<Did, number> }
+
+export interface Item { title: string; sku: string; product_code: string; quantity: number; sale_unit: string; unit_price: number | null; total: number | null; attributes?: Record<string, unknown> }
+export interface EscrowState {
+  id: string; state: string; currency: string; locked: number; refunded: number
+  payouts: { role: string; to: Did; cap: number; paid: number | null; paid_at?: string; cancelled: boolean }[]
+  deposits: { role: string; party?: Did; amount: number; returned?: number | null }[]
+  facts: { event: string; role: string; party: Did; received_at: string; data: unknown }[]
+  closure: Body | null
+}
+export type Status = 'agreed' | 'paid' | 'shipped' | 'delivered' | 'completed' | 'disputed' | 'resolved' | 'settled' | 'refunded'
+export interface Order {
+  key: string; id: string | null; offerId: string
+  createdAt: string; updatedAt: string
+  roles: Record<string, Did>
+  items: Item[]
+  from: { code: string; name: string } | null
+  delivery: { price: number; eta_hours: number; service: string } | null
+  goods: number; total: number; currency: string
+  arbiterFee: number | null
+  /** Payout plan in the same order as escrow payouts: who gets paid and from whose deposit (null — from the buyer's payment). */
+  plan: { to: string; from_deposit: string | null }[]
+  parcel: { weight_g: number; max_side_mm: number; fragile: boolean; storage: string } | null
+  escrow: EscrowState | null
+  status: Status
+  dispute: { statement: string; at: string; by: Did } | null
+  ruling: { at: string; data: Body } | null
+  reviews: { role: string; rating: number; text: string; at: string }[]
+  msgs: Msg[]
+  /** Hub event seq of the offer as each party received it (to open sealed parts with that party's key). */
+  offerSeq: Record<Did, number>
+  trail: Trail | null
+}
+export interface Step { at: string; kind: 'search' | 'results' | 'ask' | 'quote' | 'declined' | 'propose' | 'signed' | 'paid'; text: string; who: Did | null; msg: string }
+export interface Trail { key: string; buyer: Did; startedAt: string; need: string; steps: Step[]; order: string | null }
+export interface Listing { author: Did; seq: number; at: string; body: Body }
+
+const STATUS_ORDER: Status[] = ['agreed', 'paid', 'shipped', 'delivered', 'disputed', 'completed', 'resolved', 'settled', 'refunded']
+
+export class WorldStore {
+  registry: Registry = { participants: [] }
+  byDid = new Map<Did, ParticipantInfo>()
+  byId = new Map<string, ParticipantInfo>()
+  msgs = new Map<string, Msg>()
+  msgList: Msg[] = []
+  orders = new Map<string, Order>()          // by offer id
+  orderAlias = new Map<string, string>()     // agreement id / propose envelope id → offer id
+  orderList: Order[] = []
+  trails = new Map<Did, Trail[]>()
+  balances = new Map<Did, Record<string, number>>()
+  listings = new Map<Did, Map<string, Listing>>()
+  records: (SignedRecord & { at: string })[] = []
+  private recSeen = new Set<string>()
+  version = 0
+  private listeners = new Set<() => void>()
+
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
+  getVersion = () => this.version
+  notify() { this.version++; for (const fn of this.listeners) fn() }
+
+  setRegistry(r: Registry) {
+    this.registry = r
+    this.byDid = new Map(r.participants.map(p => [p.did, p]))
+    this.byId = new Map(r.participants.map(p => [p.id, p]))
+  }
+  reset() {
+    this.msgs.clear(); this.msgList = []; this.orders.clear(); this.orderAlias.clear(); this.orderList = []
+    this.trails.clear(); this.balances.clear(); this.listings.clear(); this.records = []; this.recSeen.clear()
+  }
+  name(did: Did | null | undefined) { return did ? this.byDid.get(did)?.name ?? did.slice(8, 16) + '…' : '—' }
+  role(did: Did | null | undefined) { return did ? this.byDid.get(did)?.role ?? '' : '' }
+  currency() { return this.registry.world?.currency ?? 'THB' }
+
+  order(key: string): Order | undefined {
+    const k = this.orderAlias.get(key) ?? key
+    return this.orders.get(k)
+  }
+  ordersOf(did: Did): Order[] { return this.orderList.filter(o => Object.values(o.roles).includes(did)) }
+  /** Variant attributes from the shop's published listing (size, colour, storage…). */
+  variant(seller: Did | undefined, productCode: string, sku: string): Record<string, unknown> | undefined {
+    const l = seller ? this.listings.get(seller)?.get(productCode) : undefined
+    return ((l?.body.variants as Body[] | undefined) ?? []).find(v => v.sku === sku)?.attributes as Record<string, unknown> | undefined
+  }
+
+  ingest(e: ObservedEvent) {
+    if (e.dir === 'record' && e.record) return this.record(e.record, e.at)
+    const known = this.msgs.get(e.envelope?.id ?? e.ref ?? '')
+    if (!e.envelope && !known) return
+    const env = e.envelope ?? known!.env
+    if (known) {
+      if (!known.seenBy.includes(e.seen_by)) { known.seenBy.push(e.seen_by); known.seqBy[e.seen_by] = e.seq }
+      if (env.type === 'agreement.propose' && e.dir === 'in') { const o = this.order(env.id); if (o) o.offerSeq[e.seen_by] = e.seq }
+      return
+    }
+    const m: Msg = { key: env.id, seq: e.seq, at: e.at, env, channel: e.channel, seenBy: [e.seen_by], seqBy: { [e.seen_by]: e.seq } }
+    this.msgs.set(env.id, m)
+    this.msgList.push(m)
+    this.message(m, e)
+    this.prune()
+  }
+
+  /** Keep the browser light on long runs: the latest orders and messages only. */
+  private prune() {
+    if (this.msgList.length > 120_000) for (const m of this.msgList.splice(0, 40_000)) this.msgs.delete(m.key)
+    if (this.orderList.length > 800) for (const o of this.orderList.splice(600)) { this.orders.delete(o.offerId); if (o.trail) o.trail.order = o.trail.order }
+  }
+
+  private record(r: SignedRecord, at: string) {
+    const k = r.author + '#' + r.seq
+    if (this.recSeen.has(k)) return
+    this.recSeen.add(k)
+    this.records.push({ ...r, at })
+    const b = obj(r.body)
+    if (r.type === 'commerce.listing' && typeof b.product_code === 'string') {
+      let m = this.listings.get(r.author)
+      if (!m) { m = new Map(); this.listings.set(r.author, m) }
+      m.set(b.product_code, { author: r.author, seq: r.seq, at, body: b })
+    }
+    if (r.type === 'aox.review') {
+      const o = typeof b.agreement === 'string' ? this.order(b.agreement) : undefined
+      if (o && !o.reviews.some(x => x.role === b.role)) { o.reviews.push({ role: String(b.role), rating: Number(b.rating), text: String(b.text ?? ''), at }); o.updatedAt = at }
+    }
+  }
+
+  private attach(o: Order, m: Msg) { if (!o.msgs.includes(m)) o.msgs.push(m); o.updatedAt = m.at }
+
+  private message(m: Msg, e: ObservedEvent) {
+    const env = m.env, b = obj(env.body)
+    switch (env.type) {
+      case 'ledger.account': if (typeof b.did === 'string') this.balances.set(b.did, obj(b.balances) as Record<string, number>); return
+      case 'indexer.search': case 'indexer.results': case 'node.quote.request': case 'node.quote': case 'aox.error': this.trailStep(m); return
+      case 'agreement.propose': return this.propose(m, e)
+      case 'agreement.accept': {
+        const o = env.reply_to ? this.order(env.reply_to) : undefined
+        const id = String(obj(b.acceptance).offer ?? '')
+        if (o) { if (id && !o.id) { o.id = id; this.orderAlias.set(id, o.offerId) } this.attach(o, m); this.step(o, m, 'signed', this.name(env.from) + ' signed the order', env.from) }
+        return
+      }
+      case 'agreement.complete': { const o = this.order(String(obj(obj(b.agreement).offer).id ?? '')); if (o) this.attach(o, m); return }
+      case 'agreement.stored': { const o = this.order(String(b.id ?? '')); if (o) this.attach(o, m); return }
+      case 'ledger.escrow.open': { const o = this.order(String(obj(obj(b.agreement).offer).id ?? '')); if (o) { this.orderAlias.set(env.id, o.offerId); this.attach(o, m) } return }
+      case 'ledger.escrow': {
+        const o = (env.reply_to ? this.order(env.reply_to) : undefined) ?? this.order(String(b.id ?? ''))
+        if (o) { this.attach(o, m); this.escrow(o, b as unknown as EscrowState); if (env.reply_to && this.order(env.reply_to)) this.step(o, m, 'paid', 'Paid ' + fmt(amt({ amount: b.locked }), String(b.currency)) + ' into escrow — held by the network until delivery', env.to) }
+        return
+      }
+      case 'ledger.update': { const es = obj(b.escrow); const o = this.order(String(es.id ?? '')); if (o) { this.attach(o, m); this.escrow(o, es as unknown as EscrowState) } return }
+      case 'ledger.fact': { const o = this.order(String(obj(b.fact).agreement ?? '')); if (o) this.attach(o, m); return }
+      case 'ledger.escrow.deposit': { const o = this.order(String(b.agreement ?? '')); if (o) this.attach(o, m); return }
+      case 'arbiter.dispute': {
+        const o = this.order(String(b.agreement ?? ''))
+        if (o) { this.attach(o, m); o.dispute ??= { statement: String(b.statement ?? ''), at: m.at, by: env.from } }
+        return
+      }
+      case 'arbiter.case': { const o = this.order(String(b.agreement ?? '')); if (o) this.attach(o, m); return }
+      case 'indexer.review': { const r = obj(obj(b.record).body); const o = this.order(String(r.agreement ?? '')); if (o) this.attach(o, m); return }
+    }
+  }
+
+  private propose(m: Msg, e: ObservedEvent) {
+    const offer = obj(obj(m.env.body).offer), id = String(offer.id ?? '')
+    if (!id) return
+    let o = this.orders.get(id)
+    if (!o) {
+      const t = obj(offer.terms), d = obj(t.delivery), pay = obj(t.payment)
+      const items: Item[] = ((t.items as Body[] | undefined) ?? []).map(i => ({ title: String(i.title ?? '?'), sku: String(i.sku ?? ''), product_code: String(i.product_code ?? ''), quantity: Number(i.quantity ?? 1),
+        sale_unit: String(i.sale_unit ?? 'piece'), unit_price: amt(i.unit_price), total: amt(i.total ?? i.max_total) }))
+      const arb = obj(offer.roles).arbiter
+      const aq = ((t.arbiter_quotes as Body[] | undefined) ?? []).find(q => q.issuer === arb)
+      const sq = ((offer.quotes as Body[] | undefined) ?? []).find(q => q.issuer === obj(offer.roles).seller)
+      const pc = obj(obj(sq?.terms).parcel)
+      o = { key: id, id: null, offerId: id, createdAt: m.at, updatedAt: m.at, roles: obj(offer.roles) as Record<string, Did>, items,
+        from: d.from ? { code: String(obj(d.from).code ?? ''), name: String(obj(d.from).name ?? '') } : null,
+        delivery: d.price ? { price: amt(d.price) ?? 0, eta_hours: Number(d.eta_hours ?? 0), service: String(d.service ?? '') } : null,
+        goods: amt(t.goods_max_total) ?? 0, total: amt(t.total_max) ?? 0, currency: String(pay.currency ?? obj(t.total_max).currency ?? this.currency()),
+        arbiterFee: aq ? amt(obj(aq.terms).fee) : null,
+        plan: ((pay.payouts as Body[] | undefined) ?? []).map(p => ({ to: String(p.to), from_deposit: typeof p.from_deposit === 'string' ? p.from_deposit : null })),
+        parcel: typeof pc.weight_g === 'number' ? { weight_g: pc.weight_g, max_side_mm: Number(pc.max_side_mm ?? 0), fragile: !!pc.fragile, storage: String(pc.storage ?? 'ambient') } : null,
+        escrow: null, status: 'agreed', dispute: null, ruling: null, reviews: [], msgs: [], offerSeq: {}, trail: null }
+      this.orders.set(id, o)
+      this.orderList.unshift(o)
+      // the buyer's shopping trail that led to this order
+      const trails = this.trails.get(m.env.from)
+      const tr = trails?.[trails.length - 1]
+      if (tr && !tr.order) { tr.order = id; o.trail = tr }
+      if (o.trail) o.trail.steps.push({ at: m.at, kind: 'propose', text: 'Sent the order to ' + Object.entries(o.roles).filter(([r]) => r !== 'buyer').map(([r, did]) => this.name(did) + ' (' + roleWord(r) + ')').join(', '), who: null, msg: m.key })
+    }
+    this.orderAlias.set(m.env.id, id)
+    if (e.dir === 'in') o.offerSeq[e.seen_by] = e.seq
+    this.attach(o, m)
+  }
+
+  private step(o: Order, m: Msg, kind: Step['kind'], text: string, who: Did | null) {
+    if (!o.trail || o.trail.steps.some(s => s.msg === m.key)) return
+    o.trail.steps.push({ at: m.at, kind, text, who, msg: m.key })
+  }
+
+  private escrow(o: Order, es: EscrowState) {
+    if (!es || !es.id) return
+    o.escrow = es
+    const facts = new Set((es.facts ?? []).map(f => f.event))
+    let s: Status = 'paid'
+    if (es.state === 'refunded') s = 'refunded'
+    else if (es.state === 'settled') s = facts.has('ruling') ? 'resolved' : facts.has('settlement') ? 'settled' : 'completed'
+    else if (facts.has('disputed')) s = 'disputed'
+    else if (facts.has('delivered')) s = 'delivered'
+    else if (facts.has('handed_over')) s = 'shipped'
+    if (STATUS_ORDER.indexOf(s) >= STATUS_ORDER.indexOf(o.status) || s === 'disputed') o.status = s
+    const r = (es.facts ?? []).find(f => f.event === 'ruling')
+    if (r && !o.ruling) o.ruling = { at: r.received_at, data: obj(r.data) }
+    const d = (es.facts ?? []).find(f => f.event === 'disputed')
+    if (d && !o.dispute) o.dispute = { statement: String(obj(d.data).reason ?? 'Dispute'), at: d.received_at, by: d.party }
+  }
+
+  // ---------- the buyer's shopping trail: search → quotes → order ----------
+  private trailStep(m: Msg) {
+    const env = m.env, b = obj(env.body)
+    const buyerOf = (did: Did) => this.role(did) === 'buyer'
+    if (env.type === 'indexer.search' && buyerOf(env.from)) {
+      const list = this.trails.get(env.from) ?? []
+      this.trails.set(env.from, list)
+      if (b.type === 'commerce.listing') {
+        const tr: Trail = { key: env.id, buyer: env.from, startedAt: m.at, need: describeQuery(b), steps: [], order: null }
+        list.push(tr)
+        tr.steps.push({ at: m.at, kind: 'search', text: 'Searched ' + this.name(env.to) + ' for ' + tr.need, who: env.to, msg: m.key })
+      } else {
+        const tr = list[list.length - 1]
+        if (tr && !tr.order) tr.steps.push({ at: m.at, kind: 'search', text: 'Looked for delivery that can carry ' + describeCarrierQuery(b), who: env.to, msg: m.key })
+      }
+      return
+    }
+    const buyer = buyerOf(env.to) ? env.to : buyerOf(env.from) ? env.from : null
+    if (!buyer) return
+    const list = this.trails.get(buyer)
+    const tr = list?.[list.length - 1]
+    if (!tr || tr.order) return
+    const who = buyer === env.to ? env.from : env.to
+    if (env.type === 'indexer.results') {
+      const r = obj(b.response)
+      tr.steps.push({ at: m.at, kind: 'results', text: String(r.total ?? (r.items as unknown[] | undefined)?.length ?? 0) + ' offers found', who, msg: m.key })
+    } else if (env.type === 'node.quote.request') {
+      const role = this.role(who)
+      if (role === 'shop') tr.steps.push({ at: m.at, kind: 'ask', text: 'Asked ' + this.name(who) + ' for a price and stock', who, msg: m.key })
+    } else if (env.type === 'node.quote') {
+      const t = obj(obj(b.quote).terms), role = this.role(who), cur = this.currency()
+      if (role === 'shop') {
+        const it = ((t.items as Body[] | undefined) ?? [])[0]
+        tr.steps.push({ at: m.at, kind: 'quote', text: this.name(who) + ': ' + String(it?.title ?? 'item') + ' — ' + fmt(amt(t.goods_max_total), cur) + (t.ship_from ? ', ships from ' + String(obj(t.ship_from).name ?? '') : ''), who, msg: m.key })
+      } else if (role === 'carrier') tr.steps.push({ at: m.at, kind: 'quote', text: this.name(who) + ': delivery ' + fmt(amt(t.price), cur) + ', about ' + String(t.eta_hours) + ' h', who, msg: m.key })
+      else if (role === 'arbiter') tr.steps.push({ at: m.at, kind: 'quote', text: this.name(who) + ': would judge a dispute for ' + fmt(amt(t.fee), cur), who, msg: m.key })
+      else if (role === 'insurer') tr.steps.push({ at: m.at, kind: 'quote', text: this.name(who) + ': cargo insurance ' + fmt(amt(t.premium), cur), who, msg: m.key })
+    } else if (env.type === 'aox.error' && buyer === env.to) {
+      tr.steps.push({ at: m.at, kind: 'declined', text: this.name(who) + ' declined: ' + errorText(String(b.code ?? '')), who, msg: m.key })
+    }
+  }
+}
+
+export const fmt = (amount: number | null | undefined, currency = 'THB') => {
+  if (typeof amount !== 'number') return '—'
+  const v = amount / 100
+  const s = v.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(v) ? 0 : 2, maximumFractionDigits: 2 })
+  return currency === 'THB' ? '฿' + s : currency + ' ' + s
+}
+
+export function roleWord(role: string) {
+  return ({ seller: 'shop', carrier: 'delivery', arbiter: 'arbiter', insurer: 'insurer', buyer: 'buyer' } as Record<string, string>)[role] ?? role
+}
+
+export function errorText(code: string) {
+  return ({ cannot_carry: "can't carry this parcel", out_of_zone: 'outside delivery area', out_of_stock: 'out of stock', bad_request: 'request not accepted' } as Record<string, string>)[code] ?? code.replaceAll('_', ' ')
+}
+
+const CATEGORY: Record<string, string> = {
+  'food.dairy': 'dairy', 'food.drinks': 'drinks', 'food.snacks': 'snacks', 'food.bakery': 'bread', 'food.produce': 'fruit & vegetables', 'food.meat': 'meat', 'food.seafood': 'seafood',
+  'food.grocery': 'pantry staples', 'food.frozen': 'frozen food', 'food.eggs': 'eggs', 'food.sweets': 'sweets',
+  'apparel.tshirts': 'T-shirts', 'apparel.shorts': 'shorts', 'apparel.hoodies': 'hoodies', 'apparel.outerwear': 'jackets', 'apparel.sportswear': 'sportswear', 'apparel.shoes': 'shoes',
+  'electronics.phones': 'smartphones', 'electronics.laptops': 'laptops', 'electronics.tablets': 'tablets', 'electronics.audio': 'headphones & speakers', 'electronics.accessories': 'accessories',
+  'electronics.kitchen': 'kitchen appliances', 'electronics.climate': 'fans & air purifiers', 'electronics.cleaning': 'vacuum cleaners', 'electronics.appliances': 'large appliances',
+  'home.furniture': 'furniture', 'home.textile': 'bedding', 'home.lighting': 'lamps', 'paint.interior': 'paint', 'lighting.bulbs': 'light bulbs', 'tools.power': 'power tools', 'garden.hoses': 'garden hoses', 'fasteners.screws': 'screws & nails',
+}
+export const categoryWord = (c: string) => CATEGORY[c] ?? c.split('.').pop() ?? c
+
+export function describeQuery(b: Body): string {
+  const parts: string[] = []
+  for (const f of (b.filters as Body[] | undefined) ?? []) {
+    const path = String(f.path)
+    if (path === 'category') parts.unshift(categoryWord(String(f.value)))
+    else if (path.endsWith('attributes.size')) parts.push('size ' + String(f.value))
+    else if (path.endsWith('size_eu')) parts.push('EU size ' + String(f.min ?? f.value))
+    else if (f.op === 'none') parts.push('without ' + ((f.values as string[] | undefined) ?? []).join(' and '))
+    else if (path.endsWith('weight_g')) parts.push('over ' + Number(f.min) / 1000 + ' kg')
+    else if (path.endsWith('volume_l')) parts.push('at least ' + String(f.min) + ' L')
+  }
+  return parts.join(', ') || 'products'
+}
+function describeCarrierQuery(b: Body): string {
+  const parts: string[] = []
+  for (const f of (b.filters as Body[] | undefined) ?? []) {
+    if (f.path === 'max_weight_g') parts.push(Number(f.min) / 1000 + ' kg')
+    if (f.path === 'fragile') parts.push('fragile')
+    if (f.path === 'storage') parts.push(String(f.value))
+  }
+  return parts.join(', ') || 'the parcel'
+}

@@ -10,33 +10,128 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as NetworkRouteImport } from './routes/network'
+import { Route as BuyerIdIndexRouteImport } from './routes/buyer/$id/index'
+import { Route as CourierIdIndexRouteImport } from './routes/courier/$id/index'
+import { Route as ShopIdIndexRouteImport } from './routes/shop/$id/index'
+import { Route as BuyerIdOrdersOrderIdRouteImport } from './routes/buyer/$id/orders/$orderId'
+import { Route as CourierIdJobsOrderIdRouteImport } from './routes/courier/$id/jobs/$orderId'
+import { Route as ShopIdOrdersOrderIdRouteImport } from './routes/shop/$id/orders/$orderId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const NetworkRoute = NetworkRouteImport.update({
+  id: '/network',
+  path: '/network',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BuyerIdIndexRoute = BuyerIdIndexRouteImport.update({
+  id: '/buyer/$id/',
+  path: '/buyer/$id/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CourierIdIndexRoute = CourierIdIndexRouteImport.update({
+  id: '/courier/$id/',
+  path: '/courier/$id/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShopIdIndexRoute = ShopIdIndexRouteImport.update({
+  id: '/shop/$id/',
+  path: '/shop/$id/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BuyerIdOrdersOrderIdRoute = BuyerIdOrdersOrderIdRouteImport.update({
+  id: '/buyer/$id/orders/$orderId',
+  path: '/buyer/$id/orders/$orderId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CourierIdJobsOrderIdRoute = CourierIdJobsOrderIdRouteImport.update({
+  id: '/courier/$id/jobs/$orderId',
+  path: '/courier/$id/jobs/$orderId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ShopIdOrdersOrderIdRoute = ShopIdOrdersOrderIdRouteImport.update({
+  id: '/shop/$id/orders/$orderId',
+  path: '/shop/$id/orders/$orderId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/network': typeof NetworkRoute
+  '/buyer/$id/': typeof BuyerIdIndexRoute
+  '/courier/$id/': typeof CourierIdIndexRoute
+  '/shop/$id/': typeof ShopIdIndexRoute
+  '/buyer/$id/orders/$orderId': typeof BuyerIdOrdersOrderIdRoute
+  '/courier/$id/jobs/$orderId': typeof CourierIdJobsOrderIdRoute
+  '/shop/$id/orders/$orderId': typeof ShopIdOrdersOrderIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/network': typeof NetworkRoute
+  '/buyer/$id': typeof BuyerIdIndexRoute
+  '/courier/$id': typeof CourierIdIndexRoute
+  '/shop/$id': typeof ShopIdIndexRoute
+  '/buyer/$id/orders/$orderId': typeof BuyerIdOrdersOrderIdRoute
+  '/courier/$id/jobs/$orderId': typeof CourierIdJobsOrderIdRoute
+  '/shop/$id/orders/$orderId': typeof ShopIdOrdersOrderIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/network': typeof NetworkRoute
+  '/buyer/$id/': typeof BuyerIdIndexRoute
+  '/courier/$id/': typeof CourierIdIndexRoute
+  '/shop/$id/': typeof ShopIdIndexRoute
+  '/buyer/$id/orders/$orderId': typeof BuyerIdOrdersOrderIdRoute
+  '/courier/$id/jobs/$orderId': typeof CourierIdJobsOrderIdRoute
+  '/shop/$id/orders/$orderId': typeof ShopIdOrdersOrderIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths:
+    | '/'
+    | '/network'
+    | '/buyer/$id/'
+    | '/courier/$id/'
+    | '/shop/$id/'
+    | '/buyer/$id/orders/$orderId'
+    | '/courier/$id/jobs/$orderId'
+    | '/shop/$id/orders/$orderId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to:
+    | '/'
+    | '/network'
+    | '/buyer/$id'
+    | '/courier/$id'
+    | '/shop/$id'
+    | '/buyer/$id/orders/$orderId'
+    | '/courier/$id/jobs/$orderId'
+    | '/shop/$id/orders/$orderId'
+  id:
+    | '__root__'
+    | '/'
+    | '/network'
+    | '/buyer/$id/'
+    | '/courier/$id/'
+    | '/shop/$id/'
+    | '/buyer/$id/orders/$orderId'
+    | '/courier/$id/jobs/$orderId'
+    | '/shop/$id/orders/$orderId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  NetworkRoute: typeof NetworkRoute
+  BuyerIdIndexRoute: typeof BuyerIdIndexRoute
+  CourierIdIndexRoute: typeof CourierIdIndexRoute
+  ShopIdIndexRoute: typeof ShopIdIndexRoute
+  BuyerIdOrdersOrderIdRoute: typeof BuyerIdOrdersOrderIdRoute
+  CourierIdJobsOrderIdRoute: typeof CourierIdJobsOrderIdRoute
+  ShopIdOrdersOrderIdRoute: typeof ShopIdOrdersOrderIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -48,11 +143,67 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/network': {
+      id: '/network'
+      path: '/network'
+      fullPath: '/network'
+      preLoaderRoute: typeof NetworkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/buyer/$id/': {
+      id: '/buyer/$id/'
+      path: '/buyer/$id'
+      fullPath: '/buyer/$id/'
+      preLoaderRoute: typeof BuyerIdIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/courier/$id/': {
+      id: '/courier/$id/'
+      path: '/courier/$id'
+      fullPath: '/courier/$id/'
+      preLoaderRoute: typeof CourierIdIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shop/$id/': {
+      id: '/shop/$id/'
+      path: '/shop/$id'
+      fullPath: '/shop/$id/'
+      preLoaderRoute: typeof ShopIdIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/buyer/$id/orders/$orderId': {
+      id: '/buyer/$id/orders/$orderId'
+      path: '/buyer/$id/orders/$orderId'
+      fullPath: '/buyer/$id/orders/$orderId'
+      preLoaderRoute: typeof BuyerIdOrdersOrderIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/courier/$id/jobs/$orderId': {
+      id: '/courier/$id/jobs/$orderId'
+      path: '/courier/$id/jobs/$orderId'
+      fullPath: '/courier/$id/jobs/$orderId'
+      preLoaderRoute: typeof CourierIdJobsOrderIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/shop/$id/orders/$orderId': {
+      id: '/shop/$id/orders/$orderId'
+      path: '/shop/$id/orders/$orderId'
+      fullPath: '/shop/$id/orders/$orderId'
+      preLoaderRoute: typeof ShopIdOrdersOrderIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  NetworkRoute: NetworkRoute,
+  BuyerIdIndexRoute: BuyerIdIndexRoute,
+  CourierIdIndexRoute: CourierIdIndexRoute,
+  ShopIdIndexRoute: ShopIdIndexRoute,
+  BuyerIdOrdersOrderIdRoute: BuyerIdOrdersOrderIdRoute,
+  CourierIdJobsOrderIdRoute: CourierIdJobsOrderIdRoute,
+  ShopIdOrdersOrderIdRoute: ShopIdOrdersOrderIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

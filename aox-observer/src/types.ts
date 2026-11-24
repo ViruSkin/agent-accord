@@ -16,7 +16,11 @@ export interface ParticipantInfo {
 export interface Registry { world?: { name: string; center: Geo; currency: string }; participants: ParticipantInfo[] }
 
 /** Событие у хаба: копия из отвода с номером по порядку прихода. */
-export interface ObservedEvent extends TapEvent { seq: number; source: string }
+export interface ObservedEvent extends TapEvent {
+  seq: number; source: string;
+  /** Тот же конверт уже был (у отправителя): вместо копии — его id. */
+  ref?: string;
+}
 
 /** Источник → хаб. */
 export type SourceMessage =
