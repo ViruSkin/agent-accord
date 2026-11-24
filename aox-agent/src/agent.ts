@@ -2,8 +2,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation,
-  type Closure, type Reputation, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
+  createKeyFile, loadKeyFile, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
+  type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
@@ -78,21 +78,33 @@ export class Agent {
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Closure : null;
   }
 
-  /** Отзыв о стороне закрытой сделки: запись в свой журнал и копия всем подключённым индексаторам. */
+  /**
+   * Отзыв о стороне закрытой сделки: справка сети (закрытие, подписанное валидаторами), связь стороны
+   * с ключом её роли (её котировка или предложение) и наша подпись ключом своей роли. Запись — в свой
+   * журнал, копия — всем подключённым индексаторам.
+   */
   async review(input: { agreement: string; role: string; rating: number; text: string }): Promise<{ record: SignedRecord; sent: Did[] }> {
-    const c = this.closure(input.agreement);
-    if (!c) throw new Error('сделка ещё не закрыта (нет справки леджера)');
-    const record = await writeReview(this.log, c, input);
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const a = this.deals.agreement(input.agreement as HashId);
+    if (!a) throw new Error('нет такой сделки');
+    const cert = await this.party.closureCert(input.agreement);
+    const subject = a.offer.roles[input.role];
+    if (!subject) throw new Error(`в сделке нет роли ${input.role}`);
+    const link = a.offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (a.offer.author === subject ? a.offer : null);
+    if (!link) throw new Error('нечем связать сторону с ключом её роли');
+    const mine = rolesOf(a.offer, this.did).filter(r => r !== input.role);
+    if (!mine.length) throw new Error('мы не сторона этой сделки');
+    const record = await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author: { role: mine[0]!, key: this.party.keyFor(input.agreement) } });
     const sent: Did[] = [];
     for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), this.keys, ix.did, record); sent.push(ix.did); } catch { /* индексатор не принял */ } }
     return { record, sent };
   }
 
   /** Репутация участника — считает сам агент по отзывам со всех индексаторов (дубли убираются). */
-  async reputation(subject: Did, trustedLedgers: Did[]): Promise<Reputation> {
+  async reputation(subject: Did, trustedChains: TrustedChain[]): Promise<Reputation> {
     const all = new Map<string, SignedRecord>();
     for (const ix of this.indexers()) { try { for (const r of await fetchReviews(this.channel(ix.url), this.keys, ix.did, subject)) all.set(r.sig, r); } catch { /* */ } }
-    return computeReputation(subject, [...all.values()], { trustedLedgers });
+    return computeReputation(subject, [...all.values()], { trustedChains });
   }
 
   // ---------- паспорт человека ----------
