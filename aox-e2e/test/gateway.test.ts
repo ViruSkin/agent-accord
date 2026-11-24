@@ -108,7 +108,13 @@ describe('ИИ-агент через MCP', () => {
     const res = (await approve(rep.confirmation))!;
     expect(res.data.result.accepted_in_block).toBeGreaterThan(0);      // подтверждено — факт в сети
     await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);   // стороны забрали свои строки, сделка закрыта
-    // отзывы через ИИ — после справки о закрытии, подписанной валидаторами (шаг M5 плана)
+    // отзыв через ИИ — и репутация магазина видна в следующем поиске
+    const rv = await call('aox_review', { agreement: id, role: 'seller', rating: 5, text: 'хорошая краска' });
+    expect((await approve(rv.confirmation))!.data.result.sent_to_indexers).toBe(1);
+    const again = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }] });
+    const mine = again.hits.find((h: any) => h.seller === w.shop.node.did);
+    expect(mine.seller_reputation.reviewed_deals).toBe(1);
+    expect(mine.seller_reputation.rating).toBe(5);
   });
 
   test('события приходят сами по подписке на aox://events (MCP 2026-07-28), без вызова инструментов', async () => {

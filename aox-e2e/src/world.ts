@@ -51,6 +51,8 @@ export interface World {
   verifier: Verifier; verifierUrl: string;
   /** Сеть AOX: did сети (в соглашениях), узел, имя; сам узел-валидатор. */
   chain: { did: Did; url: string; chain: string }; chainNode: ChainNode;
+  /** Сети, чьим справкам о закрытии доверяют (для отзывов). */
+  trustedChains: { chain: Did; validators: Did[] }[];
   /** Эмитент мира: выпускает ¤THB в закрытые кошельки (mint) и на открытые счета (issue). */
   issuer: Party;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
@@ -110,6 +112,8 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     params: DEFAULT_PARAMS };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: P.chain ?? 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
+  /** Кому доверяем справки о закрытии: сеть мира и её валидатор. */
+  const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
   const rv = await ChainClient.connect(chain.url, reserveVerifier, chain.chain);
   await rv.must('reserve.attest', { issuer: issuerKeys.did, currency: CUR, amount: 1_000_000_000_00, until: t0 + YEAR });
   rv.close();
@@ -159,7 +163,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const schema = json<Json>(join(REPO('aox-indexer'), 'examples/goods-indexer/schema.json'));
   const indexers: World['indexers'] = [];
   for (const [i, port] of [[1, P.indexer], ...(o.second ? [[2, P.indexer2]] : [])] as [number, number | undefined][]) {
-    const ix = await Indexer.init(d(`indexer${i}`), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'], ledgers: [chain.did] });
+    const ix = await Indexer.init(d(`indexer${i}`), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'], chains: trustedChains });
     const s = await ixServe(ix, port ?? 0); stops.push(s);
     indexers.push({ ix, url: url(s) });
   }
@@ -228,7 +232,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const buyerArbiters: ArbiterChoice = { get trusted() { return buyerFeed.arbiters(); } };
 
   return {
-    dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, issuer, mint,
+    dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, trustedChains, issuer, mint,
     indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
     insurer: { i: insurer, url: url(insS) },
     setShopInsurance: on => { (shopArbiterPolicy as { insurance?: InsuranceChoice | null }).insurance = on ? insuranceChoice : null; },

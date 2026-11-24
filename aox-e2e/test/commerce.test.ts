@@ -328,5 +328,55 @@ describe('3в. страховка груза', () => {
 });
 
 describe('3г. отзывы и репутация', () => {
-  test.todo('справка о закрытии — подписи валидаторов (шаг M5 плана)');
+  test('после закрытия — отзывы о магазине и доставке; репутацию считает агент; подделку не принимают', async () => {
+    const { signRecord, sendReview, RT_REVIEW } = await import('../../aox-core/src/index.ts');
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    await w.shop.node.fact(id, 'handed_over');
+    const closed = closedEv(me(), id);
+    await w.agent.deals.fact(id, 'received');
+    await closed;
+    // справка о закрытии — закрытие, подписанное валидатором сети: роли — одноразовые ключи, сумм нет
+    const cert = await me().closureCert(id);
+    expect(cert.sigs.length).toBe(1);
+    expect(JSON.stringify(cert).includes(w.shop.node.did)).toBe(false);
+    expect(JSON.stringify(cert).includes(String((r.summary.goods_max_total as Money).amount))).toBe(false);
+    const rs = await w.agent.review({ agreement: id, role: 'seller', rating: 5, text: 'всё отлично' });
+    await w.agent.review({ agreement: id, role: 'carrier', rating: 4, text: 'чуть задержался' });
+    expect(rs.sent.length).toBe(2);                                     // копии — обоим индексаторам
+    expect((await w.agent.log.list()).some(x => x.type === RT_REVIEW && (x.body as { role: string }).role === 'seller')).toBe(true);
+    const rep = await w.agent.reputation(w.shop.node.did, w.trustedChains);
+    expect(rep.reviewed_deals).toBeGreaterThanOrEqual(1);
+    expect(rep.by_role.seller!.rating).toBeGreaterThan(0);
+    // посторонний взял настоящую справку и котировку магазина, но ключа роли в сделке у него нет
+    const liar = generateKeyPair();
+    const body = { ...(rs.record.body as Record<string, unknown>), author_proof: { role: 'buyer', sig: (rs.record.body as { author_proof: { sig: string } }).author_proof.sig } };
+    const fake = signRecord(liar, { seq: 0, prev: null, type: RT_REVIEW, body: body as never });
+    await expect(sendReview(new HttpChannel(w.indexers[0]!.url), liar, w.indexers[0]!.ix.did, fake)).rejects.toThrow(/стороной/);
+  });
+
+  test('арбитр: по отзывам видно, в чью пользу он решает', async () => {
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    const arbiterDid = w.agent.deals.agreement(id)!.offer.roles.arbiter!;
+    const arb = w.arbiters.find(x => x.a.did === arbiterDid)!;
+    await linesOf(id, 2, 2);
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'delivered');
+    await w.agent.deals.fact(id, 'disputed', { reason: 'не то' });
+    expect((await disputeDeposit(w.agent, id)).ok).toBe(true);
+    await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'не то');
+    const closed = closedEv(me(), id);
+    await arb.a.rule(id, { amounts: { carrier: (r.summary.delivery as Money).amount }, forfeit: ['seller'], reason: 'прав покупатель' });
+    await closed;
+    const c = (await me().closureCert(id)).closure;
+    expect(c.ruled).toBe(true);
+    expect(c.forfeit).toEqual(['seller']);
+    await w.agent.review({ agreement: id, role: 'arbiter', rating: 5, text: 'разобрался' });
+    await w.shop.node.review({ agreement: id, role: 'arbiter', rating: 1, text: 'несправедливо' });   // магазин тоже — у него своя справка
+    const rep = await w.agent.reputation(arb.a.did, w.trustedChains);
+    expect(rep.ruled).toBe(1);
+    expect(rep.arbiter_executor_share).toBe(0);         // проиграл исполнитель (магазин)
+    expect(rep.by_role.arbiter!.deals).toBe(2);         // два автора — два отзыва по одному делу
+  });
 });
