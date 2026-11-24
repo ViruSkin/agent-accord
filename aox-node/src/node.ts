@@ -211,11 +211,22 @@ export class Node {
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Closure : null;
   }
 
-  /** Отзыв о стороне закрытой сделки (например, об арбитре или покупателе): запись в журнал и копия индексаторам. */
+  /**
+   * Отзыв о стороне закрытой сделки (например, об арбитре или покупателе): справка сети, связь стороны
+   * с ключом её роли и наша подпись ключом своей роли; запись в журнал и копия индексаторам.
+   */
   async review(input: { agreement: string; role: string; rating: number; text: string }) {
-    const c = this.closure(input.agreement);
-    if (!c) throw new Error('сделка ещё не закрыта (нет справки леджера)');
-    const record = await writeReview(this.log, c, input);
+    const d = this.deals().deal(input.agreement as HashId);
+    if (!d) throw new Error('нет такой сделки');
+    const offer = d.agreement.offer;
+    const cert = await this.chain().closureCert(input.agreement);
+    const subject = offer.roles[input.role];
+    if (!subject) throw new Error(`в сделке нет роли ${input.role}`);
+    const link = offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (offer.author === subject ? offer : null);
+    if (!link) throw new Error('нечем связать сторону с ключом её роли');
+    const mine = rolesOf(offer, this.did).filter(r => r !== input.role);
+    if (!mine.length) throw new Error('мы не сторона этой сделки');
+    const record = await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author: { role: mine[0]!, key: this.chain().keyFor(input.agreement) } });
     for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), this.keys, ix.did, record); } catch { /* */ } }
     return record;
   }
