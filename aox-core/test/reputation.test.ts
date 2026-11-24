@@ -1,40 +1,64 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, signRecord, signClosure, verifyClosure, verifyReview, computeReputation, RT_REVIEW, type Closure } from '../src/index.ts';
+import { generateKeyPair, signRecord, signQuote, signChainClosure, verifyClosureCert, verifyReview, computeReputation, signBytes, toB64u, concat, utf8, canonicalBytes,
+  RT_REVIEW, REVIEW_AUTHOR_DOMAIN, type ChainClosure, type ClosureCert, type KeyPair, type Did } from '../src/index.ts';
 
-const ledger = generateKeyPair(), buyer = generateKeyPair(), seller = generateKeyPair(), arbiter = generateKeyPair(), stranger = generateKeyPair();
+// сеть: 4 валидатора (нужно 3 подписи); стороны: did и одноразовые ключи сделки
+const vals = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
+const chain = generateKeyPair().did;
+const trusted = [{ chain, validators: vals.map(v => v.did) }];
+const buyer = generateKeyPair(), seller = generateKeyPair(), arbiter = generateKeyPair(), stranger = generateKeyPair();
 const H = (n: number) => ('sha256:' + String(n).padStart(64, '0')) as `sha256:${string}`;
-const closure = (n: number, extra: Partial<Closure> = {}) => signClosure(ledger, { agreement: H(n), roles: { buyer: buyer.did, seller: seller.did, arbiter: arbiter.did },
-  state: 'settled', disputed: false, ruled: false, settled_by_agreement: false, shares: { seller: 10000 }, closed_at: '2026-11-23T12:00:00Z', ...extra });
+interface Deal { cert: ClosureCert; keys: Record<string, KeyPair>; quotes: Record<string, ReturnType<typeof signQuote>> }
+function deal(n: number, extra: Partial<ChainClosure> = {}, signers = 3): Deal {
+  const keys = { buyer: generateKeyPair(), seller: generateKeyPair(), arbiter: generateKeyPair() };
+  const closure: ChainClosure = { v: 1, chain, agreement: H(n), keys: Object.fromEntries(Object.entries(keys).map(([r, k]) => [r, k.did])) as Record<string, Did>,
+    refunded: false, disputed: false, ruled: false, settled_by_agreement: false, forfeit: [], closed_at: 1, ...extra };
+  // котировки сторон с ключом сделки — подписаны ими самими
+  const quotes = { seller: signQuote(seller, { to: buyer.did, profile: 'x', request: null, terms: { deal_key: keys.seller.did }, ttlMs: 60_000 }),
+    arbiter: signQuote(arbiter, { to: buyer.did, profile: 'x', request: null, terms: { deal_key: keys.arbiter.did }, ttlMs: 60_000 }) };
+  return { cert: { closure, sigs: vals.slice(0, signers).map(v => signChainClosure(v, closure)) }, keys, quotes };
+}
 let seq = 0;
-const review = (k: typeof buyer, c: Closure, subject: string, role: string, rating: number) =>
-  signRecord(k, { seq: seq++, prev: seq > 1 ? H(999) : null, type: RT_REVIEW, body: { subject, role, agreement: c.agreement, rating, text: '…', closure: c } as never });
+function review(author: KeyPair, d: Deal, subject: Did, role: string, rating: number, o: { authorRole?: string; authorKey?: KeyPair; link?: unknown } = {}) {
+  const authorRole = o.authorRole ?? (author === seller ? 'seller' : 'buyer');
+  const key = o.authorKey ?? d.keys[authorRole]!;
+  const sig = toB64u(signBytes(key.secretKey, concat(utf8(REVIEW_AUTHOR_DOMAIN), canonicalBytes({ agreement: d.cert.closure.agreement, author: author.did, subject, role }))));
+  return signRecord(author, { seq: seq++, prev: seq > 1 ? H(999) : null, type: RT_REVIEW, body: { subject, role, agreement: d.cert.closure.agreement, rating, text: '…', closure: d.cert,
+    link: o.link ?? d.quotes[role === 'arbiter' ? 'arbiter' : 'seller'], author_proof: { role: authorRole, sig } } as never });
+}
 
 describe('отзывы и репутация', () => {
-  test('справка леджера: подпись и доверие', () => {
-    const c = closure(1);
-    expect(verifyClosure(c, [ledger.did]).ok).toBe(true);
-    expect(verifyClosure(c, [stranger.did]).ok).toBe(false);
-    expect(verifyClosure({ ...c, state: 'refunded' }).ok).toBe(false);
+  test('справка о закрытии: больше 2/3 валидаторов доверенной сети', () => {
+    expect(verifyClosureCert(deal(1).cert, trusted).ok).toBe(true);
+    expect(verifyClosureCert(deal(1, {}, 2).cert, trusted).ok).toBe(false);                 // 2 из 4 — мало
+    expect(verifyClosureCert(deal(1).cert, [{ chain, validators: [stranger.did] }]).ok).toBe(false);
+    const d = deal(1);
+    expect(verifyClosureCert({ ...d.cert, closure: { ...d.cert.closure, refunded: true } }, trusted).ok).toBe(false);   // подменили итог
   });
 
-  test('отзыв без настоящей сделки или не от стороны — не принимается', () => {
-    expect(verifyReview(review(buyer, closure(1), seller.did, 'seller', 5), [ledger.did]).ok).toBe(true);
-    expect(verifyReview(review(stranger, closure(1), seller.did, 'seller', 1), [ledger.did]).ok).toBe(false);   // не сторона
-    expect(verifyReview(review(buyer, closure(1), seller.did, 'carrier', 1), [ledger.did]).ok).toBe(false);    // не та роль
-    expect(verifyReview(review(seller, closure(1), seller.did, 'seller', 5), [ledger.did]).ok).toBe(false);    // о себе
-    const fake = signClosure(stranger, { agreement: H(5), roles: { buyer: buyer.did, seller: seller.did }, state: 'settled', disputed: false, ruled: false, settled_by_agreement: false, shares: {}, closed_at: 'x' });
-    expect(verifyReview(review(buyer, fake, seller.did, 'seller', 5), [ledger.did]).ok).toBe(false);           // справка не того леджера
+  test('отзыв без настоящей сделки, не от стороны, не о той роли — не принимается', () => {
+    const d = deal(1);
+    expect(verifyReview(review(buyer, d, seller.did, 'seller', 5), trusted).ok).toBe(true);
+    // посторонний: ключа роли у него нет
+    expect(verifyReview(review(stranger, d, seller.did, 'seller', 1, { authorRole: 'buyer', authorKey: stranger }), trusted).ok).toBe(false);
+    // не та роль: котировка магазина не связывает его с ключом арбитра
+    expect(verifyReview(review(buyer, d, seller.did, 'arbiter', 1, { link: d.quotes.seller }), trusted).ok).toBe(false);
+    // чужая котировка: магазин не связывал себя с этим ключом
+    expect(verifyReview(review(buyer, d, seller.did, 'seller', 1, { link: deal(2).quotes.seller }), trusted).ok).toBe(false);
+    expect(verifyReview(review(seller, d, seller.did, 'seller', 5), trusted).ok).toBe(false);   // о себе
+    expect(verifyReview(review(buyer, deal(5, {}, 1), seller.did, 'seller', 5), trusted).ok).toBe(false);   // справка без подписей сети
   });
 
   test('репутация: одна сделка — один голос автора (последний отзыв), доли споров и возвратов', () => {
+    const d1 = deal(1), d2 = deal(2, { disputed: true, ruled: true, forfeit: ['seller'] }), d3 = deal(3, { refunded: true });
     const rs = [
-      review(buyer, closure(1), seller.did, 'seller', 2),
-      review(buyer, closure(1), seller.did, 'seller', 4),            // пересмотрел — действует этот
-      review(buyer, closure(2, { disputed: true, ruled: true, shares: { seller: 0 } }), seller.did, 'seller', 1),
-      review(buyer, closure(3, { state: 'refunded', shares: { seller: 0 } }), seller.did, 'seller', 3),
-      review(stranger, closure(4), seller.did, 'seller', 5),          // не сторона — не считается
+      review(buyer, d1, seller.did, 'seller', 2),
+      review(buyer, d1, seller.did, 'seller', 4),            // пересмотрел — действует этот
+      review(buyer, d2, seller.did, 'seller', 1),
+      review(buyer, d3, seller.did, 'seller', 3),
+      review(stranger, deal(4), seller.did, 'seller', 5, { authorRole: 'buyer', authorKey: stranger }),   // не сторона — не считается
     ];
-    const rep = computeReputation(seller.did, rs, { trustedLedgers: [ledger.did] });
+    const rep = computeReputation(seller.did, rs, { trustedChains: trusted });
     expect(rep.reviewed_deals).toBe(3);
     expect(rep.rating).toBe(2.67);
     expect(rep.disputed).toBeCloseTo(1 / 3);
@@ -42,12 +66,8 @@ describe('отзывы и репутация', () => {
   });
 
   test('арбитр: насколько его решения в пользу исполнителя', () => {
-    const rs = [
-      review(buyer, closure(10, { disputed: true, ruled: true, shares: { seller: 10000 } }), arbiter.did, 'arbiter', 2),
-      review(seller, closure(11, { disputed: true, ruled: true, shares: { seller: 10000 } }), arbiter.did, 'arbiter', 5),
-      review(buyer, closure(12, { disputed: true, ruled: true, shares: { seller: 10000 } }), arbiter.did, 'arbiter', 1),
-    ];
-    const rep = computeReputation(arbiter.did, rs, { trustedLedgers: [ledger.did] });
+    const rs = [10, 11, 12].map((n, i) => review(i === 1 ? seller : buyer, deal(n, { disputed: true, ruled: true, forfeit: ['buyer'] }), arbiter.did, 'arbiter', 3));
+    const rep = computeReputation(arbiter.did, rs, { trustedChains: trusted });
     expect(rep.arbiter_executor_share).toBe(1);                       // всегда за исполнителя — сигнал предвзятости
   });
 });

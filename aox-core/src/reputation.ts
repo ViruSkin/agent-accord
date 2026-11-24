@@ -1,14 +1,62 @@
-// Отзывы и репутация. Отзыв — запись в журнале автора, привязанная к закрытой сделке справкой леджера.
-// Репутацию каждый считает сам. spec: 07
+// Отзывы и репутация. Отзыв — запись в журнале автора, привязанная к закрытой сделке справкой сети AOX:
+// закрытие подписано больше чем 2/3 валидаторов. Репутацию каждый считает сам. spec: 07
 import { verifyRecord, type SignedRecord } from './record.ts';
-import { verifyClosure, type Closure } from './ledger.ts';
-import { isDid, type Did } from './identity.ts';
-import type { HashId } from './canonical.ts';
+import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { canonicalBytes, type HashId, type Json } from './canonical.ts';
+import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { verifyQuote, type Quote } from './quote.ts';
+import { verifyOffer, offerId, type Offer } from './agreement.ts';
 
 export const RT_REVIEW = 'aox.review';
 export const MT_INDEXER_REVIEW = 'indexer.review';
 export const MT_INDEXER_REVIEWS = 'indexer.reviews';
 export const MT_INDEXER_REVIEW_LIST = 'indexer.review_list';
+
+// ---------- справка о закрытии сделки в сети AOX ----------
+
+/** Закрытие закрытого эскроу в сети: роли — одноразовые ключи сделки, сумм нет. */
+export interface ChainClosure {
+  v: 1;
+  /** did сети (genesis.ledger). */
+  chain: Did;
+  agreement: HashId;
+  /** Одноразовые ключи ролей сделки. */
+  keys: Record<string, Did>;
+  refunded: boolean;
+  disputed: boolean;
+  ruled: boolean;
+  settled_by_agreement: boolean;
+  /** Чьи залоги ушли на плату арбитру — проигравшие роли (из решения). */
+  forfeit: string[];
+  closed_at: number;
+}
+/** Справка: закрытие и подписи валидаторов сети. */
+export interface ClosureCert { closure: ChainClosure; sigs: { validator: Did; sig: string }[] }
+/** Сеть, которой доверяем, и её валидаторы. */
+export interface TrustedChain { chain: Did; validators: Did[] }
+
+export const CHAIN_CLOSURE_DOMAIN = 'aox/closure/v1\n';
+export const closureCertBytes = (c: ChainClosure) => concat(utf8(CHAIN_CLOSURE_DOMAIN), canonicalBytes(c as unknown as Json));
+export const signChainClosure = (keys: KeyPair, c: ChainClosure) => ({ validator: keys.did, sig: toB64u(signBytes(keys.secretKey, closureCertBytes(c))) });
+
+/** Проверка справки: больше 2/3 валидаторов доверенной сети подписали это закрытие. */
+export function verifyClosureCert(raw: unknown, trusted: TrustedChain[]): { ok: true; closure: ChainClosure } | { ok: false; errors: string[] } {
+  const x = raw as ClosureCert;
+  const c = x?.closure;
+  if (!c || c.v !== 1 || !isDid(c.chain) || typeof c.agreement !== 'string' || !c.keys || typeof c.keys !== 'object' || !Array.isArray(x.sigs)) return { ok: false, errors: ['справка: неверный формат'] };
+  const t = trusted.find(z => z.chain === c.chain);
+  if (!t) return { ok: false, errors: ['справка: сеть не из доверенных'] };
+  const bytes = closureCertBytes(c);
+  const ok = new Set<Did>();
+  for (const s of x.sigs) {
+    if (!t.validators.includes(s.validator) || ok.has(s.validator)) continue;
+    try { if (verifyBytes(s.validator, fromB64u(s.sig), bytes)) ok.add(s.validator); } catch { /* */ }
+  }
+  if (ok.size < Math.floor(2 * t.validators.length / 3) + 1) return { ok: false, errors: ['справка: мало подписей валидаторов'] };
+  return { ok: true, closure: c };
+}
+
+// ---------- отзыв ----------
 
 export interface ReviewBody {
   subject: Did;
@@ -18,28 +66,61 @@ export interface ReviewBody {
   /** Оценка 1–5. */
   rating: number;
   text: string;
-  closure: Closure;
+  closure: ClosureCert;
+  /**
+   * Чем тот, о ком отзыв, сам связал себя с ключом своей роли: его котировка с ключом сделки
+   * (deal_key) или его предложение (payment.keys). Подписано им самим.
+   */
+  link: Quote | Offer;
+  /** Автор был стороной сделки: подпись ключом своей роли в этой сделке. */
+  author_proof: { role: string; sig: string };
+}
+
+export const REVIEW_AUTHOR_DOMAIN = 'aox/review-author/v1\n';
+const authorBytes = (o: { agreement: string; author: Did; subject: Did; role: string }) => concat(utf8(REVIEW_AUTHOR_DOMAIN), canonicalBytes({ agreement: o.agreement, author: o.author, subject: o.subject, role: o.role }));
+
+/** Ключ роли из связи: котировка (deal_key) или предложение (payment.keys[роль]). null — связь не годится. */
+function linkedKey(link: unknown, subject: Did, role: string, agreement: string): Did | null {
+  const l = link as Record<string, unknown> | null;
+  if (!l || typeof l !== 'object') return null;
+  if ('issuer' in l) {
+    const v = verifyQuote(l);
+    if (!v.ok || v.quote.issuer !== subject) return null;
+    const k = (v.quote.terms as { deal_key?: unknown } | null)?.deal_key;
+    return isDid(k) ? k : null;
+  }
+  const v = verifyOffer(l);
+  if (!v.ok || v.offer.author !== subject || offerId(v.offer) !== agreement) return null;
+  const k = ((v.offer.terms as { payment?: { keys?: Record<string, unknown> } } | null)?.payment?.keys ?? {})[role];
+  return isDid(k) ? k : null;
 }
 
 /**
- * Проверка отзыва: подпись автора; справка подписана доверенным леджером и о той же сделке;
- * тот, о ком отзыв, был в этой роли; автор — тоже сторона этой сделки и не сам о себе.
+ * Проверка отзыва: подпись автора; справка подписана валидаторами доверенной сети и о той же сделке;
+ * тот, о ком отзыв, сам связал себя с ключом этой роли; автор — сторона этой сделки (подпись ключом
+ * своей роли) и не сам о себе.
  */
-export function verifyReview(r: unknown, trustedLedgers?: Did[]): { ok: true; review: SignedRecord; body: ReviewBody } | { ok: false; errors: string[] } {
+export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: true; review: SignedRecord; body: ReviewBody; closure: ChainClosure } | { ok: false; errors: string[] } {
   const v = verifyRecord(r);
   if (!v.ok) return v;
   const rec = r as SignedRecord;
   if (rec.type !== RT_REVIEW) return { ok: false, errors: ['не отзыв'] };
   const b = rec.body as unknown as ReviewBody;
-  if (!b || !isDid(b.subject) || typeof b.role !== 'string' || typeof b.agreement !== 'string' || !Number.isSafeInteger(b.rating) || b.rating < 1 || b.rating > 5 || typeof b.text !== 'string')
-    return { ok: false, errors: ['отзыв: { subject, role, agreement, rating 1–5, text, closure }'] };
-  const c = verifyClosure(b.closure, trustedLedgers);
+  if (!b || !isDid(b.subject) || typeof b.role !== 'string' || typeof b.agreement !== 'string' || !Number.isSafeInteger(b.rating) || b.rating < 1 || b.rating > 5 || typeof b.text !== 'string' || !b.author_proof)
+    return { ok: false, errors: ['отзыв: { subject, role, agreement, rating 1–5, text, closure, link, author_proof }'] };
+  const c = verifyClosureCert(b.closure, trusted);
   if (!c.ok) return c;
-  if (c.closure.agreement !== b.agreement) return { ok: false, errors: ['справка о другой сделке'] };
-  if (c.closure.roles[b.role] !== b.subject) return { ok: false, errors: ['в этой сделке он был не в этой роли'] };
-  if (!Object.values(c.closure.roles).includes(rec.author)) return { ok: false, errors: ['автор отзыва не был стороной сделки'] };
+  const cl = c.closure;
+  if (cl.agreement !== b.agreement) return { ok: false, errors: ['справка о другой сделке'] };
+  const key = linkedKey(b.link, b.subject, b.role, b.agreement);
+  if (!key || cl.keys[b.role] !== key) return { ok: false, errors: ['в этой сделке он был не в этой роли'] };
   if (rec.author === b.subject) return { ok: false, errors: ['отзыв о себе'] };
-  return { ok: true, review: rec, body: b };
+  const ak = cl.keys[b.author_proof.role];
+  let sig: Uint8Array;
+  try { sig = fromB64u(b.author_proof.sig); } catch { return { ok: false, errors: ['автор: подпись'] }; }
+  if (!ak || ak === key || !verifyBytes(ak, sig, authorBytes({ agreement: b.agreement, author: rec.author, subject: b.subject, role: b.role })))
+    return { ok: false, errors: ['автор отзыва не был стороной сделки'] };
+  return { ok: true, review: rec, body: b, closure: cl };
 }
 
 export interface Reputation {
@@ -51,29 +132,29 @@ export interface Reputation {
   disputed: number;
   refunded: number;
   ruled: number;
-  /** Для арбитра: средняя доля, присуждённая исполнителям (продавцу/перевозчику) в делах с решением. 1 — всегда за исполнителя, 0 — всегда за покупателя. */
+  /** Для арбитра: доля дел с решением, где не проиграл ни один исполнитель (продавец/перевозчик). 1 — всегда за исполнителя, 0 — всегда против. */
   arbiter_executor_share: number | null;
   by_role: Record<string, { deals: number; rating: number }>;
 }
 
 /**
  * Репутация по отзывам — расчёт по умолчанию. Агент вправе считать по-своему (своя формула,
- * свои веса, свои доверенные леджеры): протокол задаёт формат отзывов, а не формулу.
+ * свои веса, свои доверенные сети): протокол задаёт формат отзывов, а не формулу.
  */
-export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedLedgers?: Did[]; executorRoles?: string[] } = {}): Reputation {
-  const latest = new Map<string, { rec: SignedRecord; body: ReviewBody }>();
+export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[] } = {}): Reputation {
+  const latest = new Map<string, { rec: SignedRecord; body: ReviewBody; closure: ChainClosure }>();
   for (const r of reviews) {
-    const v = verifyReview(r, opts.trustedLedgers);
+    const v = verifyReview(r, opts.trustedChains ?? []);
     if (!v.ok || v.body.subject !== subject) continue;
     const key = `${v.review.author} ${v.body.agreement}`;
     const prev = latest.get(key);
-    if (!prev || prev.rec.seq < v.review.seq) latest.set(key, { rec: v.review, body: v.body });
+    if (!prev || prev.rec.seq < v.review.seq) latest.set(key, { rec: v.review, body: v.body, closure: v.closure });
   }
   const list = [...latest.values()];
-  const deals = new Map<string, Closure>();
-  for (const x of list) deals.set(x.body.agreement, x.body.closure);
+  const deals = new Map<string, { c: ChainClosure; role: string }>();
+  for (const x of list) deals.set(x.body.agreement, { c: x.closure, role: x.body.role });
   const closures = [...deals.values()];
-  const share = (pred: (c: Closure) => boolean) => closures.length ? closures.filter(pred).length / closures.length : 0;
+  const share = (pred: (c: ChainClosure) => boolean) => closures.length ? closures.filter(x => pred(x.c)).length / closures.length : 0;
   const by_role: Reputation['by_role'] = {};
   for (const x of list) {
     const e = by_role[x.body.role] ?? { deals: 0, rating: 0 };
@@ -81,14 +162,14 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
     by_role[x.body.role] = e;
   }
   const exec = opts.executorRoles ?? ['seller', 'carrier'];
-  const ruledAsArbiter = closures.filter(c => c.ruled && c.roles.arbiter === subject);
-  const execShares = ruledAsArbiter.flatMap(c => exec.filter(r => r in c.shares).map(r => c.shares[r]! / 10_000));
+  const asArbiter = closures.filter(x => x.c.ruled && x.role === 'arbiter');
+  const execWins: number[] = asArbiter.map(x => (x.c.forfeit.some(r => exec.includes(r)) ? 0 : 1));
   return {
     subject,
     reviewed_deals: closures.length,
     rating: list.length ? Math.round(list.reduce((s, x) => s + x.body.rating, 0) / list.length * 100) / 100 : null,
-    disputed: share(c => c.disputed), refunded: share(c => c.state === 'refunded'), ruled: share(c => c.ruled),
-    arbiter_executor_share: execShares.length ? Math.round(execShares.reduce((s, x) => s + x, 0) / execShares.length * 100) / 100 : null,
+    disputed: share(c => c.disputed), refunded: share(c => c.refunded), ruled: share(c => c.ruled),
+    arbiter_executor_share: execWins.length ? Math.round(execWins.reduce((s, x) => s + x, 0) / execWins.length * 100) / 100 : null,
     by_role,
   };
 }
@@ -96,19 +177,17 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
 // ---------- публикация и получение отзывов ----------
 import { request } from './http.ts';
 import { createEnvelope, type Channel } from './envelope.ts';
-import type { KeyPair } from './identity.ts';
 import type { Log } from './log.ts';
-import type { Json } from './canonical.ts';
 
-/** Написать отзыв в свой журнал. Справка — та, что леджер прислал при закрытии сделки. */
-export async function writeReview(log: Log, closure: Closure, input: { role: string; rating: number; text: string }): Promise<SignedRecord> {
-  const subject = closure.roles[input.role];
-  if (!subject) throw new Error(`в сделке нет роли ${input.role}`);
-  const body = { subject, role: input.role, agreement: closure.agreement, rating: input.rating, text: input.text, closure } as unknown as Json;
-  const rec = await log.append({ type: RT_REVIEW, body });
-  const v = verifyReview(rec);
-  if (!v.ok) throw new Error(v.errors.join('; '));
-  return rec;
+/**
+ * Написать отзыв в свой журнал. cert — справка сети о закрытии; link — то, чем тот, о ком отзыв,
+ * связал себя с ключом роли (его котировка или предложение); authorKey — наш ключ нашей роли в сделке.
+ */
+export async function writeReview(log: Log, input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer; author: { role: string; key: KeyPair } }): Promise<SignedRecord> {
+  const agreement = input.cert.closure.agreement;
+  const sig = toB64u(signBytes(input.author.key.secretKey, authorBytes({ agreement, author: log.author, subject: input.subject, role: input.role })));
+  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link: input.link, author_proof: { role: input.author.role, sig } } as unknown as Json;
+  return log.append({ type: RT_REVIEW, body });
 }
 
 /** Отправить копию отзыва индексатору (оригинал — в журнале автора). */
