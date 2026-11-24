@@ -9,7 +9,7 @@ import {
   type LogHead, type Receipt, type CredentialKind, type Channel,
   queryErrors, matchRecord, authorDistance, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
-  verifyReview, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
+  verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
 } from 'aox-core';
 
 export interface IndexerConfig {
@@ -20,7 +20,8 @@ export interface IndexerConfig {
   /** Утверждения, которые участник обязан раскрыть при регистрации. */
   required_claims: string[];
   /** Леджеры, чьим справкам о закрытии индексатор доверяет при приёме отзывов. */
-  ledgers?: Did[];
+  /** Сети AOX, чьим справкам о закрытии доверяем (для отзывов): did сети и её валидаторы. */
+  chains?: TrustedChain[];
 }
 
 export const DEFAULT_CONFIG: IndexerConfig = { accreditors: {}, require_credential: 'organization', required_claims: ['organization'] };
@@ -311,7 +312,7 @@ export class Indexer {
 
   /** Принять копию отзыва: подпись автора, справка доверенного леджера, автор — сторона сделки. */
   acceptReview(from: Did, record: unknown): { accepted: true } {
-    const v = verifyReview(record, this.config.ledgers ?? []);
+    const v = verifyReview(record, this.config.chains ?? []);
     if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
     if (v.review.author !== from) throw new AoxError('forbidden', 'копию отзыва присылает его автор');
     const p = join(Indexer.paths(this.dir).reviews, `${fileOf(v.body.subject)}.jsonl`);
