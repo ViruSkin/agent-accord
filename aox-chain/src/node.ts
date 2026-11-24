@@ -9,10 +9,21 @@ import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, ty
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { verify as verifyProof, type PublicInputs } from './zk.ts';
+import { verifyWith, transferPublic, lockPublic, claimPublic, type PublicInputs, type LockInputs, type ClaimInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
-const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem']);
+const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.claim']);
+
+/** Какая схема и какие открытые значения у закрытой операции. */
+function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim'; list: string[]; proof: string } | null {
+  const b = tx.body as { proof?: unknown; inputs?: unknown };
+  if (typeof b?.proof !== 'string' || !b.inputs || typeof b.inputs !== 'object') return null;
+  try {
+    if (tx.type === 'shield.escrow.open') return { circuit: 'lock', list: lockPublic(b.inputs as LockInputs), proof: b.proof };
+    if (tx.type === 'shield.escrow.claim') return { circuit: 'claim', list: claimPublic(b.inputs as ClaimInputs), proof: b.proof };
+    return { circuit: 'transfer', list: transferPublic(b.inputs as PublicInputs), proof: b.proof };
+  } catch { return null; }
+}
 
 export interface Peer { did: Did; url: string }
 type P2P = ConsensusMsg
@@ -118,8 +129,8 @@ export class ChainNode {
       if (!SHIELDED.has(tx.type)) return;
       const id = txId(tx);
       if (this.verified.has(id)) return;
-      const b = tx.body as { proof?: unknown; inputs?: PublicInputs };
-      if (typeof b?.proof === 'string' && b.inputs && await verifyProof(b.proof, b.inputs)) this.verified.add(id);
+      const p = proofOf(tx);
+      if (p && p.list.every(x => typeof x === 'string' && /^0x[0-9a-f]{64}$/.test(x)) && await verifyWith(p.circuit, p.proof, p.list)) this.verified.add(id);
     }));
   }
 

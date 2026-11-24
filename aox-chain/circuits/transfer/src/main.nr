@@ -11,6 +11,8 @@ global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;
 global TAG_OWNER: Field = 4;
+global TAG_LINE: Field = 5;
+global TAG_AMOUNT: Field = 6;
 
 /// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
@@ -34,6 +36,10 @@ fn root_of(leaf: Field, index: Field, path: [Field; D]) -> Field {
     cur
 }
 
+fn note(value: u64, asset: Field, owner: Field, rho: Field) -> Field {
+    hash([value as Field, asset, owner, rho], TAG_NOTE)
+}
+
 fn main(
     sk: Field,
     asset: Field,
@@ -55,7 +61,7 @@ fn main(
     let owner = hash([sk], TAG_OWNER);
     let mut total_in: Field = pub_in as Field;
     for i in 0..2 {
-        let c = hash([in_value[i] as Field, asset, owner, in_rho[i]], TAG_NOTE);
+        let c = note(in_value[i], asset, owner, in_rho[i]);
         if in_value[i] != 0 {
             assert(root_of(c, in_index[i], in_path[i]) == root);
         }
@@ -64,7 +70,7 @@ fn main(
     }
     let mut total_out: Field = pub_out as Field;
     for j in 0..2 {
-        assert(hash([out_value[j] as Field, asset, out_owner[j], out_rho[j]], TAG_NOTE) == cm[j]);
+        assert(note(out_value[j], asset, out_owner[j], out_rho[j]) == cm[j]);
         total_out += out_value[j] as Field;
     }
     assert(total_in == total_out);

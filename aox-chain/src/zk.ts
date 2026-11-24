@@ -10,7 +10,7 @@ export const CRS_PATH = new URL('../crs', import.meta.url).pathname;
 export const DEPTH = 20;
 // модуль поля BN254 (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -76,39 +76,54 @@ export function merklePath(leaves: bigint[], index: number): { path: bigint[]; r
   return { path, root: level[0] ?? ZEROS[DEPTH]! };
 }
 
-// ---------- доказательства ----------
-export interface PublicInputs { root: string; nf: [string, string]; cm: [string, string]; pub_in: number; pub_out: number; asset: string; binding: string }
+/** Строка закрытого эскроу: сумма, валюта, сделка, номер, получатель, плательщик, случайное. */
+export const lineCommitment = (cap: bigint, asset: bigint, escrow: bigint, index: number, recipient: bigint, payer: bigint, blind: bigint) =>
+  hash([cap, asset, escrow, BigInt(index), recipient, payer, blind], TAG.LINE);
+/** Скрытая сумма в факте (например, фактическая сумма сборки или доля в решении арбитра). */
+export const amountCommitment = (value: bigint, blind: bigint) => hash([value, blind], TAG.AMOUNT);
+/** Сделка как поле. */
+export const escrowField = (id: string) => fieldOf(enc.encode(id));
+export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
-const circuit = JSON.parse(readFileSync(new URL('../circuits/transfer/target/transfer.json', import.meta.url), 'utf8')) as CompiledCircuit;
+// ---------- доказательства ----------
+export type CircuitName = 'transfer' | 'lock' | 'claim';
+export interface PublicInputs { root: string; nf: [string, string]; cm: [string, string]; pub_in: number; pub_out: number; asset: string; binding: string }
+export interface LockInputs { root: string; nf: [string, string]; cm_change: string; line_cm: [string, string, string, string]; escrow: string }
+export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
+
+const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim') };
 let api: Promise<Barretenberg> | null = null;
-let backend: Promise<UltraHonkBackend> | null = null;
+const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // с нулевым разглашением
 
-function getBackend(): Promise<UltraHonkBackend> {
+function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
   api ??= Barretenberg.new({ backend: BackendType.Wasm, crsPath: CRS_PATH, threads: 4 });
-  backend ??= api.then(a => new UltraHonkBackend(circuit.bytecode, a));
-  return backend;
+  let b = backends.get(n);
+  if (!b) { b = api.then(a => new UltraHonkBackend(circuits[n].bytecode, a)); backends.set(n, b); }
+  return b;
 }
 
-const publicList = (p: PublicInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, p.binding];
+export const transferPublic = (p: PublicInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, p.binding];
+export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow];
+export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 
 /** Построить доказательство (у кошелька). */
-export async function prove(witnessInputs: Record<string, unknown>, pub: PublicInputs): Promise<string> {
-  const noir = new Noir(circuit);
+export async function proveWith(n: CircuitName, witnessInputs: Record<string, unknown>, publicList: string[]): Promise<string> {
+  const noir = new Noir(circuits[n]);
   const { witness } = await noir.execute(witnessInputs as never);
-  const b = await getBackend();
-  const p = await b.generateProof(witness, OPTS);
-  const want = publicList(pub);
-  if (p.publicInputs.length !== want.length || p.publicInputs.some((x, i) => BigInt(x) !== BigInt(want[i]!))) throw new Error('открытые значения доказательства не совпали');
+  const p = await (await getBackend(n)).generateProof(witness, OPTS);
+  if (p.publicInputs.length !== publicList.length || p.publicInputs.some((x, i) => BigInt(x) !== BigInt(publicList[i]!))) throw new Error('открытые значения доказательства не совпали');
   return toB64u(p.proof);
 }
 
 /** Проверить доказательство (у узла сети). */
-export async function verify(proof: string, pub: PublicInputs): Promise<boolean> {
-  try {
-    const b = await getBackend();
-    return await b.verifyProof({ proof: fromB64u(proof), publicInputs: publicList(pub) }, OPTS);
-  } catch { return false; }
+export async function verifyWith(n: CircuitName, proof: string, publicList: string[]): Promise<boolean> {
+  try { return await (await getBackend(n)).verifyProof({ proof: fromB64u(proof), publicInputs: publicList }, OPTS); }
+  catch { return false; }
 }
 
-export async function shutdownZk() { if (api) { const a = await api; await a.destroy(); api = null; backend = null; } }
+export const prove = (w: Record<string, unknown>, pub: PublicInputs) => proveWith('transfer', w, transferPublic(pub));
+export const verify = (proof: string, pub: PublicInputs) => verifyWith('transfer', proof, transferPublic(pub));
+
+export async function shutdownZk() { if (api) { const a = await api; await a.destroy(); api = null; backends.clear(); } }

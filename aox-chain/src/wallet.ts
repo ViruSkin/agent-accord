@@ -1,13 +1,23 @@
 // Закрытый кошелёк: записи, доказательства, переводы без раскрытия сумм и сторон. ADR 0009 п. 18
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concat, utf8, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
-import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, unhex, ZEROS, type PublicInputs } from './zk.ts';
+import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, type PublicInputs, type LockInputs, type ClaimInputs } from './zk.ts';
+import type { PlanPublic } from './state.ts';
 import { decryptNote, encryptNote, type NoteCipher } from './notes.ts';
 import type { ChainClient, TxResult } from './client.ts';
 import type { TxType } from './tx.ts';
 
 /** Закрытый адрес: did (для шифрования записи) и владелец записи (поле). Передаётся плательщику напрямую. */
 export interface ShieldedAddress { did: Did; owner: string }
+
+/** Открытие строки закрытого эскроу: его плательщик передаёт получателю (запечатанным в соглашении). */
+export interface LineOpening { escrow: string; index: number; cap: number; currency: string; blind: string; recipient: ShieldedAddress; payer: ShieldedAddress }
+
+/** Скрытая сумма для факта (amount_from): в факт кладётся cm, открытие — сторонам сделки. */
+export function commitAmount(value: number): { cm: string; value: number; blind: string } {
+  const blind = fieldOf(crypto.getRandomValues(new Uint8Array(32)));
+  return { cm: hex(amountCommitment(BigInt(value), blind)), value, blind: hex(blind) };
+}
 
 export interface OwnNote { value: number; currency: string; rho: bigint; cm: bigint; index: number; nf: string; spent: boolean }
 
@@ -157,6 +167,65 @@ export class Wallet {
   async mintTo(to: ShieldedAddress, amount: number, currency: string): Promise<TxResult> {
     const tx = await this.build({ inputs: [], outs: [{ to, value: amount }], currency, pubIn: amount, pubOut: 0, pubAsset: assetField(currency), binding: 0n });
     return this.submit('shield.mint', { ...tx, currency, amount }, []);
+  }
+
+  // ---------- закрытое эскроу ----------
+  /**
+   * Заблокировать деньги в закрытое эскроу. Подписывает операцию одноразовый ключ плательщика
+   * (client подключён с ним). Возвращает открытия строк — их получают получатели.
+   */
+  async lockEscrow(client: ChainClient, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[] }): Promise<TxResult & { openings: LineOpening[] }> {
+    if (o.lines.length !== o.plan.payouts.length || o.lines.length > 4) throw new Error('строк столько же, сколько выплат, не больше 4');
+    const total = o.lines.reduce((s, l) => s + l.cap, 0);
+    const ins = [...(await this.pick(total, o.currency))];
+    const asset = assetField(o.currency), esc = escrowField(o.escrow);
+    while (ins.length < 2) ins.push({ value: 0, currency: o.currency, rho: rand(), cm: 0n, index: 0, nf: '', spent: false });
+    const root = this.leaves.length ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
+    const inData = ins.map(n => { const cm = noteCommitment(BigInt(n.value), asset, this.owner, n.rho); return { cm, nf: nullifierOf(this.sk, cm), path: n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH), index: n.value ? n.index : 0 }; });
+    const change = ins.reduce((s, n) => s + n.value, 0) - total, changeRho = rand();
+    const lines = [...o.lines]; while (lines.length < 4) lines.push({ cap: 0, to: this.address });
+    const blinds = lines.map(() => rand());
+    const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, i, unhex(l.to.owner), this.owner, blinds[i]!));
+    const pub: LockInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm_change: hex(noteCommitment(BigInt(change), asset, this.owner, changeRho)),
+      line_cm: lineCm.map(hex) as LockInputs['line_cm'], escrow: hex(esc) };
+    const proof = await proveWith('lock', {
+      sk: hex(this.sk), asset: hex(asset), in_value: ins.map(n => String(n.value)), in_rho: ins.map(n => hex(n.rho)), in_index: inData.map(d => String(d.index)), in_path: inData.map(d => d.path.map(hex)),
+      change_value: String(change), change_rho: hex(changeRho), line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex),
+      root: pub.root, nf: pub.nf, cm_change: pub.cm_change, line_cm: pub.line_cm, escrow: pub.escrow,
+    }, lockPublic(pub));
+    const notes = [await encryptNote({ value: change, currency: o.currency, rho: hex(changeRho), owner: hex(this.owner) }, this.keys.did)];
+    const r = await client.send('shield.escrow.open', { escrow: o.escrow, plan: o.plan, keys: o.keys, proof, inputs: pub, notes } as unknown as Json);
+    if (r.ok) await this.until(() => ins.filter(n => n.value).every(n => this.spent.has(n.nf)));
+    const openings = o.lines.map((l, i) => ({ escrow: o.escrow, index: i, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address }));
+    return { ...r, openings };
+  }
+
+  /** Получатель проверяет до отгрузки: открытие сходится со строкой в сети — деньги действительно заблокированы для него. */
+  static checkOpening(op: LineOpening, lineCm: string): boolean {
+    return hex(lineCommitment(BigInt(op.cap), assetField(op.currency), escrowField(op.escrow), op.index, unhex(op.recipient.owner), unhex(op.payer.owner), unhex(op.blind))) === lineCm;
+  }
+
+  /**
+   * Забрать строку: выплата (mode 0) — получателю, остаток плательщику; возврат (mode 1) — всё плательщику.
+   * Забрать может тот, у кого открытие строки; кому уйдут деньги, зашито в строке.
+   */
+  static async claimLine(client: ChainClient, o: { opening: LineOpening; lineCm: string; mode: 0 | 1; src?: { value: number; blind: string } }): Promise<TxResult> {
+    const op = o.opening, asset = assetField(op.currency);
+    let pay = op.cap;
+    if (o.mode === 0 && o.src) pay = Math.min(op.cap, o.src.value);
+    if (o.mode === 1) pay = 0;
+    const rest = op.cap - pay, rhoPay = rand(), rhoRest = rand();
+    const srcCm = o.mode === 0 && o.src ? hex(amountCommitment(BigInt(o.src.value), unhex(o.src.blind))) : hex(0n);
+    const pub: ClaimInputs = { escrow: hex(escrowField(op.escrow)), index: op.index, line_cm: o.lineCm, mode: o.mode, src_cm: srcCm,
+      cm_pay: hex(noteCommitment(BigInt(pay), asset, unhex(op.recipient.owner), rhoPay)), cm_rest: hex(noteCommitment(BigInt(rest), asset, unhex(op.payer.owner), rhoRest)) };
+    const proof = await proveWith('claim', {
+      cap: String(op.cap), asset: hex(asset), recipient: op.recipient.owner, payer: op.payer.owner, blind: op.blind,
+      src_value: String(o.mode === 0 && o.src ? o.src.value : 0), src_blind: o.mode === 0 && o.src ? o.src.blind : hex(0n), rho_pay: hex(rhoPay), rho_rest: hex(rhoRest),
+      escrow: pub.escrow, index: String(op.index), line_cm: pub.line_cm, mode: String(o.mode), src_cm: pub.src_cm, cm_pay: pub.cm_pay, cm_rest: pub.cm_rest,
+    }, claimPublic(pub));
+    const notes = [await encryptNote({ value: pay, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
+      await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
+    return client.send('shield.escrow.claim', { escrow: op.escrow, proof, inputs: pub, notes } as unknown as Json);
   }
 
   /** Дождаться, пока на закрытом счёте будет не меньше суммы (по событиям сети). */
