@@ -125,6 +125,12 @@ export class Wallet {
 
   /** Записи, занятые идущими операциями: их не берут другие операции, пока сеть не ответила. */
   private reserved = new Set<string>();
+  /** Закрытый баланс по всем валютам. */
+  balances(): Record<string, number> {
+    const b: Record<string, number> = {};
+    for (const n of this.notes.values()) if (!n.spent) b[n.currency] = (b[n.currency] ?? 0) + n.value;
+    return b;
+  }
   unspent(currency: string): OwnNote[] { return [...this.notes.values()].filter(n => !n.spent && !this.reserved.has(n.nf) && n.currency === currency).sort((a, b) => b.value - a.value); }
   /** Занять записи на время операции; освободить — после её итога (потраченные уйдут сами). */
   private async withReserved<T>(notes: OwnNote[], fn: () => Promise<T>): Promise<T> {
