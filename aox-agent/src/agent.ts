@@ -9,6 +9,7 @@ import {
   type IndexerSchema, type Channel, type Credential, type Disclosure,
 } from 'aox-core';
 
+import { Party, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 
 export interface IndexerEntry { did: Did; url: string; schemas: IndexerSchema[]; added_at: string }
@@ -36,6 +37,8 @@ export type ChannelFactory = (url: string) => Channel;
 const fileOf = (did: Did) => did.slice('did:key:'.length);
 
 export class Agent {
+  /** Сторона в сети AOX: закрытый кошелёк, ключи сделок, свои строки эскроу. */
+  party: Party | null = null;
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
@@ -50,8 +53,22 @@ export class Agent {
   }
   get did(): Did { return this.keys.did; }
 
-  /** Сделки: котировки и соглашения. Справки о закрытии сохраняются сами (для отзывов). */
-  get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, c => this.saveClosure(c)); }
+  /** Сделки: котировки, соглашения, оплата через сеть. */
+  get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, this.party); }
+
+  /** Подключиться к сети AOX. Справки о закрытии сделок сохраняются сами (для отзывов). */
+  async connectChain(o: { url: string; chain: string }): Promise<Party> {
+    if (this.party) return this.party;
+    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain });
+    this.party = p;
+    p.on(e => { if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure); });
+    return p;
+  }
+  /** Закрытый адрес для выплат и возвратов. */
+  payTo(): ShieldedAddress { if (!this.party) throw new Error('агент не подключён к сети AOX'); return this.party.address; }
+  /** Одноразовый ключ сделки по ссылке. */
+  dealKey(ref: string): Did { if (!this.party) throw new Error('агент не подключён к сети AOX'); return this.party.dealKey(ref).did; }
+  disconnectChain() { this.party?.close(); this.party = null; }
 
   // ---------- отзывы и репутация ----------
 

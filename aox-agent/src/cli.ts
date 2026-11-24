@@ -18,14 +18,13 @@ const HELP = `aox-agent — агент человека
   credential-wait                               дождаться решения верификатора (паспорт придёт сам)
 
   deals                                         соглашения
-  fund <id>                                     заблокировать оплату по соглашению
-  fact <id> <событие> [--payload <json>]        сообщить факт (например, received или disputed)
-  watch                                         показывать изменения оплаты и факты по сделкам сразу (Ctrl+C — выход)
+  fact <id> <событие> [--payload <json>] --chain <url> --chain-id <сеть>   факт в сеть (например, received или disputed)
+  watch --chain <url> --chain-id <сеть>         события сделок в сети сразу (Ctrl+C — выход)
 `;
 
 const { values: o, positionals: [cmd, arg, arg2] } = parseArgs({
   allowPositionals: true,
-  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, payload: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, payload: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 const pair = (s: string): [Did, string] => { const i = s.indexOf('='); if (i < 0) throw new Error('ожидается <did>=<url>'); return [s.slice(0, i) as Did, s.slice(i + 1)]; };
@@ -61,14 +60,20 @@ try {
     case 'credential-apply': { const [d, u] = pair(need(o.verifier, '--verifier')); const s = await (await Agent.open(dir)).applyCredential(d, u, JSON.parse(readFileSync(need(o.claims, '--claims'), 'utf8')) as Record<string, Json>); console.log(`заявка подана: ${s.application_id}`); break; }
     case 'credential-wait': console.log('жду решения верификатора…'); console.log(`статус: ${(await (await Agent.open(dir)).awaitCredential()).status}`); break;
     case 'deals': for (const d of (await Agent.open(dir)).deals.agreements()) console.log(`${d.id}  ${d.agreement.offer.profile}  стороны: ${Object.keys(d.agreement.offer.roles).join(', ')}`); break;
-    case 'fund': { const e = await (await Agent.open(dir)).deals.fund(need(arg, 'id') as never); console.log(`заблокировано ${e.locked} ${e.currency}, состояние ${e.state}`); break; }
-    case 'fact': { const e = await (await Agent.open(dir)).deals.fact(need(arg, 'id') as never, need(arg2, 'событие'), o.payload ? JSON.parse(o.payload) as Json : null); console.log(`оплата: ${e.state}`); break; }
+    case 'fact': {
+      const a = await Agent.open(dir);
+      await a.connectChain({ url: need(o.chain, '--chain <url узла сети>'), chain: need(o['chain-id'], '--chain-id <имя сети>') });
+      const r = await a.deals.fact(need(arg, 'id') as never, need(arg2, 'событие'), o.payload ? JSON.parse(o.payload) as Record<string, Json> : {});
+      a.disconnectChain();
+      console.log(r.ok ? `факт в блоке ${r.height}` : `отказ: ${r.error}`);
+      break;
+    }
     case 'watch': {
       const a = await Agent.open(dir);
-      await a.deals.watch(u => {
-        const c = u.change;
-        const what = c.kind === 'fact' ? `факт «${c.fact.event}» от ${c.fact.role}` : c.kind === 'payout' ? `выплата ${c.role}: ${c.amount}` : c.kind === 'refund' ? `возврат: ${c.amount}` : c.kind === 'closed' ? `закрыто: ${c.state}` : c.kind;
-        console.log(`${new Date().toISOString()}  ${u.escrow?.id ?? ''}  ${what}`);
+      await a.connectChain({ url: need(o.chain, '--chain <url узла сети>'), chain: need(o['chain-id'], '--chain-id <имя сети>') });
+      a.deals.watch(e => {
+        const what = e.kind === 'fact' ? `факт «${String((e.change.fact as { event?: string } | null)?.event)}»` : e.kind === 'line' ? `строка: ${e.line?.opening?.cap ?? '?'}` : e.kind;
+        console.log(`${new Date().toISOString()}  ${e.escrow}  ${what}`);
       });
       console.log('слежу за сделками…');
       break;
