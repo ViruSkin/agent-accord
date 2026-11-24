@@ -16,7 +16,7 @@ const HELP = `aox-accreditor — аккредитор AOX (концепт: од�
   reject <id> --reason <текст>      отклонить заявку
   revoke <did> --reason <текст> [--since <RFC 3339>] [--slash]   отозвать аккредитацию (верификатора или арбитра) с даты;
                                     --slash — изъять депозит арбитра
-  arbiters --ledger <did>=<url> --min-stake <сумма> [--currency RUB]   принимать заявки арбитров с депозитом в этом леджере
+  arbiters --chain <did сети>=<url узла> --chain-id <имя> --min-stake <сумма> [--currency THB]   принимать заявки арбитров с депозитом в сети AOX
   log                               показать журнал
 `;
 
@@ -24,7 +24,7 @@ const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' },
-    days: { type: 'string' }, slash: { type: 'boolean' }, ledger: { type: 'string' }, 'min-stake': { type: 'string' }, currency: { type: 'string' }, kinds: { type: 'string' }, reason: { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    days: { type: 'string' }, slash: { type: 'boolean' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, 'min-stake': { type: 'string' }, currency: { type: 'string' }, kinds: { type: 'string' }, reason: { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
@@ -62,8 +62,8 @@ try {
       break;
     }
     case 'arbiters': {
-      const l = need(o.ledger, '--ledger <did>=<url>');
-      (await Accreditor.open(dir)).setConfig({ ledger: { did: l.slice(0, l.indexOf('=')) as Did, url: l.slice(l.indexOf('=') + 1) }, arbiter_min_stake: { amount: Number(need(o['min-stake'], '--min-stake')), currency: o.currency ?? 'RUB' } });
+      const l = need(o.chain, '--chain <did сети>=<url узла>');
+      (await Accreditor.open(dir)).setConfig({ chain: { did: l.slice(0, l.indexOf('=')) as Did, url: l.slice(l.indexOf('=') + 1), chain: need(o['chain-id'], '--chain-id') }, arbiter_min_stake: { amount: Number(need(o['min-stake'], '--min-stake')), currency: o.currency ?? 'THB' } });
       console.log('сохранено');
       break;
     }

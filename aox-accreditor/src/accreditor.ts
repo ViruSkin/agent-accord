@@ -2,9 +2,9 @@
 // как решать — правила конкретного аккредитора (AccreditorPolicy, примеры в examples/). spec: 09, 06
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ChainClient } from '../../aox-chain/src/index.ts';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, RT, MT_LOG_GET, isDid, recordId, toB64u,
-  verifyStake, resolveStake, HttpChannel, type StakeReceipt,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'aox-core';
 
@@ -22,8 +22,8 @@ export interface Application {
   role: ApplicantRole;
   /** did заявителя (для совместимости поле называется verifier). */
   verifier: Did;
-  /** Для арбитра: расписка леджера о депозите в пользу аккредитора. */
-  stake: StakeReceipt | null;
+  /** Для арбитра: депозит-гарантия в сети AOX в пользу аккредитора (id операции stake.lock). */
+  stake: StakeRef | null;
   name: string;
   kinds: CredentialKind[];
   contact: string | null;
@@ -36,6 +36,9 @@ export interface Application {
 }
 
 const KINDS: CredentialKind[] = ['person', 'organization'];
+
+/** Депозит-гарантия в сети AOX: в какой сети и какой операцией заблокирован. Сумму аккредитор видит сам по подписке. */
+export interface StakeRef { chain: Did; id: string; amount: number; currency: string }
 
 /** Решение по заявке: аккредитовать сразу (на days дней), отказать или оставить оператору. */
 export type Decision = 'manual' | { approve: true; days?: number } | { reject: string };
@@ -76,10 +79,33 @@ export class Accreditor {
 
   get did(): Did { return this.keys.did; }
 
-  /** Настройки: леджер, где арбитры держат депозит, и его минимальный размер. */
-  config(): { ledger: { did: Did; url: string } | null; arbiter_min_stake: { amount: number; currency: string } } {
+  /** Настройки: сеть AOX, где арбитры держат депозит, и его минимальный размер. */
+  config(): { chain: { did: Did; url: string; chain: string } | null; arbiter_min_stake: { amount: number; currency: string } } {
     const p = Accreditor.paths(this.dir).config;
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : { ledger: null, arbiter_min_stake: { amount: 0, currency: 'RUB' } };
+    const c = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
+    return { chain: null, arbiter_min_stake: { amount: 0, currency: 'THB' }, ...c };
+  }
+
+  /** Подписка на свой счёт в сети: депозиты арбитров в нашу пользу видны сразу. */
+  private chainClient: ChainClient | null = null;
+  async connectChain(): Promise<ChainClient> {
+    if (this.chainClient) return this.chainClient;
+    const c = this.config().chain;
+    if (!c) throw new Error('не задана сеть AOX для депозитов');
+    this.chainClient = await ChainClient.connect(c.url, this.keys, c.chain);
+    return this.chainClient;
+  }
+  disconnectChain() { this.chainClient?.close(); this.chainClient = null; }
+
+  /** Дождаться, пока депозит появится в нашем счёте (по событию сети; разовый предел ожидания). */
+  private async stakeSeen(id: string, ms = 15_000) {
+    const c = await this.connectChain();
+    const find = () => c.account?.stakes.find(s => s.id === id) ?? null;
+    if (find()) return find();
+    return new Promise<ReturnType<typeof find>>(res => {
+      const t = setTimeout(() => { off(); res(find()); }, ms);
+      const off = c.on(() => { const s = find(); if (s) { clearTimeout(t); off(); res(s); } });
+    });
   }
   setConfig(c: Partial<ReturnType<Accreditor['config']>>) { writeFileSync(Accreditor.paths(this.dir).config, JSON.stringify({ ...this.config(), ...c }, null, 2) + '\n'); }
 
@@ -102,23 +128,24 @@ export class Accreditor {
 
   private save(a: Application) { writeFileSync(this.appPath(a.id), JSON.stringify(a, null, 2) + '\n'); }
 
-  apply(verifier: Did, body: unknown, now = new Date()): Application {
+  async apply(verifier: Did, body: unknown, now = new Date()): Promise<Application> {
     const b = (body ?? {}) as { name?: unknown; kinds?: unknown; contact?: unknown; url?: unknown; role?: unknown; stake?: unknown };
     if (typeof b.name !== 'string' || !b.name.trim()) throw new AoxError('bad_request', 'name: обязательная строка');
     const role: ApplicantRole = b.role === 'arbiter' ? 'arbiter' : 'verifier';
     if (this.policy.roles && !this.policy.roles.includes(role)) throw new AoxError('forbidden', `аккредитуем только: ${this.policy.roles.join(', ')}`);
-    let stake: StakeReceipt | null = null;
+    let stake: StakeRef | null = null;
     if (role === 'arbiter') {
-      // арбитр: адрес обязателен, депозит — расписка доверенного леджера в нашу пользу, не меньше минимума
+      // арбитр: адрес обязателен, депозит — в сети AOX в нашу пользу (видим его сами по подписке), не меньше минимума
       if (typeof b.url !== 'string') throw new AoxError('bad_request', 'url: адрес арбитра обязателен');
       const cfg = this.config();
-      if (!cfg.ledger) throw new AoxError('forbidden', 'аккредитор не принимает арбитров: не задан леджер для депозитов');
-      const v = verifyStake(b.stake, [cfg.ledger.did]);
-      if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
-      const s = v.stake;
+      if (!cfg.chain) throw new AoxError('forbidden', 'аккредитор не принимает арбитров: не задана сеть для депозитов');
+      const id = (b.stake as { id?: unknown } | null)?.id;
+      if (typeof id !== 'string') throw new AoxError('bad_request', 'stake: { id операции stake.lock }');
+      const s = await this.stakeSeen(id);
+      if (!s) throw new AoxError('bad_request', 'депозита с таким id в нашу пользу нет');
       if (s.party !== verifier || s.beneficiary !== this.did || s.state !== 'locked') throw new AoxError('bad_request', 'депозит должен быть заблокирован заявителем в пользу аккредитора');
       if (s.currency !== cfg.arbiter_min_stake.currency || s.amount < cfg.arbiter_min_stake.amount) throw new AoxError('bad_request', `депозит не меньше ${cfg.arbiter_min_stake.amount} ${cfg.arbiter_min_stake.currency}`);
-      stake = s;
+      stake = { chain: cfg.chain.did, id: s.id, amount: s.amount, currency: s.currency };
     }
     const kinds = role === 'arbiter' ? ['organization'] : Array.isArray(b.kinds) && b.kinds.length ? b.kinds : null;
     if (!kinds || !kinds.every(k => KINDS.includes(k as CredentialKind))) throw new AoxError('bad_request', 'kinds: список person | organization');
@@ -176,9 +203,9 @@ export class Accreditor {
   }
 
   private async resolve(stakeId: string, action: 'release' | 'slash') {
-    const l = this.config().ledger;
-    if (!l) throw new Error('не задан леджер');
-    return resolveStake(new HttpChannel(l.url), this.keys, l.did, stakeId, action);
+    const r = await (await this.connectChain()).send('stake.resolve', { id: stakeId, action });
+    if (!r.ok) throw new Error(`депозит: ${r.error}`);
+    return r;
   }
 
   /**
@@ -219,7 +246,7 @@ export class Accreditor {
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
-      [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(this.apply(env.from, env.body))),
+      [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(await this.apply(env.from, env.body))),
     };
   }
 }
