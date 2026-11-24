@@ -1,12 +1,25 @@
 // Доказательства с нулевым разглашением для закрытых кошельков (Noir + Barretenberg, UltraHonk). ADR 0009 п. 18
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Barretenberg, BarretenbergSync, UltraHonkBackend, BackendType } from '@aztec/bb.js';
 import { Noir, type CompiledCircuit } from '@noir-lang/noir_js';
 import { toB64u, fromB64u } from 'aox-core';
 
-/** Общие параметры для доказательств лежат в проекте, а не в домашней папке. */
-export const CRS_PATH = new URL('../crs', import.meta.url).pathname;
+/**
+ * Общие параметры для доказательств лежат в проекте, а не в домашней папке. Копии пакета в
+ * node_modules соседних репозиториев берут их из рабочей папки aox-chain/crs, чтобы не качать
+ * 50 МБ в каждый репозиторий. AOX_CRS_PATH — задать явно.
+ */
+export const CRS_PATH = ((): string => {
+  if (process.env.AOX_CRS_PATH) return process.env.AOX_CRS_PATH;
+  let dir = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+  for (let i = 0; i < 6 && dir.length > 1; i++) {
+    if (existsSync(join(dir, 'aox-chain', 'crs'))) return join(dir, 'aox-chain', 'crs');
+    dir = dirname(dir);
+  }
+  return new URL('../crs', import.meta.url).pathname;
+})();
 export const DEPTH = 20;
 // модуль поля BN254 (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
@@ -120,18 +133,30 @@ export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1]
 export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 
+/**
+ * Один движок доказательств на процесс: обращения к нему идут по очереди (одновременные вызовы
+ * WASM-движка из разных сторон в одном процессе небезопасны).
+ */
+let engine: Promise<unknown> = Promise.resolve();
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = engine.then(fn, fn);
+  engine = run.catch(() => {});
+  return run;
+}
+
 /** Построить доказательство (у кошелька). */
 export async function proveWith(n: CircuitName, witnessInputs: Record<string, unknown>, publicList: string[]): Promise<string> {
   const noir = new Noir(circuits[n]);
   const { witness } = await noir.execute(witnessInputs as never);
-  const p = await (await getBackend(n)).generateProof(witness, OPTS);
+  const backend = await getBackend(n);
+  const p = await serial(() => backend.generateProof(witness, OPTS));
   if (p.publicInputs.length !== publicList.length || p.publicInputs.some((x, i) => BigInt(x) !== BigInt(publicList[i]!))) throw new Error('открытые значения доказательства не совпали');
   return toB64u(p.proof);
 }
 
 /** Проверить доказательство (у узла сети). */
 export async function verifyWith(n: CircuitName, proof: string, publicList: string[]): Promise<boolean> {
-  try { return await (await getBackend(n)).verifyProof({ proof: fromB64u(proof), publicInputs: publicList }, OPTS); }
+  try { const backend = await getBackend(n); return await serial(() => backend.verifyProof({ proof: fromB64u(proof), publicInputs: publicList }, OPTS)); }
   catch { return false; }
 }
 

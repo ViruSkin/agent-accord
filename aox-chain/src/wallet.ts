@@ -123,7 +123,14 @@ export class Wallet {
     return new Promise(r => { const w = () => { if (cond()) { this.waiters.delete(w); r(); } }; this.waiters.add(w); });
   }
 
-  unspent(currency: string): OwnNote[] { return [...this.notes.values()].filter(n => !n.spent && n.currency === currency).sort((a, b) => b.value - a.value); }
+  /** Записи, занятые идущими операциями: их не берут другие операции, пока сеть не ответила. */
+  private reserved = new Set<string>();
+  unspent(currency: string): OwnNote[] { return [...this.notes.values()].filter(n => !n.spent && !this.reserved.has(n.nf) && n.currency === currency).sort((a, b) => b.value - a.value); }
+  /** Занять записи на время операции; освободить — после её итога (потраченные уйдут сами). */
+  private async withReserved<T>(notes: OwnNote[], fn: () => Promise<T>): Promise<T> {
+    for (const n of notes) this.reserved.add(n.nf);
+    try { return await fn(); } finally { for (const n of notes) this.reserved.delete(n.nf); }
+  }
   balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
 
   // ---------- построение операции ----------
@@ -169,11 +176,15 @@ export class Wallet {
     for (;;) {
       const u = this.unspent(currency);
       if (u.reduce((s, n) => s + n.value, 0) < amount) throw new Error(`в закрытом кошельке недостаточно ${currency}`);
-      if (u[0]!.value >= amount) return [u[0]!];
-      if (u[0]!.value + u[1]!.value >= amount) return [u[0]!, u[1]!];
+      // занять сразу, в том же такте: параллельная операция не возьмёт те же записи
+      if (u[0]!.value >= amount) { this.reserved.add(u[0]!.nf); return [u[0]!]; }
+      if (u[0]!.value + u[1]!.value >= amount) { this.reserved.add(u[0]!.nf); this.reserved.add(u[1]!.nf); return [u[0]!, u[1]!]; }
       const [a, b] = [u[0]!, u[1]!];
-      const tx = await this.build({ inputs: [a, b], outs: [{ to: this.address, value: a.value + b.value }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n, binding: 0n });
-      const r = await this.submit('shield.transfer', tx, [a.nf, b.nf]);
+      this.reserved.add(a.nf); this.reserved.add(b.nf);
+      const r = await this.withReserved([a, b], async () => {
+        const tx = await this.build({ inputs: [a, b], outs: [{ to: this.address, value: a.value + b.value }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n, binding: 0n });
+        return this.submit('shield.transfer', tx, [a.nf, b.nf]);
+      });
       if (!r.ok) throw new Error(`объединение записей: ${r.error}`);
     }
   }
@@ -181,9 +192,11 @@ export class Wallet {
   /** Закрытый перевод: сумма, отправитель записи и получатель не видны никому, кроме сторон. */
   async send(to: ShieldedAddress, amount: number, currency: string): Promise<TxResult> {
     const ins = await this.pick(amount, currency);
-    const change = ins.reduce((s, n) => s + n.value, 0) - amount;
-    const tx = await this.build({ inputs: ins, outs: [{ to, value: amount }, { to: this.address, value: change }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n, binding: 0n });
-    return this.submit('shield.transfer', tx, ins.map(n => n.nf));
+    return this.withReserved(ins, async () => {
+      const change = ins.reduce((s, n) => s + n.value, 0) - amount;
+      const tx = await this.build({ inputs: ins, outs: [{ to, value: amount }, { to: this.address, value: change }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n, binding: 0n });
+      return this.submit('shield.transfer', tx, ins.map(n => n.nf));
+    });
   }
 
   /** С открытого счёта в закрытый кошелёк. */
@@ -195,6 +208,9 @@ export class Wallet {
   /** Из закрытого кошелька на открытый счёт (свой или чужой). */
   async withdraw(to: Did, amount: number, currency: string): Promise<TxResult> {
     const ins = await this.pick(amount, currency);
+    return this.withReserved(ins, () => this.withdrawWith(ins, to, amount, currency));
+  }
+  private async withdrawWith(ins: OwnNote[], to: Did, amount: number, currency: string): Promise<TxResult> {
     const change = ins.reduce((s, n) => s + n.value, 0) - amount;
     const tx = await this.build({ inputs: ins, outs: [{ to: this.address, value: change }], currency, pubIn: 0, pubOut: amount, pubAsset: assetField(currency), binding: bindField(`withdraw:${to}`) });
     return this.submit('shield.withdraw', { ...tx, currency, amount, to }, ins.map(n => n.nf));
@@ -206,6 +222,9 @@ export class Wallet {
    */
   async redeem(issuer: Did, amount: number, currency: string): Promise<TxResult & { secret: string; claim: string }> {
     const ins = await this.pick(amount, currency);
+    return this.withReserved(ins, () => this.redeemWith(ins, issuer, amount, currency));
+  }
+  private async redeemWith(ins: OwnNote[], issuer: Did, amount: number, currency: string): Promise<TxResult & { secret: string; claim: string }> {
     const change = ins.reduce((s, n) => s + n.value, 0) - amount;
     const secretBytes = crypto.getRandomValues(new Uint8Array(32));
     const secret = Buffer.from(secretBytes).toString('hex'), claim = Buffer.from(sha256(secretBytes)).toString('hex');
@@ -226,7 +245,13 @@ export class Wallet {
     o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
-    const ins = [...(await this.pick(total, o.currency))];
+    const picked = await this.pick(total, o.currency);
+    return this.withReserved(picked, () => this.lockWith(picked, signer, type, extra, o));
+  }
+  private async lockWith(picked: OwnNote[], signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
+    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number }): Promise<TxResult & { openings: LineOpening[] }> {
+    const total = o.lines.reduce((s, l) => s + l.cap, 0);
+    const ins = [...picked];
     const asset = assetField(o.currency), esc = escrowField(o.escrow);
     while (ins.length < 2) ins.push({ value: 0, currency: o.currency, rho: rand(), cm: 0n, index: 0, nf: '', spent: false });
     const root = this.leaves.length ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
@@ -300,6 +325,12 @@ export class Wallet {
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
     return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: { escrow: op.escrow, line: o.line, proof, inputs: pub, notes } as unknown as Json }));
   }
+
+  /** Дождаться, пока кошелёк разберёт все уже полученные записи. */
+  flush(): Promise<void> { return this.queue; }
+
+  /** Дождаться условия по кошельку (проверяется после каждой новой записи из сети). */
+  waitUntil(cond: () => boolean): Promise<void> { return this.until(cond); }
 
   /** Дождаться, пока на закрытом счёте будет не меньше суммы (по событиям сети). */
   waitBalance(currency: string, min: number) { return this.until(() => this.balance(currency) >= min); }

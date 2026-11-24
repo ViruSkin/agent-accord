@@ -263,7 +263,8 @@ export class ChainNode {
     for (const [sock, did] of this.watchers) {
       const mine = exec.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
       if (!mine.length) continue;
-      const account = mine.some(e => e.kind === 'account');
+      // счёт заново — если двигались деньги или депозиты-гарантии, где мы сторона или получатель
+      const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption');
       try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
     }
   }
@@ -272,13 +273,20 @@ export class ChainNode {
     const node = this;
     return Bun.serve<{ kind: 'p2p' | 'watch' }, never>({
       port: this.o.port, hostname: this.o.hostname ?? '127.0.0.1',
+      // проверка доказательств может ждать очереди движка: не обрывать запрос по простою
+      idleTimeout: 0,
       async fetch(req, srv) {
         const url = new URL(req.url);
         if (url.pathname === '/p2p' || url.pathname === '/watch') return srv.upgrade(req, { data: { kind: url.pathname === '/p2p' ? 'p2p' : 'watch' } }) ? undefined : new Response('upgrade', { status: 400 });
         if (url.pathname === '/tx' && req.method === 'POST') {
           let tx: Tx; try { tx = await req.json() as Tx; } catch { return Response.json({ ok: false, error: 'json' }, { status: 400 }); }
-          const r = await node.submit(tx);
-          return Response.json(r, { status: r.ok ? 202 : 400 });
+          try {
+            const r = await node.submit(tx);
+            return Response.json(r, { status: r.ok ? 202 : 400 });
+          } catch (e) {
+            console.error('узел: сбой при приёме операции', (e as Error).stack);
+            return Response.json({ ok: false, error: `сбой узла: ${(e as Error).message}` }, { status: 500 });
+          }
         }
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });

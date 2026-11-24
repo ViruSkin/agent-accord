@@ -25,6 +25,8 @@ export class Party {
   private deals = new Map<string, DealView>();
   private listeners = new Set<(e: DealEvent) => void>();
   private claiming = new Set<string>();
+  /** Доказательства одной стороны строятся по очереди. */
+  private claimQueue: Promise<unknown> = Promise.resolve();
   private queue: Promise<void> = Promise.resolve();
 
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly client: ChainClient, readonly wallet: Wallet) {}
@@ -68,6 +70,11 @@ export class Party {
   }
   /** Котировка стала сделкой: ключ по ссылке теперь ключ этой сделки. */
   bind(ref: string, escrow: string) { this.saved.bind[escrow] = ref; this.persist(); }
+  /** Привязать к сделке ключ, который мы выдали раньше (по did ключа). false — ключ не наш. */
+  bindKey(did: Did, escrow: string): boolean {
+    for (const ref of Object.keys(this.saved.keys)) if (this.dealKey(ref).did === did) { this.bind(ref, escrow); return true; }
+    return false;
+  }
   keyFor(escrow: string): KeyPair {
     const ref = this.saved.bind[escrow];
     if (!ref) throw new Error('у нас нет ключа этой сделки');
@@ -91,7 +98,8 @@ export class Party {
     (this.saved.openings[escrow] ??= []).push(...ops);
     this.persist();
     const d = this.deals.get(escrow);
-    if (d) for (const l of d.lines) if (!l.opening) l.opening = ops.find(o => o.cm === l.cm) ?? null;
+    // сеть могла уже отметить строку «к выплате» или «к возврату», пока мы ждали итога своей операции
+    if (d) for (const l of d.lines) if (l && !l.opening) { l.opening = ops.find(o => o.cm === l.cm) ?? null; if (l.opening && l.state !== 'locked' && l.state !== 'claimed') void this.autoClaim(d, l); }
   }
 
   /**
@@ -131,6 +139,8 @@ export class Party {
           const x = await decryptFor<LineOpening>(l.opening, this.keys);
           if (x && x.cm === l.cm && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); }
         }
+        // пока ждали расшифровку, итог нашей же операции мог сохранить открытие этой строки
+        op ??= (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
         d.lines[l.index] = { index: l.index, payout: l.payout, funder: l.funder, cm: l.cm, state: 'locked', src_cm: ZERO, opening: op };
         if (op) this.emit({ escrow, kind: 'line', change: ch, line: d.lines[l.index]! });
       }
@@ -173,9 +183,42 @@ export class Party {
     this.claiming.add(l.cm);
     let key: KeyPair;
     try { key = this.keyFor(d.id); } catch { key = this.keys; }
-    const r = await this.wallet.claimLine(key, { opening: op, line: l.index, mode, ...(src ? { src } : {}) }).catch(e => ({ ok: false, error: (e as Error).message }) as TxResult);
-    if (!r.ok) this.claiming.delete(l.cm);
+    const run = () => this.wallet.claimLine(key, { opening: op, line: l.index, mode: mode!, ...(src ? { src } : {}) }).catch(e => ({ ok: false, error: (e as Error).message }) as TxResult);
+    this.inFlight++;
+    const job = this.claimQueue.then(async () => {
+      let r = await run();
+      if (!r.ok && !/уже забрали/.test(r.error ?? '')) r = await run();      // один повтор: сбой сети или узла
+      if (!r.ok && !/уже забрали/.test(r.error ?? '')) { this.claiming.delete(l.cm); console.error(`строка ${l.index} сделки ${d.id.slice(7, 15)}: ${r.error}`); }
+    });
+    this.claimQueue = job.catch(() => {});
+    await job.catch(() => {});
+    this.inFlight--;
+    for (const c of this.idleChecks) c();
   }
+
+  /** Сколько строк нам ещё положено забрать (разрешены, но не забраны) и сколько забираем сейчас. */
+  pending(): number {
+    const me = this.address.owner;
+    let n = this.inFlight;
+    for (const d of this.deals.values()) for (const l of d.lines) {
+      if (!l?.opening || this.claiming.has(l.cm)) continue;
+      if ((l.state === 'released' && l.opening.recipient.owner === me && (l.src_cm === ZERO || this.saved.amounts[l.src_cm])) || (l.state === 'refundable' && l.opening.payer.owner === me)) n++;
+    }
+    return n;
+  }
+  /** Дождаться, пока все положенные нам строки забраны и кошелёк увидел их записи (по событиям, без опроса). */
+  idle(): Promise<void> {
+    const done = async () => { await this.queue; await this.claimQueue; await this.wallet.flush(); return this.pending() === 0; };
+    return new Promise(res => {
+      const check = () => { void done().then(ok => { if (ok) { off(); res(); } }); };
+      const off = this.on(check);
+      this.idleChecks.add(check);
+      const offAll = () => this.idleChecks.delete(check);
+      void done().then(ok => { if (ok) { off(); offAll(); res(); } });
+    });
+  }
+  private idleChecks = new Set<() => void>();
+  private inFlight = 0;
 
   close() { this.client.close(); }
 }
