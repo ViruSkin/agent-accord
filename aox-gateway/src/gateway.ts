@@ -2,7 +2,7 @@
 // Ключи, паспорт и счёт человека остаются в шлюзе. ИИ просит — шлюз подписывает по правилам человека.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { toB64u, type Did, type Json } from 'aox-core';
+import { toB64u, type Did, type Json, type TrustedChain } from 'aox-core';
 import { Agent } from '../../aox-agent/src/index.ts';
 
 /** Что человек разрешил и что о нём известно шлюзу. Не уходит к ИИ целиком. */
@@ -37,8 +37,8 @@ export class Gateway {
   private waiters = new Set<(e: GatewayEvent) => void>();
   private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json> }>();
   private ledgerStops: (() => void)[] = [];
-  /** Сети, чьим справкам о закрытии доверяем при подсчёте репутации. */
-  trustedLedgers: Did[] = [];
+  /** Сети, чьим справкам о закрытии доверяем при подсчёте репутации (did сети и её валидаторы). */
+  trustedChains: TrustedChain[] = [];
 
   private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
 
@@ -127,8 +127,9 @@ export class Gateway {
 
   /** Подключиться к сети AOX: события сделок человека и его закрытый баланс — во входящие сразу. */
   async connectChain(chain: { did: Did; url: string; chain: string }): Promise<void> {
-    if (!this.trustedLedgers.includes(chain.did)) this.trustedLedgers.push(chain.did);
     const p = await this.agent.connectChain(chain);
+    // валидаторы — по данным узла сети, к которому подключились
+    if (!this.trustedChains.some(c => c.chain === chain.did)) this.trustedChains.push(await p.trustedChain());
     const balances = () => p.wallet.balances() as unknown as Json;
     this.push('account', { balances: balances() });
     this.ledgerStops.push(p.on(e => {

@@ -84,7 +84,7 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
         // репутацию продавцов считаем сами — по отзывам с индексаторов, только со справками доверенных леджеров
         const reps = new Map<string, unknown>();
         for (const h of hits) if (!reps.has(h.author)) {
-          const r = await a.reputation(h.author, gw.trustedLedgers);
+          const r = await a.reputation(h.author, gw.trustedChains);
           reps.set(h.author, { reviewed_deals: r.reviewed_deals, rating: r.rating, disputed: r.disputed, refunded: r.refunded });
         }
         return {
@@ -115,11 +115,11 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_review', title: 'Отзыв о стороне сделки',
-      description: 'После закрытия сделки — отзыв от имени человека о магазине (seller), доставке (carrier) или арбитре (arbiter): оценка 1–5 и текст. Отзыв привязан к сделке справкой леджера, без покупки его не оставить. Отзыв публикуется от имени человека, поэтому его подтверждает человек; результат — событием action.done.',
+      description: 'После закрытия сделки — отзыв от имени человека о магазине (seller), доставке (carrier) или арбитре (arbiter): оценка 1–5 и текст. Отзыв привязан к сделке справкой сети (закрытие, подписанное валидаторами), без покупки его не оставить. Отзыв публикуется от имени человека, поэтому его подтверждает человек; результат — событием action.done.',
       input: z.object({ agreement: z.string(), role: z.string(), rating: z.number().int().min(1).max(5), text: z.string() }),
       async run(x) {
         const input = { agreement: String(x.agreement), role: String(x.role), rating: Number(x.rating), text: String(x.text) };
-        if (!a.closure(input.agreement)) throw new Error('сделка ещё не закрыта (нет справки леджера)');
+        if (!a.party?.deal(input.agreement)?.closed) throw new Error('сделка ещё не закрыта в сети');
         return askHuman(gw, `Отзыв ${input.rating}★ о роли ${input.role}`, input as unknown as Json, async () => {
           const r = await a.review(input);
           return { written: r.record.seq, sent_to_indexers: r.sent.length } as unknown as Json;
@@ -130,7 +130,7 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
       name: 'aox_reputation', title: 'Репутация участника',
       description: 'Репутация магазина, доставки или арбитра — считается здесь, по проверенным отзывам с индексаторов: число сделок с отзывами, средняя оценка, доли споров, возвратов и решений арбитра. Для арбитра — насколько его решения в пользу исполнителя (1 — всегда за магазин/доставку, 0 — всегда за покупателя).',
       input: z.object({ subject: z.string().describe('did участника') }),
-      async run(x) { return (await a.reputation(String(x.subject) as Did, gw.trustedLedgers)) as unknown as Json; },
+      async run(x) { return (await a.reputation(String(x.subject) as Did, gw.trustedChains)) as unknown as Json; },
     },
     {
       name: 'aox_next_event', title: 'Дождаться события',
