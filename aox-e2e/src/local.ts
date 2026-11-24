@@ -9,7 +9,7 @@ const repo = (n: string) => join(ROOT, n);
 const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
-const P = { accreditor: 7100, verifier: 7200, indexer: 7300, shop: 7400, carrier: 7500, ledger: 7600, gateway: 7700, arbiter: 7800, insurer: 7900 };
+const P = { accreditor: 7100, verifier: 7200, indexer: 7300, shop: 7400, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
 
@@ -61,17 +61,28 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { stopAl
 
 const log = (s: string) => console.log(s);
 try {
-  // ---- аккредитор, верификатор, леджер ----
+  // ---- аккредитор, верификатор, сеть AOX (один валидатор; эмитент ¤RUB) ----
+  const CH = join(D, 'chain');
   if (firstRun) {
     await run('aox-accreditor', ['src/cli.ts', 'init', '--data', join(D, 'accreditor')]);
     await run('aox-verifier', ['src/cli.ts', 'init', '--data', join(D, 'verifier')]);
-    await run('aox-ledger', ['src/cli.ts', 'init', '--data', join(D, 'ledger')]);
+    await run('aox-chain', ['src/cli.ts', 'init', '--dir', CH, '--nodes', '1', '--base-port', String(P.chain), '--chain', 'aox-local']);
   }
   // аккредитор «в роли государства» и верификатор-«нотариус» — примеры из их репозиториев
   await start('accreditor', 'aox-accreditor', ['examples/state/service.ts', '--data', join(D, 'accreditor'), '--port', String(P.accreditor)], 'слушает');
   await start('verifier', 'aox-verifier', ['examples/notary/service.ts', '--data', join(D, 'verifier'), '--port', String(P.verifier)], 'слушает');
-  await start('ledger', 'aox-ledger', ['src/cli.ts', 'serve', '--data', join(D, 'ledger'), '--port', String(P.ledger)], 'слушает');
-  const [ACC, VER, LED] = [did('accreditor'), did('verifier'), did('ledger')];
+  await start('chain', 'aox-chain', ['src/cli.ts', 'node', '--dir', CH, '--node', '1'], 'слушает');
+  const [ACC, VER] = [did('accreditor'), did('verifier')];
+  const net = JSON.parse(await run('aox-chain', ['src/cli.ts', 'info', '--dir', CH])) as { chain: string; name: string; url: string; validators: string[] };
+  const CHAIN = ['--chain', `${net.chain}=${net.url}`, '--chain-id', net.name];
+  /** Выпустить ¤RUB в закрытый кошелёк участника (по его файлу ключей) или на открытый счёт. */
+  const mint = async (keys: string, amount: number) => {
+    const addr = (await run('aox-chain', ['src/cli.ts', 'address', '--keys', keys])).trim();
+    await run('aox-chain', ['src/cli.ts', 'mint', '--dir', CH, '--to', addr, '--amount', String(amount)]);
+  };
+  /** Подключить узел организации к сети (запоминается в его настройках). */
+  const joinChain = (dir: string) => run('aox-node', ['src/cli.ts', 'chain', '--data', dir, '--url', net.url, '--id', net.name]);
+  if (firstRun) await run('aox-chain', ['src/cli.ts', 'reserve', '--dir', CH, '--amount', '1000000000']);
 
   if (firstRun) {
     log('аккредитация верификатора…');
@@ -82,17 +93,17 @@ try {
     await run('aox-accreditor', ['src/cli.ts', 'approve', appId, '--data', join(D, 'accreditor')]);
     await wait;
     await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'indexer'), '--schema', 'examples/goods-indexer/schema.json',
-      '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--ledger', LED]);
+      '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--chain', `${net.chain}=${net.validators.join(',')}`]);
   }
   // арбитр
-  if (firstRun) await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1', '--percent', '2', '--min', '2000', '--max', '200000', '--currency', 'RUB']);
+  if (firstRun) { await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1', '--percent', '2', '--min', '2000', '--max', '200000', '--currency', 'RUB']); await joinChain(join(D, 'arbiter')); }
   await start('arbiter', 'aox-arbiter', ['src/cli.ts', 'serve', '--data', join(D, 'arbiter'), '--port', String(P.arbiter)], 'слушает');
   const ARB = did('arbiter');
   if (firstRun) {
     log('аккредитация арбитра (депозит 5000 ₽ у аккредитора)…');
-    await run('aox-accreditor', ['src/cli.ts', 'arbiters', '--data', join(D, 'accreditor'), '--ledger', `${LED}=${url(P.ledger)}`, '--min-stake', '500000']);
-    await run('aox-ledger', ['src/cli.ts', 'mint', ARB, '500000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
-    await run('aox-arbiter', ['src/cli.ts', 'apply-accreditation', '--data', join(D, 'arbiter'), '--accreditor', `${ACC}=${url(P.accreditor)}`, '--ledger', `${LED}=${url(P.ledger)}`, '--stake', '500000', '--name', 'Третейский арбитр №1']);
+    await run('aox-accreditor', ['src/cli.ts', 'arbiters', '--data', join(D, 'accreditor'), ...CHAIN, '--min-stake', '500000', '--currency', 'RUB']);
+    await run('aox-chain', ['src/cli.ts', 'issue', '--dir', CH, '--to', ARB, '--amount', '500000']);
+    await run('aox-arbiter', ['src/cli.ts', 'apply-accreditation', '--data', join(D, 'arbiter'), '--accreditor', `${ACC}=${url(P.accreditor)}`, '--stake', '500000', '--currency', 'RUB', '--name', 'Третейский арбитр №1']);
     const wait = run('aox-arbiter', ['src/cli.ts', 'accreditation-wait', '--data', join(D, 'arbiter')]);
     const apps = (await run('aox-accreditor', ['src/cli.ts', 'applications', '--data', join(D, 'accreditor')])).trim().split('\n');
     await run('aox-accreditor', ['src/cli.ts', 'approve', apps.at(-1)!.split(/\s+/)[0]!, '--data', join(D, 'accreditor')]);
@@ -106,15 +117,17 @@ try {
   // страховщик груза: 1% от покрытия, 10–1000 ₽; капитал 30 000 ₽ на депозиты покрытия
   if (firstRun) {
     await run('aox-insurer', ['src/cli.ts', 'init', '--data', join(D, 'insurer'), '--public-url', url(P.insurer), '--name', 'Страховщик грузов', '--percent', '1', '--min', '1000', '--max', '100000', '--currency', 'RUB', '--max-coverage', '1000000']);
+    await joinChain(join(D, 'insurer'));
   }
   await start('insurer', 'aox-insurer', ['src/cli.ts', 'serve', '--data', join(D, 'insurer'), '--port', String(P.insurer)], 'слушает');
   const INS = did('insurer');
-  if (firstRun) await run('aox-ledger', ['src/cli.ts', 'mint', INS, '3000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
+  if (firstRun) await mint(join(D, 'insurer', 'keys.json'), 3_000_000);
+  void INS;
 
   async function organization(name: string, port: number, claims: unknown, service: string[], ready: string, publish: string[], disclose: string, extra: string[] = []) {
     const dir = join(D, name);
-    if (firstRun) await run('aox-node', ['src/cli.ts', 'init', '--data', dir, '--public-url', url(port)]);
-    await start(name, 'aox-node', [...service, '--data', dir, '--port', String(port), '--ledger', LED, '--accreditor', `${ACC}=${url(P.accreditor)}`, ...extra], ready);
+    if (firstRun) { await run('aox-node', ['src/cli.ts', 'init', '--data', dir, '--public-url', url(port)]); await joinChain(dir); }
+    await start(name, 'aox-node', [...service, '--data', dir, '--port', String(port), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, ...extra], ready);
     if (!firstRun) return;
     writeFileSync(join(dir, 'claims.json'), JSON.stringify(claims));
     await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', dir, '--verifier', `${VER}=${url(P.verifier)}`, '--claims', join(dir, 'claims.json')]);
@@ -141,14 +154,14 @@ try {
     await run('aox-gateway', ['src/cli.ts', 'init', '--data', gwDir]);
     writeFileSync(join(gwDir, 'owner.input.json'), JSON.stringify({ zone: order.zone, address: order.address }));
     await run('aox-gateway', ['src/cli.ts', 'owner', '--data', gwDir, '--file', join(gwDir, 'owner.input.json')]);
-    await run('aox-ledger', ['src/cli.ts', 'mint', did('gateway'), '1000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
+    await mint(join(gwDir, 'keys.json'), 1_000_000);
     // ключ подключения для ИИ-агента: шлюз хранит только хеш, сам ключ — здесь, только для вас
     const out = await run('aox-gateway', ['src/cli.ts', 'client', 'add', 'Claude Code', '--data', gwDir]);
     writeFileSync(join(D, 'ai-key'), (out.match(/aox_[A-Za-z0-9_-]+/)?.[0] ?? '') + '\n', { mode: 0o600 });
-    // у магазина и доставки — деньги на залоги-гарантии (если в сделке есть арбитр)
-    for (const org of ['shop', 'carrier']) await run('aox-ledger', ['src/cli.ts', 'mint', did(org), '1000000', '--currency', 'RUB', '--data', join(D, 'ledger')]);
+    // у магазина и доставки — деньги на залоги (плата арбитру, страховой взнос)
+    for (const org of ['shop', 'carrier']) await mint(join(D, org, 'keys.json'), 1_000_000);
   }
-  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), '--ledger', `${LED}=${url(P.ledger)}`, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer)], 'шлюз поднят');
+  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer)], 'шлюз поднят');
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
@@ -157,7 +170,7 @@ try {
     const reg = (id: string, role: string, name: string, port: number) => ({ id, role, name, did: did(id), url: url(port) });
     writeFileSync(join(process.env.AOX_TAP_DIR, 'registry.json'), JSON.stringify({ participants: [
       reg('accreditor', 'accreditor', 'Аккредитор', P.accreditor), reg('verifier', 'verifier', 'Верификатор', P.verifier), reg('indexer', 'indexer', 'Индексатор', P.indexer),
-      reg('shop', 'shop', 'Магазин', P.shop), reg('carrier', 'carrier', 'Доставка', P.carrier), reg('ledger', 'ledger', 'Леджер', P.ledger),
+      reg('shop', 'shop', 'Магазин', P.shop), reg('carrier', 'carrier', 'Доставка', P.carrier),
       reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
     ] }));
   }
@@ -170,7 +183,7 @@ try {
   индексатор       ${url(P.indexer)}   (схема goods)
   магазин          ${url(P.shop)}      «Пример-Хозтовары»
   служба доставки  ${url(P.carrier)}
-  леджер           ${url(P.ledger)}    у вас на счёте 10 000 ₽ (ненастоящих)
+  сеть AOX         ${url(P.chain)}    у вас в закрытом кошельке ¤10 000 ₽ (ненастоящих); суммы и стороны в сети скрыты
   страховщик       ${url(P.insurer)}    страхует грузы магазина: 1% от покрытия, 10–1000 ₽; возмещение — из его депозита по решению арбитра
   арбитр           ${url(P.arbiter)}    аккредитован (депозит 5000 ₽), тариф 2%, 20–2000 ₽; дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
   шлюз             ${url(P.gateway)}
