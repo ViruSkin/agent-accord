@@ -88,7 +88,11 @@ export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(3
 // ---------- доказательства ----------
 export type CircuitName = 'transfer' | 'lock' | 'claim';
 export interface PublicInputs { root: string; nf: [string, string]; cm: [string, string]; pub_in: number; pub_out: number; asset: string; binding: string }
-export interface LockInputs { root: string; nf: [string, string]; cm_change: string; line_cm: [string, string, string, string]; escrow: string }
+export interface LockInputs { root: string; nf: [string, string]; cm_change: string; line_cm: [string, string, string, string]; escrow: string;
+  /** Номер выплаты плана для каждой строки (99 — пустая строка). */
+  line_index: [number, number, number, number];
+  /** Открытая нижняя граница суммы строк. */
+  total_min: number }
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
@@ -105,7 +109,7 @@ function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
 }
 
 export const transferPublic = (p: PublicInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, p.binding];
-export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow];
+export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min))];
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 
 /** Построить доказательство (у кошелька). */

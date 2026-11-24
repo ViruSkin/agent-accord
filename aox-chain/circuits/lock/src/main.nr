@@ -1,5 +1,7 @@
 // Блокировка в закрытое эскроу. ADR 0009 п. 21.
-// Плательщик тратит до двух своих записей и создаёт: сдачу себе и до четырёх строк выплат.
+// Плательщик (или сторона, вносящая залог) тратит до двух своих записей и создаёт: сдачу себе
+// и до четырёх строк выплат. line_index — номер выплаты плана для каждой строки; total_min —
+// открытая нижняя граница суммы строк (для условия «залог не меньше»).
 // Строка — хеш (сумма, валюта, сделка, номер, владелец-получатель, владелец-плательщик, случайное).
 // Владелец-плательщик в строке — ключ того, кто блокирует: остаток и возврат идут только ему.
 // Сеть видит хеши строк, но не суммы и не получателей.
@@ -54,6 +56,8 @@ fn main(
     cm_change: pub Field,
     line_cm: pub [Field; 4],
     escrow: pub Field,
+    line_index: pub [Field; 4],
+    total_min: pub u64,
 ) {
     let owner = hash([sk], TAG_OWNER);
     let mut total_in: Field = 0;
@@ -68,8 +72,13 @@ fn main(
     assert(note(change_value, asset, owner, change_rho) == cm_change);
     let mut total_out: Field = change_value as Field;
     for i in 0..4 {
-        assert(hash([line_cap[i] as Field, asset, escrow, i as Field, line_owner[i], owner, line_blind[i]], TAG_LINE) == line_cm[i]);
+        assert(hash([line_cap[i] as Field, asset, escrow, line_index[i], line_owner[i], owner, line_blind[i]], TAG_LINE) == line_cm[i]);
         total_out += line_cap[i] as Field;
     }
     assert(total_in == total_out);
+    let mut caps: u64 = 0;
+    for i in 0..4 {
+        caps += line_cap[i];
+    }
+    assert(caps >= total_min);
 }
