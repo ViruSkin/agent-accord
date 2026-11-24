@@ -1,0 +1,457 @@
+// Состояние сети AOX и его детерминированные переходы. ADR 0009, spec 05
+// Один и тот же набор блоков даёт одно и то же состояние на любом узле: только целые числа,
+// время — только часы сети (время блока), никаких Date.now() и случайностей.
+import {
+  verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, rolesOf, isDid, hashId,
+  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes,
+  type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
+} from 'aox-core';
+import { txErrors, txId, type Tx } from './tx.ts';
+
+export interface Limit { burst: number; per_min: number }
+
+export interface Genesis {
+  v: 0;
+  chain: string;
+  /** did, которым соглашения называют эту сеть в плане оплаты (plan.ledger). */
+  ledger: Did;
+  time: number;
+  /** Аккредиторы: им доверяет сеть, их операции не ограничены лимитом. */
+  accreditors: Did[];
+  /** Начальные аккредитации: первые узлы, эмитенты, верификаторы. */
+  accreditations: { subject: Did; roles: string[]; until: number }[];
+  params: {
+    tx_ttl_ms: number;
+    /** Насколько время блока может опережать часы узла. */
+    max_drift_ms: number;
+    /** Лимит операций: без паспорта, по умолчанию для человека и для организации. Паспорт может задать свой (утверждение ops). */
+    limits: { none: Limit; person: Limit; organization: Limit };
+  };
+}
+
+export const DEFAULT_PARAMS: Genesis['params'] = {
+  tx_ttl_ms: 10 * 60_000,
+  max_drift_ms: 2_000,
+  limits: { none: { burst: 2, per_min: 2 }, person: { burst: 10, per_min: 10 }, organization: { burst: 120, per_min: 600 } },
+};
+
+export interface Escrow {
+  id: HashId;
+  agreement: Agreement;
+  plan: EscrowPlan;
+  payer: Did;
+  locked: number;
+  funded_at: number;
+  facts: ReceivedFact[];
+  paid: Record<string, { amount: number; at: number }>;
+  cancelled: Record<string, number>;
+  deposits: { role: string; party: Did; amount: number; at: number; returned: number | null }[];
+  refunded: number;
+  state: 'locked' | 'settled' | 'refunded';
+  /** Справка о закрытии: роли и исход без цен (раздел 07). Подтверждает её блок сети. */
+  closure: Json | null;
+}
+
+export interface Stake { id: string; party: Did; beneficiary: Did; amount: number; currency: string; purpose: string; at: number; state: 'locked' | 'released' | 'slashed' }
+
+export interface State {
+  chain: string;
+  ledger: Did;
+  height: number;
+  time: number;
+  last: HashId | null;
+  params: Genesis['params'];
+  accreditors: Did[];
+  accreditations: Record<string, { roles: string[]; until: number; by: Did | null }>;
+  /** Паспорт, привязанный к счёту: по нему считается лимит операций. */
+  passports: Record<string, { key: string; issuer: Did; kind: string; limit: Limit; expires: number }>;
+  revoked: Record<string, true>;
+  /** Запас операций, в тысячных долях операции. Ключ — паспорт или счёт без паспорта. */
+  buckets: Record<string, { milli: number; at: number }>;
+  /** Принятые операции до конца их срока: повтор отвергается. */
+  seen: Record<string, number>;
+  balances: Record<string, Record<string, number>>;
+  /** Позиция эмитента по валюте: выпущено минус погашено у него (с поправкой на клиринг). */
+  issuers: Record<string, Record<string, { position: number; issued: number; redeemed: number }>>;
+  reserves: Record<string, Record<string, { amount: number; until: number; by: Did; at: number }>>;
+  redemptions: Record<string, { holder: Did; issuer: Did; currency: string; amount: number; at: number; paid_at: number | null }>;
+  escrows: Record<string, Escrow>;
+  stakes: Record<string, Stake>;
+}
+
+/** Событие для подписчиков: кому оно (to) и что случилось. */
+export type ChainEvent =
+  | { kind: 'tx'; id: HashId; from: Did; type: string; ok: boolean; error: string | null; to: Did[] }
+  | { kind: 'account'; to: Did[] }
+  | { kind: 'escrow'; id: HashId; change: EscrowChange; to: Did[] }
+  | { kind: 'redemption'; id: string; state: 'pending' | 'paid'; to: Did[] }
+  | { kind: 'stake'; id: string; state: Stake['state']; to: Did[] };
+
+export class TxError extends Error { constructor(readonly code: string, msg: string) { super(msg); } }
+const fail = (code: string, msg: string): never => { throw new TxError(code, msg); };
+
+export function genesisState(g: Genesis): State {
+  const accreditations: State['accreditations'] = {};
+  for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
+  return { chain: g.chain, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
+    accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {} };
+}
+
+export const stateHash = (s: State): HashId => hashId(s as unknown as Json);
+
+export const hasRole = (s: State, did: string, role: string, at = s.time): boolean => {
+  const a = s.accreditations[did];
+  return !!a && a.until > at && a.roles.includes(role);
+};
+
+/** Узлы, подтверждающие блоки: аккредитованные с ролью validator, по порядку did. */
+export const validatorsOf = (s: State): Did[] => Object.keys(s.accreditations).filter(d => hasRole(s, d, 'validator')).sort() as Did[];
+
+const posInt = (n: unknown, what: string): number => (Number.isSafeInteger(n) && (n as number) > 0 ? n as number : fail('bad_request', `${what}: целое > 0`));
+const cur = (c: unknown): string => (typeof c === 'string' && /^[A-Z]{3}$/.test(c) ? c : fail('bad_request', 'currency: код ISO 4217'));
+
+/**
+ * Переходы состояния. Объект живёт, пока применяется один блок: собирает события для подписчиков.
+ * Каждая операция сначала всё проверяет, потом меняет состояние: неудачная операция ничего не меняет,
+ * кроме расхода лимита.
+ */
+export class Machine {
+  readonly events: ChainEvent[] = [];
+  constructor(readonly s: State, readonly time: number) {}
+
+  private emit(e: ChainEvent) { this.events.push(e); }
+
+  // ---------- деньги ----------
+  bal(did: string, c: string) { return this.s.balances[did]?.[c] ?? 0; }
+  private move(from: string | null, to: string | null, amount: number, c: string) {
+    if (!Number.isSafeInteger(amount) || amount < 0) fail('bad_request', 'сумма: целое ≥ 0');
+    if (amount === 0) return;
+    if (from) {
+      const have = this.bal(from, c);
+      if (have < amount) fail('insufficient_funds', `недостаточно средств: есть ${have}, нужно ${amount} ${c}`);
+      const b = (this.s.balances[from] ??= {}); b[c] = have - amount;
+      if (b[c] === 0) delete b[c];
+    }
+    if (to) { const b = (this.s.balances[to] ??= {}); b[c] = (b[c] ?? 0) + amount; }
+    const who = [from, to].filter((x): x is string => !!x) as Did[];
+    if (who.length) this.emit({ kind: 'account', to: who });
+  }
+
+  // ---------- лимит операций ----------
+  limitOf(did: Did): { key: string; limit: Limit } | null {
+    if (this.s.accreditors.includes(did)) return null;                 // аккредитор без лимита
+    const p = this.s.passports[did];
+    if (p && p.expires > this.time && !this.s.revoked[p.key]) return { key: p.key, limit: p.limit };
+    // аккредитованная организация (узел, эмитент, верификатор) проверена аккредитором — лимит организации
+    const a = this.s.accreditations[did];
+    if (a && a.until > this.time) return { key: did, limit: this.s.params.limits.organization };
+    return { key: did, limit: this.s.params.limits.none };
+  }
+  /** Списать одну операцию из запаса. Запас восполняется равномерно; считается в момент операции. */
+  charge(did: Did): boolean {
+    const l = this.limitOf(did);
+    if (!l) return true;
+    const cap = l.limit.burst * 1000;
+    const b = this.s.buckets[l.key] ?? { milli: cap, at: this.time };
+    const refill = Math.floor(Math.max(0, this.time - b.at) * l.limit.per_min * 1000 / 60_000);
+    const milli = Math.min(cap, b.milli + refill);
+    if (milli < 1000) return false;
+    this.s.buckets[l.key] = { milli: milli - 1000, at: this.time };
+    return true;
+  }
+
+  // ---------- блок ----------
+  /** Начало блока: забыть истёкшие операции, исполнить сроки эскроу по времени блока. */
+  begin() {
+    for (const [id, exp] of Object.entries(this.s.seen)) if (exp <= this.time) delete this.s.seen[id];
+    for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
+  }
+
+  /** Применить операцию. Результат всегда записывается в блок: успех или причина отказа. */
+  apply(tx: Tx): { ok: boolean; error: string | null; code: string | null } {
+    const id = txId(tx);
+    const errs = txErrors(tx, this.s.chain);
+    const done = (ok: boolean, code: string | null, error: string | null) => {
+      this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from] });
+      return { ok, error, code };
+    };
+    if (errs.length) return done(false, 'bad_request', errs.join('; '));
+    if (this.s.seen[id] !== undefined) return done(false, 'duplicate', 'операция уже принята');
+    if (tx.at > this.time + this.s.params.max_drift_ms || this.time - tx.at > this.s.params.tx_ttl_ms) return done(false, 'expired', 'операция вне срока действия');
+    if (!this.charge(tx.from)) return done(false, 'rate_limited', 'превышен лимит операций паспорта');
+    this.s.seen[id] = tx.at + this.s.params.tx_ttl_ms;
+    try {
+      this.handle(tx, id);
+      return done(true, null, null);
+    } catch (e) {
+      if (e instanceof TxError) return done(false, e.code, e.message);
+      return done(false, 'internal', (e as Error).message);
+    }
+  }
+
+  private handle(tx: Tx, id: HashId) {
+    const b = (tx.body ?? {}) as Record<string, unknown>;
+    const from = tx.from;
+    switch (tx.type) {
+      // ----- аккредитация -----
+      case 'accredit': {
+        if (!this.s.accreditors.includes(from)) fail('forbidden', 'аккредитует только аккредитор сети');
+        if (!isDid(b.subject) || !Array.isArray(b.roles) || !b.roles.every(r => typeof r === 'string') || !Number.isSafeInteger(b.until)) fail('bad_request', '{ subject, roles, until }');
+        this.s.accreditations[b.subject as string] = { roles: [...new Set(b.roles as string[])].sort(), until: b.until as number, by: from };
+        return;
+      }
+      case 'unaccredit': {
+        if (!this.s.accreditors.includes(from)) fail('forbidden', 'отзывает только аккредитор сети');
+        if (!isDid(b.subject) || !this.s.accreditations[b.subject as string]) fail('not_found', 'нет такой аккредитации');
+        delete this.s.accreditations[b.subject as string];
+        return;
+      }
+      // ----- паспорт и лимит -----
+      case 'passport.bind': {
+        const c = b.credential as Credential, ds = (b.disclosures ?? []) as Disclosure[];
+        if (!c || typeof c !== 'object' || !Array.isArray(ds)) fail('bad_request', '{ credential, disclosures }');
+        let sig: Uint8Array = new Uint8Array();
+        try { sig = fromB64u(c.sig); } catch { fail('bad_request', 'паспорт: sig'); }
+        if (sig.length !== 64 || !verifyBytes(c.issuer, sig, credentialSigningBytes(c))) fail('bad_request', 'паспорт: подпись не сходится');
+        if (c.subject !== from) fail('forbidden', 'привязать паспорт может только его владелец');
+        if (!hasRole(this.s, c.issuer, 'verifier', this.time)) fail('forbidden', 'паспорт выдал неаккредитованный верификатор');
+        const exp = Date.parse(c.expires_at);
+        if (!(exp > this.time)) fail('bad_request', 'паспорт просрочен');
+        const key = `${c.issuer}#${c.id}`;
+        if (this.s.revoked[key]) fail('forbidden', 'паспорт отозван');
+        let limit = c.kind === 'organization' ? this.s.params.limits.organization : this.s.params.limits.person;
+        for (const d of ds) {
+          if (!c.digests.includes(disclosureDigest(d))) fail('bad_request', `утверждение ${d.name} не из паспорта`);
+          if (d.name === 'ops') {
+            const o = d.value as Record<string, unknown> | null;
+            limit = { burst: posInt(o?.burst, 'ops.burst'), per_min: posInt(o?.per_min, 'ops.per_min') };
+          }
+        }
+        this.s.passports[from] = { key, issuer: c.issuer, kind: c.kind, limit, expires: exp };
+        return;
+      }
+      case 'passport.revoke': {
+        if (typeof b.id !== 'string') fail('bad_request', '{ id }');
+        if (!hasRole(this.s, from, 'verifier', this.time)) fail('forbidden', 'отзывает верификатор');
+        this.s.revoked[`${from}#${b.id as string}`] = true;
+        return;
+      }
+      // ----- эмитенты -----
+      case 'reserve.attest': {
+        if (!hasRole(this.s, from, 'verifier', this.time)) fail('forbidden', 'резерв подтверждает аккредитованный верификатор');
+        const c = cur(b.currency);
+        if (!isDid(b.issuer) || !hasRole(this.s, b.issuer as string, 'issuer', this.time)) fail('bad_request', 'issuer: аккредитованный эмитент');
+        if (!Number.isSafeInteger(b.amount) || (b.amount as number) < 0 || !Number.isSafeInteger(b.until) || (b.until as number) <= this.time) fail('bad_request', '{ issuer, currency, amount, until }');
+        (this.s.reserves[c] ??= {})[b.issuer as string] = { amount: b.amount as number, until: b.until as number, by: from, at: this.time };
+        return;
+      }
+      case 'issue': {
+        if (!hasRole(this.s, from, 'issuer', this.time)) fail('forbidden', 'выпускает аккредитованный эмитент');
+        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!isDid(b.to)) fail('bad_request', 'to: did');
+        const r = this.s.reserves[c]?.[from];
+        if (!r || r.until <= this.time) fail('no_reserve', 'нет действующего подтверждения резерва');
+        const p = this.s.issuers[c]?.[from] ?? { position: 0, issued: 0, redeemed: 0 };
+        if (p.position + amount > r!.amount) fail('over_reserve', `выпуск сверх резерва: позиция ${p.position}, резерв ${r!.amount}`);
+        (this.s.issuers[c] ??= {})[from] = { position: p.position + amount, issued: p.issued + amount, redeemed: p.redeemed };
+        this.move(null, b.to as string, amount, c);
+        return;
+      }
+      case 'redeem': {
+        // гасить можно у любого эмитента валюты — не только у выпустившего
+        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!isDid(b.issuer) || !hasRole(this.s, b.issuer as string, 'issuer', this.time)) fail('bad_request', 'issuer: аккредитованный эмитент');
+        this.move(from, null, amount, c);
+        const p = this.s.issuers[c]?.[b.issuer as string] ?? { position: 0, issued: 0, redeemed: 0 };
+        (this.s.issuers[c] ??= {})[b.issuer as string] = { position: p.position - amount, issued: p.issued, redeemed: p.redeemed + amount };
+        this.s.redemptions[id] = { holder: from, issuer: b.issuer as Did, currency: c, amount, at: this.time, paid_at: null };
+        this.emit({ kind: 'redemption', id, state: 'pending', to: [from, b.issuer as Did] });
+        return;
+      }
+      case 'redeem.paid': {
+        const r = typeof b.id === 'string' ? this.s.redemptions[b.id] : undefined;
+        if (!r) fail('not_found', 'нет такого гашения');
+        if (r!.issuer !== from) fail('forbidden', 'выплату подтверждает эмитент');
+        if (r!.paid_at !== null) fail('conflict', 'уже выплачено');
+        r!.paid_at = this.time;
+        this.emit({ kind: 'redemption', id: b.id as string, state: 'paid', to: [r!.holder, from] });
+        return;
+      }
+      case 'clearing.settle': {
+        // Получатель подтверждает: эмитент from_issuer перевёл ему национальную валюту из своего резерва.
+        // Тогда требование закрывается: позиция плательщика уменьшается, получателя — растёт.
+        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!hasRole(this.s, from, 'issuer', this.time)) fail('forbidden', 'клиринг подтверждает эмитент-получатель');
+        if (!isDid(b.payer) || b.payer === from) fail('bad_request', 'payer: другой эмитент');
+        const me = this.s.issuers[c]?.[from], other = this.s.issuers[c]?.[b.payer as string];
+        if (!me || me.position + amount > 0) fail('conflict', 'у получателя нет такого требования');
+        if (!other || other.position - amount < 0) fail('conflict', 'у плательщика нет такой позиции');
+        me!.position += amount; other!.position -= amount;
+        return;
+      }
+      // ----- переводы -----
+      case 'transfer': {
+        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!isDid(b.to)) fail('bad_request', 'to: did');
+        this.move(from, b.to as string, amount, c);
+        return;
+      }
+      // ----- эскроу -----
+      case 'escrow.open': return this.openEscrow(from, b.agreement);
+      case 'escrow.fact': return this.addFact(from, b.fact);
+      case 'escrow.deposit': return this.deposit(from, b.agreement, b.amount, b.role);
+      // ----- депозиты-гарантии -----
+      case 'stake.lock': {
+        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!isDid(b.beneficiary)) fail('bad_request', 'beneficiary: did');
+        this.move(from, null, amount, c);
+        this.s.stakes[id] = { id, party: from, beneficiary: b.beneficiary as Did, amount, currency: c, purpose: String(b.purpose ?? ''), at: this.time, state: 'locked' };
+        this.emit({ kind: 'stake', id, state: 'locked', to: [from, b.beneficiary as Did] });
+        return;
+      }
+      case 'stake.resolve': {
+        const st = typeof b.id === 'string' ? this.s.stakes[b.id] : undefined;
+        if (!st) fail('not_found', 'нет такого депозита');
+        if (st!.beneficiary !== from) fail('forbidden', 'распоряжается депозитом только получатель');
+        if (st!.state !== 'locked') fail('conflict', 'депозитом уже распорядились');
+        if (b.action !== 'release' && b.action !== 'slash') fail('bad_request', 'action: release | slash');
+        st!.state = b.action === 'release' ? 'released' : 'slashed';
+        this.move(null, b.action === 'release' ? st!.party : st!.beneficiary, st!.amount, st!.currency);
+        this.emit({ kind: 'stake', id: st!.id, state: st!.state, to: [st!.party, st!.beneficiary] });
+        return;
+      }
+      default: fail('bad_request', `неизвестная операция ${String(tx.type)}`);
+    }
+  }
+
+  // ---------- эскроу (spec 05) ----------
+  private parties(e: Escrow): Did[] { return [...new Set(Object.values(e.agreement.offer.roles))] as Did[]; }
+  private change(e: Escrow, change: EscrowChange) { this.emit({ kind: 'escrow', id: e.id, change, to: this.parties(e) }); }
+
+  private openEscrow(from: Did, agreement: unknown) {
+    const v = verifyAgreement(agreement);
+    if (!v.ok) fail('bad_request', v.errors.join('; '));
+    if (!v.ok) return;
+    if (!v.complete) fail('bad_request', 'соглашение не заключено: подписали не все');
+    const plan = (v.offer.terms as { payment?: unknown } | null)?.payment as EscrowPlan;
+    const pe = planErrors(plan, v.offer);
+    if (pe.length) fail('bad_request', `план оплаты: ${pe.join('; ')}`);
+    if (plan.ledger !== this.s.ledger) fail('bad_request', 'план оплаты указывает другую сеть');
+    if (v.offer.roles[plan.payer] !== from) fail('forbidden', 'блокирует средства плательщик по соглашению');
+    if (this.s.escrows[v.id]) fail('conflict', 'по этому соглашению средства уже заблокированы');
+    const total = planTotal(plan);
+    this.move(from, null, total, plan.currency);
+    const e: Escrow = { id: v.id, agreement: agreement as Agreement, plan, payer: from, locked: total, funded_at: this.time, facts: [], paid: {}, cancelled: {}, deposits: [], refunded: 0, state: 'locked', closure: null };
+    this.s.escrows[v.id] = e;
+    this.change(e, { kind: 'opened' });
+    this.evaluate(e);
+  }
+
+  private addFact(from: Did, fact: unknown) {
+    const f = fact as { agreement?: string; sig?: string };
+    const e = typeof f?.agreement === 'string' ? this.s.escrows[f.agreement] : undefined;
+    if (!e) fail('not_found', 'по этому соглашению средства не блокировались');
+    if (!this.parties(e!).includes(from)) fail('forbidden', 'факты присылают стороны соглашения');
+    const errs = verifyFact(fact, e!.agreement.offer, e!.id);
+    if (errs.length) fail('bad_request', errs.join('; '));
+    const ff = fact as ReceivedFact['fact'];
+    if (e!.facts.some(x => x.fact.sig === ff.sig)) return;
+    e!.facts.push({ fact: ff, received_at: this.time });
+    this.change(e!, { kind: 'fact', fact: ff });
+    this.evaluate(e!);
+  }
+
+  private deposit(from: Did, agreement: unknown, amount: unknown, role: unknown) {
+    const e = typeof agreement === 'string' ? this.s.escrows[agreement] : undefined;
+    if (!e) fail('not_found', 'нет такого эскроу');
+    if (e!.state !== 'locked') fail('conflict', 'сделка уже закрыта');
+    const roles = rolesOf(e!.agreement.offer, from);
+    if (!roles.length) fail('forbidden', 'залог вносят стороны сделки');
+    const r = typeof role === 'string' ? role : roles[0]!;
+    if (!roles.includes(r)) fail('forbidden', 'вы не занимаете эту роль');
+    const a = posInt(amount, 'amount');
+    this.move(from, null, a, e!.plan.currency);
+    e!.deposits.push({ role: r, party: from, amount: a, at: this.time, returned: null });
+    this.change(e!, { kind: 'deposit', role: r, amount: a });
+    this.evaluate(e!);
+  }
+
+  private charged(e: Escrow, role: string) { return e.plan.payouts.reduce((s, po, i) => s + (po.from_deposit === role && e.paid[i] ? e.paid[i]!.amount : 0), 0); }
+  private depositLeft(e: Escrow, role: string) { return Math.max(0, e.deposits.filter(d => d.role === role).reduce((s, d) => s + d.amount, 0) - this.charged(e, role)); }
+
+  private closeOut(e: Escrow, pool: number, forfeit: string[]) {
+    let left = pool;
+    const taken: Record<string, number> = {};
+    for (const d of e.deposits) {
+      if (forfeit.includes(d.role) || left <= 0) { d.returned = 0; continue; }
+      taken[d.role] ??= this.charged(e, d.role);
+      const own = Math.min(d.amount, taken[d.role]!); taken[d.role]! -= own;
+      const back = Math.min(d.amount - own, left);
+      this.move(null, d.party, back, e.plan.currency);
+      d.returned = back; left -= back;
+      this.change(e, { kind: 'deposit_returned', role: d.role, amount: back });
+    }
+    if (left > 0) { this.move(null, e.payer, left, e.plan.currency); this.change(e, { kind: 'refund', amount: left }); }
+    e.refunded = left;
+  }
+
+  private closure(e: Escrow): Json {
+    const shares: Record<string, number> = {};
+    e.plan.payouts.forEach((po, i) => { if (po.from_deposit !== undefined) return; if (e.paid[i]) shares[po.to] = po.cap ? Math.round(e.paid[i]!.amount * 10_000 / po.cap) : 0; else if (e.state === 'refunded') shares[po.to] = 0; });
+    const has = (ev?: string) => !!ev && e.facts.some(f => f.fact.event === ev);
+    const settlers = new Set(e.facts.filter(f => f.fact.event === e.plan.settlement_event).map(f => f.fact.role));
+    return { chain: this.s.chain, agreement: e.id, roles: e.agreement.offer.roles, state: e.state, disputed: has(e.plan.dispute_event),
+      ruled: e.facts.some(f => f.fact.event === 'ruling' && f.fact.role === 'arbiter'), settled_by_agreement: !!e.plan.settlement_event && settlers.size >= 2,
+      shares, closed_at: this.time } as unknown as Json;
+  }
+
+  /** Применить условия по времени блока. Выплата окончательна. */
+  evaluate(e: Escrow) {
+    if (e.state !== 'locked') return;
+    const now = this.time, roles = e.agreement.offer.roles, c = e.plan.currency;
+    const depositsTotal = e.deposits.reduce((s, d) => s + d.amount, 0);
+    if (Object.keys(e.paid).length === 0 && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, e.deposits)) {
+      this.closeOut(e, e.locked + depositsTotal, []);
+      e.state = 'refunded'; e.closure = this.closure(e);
+      this.change(e, { kind: 'closed', state: e.state });
+      return;
+    }
+    const paidSum = () => Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
+    e.plan.payouts.forEach((po, i) => {
+      if (e.paid[i] || e.cancelled[i] !== undefined) return;
+      if (!evalCond(po.release, e.facts, e.funded_at, now, e.deposits)) {
+        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, e.deposits)) { e.cancelled[i] = now; this.change(e, { kind: 'cancelled', role: po.to }); }
+        return;
+      }
+      let amount = Math.min(payoutAmount(po, e.facts), e.locked + depositsTotal - paidSum());
+      if (po.from_deposit !== undefined) amount = Math.min(amount, this.depositLeft(e, po.from_deposit));
+      this.move(null, roles[po.to]!, amount, c);
+      e.paid[i] = { amount, at: now };
+      this.change(e, { kind: 'payout', role: po.to, to: roles[po.to]!, amount });
+    });
+    if (Object.keys(e.paid).length + Object.keys(e.cancelled).length === e.plan.payouts.length) {
+      this.closeOut(e, e.locked + depositsTotal - paidSum(), forfeitedRoles(e.plan, e.facts));
+      e.state = 'settled'; e.closure = this.closure(e);
+      this.change(e, { kind: 'closed', state: e.state });
+    }
+  }
+}
+
+/** Ближайший срок, когда по времени может измениться какое-то эскроу. null — сроков нет. */
+export function nextDeadline(s: State): number | null {
+  let next: number | null = null;
+  const consider = (t: number) => { if (t > s.time && (next === null || t < next)) next = t; };
+  const visit = (c: Cond, e: Escrow) => {
+    if ('all' in c) c.all.forEach(x => visit(x, e));
+    else if ('any' in c) c.any.forEach(x => visit(x, e));
+    else if ('not' in c) visit(c.not, e);
+    else if ('after' in c) { const f = e.facts.find(x => x.fact.event === c.after.fact && x.fact.role === c.after.by); if (f) consider(f.received_at + c.after.ms); }
+    else if ('deadline' in c) consider(e.funded_at + c.deadline.ms);
+  };
+  for (const e of Object.values(s.escrows)) {
+    if (e.state !== 'locked') continue;
+    if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);
+    e.plan.payouts.forEach((po, i) => { if (!e.paid[i] && e.cancelled[i] === undefined) { visit(po.release, e); if (po.cancel) visit(po.cancel, e); } });
+  }
+  return next;
+}

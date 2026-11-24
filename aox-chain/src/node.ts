@@ -1,0 +1,255 @@
+// Узел сети AOX: хранит блоки, проверяет и предлагает их, принимает операции, рассылает события.
+// Узлы связаны WebSocket'ами напрямую. При запуске узел сам подключается ко всем известным узлам;
+// кто запустится позже — подключится к нам сам. Повторных попыток по таймеру нет.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
+import { genesisState, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
+import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed } from './block.ts';
+import { Consensus, type ConsensusMsg } from './consensus.ts';
+import { txErrors, txId, type Tx } from './tx.ts';
+import { accountView } from './views.ts';
+
+export interface Peer { did: Did; url: string }
+type P2P = ConsensusMsg
+  | { t: 'hello'; did: Did; height: number }
+  | { t: 'tx'; tx: Tx }
+  | { t: 'get_blocks'; from: number }
+  | { t: 'blocks'; items: { block: Block; commit: Commit }[] }
+  | { t: 'decided'; block: Block; commit: Commit };
+
+export const WATCH_DOMAIN = 'aox/watch/v0\n';
+export const watchBytes = (w: { chain: string; did: Did; at: number }) => concat(utf8(WATCH_DOMAIN), canonicalBytes({ chain: w.chain, did: w.did, at: w.at }));
+
+const MAX_DELAY = 2 ** 31 - 1;
+const SYNC_BATCH = 200;
+type Sock = { send(s: string): unknown; close(): unknown };
+
+export interface NodeOptions {
+  dir: string;
+  genesis: Genesis;
+  keys: KeyPair;
+  port: number;
+  hostname?: string;
+  peers?: Peer[];
+  timeouts?: { propose: number; vote: number; step: number };
+  /** Для тестов: свои часы. */
+  clock?: () => number;
+}
+
+export class ChainNode {
+  state: State;
+  private mempool = new Map<HashId, Tx>();
+  private consensus: Consensus;
+  private peers = new Map<Did, Sock>();
+  private watchers = new Map<Sock, Did>();
+  private blockListeners = new Set<(b: Block, ev: ChainEvent[], results: Executed['results']) => void>();
+  private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  private server: ReturnType<typeof Bun.serve>;
+  private blocksPath: string;
+  private now: () => number;
+  private syncing = false;
+
+  constructor(private o: NodeOptions) {
+    this.now = o.clock ?? (() => Date.now());
+    mkdirSync(o.dir, { recursive: true });
+    this.blocksPath = join(o.dir, 'blocks.jsonl');
+    const gPath = join(o.dir, 'genesis.json');
+    if (!existsSync(gPath)) writeFileSync(gPath, JSON.stringify(o.genesis, null, 2) + '\n');
+    this.state = genesisState(o.genesis);
+    // восстановить состояние по своим блокам
+    if (existsSync(this.blocksPath)) for (const line of readFileSync(this.blocksPath, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      const { block } = JSON.parse(line) as { block: Block };
+      const v = verifyBlock(this.state, block, block.time);
+      if (!v.ok) throw new Error(`блок ${block.height}: ${v.error}`);
+      this.state = v.exec.state;
+    }
+    this.consensus = new Consensus({
+      keys: o.keys, chain: o.genesis.chain,
+      validators: () => validatorsOf(this.state),
+      build: () => this.build(),
+      valid: b => verifyBlock(this.state, b, this.now()).ok,
+      broadcast: m => this.broadcast(m),
+      decide: (b, c) => this.commit(b, c, true),
+      behind: h => this.requestSync(h),
+      ...(o.timeouts ? { timeouts: o.timeouts } : {}),
+    }, this.state.height + 1);
+    this.server = this.serve();
+    for (const p of o.peers ?? []) if (p.did !== o.keys.did) this.dial(p);
+    this.armDeadline();
+  }
+
+  get did() { return this.o.keys.did; }
+  get port() { return this.server.port as number; }
+  get url() { return `http://${this.o.hostname ?? '127.0.0.1'}:${this.port}`; }
+  get height() { return this.state.height; }
+  onBlock(fn: (b: Block, ev: ChainEvent[], results: Executed['results']) => void) { this.blockListeners.add(fn); return () => this.blockListeners.delete(fn); }
+
+  stop() {
+    this.consensus.stop();
+    if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
+    for (const s of this.peers.values()) try { s.close(); } catch { /* */ }
+    this.server.stop(true);
+  }
+
+  // ---------- операции ----------
+  /** Принять операцию в очередь и разослать узлам. */
+  submit(tx: Tx, gossip = true): { ok: true; id: HashId } | { ok: false; error: string } {
+    const errs = txErrors(tx, this.state.chain);
+    if (errs.length) return { ok: false, error: errs.join('; ') };
+    const id = txId(tx);
+    if (this.state.seen[id] !== undefined) return { ok: false, error: 'операция уже принята' };
+    if (!this.mempool.has(id)) {
+      this.mempool.set(id, tx);
+      if (gossip) this.broadcast({ t: 'tx', tx });
+    }
+    this.consensus.wake();
+    return { ok: true, id };
+  }
+
+  private build(): Block {
+    const txs = [...this.mempool.values()].sort((a, b) => a.at - b.at || (a.sig < b.sig ? -1 : 1)).slice(0, 2000);
+    const time = Math.max(this.now(), this.state.time + 1);
+    return buildBlock(this.state, txs, time, this.did).block;
+  }
+
+  private hasWork() {
+    if (this.mempool.size) return true;
+    const d = nextDeadline(this.state);
+    return d !== null && d <= this.now();
+  }
+
+  /** Разовый триггер на ближайший срок эскроу. */
+  private armDeadline() {
+    if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
+    this.deadlineTimer = null;
+    const d = nextDeadline(this.state);
+    if (d === null) return;
+    this.deadlineTimer = setTimeout(() => { this.deadlineTimer = null; if (this.hasWork()) this.consensus.wake(); else this.armDeadline(); }, Math.min(Math.max(0, d - this.now()), MAX_DELAY));
+  }
+
+  // ---------- решение ----------
+  private commit(b: Block, c: Commit, announce: boolean) {
+    const v = verifyBlock(this.state, b, Math.max(this.now(), b.time));
+    if (!v.ok) throw new Error(`решённый блок не исполняется: ${v.error}`);
+    appendFileSync(this.blocksPath, JSON.stringify({ block: b, commit: c }) + '\n');
+    this.state = v.exec.state;
+    for (const tx of b.txs) this.mempool.delete(txId(tx));
+    for (const [id, tx] of this.mempool) if (this.state.seen[id] !== undefined || this.state.time - tx.at > this.state.params.tx_ttl_ms) this.mempool.delete(id);
+    if (announce) this.broadcast({ t: 'decided', block: b, commit: c });
+    this.consensus.reset(this.state.height + 1);
+    this.deliver(b, v.exec);
+    for (const fn of this.blockListeners) { try { fn(b, v.exec.events, v.exec.results); } catch { /* подписчик не ломает узел */ } }
+    this.armDeadline();
+    if (this.hasWork()) queueMicrotask(() => this.consensus.wake());
+  }
+
+  /** Блок с решением от другого узла (догоняем или пропустили решение). */
+  private accept(b: Block, c: Commit): boolean {
+    if (b.height !== this.state.height + 1 || c.block !== blockId(b) || c.height !== b.height) return false;
+    if (!commitOk(c, validatorsOf(this.state), this.state.chain)) return false;
+    try { this.commit(b, c, false); return true; } catch { return false; }
+  }
+
+  // ---------- связь узлов ----------
+  private broadcast(m: P2P) { const s = JSON.stringify(m); for (const p of this.peers.values()) try { p.send(s); } catch { /* */ } }
+  private hello(): P2P { return { t: 'hello', did: this.did, height: this.state.height }; }
+
+  private dial(p: Peer) {
+    const u = new URL('/p2p', p.url); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    let ws: WebSocket;
+    try { ws = new WebSocket(u.toString()); } catch { return; }
+    ws.onopen = () => ws.send(JSON.stringify(this.hello()));
+    ws.onmessage = ev => this.onPeer(ws as unknown as Sock, String(ev.data));
+    ws.onclose = () => { for (const [d, s] of this.peers) if (s === (ws as unknown as Sock)) this.peers.delete(d); };
+    ws.onerror = () => { /* узел ещё не запущен — он подключится к нам сам */ };
+  }
+
+  private requestSync(h: number) {
+    if (this.syncing || h <= this.state.height) return;
+    this.syncing = true;
+    this.broadcast({ t: 'get_blocks', from: this.state.height + 1 });
+    queueMicrotask(() => { this.syncing = false; });
+  }
+
+  private onPeer(sock: Sock, raw: string) {
+    let m: P2P;
+    try { m = JSON.parse(raw) as P2P; } catch { return; }
+    switch (m.t) {
+      case 'hello':
+        if (!isDid(m.did)) return;
+        this.peers.set(m.did, sock);
+        if (m.height > this.state.height) sock.send(JSON.stringify({ t: 'get_blocks', from: this.state.height + 1 }));
+        // ответить своим приветствием по входящему соединению, чтобы и нас знали
+        return;
+      case 'tx': this.submit(m.tx, false); return;
+      case 'get_blocks': {
+        if (!Number.isSafeInteger(m.from) || m.from < 1) return;
+        const lines = existsSync(this.blocksPath) ? readFileSync(this.blocksPath, 'utf8').split('\n').filter(Boolean) : [];
+        const items = lines.slice(m.from - 1, m.from - 1 + SYNC_BATCH).map(l => JSON.parse(l) as { block: Block; commit: Commit });
+        if (items.length) sock.send(JSON.stringify({ t: 'blocks', items }));
+        return;
+      }
+      case 'blocks': {
+        let n = 0;
+        for (const it of m.items ?? []) { if (it.block.height <= this.state.height) continue; if (!this.accept(it.block, it.commit)) break; n++; }
+        if (n === SYNC_BATCH) sock.send(JSON.stringify({ t: 'get_blocks', from: this.state.height + 1 }));
+        return;
+      }
+      case 'decided': this.accept(m.block, m.commit); return;
+      case 'proposal': case 'vote': this.consensus.receive(m); return;
+    }
+  }
+
+  // ---------- подписчики ----------
+  private deliver(b: Block, exec: Executed) {
+    for (const [sock, did] of this.watchers) {
+      const mine = exec.events.filter(e => e.to.includes(did));
+      if (!mine.length) continue;
+      const account = mine.some(e => e.kind === 'account');
+      try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => e), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
+    }
+  }
+
+  private serve() {
+    const node = this;
+    return Bun.serve<{ kind: 'p2p' | 'watch' }, never>({
+      port: this.o.port, hostname: this.o.hostname ?? '127.0.0.1',
+      async fetch(req, srv) {
+        const url = new URL(req.url);
+        if (url.pathname === '/p2p' || url.pathname === '/watch') return srv.upgrade(req, { data: { kind: url.pathname === '/p2p' ? 'p2p' : 'watch' } }) ? undefined : new Response('upgrade', { status: 400 });
+        if (url.pathname === '/tx' && req.method === 'POST') {
+          let tx: Tx; try { tx = await req.json() as Tx; } catch { return Response.json({ ok: false, error: 'json' }, { status: 400 }); }
+          const r = node.submit(tx);
+          return Response.json(r, { status: r.ok ? 202 : 400 });
+        }
+        if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
+        return new Response('not found', { status: 404 });
+      },
+      websocket: {
+        open(ws) { if (ws.data.kind === 'p2p') ws.send(JSON.stringify(node.hello())); },
+        message(ws, msg) {
+          if (ws.data.kind === 'p2p') { node.onPeer(ws as unknown as Sock, String(msg)); return; }
+          // подписка участника на свой счёт: подписанное приветствие
+          let w: { chain: string; did: Did; at: number; sig: string };
+          try { w = JSON.parse(String(msg)); } catch { ws.close(); return; }
+          let ok = false;
+          try { ok = w.chain === node.state.chain && isDid(w.did) && Math.abs(node.now() - w.at) < 120_000 && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w)); } catch { ok = false; }
+          if (!ok) { ws.close(); return; }
+          node.watchers.set(ws as unknown as Sock, w.did);
+          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did) }));
+        },
+        close(ws) {
+          node.watchers.delete(ws as unknown as Sock);
+          for (const [d, s] of node.peers) if (s === (ws as unknown as Sock)) node.peers.delete(d);
+        },
+      },
+    });
+  }
+}
+
+export const signWatch = (keys: KeyPair, chain: string, at = Date.now()) => {
+  const w = { chain, did: keys.did, at };
+  return { ...w, sig: toB64u(signBytes(keys.secretKey, watchBytes(w))) } as unknown as Json;
+};

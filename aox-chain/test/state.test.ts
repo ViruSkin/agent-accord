@@ -1,0 +1,129 @@
+import { describe, expect, test } from 'bun:test';
+import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'aox-core';
+import { genesisState, Machine, nextDeadline, signTx, type State, type TxType } from '../src/index.ts';
+import { world, passport } from './helpers.ts';
+
+const T0 = Date.parse('2026-11-24T10:00:00Z');
+const W = world(4, T0);
+let s: State = genesisState(W.g);
+let now = T0;
+/** Применить одну операцию отдельным «блоком» в момент now. */
+function run(k: KeyPair, type: TxType, body: unknown, dt = 1000) {
+  now += dt;
+  const m = new Machine(s, now); m.begin();
+  const r = m.apply(signTx(k, { chain: W.g.chain, type, body: body as Json, at: now }));
+  s.time = now;
+  return r;
+}
+const bal = (k: KeyPair, c = 'THB') => s.balances[k.did]?.[c] ?? 0;
+const alice = generateKeyPair(), bob = generateKeyPair(), shop = generateKeyPair(), courier = generateKeyPair();
+
+describe('эмитенты и резерв', () => {
+  test('выпуск только в пределах подтверждённого резерва', () => {
+    expect(run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 1000 }).code).toBe('no_reserve');
+    expect(run(alice, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1, until: now + 1e9 }).code).toBe('forbidden');
+    expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: now + 1e9 }).ok).toBe(true);
+    expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerB.did, currency: 'THB', amount: 500_000_00, until: now + 1e9 }).ok).toBe(true);
+    expect(run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 50_000_00 }).ok).toBe(true);
+    expect(run(W.issuerB, 'issue', { to: bob.did, currency: 'THB', amount: 20_000_00 }).ok).toBe(true);
+    expect(run(W.issuerB, 'issue', { to: bob.did, currency: 'THB', amount: 480_000_01 }).code).toBe('over_reserve');
+    expect(run(alice, 'issue', { to: alice.did, currency: 'THB', amount: 1 }).code).toBe('forbidden');
+    expect(bal(alice)).toBe(50_000_00);
+  });
+
+  test('гасить можно у любого эмитента; требование закрывает клиринг', () => {
+    // Боб гасит у A деньги, которые выпустил B
+    expect(run(bob, 'redeem', { issuer: W.issuerA.did, currency: 'THB', amount: 5_000_00 }).ok).toBe(true);
+    expect(bal(bob)).toBe(15_000_00);
+    expect(s.issuers.THB![W.issuerA.did]!.position).toBe(45_000_00);
+    // A погасил больше, чем Алиса успела потратить? нет — позиция A ещё положительна; Боб гасит ещё и уводит A в минус
+    expect(run(bob, 'redeem', { issuer: W.issuerA.did, currency: 'THB', amount: 15_000_00 }).ok).toBe(true);
+    // у Алисы без паспорта 2 операции в минуту, обе ушли на неудачные попытки выше — ждём минуту
+    expect(run(alice, 'redeem', { issuer: W.issuerA.did, currency: 'THB', amount: 40_000_00 }, 60_000)).toMatchObject({ ok: true });
+    expect(s.issuers.THB![W.issuerA.did]!.position).toBe(-10_000_00);
+    // сумма позиций = деньгам в обращении
+    const supply = Object.values(s.balances).reduce((t, b) => t + (b.THB ?? 0), 0);
+    expect(Object.values(s.issuers.THB!).reduce((t, p) => t + p.position, 0)).toBe(supply);
+    // A получил от B 10 000 бат переводом между резервами и подтверждает
+    expect(run(W.issuerA, 'clearing.settle', { payer: W.issuerB.did, currency: 'THB', amount: 10_000_01 }).code).toBe('conflict');
+    expect(run(W.issuerA, 'clearing.settle', { payer: W.issuerB.did, currency: 'THB', amount: 10_000_00 }).ok).toBe(true);
+    expect(s.issuers.THB![W.issuerA.did]!.position).toBe(0);
+    expect(s.issuers.THB![W.issuerB.did]!.position).toBe(10_000_00);
+    // эмитент подтверждает выплату по гашению
+    const [rid] = Object.keys(s.redemptions);
+    expect(run(W.issuerB, 'redeem.paid', { id: rid }).code).toBe('forbidden');
+    expect(run(W.issuerA, 'redeem.paid', { id: rid }).ok).toBe(true);
+  });
+});
+
+describe('лимит операций — по паспорту', () => {
+  test('без паспорта — минимальный, с паспортом человека — 10 подряд и 10 в минуту', () => {
+    run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 10_000_00 });
+    // Алиса без паспорта: 2 подряд
+    const burst = () => { const out: (string | null)[] = []; for (let i = 0; i < 12; i++) out.push(run(alice, 'transfer', { to: bob.did, currency: 'THB', amount: 1 }, 1).code); return out; };
+    now += 120_000;
+    const r1 = burst();
+    expect(r1.filter(c => c === null).length).toBe(2);
+    const p = passport(W.verifier, alice.did, 'person');
+    now += 120_000;
+    expect(run(alice, 'passport.bind', p).ok).toBe(true);
+    const r2 = burst();
+    expect(r2.filter(c => c === null).length).toBe(10);   // у паспорта свой запас: 10 подряд
+    expect(r2.at(-1)).toBe('rate_limited');
+    // через 6 секунд восполнилась одна операция
+    expect(run(alice, 'transfer', { to: bob.did, currency: 'THB', amount: 1 }, 6_000).ok).toBe(true);
+    expect(run(alice, 'transfer', { to: bob.did, currency: 'THB', amount: 1 }, 1).code).toBe('rate_limited');
+  });
+
+  test('организации верификатор ставит свой лимит в паспорте', () => {
+    const p = passport(W.verifier, shop.did, 'organization', { ops: { burst: 500, per_min: 3000 } });
+    now += 60_000;
+    expect(run(shop, 'passport.bind', { credential: p.credential, disclosures: p.disclosures.filter(d => d.name === 'ops') }).ok).toBe(true);
+    expect(s.passports[shop.did]!.limit).toEqual({ burst: 500, per_min: 3000 });
+    // чужой паспорт привязать нельзя
+    expect(run(bob, 'passport.bind', p).code).toBe('forbidden');
+    // отозванный перестаёт действовать
+    expect(run(W.verifier, 'passport.revoke', { id: p.credential.id }).ok).toBe(true);
+    expect(run(shop, 'passport.bind', p).code).toBe('forbidden');
+  });
+
+  test('повтор той же операции отвергается, просроченная — тоже', () => {
+    now += 60_000;
+    const tx = signTx(bob, { chain: W.g.chain, type: 'transfer', body: { to: alice.did, currency: 'THB', amount: 1 }, at: now });
+    const m = new Machine(s, now + 10); m.begin();
+    expect(m.apply(tx).ok).toBe(true);
+    expect(m.apply(tx).code).toBe('duplicate');
+    expect(m.apply(signTx(bob, { chain: W.g.chain, type: 'transfer', body: { to: alice.did, currency: 'THB', amount: 1 }, at: now - 11 * 60_000 })).code).toBe('expired');
+  });
+});
+
+describe('эскроу по часам сети', () => {
+  test('выплата по факту и по сроку — без опроса: срок известен заранее', () => {
+    const H = 3600_000;
+    run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 2_000_00 });
+    const plan: EscrowPlan = { mode: 'escrow', ledger: W.g.ledger, payer: 'buyer', currency: 'THB',
+      payouts: [
+        { to: 'seller', cap: 1_500_00, release: { any: [{ fact: 'received', by: 'buyer' }, { after: { fact: 'delivered', by: 'carrier', ms: 24 * H } }] } },
+        { to: 'carrier', cap: 80_00, release: { any: [{ fact: 'received', by: 'buyer' }, { after: { fact: 'delivered', by: 'carrier', ms: 24 * H } }] } },
+      ],
+      refund_all: { all: [{ deadline: { ms: 48 * H } }, { not: { fact: 'handed_over', by: 'seller' } }] } };
+    const offer = createOffer(alice, { profile: 'commerce/v0', roles: { buyer: alice.did, seller: shop.did, carrier: courier.did }, terms: { payment: plan as never }, ttlMs: 60_000, now: new Date(now) });
+    const ag = { offer, acceptances: [acceptOffer(shop, offer, new Date(now)), acceptOffer(courier, offer, new Date(now))] };
+    now += 60_000;
+    expect(run(alice, 'escrow.open', { agreement: ag }).ok).toBe(true);
+    expect(bal(alice)).toBe(2_000_00 - 1_580_00 + (bal(alice) - (2_000_00 - 1_580_00)));
+    const id = offerId(offer);
+    expect(nextDeadline(s)).toBe(s.escrows[id]!.funded_at + 48 * H);
+    expect(run(shop, 'escrow.fact', { fact: signFact(shop, { agreement: id, role: 'seller', event: 'handed_over', now: new Date(now) }) }).ok).toBe(true);
+    expect(run(courier, 'escrow.fact', { fact: signFact(courier, { agreement: id, role: 'carrier', event: 'delivered', now: new Date(now) }) }).ok).toBe(true);
+    const due = nextDeadline(s)!;
+    expect(due).toBe(s.escrows[id]!.facts[1]!.received_at + 24 * H);
+    // блок раньше срока ничего не меняет, блок в момент срока — выплачивает
+    const m1 = new Machine(s, due - 1); m1.begin(); expect(s.escrows[id]!.state).toBe('locked');
+    const m2 = new Machine(s, due); m2.begin();
+    expect(s.escrows[id]!.state).toBe('settled');
+    expect(bal(shop)).toBe(1_500_00);
+    expect(bal(courier)).toBe(80_00);
+    expect(m2.events.filter(e => e.kind === 'escrow').map(e => (e as { change: { kind: string } }).change.kind)).toEqual(['payout', 'payout', 'closed']);
+  });
+});

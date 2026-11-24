@@ -1,0 +1,95 @@
+import { describe, expect, test, afterAll } from 'bun:test';
+import { rmSync } from 'node:fs';
+import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, type EscrowPlan } from 'aox-core';
+import { ChainNode, ChainClient, stateHash, type Peer } from '../src/index.ts';
+import { world } from './helpers.ts';
+
+const dir = new URL('../.test-data/net/', import.meta.url).pathname;
+rmSync(dir, { recursive: true, force: true });
+const W = world(4);
+const fast = { propose: 300, vote: 200, step: 100 };
+const nodes: ChainNode[] = [];
+const peers: Peer[] = [];
+const start = (i: number) => {
+  const n = new ChainNode({ dir: dir + 'n' + i, genesis: W.g, keys: W.nodes[i]!, port: 0, peers: [...peers], timeouts: fast });
+  return n;
+};
+for (let i = 0; i < 4; i++) { const n = start(i); nodes.push(n); peers.push({ did: n.did, url: n.url }); }
+const clients: ChainClient[] = [];
+afterAll(() => { clients.forEach(c => c.close()); nodes.forEach(n => n.stop()); rmSync(dir, { recursive: true, force: true }); });
+
+const connect = async (k: ReturnType<typeof generateKeyPair>, node = 0) => { const c = await ChainClient.connect(nodes[node]!.url, k, W.g.chain); clients.push(c); return c; };
+/** Дождаться, пока узел дойдёт до высоты (по событию нового блока). */
+const reach = (n: ChainNode, h: number) => new Promise<void>(r => { if (n.height >= h) return r(); const off = n.onBlock(() => { if (n.height >= h) { off(); r(); } }); });
+const same = () => new Set(nodes.map(n => stateHash(n.state))).size === 1;
+
+describe('сеть из четырёх узлов', () => {
+  test('операция попадает в блок, все узлы приходят к одному состоянию', async () => {
+    const verifier = await connect(W.verifier, 1), issuer = await connect(W.issuerA, 2);
+    await verifier.must('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 10_000_000_00, until: Date.now() + 3600_000 });
+    const alice = generateKeyPair();
+    const a = await connect(alice, 3);
+    const got = new Promise<number>(r => a.on(e => { if (e.kind === 'account') r(a.account!.balances.THB!); }));
+    const res = await issuer.must('issue', { to: alice.did, currency: 'THB', amount: 25_000_00 });
+    expect(await got).toBe(25_000_00);              // Алиса узнала о деньгах по подписке на другом узле
+    await Promise.all(nodes.map(n => reach(n, res.height)));
+    expect(same()).toBe(true);
+  });
+
+  test('один узел из четырёх выключен — сеть работает; включился — догнал', async () => {
+    const off = nodes[3]!; off.stop();
+    peers.splice(3, 1);
+    const issuer = await connect(W.issuerA, 0);
+    const bob = generateKeyPair();
+    const r1 = await issuer.must('issue', { to: bob.did, currency: 'THB', amount: 100_00 });
+    const r2 = await issuer.must('issue', { to: bob.did, currency: 'THB', amount: 200_00 });
+    expect(r2.height).toBeGreaterThan(r1.height - 1);
+    // узел перезапускается с теми же данными и догоняет по блокам соседей
+    const back = start(3); nodes[3] = back; peers.push({ did: back.did, url: back.url });
+    await reach(back, nodes[0]!.height);
+    expect(back.state.balances[bob.did]?.THB).toBe(300_00);
+    expect(same()).toBe(true);
+  });
+
+  test('выплата по сроку: блок появляется ровно к сроку, без операций и без опроса', async () => {
+    const issuer = await connect(W.issuerA, 0);
+    const buyer = generateKeyPair(), shop = generateKeyPair(), courier = generateKeyPair();
+    const b = await connect(buyer, 1), s = await connect(shop, 2), c = await connect(courier, 0);
+    await issuer.must('issue', { to: buyer.did, currency: 'THB', amount: 2_000_00 });
+    const plan: EscrowPlan = { mode: 'escrow', ledger: W.g.ledger, payer: 'buyer', currency: 'THB',
+      payouts: [
+        { to: 'seller', cap: 1_500_00, release: { any: [{ fact: 'received', by: 'buyer' }, { after: { fact: 'delivered', by: 'carrier', ms: 1500 } }] } },
+        { to: 'carrier', cap: 80_00, release: { any: [{ fact: 'received', by: 'buyer' }, { after: { fact: 'delivered', by: 'carrier', ms: 1500 } }] } },
+      ],
+      refund_all: { all: [{ deadline: { ms: 3600_000 } }, { not: { fact: 'handed_over', by: 'seller' } }] } };
+    const offer = createOffer(buyer, { profile: 'commerce/v0', roles: { buyer: buyer.did, seller: shop.did, carrier: courier.did }, terms: { payment: plan as never }, ttlMs: 60_000 });
+    const ag = { offer, acceptances: [acceptOffer(shop, offer), acceptOffer(courier, offer)] };
+    const id = offerId(offer);
+    await b.must('escrow.open', { agreement: ag as never });
+    await s.must('escrow.fact', { fact: signFact(shop, { agreement: id, role: 'seller', event: 'handed_over' }) as never });
+    const closed = new Promise<number>(r => s.on(e => { if (e.kind === 'escrow' && (e.change as { kind: string }).kind === 'closed') r(Date.now()); }));
+    const d = await c.must('escrow.fact', { fact: signFact(courier, { agreement: id, role: 'carrier', event: 'delivered' }) as never });
+    const deliveredAt = nodes[0]!.state.escrows[id]!.facts[1]!.received_at;
+    const at = await closed;
+    expect(at - deliveredAt).toBeGreaterThanOrEqual(1500 - 50);
+    expect(at - deliveredAt).toBeLessThan(1500 + 2000);
+    expect(s.account!.balances.THB).toBe(1_500_00);
+    expect(nodes[0]!.height).toBeGreaterThan(d.height);
+    await Promise.all(nodes.map(n => reach(n, nodes[0]!.height)));
+    expect(same()).toBe(true);
+  }, 15_000);
+
+  test('много операций сразу на разные узлы — один порядок у всех', async () => {
+    const issuer = await connect(W.issuerA, 0);
+    const people = Array.from({ length: 6 }, () => generateKeyPair());
+    await Promise.all(people.map(p => issuer.must('issue', { to: p.did, currency: 'THB', amount: 1_000_00 })));
+    const cs = await Promise.all(people.map((p, i) => connect(p, i % 4)));
+    const results = await Promise.all(cs.flatMap((c, i) => [1, 2].map(k => c.send('transfer', { to: people[(i + k) % people.length]!.did, currency: 'THB', amount: 10_00 * k }))));
+    expect(results.every(r => r.ok)).toBe(true);
+    const top = Math.max(...results.map(r => r.height));
+    await Promise.all(nodes.map(n => reach(n, top)));
+    expect(same()).toBe(true);
+    const total = people.reduce((t, p) => t + (nodes[2]!.state.balances[p.did]?.THB ?? 0), 0);
+    expect(total).toBe(6 * 1_000_00);
+  }, 15_000);
+});
