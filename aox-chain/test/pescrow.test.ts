@@ -46,7 +46,7 @@ describe('закрытое эскроу: забирает тот, кому по�
     await A.w.waitBalance('THB', 2_000_00);
 
     const d = await deal();
-    const lock = await A.w.lockEscrow(d.cb, { escrow: d.id, plan: plan(1500), keys: d.keys, currency: 'THB', lines: [{ cap: 1_500_00, to: S.w.address }, { cap: 80_00, to: C.w.address }] });
+    const lock = await A.w.lockEscrow(d.kb, { escrow: d.id, plan: plan(1500), keys: d.keys, currency: 'THB', lines: [{ cap: 1_500_00, to: S.w.address }, { cap: 80_00, to: C.w.address }] });
     expect(lock.ok).toBe(true);
     expect(A.w.balance('THB')).toBe(420_00);
     // получатели проверяют, что деньги для них действительно заблокированы
@@ -68,11 +68,11 @@ describe('закрытое эскроу: забирает тот, кому по�
     await Promise.all([released0, released1]);       // срок наступил сам — блок без операций
 
     // забрать раньше времени или чужим способом нельзя; правильно — можно
-    const wrong = await Wallet.claimLine(d.cs, { opening: os, line: 0, mode: 0 });   // без суммы из факта
+    const wrong = await S.w.claimLine(d.ks, { opening: os, line: 0, mode: 0 });   // без суммы из факта
     expect(wrong.ok).toBe(false);
-    expect(await Wallet.claimLine(d.cs, { opening: os, line: 0, mode: 0, src: amt })).toMatchObject({ ok: true });
-    expect((await Wallet.claimLine(d.cc, { opening: oc, line: 1, mode: 0 })).ok).toBe(true);
-    const again = await Wallet.claimLine(d.cc, { opening: oc, line: 1, mode: 0 });
+    expect(await S.w.claimLine(d.ks, { opening: os, line: 0, mode: 0, src: amt })).toMatchObject({ ok: true });
+    expect((await C.w.claimLine(d.kc, { opening: oc, line: 1, mode: 0 })).ok).toBe(true);
+    const again = await C.w.claimLine(d.kc, { opening: oc, line: 1, mode: 0 });
     expect(again.error).toContain('уже забрали');
 
     await S.w.waitBalance('THB', 1_420_00); await C.w.waitBalance('THB', 80_00); await A.w.waitBalance('THB', 500_00);
@@ -84,14 +84,14 @@ describe('закрытое эскроу: забирает тот, кому по�
 
   test('магазин не отдал товар — по сроку всё возвращается покупателю', async () => {
     const d = await deal();
-    const lock = await A.w.lockEscrow(d.cb, { escrow: d.id, plan: plan(3600_000), keys: d.keys, currency: 'THB', lines: [{ cap: 300_00, to: S.w.address }, { cap: 50_00, to: C.w.address }] });
+    const lock = await A.w.lockEscrow(d.kb, { escrow: d.id, plan: plan(3600_000), keys: d.keys, currency: 'THB', lines: [{ cap: 300_00, to: S.w.address }, { cap: 50_00, to: C.w.address }] });
     expect(lock.ok).toBe(true);
     expect(A.w.balance('THB')).toBe(150_00);
     const r0 = when(d.cb, 'refundable', 0), r1 = when(d.cb, 'refundable', 1);
     await Promise.all([r0, r1]);
     // получатель не может забрать возвратную строку как выплату
-    expect((await Wallet.claimLine(d.cs, { opening: lock.openings[0]!, line: 0, mode: 0 })).ok).toBe(false);
-    for (const op of lock.openings) expect((await Wallet.claimLine(d.cb, { opening: op, line: op.index, mode: 1 })).ok).toBe(true);
+    expect((await S.w.claimLine(d.ks, { opening: lock.openings[0]!, line: 0, mode: 0 })).ok).toBe(false);
+    for (const op of lock.openings) expect((await A.w.claimLine(d.kb, { opening: op, line: op.index, mode: 1 })).ok).toBe(true);
     await A.w.waitBalance('THB', 500_00);
     expect(A.w.balance('THB')).toBe(500_00);
     await Promise.all(nodes.map(n => new Promise<void>(r => { if (n.height >= nodes[0]!.height) r(); else n.onBlock(() => { if (n.height >= nodes[0]!.height) r(); }); })));
@@ -120,18 +120,18 @@ describe('закрытое эскроу: забирает тот, кому по�
       forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' }, dispute_event: 'dispute' };
     const before = { a: A.w.balance('THB'), s: S.w.balance('THB'), c: C.w.balance('THB'), r: R.w.balance('THB'), n: N.w.balance('THB') };
 
-    const lk = await A.w.lockEscrow(cb, { escrow: id, plan: p, keys, currency: 'THB', lines: [{ cap: 1_500_00, to: S.w.address }, { cap: 80_00, to: C.w.address }] });
+    const lk = await A.w.lockEscrow(kb, { escrow: id, plan: p, keys, currency: 'THB', lines: [{ cap: 1_500_00, to: S.w.address }, { cap: 80_00, to: C.w.address }] });
     expect(lk.ok).toBe(true);
     // магазин вносит плату арбитру и страховой взнос; страховщик — покрытие
-    const ds = await S.w.depositEscrow(cs, { escrow: id, role: 'seller', currency: 'THB', lines: [{ payout: 2, cap: 100_00, to: R.w.address }, { payout: 3, cap: 30_00, to: N.w.address }] });
+    const ds = await S.w.depositEscrow(ks, { escrow: id, role: 'seller', currency: 'THB', lines: [{ payout: 2, cap: 100_00, to: R.w.address }, { payout: 3, cap: 30_00, to: N.w.address }] });
     expect(ds.ok).toBe(true);
-    const di = await N.w.depositEscrow(ci, { escrow: id, role: 'insurer', currency: 'THB', lines: [{ payout: 4, cap: 1_500_00, to: S.w.address }] });
+    const di = await N.w.depositEscrow(ki, { escrow: id, role: 'insurer', currency: 'THB', lines: [{ payout: 4, cap: 1_500_00, to: S.w.address }] });
     expect(di.ok).toBe(true);
     // чужую выплату обеспечить нельзя
-    expect((await N.w.depositEscrow(ci, { escrow: id, role: 'insurer', currency: 'THB', lines: [{ payout: 3, cap: 30_00, to: N.w.address }] })).ok).toBe(false);
+    expect((await N.w.depositEscrow(ki, { escrow: id, role: 'insurer', currency: 'THB', lines: [{ payout: 3, cap: 30_00, to: N.w.address }] })).ok).toBe(false);
     await cs.must('shield.escrow.fact', { fact: signFact(ks, { agreement: id as never, role: 'seller', event: 'handed_over' }) as never });
     // пришло не то: покупатель открывает спор и вносит плату арбитру
-    const db = await A.w.depositEscrow(cb, { escrow: id, role: 'buyer', currency: 'THB', lines: [{ payout: 2, cap: 100_00, to: R.w.address }] });
+    const db = await A.w.depositEscrow(kb, { escrow: id, role: 'buyer', currency: 'THB', lines: [{ payout: 2, cap: 100_00, to: R.w.address }] });
     expect(db.ok).toBe(true);
     await cb.must('shield.escrow.fact', { fact: signFact(kb, { agreement: id as never, role: 'buyer', event: 'dispute' }) as never });
     // решение: магазину 0, курьеру всё, возмещения нет, платит арбитру проигравший магазин; суммы — хеши
@@ -147,12 +147,12 @@ describe('закрытое эскроу: забирает тот, кому по�
     const [o0, o1] = lk.openings as [LineOpening, LineOpening];
     const [ofee, oprem] = ds.openings as [LineOpening, LineOpening];
     const claims = await Promise.all([
-      Wallet.claimLine(cb, { opening: o0, line: 0, mode: 0, src: zero }),             // магазину 0 — остаток покупателю
-      Wallet.claimLine(cc, { opening: o1, line: 1, mode: 0, src: full }),
-      Wallet.claimLine(ca, { opening: ofee, line: 2, mode: 0 }),                       // арбитру — из залога магазина
-      Wallet.claimLine(ci, { opening: oprem, line: 3, mode: 0 }),
-      Wallet.claimLine(ci, { opening: di.openings[0]!, line: 4, mode: 0, src: none }), // возмещения нет — покрытие страховщику
-      Wallet.claimLine(cb, { opening: db.openings[0]!, line: 5, mode: 1 }),            // залог покупателя возвращается
+      A.w.claimLine(kb, { opening: o0, line: 0, mode: 0, src: zero }),             // магазину 0 — остаток покупателю
+      C.w.claimLine(kc, { opening: o1, line: 1, mode: 0, src: full }),
+      R.w.claimLine(ka, { opening: ofee, line: 2, mode: 0 }),                       // арбитру — из залога магазина
+      N.w.claimLine(ki, { opening: oprem, line: 3, mode: 0 }),
+      N.w.claimLine(ki, { opening: di.openings[0]!, line: 4, mode: 0, src: none }), // возмещения нет — покрытие страховщику
+      A.w.claimLine(kb, { opening: db.openings[0]!, line: 5, mode: 1 }),            // залог покупателя возвращается
     ]);
     expect(claims.map(c => c.error)).toEqual([null, null, null, null, null, null]);
     await A.w.waitBalance('THB', before.a - 80_00);

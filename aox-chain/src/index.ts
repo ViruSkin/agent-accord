@@ -9,3 +9,4 @@ export * from './money.ts';
 export * from './zk.ts';
 export * from './notes.ts';
 export * from './wallet.ts';
+export * from './party.ts';

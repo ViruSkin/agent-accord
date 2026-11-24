@@ -19,6 +19,15 @@ export async function encryptNote(note: NotePlain, to: Did): Promise<NoteCipher>
   return { epk: toB64u(epk), nonce: toB64u(nonce), ct: toB64u(ct) };
 }
 
+/** Зашифровать любое значение для получателя без его имени (открытия строк, скрытые суммы). */
+export async function encryptFor(value: unknown, to: Did): Promise<NoteCipher> {
+  return encryptNote(value as NotePlain, to);
+}
+/** null — не для нас. */
+export async function decryptFor<T>(c: NoteCipher, keys: KeyPair): Promise<T | null> {
+  return (await decryptNote(c, keys)) as unknown as T | null;
+}
+
 /** null — запись не наша. */
 export async function decryptNote(c: NoteCipher, keys: KeyPair): Promise<NotePlain | null> {
   try {

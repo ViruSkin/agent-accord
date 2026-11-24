@@ -65,7 +65,8 @@ export function execute(s: State, txs: Tx[], time: number, proofOk?: ProofCheck)
   const next = structuredClone(s);
   const m = new Machine(next, time, proofOk);
   m.begin();
-  const results = txs.map(tx => { const r = m.apply(tx); return { id: hashId(tx as unknown as Json), ...r }; });
+  // сбой в операции не роняет узел: операция записывается как неудачная (одинаково на всех узлах)
+  const results = txs.map(tx => { let r: ReturnType<Machine['apply']>; try { r = m.apply(tx); } catch (e) { r = { ok: false, code: 'internal', error: (e as Error).message }; } let id: HashId; try { id = hashId(tx as unknown as Json); } catch { id = 'sha256:' + '0'.repeat(64) as HashId; } return { id, ...r }; });
   next.height = s.height + 1;
   next.time = time;
   next.last = null;

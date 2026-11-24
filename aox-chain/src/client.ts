@@ -13,6 +13,8 @@ export class ChainClient {
   pool: { outputs: { index: number; cm: string; note: unknown }[]; nullifiers: string[] } = { outputs: [], nullifiers: [] };
   /** Снимок списка участников с паспортом (для анонимного лимита). */
   members: { index: number; leaf: string }[] = [];
+  /** Снимок открытых закрытых сделок. */
+  pescrows: unknown[] = [];
   height = 0;
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
@@ -30,9 +32,10 @@ export class ChainClient {
       ws.onerror = () => reject(new Error('узел недоступен'));
       ws.onclose = () => reject(new Error('узел закрыл подписку'));
       ws.onmessage = ev => {
-        const m = JSON.parse(String(ev.data)) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members'] };
+        const m = JSON.parse(String(ev.data)) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[] };
         if (m.pool) c.pool = m.pool;
         if (m.members) c.members = m.members;
+        if (m.pescrows) c.pescrows = m.pescrows;
         c.height = m.height;
         if (m.account) c.account = m.account;
         if (m.t === 'snapshot') { resolve(c); return; }

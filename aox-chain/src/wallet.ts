@@ -5,7 +5,7 @@ import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment,
 import { signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS } from './state.ts';
 import type { PlanPublic } from './state.ts';
-import { decryptNote, encryptNote, type NoteCipher } from './notes.ts';
+import { decryptNote, encryptNote, encryptFor, type NoteCipher } from './notes.ts';
 import type { TxType } from './tx.ts';
 import type { ChainClient, TxResult } from './client.ts';
 
@@ -222,7 +222,7 @@ export class Wallet {
 
   // ---------- закрытое эскроу ----------
   /** Заблокировать строки: общая часть блокировки плательщика и залога стороны. */
-  private async lockLines(client: ChainClient, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
+  private async lockLines(signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
     o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
@@ -243,11 +243,15 @@ export class Wallet {
       root: pub.root, nf: pub.nf, cm_change: pub.cm_change, line_cm: pub.line_cm, escrow: pub.escrow, line_index: pub.line_index.map(String), total_min: String(pub.total_min),
     }, lockPublic(pub));
     const notes = [await encryptNote({ value: change, currency: o.currency, rho: hex(changeRho), owner: hex(this.owner) }, this.keys.did)];
-    const txBody = { ...extra, escrow: o.escrow, proof, inputs: pub, notes };
-    // блокировку плательщика подписывает его одноразовый ключ сделки; лимит — доказательством по паспорту
-    const r = type === 'shield.escrow.open' && this.anonymous ? await client.sendTx(await this.rateLimited(type, txBody, client.keys)) : await client.send(type, txBody as unknown as Json);
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
+    // открытие каждой строки — получателю, зашифровано без его имени
+    const sealedOpenings = await Promise.all(openings.map(op => encryptFor(op, op.recipient.did)));
+    const txBody = { ...extra, escrow: o.escrow, proof, inputs: pub, notes, openings: sealedOpenings };
+    // подписывает одноразовый ключ сделки; блокировку плательщика — с доказательством лимита по паспорту
+    if (!this.client) throw new Error('кошелёк не подключён');
+    const r = type === 'shield.escrow.open' && this.anonymous ? await this.client.sendTx(await this.rateLimited(type, txBody, signer))
+      : await this.client.sendTx(signTx(signer, { chain: this.client.chain, type, body: txBody as unknown as Json }));
     if (r.ok) await this.until(() => ins.filter(n => n.value).every(n => this.spent.has(n.nf)));
-    const openings = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
     return { ...r, openings };
   }
 
@@ -256,15 +260,15 @@ export class Wallet {
    * (client подключён с ним). Строки — по выплатам, которые обеспечивает плательщик (lines[i] — выплата i
    * среди них, по порядку плана). Возвращает открытия строк — их получают получатели.
    */
-  async lockEscrow(client: ChainClient, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[] }): Promise<TxResult & { openings: LineOpening[] }> {
+  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[] }): Promise<TxResult & { openings: LineOpening[] }> {
     const mine = o.plan.payouts.map((po, i) => ({ po, i })).filter(x => !x.po.from_deposit && !x.po.from_deposits).map(x => x.i);
     if (mine.length !== o.lines.length) throw new Error('строк столько же, сколько выплат плательщика');
-    return this.lockLines(client, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })) });
+    return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })) });
   }
 
   /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, страховой взнос, покрытие). */
-  depositEscrow(client: ChainClient, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[] }) {
-    return this.lockLines(client, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0) });
+  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[] }) {
+    return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0) });
   }
 
   /** Получатель проверяет до отгрузки: открытие сходится со строкой в сети — деньги действительно заблокированы для него. */
@@ -276,7 +280,9 @@ export class Wallet {
    * Забрать строку: выплата (mode 0) — получателю, остаток плательщику; возврат (mode 1) — всё плательщику.
    * Забрать может тот, у кого открытие строки; кому уйдут деньги, зашито в строке.
    */
-  static async claimLine(client: ChainClient, o: { opening: LineOpening; line: number; mode: 0 | 1; src?: { value: number; blind: string } }): Promise<TxResult> {
+  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; src?: { value: number; blind: string } }): Promise<TxResult> {
+    if (!this.client) throw new Error('кошелёк не подключён');
+    const client = this.client;
     const op = o.opening, asset = assetField(op.currency);
     let pay = op.cap;
     if (o.mode === 0 && o.src) pay = Math.min(op.cap, o.src.value);
@@ -292,7 +298,7 @@ export class Wallet {
     }, claimPublic(pub));
     const notes = [await encryptNote({ value: pay, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
-    return client.send('shield.escrow.claim', { escrow: op.escrow, line: o.line, proof, inputs: pub, notes } as unknown as Json);
+    return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: { escrow: op.escrow, line: o.line, proof, inputs: pub, notes } as unknown as Json }));
   }
 
   /** Дождаться, пока на закрытом счёте будет не меньше суммы (по событиям сети). */

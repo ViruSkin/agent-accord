@@ -294,7 +294,9 @@ export class ChainNode {
           try { ok = w.chain === node.state.chain && isDid(w.did) && Math.abs(node.now() - w.at) < 120_000 && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w)); } catch { ok = false; }
           if (!ok) { ws.close(); return; }
           node.watchers.set(ws as unknown as Sock, w.did);
-          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members }));
+          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members,
+            // открытые закрытые сделки — тоже всем: кто сторона, узнаёт по своим ключам и открытиям
+            pescrows: Object.values(node.state.pescrows).filter(e => e.state === 'locked') }));
         },
         close(ws) {
           node.watchers.delete(ws as unknown as Sock);

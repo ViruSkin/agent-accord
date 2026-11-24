@@ -1,0 +1,181 @@
+// Сторона сделки в сети AOX: закрытый кошелёк, одноразовые ключи сделок, свои строки эскроу,
+// факты со скрытыми суммами. «Забирает тот, кому положено»: как только сеть отметила строку
+// «к выплате» (мы — получатель) или «к возврату» (мы её внесли), сторона сама её забирает.
+// ADR 0009 п. 21, ADR 0010.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { keyPairFromSeed, toB64u, fromB64u, signFact, type Did, type Json, type KeyPair, type Fact } from 'aox-core';
+import { ChainClient, type TxResult } from './client.ts';
+import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './wallet.ts';
+import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
+import { signTx } from './tx.ts';
+import { hex } from './zk.ts';
+import type { LineState, PlanPublic } from './state.ts';
+
+export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null }
+export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null }
+/** Событие сделки для приложения стороны: изменение в сети и, если оно про строку, сама строка. */
+export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine }
+
+const ZERO = hex(0n);
+interface Saved { keys: Record<string, string>; bind: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }> }
+
+export class Party {
+  private saved: Saved = { keys: {}, bind: {}, openings: {}, amounts: {} };
+  private deals = new Map<string, DealView>();
+  private listeners = new Set<(e: DealEvent) => void>();
+  private claiming = new Set<string>();
+  private queue: Promise<void> = Promise.resolve();
+
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly client: ChainClient, readonly wallet: Wallet) {}
+
+  /** Подключиться к узлу сети: снимок кошелька и открытых сделок, дальше — по подписке. */
+  static async open(o: { dir: string; keys: KeyPair; url: string; chain: string }): Promise<Party> {
+    mkdirSync(o.dir, { recursive: true });
+    const client = await ChainClient.connect(o.url, o.keys, o.chain);
+    const wallet = new Wallet(o.keys);
+    const p = new Party(o.dir, o.keys, client, wallet);
+    const f = join(o.dir, 'party.json');
+    if (existsSync(f)) p.saved = JSON.parse(readFileSync(f, 'utf8')) as Saved;
+    client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
+    await wallet.attach(client);
+    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; facts: { fact: Fact }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null }[] }[]) {
+      p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening })) as never });
+      s.facts.forEach(f => p.enqueue(s.id, { kind: 'fact', fact: f.fact as never, openings: {} }));
+      s.lines.forEach((l, index) => { if (l.state !== 'locked') p.enqueue(s.id, { kind: l.state, index, cm: l.cm, src_cm: l.src_cm }); });
+    }
+    await p.queue;
+    return p;
+  }
+
+  get did(): Did { return this.keys.did; }
+  get address(): ShieldedAddress { return this.wallet.address; }
+  on(fn: (e: DealEvent) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  deal(escrow: string): DealView | undefined { return this.deals.get(escrow); }
+  /** Наши строки в сделке: те, где мы получатель или где мы их внесли. */
+  myLines(escrow: string): DealLine[] { return this.deals.get(escrow)?.lines.filter(l => l.opening) ?? []; }
+  /** Открытие скрытой суммы, если оно нам известно. */
+  amount(cm: string) { return this.saved.amounts[cm] ?? null; }
+
+  private persist() { writeFileSync(join(this.dir, 'party.json'), JSON.stringify(this.saved, null, 2) + '\n', { mode: 0o600 }); }
+
+  // ---------- одноразовые ключи сделок ----------
+  /** Ключ сделки по ссылке (например, id котировки): новый или уже выданный. */
+  dealKey(ref: string): KeyPair {
+    let s = this.saved.keys[ref];
+    if (!s) { s = toB64u(crypto.getRandomValues(new Uint8Array(32))); this.saved.keys[ref] = s; this.persist(); }
+    return keyPairFromSeed(fromB64u(s));
+  }
+  /** Котировка стала сделкой: ключ по ссылке теперь ключ этой сделки. */
+  bind(ref: string, escrow: string) { this.saved.bind[escrow] = ref; this.persist(); }
+  keyFor(escrow: string): KeyPair {
+    const ref = this.saved.bind[escrow];
+    if (!ref) throw new Error('у нас нет ключа этой сделки');
+    return this.dealKey(ref);
+  }
+
+  // ---------- деньги в сделку ----------
+  /** Плательщик блокирует свои выплаты (строки получателям). Открытия едут получателям в самой операции. */
+  async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[] }): Promise<TxResult> {
+    const r = await this.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o });
+    if (r.ok) this.keepOpenings(escrow, r.openings);
+    return r;
+  }
+  /** Залог роли: строки под выплаты, которые она обеспечивает. */
+  async deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[]): Promise<TxResult> {
+    const r = await this.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines });
+    if (r.ok) this.keepOpenings(escrow, r.openings);
+    return r;
+  }
+  private keepOpenings(escrow: string, ops: LineOpening[]) {
+    (this.saved.openings[escrow] ??= []).push(...ops);
+    this.persist();
+    const d = this.deals.get(escrow);
+    if (d) for (const l of d.lines) if (!l.opening) l.opening = ops.find(o => o.cm === l.cm) ?? null;
+  }
+
+  /**
+   * Факт сделки, подписанный ключом роли. amounts — скрытые суммы: в данные кладётся хеш, открытие
+   * шифруется для тех, кому сумма нужна (получателю и плательщику).
+   */
+  async fact(escrow: string, role: string, event: string, data: Record<string, Json> = {}, amounts: Record<string, { value: number; to: Did[] }> = {}): Promise<TxResult> {
+    const key = this.keyFor(escrow);
+    const openings: Record<string, NoteCipher[]> = {};
+    const d = { ...data };
+    for (const [field, a] of Object.entries(amounts)) {
+      const c = commitAmount(a.value);
+      d[field] = c.cm;
+      this.saved.amounts[c.cm] = { value: c.value, blind: c.blind };
+      openings[field] = await Promise.all([...new Set(a.to)].map(to => encryptFor({ cm: c.cm, value: c.value, blind: c.blind }, to)));
+    }
+    this.persist();
+    const fact = signFact(key, { agreement: escrow as never, role, event, data: d as Json });
+    return this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'shield.escrow.fact', body: { fact, openings } as unknown as Json }));
+  }
+
+  // ---------- события сети ----------
+  private enqueue(escrow: string, ch: Record<string, Json>) {
+    this.queue = this.queue.then(() => this.apply(escrow, ch)).catch(() => { /* испорченное событие не ломает сторону */ });
+  }
+
+  private emit(e: DealEvent) { for (const fn of this.listeners) { try { fn(e); } catch { /* */ } } }
+
+  private async apply(escrow: string, ch: Record<string, Json>) {
+    let d = this.deals.get(escrow);
+    const kind = ch.kind as string;
+    const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null }[]) => {
+      for (const l of raw) {
+        if (!d || d.lines[l.index]) continue;
+        let op = (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
+        if (!op && l.opening) {
+          const x = await decryptFor<LineOpening>(l.opening, this.keys);
+          if (x && x.cm === l.cm && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); }
+        }
+        d.lines[l.index] = { index: l.index, payout: l.payout, funder: l.funder, cm: l.cm, state: 'locked', src_cm: ZERO, opening: op };
+        if (op) this.emit({ escrow, kind: 'line', change: ch, line: d.lines[l.index]! });
+      }
+    };
+    if (kind === 'opened') {
+      if (d) return;
+      d = { id: escrow, plan: ch.plan as unknown as PlanPublic, keys: ch.keys as Record<string, Did>, lines: [], facts: [], closed: false, closure: null };
+      this.deals.set(escrow, d);
+      await addLines(ch.lines as never);
+    } else if (!d) return;
+    else if (kind === 'deposit') await addLines(ch.lines as never);
+    else if (kind === 'fact') {
+      const f = ch.fact as unknown as Fact;
+      if (!d.facts.some(x => x.sig === f.sig)) d.facts.push(f);
+      for (const list of Object.values((ch.openings ?? {}) as unknown as Record<string, NoteCipher[]>)) for (const c of list) {
+        const x = await decryptFor<{ cm: string; value: number; blind: string }>(c, this.keys);
+        if (x && typeof x.cm === 'string') { this.saved.amounts[x.cm] = { value: x.value, blind: x.blind }; this.persist(); }
+      }
+      // скрытая сумма могла быть нужна, чтобы забрать уже разрешённую строку
+      for (const l of d.lines) if (l?.state === 'released') void this.autoClaim(d, l);
+    } else if (kind === 'released' || kind === 'refundable' || kind === 'claimed') {
+      const l = d.lines[ch.index as number];
+      if (l) { l.state = kind as LineState; if (typeof ch.src_cm === 'string') l.src_cm = ch.src_cm; }
+      if (l && kind !== 'claimed') void this.autoClaim(d, l);
+    } else if (kind === 'closed') { d.closed = true; d.closure = (ch.closure ?? null) as Json; }
+    this.emit({ escrow, kind, change: ch, ...(typeof ch.index === 'number' && d.lines[ch.index] ? { line: d.lines[ch.index]! } : {}) });
+  }
+
+  /** Забрать свою строку: выплату — если мы получатель, возврат — если мы её внесли. */
+  private async autoClaim(d: DealView, l: DealLine) {
+    const op = l.opening;
+    if (!op || this.claiming.has(l.cm)) return;
+    const me = this.address.owner;
+    let mode: 0 | 1 | null = null;
+    if (l.state === 'released' && op.recipient.owner === me) mode = 0;
+    if (l.state === 'refundable' && op.payer.owner === me) mode = 1;
+    if (mode === null) return;
+    let src: { value: number; blind: string } | undefined;
+    if (mode === 0 && l.src_cm !== ZERO) { const a = this.saved.amounts[l.src_cm]; if (!a) return; src = a; }   // ждём открытия суммы
+    this.claiming.add(l.cm);
+    let key: KeyPair;
+    try { key = this.keyFor(d.id); } catch { key = this.keys; }
+    const r = await this.wallet.claimLine(key, { opening: op, line: l.index, mode, ...(src ? { src } : {}) }).catch(e => ({ ok: false, error: (e as Error).message }) as TxResult);
+    if (!r.ok) this.claiming.delete(l.cm);
+  }
+
+  close() { this.client.close(); }
+}

@@ -70,7 +70,8 @@ export interface PlanPublic {
   settlement_event?: string;
 }
 export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
-export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null }
+/** opening — открытие строки, зашифрованное для получателя (без его имени); его везёт операция блокировки или залога. */
+export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null }
 /** Закрытое эскроу: сеть видит условия, одноразовые ключи ролей, хеши строк и факты; не видит сумм и людей. */
 export interface PEscrow {
   id: string;
@@ -148,7 +149,8 @@ export type ChainEvent =
   | { kind: 'redemption'; id: string; state: 'pending' | 'paid'; to: Did[] }
   | { kind: 'stake'; id: string; state: Stake['state']; to: Did[] }
   /** Новые закрытые записи и метки траты — всем подписчикам: кошелёк сам узнаёт свои записи. */
-  | { kind: 'pescrow'; id: string; change: { kind: string; index?: number; event?: string; cm?: string }; to: Did[] }
+  /** События закрытых сделок — всем подписчикам: в них только одноразовые ключи и хеши, без сумм и людей. */
+  | { kind: 'pescrow'; id: string; change: Record<string, Json>; to: Did[]; all: true }
   | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher }[]; nullifiers: string[]; to: Did[]; all: true };
 
 export class TxError extends Error { constructor(readonly code: string, msg: string) { super(msg); } }
@@ -314,10 +316,12 @@ export class Machine {
   apply(tx: Tx): { ok: boolean; error: string | null; code: string | null } {
     const id = txId(tx);
     const errs = txErrors(tx, this.s.chain);
+    // итог анонимной операции и операций закрытых сделок (их подписывают одноразовые ключи) — всем
     const anon = !!(tx.body as { rl?: unknown } | null)?.rl;
+    const broadcast = anon || (typeof tx.type === 'string' && tx.type.startsWith('shield.escrow.'));
     const done = (ok: boolean, code: string | null, error: string | null) => {
       // итог анонимной операции — всем: отправитель не назван, узнать свой итог он может только так
-      this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from], ...(anon ? { all: true as const } : {}) });
+      this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from], ...(broadcast ? { all: true as const } : {}) });
       return { ok, error, code };
     };
     if (errs.length) return done(false, 'bad_request', errs.join('; '));
@@ -578,13 +582,13 @@ export class Machine {
     pool.frontier = frontier.map(hex);
     this.emit({ kind: 'pool', outputs, nullifiers: [...nfs], to: [], all: true });
   }
-  private changeP(e: PEscrow, change: { kind: string; index?: number; event?: string; cm?: string }) {
-    this.emit({ kind: 'pescrow', id: e.id, change, to: [...new Set(Object.values(e.keys))] });
+  private changeP(e: PEscrow, change: Record<string, unknown>) {
+    this.emit({ kind: 'pescrow', id: e.id, change: change as Record<string, Json>, to: [...new Set(Object.values(e.keys))], all: true });
   }
 
   /** Проверить доказательство блокировки строк и принять их. Общая часть открытия и залога. */
   private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[]): { lines: PLine[]; min: number } {
-    const b = tx.body as { proof?: unknown; inputs?: LockInputs; notes?: unknown[] };
+    const b = tx.body as { proof?: unknown; inputs?: LockInputs; notes?: unknown[]; openings?: unknown[] };
     const p = b.inputs as LockInputs;
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 2 || !p.nf.every(isFieldHex) || !isFieldHex(p.cm_change)
       || !Array.isArray(p.line_cm) || p.line_cm.length !== 4 || !p.line_cm.every(isFieldHex) || !isFieldHex(p.escrow)
@@ -593,6 +597,8 @@ export class Machine {
     if (unhex(p.escrow) !== escrowField(e.id)) fail('bad_request', 'доказательство о другой сделке');
     const used = p.line_index.filter(x => x !== NO_LINE);
     if (new Set(used).size !== used.length) fail('bad_request', 'одна выплата дважды');
+    const openings = b.openings ?? [];
+    if (!Array.isArray(openings) || openings.length > used.length || !openings.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'openings: по одному на строку');
     for (const i of used) {
       const f = e.plan.payouts[i] ? funderOf(e.plan, i) : null;
       if (f === null) fail('bad_request', `нет выплаты ${i}`);
@@ -603,7 +609,8 @@ export class Machine {
     if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
     this.poolAppend(p.nf, [p.cm_change], b.notes as NoteCipher[]);
     const zero = hex(0n);
-    const lines = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null }]);
+    let n = 0;
+    const lines = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null, opening: (openings[n++] as NoteCipher | null | undefined) ?? null }]);
     return { lines, min: p.total_min };
   }
 
@@ -624,7 +631,7 @@ export class Machine {
     if (lines.length !== mine.length || !mine.every(i => lines.some(l => l.payout === i))) fail('bad_request', 'плательщик блокирует ровно свои выплаты');
     const e: PEscrow = { id: b.escrow as string, plan, keys, funded_at: this.time, facts: [], lines, deposits: [], done: {}, state: 'locked', closure: null, ops: 0 };
     this.s.pescrows[e.id] = e;
-    this.changeP(e, { kind: 'opened' });
+    this.changeP(e, { kind: 'opened', plan, keys, lines: this.linesView(e, 0) });
     this.evaluateP(e);
   }
 
@@ -637,15 +644,20 @@ export class Machine {
     if (typeof b.role !== 'string' || e!.keys[b.role] !== tx.from) fail('forbidden', 'залог вносит ключ своей роли');
     const { lines, min } = this.lockLines(tx, id, e!, b.role as string, e!.lines);
     if (!lines.length) fail('bad_request', 'залог без строк');
+    const from = e!.lines.length;
     e!.lines.push(...lines);
     e!.deposits.push({ role: b.role as string, amount: min, at: this.time });
-    this.changeP(e!, { kind: 'deposit', event: b.role as string });
+    this.changeP(e!, { kind: 'deposit', role: b.role as string, lines: this.linesView(e!, from) });
     this.evaluateP(e!);
   }
 
   private factP(tx: Tx) {
-    const f = (tx.body as { fact?: Fact } | null)?.fact;
+    const fb = tx.body as { fact?: Fact; openings?: unknown } | null;
+    const f = fb?.fact;
     const e = typeof f?.agreement === 'string' ? this.s.pescrows[f.agreement] : undefined;
+    // открытия скрытых сумм факта — для тех, кому они нужны; в подписанный факт не входят
+    const op = fb?.openings ?? {};
+    if (typeof op !== 'object' || op === null || Array.isArray(op) || !Object.values(op).every(v => Array.isArray(v) && v.length <= 16 && v.every(isNoteCipher))) fail('bad_request', 'openings: { поле: [шифр] }');
     if (!e || !f) fail('not_found', 'нет такого закрытого эскроу');
     if (e!.state !== 'locked') fail('conflict', 'сделка закрыта');
     if (typeof f!.role !== 'string' || e!.keys[f!.role] !== f!.party) fail('forbidden', 'факт подписан не ключом этой роли');
@@ -654,7 +666,7 @@ export class Machine {
     if (sig.length !== 64 || !verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'подпись факта не сходится');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
     e!.facts.push({ fact: f!, received_at: this.time });
-    this.changeP(e!, { kind: 'fact', event: f!.event });
+    this.changeP(e!, { kind: 'fact', fact: f, openings: op });
     this.evaluateP(e!);
   }
 
@@ -675,7 +687,7 @@ export class Machine {
     if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
     this.poolAppend([], [p.cm_pay, p.cm_rest], b.notes as NoteCipher[]);
     line!.state = 'claimed'; line!.at = this.time;
-    this.changeP(e!, { kind: 'claimed', index: b.line as number });
+    this.changeP(e!, { kind: 'claimed', index: b.line as number, cm: line!.cm });
     this.closeIfDone(e!);
   }
 
@@ -684,12 +696,16 @@ export class Machine {
     e.state = 'closed';
     const has = (ev?: string) => !!ev && e.facts.some(f => f.fact.event === ev);
     e.closure = { chain: this.s.chain, agreement: e.id, roles: e.keys, disputed: has(e.plan.dispute_event), ruled: e.facts.some(f => f.fact.event === 'ruling' && f.fact.role === 'arbiter'), closed_at: this.time } as unknown as Json;
-    this.changeP(e, { kind: 'closed' });
+    this.changeP(e, { kind: 'closed', closure: e.closure });
+  }
+
+  private linesView(e: PEscrow, from: number) {
+    return e.lines.slice(from).map((l, k) => ({ index: from + k, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening }));
   }
 
   private mark(e: PEscrow, l: PLine, mode: 0 | 1, src = hex(0n)) {
     l.state = mode === 0 ? 'released' : 'refundable'; l.mode = mode; l.at = this.time; if (mode === 0) l.src_cm = src;
-    this.changeP(e, { kind: mode === 0 ? 'released' : 'refundable', index: e.lines.indexOf(l), cm: l.cm });
+    this.changeP(e, { kind: mode === 0 ? 'released' : 'refundable', index: e.lines.indexOf(l), cm: l.cm, src_cm: l.src_cm });
   }
 
   /**
