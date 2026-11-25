@@ -43,3 +43,8 @@
 
 ## Запуск
 См. [examples/goods-indexer](examples/goods-indexer/README.md) и `bun run cli --help`.
+
+## Индексатор такси
+[examples/taxi-indexer](examples/taxi-indexer/taxi-indexer.ts) — без каталога: машина есть в поиске, пока держит соединение
+(`taxi.presence`). Заказы пассажиров уходят свободным машинам рядом, ответы машин — пассажиру (цена в них запечатана).
+Отзывы хранятся по якорю машины (VIN), поэтому новый did машины историю не обнуляет (ADR 0012).
