@@ -136,6 +136,12 @@ export class MediaService {
     return {
       [MT_DOCUMENT_FETCH]: async env => replyTo(this.node.keys, env, { type: MT_DOCUMENTS,
         body: { sealed: await seal({ documents: Object.values(this.issued()).filter(x => x.buyer === env.from).flatMap(x => x.docs) as unknown as Json }, [env.from]) } as unknown as Json }),
+      /** Пост автора канала из его командной строки: только от ключа самого узла (журнал пишет одна служба). */
+      'media.admin.post': async env => {
+        if (env.from !== this.did) throw new AoxError('forbidden', 'постить может только сам канал');
+        const r = await this.post(String((env.body as { text?: unknown } | null)?.text ?? ''));
+        return replyTo(this.node.keys, env, { type: 'media.admin.post', body: { seq: r.seq } });
+      },
       /** Смотреть или слушать: { item, proof } — доступ действует сейчас и покрывает вещь. */
       [MT_PLAY]: async env => {
         const b = (env.body ?? {}) as { item?: string; proof?: unknown };
@@ -159,4 +165,20 @@ export class MediaService {
       },
     };
   }
+}
+
+// bun examples/media/media-service.ts --data <папка> --port 7480 --file examples/media/video.json --chain <did>=<url> --chain-id <имя> [--indexer <did>]
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { Node, startServer } = await import('../../src/index.ts');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
+    accreditor: { type: 'string', multiple: true }, indexer: { type: 'string' }, 'day-ms': { type: 'string' } } });
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o.file) { console.error('нужны --file <данные сервиса>, --chain <did>=<url>, --chain-id'); process.exit(2); }
+  const node = await Node.open(o.data ?? 'data/media');
+  const data = JSON.parse(readFileSync(o.file, 'utf8')) as MediaFile;
+  const svc = new MediaService(node, data, { chains: [o.chain.slice(0, o.chain.indexOf('=')) as Did], ...(o['day-ms'] ? { day_ms: Number(o['day-ms']) } : {}), log: s => console.log(`${new Date().toISOString()}  ${s}`) });
+  await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
+  const s = startServer(node, Number(o.port ?? 7480), o.host ?? '127.0.0.1', { behavior: svc.behavior(), extra: svc.handlers() });
+  if (o.indexer) await svc.publish(o.indexer as Did);
+  console.log(`сервис ${node.did} («${data.card.name}») принимает подписчиков на http://${s.hostname}:${s.port}`);
 }
