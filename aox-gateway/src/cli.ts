@@ -54,7 +54,7 @@ try {
       if (taxi) await gw.agent.addIndexer(taxi.did, taxi.url);
       // инструменты сфер создаются один раз на службу: у них есть состояние (ответы машин такси)
       const commerce = commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } });
-      const taxiT = taxi ? taxiTools({ chain, indexer: taxi }) : null;
+      const taxiT = taxi ? taxiTools({ chain, indexer: taxi, arbiters: { get trusted() { return feed.arbiters(); } } }) : null;
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: (g, book) => [
         ...commerce(g, book),
         ...(taxiT ? taxiT(g, book) : []),
