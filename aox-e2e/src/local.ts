@@ -10,7 +10,8 @@ const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
 const P = { accreditor: 7100, verifier: 7200, registry: 7210, medical: 7220, rentReg: 7230, indexer: 7300, taxi: 7310, rentIdx: 7320, shop: 7400, car1: 7410, car2: 7420, rent1: 7430, rent2: 7440, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900,
-  healthReg: 7240, clinicIdx: 7330, pharmacy: 7450, clinic: 7460, healthIns: 7910, eventsIdx: 7340, cinema: 7470 };
+  healthReg: 7240, clinicIdx: 7330, pharmacy: 7450, clinic: 7460, healthIns: 7910, eventsIdx: 7340, cinema: 7470,
+  mediaIdx: 7350, video: 7480, music: 7490, channel: 7495 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
 
@@ -289,6 +290,30 @@ try {
   await start('cinema', 'aox-node', ['examples/cinema/cinema-service.ts', '--data', cinemaDir, '--port', String(P.cinema), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--registry', RREG, '--indexer', EIX], 'продаёт билеты');
   if (firstRun) await run('aox-node', ['src/cli.ts', 'register', '--data', cinemaDir, '--indexer', EIX, '--disclose', 'organization,legal_name']);
 
+  // ---- цифровые подписки (ADR 0017): индексатор и три сервиса на одном фреймворке ----
+  log('подписки: онлайн-кино, музыка, канал…');
+  if (firstRun) await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'media-indexer'), '--schema', 'examples/media-indexer/schema.json',
+    '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--chain', `${net.chain}=${net.validators.join(',')}`]);
+  await start('media-indexer', 'aox-indexer', ['src/cli.ts', 'serve', '--data', join(D, 'media-indexer'), '--port', String(P.mediaIdx)], 'слушает');
+  const MIX = did('media-indexer');
+  for (const [k, port] of [['video', P.video], ['music', P.music], ['channel', P.channel]] as const) {
+    const dir = join(D, `media-${k}`);
+    const file = `examples/media/${k}.json`;
+    if (firstRun) {
+      await run('aox-node', ['src/cli.ts', 'init', '--data', dir, '--public-url', url(port)]);
+      await joinChain(dir);
+      writeFileSync(join(dir, 'claims.json'), JSON.stringify(JSON.parse(readFileSync(join(repo('aox-node'), file), 'utf8')).organization_claims));
+      await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', dir, '--verifier', `${VER}=${url(P.verifier)}`, '--claims', join(dir, 'claims.json')]);
+      const wait = run('aox-node', ['src/cli.ts', 'credential-wait', '--data', dir]);
+      const apps = (await run('aox-verifier', ['src/cli.ts', 'applications', '--data', join(D, 'verifier')])).trim().split('\n');
+      await run('aox-verifier', ['src/cli.ts', 'approve', '--data', join(D, 'verifier'), '--', apps.at(-1)!.split(/\s+/)[0]!]);
+      await wait;
+      await run('aox-node', ['src/cli.ts', 'schemas', '--data', dir, '--indexer', `${MIX}=${url(P.mediaIdx)}`]);
+    }
+    await start(`media-${k}`, 'aox-node', ['examples/media/media-service.ts', '--data', dir, '--port', String(port), '--file', file, ...CHAIN, ...(firstRun ? ['--indexer', MIX] : [])], 'принимает подписчиков');
+    if (firstRun) await run('aox-node', ['src/cli.ts', 'register', '--data', dir, '--indexer', MIX, '--disclose', 'organization,legal_name']);
+  }
+
   // ---- шлюз для ИИ-агентов: личность человека, зона и адрес, деньги ----
   const gwDir = join(D, 'gateway');
   const keyFile = () => existsSync(join(D, 'ai-key')) ? readFileSync(join(D, 'ai-key'), 'utf8').trim() : '';
@@ -312,7 +337,7 @@ try {
   }
   await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer), '--indexer', url(P.rentIdx), '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--rental',
     '--indexer', url(P.clinicIdx), '--clinic', '--insurer', `${HINS}=${url(P.healthIns)}`,
-    '--indexer', url(P.eventsIdx), '--tickets'], 'шлюз поднят');
+    '--indexer', url(P.eventsIdx), '--tickets', '--indexer', url(P.mediaIdx), '--media'], 'шлюз поднят');
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
@@ -329,6 +354,7 @@ try {
       reg('health-registry', 'verifier', 'Реестр лицензий', P.healthReg), reg('clinic-indexer', 'indexer', 'Индексатор клиник', P.clinicIdx),
       reg('clinic', 'clinic', 'Клиника', P.clinic), reg('pharmacy', 'shop', 'Аптека', P.pharmacy), reg('health-insurer', 'insurer', 'Страховая ДМС', P.healthIns),
       reg('events-indexer', 'indexer', 'Индексатор мероприятий', P.eventsIdx), reg('cinema', 'organizer', 'Кинотеатр', P.cinema),
+      reg('media-indexer', 'indexer', 'Индексатор подписок', P.mediaIdx), reg('media-video', 'provider', 'Онлайн-кино', P.video), reg('media-music', 'provider', 'Музыка', P.music), reg('media-channel', 'provider', 'Канал автора', P.channel),
       reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
     ] }));
   }
@@ -361,6 +387,10 @@ try {
   индексатор мероприятий ${url(P.eventsIdx)} (схема events)
   кинотеатр        ${url(P.cinema)}  «Комедия выходного дня» через 3 ч — 450 ₽, билеты можно дарить, до 10 в одни руки;
                    премьера через 4 ч — 1200 ₽, именные, 1 в одни руки, деньги кинотеатру сразу
+  индексатор подписок ${url(P.mediaIdx)} (схема media)
+  онлайн-кино      ${url(P.video)}  подписка 399 ₽/мес.; новинка — напрокат на 48 ч за 299 ₽
+  музыка           ${url(P.music)}  подписка 199 ₽/мес. или трек навсегда за 99 ₽
+  канал автора     ${url(P.channel)}  подписка 299 ₽/мес.; закрытые посты
   шлюз             ${url(P.gateway)}
 
 Ссылка для ИИ-агента: ${url(P.gateway)}
@@ -371,6 +401,7 @@ try {
             или «найди скутер рядом на 2 дня»
             или «запиши к терапевту на завтра в 10, по страховке»
             или «купи 4 билета на комедию вечером»
+            или «подпиши меня на онлайн-кино и включи "Тихую реку"»
 
 Клиника (id — bun examples/clinic/clinic-cli.ts visits --data …):
   cd aox-node && bun examples/clinic/clinic-cli.ts checkin <id> <код со страницы подтверждений> --data ../aox-e2e/local-data/clinic
@@ -379,6 +410,7 @@ try {
 Аптека: bun examples/pharmacy/pharmacy-cli.ts ready <id> / hand-out <id> <код> --data ../aox-e2e/local-data/pharmacy
 Кинотеатр, контроль на входе (код — на странице подтверждений, раздел «Билеты»):
   cd aox-node && bun examples/cinema/cinema-cli.ts admit <код> --data ../aox-e2e/local-data/cinema
+Автор канала публикует пост: cd aox-node && bun examples/media/media-cli.ts post "текст" --data ../aox-e2e/local-data/media-channel
 
 Арендодатель на выдаче и возврате (id — bun examples/rental/owner-cli.ts rentals --data …):
   cd aox-node && bun examples/rental/owner-cli.ts act-handover <id> --data ../aox-e2e/local-data/rent2

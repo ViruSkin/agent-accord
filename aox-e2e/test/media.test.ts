@@ -7,6 +7,10 @@ import type { Agent } from '../../aox-agent/src/index.ts';
 import { subscribe, cancelSubscription, purchase, play, readPosts, onRenewalProblem, subscription, fieldsOf } from '../../aox-agent/examples/media/media.ts';
 import { ACCESS_TYPE } from '../../aox-agent/examples/media/profile.ts';
 import { startMediaWorld, type MediaWorld } from '../src/media-world.ts';
+import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
+import { HitBook } from '../../aox-gateway/src/tools.ts';
+import { mediaTools } from '../../aox-gateway/examples/media/media.ts';
+import { stopRenewals } from '../../aox-agent/examples/media/media.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 let w: MediaWorld;
@@ -90,5 +94,39 @@ describe('цифровые подписки', () => {
     expect((await asked).reason).toMatch(/выше согласия/);
     expect(subscription(max, w.svc.video.ref.did)!.active).toBe(false);
     expect(accesses(max)).toHaveLength(1);
+    w.svc.video.s.setPrice('base', { amount: 39_900, currency: 'RUB' });   // вернуть цену для следующих сценариев
+  });
+
+  test('через шлюз: ИИ подписывает на кино и канал, включает фильм, берёт новинку напрокат, читает канал, отменяет', async () => {
+    const gw = await Gateway.init(w.dir + 'gateway');
+    await gw.agent.addIndexer(w.mediaIndexer.ix.did, w.mediaIndexer.url);
+    const srv = await startGateway(gw, { port: 0, chain: w.chain });
+    try {
+      await w.mint(gw.agent.payTo(), 1_000_000);
+      await gw.agent.party!.wallet.waitBalance('RUB', 1_000_000);
+      const book = new HitBook();
+      const tools = mediaTools({ chain: w.chain })(gw, book);
+      const run = async (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
+      let seq = gw.lastSeq();
+      const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; if (pred(e)) return e as any; } };
+      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); expect(d.kind).toBe('action.done'); return d.data.result; };
+      const find = async (type: string, f: { path: string; op: 'eq'; value: string }) => book.put((await gw.agent.searchEverywhere({ schema: 'media', type, filters: [f] })).hits[0]!);
+      const video = await find('media.service', { path: 'kind', op: 'eq', value: 'video' });
+      const sub = await run('media_subscribe', { hit: video, plan: 'base' });
+      expect(sub.summary.renew_up_to).toBe(39_900);                        // согласие на продление — по текущей цене
+      await confirm(sub.confirmation);
+      expect((await run('media_play', { hit: await find('media.item', { path: 'code', op: 'eq', value: 'f-north' }) })).content).toContain('Северный');
+      const fresh = await find('media.item', { path: 'code', op: 'eq', value: 'f-new' });
+      await expect(run('media_play', { hit: fresh })).rejects.toThrow(/не входит/);
+      await confirm((await run('media_buy', { hit: fresh })).confirmation);
+      expect((await run('media_play', { hit: fresh })).content).toContain('Новинка');
+      const channel = await find('media.service', { path: 'kind', op: 'eq', value: 'channel' });
+      await confirm((await run('media_subscribe', { hit: channel, plan: 'channel' })).confirmation);
+      await w.svc.channel.s.post('Пост для подписчиков шлюза');
+      expect((await run('media_posts', { hit: channel })).posts.map((p: { text: string | null }) => p.text)).toContain('Пост для подписчиков шлюза');
+      await confirm((await run('media_cancel', { hit: video })).confirmation);
+      await confirm((await run('media_cancel', { hit: channel })).confirmation);
+      expect((await run('media_list', {})).access.map((a: { kind: string }) => a.kind).sort()).toEqual(['rental', 'subscription', 'subscription']);
+    } finally { stopRenewals(gw.agent); srv.stop(true); gw.agent.close(); }
   });
 });

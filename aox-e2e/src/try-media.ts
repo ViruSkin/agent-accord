@@ -1,0 +1,44 @@
+// Проверка подписок в локальной сети (bun run local уже поднята): ИИ по MCP подписывает человека на онлайн-кино,
+// включает фильм, берёт новинку напрокат, подписывает на канал; автор публикует пост — ИИ его читает; отписка.
+// Запуск: bun src/try-media.ts
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+
+const ROOT = new URL('../../', import.meta.url).pathname;
+const D = join(ROOT, 'aox-e2e', 'local-data');
+const GW = 'http://127.0.0.1:7700';
+const key = readFileSync(join(D, 'ai-key'), 'utf8').trim();
+const token = readFileSync(join(D, 'gateway', 'owner-token'), 'utf8').trim();
+const confirmUrl = `${GW}/confirm?token=${encodeURIComponent(token)}`;
+const mcp = new Client({ name: 'try-media', version: '0' });
+await mcp.connect(new StreamableHTTPClientTransport(new URL(`${GW}/mcp`), { requestInit: { headers: { authorization: `Bearer ${key}` } } }));
+const call = async (name: string, args: Record<string, unknown> = {}) => {
+  const r = await mcp.callTool({ name, arguments: args }) as { content: { text: string }[]; isError?: boolean };
+  if (r.isError) throw new Error(`${name}: ${r.content[0]!.text}`);
+  return JSON.parse(r.content[0]!.text);
+};
+let after = (await call('aox_next_event', { after: 0 })).seq ?? 0;
+const approve = async (id: string) => {
+  const f = new FormData(); f.set('id', id); f.set('decision', 'yes'); await fetch(confirmUrl, { method: 'POST', body: f, redirect: 'manual' });
+  for (;;) { const e = await call('aox_next_event', { after }); after = e.seq; if ((e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === id) { if (e.kind !== 'action.done') throw new Error(JSON.stringify(e.data)); return e.data.result; } }
+};
+const search = async (type: string, path: string, value: string) => (await call('aox_search', { schema: 'media', type, filters: [{ path, op: 'eq', value }] })).hits[0];
+const video = await search('media.service', 'kind', 'video');
+const sub = await call('media_subscribe', { hit: video.id, plan: 'base' });
+console.log(`ИИ: ${sub.title ?? ''} ${JSON.stringify(sub.summary)}`);
+console.log(`подписка: ${JSON.stringify(await approve(sub.confirmation))}`);
+console.log(`смотрим: ${JSON.stringify(await call('media_play', { hit: (await search('media.item', 'code', 'f-river')).id }))}`);
+const fresh = await search('media.item', 'code', 'f-new');
+console.log(`прокат: ${JSON.stringify(await approve((await call('media_buy', { hit: fresh.id })).confirmation))}`);
+console.log(`смотрим новинку: ${JSON.stringify(await call('media_play', { hit: fresh.id }))}`);
+const channel = await search('media.service', 'kind', 'channel');
+await approve((await call('media_subscribe', { hit: channel.id, plan: 'channel' })).confirmation);
+const p = Bun.spawn(['bun', 'examples/media/media-cli.ts', 'post', 'Привет подписчикам из локальной сети', '--data', join(D, 'media-channel')], { cwd: join(ROOT, 'aox-node'), stdout: 'pipe', stderr: 'pipe' });
+console.log((await new Response(p.stdout).text()).trim(), (await new Response(p.stderr).text()).trim());
+console.log(`канал: ${JSON.stringify(await call('media_posts', { hit: channel.id }))}`);
+await approve((await call('media_cancel', { hit: video.id })).confirmation);
+await approve((await call('media_cancel', { hit: channel.id })).confirmation);
+console.log(`мои доступы: ${JSON.stringify(await call('media_list'))}`);
+await mcp.close();
+process.exit(0);
