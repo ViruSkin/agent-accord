@@ -27,7 +27,8 @@ export function meetingErrors(raw: unknown, input: { key: Did | undefined; escro
   if (!t || typeof t !== 'object' || typeof t.role !== 'string' || typeof t.escrow !== 'string' || typeof t.nonce !== 'string' || !Number.isSafeInteger(t.at) || typeof t.sig !== 'string') return ['токен встречи: { role, escrow, nonce, at, sig }'];
   if (!input.key || !isDid(input.key)) return [`у роли ${t.role} нет ключа в сделке`];
   if (t.escrow !== input.escrow) return ['токен встречи — о другой сделке'];
-  if (t.about !== undefined && (typeof t.about !== 'string' || t.about !== input.about)) return ['подтверждение встречи — о другом акте'];
+  // акт в факте и акт в подписи — одно и то же: без акта в подписи факт с актом не подтверждён, и наоборот
+  if ((t.about ?? undefined) !== (input.about ?? undefined)) return [t.about === undefined ? 'подтверждение встречи не покрывает акт факта' : 'подтверждение встречи — о другом акте'];
   if (t.at > input.now + 60_000 || input.now - t.at > MEETING_MAX_AGE_MS) return ['токен встречи устарел'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['токен встречи: sig']; }

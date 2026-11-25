@@ -16,6 +16,8 @@ describe('подтверждение встречи (ADR 0012)', () => {
     expect(meetingErrors(t, { key: k.did, escrow, now: Date.now(), about: 'sha256:' + 'a'.repeat(64) })).toEqual([]);
     expect(meetingErrors(t, { key: k.did, escrow, now: Date.now(), about: 'sha256:' + 'b'.repeat(64) })[0]).toMatch(/другом акте/);
     expect(meetingErrors(t, { key: k.did, escrow, now: Date.now() })[0]).toMatch(/другом акте/);
+    // код без акта не годится для факта с актом
+    expect(meetingErrors(signMeeting(k, { role: 'renter', escrow }), { key: k.did, escrow, now: Date.now(), about: 'sha256:' + 'a'.repeat(64) })[0]).toMatch(/не покрывает акт/);
   });
   test('условие cosigned: факт роли с подтверждением другой роли; в плане роли проверяются', () => {
     const car = generateKeyPair();
