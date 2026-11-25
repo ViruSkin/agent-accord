@@ -24,5 +24,7 @@ bun run cli register --data data/carrier --indexer <did> --disclose organization
 bun run cli chain --data data/carrier --url http://127.0.0.1:7600 --id aox-local
 bun examples/carrier/carrier-service.ts --data data/carrier --port 7500 \
   --chain <did сети>=http://127.0.0.1:7600 --chain-id aox-local --accreditor <did>=http://127.0.0.1:7100
-# исполнение: bun run cli fact <id> picked_up, затем delivered --data data/carrier
+# исполнение: bun run cli fact <id> picked_up --data data/carrier
+# передача из рук в руки — с кодом встречи покупателя: без него выплата по сроку не наступит
+#   bun run cli fact <id> delivered --meeting <код покупателя> --data data/carrier
 ```

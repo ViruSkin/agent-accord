@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { Node } from './node.ts';
 import { startServer } from './server.ts';
-import type { Did, Json } from 'aox-core';
+import { meetingFromQr, type Did, type Json } from 'aox-core';
 
 const HELP = `aox-node — узел организации AOX
 
@@ -25,7 +25,8 @@ const HELP = `aox-node — узел организации AOX
   deals                                        соглашения узла
   review <id-соглашения> --role <роль> --rating 1..5 --text <текст>   отзыв о стороне закрытой сделки
   chain --url <url узла сети> --id <имя сети>   подключение к сети AOX (запоминается)
-  fact <id-соглашения> <событие> [--payload <json>] [--role <роль>]   факт исполнения в сеть
+  fact <id-соглашения> <событие> [--payload <json>] [--role <роль>] [--meeting <код встречи>]   факт исполнения в сеть;
+                                    --meeting — код другой стороны, полученный при встрече (например, «доставлено» из рук в руки)
                                                (события сделок узел получает сам: их печатает serve;
                                                залоги и свои выплаты узел вносит и забирает сам)
 `;
@@ -35,7 +36,7 @@ const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' },
     verifier: { type: 'string' }, claims: { type: 'string' }, kind: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
-    type: { type: 'string' }, file: { type: 'string' }, url: { type: 'string' }, id: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    type: { type: 'string' }, file: { type: 'string' }, url: { type: 'string' }, id: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, meeting: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
@@ -95,7 +96,8 @@ try {
       const c = n.config().chain;
       if (!c) throw new Error('узел не подключён к сети: chain --url … --id …');
       await n.connectChain(c);
-      const r = await n.fact(need(a1, 'id соглашения') as never, need(a2, 'событие'), o.payload ? JSON.parse(o.payload) as Record<string, Json> : {}, o.role);
+      const data = { ...(o.payload ? JSON.parse(o.payload) as Record<string, Json> : {}), ...(o.meeting ? { cosign: meetingFromQr(o.meeting) as unknown as Json } : {}) };
+      const r = await n.fact(need(a1, 'id соглашения') as never, need(a2, 'событие'), data, o.role);
       n.stopWatching();
       console.log(r.ok ? `факт в блоке ${r.height}` : `отказ: ${r.error}`);
       break;
