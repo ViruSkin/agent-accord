@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, createEnvelope, request, HttpChannel, AoxError,
-  issueCredential, isDid, toB64u, RT, MT_LOG_GET,
+  issueCredential, isDid, toB64u, RT, MT_LOG_GET, CREDENTIAL_KINDS, requestAnchor,
   subscribeStream, type StreamHandler,
   type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type Json, type Credential, type Disclosure, type Channel,
 } from 'aox-core';
@@ -22,7 +22,7 @@ const DAY = 86_400_000;
 export const DEFAULT_TTL_DAYS = 30;
 export const AUDIENCE_TTL_DAYS = 1;
 export const AUDIENCE_MAX_TTL_DAYS = 7;
-const KINDS: CredentialKind[] = ['person', 'organization'];
+const KINDS: readonly CredentialKind[] = CREDENTIAL_KINDS;
 
 export type Status = 'pending' | 'approved' | 'rejected';
 
@@ -62,12 +62,15 @@ export interface VerifierPolicy {
   /** Решение в момент поступления заявки (например, сверка с реестром). */
   check?(a: Application): Decision | Promise<Decision>;
   /** Утверждения в паспорт: из сообщённых — свои производные (например, «старше 18» вместо даты рождения). */
-  derive?(kind: CredentialKind, claims: Record<string, Json>, now: Date): Record<string, Json>;
+  derive?(kind: CredentialKind, claims: Record<string, Json>, now: Date, ctx: DeriveContext): Record<string, Json> | Promise<Record<string, Json>>;
 }
 
-/** Отметка вида, которую ставит любой верификатор: human — за агентом человек, organization — организация. */
+/** Что верификатор может сделать при выдаче: например, получить якорь репутации у своего аккредитора (ADR 0012). */
+export interface DeriveContext { anchor(sphere: string, country: string, number: string): Promise<string> }
+
+/** Отметка вида, которую ставит любой верификатор: human — за агентом человек, organization — организация, vehicle — машина. */
 export const markKind = (kind: CredentialKind, claims: Record<string, Json>): Record<string, Json> =>
-  ({ ...claims, ...(kind === 'person' ? { human: true } : { organization: true }) });
+  ({ ...claims, ...(kind === 'person' ? { human: true } : kind === 'vehicle' ? { vehicle: true } : { organization: true }) });
 
 export class Verifier {
   private appListeners = new Set<(a: Application) => void>();
@@ -150,7 +153,7 @@ export class Verifier {
 
   apply(subject: Did, body: unknown, now = new Date()): Application {
     const b = (body ?? {}) as { kind?: unknown; claims?: unknown; audience?: unknown };
-    if (!KINDS.includes(b.kind as CredentialKind)) throw new AoxError('bad_request', 'kind: person | organization');
+    if (!KINDS.includes(b.kind as CredentialKind)) throw new AoxError('bad_request', 'kind: person | organization | vehicle');
     if (this.policy.kinds && !this.policy.kinds.includes(b.kind as CredentialKind)) throw new AoxError('forbidden', `проверяем только: ${this.policy.kinds.join(', ')}`);
     if (typeof b.claims !== 'object' || b.claims === null || Array.isArray(b.claims)) throw new AoxError('bad_request', 'claims: объект');
     if (b.audience !== undefined && b.audience !== null && !isDid(b.audience)) throw new AoxError('bad_request', 'audience: did');
@@ -172,7 +175,8 @@ export class Verifier {
     const now = opts.now ?? new Date();
     const days = opts.days ?? (a.audience ? AUDIENCE_TTL_DAYS : DEFAULT_TTL_DAYS);
     if (a.audience && days > AUDIENCE_MAX_TTL_DAYS) throw new Error(`адресный паспорт — не дольше ${AUDIENCE_MAX_TTL_DAYS} дней`);
-    const claims = markKind(a.kind, this.policy.derive ? this.policy.derive(a.kind, a.claims, now) : a.claims);
+    const ctx: DeriveContext = { anchor: (sphere, country, number) => requestAnchor(new HttpChannel(acc.url), this.keys, acc.accreditor, { sphere, country, number }) };
+    const claims = markKind(a.kind, this.policy.derive ? await this.policy.derive(a.kind, a.claims, now, ctx) : a.claims);
     const { credential, disclosures } = issueCredential(this.keys, {
       subject: a.subject, kind: a.kind, claims, audience: a.audience, ttlMs: days * DAY, now, decoys: opts.decoys ?? 4,
     });
