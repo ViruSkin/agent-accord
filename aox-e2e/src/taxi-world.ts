@@ -1,0 +1,132 @@
+// Мир сферы «такси» (ADR 0012): аккредитор, реестр такси (водители и машины, якорь репутации), медпункт,
+// сеть AOX, индексатор такси с живым присутствием, машины-узлы со сменой водителя, пассажиры.
+import { rmSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
+import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
+import { statePolicy } from '../../aox-accreditor/examples/state/policy.ts';
+import { Verifier, type VerifierPolicy } from '../../aox-verifier/src/verifier.ts';
+import { startServer as verServe } from '../../aox-verifier/src/server.ts';
+import { taxiRegistryPolicy, medicalPolicy } from '../../aox-verifier/examples/taxi-registry/policy.ts';
+import { TaxiIndexer } from '../../aox-indexer/examples/taxi-indexer/taxi-indexer.ts';
+import { serveTaxiIndexer } from '../../aox-indexer/examples/taxi-indexer/service.ts';
+import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
+import { Car, type CarOptions } from '../../aox-node/examples/taxi/car-service.ts';
+import { signShift, type TaxiPolicy, type Geo, type BundleT } from '../../aox-node/examples/taxi/profile.ts';
+import { Agent } from '../../aox-agent/src/index.ts';
+
+export const CUR = 'RUB';
+type Stoppable = { stop(force?: boolean): void; port: number | undefined };
+const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
+
+export interface TaxiWorld {
+  dir: string;
+  accreditor: Accreditor; accreditorUrl: string;
+  registry: Verifier; registryUrl: string;
+  medical: Verifier; medicalUrl: string;
+  chain: { did: Did; url: string; chain: string }; chainNode: ChainNode;
+  trustedChains: { chain: Did; validators: Did[] }[];
+  mint(to: ShieldedAddress, amount: number): Promise<void>;
+  indexer: TaxiIndexer; indexerUrl: string;
+  policy: TaxiPolicy;
+  /** Машина с водителем на смене (или беспилотник), на линии у индексатора такси. */
+  addCar(name: string, o: { at: Geo; vin: string; plate: string; opts: Omit<CarOptions, 'chains' | 'policy'>; driver?: { document: string; medical?: boolean } | null; autonomous?: boolean; online?: boolean }): Promise<Car>;
+  /** Пассажир: паспорт человека, доверенный аккредитор, индексатор такси, сеть, деньги. */
+  addPassenger(name: string, funds: number): Promise<Agent>;
+  /** Паспорт человека с раскрытыми утверждениями (для смены водителя). */
+  personBundle(keys: KeyPair, v: 'registry' | 'medical', claims: Record<string, Json>, show: string[]): Promise<BundleT>;
+  stop(): void;
+}
+
+export async function startTaxiWorld(o: { dir: string; policy: TaxiPolicy }): Promise<TaxiWorld> {
+  rmSync(o.dir, { recursive: true, force: true });
+  mkdirSync(o.dir, { recursive: true });
+  const stops: Stoppable[] = [];
+  const parties: Party[] = [];
+  const agents: Agent[] = [];
+  const cars: Car[] = [];
+  const d = (n: string) => join(o.dir, n);
+
+  const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
+  const as = accServe(accreditor, 0); stops.push(as);
+  const verifier = async (name: string, policy: VerifierPolicy, kinds: ('person' | 'vehicle')[]) => {
+    const v = await Verifier.init(d(name), policy);
+    const s = verServe(v, 0); stops.push(s);
+    await v.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name, kinds, url: url(s), contact: `claims@${name}.example` });
+    const decided = v.awaitAccreditation();
+    await accreditor.approve(accreditor.applications().find(a => a.verifier === v.did)!.id);
+    await decided;
+    return { v, url: url(s) };
+  };
+  const registry = await verifier('registry', taxiRegistryPolicy(), ['person', 'vehicle']);
+  const medical = await verifier('medical', medicalPolicy(12), ['person']);
+
+  // сеть AOX: один валидатор, эмитент ¤RUB
+  const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
+  const YEAR = 365 * 86_400_000, t0 = Date.now();
+  const genesis: Genesis = { v: 0, chain: 'aox-taxi', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
+    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
+    params: DEFAULT_PARAMS };
+  const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
+  const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
+  const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
+  const rv = await ChainClient.connect(chain.url, reserveVerifier, chain.chain);
+  await rv.must('reserve.attest', { issuer: issuerKeys.did, currency: CUR, amount: 1_000_000_000_00, until: t0 + YEAR });
+  rv.close();
+  const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
+  parties.push(issuer);
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+
+  const indexer = await TaxiIndexer.init(d('taxi-indexer'), { accreditors: { [accreditor.did]: url(as) }, chains: trustedChains });
+  const is = serveTaxiIndexer(indexer, 0); stops.push(is);
+
+  const personBundle = async (keys: KeyPair, which: 'registry' | 'medical', claims: Record<string, Json>, show: string[]): Promise<BundleT> => {
+    const v = which === 'registry' ? registry : medical;
+    const a = await applyForCredential(new HttpChannel(v.url), keys, v.v.did, { kind: 'person', claims });
+    const done = a.credential ? a : await awaitCredential(v.url, keys, v.v.did, a.id);
+    if (!done.credential || !done.disclosures) throw new Error(`паспорт не выдан: ${done.reason ?? done.status}`);
+    return { credential: done.credential, disclosures: selectDisclosures(done.disclosures, show) };
+  };
+
+  return {
+    dir: o.dir, accreditor, accreditorUrl: url(as), registry: registry.v, registryUrl: registry.url, medical: medical.v, medicalUrl: medical.url,
+    chain, chainNode, trustedChains, mint, indexer, indexerUrl: url(is), policy: o.policy, personBundle,
+    async addCar(name, c) {
+      const node = await Node.init(d(name));
+      const car = new Car(node, { ...c.opts, chains: [chain.did], policy: o.policy }, c.at);
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: car.behavior() }); stops.push(s);
+      node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
+      parties.push(await node.connectChain(chain));
+      await node.applyCredential(registry.v.did, registry.url, { vin: c.vin, country: 'RU', plate: c.plate, model: 'Лада Веста', color: 'белый',
+        inspection_until: new Date(Date.now() + 180 * 86_400_000).toISOString(), ...(c.autonomous ? { autonomous: true } : {}) }, 'vehicle');
+      await node.awaitCredential();
+      await mint(node.payTo(), 200_000);
+      await node.party!.wallet.waitBalance(CUR, 200_000);
+      if (c.driver) {
+        const dk = generateKeyPair();
+        const lic = await personBundle(dk, 'registry', { name, document: { country: 'RU', number: c.driver.document }, driver_license: `77 00 ${c.driver.document.slice(-6)}` }, ['taxi_driver', 'anchor', 'human']);
+        const creds = [lic];
+        if (c.driver.medical !== false) creds.push(await personBundle(dk, 'medical', { medical_ok: true }, ['medical_ok']));
+        car.setShift(signShift(dk, { car: node.did, from: new Date(Date.now() - 60_000), until: new Date(Date.now() + 8 * 3600_000), credentials: creds }));
+      }
+      if (c.online !== false) await car.goOnline({ did: indexer.did, url: url(is) });
+      cars.push(car);
+      return car;
+    },
+    async addPassenger(name, funds) {
+      const a = await Agent.init(d(name));
+      await a.applyCredential(registry.v.did, registry.url, { name, document: { country: 'RU', number: `pass-${name}` } });
+      await a.awaitCredential();
+      a.addAccreditor(accreditor.did, url(as));
+      await a.addIndexer(indexer.did, url(is));
+      await a.connectChain(chain);
+      await mint(a.payTo(), funds);
+      await a.party!.wallet.waitBalance(CUR, funds);
+      agents.push(a);
+      return a;
+    },
+    stop() { for (const c of cars) c.goOffline(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); indexer.stop(); chainNode.stop(); },
+  };
+}
