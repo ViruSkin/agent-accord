@@ -44,11 +44,11 @@ describe('посылка', () => {
 
   test('перевозчик берёт ту же посылку, цена растёт с весом', async () => {
     const light = await pq('paint', 1), heavy = await pq('paint', 4);
-    expect(parcelOf(light.carrier.quote)).toEqual(parcelOf(light.seller.quote));
+    expect(parcelOf(light.carrier!.quote)).toEqual(parcelOf(light.seller.quote));
     // цена = подача 190 ₽ + 25 ₽ за км + 10 ₽ за каждый начатый кг (3,3 кг → 4, 13,2 кг → 14)
     const check = (x: Awaited<ReturnType<typeof pq>>, kg: number) => {
-      const t = x.carrier.quote.terms as { distance_m: number };
-      expect(x.carrier.price.amount).toBe(19000 + 2500 * Math.ceil(t.distance_m / 1000) + 1000 * kg);
+      const t = x.carrier!.quote.terms as { distance_m: number };
+      expect(x.carrier!.price.amount).toBe(19000 + 2500 * Math.ceil(t.distance_m / 1000) + 1000 * kg);
     };
     check(light, 4); check(heavy, 14);
   });

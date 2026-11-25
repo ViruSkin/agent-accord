@@ -10,6 +10,7 @@ import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy, fundPurchase, disputeDeposit } from '../../aox-agent/examples/commerce/buy.ts';
 import { openPart } from '../../aox-node/examples/commerce.ts';
+import { handOut } from '../../aox-node/examples/shop/shop-service.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -17,7 +18,7 @@ const q = (name: string) => JSON.parse(readFileSync(join(REPO('aox-agent'), `exa
 const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
 const screws: QueryTemplate = { schema: 'goods', type: 'commerce.listing', filters: [{ path: 'sale_unit', op: 'eq', value: 'weight' }] };
 // сроки с запасом: в одном процессе все стороны строят доказательства по очереди
-const policy = { confirm_ms: 2000, handover_ms: 8000 };
+const policy = { confirm_ms: 2000, handover_ms: 8000, pickup_ms: 10_000 };
 type Money = { amount: number; currency: string };
 
 let w: World;
@@ -563,6 +564,105 @@ describe('6. отзыв паспорта', () => {
     expect(pub).not.toContain(shop2.did);
     expect((await w.verifier.log.list()).every(r => r.type === RT.credentialRevoke)).toBe(true);
   });
+});
+
+describe('8. самовывоз', () => {
+  // лампы есть в магазине на Центральной (краску к этому времени раскупили прошлые сценарии)
+  const pickup = (extra: Partial<Parameters<typeof buy>[1]> = {}) => doBuy(q('warm-bulbs-near'), 2, { fulfillment: 'pickup', ...extra });
+  const feeOf = (id: HashId) => { const a = w.agent.deals.agreement(id)!; const qq = a.offer.quotes.find(x => x.issuer === a.offer.roles.arbiter)!; return ((qq.terms as Record<string, Json>).fee as unknown as Money).amount; };
+  const arbiterOf = (id: HashId) => w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter) ?? null;
+  const funded = (id: string) => me().deal(id)?.lines.length ? Promise.resolve() : when(me(), e => e.escrow === id && e.kind === 'line').then(() => {});
+
+  test('сделка на двоих (и арбитр): без доставки и адреса, точка — магазин рядом, не склад', async () => {
+    const r = await pickup();
+    expect(r.ok).toBe(true);
+    const a = w.agent.deals.agreement(r.agreementId as HashId)!;
+    expect(verifyAgreement(a).ok).toBe(true);
+    expect(Object.keys(a.offer.roles).sort()).toEqual(['arbiter', 'buyer', 'seller']);
+    const t = a.offer.terms as Record<string, Json>;
+    expect(t.fulfillment).toBe('pickup');
+    expect(t.address).toBeUndefined();
+    expect(t.delivery).toBeUndefined();
+    expect(((t.pickup as Record<string, Json>).at as Record<string, Json>).code).toBe('store-1');
+    expect(r.summary.pickup_distance_m).toBeLessThan(15_000);
+    const plan = (t.payment as { plan: { payouts: { to: string }[] } }).plan;
+    expect(plan.payouts.map(p => p.to)).toEqual(['seller', 'arbiter']);
+    await linesOf(r.agreementId as HashId, 1, 1);               // магазин внёс залог-гарантию — дальше меряем балансы
+  }, 60_000);
+
+  test('магазин без самовывоза отказывает; товар только на складе самовывозом не продаётся', async () => {
+    const item = { product_code: 'lamp-e27-9w', sku: 'lamp-e27-9w-2700', quantity: 1 };
+    await expect(w.agent.deals.requestQuote(w.shop2!.node.did, w.shop2!.url, { items: [item], fulfillment: 'pickup' })).rejects.toThrow(/самовывоза у нас нет/);
+    await expect(w.agent.deals.requestQuote(w.shop.node.did, w.shop.url, { items: [{ product_code: 'screws-wood-4x40', sku: 'screws-wood-4x40-zn', quantity: 500 }], fulfillment: 'pickup' })).rejects.toThrow(/точке самовывоза/);
+  });
+
+  test('заказ готов → выдача у прилавка по коду покупателя → выплата магазину ровно по сроку', async () => {
+    await quiet();
+    const before = { me: w.bal(me()), shop: w.bal(shop()) };
+    const r = await pickup();
+    const id = r.agreementId as HashId, goods = (r.summary.goods_max_total as Money).amount;
+    await linesOf(id, 1, 1);                                    // магазин внёс залог-гарантию (плата арбитру, выплата 1)
+    const buyerSees = when(me(), isFact(id, 'ready'));
+    await w.shop.node.fact(id, 'ready');
+    await buyerSees;                                            // агент сразу узнал: можно идти
+    const closed = closedEv(shop(), id);
+    expect((await handOut(w.shop.node, id, w.agent.meetingCode(id))).ok).toBe(true);
+    const at = Date.now();
+    await closed;
+    expect(Date.now() - at).toBeGreaterThanOrEqual(policy.confirm_ms - 50);
+    await balanceIs(shop(), before.shop + goods);               // гарантия вернулась
+    await balanceIs(me(), before.me - goods);
+  }, 60_000);
+
+  test('покупатель проверил у прилавка и сам подтвердил «получил» — выплата сразу', async () => {
+    const r = await pickup();
+    const id = r.agreementId as HashId;
+    await linesOf(id, 1, 1);
+    await w.shop.node.fact(id, 'ready');
+    await handOut(w.shop.node, id, w.agent.meetingCode(id));
+    const closed = closedEv(shop(), id);
+    const at = Date.now();
+    await w.agent.deals.fact(id, 'received');
+    await closed;
+    expect(Date.now() - at).toBeLessThan(policy.confirm_ms);
+  }, 60_000);
+
+  test('не забрал к сроку — полный возврат; «выдано» без кода покупателя возврату не мешает', async () => {
+    await quiet();
+    const b0 = w.bal(me()), s0 = w.bal(shop());
+    const r = await pickup();
+    const id = r.agreementId as HashId;
+    await funded(id);
+    const fundedAt = Date.now();
+    await linesOf(id, 1, 1);
+    await w.shop.node.fact(id, 'ready');
+    await w.shop.node.fact(id, 'collected');                    // магазин пишет «выдано», а покупателя не было
+    await closedEv(me(), id);
+    expect(Date.now() - fundedAt).toBeGreaterThanOrEqual(policy.pickup_ms - 1000);
+    await balanceIs(me(), b0);
+    await balanceIs(shop(), s0);
+  }, 60_000);
+
+  test('спор после выдачи: залоги на выплату арбитра, решение — часть магазину, проигравший платит', async () => {
+    const r = await pickup();
+    const id = r.agreementId as HashId;
+    const arb = arbiterOf(id)!;
+    await linesOf(id, 1, 1);
+    await w.shop.node.fact(id, 'ready');
+    await handOut(w.shop.node, id, w.agent.meetingCode(id));
+    await quiet();
+    const b0 = w.bal(me()), s0 = w.bal(shop()), a0 = w.bal(arb.a.node.party!);
+    await w.agent.deals.fact(id, 'disputed', { reason: 'дома увидел: банка без крышки' });
+    expect((await disputeDeposit(w.agent, id)).ok).toBe(true);
+    expect((await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'дома увидел: банка без крышки')).status).toBe('open');
+    const goods = (r.summary.goods_max_total as Money).amount, part = Math.floor(goods / 2);
+    const closed = closedEv(me(), id);
+    expect((await arb.a.rule(id, { amounts: { seller: part }, forfeit: ['seller'], reason: 'брак, половина стоимости' })).ok).toBe(true);
+    await closed;
+    await balanceIs(arb.a.node.party!, a0 + feeOf(id));
+    await balanceIs(shop(), s0 + part);                         // гарантия магазина ушла арбитру
+    await balanceIs(me(), b0 + goods - part);                   // остаток стоимости; свой залог (внесён после замера) вернулся
+  }, 120_000);
 });
 
 // последним: отзыв аккредитации убирает арбитра из всех следующих сделок

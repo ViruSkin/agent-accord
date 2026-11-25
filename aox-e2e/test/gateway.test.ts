@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
 import { commerceTools } from '../../aox-gateway/examples/commerce/purchase.ts';
+import { handOut } from '../../aox-node/examples/shop/shop-service.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
@@ -115,6 +116,28 @@ describe('ИИ-агент через MCP', () => {
     const mine = again.hits.find((h: any) => h.seller === w.shop.node.did);
     expect(mine.seller_reputation.reviewed_deals).toBe(1);
     expect(mine.seller_reputation.rating).toBe(5);
+  });
+
+  test('самовывоз через ИИ: без адреса, «готово» приходит событием, у прилавка — код со страницы человека', async () => {
+    const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', text: 'лампа' });
+    const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
+    const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1, fulfillment: 'pickup' });
+    expect(prep.summary.fulfillment).toBe('pickup');
+    expect(prep.summary.pickup_at.code).toBe('store-1');
+    const done = (await approve(prep.confirmation))!;
+    const id = done.data.result.agreementId;
+    const a = gw.agent.deals.agreement(id)!;
+    expect(a.offer.roles.carrier).toBeUndefined();
+    expect((a.offer.terms as Record<string, unknown>).address).toBeUndefined();  // адрес магазину не нужен и не передан
+    await w.shop.node.fact(id, 'ready');
+    expect((await waitFor(e => e.kind === 'escrow.fact' && e.data.change.event === 'ready')).data.agreement).toBe(id);
+    // код встречи — на личной странице человека (там же, где подтверждения), ИИ его не получает
+    const page = await (await fetch(srv.confirmUrl)).text();
+    expect(page).toContain(gw.agent.meetingCode(id).slice(0, 12));
+    expect((await handOut(w.shop.node, id, gw.agent.meetingCode(id))).ok).toBe(true);
+    const rep = await call('aox_report', { agreement: id, event: 'received' });
+    await approve(rep.confirmation);
+    await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);
   });
 
   test('события приходят сами по подписке на aox://events (MCP 2026-07-28), без вызова инструментов', async () => {

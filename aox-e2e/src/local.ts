@@ -142,7 +142,7 @@ try {
   const shop = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/shop/shop.json'), 'utf8'));
   const carrier = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/carrier/carrier.json'), 'utf8'));
   log('магазин…');
-  await organization('shop', P.shop, shop.organization_claims, ['examples/shop/shop-service.ts'], 'принимает', ['examples/shop/publish-catalog.ts'], shop.disclose.join(','), ['--insurer', `${INS}=${url(P.insurer)}`]);
+  await organization('shop', P.shop, shop.organization_claims, ['examples/shop/shop-service.ts'], 'принимает', ['examples/shop/publish-catalog.ts'], shop.disclose.join(','), ['--insurer', `${INS}=${url(P.insurer)}`, '--pickup']);
   log('служба доставки…');
   await organization('carrier', P.carrier, carrier.organization_claims, ['examples/carrier/carrier-service.ts'], 'служба доставки', ['examples/carrier/publish-card.ts'], carrier.disclose.join(','));
 

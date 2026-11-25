@@ -84,6 +84,10 @@ export interface World {
   approveLast(): Promise<void>;
   /** Закрытый баланс стороны (¤RUB). */
   bal(p: Party | null): number;
+  /** Аккредитовать участника в самой сети (операцией аккредитора сети): например, верификатора — чтобы паспорта его выдачи давали лимит. */
+  accreditChain(subject: Did, roles: string[]): Promise<void>;
+  /** Организация с паспортом нотариуса мира: узел, сервер с поведением, сеть. */
+  org(name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<Org>;
   stop(): void;
 }
 
@@ -188,7 +192,9 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   followAccreditedArbiters(await feedFor(tmpKeys), shopArbiterPolicy.arbiters);
   followAccreditedArbiters(await feedFor(tmpKeys), carrierArbiterPolicy.arbiters);
   const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
-  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })) }));
+  // первый магазин отдаёт и доставкой, и самовывозом; правила арбитров — общие с прототипа (тесты переключают require_arbiter)
+  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'] });
+  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, shopOpts) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
   for (const x of indexers) { await shop.node.fetchSchemas(x.ix.did, x.url); await shop.node.register(x.ix.did, shopData.disclose); }
@@ -242,6 +248,11 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     setShopInsurance: on => { (shopArbiterPolicy as { insurance?: InsuranceChoice | null }).insurance = on ? insuranceChoice : null; },
     onTrustChange: fn => { const offs = feeds.map(f => f.onChange(fn)); return () => offs.forEach(o => o()); },
     bal: (p: Party | null) => p?.wallet.balance(CUR) ?? 0,
+    org: (name, claims, behaviorOf) => org(name, undefined, claims, behaviorOf),
+    async accreditChain(subject, roles) {
+      const c = await ChainClient.connect(chain.url, chainAccreditor, chain.chain);
+      try { await c.must('accredit', { subject, roles, until: Date.now() + YEAR }); } finally { c.close(); }
+    },
     stop: () => { for (const f of feeds) f.stop(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
   };
 }
