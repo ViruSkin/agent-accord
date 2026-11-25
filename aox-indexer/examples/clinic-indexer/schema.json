@@ -1,0 +1,79 @@
+{
+  "v": 0,
+  "name": "clinic",
+  "version": "0.1",
+  "description": "Пример схемы индексатора клиник: карточка клиники и услуги. Свободное время — не здесь, а в котировке клиники (ADR 0015).",
+  "record_types": {
+    "clinic.card": {
+      "description": "Карточка клиники",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true
+        },
+        "description": {
+          "type": "text",
+          "search": true
+        },
+        "address": {
+          "type": "text",
+          "search": true
+        },
+        "geo": {
+          "type": "geo",
+          "required": true
+        },
+        "hours": {
+          "type": "string"
+        }
+      }
+    },
+    "clinic.service": {
+      "description": "Услуга клиники",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true
+        },
+        "category": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "description": "например therapy, dentistry, diagnostics — категория для страховок"
+        },
+        "specialty": {
+          "type": "string",
+          "required": true,
+          "filter": true
+        },
+        "price": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "duration_min": {
+          "type": "integer",
+          "required": true,
+          "min": 5
+        },
+        "doctors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "geo": {
+          "type": "geo",
+          "required": true
+        }
+      }
+    }
+  }
+}
