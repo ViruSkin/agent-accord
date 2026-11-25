@@ -9,6 +9,8 @@ import type { Agent, QueryTemplate, Hit } from '../../aox-agent/src/index.ts';
 import type { RentalOwner } from '../../aox-node/examples/rental/owner-service.ts';
 import { quoteRental, bookRental, signHandover, signReturn, disputeRental, type CheckedRental } from '../../aox-agent/examples/rental/rent.ts';
 import { startRentalWorld, CUR, type RentalWorld } from '../src/rental-world.ts';
+import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
+import { rentalTools, RENTAL_PROFILES } from '../../aox-gateway/examples/rental/rent.ts';
 
 const timing = { day_ms: 6_000, handover_grace_ms: 15_000, return_grace_ms: 6_000, claim_ms: 4_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
@@ -149,5 +151,52 @@ describe('4. арбитр', () => {
     await balanceIs(w.arbiter.a.node.party!, a0 + fee);
     await balanceIs(wheels.node.party!, o0 + 35_000 - fee);       // плата за день, минус суд — из своей гарантии
     await balanceIs(me.party!, p0 - 35_000);                      // залог и залог спора вернулись
+  });
+});
+
+describe('5. ИИ через шлюз', () => {
+  test('ИИ находит и бронирует, показывает акты; человек подтверждает оплату и подписывает акты — ИИ кода не видит', async () => {
+    const gw = await Gateway.init(w.dir + 'gateway');
+    await gw.agent.applyCredential(w.registry.did, w.registryUrl, { name: 'Человек со шлюзом', document: { country: 'RU', number: 'gw-renter' }, licenses: ['A'] });
+    await gw.agent.awaitCredential();
+    gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
+    await gw.agent.addIndexer(w.indexer.ix.did, w.indexer.url);
+    const srv = await startGateway(gw, { port: 0, chain: w.chain, actProfiles: RENTAL_PROFILES });
+    try {
+      await w.mint(gw.agent.payTo(), 2_000_000);
+      await gw.agent.party!.wallet.waitBalance(CUR, 2_000_000);
+      const book = new HitBook();
+      const tools = rentalTools({ chain: w.chain, arbiters: w.arbiters })(gw, book);
+      const out: string[] = [];
+      const run = async (n: string, a: Record<string, unknown>) => { const r = await tools.find(t => t.name === n)!.run(a); out.push(JSON.stringify(r)); return r as Record<string, any>; };
+      let seq = gw.lastSeq();
+      const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; out.push(JSON.stringify(e)); if (pred(e)) return e as any; } };
+      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => e.kind === 'action.done' || e.kind === 'action.failed'); expect(d.kind).toBe('action.done'); return d.data.result; };
+      // как aox_search: находки под номерами
+      const { hits } = await gw.agent.searchEverywhere(scooters);
+      const h = book.put(hits.find(x => (x.record.body as { plate: string }).plate === 'ภก 1001')!);
+      await quiet();
+      const prep = await run('rental_prepare', { hit: h, days: 2 });
+      expect(prep.summary.deposit.amount).toBe(300_000);
+      const id = (await confirm(prep.confirmation)).agreement as HashId;
+      await when(somchai.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'owner');
+      // выдача: арендодатель составил акт, ИИ его показывает, человек подписывает
+      somchai.handoverAct(id, { photos: photos('gw-out'), odometer_km: 20_000, fuel_pct: 100 });
+      const a1 = await run('rental_act', { agreement: id });
+      await confirm(a1.confirmation);
+      const page = async () => (await (await fetch(srv.confirmUrl)).text());
+      const code1 = /aoxmeet:[A-Za-z0-9_-]+/.exec(await page())![0];
+      expect((await somchai.handOver(id, somchai.pending(id)!, code1)).ok).toBe(true);
+      // возврат
+      somchai.returnAct(id, { photos: photos('gw-in'), odometer_km: 20_080, fuel_pct: 70 });
+      const a2 = await run('rental_act', { agreement: id });
+      await confirm(a2.confirmation);
+      const code2 = gw.privateCodes()[0]!.code;
+      expect((await page()).includes(code2)).toBe(true);
+      expect(out.some(s => s.includes('aoxmeet:'))).toBe(false);     // ни в ответах ИИ, ни в его событиях
+      const c = closed(gw.agent.party!, id);
+      expect((await somchai.takeBack(id, somchai.pending(id)!, code2)).ok).toBe(true);
+      await c;
+    } finally { srv.stop(true); }
   });
 });

@@ -40,12 +40,12 @@ const say = (s: string) => console.log(s);
 const ord = await call('taxi_order', { pickup: { lat_e6: 55_760_000, lon_e6: 37_640_000 }, dropoff: { lat_e6: 55_800_000, lon_e6: 37_700_000 }, mode: 'tariff' });
 say(`заказ принят индексатором, машин рядом: ${ord.cars_nearby}, маршрут ${ord.route_m} м`);
 const bids: any[] = [];
-while (bids.length < ord.cars_nearby) { const e = await next(x => x.kind === 'taxi.bid'); bids.push(e.data); say(`  ответ ${e.data.bid}: ${e.data.price.amount / 100} ₽, подача ~${e.data.eta_min} мин`); }
+while (bids.length < ord.cars_nearby) { const e = await next(x => x.kind === 'taxi.bid' && x.data.order === ord.order); bids.push(e.data); say(`  ответ ${e.data.bid}: ${e.data.price.amount / 100} ₽, подача ~${e.data.eta_min} мин`); }
 const cheapest = bids.sort((a, b) => a.price.amount - b.price.amount)[0];
 const book = await call('taxi_book', { bid: cheapest.bid });
 say(`ИИ выбрал ${cheapest.bid}: ${JSON.stringify(book.summary)}`);
 await approve(book.confirmation);
-const done = await next(e => e.kind === 'action.done' || e.kind === 'action.failed');
+const done = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === book.confirmation);
 if (done.kind !== 'action.done') throw new Error(JSON.stringify(done.data));
 const id = done.data.result.agreement as string;
 say(`человек подтвердил, поездка ${id}`);
@@ -62,6 +62,7 @@ say(await car('met', id, code));
 say(await car('dropped', id));
 const ok = await call('taxi_report', { agreement: id, event: 'ok' });
 await approve(ok.confirmation);
+await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === ok.confirmation);
 await next(e => e.kind === 'escrow.closed' && e.data.agreement === id);
 say('поездка закрыта, водитель забрал оплату сам');
 await mcp.close();

@@ -9,7 +9,7 @@ const repo = (n: string) => join(ROOT, n);
 const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
-const P = { accreditor: 7100, verifier: 7200, registry: 7210, medical: 7220, indexer: 7300, taxi: 7310, shop: 7400, car1: 7410, car2: 7420, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900 };
+const P = { accreditor: 7100, verifier: 7200, registry: 7210, medical: 7220, rentReg: 7230, indexer: 7300, taxi: 7310, rentIdx: 7320, shop: 7400, car1: 7410, car2: 7420, rent1: 7430, rent2: 7440, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
 
@@ -90,7 +90,7 @@ try {
       '--name', 'Удостоверяющий центр №1', '--public-url', url(P.verifier), '--kinds', 'person,organization', '--contact', 'claims@uc1.example']);
     const appId = (await run('aox-accreditor', ['src/cli.ts', 'applications', '--data', join(D, 'accreditor')])).trim().split(/\s+/)[0]!;
     const wait = run('aox-verifier', ['src/cli.ts', 'accreditation-wait', '--data', join(D, 'verifier')]);
-    await run('aox-accreditor', ['src/cli.ts', 'approve', appId, '--data', join(D, 'accreditor')]);
+    await run('aox-accreditor', ['src/cli.ts', 'approve', '--data', join(D, 'accreditor'), '--', appId]);
     await wait;
     await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'indexer'), '--schema', 'examples/goods-indexer/schema.json',
       '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--chain', `${net.chain}=${net.validators.join(',')}`]);
@@ -106,7 +106,7 @@ try {
     await run('aox-arbiter', ['src/cli.ts', 'apply-accreditation', '--data', join(D, 'arbiter'), '--accreditor', `${ACC}=${url(P.accreditor)}`, '--stake', '500000', '--currency', 'RUB', '--name', 'Третейский арбитр №1']);
     const wait = run('aox-arbiter', ['src/cli.ts', 'accreditation-wait', '--data', join(D, 'arbiter')]);
     const apps = (await run('aox-accreditor', ['src/cli.ts', 'applications', '--data', join(D, 'accreditor')])).trim().split('\n');
-    await run('aox-accreditor', ['src/cli.ts', 'approve', apps.at(-1)!.split(/\s+/)[0]!, '--data', join(D, 'accreditor')]);
+    await run('aox-accreditor', ['src/cli.ts', 'approve', '--data', join(D, 'accreditor'), '--', apps.at(-1)!.split(/\s+/)[0]!]);
     await wait;
   }
 
@@ -133,7 +133,7 @@ try {
     await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', dir, '--verifier', `${VER}=${url(P.verifier)}`, '--claims', join(dir, 'claims.json')]);
     const wait = run('aox-node', ['src/cli.ts', 'credential-wait', '--data', dir]);
     const apps = (await run('aox-verifier', ['src/cli.ts', 'applications', '--data', join(D, 'verifier')])).trim().split('\n');
-    await run('aox-verifier', ['src/cli.ts', 'approve', apps.at(-1)!.split(/\s+/)[0]!, '--data', join(D, 'verifier')]);
+    await run('aox-verifier', ['src/cli.ts', 'approve', '--data', join(D, 'verifier'), '--', apps.at(-1)!.split(/\s+/)[0]!]);
     await wait;
     await run('aox-node', ['src/cli.ts', 'schemas', '--data', dir, '--indexer', `${IDX}=${url(P.indexer)}`]);
     await run('aox-node', [...publish, '--data', dir, '--indexer', IDX]);
@@ -148,15 +148,15 @@ try {
 
   // ---- такси (ADR 0012): реестр такси и медпункт, индексатор такси, машины с водителями на смене ----
   /** Верификатор такси: правила примера решают сразу, оператор не нужен. */
-  async function taxiVerifier(name: string, port: number, kinds: string, title: string, extra: string[] = []) {
+  async function taxiVerifier(name: string, port: number, kinds: string, title: string, extra: string[] = [], service = 'examples/taxi-registry/service.ts') {
     const dir = join(D, name);
     if (firstRun) await run('aox-verifier', ['src/cli.ts', 'init', '--data', dir]);
-    await start(name, 'aox-verifier', ['examples/taxi-registry/service.ts', '--data', dir, '--port', String(port), ...extra], 'слушает');
+    await start(name, 'aox-verifier', [service, '--data', dir, '--port', String(port), ...extra], 'слушает');
     if (firstRun) {
       await run('aox-verifier', ['src/cli.ts', 'apply-accreditation', '--data', dir, '--accreditor', ACC, '--url', url(P.accreditor), '--name', title, '--public-url', url(port), '--kinds', kinds, '--contact', `claims@${name}.example`]);
       const wait = run('aox-verifier', ['src/cli.ts', 'accreditation-wait', '--data', dir]);
       const apps = (await run('aox-accreditor', ['src/cli.ts', 'applications', '--data', join(D, 'accreditor')])).trim().split('\n');
-      await run('aox-accreditor', ['src/cli.ts', 'approve', apps.at(-1)!.split(/\s+/)[0]!, '--data', join(D, 'accreditor')]);
+      await run('aox-accreditor', ['src/cli.ts', 'approve', '--data', join(D, 'accreditor'), '--', apps.at(-1)!.split(/\s+/)[0]!]);
       await wait;
     }
     return did(name);
@@ -188,6 +188,41 @@ try {
     await start(c.name, 'aox-node', ['examples/taxi/car-service.ts', '--data', dir, '--port', String(c.port), ...CHAIN, '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--at', c.at, '--tariff', c.tariff], 'на линии');
   }
 
+  // ---- аренда байков и машин (ADR 0013): реестр транспорта, индексатор проката, прокат и частник ----
+  log('аренда: реестр транспорта, индексатор проката, арендодатели…');
+  const RREG = await taxiVerifier('rental-registry', P.rentReg, 'person,organization,vehicle', 'Реестр транспорта и водителей', [], 'examples/rental-registry/service.ts');
+  if (firstRun) await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'rental-indexer'), '--schema', 'examples/rental-indexer/schema.json',
+    '--accreditor', `${ACC}=${url(P.accreditor)}`, '--require', 'organization,person', '--chain', `${net.chain}=${net.validators.join(',')}`]);
+  await start('rental-indexer', 'aox-indexer', ['src/cli.ts', 'serve', '--data', join(D, 'rental-indexer'), '--port', String(P.rentIdx)], 'слушает');
+  const RIX = did('rental-indexer');
+  const owners = [
+    { name: 'rent1', port: P.rent1, title: 'Phuket Wheels', kind: 'company', claims: { legal_name: 'Phuket Wheels Co., Ltd.' }, disclose: 'organization,legal_name', units: [
+      { plate: 'ภก 2001', vin: 'MH3SG3110PK000001', model: 'Yamaha NMAX 155', kind: 'scooter', category: 'A', perDay: 35000, deposit: 400000, at: '55762000,37642000' },
+      { plate: 'ภก 3001', vin: 'MR2K29F3000000001', model: 'Toyota Yaris', kind: 'car', category: 'B', perDay: 150000, deposit: 1000000, at: '55762000,37642000' }] },
+    { name: 'rent2', port: P.rent2, title: 'Сомчай (частник)', kind: 'private', claims: { name: 'Сомчай', document: { country: 'TH', number: '3100100000001' } }, disclose: 'human', units: [
+      { plate: 'ภก 1001', vin: 'MLHJF5810N0000001', model: 'Honda Click 125', kind: 'scooter', category: 'A', perDay: 25000, deposit: 300000, at: '55758000,37638000' }] },
+  ];
+  for (const ow of owners) {
+    const dir = join(D, ow.name);
+    if (firstRun) {
+      await run('aox-node', ['src/cli.ts', 'init', '--data', dir, '--public-url', url(ow.port)]);
+      await joinChain(dir);
+      await mint(join(dir, 'keys.json'), 500_000);
+      writeFileSync(join(dir, 'claims.json'), JSON.stringify(ow.claims));
+      await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', dir, '--verifier', `${RREG}=${url(P.rentReg)}`, '--claims', join(dir, 'claims.json'), '--kind', ow.kind === 'company' ? 'organization' : 'person']);
+      await run('aox-node', ['src/cli.ts', 'credential-wait', '--data', dir]);
+      for (const u of ow.units) await run('aox-node', ['examples/rental/owner-cli.ts', 'unit-add', '--data', dir, '--registry', `${RREG}=${url(P.rentReg)}`, '--plate', u.plate, '--vin', u.vin,
+        '--model', u.model, '--kind', u.kind, '--category', u.category, '--per-day', String(u.perDay), '--deposit', String(u.deposit), '--at', u.at]);
+    }
+    // служба — до регистрации: индексатор сам забирает журнал у узла
+    await start(ow.name, 'aox-node', ['examples/rental/owner-service.ts', '--data', dir, '--port', String(ow.port), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`], 'принимает брони');
+    if (firstRun) {
+      await run('aox-node', ['src/cli.ts', 'schemas', '--data', dir, '--indexer', `${RIX}=${url(P.rentIdx)}`]);
+      await run('aox-node', ['examples/rental/owner-cli.ts', 'publish', '--data', dir, '--indexer', RIX, '--name', ow.title, '--owner-kind', ow.kind]);
+      await run('aox-node', ['src/cli.ts', 'register', '--data', dir, '--indexer', RIX, '--disclose', ow.disclose]);
+    }
+  }
+
   // ---- шлюз для ИИ-агентов: личность человека, зона и адрес, деньги ----
   const gwDir = join(D, 'gateway');
   const keyFile = () => existsSync(join(D, 'ai-key')) ? readFileSync(join(D, 'ai-key'), 'utf8').trim() : '';
@@ -197,13 +232,17 @@ try {
     writeFileSync(join(gwDir, 'owner.input.json'), JSON.stringify({ zone: order.zone, address: order.address }));
     await run('aox-gateway', ['src/cli.ts', 'owner', '--data', gwDir, '--file', join(gwDir, 'owner.input.json')]);
     await mint(join(gwDir, 'keys.json'), 1_000_000);
+    // паспорт человека в реестре транспорта: права A и B — для аренды байков и машин
+    writeFileSync(join(gwDir, 'person.claims.json'), JSON.stringify({ name: 'Тест Тестов', document: { country: 'RU', number: '4500000001' }, licenses: ['A', 'B'] }));
+    await run('aox-agent', ['src/cli.ts', 'credential-apply', '--data', gwDir, '--verifier', `${RREG}=${url(P.rentReg)}`, '--claims', join(gwDir, 'person.claims.json')]);
+    await run('aox-agent', ['src/cli.ts', 'credential-wait', '--data', gwDir]);
     // ключ подключения для ИИ-агента: шлюз хранит только хеш, сам ключ — здесь, только для вас
     const out = await run('aox-gateway', ['src/cli.ts', 'client', 'add', 'Claude Code', '--data', gwDir]);
     writeFileSync(join(D, 'ai-key'), (out.match(/aox_[A-Za-z0-9_-]+/)?.[0] ?? '') + '\n', { mode: 0o600 });
     // у магазина и доставки — деньги на залоги (плата арбитру, страховой взнос)
     for (const org of ['shop', 'carrier']) await mint(join(D, org, 'keys.json'), 1_000_000);
   }
-  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer), '--taxi-indexer', `${TAXI}=${url(P.taxi)}`], 'шлюз поднят');
+  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer), '--indexer', url(P.rentIdx), '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--rental'], 'шлюз поднят');
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
@@ -215,6 +254,8 @@ try {
       reg('shop', 'shop', 'Магазин', P.shop), reg('carrier', 'carrier', 'Доставка', P.carrier),
       reg('taxi-registry', 'verifier', 'Реестр такси', P.registry), reg('medical', 'verifier', 'Медпункт', P.medical), reg('taxi-indexer', 'indexer', 'Индексатор такси', P.taxi),
       reg('car1', 'car', 'Такси А001АА77', P.car1), reg('car2', 'car', 'Такси В002ВВ77', P.car2),
+      reg('rental-registry', 'verifier', 'Реестр транспорта', P.rentReg), reg('rental-indexer', 'indexer', 'Индексатор проката', P.rentIdx),
+      reg('rent1', 'owner', 'Прокат Phuket Wheels', P.rent1), reg('rent2', 'owner', 'Частник Сомчай', P.rent2),
       reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
     ] }));
   }
@@ -235,6 +276,10 @@ try {
   индексатор такси ${url(P.taxi)}    живое присутствие машин
   такси            ${url(P.car1)}  А001АА77, Лада Веста, белая — 50 ₽ + 15 ₽/км, от 100 ₽
                    ${url(P.car2)}  В002ВВ77, Шкода Октавия, серая — 100 ₽ + 20 ₽/км, от 150 ₽
+  реестр транспорта ${url(P.rentReg)}   права A и B, паспорт каждого байка и машины
+  индексатор проката ${url(P.rentIdx)} (схема rental)
+  прокат           ${url(P.rent1)}  Phuket Wheels: Yamaha NMAX — 350 ₽/сут., залог 4000 ₽; Toyota Yaris — 1500 ₽/сут., залог 10 000 ₽
+  частник          ${url(P.rent2)}  Сомчай: Honda Click — 250 ₽/сут., залог 3000 ₽
   шлюз             ${url(P.gateway)}
 
 Ссылка для ИИ-агента: ${url(P.gateway)}
@@ -242,6 +287,12 @@ try {
   Claude Code:  claude mcp add --transport http aox ${url(P.gateway)}/mcp --header "Authorization: Bearer ${aiKey}"
   и сказать:    «купи белой краски литра на 2–3 с доставкой»
             или «вызови такси от дома (55.760000, 37.640000) до 55.800000, 37.700000»
+            или «найди скутер рядом на 2 дня»
+
+Арендодатель на выдаче и возврате (id — bun examples/rental/owner-cli.ts rentals --data …):
+  cd aox-node && bun examples/rental/owner-cli.ts act-handover <id> --data ../aox-e2e/local-data/rent2
+                 bun examples/rental/owner-cli.ts hand <id> <код акта со страницы подтверждений> --data ../aox-e2e/local-data/rent2
+                 bun examples/rental/owner-cli.ts act-return <id> …   затем   take <id> <код> …
 
 Курьер отдаёт заказ из рук в руки — с кодом встречи покупателя (код — на странице подтверждений):
   cd aox-node && bun run cli fact <id> delivered --meeting <код> --data ../aox-e2e/local-data/carrier

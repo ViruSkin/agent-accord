@@ -98,7 +98,7 @@ export async function startRentalWorld(o: { dir: string; timing: RentalTiming })
       const sync = () => arbiters.splice(0, arbiters.length, ...feed.arbiters().map(a => a.did));
       sync(); feed.onChange(sync);
       const owner = new RentalOwner(node, { chains: [chain.did], trust: feed, arbiters, ...o.timing });
-      const s = nodeServe(node, 0, '127.0.0.1', { behavior: owner.behavior() }); stops.push(s);
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: owner.behavior(), extra: owner.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
       await node.applyCredential(registry.did, url(rs), c.kind === 'company' ? { legal_name: name } : { name, document: { country: 'TH', number: `owner-${name}` } }, c.kind === 'company' ? 'organization' : 'person');
