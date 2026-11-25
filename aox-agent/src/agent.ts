@@ -114,14 +114,19 @@ export class Agent {
     this.documents.add([h], { transferred: true });
     const all = this.heldBy(); all[h.document.id] = holder; writeFileSync(join(this.dir, 'document-holders.json'), JSON.stringify(all));
   }
+  /** Открыть данные, запечатанные для нашего одноразового ключа владельца (например, ключ периода канала). */
+  async unsealForHolder(s: unknown, holder: string): Promise<Json> {
+    if (!isSealed(s)) throw new Error('ожидались запечатанные данные');
+    return unseal(s, holder === this.did ? this.keys : this.keyFor(holder));
+  }
   /** Каким нашим ключом держим полученные документы (выданные нам — ключом из самого документа). */
   private heldBy(): Record<string, string> { const f = join(this.dir, 'document-holders.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Record<string, string> : {}; }
   /** Код владения для входа (QR): свежая подпись нашего ключа, которым держим документ. Показывает человек. */
-  holderCode(id: string): string {
+  holderCode(id: string, forDid?: Did): string {
     const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
     const holder = this.heldBy()[id] ?? h.document.holder;
     const keys = holder === this.did ? this.keys : this.keyFor(holder);
-    return holderProofToQr(signHolderProof(keys, h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document)));
+    return holderProofToQr(signHolderProof(keys, h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document), new Date(), forDid));
   }
 
   /** Забрать свои документы у выдавшего (клиники): ответ запечатан для нас. Возвращает, сколько новых. */
