@@ -18,3 +18,4 @@
 |---|---|---|---|
 | Торговля: магазины и доставка | `commerce` | в работе — первая | [ADR 0002](../decisions/0002-first-domain-commerce.md) |
 | Такси: поездка, машина, водитель на смене | `taxi` | в работе — вторая | [ADR 0012](../decisions/0012-domain-taxi.md) |
+| Аренда байков и машин | `rental` | в работе — третья | [ADR 0013](../decisions/0013-domain-rental.md) |
