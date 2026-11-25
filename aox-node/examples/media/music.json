@@ -1,0 +1,54 @@
+{
+  "organization_claims": {
+    "legal_name": "ООО «Музыка Пример»",
+    "registration_number": "0000000000005",
+    "address": "г. Пример"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "card": {
+    "name": "Музыка «Пример»",
+    "kind": "music",
+    "description": "Слушать всё по подписке или купить трек навсегда"
+  },
+  "plans": [
+    {
+      "id": "music",
+      "title": "Подписка на музыку",
+      "period_days": 30,
+      "price": {
+        "amount": 19900,
+        "currency": "RUB"
+      },
+      "includes": "all"
+    }
+  ],
+  "items": [
+    {
+      "code": "t-morning",
+      "title": "Утро (исп. Группа Пример)",
+      "kind": "track",
+      "price": {
+        "amount": 9900,
+        "currency": "RUB"
+      },
+      "rental_hours": null,
+      "in_subscription": true,
+      "content": "трек «Утро»"
+    },
+    {
+      "code": "t-road",
+      "title": "Дорога (исп. Певица Пример)",
+      "kind": "track",
+      "price": {
+        "amount": 9900,
+        "currency": "RUB"
+      },
+      "rental_hours": null,
+      "in_subscription": true,
+      "content": "трек «Дорога»"
+    }
+  ]
+}
