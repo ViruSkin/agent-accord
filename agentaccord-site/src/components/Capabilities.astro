@@ -6,11 +6,11 @@ const { lang } = Astro.props as { lang: Lang };
 const c = text[lang].caps;
 ---
 <Base lang={lang} title={c.title} page="capabilities">
-  <section class="hero"><div class="wrap"><h1>{c.h1}</h1><p class="lead">{c.lead}</p></div></section>
+  <section class="bg-gradient-to-b from-indigo-50/70 to-white py-20"><div class="wrap"><h1 class="mb-5 text-4xl font-bold tracking-tight md:text-5xl">{c.h1}</h1><p class="max-w-3xl text-xl text-slate-600">{c.lead}</p></div></section>
   {c.groups.map(g => (
-    <section class="block"><div class="wrap">
-      <h2>{g.h}</h2><p class="sub">{g.sub}</p>
-      <div class="grid g2">{g.cards.map(x => <div class="card"><h3>{x.h}</h3><p>{x.p}</p></div>)}</div>
+    <section class="block-sec"><div class="wrap">
+      <h2 class="h2">{g.h}</h2><p class="sub">{g.sub}</p>
+      <div class="grid gap-5 md:grid-cols-2">{g.cards.map(x => <div class="card"><h3>{x.h}</h3><p>{x.p}</p></div>)}</div>
     </div></section>
   ))}
 </Base>

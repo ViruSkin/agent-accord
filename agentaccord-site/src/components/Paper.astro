@@ -9,8 +9,8 @@ const P = lang === 'en' ? En : Ru;
 const t = text[lang].paper;
 ---
 <Base lang={lang} title={t.title} page="whitepaper">
-  <article class="doc">
-    <p class="badge">{t.note}</p>
+  <article class="prose prose-slate mx-auto max-w-3xl px-6 py-14 prose-headings:tracking-tight prose-h1:text-4xl prose-h2:mt-12 prose-h2:border-t prose-h2:border-slate-200 prose-h2:pt-7 prose-a:text-accent prose-code:rounded prose-code:bg-slate-100 prose-code:px-1.5 prose-code:py-0.5 prose-code:font-normal prose-code:before:content-none prose-code:after:content-none prose-pre:bg-slate-900 prose-th:bg-slate-50 prose-table:text-[15px] lg:prose-lg">
+    <p class="badge not-prose">{t.note}</p>
     <P.Content />
   </article>
 </Base>
