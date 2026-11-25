@@ -1,13 +1,13 @@
-import { serveParticipant, type MessageHandler } from 'aox-core';
+import { serveParticipant, type MessageHandler, type StreamHandler } from 'aox-core';
 import { Node } from './node.ts';
 import type { DealBehavior } from './deals.ts';
 
 /**
- * behavior — поведение узла в сделках; extra — свои обработчики. WebSocket — подписка на журнал узла.
+ * behavior — поведение узла в сделках; extra — свои обработчики; streams — свои потоки. WebSocket — подписка на журнал узла.
  * Если узел подключён к сети AOX (node.connectChain), события его сделок приходят в behavior.escrow сразу.
  */
-export function startServer(node: Node, port: number, hostname = '127.0.0.1', opts: { behavior?: DealBehavior; extra?: Record<string, MessageHandler> } = {}) {
-  const srv = serveParticipant({ keys: node.keys, handlers: { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }, info: { role: 'node', name: node.config().name ?? 'Узел AOX' }, log: node.log, logFile: Node.paths(node.dir).log, port, hostname });
+export function startServer(node: Node, port: number, hostname = '127.0.0.1', opts: { behavior?: DealBehavior; extra?: Record<string, MessageHandler>; streams?: Record<string, StreamHandler> } = {}) {
+  const srv = serveParticipant({ keys: node.keys, handlers: { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }, ...(opts.streams ? { streams: opts.streams } : {}), info: { role: 'node', name: node.config().name ?? 'Узел AOX' }, log: node.log, logFile: Node.paths(node.dir).log, port, hostname });
   const off = opts.behavior?.escrow ? node.onEscrow(u => { void opts.behavior!.escrow!(u); }) : () => {};
   // после перезапуска узла — снова представиться индексаторам, они переподпишутся на журнал
   void node.reconnectIndexers();
