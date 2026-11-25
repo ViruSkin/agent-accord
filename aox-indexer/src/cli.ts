@@ -34,7 +34,8 @@ try {
     case 'init': {
       if (!o.schema?.length) throw new Error('нужна хотя бы одна --schema');
       const accreditors = Object.fromEntries((o.accreditor ?? []).map(a => { const i = a.indexOf('='); if (i < 0) throw new Error('--accreditor <did>=<url>'); return [a.slice(0, i), a.slice(i + 1)]; }));
-      const require = o.require === 'none' ? null : (o.require ?? 'organization') as CredentialKind;
+      const req = o.require ?? 'organization';
+      const require = req === 'none' ? null : req.includes(',') ? req.split(',') as CredentialKind[] : req as CredentialKind;
       const ix = await Indexer.init(dir, o.schema.map(readSchema), { accreditors, chains: (o.chain ?? []).map(c => ({ chain: c.slice(0, c.indexOf('=')) as Did, validators: c.slice(c.indexOf('=') + 1).split(',') as Did[] })), require_credential: require, required_claims: o.claims ? o.claims.split(',') : require === 'organization' ? ['organization'] : [] });
       console.log(`создан индексатор ${ix.did}`);
       for (const s of await ix.schemas()) console.log(`схема ${s.body.name} v${s.body.version}: ${s.id}`);

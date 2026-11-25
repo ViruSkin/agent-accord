@@ -16,7 +16,8 @@ export interface IndexerConfig {
   /** Доверенные аккредиторы и их адреса. */
   accreditors: Record<Did, string>;
   /** Какой паспорт требовать при регистрации; null — не требовать. */
-  require_credential: CredentialKind | null;
+  /** Какой паспорт нужен участнику: один вид или любой из списка (например, прокат — организация или частник). */
+  require_credential: CredentialKind | CredentialKind[] | null;
   /** Утверждения, которые участник обязан раскрыть при регистрации. */
   required_claims: string[];
   /** Леджеры, чьим справкам о закрытии индексатор доверяет при приёме отзывов. */
@@ -220,7 +221,8 @@ export class Indexer {
     if (this.config.require_credential) {
       const r = verifyCredentialBundle({ credential: b.credential, disclosures: b.disclosures }, from, await this.trustView(), { audience: this.did });
       if (!r.ok) throw new AoxError('forbidden', `паспорт не принят: ${r.errors.join('; ')}`);
-      if (r.credential.kind !== this.config.require_credential) throw new AoxError('forbidden', `нужен паспорт вида ${this.config.require_credential}`);
+      const kinds = Array.isArray(this.config.require_credential) ? this.config.require_credential : [this.config.require_credential];
+      if (!kinds.includes(r.credential.kind)) throw new AoxError('forbidden', `нужен паспорт вида ${kinds.join(' или ')}`);
       const missing = this.config.required_claims.filter(c => !(c in r.claims));
       if (missing.length) throw new AoxError('forbidden', `нужно раскрыть: ${missing.join(', ')}`);
       claims = r.claims;
