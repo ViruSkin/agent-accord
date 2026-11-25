@@ -671,7 +671,7 @@ export class Machine {
     if (cosign !== undefined) {
       const role = typeof cosign?.role === 'string' ? cosign.role : '';
       if (role === f!.role) fail('bad_request', 'встречу подтверждает другая сторона');
-      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time });
+      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, about: (f!.data as { about?: unknown } | null)?.about });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
     e!.facts.push({ fact: f!, received_at: this.time });
