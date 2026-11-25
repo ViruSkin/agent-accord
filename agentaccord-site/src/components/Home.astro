@@ -1,0 +1,51 @@
+---
+import Base from '../layouts/Base.astro';
+import { text } from '../content/site';
+import { href, GITHUB, type Lang } from '../i18n';
+const { lang } = Astro.props as { lang: Lang };
+const h = text[lang].home;
+---
+<Base lang={lang} title={h.title} page="">
+  <section class="hero"><div class="wrap">
+    <span class="badge">{h.badge}</span>
+    <h1>{h.h1a} <span class="grad">{h.h1b}</span></h1>
+    <p class="lead">{h.lead}</p>
+    <div class="btns">
+      <a class="btn primary" href={href(lang, 'whitepaper')}>{h.ctaPaper}</a>
+      <a class="btn ghost" href={href(lang, 'capabilities')}>{h.ctaCaps}</a>
+      <a class="btn ghost" href={GITHUB}>GitHub</a>
+    </div>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <h2>{h.problem.h}</h2><p class="sub">{h.problem.sub}</p>
+    <div class="contrast">
+      <div class="card was"><h3>{h.problem.was.h}</h3><ul>{h.problem.was.li?.map(x => <li>{x}</li>)}</ul></div>
+      <div class="card now"><h3>{h.problem.now.h}</h3><ul>{h.problem.now.li?.map(x => <li>{x}</li>)}</ul></div>
+    </div>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <h2>{h.how.h}</h2><p class="sub">{h.how.sub}</p>
+    <div class="steps">{h.how.steps.map(s => <div class="step"><div><h3>{s.h}</h3><p>{s.p}</p></div></div>)}</div>
+  </div></section>
+
+  {[h.spheres, h.money, h.ai].map(g => (
+    <section class="block"><div class="wrap">
+      <h2>{g.h}</h2><p class="sub">{g.sub}</p>
+      <div class="grid g3">{g.cards.map(c => (
+        <div class="card">{c.k && <div class="k">{c.k}</div>}<h3>{c.h}</h3>{c.p && <p>{c.p}</p>}{c.li && <ul>{c.li.map(x => <li>{x}</li>)}</ul>}</div>
+      ))}</div>
+    </div></section>
+  ))}
+
+  <section class="block"><div class="wrap">
+    <h2>{h.principles.h}</h2>
+    <div class="grid g3">{h.principles.cards.map(c => <div class="card"><h3>{c.h}</h3><p>{c.p}</p></div>)}</div>
+  </div></section>
+
+  <section class="block"><div class="wrap">
+    <h2>{h.end.h}</h2><p class="sub">{h.end.p}</p>
+    <div class="btns"><a class="btn primary" href={href(lang, 'whitepaper')}>{h.ctaPaper}</a><a class="btn ghost" href={href(lang, 'roadmap')}>{lang === 'en' ? 'Roadmap' : 'Дорожная карта'}</a></div>
+  </div></section>
+</Base>

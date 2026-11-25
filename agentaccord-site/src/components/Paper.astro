@@ -1,0 +1,16 @@
+---
+import Base from '../layouts/Base.astro';
+import { text } from '../content/site';
+import type { Lang } from '../i18n';
+import * as En from '../content/whitepaper/en.md';
+import * as Ru from '../content/whitepaper/ru.md';
+const { lang } = Astro.props as { lang: Lang };
+const P = lang === 'en' ? En : Ru;
+const t = text[lang].paper;
+---
+<Base lang={lang} title={t.title} page="whitepaper">
+  <article class="doc">
+    <p class="badge">{t.note}</p>
+    <P.Content />
+  </article>
+</Base>

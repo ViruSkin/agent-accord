@@ -1,0 +1,16 @@
+---
+import Base from '../layouts/Base.astro';
+import { text } from '../content/site';
+import type { Lang } from '../i18n';
+const { lang } = Astro.props as { lang: Lang };
+const r = text[lang].road;
+---
+<Base lang={lang} title={r.title} page="roadmap">
+  <section class="hero"><div class="wrap"><h1>{r.h1}</h1><p class="lead">{r.lead}</p></div></section>
+  <section class="block"><div class="wrap">
+    {r.phases.map(p => (
+      <div class={`phase ${p.st}`}><h3>{p.h}</h3><div class="st">{p.status}</div><ul>{p.li.map(x => <li>{x}</li>)}</ul></div>
+    ))}
+    <p class="sub" style="margin-top:24px">{r.note}</p>
+  </div></section>
+</Base>

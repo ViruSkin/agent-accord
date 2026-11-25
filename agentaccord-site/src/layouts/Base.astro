@@ -1,0 +1,42 @@
+---
+import '../styles/global.css';
+import { ui, href, GITHUB, type Lang } from '../i18n';
+interface Props { lang: Lang; title: string; description?: string; page: '' | 'capabilities' | 'roadmap' | 'whitepaper' }
+const { lang, title, description, page } = Astro.props;
+const t = ui[lang];
+const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabilities], ['roadmap', t.roadmap], ['whitepaper', t.whitepaper]];
+---
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description ?? t.tagline} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="alternate" hreflang="en" href={href('en', page)} />
+    <link rel="alternate" hreflang="ru" href={href('ru', page)} />
+  </head>
+  <body>
+    <header class="top">
+      <div class="wrap">
+        <a class="logo" href={href(lang)}><span class="mark">A</span>Agent Accord</a>
+        <nav class="main">
+          {nav.map(([p, label]) => <a href={href(lang, p)} class={p === page ? 'on' : ''}>{label}</a>)}
+        </nav>
+        <div class="lang">
+          <a href={href('en', page)} class={lang === 'en' ? 'on' : ''}>EN</a>
+          <a href={href('ru', page)} class={lang === 'ru' ? 'on' : ''}>RU</a>
+        </div>
+        <a class="gh" href={GITHUB}>{t.github}</a>
+      </div>
+    </header>
+    <main><slot /></main>
+    <footer class="bottom">
+      <div class="wrap">
+        <span>© 2026 {t.rights} · agentaccord.org</span>
+        <span>{t.status}</span>
+      </div>
+    </footer>
+  </body>
+</html>
