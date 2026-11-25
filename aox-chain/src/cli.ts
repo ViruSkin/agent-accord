@@ -68,6 +68,12 @@ try {
     await c.must('issue', { to: need('to'), currency: opt('currency', 'RUB')!, amount: Number(need('amount')) });
     c.close();
     console.log('выпущено на открытый счёт');
+  } else if (cmd === 'accredit') {
+    // аккредитор сети признаёт участника в роли: например, верификатора — тогда паспорта его выдачи дают лимит операций
+    const c = await ChainClient.connect(firstNode(), loadKeyFile(join(dir, 'accreditor.json')), genesisOf().chain);
+    await c.must('accredit', { subject: need('subject'), roles: need('roles').split(','), until: Date.now() + YEAR });
+    c.close();
+    console.log('аккредитован в сети');
   } else {
     console.log(`команды:
   init [--dir data --nodes 4 --base-port 7700 --chain aox-local]   ключи узлов, аккредитора сети, эмитента и верификатора резерва; генезис
@@ -76,7 +82,8 @@ try {
   reserve --dir data --amount N [--currency RUB]               верификатор подтверждает резерв эмитента
   address --keys <файл ключей участника>                        закрытый адрес участника (JSON)
   mint --dir data --to '<адрес JSON>' --amount N [--currency RUB]   выпуск в закрытый кошелёк
-  issue --dir data --to <did> --amount N [--currency RUB]      выпуск на открытый счёт`);
+  issue --dir data --to <did> --amount N [--currency RUB]      выпуск на открытый счёт
+  accredit --dir data --subject <did> --roles verifier,…       аккредитор сети признаёт участника в ролях`);
   }
 } catch (e) {
   console.error('ошибка:', (e as Error).message);
