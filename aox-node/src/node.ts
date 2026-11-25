@@ -7,11 +7,11 @@ import {
   writeReview, sendReview, type Closure,
   type HashId, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
-  type Credential, type Disclosure, type Channel, type Visibility,
+  type Credential, type Disclosure, type Channel, type Visibility, type UnsignedDocument,
   MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AoxError,
 } from 'aox-core';
 
-import { Party, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, documentUseState, documentUseBody, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 // сообщения верификатора (aox-verifier)
@@ -253,6 +253,24 @@ export class Node {
   private chain(): Party { if (!this.party) throw new Error('узел не подключён к сети AOX'); return this.party; }
   /** Закрытый адрес узла для выплат (сообщается в котировках). */
   payTo(): ShieldedAddress { return this.chain().address; }
+
+  /** Привязать свой паспорт к счёту в сети: операции считаются по лимиту паспорта (у организации он больше). */
+  async bindPassport(): Promise<TxResult> {
+    const c = this.credentialState();
+    if (!c?.credential) throw new Error('у узла нет паспорта');
+    return this.chain().client.send('passport.bind', { credential: c.credential, disclosures: [] } as unknown as Json);
+  }
+
+  /** Сколько раз документ владельца уже погашен в сети и когда можно следующий раз (ADR 0014). */
+  documentUseState(doc: UnsignedDocument) { return documentUseState(this.chain().client.url, doc); }
+
+  /** Погасить документ ещё раз: следующий свободный номер; сеть не примет повтор и погашение раньше интервала. */
+  async useDocument(doc: UnsignedDocument): Promise<TxResult & { n: number | null }> {
+    const st = await this.documentUseState(doc);
+    if (st.next === null) return { id: '' as HashId, ok: false, error: 'документ уже погашен полностью', height: 0, n: null };
+    const r = await this.chain().client.send('document.use', documentUseBody(doc, st.next));
+    return { ...r, n: st.next };
+  }
   /** Одноразовый ключ сделки по ссылке (например, id запроса котировки). */
   dealKey(ref: string): Did { return this.chain().dealKey(ref).did; }
 

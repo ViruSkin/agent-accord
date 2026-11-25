@@ -14,13 +14,23 @@ export type Body = Record<string, Json>;
 export interface PlanPolicy {
   /** Сколько ждать подтверждения покупателя после «доставлено», прежде чем выплатить автоматически. */
   confirm_ms: number;
-  /** За сколько магазин должен передать заказ в доставку, иначе полный возврат. */
+  /** За сколько магазин должен передать заказ в доставку (при самовывозе — подготовить к выдаче), иначе полный возврат. */
   handover_ms: number;
+  /** Самовывоз: сколько заказ ждёт покупателя с момента оплаты; не забрал — полный возврат. По умолчанию — 5 суток. */
+  pickup_ms?: number;
 }
 export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
+export const DEFAULT_PICKUP_MS = 5 * 86_400_000;
+
+/** Как покупатель получает заказ: доставка (с перевозчиком) или самовывоз из точки магазина. */
+export type Fulfillment = 'delivery' | 'pickup';
+export const fulfillmentOf = (offer: Offer): Fulfillment => (offer.terms as Body).fulfillment === 'pickup' ? 'pickup' : 'delivery';
 
 /** Номера выплат плана — одинаковые у всех сторон. */
 export const PAYOUT = { seller: 0, carrier: 1, arbiter: 2, premium: 3, indemnity: 4 } as const;
+/** Номера выплат плана самовывоза: перевозчика и страховки груза нет. */
+export const PAYOUT_PICKUP = { seller: 0, arbiter: 1 } as const;
+export const arbiterPayout = (f: Fulfillment) => f === 'pickup' ? PAYOUT_PICKUP.arbiter : PAYOUT.arbiter;
 
 /**
  * План оплаты commerce/v1 — без сумм: каждая сторона строит его сама и сверяет целиком.
@@ -29,8 +39,9 @@ export const PAYOUT = { seller: 0, carrier: 1, arbiter: 2, premium: 3, indemnity
  * 4 — возмещение магазину (залог страховщика, только по решению арбитра).
  * Залоги не входят в условия плана: их проверяют те, кому они нужны (магазин не передаёт товар без покрытия).
  */
-export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy }): PlanPublic {
+export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy; pickup?: boolean }): PlanPublic {
   const pol = p.policy ?? DEFAULT_POLICY;
+  if (p.pickup) return pickupPlan(p.arbiter, pol);
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
   // выплата по сроку — только если «доставлено» с подтверждением встречи: подпись покупателя, полученная из рук в руки (ADR 0012);
   // без неё курьер ничего не получит, пока покупатель сам не подтвердит или не решит арбитр
@@ -58,6 +69,33 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
     ...(p.arbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
   };
 }
+
+/**
+ * План самовывоза: 0 — магазину, при арбитре 1 — плата арбитру (из залогов сторон).
+ * Выдача у прилавка — факт магазина `collected` с подтверждением встречи (код покупателя, ADR 0012);
+ * по сроку без спора выплата идёт только при нём. Полный возврат — если магазин не подготовил заказ (`ready`)
+ * к сроку или покупатель не забрал его к сроку самовывоза. «Выдано» без кода покупателя возврату не мешает.
+ */
+function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
+  const handed: Cond = { cosigned: { fact: 'collected', by: 'seller', with: 'buyer' } };
+  const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller'] } };
+  const quietly: Cond = { all: [handed, { after: { fact: 'collected', by: 'seller', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
+  const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
+  const received: Cond = { fact: 'received', by: 'buyer' };
+  const release: Cond = { any: [received, quietly, settled, ...(arbiter ? [ruling] : [])] };
+  const noDispute: Cond = { any: [received, quietly, settled] };
+  const payouts: PlanPublic['payouts'] = [{ to: 'seller', amount_from: [...(arbiter ? [{ fact: 'ruling', by: 'arbiter', field: 'seller' }] : []), { fact: 'settlement', by: 'buyer', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release }];
+  if (arbiter) payouts.push({ to: 'arbiter', release: ruling, cancel: noDispute, from_deposits: true });
+  const notTaken: Cond[] = [{ not: handed }, { not: received }];
+  return {
+    payer: 'buyer', payouts, dispute_event: 'disputed', settlement_event: 'settlement',
+    refund_all: { any: [
+      { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'ready', by: 'seller' } }, ...notTaken] },
+      { all: [{ deadline: { ms: pol.pickup_ms ?? DEFAULT_PICKUP_MS } }, ...notTaken] },
+    ] },
+    ...(arbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
+  };
+}
 export const samePlan = (a: PlanPublic, b: PlanPublic) => same(a, b);
 
 /** Оплата в условиях соглашения: закрытое эскроу сети. */
@@ -79,7 +117,7 @@ export interface ChainQuoteTerms { deal_key: Did; pay_to: ShieldedAddress }
 export function checkPayment(offer: Offer, me: { role: string; quote: Quote | null; chains: Did[]; policy: PlanPolicy; arbiter: boolean; insurance: boolean; ownKey?: Did; ownPayTo?: ShieldedAddress }): ChainPayment {
   const p = (offer.terms as Body).payment as unknown as ChainPayment;
   if (!p || p.mode !== 'chain-escrow' || !me.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата должна идти через доверенную сеть AOX (закрытое эскроу)');
-  if (!samePlan(p.plan, commercePlan({ arbiter: me.arbiter, insurance: me.insurance, policy: me.policy }))) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v1');
+  if (!samePlan(p.plan, commercePlan({ arbiter: me.arbiter, insurance: me.insurance, policy: me.policy, pickup: fulfillmentOf(offer) === 'pickup' }))) throw new AoxError('forbidden', 'план оплаты не соответствует профилю commerce/v1');
   const roles = Object.keys(offer.roles).sort();
   if (!same(Object.keys(p.keys ?? {}).sort(), roles)) throw new AoxError('forbidden', 'ключи сделки — по одному на роль');
   const qt = me.quote?.terms as unknown as ChainQuoteTerms | undefined;
@@ -106,7 +144,8 @@ export interface GoodsPart { items: Body[]; goods_total: Money; goods_max_total:
 /** Потолок платы арбитру по умолчанию: не больше 1000 ฿ (абсолютный — его может проверить каждая сторона, не зная суммы сделки). */
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 500, max: 100_000 };
 export interface ArbiterPolicy { arbiters: Did[]; require_arbiter: boolean; fee_cap?: ArbiterFeeCap }
-export const arbiterSeed = (sellerQuote: string, carrierQuote: string) => `${sellerQuote}|${carrierQuote}`;
+/** Зерно жребия: id котировок магазина и доставки; при самовывозе доставки нет — вместо неё слово pickup. */
+export const arbiterSeed = (sellerQuote: string, carrierQuote: string | null) => `${sellerQuote}|${carrierQuote ?? 'pickup'}`;
 
 /**
  * Отсев и жребий — одинаково у всех сторон: общие арбитры → чья плата не больше потолка (max) каждой
@@ -121,23 +160,24 @@ export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees
 /** Проверить арбитра в предложении (котировки всех общих арбитров приложены). Возвращает плату или null. */
 export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
   const t = offer.terms as Body;
-  const sq = offer.quotes.find(q => q.id === t.seller_quote), cq = offer.quotes.find(q => q.id === t.carrier_quote);
-  if (!sq || !cq) throw new AoxError('forbidden', 'нет котировок магазина и доставки');
-  const st = sq.terms as Body, ct = cq.terms as Body;
-  const lists = [(st.arbiters ?? []) as Did[], (ct.arbiters ?? []) as Did[], (t.arbiter_pool ?? []) as Did[]];
-  const caps = [st.arbiter_fee_cap, ct.arbiter_fee_cap, t.arbiter_fee_cap].map(c => (c ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap);
+  const pickup = fulfillmentOf(offer) === 'pickup';
+  const sq = offer.quotes.find(q => q.id === t.seller_quote), cq = pickup ? null : offer.quotes.find(q => q.id === t.carrier_quote);
+  if (!sq || (!pickup && !cq)) throw new AoxError('forbidden', pickup ? 'нет котировки магазина' : 'нет котировок магазина и доставки');
+  const st = sq.terms as Body, ct = (cq?.terms ?? null) as Body | null;
+  const lists = [(st.arbiters ?? []) as Did[], ...(ct ? [(ct.arbiters ?? []) as Did[]] : []), (t.arbiter_pool ?? []) as Did[]];
+  const caps = [st.arbiter_fee_cap, ...(ct ? [ct.arbiter_fee_cap] : []), t.arbiter_fee_cap].map(c => (c ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap);
   const fees = new Map<Did, number>();
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new AoxError('forbidden', `котировка арбитра: ${v.errors.join('; ')}`);
     fees.set(q.issuer, ((q.terms as Body).fee as unknown as Money).amount);
   }
-  const { pool, pick } = drawArbiter({ lists, caps, fees, seed: arbiterSeed(sq.id, cq.id) });
+  const { pool, pick } = drawArbiter({ lists, caps, fees, seed: arbiterSeed(sq.id, cq?.id ?? null) });
   if (pool.some(d => !fees.has(d))) throw new AoxError('forbidden', 'нужны котировки всех общих арбитров — иначе отсев нельзя проверить');
   const arb = offer.roles.arbiter ?? null;
   if (arb !== pick) throw new AoxError('forbidden', pick ? 'арбитр должен быть выбран жребием среди общих с подходящей платой' : 'подходящего общего арбитра нет — сделка без арбитра');
   if (!arb) {
-    if (me.require_arbiter || st.require_arbiter || ct.require_arbiter) throw new AoxError('forbidden', 'без арбитра не работаем, а подходящего общего арбитра нет');
+    if (me.require_arbiter || st.require_arbiter || ct?.require_arbiter) throw new AoxError('forbidden', 'без арбитра не работаем, а подходящего общего арбитра нет');
     return null;
   }
   if (!me.arbiters.includes(arb)) throw new AoxError('forbidden', 'арбитр не из нашего списка доверенных');
@@ -166,7 +206,8 @@ export async function checkInsurance(offer: Offer, arbiterFee: number | null, ke
   const sq = offer.quotes.find(q => q.id === t.seller_quote);
   const choice = (sq?.terms as Body | undefined)?.insurance as unknown as InsuranceChoice | undefined;
   const ins = offer.roles.insurer;
-  if (!choice || arbiterFee === null) {
+  // страхуется груз в доставке: при самовывозе страховки нет
+  if (!choice || arbiterFee === null || fulfillmentOf(offer) === 'pickup') {
     if (ins) throw new AoxError('forbidden', 'страховщик в этой сделке не предусмотрен');
     return null;
   }
