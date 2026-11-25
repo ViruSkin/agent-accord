@@ -75,5 +75,8 @@ bun run cli review <id> --role <роль> --rating 1..5 --text "…" --data data
 - [examples/shop](examples/shop/README.md) — магазин товаров для дома: каталог, котировки с резервом.
 - [examples/carrier](examples/carrier/README.md) — служба доставки: зона, тарифы, проверка адреса.
 - [examples/commerce.ts](examples/commerce.ts) — профиль `commerce/v1`: план оплаты, запечатанные части, проверки сторон.
+- [examples/taxi](examples/taxi/car-service.ts) — машина такси (профиль `taxi/v0`, ADR 0012): присутствие у индексатора
+  такси по сокету, ответы на заказы (тариф или торг), котировка со сменой водителя и паспортом машины, залог неустойки;
+  `car-cli.ts` — «подал», «посадка» по коду пассажира, «высадил».
 
 Спецификация: `aox-protocol/spec/02`, `03`, `04`, `05`, `09`, профиль `commerce`. Общий код — `aox-core`, сеть — `aox-chain`.

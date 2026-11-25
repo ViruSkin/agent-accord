@@ -13,7 +13,7 @@ const HELP = `aox-node — узел организации AOX
   info                                         did, паспорт, индексаторы, записи
   serve [--port 7400] [--host 127.0.0.1]       отдавать журнал (aox.log.get)
 
-  credential-apply --verifier <did>=<url> --claims <файл.json>   заявка на паспорт организации
+  credential-apply --verifier <did>=<url> --claims <файл.json> [--kind vehicle]   заявка на паспорт организации (или машины)
   credential-wait                              дождаться решения верификатора (паспорт придёт сам)
 
   schemas --indexer <did>=<url>                получить и запомнить схемы индексатора
@@ -34,7 +34,7 @@ const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   allowPositionals: true,
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' },
-    verifier: { type: 'string' }, claims: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
+    verifier: { type: 'string' }, claims: { type: 'string' }, kind: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
     type: { type: 'string' }, file: { type: 'string' }, url: { type: 'string' }, id: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
@@ -64,7 +64,7 @@ try {
     }
     case 'credential-apply': {
       const [did, url] = pair(need(o.verifier, '--verifier <did>=<url>'));
-      const s = await (await Node.open(dir)).applyCredential(did, url, json(need(o.claims, '--claims')) as Record<string, Json>);
+      const s = await (await Node.open(dir)).applyCredential(did, url, json(need(o.claims, '--claims')) as Record<string, Json>, o.kind === 'vehicle' ? 'vehicle' : 'organization');
       console.log(`заявка подана: ${s.application_id} (${s.status}). Дождаться решения: credential-wait`);
       break;
     }

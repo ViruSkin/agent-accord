@@ -161,3 +161,33 @@ export class Car {
   /** Высадил. */
   dropped(id: HashId) { return this.node.fact(id, 'dropped'); }
 }
+
+// ---------- служба машины ----------
+// bun examples/taxi/car-service.ts --data data/car1 --port 7410 --chain <did сети>=<url> --chain-id <имя> --taxi-indexer <did>=<url>
+//   --at 55750000,37610000 --tariff 5000,1500,10000 [--currency RUB --class standard --seats 4 --bid-floor 80]
+// Смена водителя — файл <data>/shift.json (driver.ts shift); новый файл подхватывается сразу (по событию файловой системы).
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { existsSync, readFileSync, watch } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { Node, startServer } = await import('../../src/index.ts');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
+    'taxi-indexer': { type: 'string' }, at: { type: 'string' }, tariff: { type: 'string' }, currency: { type: 'string' }, class: { type: 'string' }, seats: { type: 'string' }, 'bid-floor': { type: 'string' } } });
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o['taxi-indexer']?.includes('=') || !o.at || !o.tariff) { console.error('нужны --chain, --chain-id, --taxi-indexer <did>=<url>, --at lat_e6,lon_e6, --tariff base,per_km,min'); process.exit(2); }
+  const dir = o.data ?? 'data/car';
+  const node = await Node.open(dir);
+  const [lat, lon] = o.at.split(',').map(Number), [base, per_km, min] = o.tariff.split(',').map(Number);
+  const chainDid = o.chain.slice(0, o.chain.indexOf('=')) as Did;
+  const car = new Car(node, { chains: [chainDid], tariff: { base: base!, per_km: per_km!, min: min!, currency: o.currency ?? 'RUB' }, class: o.class ?? 'standard', seats: Number(o.seats ?? 4),
+    bid_floor_bp: Number(o['bid-floor'] ?? 80) * 100, log: s => console.log(`${new Date().toISOString()}  ${s}`) }, { lat_e6: lat!, lon_e6: lon! });
+  await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
+  const shiftFile = join(dir, 'shift.json');
+  const loadShift = () => { if (existsSync(shiftFile)) { car.setShift(JSON.parse(readFileSync(shiftFile, 'utf8')) as Shift); console.log(`смена водителя до ${car.shift!.until}`); } };
+  loadShift();
+  watch(dir, (_e, f) => { if (f === 'shift.json') loadShift(); });
+  const s = startServer(node, Number(o.port ?? 7410), o.host ?? '127.0.0.1', { behavior: car.behavior() });
+  node.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'факт «' + String((e.change.fact as { event?: string } | null)?.event) + '»' : e.kind}`));
+  const ti = o['taxi-indexer'];
+  await car.goOnline({ did: ti.slice(0, ti.indexOf('=')) as Did, url: ti.slice(ti.indexOf('=') + 1) });
+  console.log(`машина ${node.did} (${String(car.vehicle().disclosures.find(d => d.name === 'plate')?.value)}) на линии, узел http://${s.hostname}:${s.port}`);
+}
