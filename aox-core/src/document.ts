@@ -31,11 +31,16 @@ export interface UnsignedDocument {
   digests: string[];
   /** Погашение через сеть: null — документ не гасится. */
   uses: DocumentUses | null;
+  /**
+   * Сколько раз документ можно передать другому владельцу (0 — именной, не передаётся). Передаваемый документ выдаётся
+   * на одноразовый ключ владельца и регистрируется в сети; кто держит его сейчас — знает сеть (ключ, не личность).
+   */
+  transfers: number;
 }
 /** Подписи по порядку: каждая следующая подписывает документ вместе со всеми предыдущими («поверх»). */
 export interface Document extends UnsignedDocument { sigs: { by: Did; sig: string }[] }
 
-const FIELDS = ['v', 'id', 'type', 'schema', 'holder', 'issued_at', 'expires_at', 'digests', 'uses'] as const;
+const FIELDS = ['v', 'id', 'type', 'schema', 'holder', 'issued_at', 'expires_at', 'digests', 'uses', 'transfers'] as const;
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const rand16 = () => toB64u(crypto.getRandomValues(new Uint8Array(16)));
 const unsignedOf = (d: UnsignedDocument) => Object.fromEntries(FIELDS.map(k => [k, d[k]])) as unknown as UnsignedDocument;
@@ -50,6 +55,8 @@ function sigBytes(d: UnsignedDocument, prev: { by: Did; sig: string }[]): Uint8A
 export interface NewDocument {
   type: string; holder: Did; fields: Record<string, Json>; ttlMs: number;
   schema?: HashId | null; uses?: DocumentUses | null; now?: Date;
+  /** Сколько раз можно передать (по умолчанию 0 — не передаётся). */
+  transfers?: number;
   /** Пустышки: скрывают, сколько полей в документе на самом деле. */
   decoys?: number;
 }
@@ -58,6 +65,7 @@ export interface NewDocument {
 export function draftDocument(input: NewDocument): { document: Document; disclosures: Disclosure[] } {
   assertAoxJson(input.fields, 'fields');
   if (!isDid(input.holder)) throw new Error('holder: did');
+  if (input.transfers !== undefined && (!Number.isSafeInteger(input.transfers) || input.transfers < 0)) throw new Error('transfers: целое ≥ 0');
   if (input.uses && (!Number.isSafeInteger(input.uses.count) || input.uses.count < 1 || !Number.isSafeInteger(input.uses.interval_ms) || input.uses.interval_ms < 0)) throw new Error('uses: { count ≥ 1, interval_ms ≥ 0 }');
   const now = input.now ?? new Date();
   const disclosures: Disclosure[] = Object.entries(input.fields).map(([name, value]) => ({ salt: rand16(), name, value }));
@@ -65,7 +73,7 @@ export function draftDocument(input: NewDocument): { document: Document; disclos
   for (let i = 0; i < (input.decoys ?? 0); i++) digests.push(hashId({ decoy: rand16() }));
   digests.sort();
   const document: Document = { v: 0, id: rand16(), type: input.type, schema: input.schema ?? null, holder: input.holder,
-    issued_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString(), digests, uses: input.uses ?? null, sigs: [] };
+    issued_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString(), digests, uses: input.uses ?? null, transfers: input.transfers ?? 0, sigs: [] };
   return { document, disclosures };
 }
 
@@ -92,6 +100,7 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
   for (const k of ['issued_at', 'expires_at'] as const) if (typeof d[k] !== 'string' || !TIME_RE.test(d[k])) errors.push(k);
   if (!Array.isArray(d.digests) || !d.digests.every(x => typeof x === 'string')) errors.push('digests');
   if (d.uses !== null && !(d.uses && Number.isSafeInteger(d.uses.count) && d.uses.count >= 1 && Number.isSafeInteger(d.uses.interval_ms) && d.uses.interval_ms >= 0)) errors.push('uses');
+  if (!Number.isSafeInteger(d.transfers) || d.transfers < 0) errors.push('transfers');
   if (!Array.isArray(d.sigs) || !d.sigs.length) errors.push('sigs: хотя бы одна подпись');
   if (errors.length) return { ok: false, errors };
   for (let i = 0; i < d.sigs.length; i++) {
@@ -112,6 +121,37 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
  * ни владельца — её может вычислить только тот, кто видел документ.
  */
 export const useTag = (d: UnsignedDocument, n: number): HashId => hashId({ document: documentDigest(d), use: n });
+
+/** Метка передаваемого документа в сети: под ней сеть держит текущего владельца (одноразовый ключ) и число передач. */
+export const holdingTag = (d: UnsignedDocument): HashId => hashId({ document: documentDigest(d), holding: true });
+
+// ---------- доказательство владения (вход по билету и т. п.) ----------
+
+export const HOLDER_PROOF_DOMAIN = 'aox/holder-proof/v0\n';
+/** Доказательство владения на сейчас: подпись текущего владельца над меткой документа и временем. Свежее — 5 минут. */
+export interface HolderProof { tag: HashId; at: string; nonce: string; by: Did; sig: string }
+const proofBytes = (p: Omit<HolderProof, 'sig'>) => concat(utf8(HOLDER_PROOF_DOMAIN), canonicalBytes({ tag: p.tag, at: p.at, nonce: p.nonce, by: p.by } as unknown as Json));
+export function signHolderProof(keys: KeyPair, tag: HashId, now = new Date()): HolderProof {
+  const p = { tag, at: now.toISOString(), nonce: rand16(), by: keys.did };
+  return { ...p, sig: toB64u(signBytes(keys.secretKey, proofBytes(p))) };
+}
+/** Проверить доказательство: подпись, свежесть, что подписал тот, кто держит документ сейчас (по сети). */
+export function holderProofErrors(p: unknown, o: { tag: HashId; holder: Did; now?: Date; maxAgeMs?: number }): string[] {
+  const x = p as HolderProof;
+  if (!x || typeof x !== 'object' || typeof x.sig !== 'string' || !isDid(x.by)) return ['доказательство: { tag, at, nonce, by, sig }'];
+  if (x.tag !== o.tag) return ['доказательство — для другого документа'];
+  if (x.by !== o.holder) return ['подписал не тот, кто держит документ сейчас'];
+  const age = (o.now ?? new Date()).getTime() - Date.parse(x.at);
+  if (!(age >= -60_000 && age <= (o.maxAgeMs ?? 5 * 60_000))) return ['доказательство устарело — покажите код заново'];
+  try { if (!verifyBytes(x.by, fromB64u(x.sig), proofBytes(x))) return ['подпись не сходится']; } catch { return ['подпись не сходится']; }
+  return [];
+}
+/** Код для показа (QR): префикс и base64url. */
+export const holderProofToQr = (p: HolderProof) => 'aoxhold:' + toB64u(utf8(JSON.stringify(p)));
+export function holderProofFromQr(s: string): HolderProof {
+  if (!s.startsWith('aoxhold:')) throw new Error('не код владения');
+  return JSON.parse(new TextDecoder().decode(fromB64u(s.slice(8)))) as HolderProof;
+}
 
 // ---------- предъявление ----------
 
@@ -136,13 +176,14 @@ export type PresentedDocument =
  * Проверить предъявленный документ: подписи, владелец, срок, поля из документа, паспорт каждого подписавшего
  * (через картину доверия). Какие подписи нужны и какие у подписавших утверждения — решает проверяющий.
  */
-export function verifyDocumentPresentation(body: unknown, holder: Did, view: TrustView, opts: { now?: Date } = {}): PresentedDocument {
+export function verifyDocumentPresentation(body: unknown, holder: Did, view: TrustView, opts: { now?: Date; currentHolder?: Did } = {}): PresentedDocument {
   const b = body as Partial<DocumentPresentation> | null;
   if (!b || typeof b !== 'object' || !Array.isArray(b.disclosures) || !Array.isArray(b.signers)) return { ok: false, errors: ['ожидается { document, disclosures, signers }'] };
   const v = verifyDocument(b.document, opts);
   if (!v.ok) return v;
   const doc = v.document;
-  if (doc.holder !== holder) return { ok: false, errors: ['документ предъявляет не его владелец'] };
+  // передаваемый документ: владелец сейчас — по сети (currentHolder), а не тот, кому выдали
+  if ((opts.currentHolder ?? doc.holder) !== holder) return { ok: false, errors: ['документ предъявляет не его владелец'] };
   const digests = new Set(doc.digests), fields: Record<string, Json> = {}, errors: string[] = [];
   for (const x of b.disclosures as Partial<Disclosure>[]) {
     if (!x || typeof x.salt !== 'string' || typeof x.name !== 'string' || !('value' in x)) { errors.push('поле: { salt, name, value }'); continue; }
