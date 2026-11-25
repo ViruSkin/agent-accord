@@ -4,7 +4,7 @@
 // На ресепшене — код встречи пациента; после приёма — запись в медкарту (документ у владельца, ADR 0014).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, seal, unseal, meetingFromQr, verifyQuote, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap } from 'aox-core';
+import { AoxError, seal, unseal, meetingFromQr, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -149,4 +149,38 @@ export class ClinicDesk {
   }
   /** Клиника отменяет приём (до прихода пациента): всё назад и неустойка пациенту. */
   cancel(id: HashId, reason: string) { return this.node.fact(id, 'cancelled', { reason }); }
+}
+
+// ---------- врачи на диске и служба ----------
+
+/** Врач клиники на диске: <data>/doctors/<id>.json — ключ врача (секрет, права 0600) и паспорт реестра лицензий. */
+export function loadDoctor(dir: string, id: string): Doctor {
+  const { seed_hex, passport } = JSON.parse(readFileSync(join(dir, 'doctors', `${id}.json`), 'utf8')) as { seed_hex: string; passport: Doctor['passport'] };
+  return { keys: keyPairFromSeed(fromHex(seed_hex)), passport };
+}
+
+// bun examples/clinic/visit-service.ts --data <папка> --port 7460 --chain <did сети>=<url> --chain-id <имя> --accreditor <did>=<url> [--insurer <did> …] [--file clinic.json]
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { Node, startServer } = await import('../../src/index.ts');
+  const { TrustFeed } = await import('aox-core');
+  const { Clinic } = await import('./clinic-service.ts');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
+    accreditor: { type: 'string', multiple: true }, insurer: { type: 'string', multiple: true }, file: { type: 'string' }, 'minute-ms': { type: 'string' } } });
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('нужны --chain <did сети>=<url>, --chain-id, --accreditor <did>=<url>'); process.exit(2); }
+  const dir = o.data ?? 'data/clinic';
+  const node = await Node.open(dir);
+  const feed = new TrustFeed(node.keys, Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>);
+  await feed.start();
+  const arbiters: Did[] = [];
+  const sync = () => arbiters.splice(0, arbiters.length, ...feed.arbiters().map(a => a.did));
+  sync(); feed.onChange(sync);
+  const data = JSON.parse(readFileSync(o.file ?? new URL('./clinic.json', import.meta.url).pathname, 'utf8')) as ClinicFile;
+  const schema = JSON.parse(readFileSync(new URL('./card-schema.json', import.meta.url).pathname, 'utf8'));
+  const desk = new ClinicDesk(new Clinic(node, schema), data, { chains: [o.chain.slice(0, o.chain.indexOf('=')) as Did], arbiters, insurers: (o.insurer ?? []) as Did[],
+    ...(o['minute-ms'] ? { minute_ms: Number(o['minute-ms']) } : {}), log: s => console.log(`${new Date().toISOString()}  ${s}`) });
+  await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
+  const s = startServer(node, Number(o.port ?? 7460), o.host ?? '127.0.0.1', { behavior: desk.behavior(), extra: desk.clinic.handlers() });
+  node.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'факт «' + String((e.change.fact as { event?: string } | null)?.event) + '»' : e.kind}`));
+  console.log(`клиника ${node.did} («${data.card.name}») принимает записи на http://${s.hostname}:${s.port}`);
 }
