@@ -1,6 +1,6 @@
 // Пример: инструмент «покупка с доставкой или самовывозом» (профиль commerce/v1) для ИИ-агентов через шлюз. Оплата — закрытое эскроу сети AOX.
 import { z } from 'zod';
-import { openDispute, HttpChannel, type Json, type Did, type HashId } from 'aox-core';
+import { openDispute, HttpChannel, type Json, type Did, type HashId, type DocumentPresentation } from 'aox-core';
 import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../aox-agent/examples/commerce/buy.ts';
 import type { PlanPolicy } from '../../../aox-agent/examples/commerce/plan.ts';
 import type { Gateway } from '../../src/gateway.ts';
@@ -25,6 +25,7 @@ export function commerceTools(o: CommerceOptions) {
       quantity: z.number().int().positive().describe('количество; для весовых товаров — в граммах'),
       service: z.enum(['standard', 'express']).optional(),
       fulfillment: z.enum(['delivery', 'pickup']).optional().describe('delivery (по умолчанию) или pickup — человек заберёт сам'),
+      document: z.string().optional().describe('номер документа из docs_list (например, рецепт), если позиция продаётся по документу; шлюз покажет продавцу только нужные поля'),
     }),
     async run(x) {
       const owner = gw.owner();
@@ -32,7 +33,16 @@ export function commerceTools(o: CommerceOptions) {
       if (!owner.zone || (!pickup && !owner.address)) throw new Error(pickup ? 'у человека не задана зона — попроси его настроить шлюз' : 'у человека не заданы зона и адрес доставки — попроси его настроить шлюз');
       const hit = book.get(String(x.hit));
       const variant = x.variant !== undefined ? Number(x.variant) : hit.variants[0] ?? 0;
-      const pq = await quotePurchase(gw.agent, { hit, variant, quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}), ...(pickup ? { fulfillment: 'pickup' as const } : {}) });
+      // позиция «по документу»: продавцу — только поля, которые он требует (вид, совпадающие поля, количество), не диагноз
+      const need = (hit.record.body as { requires_document?: { type: string; fields?: Record<string, Json>; quantity_field?: string } }).requires_document;
+      let documents: DocumentPresentation[] | undefined;
+      if (need) {
+        if (!x.document) throw new Error(`эта позиция продаётся по документу ${need.type} — найди его в docs_list и передай document`);
+        const h = gw.agent.documents.get(String(x.document));
+        if (!h || h.document.type !== need.type) throw new Error(`документ не того вида: нужен ${need.type}`);
+        documents = [gw.agent.documents.present(h.document.id, [...Object.keys(need.fields ?? {}), ...(need.quantity_field ? [need.quantity_field] : [])])];
+      }
+      const pq = await quotePurchase(gw.agent, { hit, variant, ...(documents ? { documents } : {}), quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}), ...(pickup ? { fulfillment: 'pickup' as const } : {}) });
       const s = pq.summary;
       const details = { item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
         arbiter: s.arbiter, arbiter_fee_if_dispute: s.arbiter_fee,
