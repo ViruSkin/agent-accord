@@ -28,7 +28,7 @@ export function taxiTools(o: TaxiOptions) {
         const distance_m = Math.round(distanceM(pickup, dropoff) * 1.3), route = { distance_m, duration_s: Math.round(distance_m / 8) };
         open?.close();
         const ord = orderRide(gw.agent, { indexer: o.indexer, pickup, dropoff, route, mode: x.mode as 'tariff' | 'bid', ...(x.offer ? { offer: { amount: Number(x.offer), currency: 'RUB' } } : {}), ...(x.class ? { class: String(x.class) } : {}), ...(x.seats ? { seats: Number(x.seats) } : {}) },
-          b => { const id = `b${++n}`; bids.set(id, { bid: b, pickup, dropoff, route }); gw.push('taxi.bid', { bid: id, price: b.price as unknown as Json, eta_min: Math.ceil(b.eta_s / 60), car: b.car }); });
+          b => { const id = `b${++n}`; bids.set(id, { bid: b, pickup, dropoff, route }); gw.push('taxi.bid', { order: b.request, bid: id, price: b.price as unknown as Json, eta_min: Math.ceil(b.eta_s / 60), car: b.car }); });
         open = ord;
         const r = await ord.ready;
         return { order: r.id, cars_nearby: r.cars, route_m: distance_m, next: 'Ответы машин придут событиями taxi.bid. Покажи человеку цены и время подачи; выбранный ответ — taxi_book.' } as unknown as Json;

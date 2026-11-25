@@ -164,5 +164,12 @@ export class Gateway {
     catch (e) { this.push('action.failed', { id, error: (e as Error).message }); }
   }
 
+  // ---------- коды только для человека ----------
+  // Коды встречи, которыми человек подписывает акты (выдачи, возврата): видны только на его личной странице, ИИ их не получает.
+  private codes: { title: string; code: string; at: string }[] = [];
+  /** Положить код на личную страницу человека (не в события ИИ). */
+  privateCode(title: string, code: string) { this.codes.unshift({ title, code, at: new Date().toISOString() }); this.codes.splice(10); }
+  privateCodes() { return [...this.codes]; }
+
   stop() { for (const s of this.ledgerStops) s(); this.ledgerStops = []; this.agent.disconnectChain(); }
 }
