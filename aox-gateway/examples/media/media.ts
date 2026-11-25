@@ -1,0 +1,78 @@
+// Пример: подписки и покупки цифрового (media/v0, ADR 0017) для ИИ-агентов через шлюз. ИИ находит сервис или вещь
+// (aox_search по схеме media), подписывает человека — с его согласием «продлевать до отмены, не дороже X», — покупает
+// или берёт напрокат, включает фильм или трек, читает канал, отменяет подписку. Продлевает агент сам в конце периода;
+// подорожало — событие media.renewal_problem: спроси человека.
+import { z } from 'zod';
+import type { Json, Did } from 'aox-core';
+import { subscribe, purchase, cancelSubscription, play, readPosts, resumeSubscriptions, onRenewalProblem, fieldsOf, type ChainRef, type Service } from '../../../aox-agent/examples/media/media.ts';
+import { ACCESS_TYPE } from '../../../aox-agent/examples/media/profile.ts';
+import type { Gateway } from '../../src/gateway.ts';
+import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
+
+export function mediaTools(o: { chain: ChainRef }) {
+  let started = false;
+  return (gw: Gateway, book: HitBook): Tool[] => {
+    if (!started) {
+      started = true;
+      resumeSubscriptions(gw.agent);                     // разовые триггеры продления — после запуска шлюза
+      onRenewalProblem(e => gw.push('media.renewal_problem', e as unknown as Json));
+    }
+    const svcOf = (hit: string): Service => { const h = book.get(hit); if (!h.url) throw new Error('у сервиса неизвестен адрес'); return { did: h.author as Did, url: h.url }; };
+    const price = (m: { amount: number; currency: string }) => `${m.amount / 100} ${m.currency}`;
+    return [{
+      name: 'media_subscribe', title: 'Оформить подписку',
+      description: 'По находке сервиса (схема media, тип media.service): подписка на план. Деньги — в начале периода. Человек подтверждает цену и согласие: шлюз будет продлевать сам в конце каждого периода, пока цена не выше max_price (по умолчанию — текущая цена). Подорожает — придёт событие media.renewal_problem.',
+      input: z.object({ hit: z.string(), plan: z.string(), max_price: z.number().int().positive().optional().describe('потолок цены продления в минимальных единицах') }),
+      async run(x) {
+        const svc = svcOf(String(x.hit));
+        const rec = book.get(String(x.hit)).record.body as { name: string; plans: { id: string; title: string; period_days: number; price: { amount: number; currency: string } }[] };
+        const plan = rec.plans.find(p => p.id === x.plan);
+        if (!plan) throw new Error(`у сервиса нет плана ${String(x.plan)}: ${rec.plans.map(p => p.id).join(', ')}`);
+        const max = Number(x.max_price ?? plan.price.amount);
+        return askHuman(gw, `Подписка «${plan.title}» в «${rec.name}»: ${price(plan.price)} за ${plan.period_days} дн.; продлевать до отмены, не дороже ${max / 100}`, { service: rec.name, plan: plan.id, price: plan.price, period_days: plan.period_days, renew_up_to: max } as unknown as Json, async () => {
+          const r = await subscribe(gw.agent, svc, plan.id, { chain: o.chain, maxPrice: max });
+          return { agreement: r.id, until: fieldsOf(r.access).until } as unknown as Json;
+        });
+      },
+    }, {
+      name: 'media_buy', title: 'Купить или взять напрокат',
+      description: 'По находке вещи (тип media.item): купить навсегда или взять напрокат (rental_hours в записи). Подтверждает человек.',
+      input: z.object({ hit: z.string() }),
+      async run(x) {
+        const h = book.get(String(x.hit)), rec = h.record.body as { code: string; title: string; price?: { amount: number; currency: string }; rental_hours?: number | null };
+        if (!rec.price) throw new Error('эту вещь не продают отдельно — она по подписке');
+        const svc = svcOf(String(x.hit));
+        return askHuman(gw, `${rec.rental_hours ? `Напрокат на ${rec.rental_hours} ч` : 'Купить навсегда'}: «${rec.title}» — ${price(rec.price)}`, { item: rec.code, title: rec.title, price: rec.price, rental_hours: rec.rental_hours ?? null } as unknown as Json, async () => {
+          const r = await purchase(gw.agent, svc, { item: rec.code }, { chain: o.chain });
+          return { agreement: r.id, until: fieldsOf(r.access).until } as unknown as Json;
+        });
+      },
+    }, {
+      name: 'media_play', title: 'Смотреть или слушать',
+      description: 'Включить фильм или трек (находка media.item): шлюз покажет сервису код владения доступом, выписанный ему (пересланный чужой не сработает).',
+      input: z.object({ hit: z.string() }),
+      async run(x) {
+        const rec = book.get(String(x.hit)).record.body as { code: string };
+        return await play(gw.agent, svcOf(String(x.hit)), rec.code) as unknown as Json;
+      },
+    }, {
+      name: 'media_posts', title: 'Читать канал',
+      description: 'Посты канала (находка media.service вида channel): открываются те, что вышли до конца подписки человека.',
+      input: z.object({ hit: z.string() }),
+      async run(x) { return { posts: await readPosts(gw.agent, svcOf(String(x.hit))) } as unknown as Json; },
+    }, {
+      name: 'media_cancel', title: 'Отменить подписку',
+      description: 'Отменить подписку (находка media.service): следующего периода не будет, оплаченный период действует до конца. Подтверждает человек.',
+      input: z.object({ hit: z.string() }),
+      async run(x) {
+        const svc = svcOf(String(x.hit));
+        return askHuman(gw, `Отменить подписку в «${(book.get(String(x.hit)).record.body as { name: string }).name}»`, { service: svc.did } as unknown as Json, async () => { cancelSubscription(gw.agent, svc.did); return { cancelled: true } as unknown as Json; });
+      },
+    }, {
+      name: 'media_list', title: 'Мои подписки и покупки',
+      description: 'Доступы человека: подписки (до какого числа), прокат, покупки.',
+      input: z.object({}),
+      async run() { return { access: gw.agent.documents.list(ACCESS_TYPE).map(h => fieldsOf(h)) } as unknown as Json; },
+    }];
+  };
+}
