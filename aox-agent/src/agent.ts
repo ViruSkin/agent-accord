@@ -7,10 +7,10 @@ import {
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument,
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
 } from 'aox-core';
 
-import { Party, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, ChainClient, documentHolding, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -61,7 +61,65 @@ export class Agent {
 
   // ---------- документы у владельца (ADR 0014) ----------
   /** Документы, выданные человеку: записи медкарты, рецепты и т. п. Формат — у выдавшего. */
-  get documents(): DocumentWallet { return new DocumentWallet(Agent.paths(this.dir).documents, this.did); }
+  get documents(): DocumentWallet { return new DocumentWallet(Agent.paths(this.dir).documents, () => new Set([this.did, ...Object.values(this.docKeys()).map(r => this.party?.dealKey(r).did).filter((d): d is Did => !!d)])); }
+
+  // ---------- передаваемые документы (ADR 0016): билеты и т. п. ----------
+  private docKeysFile() { return join(this.dir, 'document-keys.json'); }
+  /** Одноразовые ключи владельца: ref ключа → did (для своих передаваемых документов). */
+  private docKeys(): Record<string, string> { return existsSync(this.docKeysFile()) ? JSON.parse(readFileSync(this.docKeysFile(), 'utf8')) as Record<string, string> : {}; }
+  /** Новый одноразовый ключ, на который выдадут или передадут документ (билет). Ни с кем, кроме него, не связан. */
+  holderKey(ref: string): Did {
+    if (!this.party) throw new Error('агент не подключён к сети');
+    const did = this.party.dealKey(ref).did;
+    const all = this.docKeys(); if (!all[did]) { all[did] = ref; writeFileSync(this.docKeysFile(), JSON.stringify(all)); }
+    return did;
+  }
+  private keyFor(holder: string): KeyPair {
+    const ref = this.docKeys()[holder];
+    if (!ref || !this.party) throw new Error('у нас нет ключа этого документа');
+    return this.party.dealKey(ref);
+  }
+  private async chainOf(): Promise<{ url: string; chain: string }> {
+    if (!this.party) throw new Error('агент не подключён к сети');
+    return { url: this.party.client.url, chain: this.party.client.chain };
+  }
+  /** Кто держит документ сейчас (по сети). */
+  async documentHolder(id: string): Promise<Did | null> {
+    const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
+    return (await documentHolding((await this.chainOf()).url, h.document))?.holder ?? null;
+  }
+  /**
+   * Передать документ (подарить билет): операцию подписывает наш одноразовый ключ, сеть проверит, что держим его мы и что
+   * передавать ещё можно. Возвращает пакет для получателя (документ и поля); без ключа получателя он никому не нужен.
+   */
+  async giveDocument(id: string, to: Did): Promise<HeldDocument> {
+    const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
+    const holder = await this.documentHolder(id);
+    if (!holder) throw new Error('документ не передаваемый или не зарегистрирован');
+    const c = await this.chainOf();
+    const client = await ChainClient.connect(c.url, this.keyFor(holder), c.chain);
+    try {
+      const r = await client.send('document.transfer', { tag: holdingTag(h.document), to });
+      if (!r.ok) throw new Error(`сеть не приняла передачу: ${r.error}`);
+    } finally { client.close(); }
+    this.documents.remove(id);
+    return h;
+  }
+  /** Принять переданный документ: он наш, только если в сети его держит наш ключ. */
+  async acceptDocument(h: HeldDocument): Promise<void> {
+    const v = verifyDocument(h.document);
+    if (!v.ok) throw new Error(`документ: ${v.errors.join('; ')}`);
+    const holder = (await documentHolding((await this.chainOf()).url, h.document))?.holder;
+    if (!holder || !this.docKeys()[holder]) throw new Error('в сети этот документ держим не мы');
+    this.documents.add([h], { transferred: true });
+  }
+  /** Код владения для входа (QR): подпись текущего ключа владельца, свежая. Показывает человек. */
+  async holderCode(id: string): Promise<string> {
+    const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
+    const holder = (await this.documentHolder(id)) ?? h.document.holder;
+    const keys = holder === this.did ? this.keys : this.keyFor(holder);
+    return holderProofToQr(signHolderProof(keys, h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document)));
+  }
 
   /** Забрать свои документы у выдавшего (клиники): ответ запечатан для нас. Возвращает, сколько новых. */
   async fetchDocuments(issuer: Did, url: string): Promise<number> {
