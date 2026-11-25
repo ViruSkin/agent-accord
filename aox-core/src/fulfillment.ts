@@ -59,7 +59,8 @@ export type Cond =
   | { after: { fact: string; by: string; ms: number } }       // прошло ms с момента факта
   | { deadline: { ms: number } }                               // прошло ms с блокировки средств
   | { agree: { fact: string; by: string[] } }                  // все роли подписали факт с одинаковыми данными
-  | { deposited: { by: string; min: number } };               // роль внесла в сделку залог не меньше min
+  | { deposited: { by: string; min: number } }                // роль внесла в сделку залог не меньше min
+  | { cosigned: { fact: string; by: string; with: string } };  // факт роли by с подтверждением встречи от роли with (сеть проверила подпись при приёме)
 
 export interface AmountSource { fact: string; by: string; field: string }
 
@@ -140,6 +141,12 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
     role(v?.by);
     return;
   }
+  if (keys === 'cosigned') {
+    const v = o.cosigned as Record<string, unknown> | null;
+    if (typeof v?.fact !== 'string') out.push(`${path}.cosigned: { fact, by, with }`);
+    role(v?.by); role(v?.with);
+    return;
+  }
   if (keys === 'deadline') {
     const v = o.deadline as Record<string, unknown> | null;
     if (!Number.isSafeInteger(v?.ms) || (v!.ms as number) < 0) out.push(`${path}.deadline: { ms }`);
@@ -198,6 +205,8 @@ export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: 
   if ('deposited' in c) return deposits.filter(d => d.role === c.deposited.by).reduce((s, d) => s + d.amount, 0) >= c.deposited.min;
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
+  if ('cosigned' in c) return facts.some(f => f.fact.event === c.cosigned.fact && f.fact.role === c.cosigned.by
+    && ((f.fact.data as { cosign?: { role?: unknown } } | null)?.cosign?.role === c.cosigned.with));
   if ('agree' in c) {
     // сравниваются последние подписи: стороны могут пересмотреть свои предложения, пока не сошлись
     const datas = c.agree.by.map(r => lastFact(facts, c.agree.fact, r));

@@ -20,8 +20,10 @@ export const RT = {
 /** Тип сообщения, которым владелец показывает паспорт. */
 export const MT_PRESENT = 'aox.credential.present';
 
-export type CredentialKind = 'person' | 'organization';
-const KINDS: readonly CredentialKind[] = ['person', 'organization'];
+/** Виды паспортов: человек, организация, машина (сфера такси, ADR 0012). */
+export type CredentialKind = 'person' | 'organization' | 'vehicle';
+export const CREDENTIAL_KINDS: readonly CredentialKind[] = ['person', 'organization', 'vehicle'];
+const KINDS = CREDENTIAL_KINDS;
 
 // ---------- паспорт ----------
 
@@ -102,7 +104,7 @@ function credentialStructureErrors(c: unknown, signed: boolean): string[] {
   if (e.length) return e;
   if (o.v !== CREDENTIAL_VERSION) e.push('v: ожидается 0');
   if (typeof o.id !== 'string' || !ID_RE.test(o.id)) e.push('id: 16 байт в base64url');
-  if (!KINDS.includes(o.kind as CredentialKind)) e.push('kind: person | organization');
+  if (!KINDS.includes(o.kind as CredentialKind)) e.push('kind: person | organization | vehicle');
   if (!isDid(o.issuer)) e.push('issuer: не did');
   if (!isDid(o.subject)) e.push('subject: не did');
   if (o.audience !== null && !isDid(o.audience)) e.push('audience: did или null');
@@ -137,7 +139,7 @@ export function accreditationBodyErrors(b: unknown): string[] {
   const o = b as Record<string, unknown>;
   if (typeof b !== 'object' || b === null) return ['body: объект'];
   if (!isDid(o.verifier)) e.push('verifier: did');
-  if (!Array.isArray(o.kinds) || o.kinds.length === 0 || !o.kinds.every(k => KINDS.includes(k as CredentialKind))) e.push('kinds: непустой список person | organization');
+  if (!Array.isArray(o.kinds) || o.kinds.length === 0 || !o.kinds.every(k => KINDS.includes(k as CredentialKind))) e.push('kinds: непустой список person | organization | vehicle');
   if (!isTime(o.valid_from) || !isTime(o.valid_until) || Date.parse(o.valid_until as string) <= Date.parse(o.valid_from as string)) e.push('valid_from / valid_until: RFC 3339, from < until');
   if (!('deposit' in o)) e.push('deposit: отсутствует');
   return e;

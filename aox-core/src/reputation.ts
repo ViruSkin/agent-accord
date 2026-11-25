@@ -141,11 +141,16 @@ export interface Reputation {
  * Репутация по отзывам — расчёт по умолчанию. Агент вправе считать по-своему (своя формула,
  * свои веса, свои доверенные сети): протокол задаёт формат отзывов, а не формулу.
  */
-export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[] } = {}): Reputation {
+/**
+ * aliases — другие did того же участника, которые агент сам связал с ним по якорю репутации (ADR 0012):
+ * их отзывы считаются отзывами о subject.
+ */
+export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[] } = {}): Reputation {
+  const subjects = new Set<Did>([subject, ...(opts.aliases ?? [])]);
   const latest = new Map<string, { rec: SignedRecord; body: ReviewBody; closure: ChainClosure }>();
   for (const r of reviews) {
     const v = verifyReview(r, opts.trustedChains ?? []);
-    if (!v.ok || v.body.subject !== subject) continue;
+    if (!v.ok || !subjects.has(v.body.subject)) continue;
     const key = `${v.review.author} ${v.body.agreement}`;
     const prev = latest.get(key);
     if (!prev || prev.rec.seq < v.review.seq) latest.set(key, { rec: v.review, body: v.body, closure: v.closure });

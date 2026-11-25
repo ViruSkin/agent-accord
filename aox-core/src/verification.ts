@@ -56,3 +56,17 @@ export async function requestPresentation(channel: Channel, keys: KeyPair, holde
   if (res.from !== holder) return { ok: false, errors: ['паспорт предъявил не тот участник'] };
   return verifyCredentialBundle(res.body, holder, view, { audience: keys.did });
 }
+
+// ---------- якорь репутации (ADR 0012) ----------
+
+/** Верификатор просит аккредитора вычислить якорь: тело { sphere, country, number }; ответ — { anchor }. */
+export const MT_ANCHOR_REQUEST = 'accreditor.anchor';
+export const MT_ANCHOR = 'accreditor.anchor_value';
+
+/** Якорь по документу, который выдают один раз в жизни: HMAC закрытым ключом сферы у аккредитора. */
+export async function requestAnchor(channel: Channel, keys: KeyPair, accreditor: Did, input: { sphere: string; country: string; number: string }): Promise<string> {
+  const res = await request(channel, keys, createEnvelope(keys, { to: accreditor, type: MT_ANCHOR_REQUEST, body: input }), MT_ANCHOR);
+  const a = (res.body as { anchor?: unknown } | null)?.anchor;
+  if (typeof a !== 'string') throw new Error('аккредитор не вернул якорь');
+  return a;
+}
