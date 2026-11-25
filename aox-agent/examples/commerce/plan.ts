@@ -17,7 +17,9 @@ export const PAYOUT = { seller: 0, carrier: 1, arbiter: 2, premium: 3, indemnity
 export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy }): PlanPublic {
   const pol = p.policy ?? DEFAULT_POLICY;
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
-  const quietly: Cond = { all: [{ after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
+  // выплата по сроку — только если «доставлено» с подтверждением встречи: подпись покупателя, полученная из рук в руки (ADR 0012);
+  // без неё курьер ничего не получит, пока покупатель сам не подтвердит или не решит арбитр
+  const quietly: Cond = { all: [{ cosigned: { fact: 'delivered', by: 'carrier', with: 'buyer' } }, { after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
   const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
   const release: Cond = { any: [{ fact: 'received', by: 'buyer' }, quietly, settled, ...(p.arbiter ? [ruling] : [])] };
   const noDispute: Cond = { any: [{ fact: 'received', by: 'buyer' }, quietly, settled] };

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
 } from 'aox-core';
@@ -85,6 +85,17 @@ export class Agent {
   /** Одноразовый ключ сделки по ссылке. */
   dealKey(ref: string): Did { if (!this.party) throw new Error('агент не подключён к сети AOX'); return this.party.dealKey(ref).did; }
   disconnectChain() { this.party?.close(); this.party = null; }
+  /**
+   * Код встречи по сделке (ADR 0012): подпись ключом нашей роли в этой сделке. Человек показывает его другой стороне
+   * при встрече — курьеру при получении, водителю при посадке. Свежий при каждом вызове, живёт несколько минут.
+   */
+  meetingCode(agreement: string): string {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const a = this.deals.agreement(agreement as HashId);
+    const role = a ? rolesOf(a.offer, this.did)[0] : undefined;
+    if (!role) throw new Error('мы не сторона этой сделки');
+    return meetingToQr(signMeeting(this.party.keyFor(agreement), { role, escrow: agreement }));
+  }
   /** Закрыть все подписки агента: сеть, свой список узлов. */
   close() { this.disconnectChain(); this.own?.stop(); }
 

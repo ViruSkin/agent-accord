@@ -1,7 +1,7 @@
 // Поездка на такси у агента пассажира (профиль taxi/v0, ADR 0012): заказ индексатору такси, ответы машин
 // потоком, проверка машины и смены водителя, бронь с оплатой и залогом неявки, QR-код встречи, репутация по якорю.
 import {
-  seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, signMeeting, meetingToQr, verifyReview, computeReputation, commonArbiters, openDispute,
+  seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, verifyReview, computeReputation, commonArbiters, openDispute,
   MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
   type Did, type Json, type Quote, type HashId, type TrustedChain, type Reputation, type SignedRecord, type StreamSubscription, type ArbiterFeeCap,
 } from 'aox-core';
@@ -112,10 +112,7 @@ export async function bookRide(agent: Agent, r: CheckedRide, o: { chain: ChainRe
 }
 
 /** QR-код встречи: агент показывает его человеку, человек — водителю. Подписан ключом пассажира в этой сделке. */
-export function meetingQr(agent: Agent, id: HashId): string {
-  if (!agent.party) throw new Error('агент не подключён к сети AOX');
-  return meetingToQr(signMeeting(agent.party.keyFor(id), { role: 'passenger', escrow: id }));
-}
+export function meetingQr(agent: Agent, id: HashId): string { return agent.meetingCode(id); }
 
 /**
  * Репутация машины по якорю (VIN): отзывы обо всех did этой машины. Индексатору агент не верит: каждый отзыв
