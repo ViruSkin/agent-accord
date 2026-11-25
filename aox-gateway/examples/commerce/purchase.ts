@@ -1,4 +1,4 @@
-// Пример: инструмент «покупка с доставкой» (профиль commerce/v1) для ИИ-агентов через шлюз. Оплата — закрытое эскроу сети AOX.
+// Пример: инструмент «покупка с доставкой или самовывозом» (профиль commerce/v1) для ИИ-агентов через шлюз. Оплата — закрытое эскроу сети AOX.
 import { z } from 'zod';
 import { openDispute, HttpChannel, type Json, type Did, type HashId } from 'aox-core';
 import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../aox-agent/examples/commerce/buy.ts';
@@ -17,27 +17,29 @@ export interface CommerceOptions {
 
 export function commerceTools(o: CommerceOptions) {
   return (gw: Gateway, book: HitBook): Tool[] => [{
-    name: 'commerce_prepare_purchase', title: 'Подготовить покупку с доставкой',
-    description: 'По находке из aox_search (тип commerce.listing): котировка магазина (цена, наличие, резерв на 10 минут) и лучшая доставка до зоны человека. Затем просит человека подтвердить оплату. После подтверждения шлюз сам заключает соглашение на троих (покупатель, магазин, доставка) и блокирует оплату. Следи за результатом через aox_next_event.',
+    name: 'commerce_prepare_purchase', title: 'Подготовить покупку с доставкой или самовывозом',
+    description: 'По находке из aox_search (тип commerce.listing): котировка магазина (цена, наличие, резерв на 10 минут) и лучшая доставка до зоны человека — или, при fulfillment=pickup, ближайшая к человеку точка самовывоза. Затем просит человека подтвердить оплату. После подтверждения шлюз сам заключает соглашение (покупатель, магазин, доставка; при самовывозе — без доставки и без адреса) и блокирует оплату. При самовывозе магазин сообщит фактом ready, что заказ готов; у прилавка человек показывает код встречи со страницы шлюза. Следи за результатом через aox_next_event.',
     input: z.object({
       hit: z.string().describe('номер находки из aox_search, например h3'),
       variant: z.number().int().min(0).optional().describe('индекс варианта в записи; по умолчанию — первый подходящий из находки'),
       quantity: z.number().int().positive().describe('количество; для весовых товаров — в граммах'),
       service: z.enum(['standard', 'express']).optional(),
+      fulfillment: z.enum(['delivery', 'pickup']).optional().describe('delivery (по умолчанию) или pickup — человек заберёт сам'),
     }),
     async run(x) {
       const owner = gw.owner();
-      if (!owner.zone || !owner.address) throw new Error('у человека не заданы зона и адрес доставки — попроси его настроить шлюз');
+      const pickup = x.fulfillment === 'pickup';
+      if (!owner.zone || (!pickup && !owner.address)) throw new Error(pickup ? 'у человека не задана зона — попроси его настроить шлюз' : 'у человека не заданы зона и адрес доставки — попроси его настроить шлюз');
       const hit = book.get(String(x.hit));
       const variant = x.variant !== undefined ? Number(x.variant) : hit.variants[0] ?? 0;
-      const pq = await quotePurchase(gw.agent, { hit, variant, quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}) });
+      const pq = await quotePurchase(gw.agent, { hit, variant, quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}), ...(pickup ? { fulfillment: 'pickup' as const } : {}) });
       const s = pq.summary;
-      const details = { item: s.title, sku: s.sku, quantity: s.quantity, ship_from: s.ship_from, goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
+      const details = { item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
         arbiter: s.arbiter, arbiter_fee_if_dispute: s.arbiter_fee,
         // груз застрахован магазином: покупатель за это не платит; если груз потеряют, магазину заплатит страховщик
         cargo_insured_by_seller: s.insured } as unknown as Json;
       const c = gw.requestConfirmation(`Оплатить: ${s.title} × ${s.quantity}, до ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
-        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address!, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}) });
+        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}) });
         return r as unknown as Json;
       });
       return { confirmation: c.id, status: 'ждёт подтверждения человека', summary: details,
@@ -67,18 +69,19 @@ export function commerceTools(o: CommerceOptions) {
     },
   }, {
     name: 'commerce_settle', title: 'Мировой исход',
-    description: 'Предложить мировой исход по сделке: сколько получат магазин и доставка (в минимальных единицах), остальное вернётся человеку. Исход наступает, когда магазин и доставка подпишут то же самое; тогда выплата сразу, арбитр не нужен (его плата отменяется). Подтверждает человек в шлюзе.',
-    input: z.object({ agreement: z.string(), seller: z.number().int().min(0), carrier: z.number().int().min(0) }),
+    description: 'Предложить мировой исход по сделке: сколько получат магазин и доставка (в минимальных единицах), остальное вернётся человеку. При самовывозе доставки нет — carrier не указывай. Исход наступает, когда магазин (и доставка) подпишут то же самое; тогда выплата сразу, арбитр не нужен (его плата отменяется). Подтверждает человек в шлюзе.',
+    input: z.object({ agreement: z.string(), seller: z.number().int().min(0), carrier: z.number().int().min(0).optional() }),
     async run(x) {
-      const id = String(x.agreement) as HashId, seller = Number(x.seller), carrier = Number(x.carrier);
+      const id = String(x.agreement) as HashId, seller = Number(x.seller), carrier = Number(x.carrier ?? 0);
       const a = gw.agent.deals.agreement(id);
       if (!a) throw new Error('нет такой сделки');
       // суммы — скрытые: их открытия получают три стороны мировой
-      const all = [a.offer.roles.buyer!, a.offer.roles.seller!, a.offer.roles.carrier!];
-      return askHuman(gw, `Мировой исход: магазину ${seller / 100}, доставке ${carrier / 100}, остальное — вам`, { agreement: id, seller, carrier }, async () => {
-        const e = await gw.agent.deals.fact(id, 'settlement', {}, undefined, { seller: { value: seller, to: all }, carrier: { value: carrier, to: all } });
+      const withCarrier = !!a.offer.roles.carrier;
+      const all = [a.offer.roles.buyer!, a.offer.roles.seller!, ...(withCarrier ? [a.offer.roles.carrier!] : [])];
+      return askHuman(gw, `Мировой исход: магазину ${seller / 100}${withCarrier ? `, доставке ${carrier / 100}` : ''}, остальное — вам`, { agreement: id, seller, ...(withCarrier ? { carrier } : {}) }, async () => {
+        const e = await gw.agent.deals.fact(id, 'settlement', {}, undefined, { seller: { value: seller, to: all }, ...(withCarrier ? { carrier: { value: carrier, to: all } } : {}) });
         if (!e.ok) throw new Error(e.error ?? 'сеть не приняла предложение');
-        return { payment: 'locked', next: 'Ждём, когда магазин и доставка подпишут то же самое — придёт событие escrow.closed.' } as unknown as Json;
+        return { payment: 'locked', next: withCarrier ? 'Ждём, когда магазин и доставка подпишут то же самое — придёт событие escrow.closed.' : 'Ждём, когда магазин подпишет то же самое — придёт событие escrow.closed.' } as unknown as Json;
       });
     },
   }];
