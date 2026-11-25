@@ -89,12 +89,12 @@ export class Agent {
    * Код встречи по сделке (ADR 0012): подпись ключом нашей роли в этой сделке. Человек показывает его другой стороне
    * при встрече — курьеру при получении, водителю при посадке. Свежий при каждом вызове, живёт несколько минут.
    */
-  meetingCode(agreement: string): string {
+  meetingCode(agreement: string, about?: string): string {
     if (!this.party) throw new Error('агент не подключён к сети AOX');
     const a = this.deals.agreement(agreement as HashId);
     const role = a ? rolesOf(a.offer, this.did)[0] : undefined;
     if (!role) throw new Error('мы не сторона этой сделки');
-    return meetingToQr(signMeeting(this.party.keyFor(agreement), { role, escrow: agreement }));
+    return meetingToQr(signMeeting(this.party.keyFor(agreement), { role, escrow: agreement, ...(about ? { about } : {}) }));
   }
   /** Закрыть все подписки агента: сеть, свой список узлов. */
   close() { this.disconnectChain(); this.own?.stop(); }
