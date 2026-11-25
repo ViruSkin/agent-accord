@@ -11,7 +11,7 @@ import { feesOf } from '../../aox-node/examples/taxi/profile.ts';
 import { orderRide, quoteRide, bookRide, meetingQr, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
 import { startTaxiWorld, CUR, type TaxiWorld } from '../src/taxi-world.ts';
 import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
-import { taxiTools, taxiOwnerSection } from '../../aox-gateway/examples/taxi/ride.ts';
+import { taxiTools } from '../../aox-gateway/examples/taxi/ride.ts';
 
 const policy = { grace_ms: 1500, free_wait_ms: 1500, confirm_ms: 1500 };
 let w: TaxiWorld;
@@ -242,7 +242,7 @@ describe('6. ИИ через шлюз', () => {
     await gw.agent.awaitCredential();
     gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
     await gw.agent.addIndexer(w.indexer.did, w.indexerUrl);
-    const srv = await startGateway(gw, { port: 0, chain: w.chain, ownerSections: [taxiOwnerSection] });
+    const srv = await startGateway(gw, { port: 0, chain: w.chain });
     try {
       await w.mint(gw.agent.payTo(), 500_000);
       await gw.agent.party!.wallet.waitBalance(CUR, 500_000);

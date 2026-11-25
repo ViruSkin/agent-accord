@@ -5,7 +5,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(120_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RT, unseal, verifyAgreement, generateKeyPair, tariffFee, openDispute, sendEvidence, HttpChannel, createOffer, type HashId, type Did, type Json, type Envelope } from '../../aox-core/src/index.ts';
+import { RT, meetingFromQr, unseal, verifyAgreement, generateKeyPair, tariffFee, openDispute, sendEvidence, HttpChannel, createOffer, type HashId, type Did, type Json, type Envelope } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy, fundPurchase, disputeDeposit } from '../../aox-agent/examples/commerce/buy.ts';
@@ -142,15 +142,33 @@ describe('3. покупка', () => {
     await balanceIs(me(), before.me - goods - price);         // разница допуска вернулась покупателю сама
   }, 90_000);
 
-  test('покупатель молчит после «доставлено» — выплата ровно по сроку', async () => {
+  test('покупатель молчит после «доставлено» из рук в руки — выплата ровно по сроку', async () => {
     const r = await doBuy(q('paint-large'), 1);
     const id = r.agreementId as HashId;
     await w.shop.node.fact(id, 'handed_over');
     const closed = closedEv(shop(), id);
-    await w.carrier.node.fact(id, 'delivered');
+    // курьер получил код встречи от покупателя при передаче заказа (человек показал его со своей страницы)
+    await w.carrier.node.fact(id, 'delivered', { cosign: meetingFromQr(w.agent.meetingCode(id)) as unknown as Json });
     const deliveredAt = Date.now();
     await closed;                                               // никто ничего не делал: срок, выплаты, закрытие
     expect(Date.now() - deliveredAt).toBeGreaterThanOrEqual(policy.confirm_ms - 50);
+  }, 60_000);
+
+  test('«доставлено» без подписи покупателя — по сроку ничего не выплачивается; выплата, когда покупатель подтвердит сам', async () => {
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    await w.shop.node.fact(id, 'handed_over');
+    await w.carrier.node.fact(id, 'delivered');                // курьер говорит «доставил», а встречи не было
+    const seen: string[] = [];
+    const off = me().on(e => { if (e.escrow === id) seen.push(e.kind); });
+    // проверяем ОТСУТСТВИЕ выплаты: тесту приходится переждать срок
+    await sleep(policy.confirm_ms + 500);
+    off();
+    expect(seen).not.toContain('released');
+    expect(me().deal(id)!.closed).toBe(false);
+    const closed = closedEv(me(), id);
+    await w.agent.deals.fact(id, 'received');
+    await closed;
   }, 60_000);
 
   test('спор — автоматической выплаты нет, деньги ждут', async () => {

@@ -243,6 +243,9 @@ try {
   и сказать:    «купи белой краски литра на 2–3 с доставкой»
             или «вызови такси от дома (55.760000, 37.640000) до 55.800000, 37.700000»
 
+Курьер отдаёт заказ из рук в руки — с кодом встречи покупателя (код — на странице подтверждений):
+  cd aox-node && bun run cli fact <id> delivered --meeting <код> --data ../aox-e2e/local-data/carrier
+
 Водитель отмечает поездку (id — в журнале local-data/logs/car1.log или: bun examples/taxi/car-cli.ts rides):
   cd aox-node && bun examples/taxi/car-cli.ts arrived --data ../aox-e2e/local-data/car1 <id>
                  bun examples/taxi/car-cli.ts met     --data ../aox-e2e/local-data/car1 <id> <код со страницы подтверждений>
