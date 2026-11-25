@@ -8,6 +8,7 @@ import {
   type HashId, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility,
+  MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AoxError,
 } from 'aox-core';
 
 import { Party, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
@@ -17,7 +18,14 @@ import { Deals, type DealBehavior } from './deals.ts';
 export const MT_VERIFIER_APPLY = 'verifier.apply';
 export const MT_VERIFIER_APPLICATION = 'verifier.application';
 
-export interface NodeConfig { public_url: string | null; name?: string; /** Сеть AOX: узел сети и имя сети. */ chain?: { url: string; chain: string } }
+export interface NodeConfig {
+  public_url: string | null; name?: string;
+  /** Сеть AOX: узел сети и имя сети. */ chain?: { url: string; chain: string };
+  /** Какие утверждения паспорта узел показывает любому, кто спросит (агенту без индексатора). По умолчанию — organization, legal_name. */
+  present_claims?: string[];
+}
+
+export const DEFAULT_PRESENT_CLAIMS = ['organization', 'legal_name'];
 
 export interface CredentialState {
   verifier: Did; verifier_url: string; application_id: string; status: string;
@@ -275,6 +283,24 @@ export class Node {
 
   handlers(behavior?: DealBehavior): Record<string, MessageHandler> {
     // В v0 узел отдаёт журнал целиком; закрытые данные сделок хранятся не в журнале, а в data/agreements (spec 02, 04).
-    return { [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env), ...(behavior ? this.deals(behavior).handlers() : {}) };
+    return {
+      [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
+      // паспорт — любому, кто спросит, но раскрывается только то, что узел согласен показывать (spec 09 §Предъявление)
+      [MT_PRESENT_REQUEST]: async env => {
+        const c = this.credentialState();
+        if (!c?.credential || !c.disclosures) throw new AoxError('not_found', 'у узла нет паспорта');
+        const want = ((env.body as { claims?: unknown } | null)?.claims ?? []) as unknown[];
+        const allowed = this.config().present_claims ?? DEFAULT_PRESENT_CLAIMS;
+        const names = want.filter((n): n is string => typeof n === 'string' && allowed.includes(n));
+        return replyTo(this.keys, env, { type: MT_PRESENT, body: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, names) } as unknown as Json, ttlMs: 60_000 });
+      },
+      // схемы, по которым узел пишет записи: агент без индексатора проверит по ним каталог сам
+      [MT_SCHEMAS_GET]: async env => {
+        const bodies = new Map<string, SchemaBody>();
+        for (const ix of this.indexers()) for (const s of ix.schemas) bodies.set(s.id, s.body);
+        return replyTo(this.keys, env, { type: MT_SCHEMAS, body: { schemas: [...bodies.values()] } as unknown as Json });
+      },
+      ...(behavior ? this.deals(behavior).handlers() : {}),
+    };
   }
 }
