@@ -45,10 +45,25 @@ const linesOf = (id: string, payout: number, n: number) => new Promise<void>(res
   const off = me().on(e => { if (e.escrow === id && ok()) { off(); res(); } });
 });
 
+/** Ещё один покупатель: паспорт человека у верификатора мира, сеть, деньги в закрытом кошельке. Индексаторов нет. */
+async function newBuyer(name: string, funds: number): Promise<Agent> {
+  const a = await Agent.init(new URL(`../.test-data/commerce/${name}/`, import.meta.url).pathname);
+  await a.applyCredential(w.verifier.did, w.verifierUrl, { name, birth_date: '1991-02-03' });
+  const decided = a.awaitCredential();
+  await w.approveLast();
+  await decided;
+  await a.connectChain(w.chain);
+  await w.mint(a.payTo(), funds);
+  await a.party!.wallet.waitBalance(CUR, funds);
+  extra.push(a);
+  return a;
+}
+const extra: Agent[] = [];
+
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, second: true, buyerFunds: 5_000_000 });
 }, 120_000);
-afterAll(() => { w?.stop(); });
+afterAll(() => { for (const a of extra) a.close(); w?.stop(); });
 
 describe('1. паспорта и регистрация', () => {
   test('индексаторы приняли участников с паспортами организаций', () => {
@@ -423,21 +438,14 @@ describe('4. отказы', () => {
   });
   test('не хватает денег — соглашение есть, но оплата не блокируется', async () => {
     // отдельный покупатель с паспортом и 1 ₽ в закрытом кошельке
-    const poor = await Agent.init(new URL('../.test-data/commerce/poor/', import.meta.url).pathname);
-    await poor.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Пётр Безденежный', birth_date: '1991-02-03' });
-    const decided = poor.awaitCredential();
-    await w.approveLast();
-    await decided;
+    const poor = await newBuyer('poor', 100);
     for (const x of w.indexers) await poor.addIndexer(x.ix.did, x.url);
-    await poor.connectChain(w.chain);
     try {
-      await w.mint(poor.payTo(), 100);
-      await poor.party!.wallet.waitBalance(CUR, 100);
       await expect(buy(poor, { query: q('paint-large'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, policy, log: s => logs.push(s) }))
         .rejects.toThrow(/недостаточно/);
       expect(poor.deals.agreements().length).toBe(1);             // соглашение заключено, а оплаты нет
       expect(poor.party!.wallet.balance(CUR)).toBe(100);
-    } finally { poor.disconnectChain(); }
+    } finally { poor.close(); }
   });
 });
 
@@ -457,13 +465,76 @@ describe('5. обновление каталога', () => {
   });
 });
 
+describe('5б. свой список узлов — без индексатора', () => {
+  let friend: Agent;
+  const shop2Url = () => w.shop2!.url;
+
+  test('без доверенного аккредитора паспорт узла проверить нечем — узел не добавляется; индексатор узлом не добавить', async () => {
+    friend = await newBuyer('friend', 2_000_000);
+    await expect(friend.nodes.add(w.shop.url)).rejects.toThrow(/аккредитор/);
+    friend.addAccreditor(w.accreditor.did, w.accreditorUrl);
+    await expect(friend.nodes.add(w.indexers[0]!.url)).rejects.toThrow(/индексатор/);
+    expect(friend.nodes.list()).toEqual([]);
+  });
+
+  test('магазины и доставку человек добавляет сам: агент сам проверяет паспорт, берёт схемы и журнал', async () => {
+    const s = await friend.nodes.add(w.shop.url);
+    expect(s.claims.legal_name).toBe('ООО «Пример-Хозтовары»');
+    expect(Object.keys(s.claims).sort()).toEqual(['legal_name', 'organization']);   // раскрыто только то, что узел показывает всем
+    await friend.nodes.add(w.carrier.url);
+    await friend.nodes.add(shop2Url());
+    expect(friend.indexers()).toEqual([]);
+    expect(friend.nodes.schema('goods')).not.toBeNull();
+    const { outcomes, hits } = await friend.searchEverywhere(q('paint-large'));
+    expect(outcomes.map(o => o.own)).toEqual([true]);
+    expect(new Set(hits.map(h => h.author))).toEqual(new Set([w.shop.node.did, w.shop2!.node.did]));
+    expect(hits.every(h => h.own && h.url)).toBe(true);
+  });
+
+  test('покупка целиком по своему списку: магазин, доставка и арбитр без единого индексатора', async () => {
+    const r = await buy(friend, { query: q('paint-large'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, policy, log: s => logs.push(s) });
+    expect(r.ok).toBe(true);
+    const id = r.agreementId as HashId;
+    const a = friend.deals.agreement(id)!;
+    expect(a.offer.roles.seller).toBe(w.shop.node.did);
+    expect(a.offer.roles.carrier).toBe(w.carrier.node.did);
+    const closed = closedEv(friend.party!, id);
+    await w.shop.node.fact(id, 'handed_over');
+    await friend.deals.fact(id, 'received');
+    await closed;
+  }, 90_000);
+
+  test('магазин изменил цену — запись приходит в свой список сама, по подписке на журнал магазина', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const changed = structuredClone(w.shopData) as any;
+    (changed.listings as { product_code: string; variants: { price: { amount: number } }[] }[]).find(l => l.product_code === 'hose-garden-1-2')!.variants[0]!.price.amount = 88800;
+    const came = new Promise<void>(res => { const off = friend.nodes.onChange(d => { if (d === w.shop.node.did) { off(); res(); } }); });
+    const { publishCatalog } = await import('../../aox-node/examples/shop/publish-catalog.ts');
+    await publishCatalog(w.shop.node, w.indexers[0]!.ix.did, 'goods', changed);
+    await came;
+    const { hits } = await friend.searchEverywhere(q('text-hose'));
+    expect(hits.filter(h => h.author === w.shop.node.did).map(h => (h.record.body as { variants: { price: { amount: number } }[] }).variants[0]!.price.amount)).toEqual([88800]);
+  });
+
+  test('паспорт магазина отозван — он сразу выпадает и из своего списка (подписка на журнал верификатора)', async () => {
+    const shop2 = w.shop2!.node;
+    const gone = new Promise<string>(res => { const off = friend.nodes.onDropped((d, why) => { if (d === shop2.did) { off(); res(why); } }); });
+    await w.verifier.revoke(shop2.credentialState()!.credential!.id, 'license_revoked');
+    expect(await gone).toBe('паспорт отозван');
+    expect(friend.nodes.get(shop2.did)!.dropped).toBe('паспорт отозван');
+    const { hits } = await friend.searchEverywhere(q('paint-large'));
+    expect(hits.some(h => h.author === shop2.did)).toBe(false);
+  });
+});
+
 describe('6. отзыв паспорта', () => {
-  test('паспорт второго магазина отозван — индексатор узнаёт сразу по WebSocket, магазин пропадает из поиска', async () => {
+  test('паспорт второго магазина отозван — индексатор узнал сразу по WebSocket, магазин пропал из поиска', async () => {
     const shop2 = w.shop2!.node;
     const cred = shop2.credentialState()!.credential!;
-    const gone = new Promise<string>(res => { const off = w.indexers[0]!.ix.onRevoked((d, why) => { if (d === shop2.did) { off(); res(why); } }); });
-    await w.verifier.revoke(cred.id, 'license_revoked');
-    expect(await gone).toBe('паспорт отозван');   // пришло по WebSocket, без опроса
+    // паспорт отозван в 5б; индексатор узнаёт об этом по WebSocket, без опроса
+    const ix = w.indexers[0]!.ix;
+    if (!ix.participant(shop2.did)!.credential!.revoked) await new Promise<void>(res => { const off = ix.onRevoked(d => { if (d === shop2.did) { off(); res(); } }); });
+    expect(ix.participant(shop2.did)!.credential!.revoked).toBe(true);
     const { hits } = await w.agent.searchEverywhere(q('paint-large'));
     expect(hits.some(h => h.author === shop2.did)).toBe(false);
     // в публичном журнале верификатора — только номер паспорта
