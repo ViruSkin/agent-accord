@@ -5,6 +5,7 @@ export * from './record.ts';
 export * from './log.ts';
 export * from './envelope.ts';
 export * from './credential.ts';
+export * from './document.ts';
 export * from './http.ts';
 export * from './logsync.ts';
 export * from './fs.ts';
