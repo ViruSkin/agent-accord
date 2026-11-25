@@ -131,3 +131,27 @@ export class HealthInsurer {
   private deposited = new Set<string>();
   private paid = new Set<string>();
 }
+
+// bun examples/health/health-insurer.ts serve  --data <папка> --port 7910 --chain <did>=<url> --chain-id <имя> --accreditor <did>=<url> --clinic <did> …
+// bun examples/health/health-insurer.ts policy <did человека> --data <папка> --covers therapy,diagnostics --excludes dentistry --limit 5000000 --copay 10
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { Node, startServer } = await import('../../../aox-node/src/index.ts');
+  const { TrustFeed } = await import('aox-core');
+  const { values: o, positionals: [cmd, holder] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
+    accreditor: { type: 'string', multiple: true }, clinic: { type: 'string', multiple: true }, covers: { type: 'string' }, excludes: { type: 'string' }, limit: { type: 'string' }, copay: { type: 'string' }, currency: { type: 'string' } } });
+  const node = await Node.open(o.data ?? 'data/health-insurer');
+  if (cmd === 'policy') {
+    const hi = new HealthInsurer(node, { view: new TrustFeed(node.keys, {}).view, clinics: [], chains: [] });
+    const h = hi.issuePolicy(holder as Did, { plan: 'ДМС', covers: (o.covers ?? 'therapy').split(','), excludes: o.excludes ? o.excludes.split(',') : [], annual_limit: { amount: Number(o.limit ?? 5_000_000), currency: o.currency ?? 'RUB' }, copay_pct: Number(o.copay ?? 10) });
+    console.log(`полис выдан: ${h.document.id}; человек заберёт его сам`);
+    process.exit(0);
+  }
+  if (cmd !== 'serve' || !o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('команды: serve --chain <did>=<url> --chain-id <имя> --accreditor <did>=<url> --clinic <did> | policy <did>'); process.exit(2); }
+  const feed = new TrustFeed(node.keys, Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>, { verifiers: true });
+  await feed.start();
+  const hi = new HealthInsurer(node, { view: feed.view, clinics: (o.clinic ?? []) as Did[], chains: [o.chain.slice(0, o.chain.indexOf('=')) as Did], log: s => console.log(`${new Date().toISOString()}  ${s}`) });
+  await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
+  const s = startServer(node, Number(o.port ?? 7910), o.host ?? '127.0.0.1', { behavior: hi.behavior(), extra: hi.handlers() });
+  console.log(`страховая ${node.did} принимает запросы гарантий на http://${s.hostname}:${s.port}`);
+}
