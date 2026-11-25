@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, signFact, hashId, type KeyPair } from 'aox-core';
+import { generateKeyPair, signFact, signMeeting, hashId, type KeyPair, type Json } from 'aox-core';
 import { ChainNode, ChainClient, Wallet, commitAmount, stateHash, shutdownZk, type Peer, type PlanPublic, type LineOpening } from '../src/index.ts';
 import { world, passport } from './helpers.ts';
 
@@ -164,4 +164,27 @@ describe('закрытое эскроу: забирает тот, кому по�
     expect(N.w.balance('THB') - before.n).toBe(30_00);
     expect(nodes[3]!.state.pescrows[id]!.state).toBe('closed');
   }, 240_000);
+});
+
+describe('подтверждение встречи (ADR 0012)', () => {
+  test('посадка с подписью пассажира: с чужой подписью факт не принимается, с подписью ключом пассажира — выплата', async () => {
+    expect((await I.w.mintTo(A.w.address, 500_00, 'THB')).ok).toBe(true);
+    await A.w.waitBalance('THB', 500_00);
+    const kp = generateKeyPair(), kcar = generateKeyPair();
+    const ccar = await connect(kcar, 2);
+    const id = hashId({ deal: crypto.randomUUID() });
+    const met = { cosigned: { fact: 'met', by: 'car', with: 'passenger' } };
+    const p: PlanPublic = { payer: 'passenger', payouts: [{ to: 'car', release: met }], refund_all: { all: [{ deadline: { ms: 60_000 } }, { not: met }] } };
+    expect((await A.w.lockEscrow(kp, { escrow: id, plan: p, keys: { passenger: kp.did, car: kcar.did }, currency: 'THB', lines: [{ cap: 300_00, to: S.w.address }] })).ok).toBe(true);
+    const fact = (data: Json) => signFact(kcar, { agreement: id as never, role: 'car', event: 'met', data }) as never;
+    // машина подписала «встречу» сама за пассажира — не принимается
+    expect((await ccar.send('shield.escrow.fact', { fact: fact({ cosign: signMeeting(kcar, { role: 'passenger', escrow: id }) as unknown as Json }) })).ok).toBe(false);
+    // токен от другой сделки — тоже
+    expect((await ccar.send('shield.escrow.fact', { fact: fact({ cosign: signMeeting(kp, { role: 'passenger', escrow: hashId({ other: 1 }) }) as unknown as Json }) })).ok).toBe(false);
+    expect(nodes[0]!.state.pescrows[id]!.done[0]).toBeUndefined();
+    const released = when(ccar, 'released');
+    expect((await ccar.send('shield.escrow.fact', { fact: fact({ cosign: signMeeting(kp, { role: 'passenger', escrow: id }) as unknown as Json }) })).ok).toBe(true);
+    await released;
+    expect(nodes[0]!.state.pescrows[id]!.done[0]).toBe('released');
+  }, 60_000);
 });

@@ -4,7 +4,7 @@
 import {
   verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, rolesOf, isDid, hashId,
-  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes,
+  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
@@ -289,7 +289,7 @@ export class Machine {
     if (!(exp > this.time)) fail('bad_request', 'паспорт просрочен');
     const key = `${c.issuer}#${c.id}`;
     if (this.s.revoked[key]) fail('forbidden', 'паспорт отозван');
-    let limit = c.kind === 'organization' ? this.s.params.limits.organization : this.s.params.limits.person;
+    let limit = c.kind === 'organization' || c.kind === 'vehicle' ? this.s.params.limits.organization : this.s.params.limits.person;
     for (const d of ds) {
       if (!c.digests.includes(disclosureDigest(d))) fail('bad_request', `утверждение ${d.name} не из паспорта`);
       if (d.name === 'ops') {
@@ -626,7 +626,8 @@ export class Machine {
       ...(plan.forfeit_from ? { forfeit_from: plan.forfeit_from } : {}) } as EscrowPlan, { roles: keys } as unknown as Offer);
     if (pe.length) fail('bad_request', `план: ${pe.join('; ')}`);
     if (tx.from !== keys[plan.payer]) fail('forbidden', 'блокирует ключ плательщика сделки');
-    const mine = plan.payouts.map((_, i) => i).filter(i => funderOf(plan, i) === plan.payer);
+    // при открытии плательщик блокирует свои выплаты; выплаты из залогов (в том числе его собственного) вносятся залогом позже
+    const mine = plan.payouts.map((_, i) => i).filter(i => !plan.payouts[i]!.from_deposit && !plan.payouts[i]!.from_deposits);
     const { lines } = this.lockLines(tx, id, { id: b.escrow as string, plan }, plan.payer, []);
     if (lines.length !== mine.length || !mine.every(i => lines.some(l => l.payout === i))) fail('bad_request', 'плательщик блокирует ровно свои выплаты');
     const e: PEscrow = { id: b.escrow as string, plan, keys, funded_at: this.time, facts: [], lines, deposits: [], done: {}, state: 'locked', closure: null, ops: 0 };
@@ -665,6 +666,14 @@ export class Machine {
     try { sig = fromB64u(f!.sig); } catch { fail('bad_request', 'sig'); }
     if (sig.length !== 64 || !verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'подпись факта не сходится');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
+    // подтверждение встречи в факте (ADR 0012): подпись другой роли её ключом в этой сделке, свежая по часам сети
+    const cosign = (f!.data as { cosign?: { role?: unknown } } | null)?.cosign;
+    if (cosign !== undefined) {
+      const role = typeof cosign?.role === 'string' ? cosign.role : '';
+      if (role === f!.role) fail('bad_request', 'встречу подтверждает другая сторона');
+      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time });
+      if (errs.length) fail('bad_request', errs.join('; '));
+    }
     e!.facts.push({ fact: f!, received_at: this.time });
     this.changeP(e!, { kind: 'fact', fact: f, openings: op });
     this.evaluateP(e!);
