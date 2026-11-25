@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Gateway } from './gateway.ts';
 import { startGateway } from './server.ts';
 import { commerceTools } from '../examples/commerce/purchase.ts';
+import { taxiTools, taxiOwnerSection } from '../examples/taxi/ride.ts';
 import type { Did } from 'aox-core';
 
 const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
@@ -15,13 +16,13 @@ const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
   client add <имя>              выдать ключ подключения ИИ-агенту (показывается один раз)
   client list                   подключения ИИ-агентов
   client revoke <id>            отозвать ключ: этот ИИ больше не подключится
-  serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …]
+  serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>]
                                 арбитры — все, кого аккредитовали ваши доверенные аккредиторы; конкретный —
                                 жребием из общих со сторонами
                                 поднять шлюз: MCP на /mcp, подтверждения для человека на /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -48,7 +49,13 @@ try {
       for (const [d, u] of Object.entries(feed.accreditors) as [Did, string][]) gw.agent.addAccreditor(d, u);
       await gw.agent.nodes.start();
       for (const u of o.indexer ?? []) await gw.agent.addIndexer(u);
-      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } }) });
+      const ti = o['taxi-indexer'];
+      const taxi = ti?.includes('=') ? { did: ti.slice(0, ti.indexOf('=')) as Did, url: ti.slice(ti.indexOf('=') + 1) } : null;
+      if (taxi) await gw.agent.addIndexer(taxi.did, taxi.url);
+      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: (g, book) => [
+        ...commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } })(g, book),
+        ...(taxi ? taxiTools({ chain, indexer: taxi })(g, book) : []),
+      ], ...(taxi ? { ownerSections: [taxiOwnerSection] } : {}) });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');
       console.log(`шлюз поднят — ссылка для любого ИИ-агента (подключается с ключом): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;

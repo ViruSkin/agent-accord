@@ -15,6 +15,8 @@ export interface GatewayServerOptions {
   extraTools?: (gw: Gateway, book: HitBook) => Tool[];
   /** Сеть AOX: подключиться сразу (события по сделкам и закрытый баланс). */
   chain?: { did: Did; url: string; chain: string };
+  /** Разделы личной страницы человека от сфер (например, код встречи для посадки в такси). */
+  ownerSections?: ((gw: Gateway) => string)[];
 }
 
 export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
@@ -34,7 +36,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' ? `
       <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Подтвердить</button> <button name="decision" value="no">Отклонить</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>AOX — подтверждения</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
-      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul></body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
   };
 
   /** Вход ИИ — только с ключом подключения (Authorization: Bearer <ключ>). */
