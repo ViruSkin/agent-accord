@@ -7,6 +7,7 @@ import { commerceTools } from '../examples/commerce/purchase.ts';
 import { taxiTools } from '../examples/taxi/ride.ts';
 import { rentalTools, RENTAL_PROFILES } from '../examples/rental/rent.ts';
 import { clinicTools, documentTools, documentsSection } from '../examples/clinic/visit.ts';
+import { ticketTools, ticketsSection } from '../examples/cinema/tickets.ts';
 import type { Did } from 'aox-core';
 
 const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
@@ -18,13 +19,13 @@ const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
   client add <имя>              выдать ключ подключения ИИ-агенту (показывается один раз)
   client list                   подключения ИИ-агентов
   client revoke <id>            отозвать ключ: этот ИИ больше не подключится
-  serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …]
+  serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets]
                                 арбитры — все, кого аккредитовали ваши доверенные аккредиторы; конкретный —
                                 жребием из общих со сторонами
                                 поднять шлюз: MCP на /mcp, подтверждения для человека на /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -61,6 +62,7 @@ try {
       const insurers = Object.fromEntries((o.insurer ?? []).map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>;
       const docsT = documentTools({ insurers });
       const clinicT = o.clinic ? clinicTools({ chain, arbiters: { get trusted() { return feed.arbiters(); } }, insurers }) : null;
+      const ticketsT = o.tickets ? ticketTools({ chain }) : null;
       const taxiT = taxi ? taxiTools({ chain, indexer: taxi, arbiters: { get trusted() { return feed.arbiters(); } } }) : null;
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: (g, book) => [
         ...commerce(g, book),
@@ -68,7 +70,8 @@ try {
         ...(rentalT ? rentalT(g, book) : []),
         ...docsT(g),
         ...(clinicT ? clinicT(g, book) : []),
-      ], actProfiles: RENTAL_PROFILES, ownerSections: [documentsSection] });
+        ...(ticketsT ? ticketsT(g, book) : []),
+      ], actProfiles: RENTAL_PROFILES, ownerSections: [ticketsSection, documentsSection] });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');
       console.log(`шлюз поднят — ссылка для любого ИИ-агента (подключается с ключом): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;

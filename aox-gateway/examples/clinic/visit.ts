@@ -18,7 +18,7 @@ const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 
 /** Раздел личной страницы человека: его медкарта и полисы целиком (ИИ этого не видит). */
 export function documentsSection(gw: Gateway): string {
-  const docs = gw.agent.documents.list();
+  const docs = gw.agent.documents.list().filter(h => h.document.type !== 'event.ticket');   // билеты — в своём разделе
   if (!docs.length) return '';
   return `<h2>Медкарта и документы</h2><ul>${docs.map(h => `<li><b>${esc(h.document.type)}</b> · выдан ${h.document.issued_at.slice(0, 10)}, до ${h.document.expires_at.slice(0, 10)}<pre style="white-space:pre-wrap">${esc(JSON.stringify(gw.agent.documents.fields(h.document.id), null, 1))}</pre></li>`).join('')}</ul>`;
 }
@@ -42,6 +42,8 @@ export function documentTools(o: { insurers: Record<Did, string> }) {
       for (const { agreement: a } of gw.agent.deals.agreements()) {
         const url = (a.offer.terms as { clinic_url?: string }).clinic_url;
         if (a.offer.profile === 'clinic/v0' && url && a.offer.roles.clinic) from.set(a.offer.roles.clinic, url);
+        const ou = (a.offer.terms as { organizer_url?: string }).organizer_url;
+        if (a.offer.profile === 'tickets/v0' && ou && a.offer.roles.organizer) from.set(a.offer.roles.organizer, ou);
       }
       let n = 0;
       const errors: string[] = [];
