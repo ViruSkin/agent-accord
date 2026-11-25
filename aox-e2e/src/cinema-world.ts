@@ -15,7 +15,7 @@ type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
 export interface CinemaWorld extends World {
-  idRegistry: Verifier; eventsIndexer: { ix: Indexer; url: string };
+  idRegistry: Verifier; idRegistryUrl: string; eventsIndexer: { ix: Indexer; url: string };
   cinema: Cinema; cinemaOrg: Org; minute_ms: number;
   /** Зритель: паспорт человека с якорем (по номеру документа), индексатор мероприятий, сеть, деньги. */
   viewer(name: string, docNumber: string, funds: number): Promise<Agent>;
@@ -52,7 +52,7 @@ export async function startCinemaWorld(o: { dir: string; minute_ms?: number }): 
   await cinemaOrg.node.register(ix.did, data.disclose);
   const stop = w.stop;
   return Object.assign(w, {
-    idRegistry, eventsIndexer: { ix, url: url(is) }, cinema, cinemaOrg, minute_ms,
+    idRegistry, idRegistryUrl: url(rs), eventsIndexer: { ix, url: url(is) }, cinema, cinemaOrg, minute_ms,
     async viewer(name: string, docNumber: string, funds: number) {
       const a = await Agent.init(d(`viewer-${name}`));
       await a.applyCredential(idRegistry.did, url(rs), { name, document: { country: 'RU', number: docNumber } });

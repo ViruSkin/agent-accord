@@ -8,6 +8,10 @@ import type { Agent } from '../../aox-agent/src/index.ts';
 import { quoteTickets, buyTickets, fetchTickets, tickets, returnTickets } from '../../aox-agent/examples/cinema/tickets.ts';
 import type { CinemaFile } from '../../aox-node/examples/cinema/cinema-service.ts';
 import { startCinemaWorld, type CinemaWorld } from '../src/cinema-world.ts';
+import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
+import { HitBook } from '../../aox-gateway/src/tools.ts';
+import { ticketTools, ticketsSection } from '../../aox-gateway/examples/cinema/tickets.ts';
+import { documentTools } from '../../aox-gateway/examples/clinic/visit.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 let w: CinemaWorld;
@@ -132,5 +136,41 @@ describe('кино', () => {
     await closed(anna.party!, b.id);                                   // начало сеанса — разовый триггер сети
     await balanceIs(cinemaP(), c0 + 45_000);
     await balanceIs(anna.party!, a0 - 45_000);
+  });
+
+  test('через шлюз: ИИ покупает на компанию и дарит билет; код для входа — только на странице человека', async () => {
+    const gw = await Gateway.init(w.dir + 'gateway');
+    await gw.agent.applyCredential(w.idRegistry.did, w.idRegistryUrl, { name: 'Человек со шлюзом', document: { country: 'RU', number: '4500 000099' } });
+    await gw.agent.awaitCredential();
+    await gw.agent.addIndexer(w.eventsIndexer.ix.did, w.eventsIndexer.url);
+    const srv = await startGateway(gw, { port: 0, chain: w.chain, ownerSections: [ticketsSection] });
+    try {
+      await w.mint(gw.agent.payTo(), 1_000_000);
+      await gw.agent.party!.wallet.waitBalance('RUB', 1_000_000);
+      const book = new HitBook();
+      const tools = [...ticketTools({ chain: w.chain })(gw, book), ...documentTools({ insurers: {} })(gw)];
+      const out: string[] = [];
+      const run = async (nm: string, a: Record<string, unknown>) => { const r = await tools.find(t => t.name === nm)!.run(a); out.push(JSON.stringify(r)); return r as Record<string, any>; };
+      let seq = gw.lastSeq();
+      const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; out.push(JSON.stringify(e)); if (pred(e)) return e as any; } };
+      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); expect(d.kind).toBe('action.done'); return d.data.result; };
+      const hit = await session(600);
+      const h = book.put((await gw.agent.searchEverywhere({ schema: 'events', type: 'event.session', filters: [{ path: 'code', op: 'eq', value: (hit.record.body as { code: string }).code }] })).hits[0]!);
+      const prep = await run('tickets_prepare', { hit: h, count: 2 });
+      expect(prep.summary.tickets).toContain('можно передать');
+      expect((await confirm(prep.confirmation)).tickets).toBe(2);
+      const list = (await run('tickets_list', {})).tickets;
+      expect(list).toHaveLength(2);
+      // друг дал ключ — ИИ дарит, человек подтверждает, пакет уходит другу
+      const give = await run('tickets_give', { ticket: list[0].id, to_key: vera.holderKey('from-gw') });
+      const pkg = (await confirm(give.confirmation)).package;
+      await vera.acceptDocument(pkg);
+      expect((await w.cinema.admit(vera.holderCode(list[0].id))).ok).toBe(true);
+      // на странице человека — оставшийся билет со свежим кодом; по нему проходят
+      const page = await (await fetch(srv.confirmUrl)).text();
+      const code = /aoxhold:[A-Za-z0-9_-]+/.exec(page)![0];
+      expect((await w.cinema.admit(code)).ok).toBe(true);
+      expect(out.join('\n').includes('aoxhold:')).toBe(false);          // ИИ кода не видел
+    } finally { srv.stop(true); gw.agent.close(); }
   });
 });

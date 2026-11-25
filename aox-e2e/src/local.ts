@@ -10,7 +10,7 @@ const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
 const P = { accreditor: 7100, verifier: 7200, registry: 7210, medical: 7220, rentReg: 7230, indexer: 7300, taxi: 7310, rentIdx: 7320, shop: 7400, car1: 7410, car2: 7420, rent1: 7430, rent2: 7440, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900,
-  healthReg: 7240, clinicIdx: 7330, pharmacy: 7450, clinic: 7460, healthIns: 7910 };
+  healthReg: 7240, clinicIdx: 7330, pharmacy: 7450, clinic: 7460, healthIns: 7910, eventsIdx: 7340, cinema: 7470 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
 
@@ -93,6 +93,8 @@ try {
     const wait = run('aox-verifier', ['src/cli.ts', 'accreditation-wait', '--data', join(D, 'verifier')]);
     await run('aox-accreditor', ['src/cli.ts', 'approve', '--data', join(D, 'accreditor'), '--', appId]);
     await wait;
+    // в самой сети верификатор признан аккредитором сети: паспорта его выдачи дают организациям лимит операций
+    await run('aox-chain', ['src/cli.ts', 'accredit', '--dir', CH, '--subject', VER, '--roles', 'verifier']);
     await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'indexer'), '--schema', 'examples/goods-indexer/schema.json',
       '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--chain', `${net.chain}=${net.validators.join(',')}`]);
   }
@@ -261,7 +263,31 @@ try {
   // аптека — магазин: безрецептурное с доставкой и самовывозом, рецептурное — самовывозом по рецепту
   const pharmacyData = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/pharmacy/pharmacy.json'), 'utf8'));
   await organization('pharmacy', P.pharmacy, pharmacyData.organization_claims, ['examples/pharmacy/pharmacy-service.ts'], 'аптека', ['examples/shop/publish-catalog.ts', '--catalog', 'examples/pharmacy/pharmacy.json'], pharmacyData.disclose.join(','), ['--registry', HREG]);
-  if (firstRun) await mint(join(D, 'pharmacy', 'keys.json'), 1_000_000);
+  if (firstRun) { await mint(join(D, 'pharmacy', 'keys.json'), 1_000_000); await run('aox-node', ['src/cli.ts', 'passport-bind', '--data', join(D, 'pharmacy')]); }
+
+  // ---- билеты (ADR 0016): индексатор мероприятий и кинотеатр; лимит в одни руки — по якорю паспорта реестра транспорта ----
+  log('кино: индексатор мероприятий, кинотеатр…');
+  if (firstRun) await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'events-indexer'), '--schema', 'examples/events-indexer/schema.json',
+    '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--chain', `${net.chain}=${net.validators.join(',')}`]);
+  await start('events-indexer', 'aox-indexer', ['src/cli.ts', 'serve', '--data', join(D, 'events-indexer'), '--port', String(P.eventsIdx)], 'слушает');
+  const EIX = did('events-indexer');
+  const cinemaDir = join(D, 'cinema');
+  if (firstRun) {
+    await run('aox-node', ['src/cli.ts', 'init', '--data', cinemaDir, '--public-url', url(P.cinema)]);
+    await joinChain(cinemaDir);
+    const cinemaData = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/cinema/cinema.json'), 'utf8'));
+    writeFileSync(join(cinemaDir, 'claims.json'), JSON.stringify(cinemaData.organization_claims));
+    await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', cinemaDir, '--verifier', `${VER}=${url(P.verifier)}`, '--claims', join(cinemaDir, 'claims.json')]);
+    const wait = run('aox-node', ['src/cli.ts', 'credential-wait', '--data', cinemaDir]);
+    const apps = (await run('aox-verifier', ['src/cli.ts', 'applications', '--data', join(D, 'verifier')])).trim().split('\n');
+    await run('aox-verifier', ['src/cli.ts', 'approve', '--data', join(D, 'verifier'), '--', apps.at(-1)!.split(/\s+/)[0]!]);
+    await wait;
+    await run('aox-node', ['src/cli.ts', 'passport-bind', '--data', cinemaDir]);    // выдача, регистрация и гашение билетов — по лимиту организации
+  }
+  if (firstRun) await run('aox-node', ['src/cli.ts', 'schemas', '--data', cinemaDir, '--indexer', `${EIX}=${url(P.eventsIdx)}`]);
+  // служба сама публикует сеансы при старте (время сеансов — от запуска)
+  await start('cinema', 'aox-node', ['examples/cinema/cinema-service.ts', '--data', cinemaDir, '--port', String(P.cinema), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--registry', RREG, '--indexer', EIX], 'продаёт билеты');
+  if (firstRun) await run('aox-node', ['src/cli.ts', 'register', '--data', cinemaDir, '--indexer', EIX, '--disclose', 'organization,legal_name']);
 
   // ---- шлюз для ИИ-агентов: личность человека, зона и адрес, деньги ----
   const gwDir = join(D, 'gateway');
@@ -285,7 +311,8 @@ try {
     for (const org of ['shop', 'carrier']) await mint(join(D, org, 'keys.json'), 1_000_000);
   }
   await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer), '--indexer', url(P.rentIdx), '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--rental',
-    '--indexer', url(P.clinicIdx), '--clinic', '--insurer', `${HINS}=${url(P.healthIns)}`], 'шлюз поднят');
+    '--indexer', url(P.clinicIdx), '--clinic', '--insurer', `${HINS}=${url(P.healthIns)}`,
+    '--indexer', url(P.eventsIdx), '--tickets'], 'шлюз поднят');
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
@@ -301,6 +328,7 @@ try {
       reg('rent1', 'owner', 'Прокат Phuket Wheels', P.rent1), reg('rent2', 'owner', 'Частник Сомчай', P.rent2),
       reg('health-registry', 'verifier', 'Реестр лицензий', P.healthReg), reg('clinic-indexer', 'indexer', 'Индексатор клиник', P.clinicIdx),
       reg('clinic', 'clinic', 'Клиника', P.clinic), reg('pharmacy', 'shop', 'Аптека', P.pharmacy), reg('health-insurer', 'insurer', 'Страховая ДМС', P.healthIns),
+      reg('events-indexer', 'indexer', 'Индексатор мероприятий', P.eventsIdx), reg('cinema', 'organizer', 'Кинотеатр', P.cinema),
       reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
     ] }));
   }
@@ -330,6 +358,9 @@ try {
   клиника          ${url(P.clinic)}  терапевт 3000 ₽, стоматолог 8000 ₽; неявка — 30%, бесплатная отмена за 2 ч
   страховая (ДМС)  ${url(P.healthIns)}  у вас полис: терапия и диагностика, без стоматологии, лимит 50 000 ₽, доплата 10%
   аптека           ${url(P.pharmacy)}  парацетамол без рецепта; амоксициллин и метформин — по рецепту, самовывоз
+  индексатор мероприятий ${url(P.eventsIdx)} (схема events)
+  кинотеатр        ${url(P.cinema)}  «Комедия выходного дня» через 3 ч — 450 ₽, билеты можно дарить, до 10 в одни руки;
+                   премьера через 4 ч — 1200 ₽, именные, 1 в одни руки, деньги кинотеатру сразу
   шлюз             ${url(P.gateway)}
 
 Ссылка для ИИ-агента: ${url(P.gateway)}
@@ -339,12 +370,15 @@ try {
             или «вызови такси от дома (55.760000, 37.640000) до 55.800000, 37.700000»
             или «найди скутер рядом на 2 дня»
             или «запиши к терапевту на завтра в 10, по страховке»
+            или «купи 4 билета на комедию вечером»
 
 Клиника (id — bun examples/clinic/clinic-cli.ts visits --data …):
   cd aox-node && bun examples/clinic/clinic-cli.ts checkin <id> <код со страницы подтверждений> --data ../aox-e2e/local-data/clinic
                  bun examples/clinic/clinic-cli.ts serve <id> --doctor d-ivanova --summary "…" --data ../aox-e2e/local-data/clinic
                  bun examples/clinic/clinic-cli.ts rx <id> --doctor d-ivanova --inn amoxicillin --form capsules --dose "500 mg" --quantity 1 --data …
 Аптека: bun examples/pharmacy/pharmacy-cli.ts ready <id> / hand-out <id> <код> --data ../aox-e2e/local-data/pharmacy
+Кинотеатр, контроль на входе (код — на странице подтверждений, раздел «Билеты»):
+  cd aox-node && bun examples/cinema/cinema-cli.ts admit <код> --data ../aox-e2e/local-data/cinema
 
 Арендодатель на выдаче и возврате (id — bun examples/rental/owner-cli.ts rentals --data …):
   cd aox-node && bun examples/rental/owner-cli.ts act-handover <id> --data ../aox-e2e/local-data/rent2
