@@ -242,6 +242,8 @@ Some statements are not about the deal but about a person, and the person carrie
 
 - **Transfer.** A document may be transferable up to N times, like a ticket bought for a group. It is issued to a one-time key of the holder, unrelated to the person, and the issuer registers it on the network. Only the current holder can transfer it, and only within the limit; a second transfer of the same document by the same holder is rejected, so a ticket cannot be sold twice. A **holder proof** — a fresh signature of the current holder — is shown at the entrance; the checker compares it with the holder on the network and uses the document once.
 
+- **Group key.** One text can be encrypted for many readers with a group key, which is sealed separately for each reader — for example, posts of a paid channel kept in the author's open journal. A holder proof sent over the network can name its requester, so a forwarded code is useless to anyone else.
+
 Which signatures a checker requires, whether a document is transferable and how many times are decided by the issuer, the checker or the profile, not by the core.
 
 ## 14. Security and privacy
