@@ -66,6 +66,8 @@ export class Agent {
   private own: OwnNodes | null = null;
   /** Свой список узлов: магазины и доставка, найденные без индексатора. */
   get nodes(): OwnNodes { return this.own ??= new OwnNodes(Agent.paths(this.dir).own, this.keys, this.channel, () => this.accreditors()); }
+  /** Живая картина доверия по аккредиторам человека: паспорта и их отзывы — по подписке. */
+  trust() { return this.nodes.trustFeed(); }
 
   /** Сделки: котировки, соглашения, оплата через сеть. */
   get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, this.party); }

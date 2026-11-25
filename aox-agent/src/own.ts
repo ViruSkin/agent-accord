@@ -58,7 +58,7 @@ export class OwnNodes {
   onChange(fn: (did: Did) => void): () => void { this.changeListeners.add(fn); return () => this.changeListeners.delete(fn); }
 
   /** Картина доверия: журналы доверенных аккредиторов и их верификаторов, по подписке. */
-  private async trustFeed(): Promise<TrustFeed> {
+  async trustFeed(): Promise<TrustFeed> {
     if (this.trust) return this.trust;
     const acc = this.accreditors();
     if (!Object.keys(acc).length) throw new Error('не задан ни один доверенный аккредитор: без него паспорт узла проверить нечем');
