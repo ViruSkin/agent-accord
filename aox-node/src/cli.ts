@@ -65,7 +65,7 @@ try {
     }
     case 'credential-apply': {
       const [did, url] = pair(need(o.verifier, '--verifier <did>=<url>'));
-      const s = await (await Node.open(dir)).applyCredential(did, url, json(need(o.claims, '--claims')) as Record<string, Json>, o.kind === 'vehicle' ? 'vehicle' : 'organization');
+      const s = await (await Node.open(dir)).applyCredential(did, url, json(need(o.claims, '--claims')) as Record<string, Json>, o.kind === 'vehicle' || o.kind === 'person' ? o.kind : 'organization');
       console.log(`заявка подана: ${s.application_id} (${s.status}). Дождаться решения: credential-wait`);
       break;
     }

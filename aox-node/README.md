@@ -75,6 +75,8 @@ bun run cli review <id> --role <роль> --rating 1..5 --text "…" --data data
 - [examples/shop](examples/shop/README.md) — магазин товаров для дома: каталог, котировки с резервом.
 - [examples/carrier](examples/carrier/README.md) — служба доставки: зона, тарифы, проверка адреса.
 - [examples/commerce.ts](examples/commerce.ts) — профиль `commerce/v1`: план оплаты, запечатанные части, проверки сторон.
+- [examples/rental](examples/rental/owner-service.ts) — арендодатель (прокат или частник, профиль `rental/v0`, ADR 0013):
+  парк с паспортом на каждую единицу, бронь дат, проверка прав арендатора, акты выдачи и возврата, претензия.
 - [examples/taxi](examples/taxi/car-service.ts) — машина такси (профиль `taxi/v0`, ADR 0012): присутствие у индексатора
   такси по сокету, ответы на заказы (тариф или торг), котировка со сменой водителя и паспортом машины, залог неустойки;
   `car-cli.ts` — «подал», «посадка» по коду пассажира, «высадил».

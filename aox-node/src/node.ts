@@ -86,7 +86,7 @@ export class Node {
   private saveCredential(s: CredentialState) { writeFileSync(Node.paths(this.dir).credential, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 }); }
 
   /** Подать заявку верификатору на паспорт организации (или машины — сфера такси). claims — что участник сообщает о себе. */
-  async applyCredential(verifier: Did, verifierUrl: string, claims: Record<string, Json>, kind: 'organization' | 'vehicle' = 'organization'): Promise<CredentialState> {
+  async applyCredential(verifier: Did, verifierUrl: string, claims: Record<string, Json>, kind: 'organization' | 'vehicle' | 'person' = 'organization'): Promise<CredentialState> {
     const res = await request(this.channel(verifierUrl), this.keys,
       createEnvelope(this.keys, { to: verifier, type: MT_VERIFIER_APPLY, body: { kind, claims } }), MT_VERIFIER_APPLICATION);
     const b = res.body as { id: string; status: string };
