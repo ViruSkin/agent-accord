@@ -5,7 +5,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(120_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { unseal, verifyAgreement, generateKeyPair, tariffFee, openDispute, sendEvidence, HttpChannel, createOffer, type HashId, type Did, type Json, type Envelope } from '../../aox-core/src/index.ts';
+import { RT, unseal, verifyAgreement, generateKeyPair, tariffFee, openDispute, sendEvidence, HttpChannel, createOffer, type HashId, type Did, type Json, type Envelope } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy, fundPurchase, disputeDeposit } from '../../aox-agent/examples/commerce/buy.ts';
@@ -379,4 +379,119 @@ describe('3г. отзывы и репутация', () => {
     expect(rep.arbiter_executor_share).toBe(0);         // проиграл исполнитель (магазин)
     expect(rep.by_role.arbiter!.deals).toBe(2);         // два автора — два отзыва по одному делу
   });
+});
+
+describe('3д. аккредитация арбитров', () => {
+  test('арбитры — из журнала аккредитора: у всех сторон одинаковый список', () => {
+    const accredited = w.arbiters.map(x => x.a.did).sort();
+    expect([...w.shopArbiterPolicy.arbiters].sort()).toEqual(accredited);
+    expect([...w.carrierArbiterPolicy.arbiters].sort()).toEqual(accredited);
+    expect(w.buyerArbiters.trusted.map(a => a.did).sort()).toEqual(accredited);
+  });
+
+  test('депозит в сети ниже минимума — заявка не принимается', async () => {
+    const { Arbiter } = await import('../../aox-arbiter/src/index.ts');
+    const cheap = await Arbiter.init(new URL('../.test-data/commerce/cheap-arbiter/', import.meta.url).pathname, { public_url: 'http://127.0.0.1:1', tariff: { bp: 100, min: 0, max: 1000, currency: CUR } });
+    await cheap.node.connectChain(w.chain);
+    try {
+      await w.issue(cheap.did, 1000);
+      await expect(cheap.applyForAccreditation({ accreditor: w.accreditor.did, url: w.accreditorUrl, stake: 1000, currency: CUR, name: 'дешёвый' })).rejects.toThrow(/депозит не меньше/);
+    } finally { cheap.node.party?.close(); }
+  });
+});
+
+describe('4. отказы', () => {
+  test('нет столько товара', async () => {
+    await expect(doBuy(q('paint-large'), 10_000)).rejects.toThrow(/нет варианта/);
+    expect(logs.some(l => l.includes('out_of_stock'))).toBe(true);
+  });
+  test('покупатель вне зоны доставки', async () => {
+    await expect(doBuy(q('paint-large'), 1, { zone: { lat_e6: 43_000_000, lon_e6: 131_900_000 } })).rejects.toThrow(/нет варианта/);
+  });
+  test('недоверенная сеть — стороны не соглашаются, деньги не тронуты', async () => {
+    await quiet();
+    const before = w.bal(me());
+    const r = await doBuy(q('paint-large'), 1, { chain: { ...w.chain, did: generateKeyPair().did } });
+    expect(r.ok).toBe(false);
+    expect(r.refusals!.map(x => x.reason).join()).toMatch(/доверенную сеть/);
+    expect(w.bal(me())).toBe(before);
+  });
+  test('план оплаты не по правилам профиля — отказ', async () => {
+    const r = await doBuy(q('paint-large'), 1, { policy: { confirm_ms: 1, handover_ms: 999_999_999 } });
+    expect(r.ok).toBe(false);
+    expect(r.refusals!.map(x => x.reason).join()).toMatch(/план оплаты/);
+  });
+  test('не хватает денег — соглашение есть, но оплата не блокируется', async () => {
+    // отдельный покупатель с паспортом и 1 ₽ в закрытом кошельке
+    const poor = await Agent.init(new URL('../.test-data/commerce/poor/', import.meta.url).pathname);
+    await poor.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Пётр Безденежный', birth_date: '1991-02-03' });
+    const decided = poor.awaitCredential();
+    await w.approveLast();
+    await decided;
+    for (const x of w.indexers) await poor.addIndexer(x.ix.did, x.url);
+    await poor.connectChain(w.chain);
+    try {
+      await w.mint(poor.payTo(), 100);
+      await poor.party!.wallet.waitBalance(CUR, 100);
+      await expect(buy(poor, { query: q('paint-large'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, policy, log: s => logs.push(s) }))
+        .rejects.toThrow(/недостаточно/);
+      expect(poor.deals.agreements().length).toBe(1);             // соглашение заключено, а оплаты нет
+      expect(poor.party!.wallet.balance(CUR)).toBe(100);
+    } finally { poor.disconnectChain(); }
+  });
+});
+
+describe('5. обновление каталога', () => {
+  test('магазин изменил цену — индексатор получил запись сам, квитанция пришла магазину, поиск видит новую цену', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const changed = structuredClone(w.shopData) as any;
+    const hose = (changed.listings as { product_code: string; variants: { price: { amount: number } }[] }[]).find(l => l.product_code === 'hose-garden-1-2')!;
+    hose.variants[0]!.price.amount = 77700;
+    const shopGotReceipt = new Promise(res => { const off = w.shop.node.onReceipt(r => { if (r.indexer === w.indexers[0]!.ix.did && r.accepted.length) { off(); res(r); } }); });
+    const { publishCatalog } = await import('../../aox-node/examples/shop/publish-catalog.ts');
+    expect(await publishCatalog(w.shop.node, w.indexers[0]!.ix.did, 'goods', changed)).toBe(1);
+    await shopGotReceipt;                                         // никаких «sync»: индексатор подписан на журнал магазина
+    const { hits } = await w.agent.searchEverywhere(q('text-hose'));
+    const mine = hits.filter(h => h.author === w.shop.node.did && h.indexer === w.indexers[0]!.ix.did);
+    expect(mine.map(h => ((h.record.body as { variants: { price: { amount: number } }[] }).variants[0]!.price.amount))).toEqual([77700]);
+  });
+});
+
+describe('6. отзыв паспорта', () => {
+  test('паспорт второго магазина отозван — индексатор узнаёт сразу по WebSocket, магазин пропадает из поиска', async () => {
+    const shop2 = w.shop2!.node;
+    const cred = shop2.credentialState()!.credential!;
+    const gone = new Promise<string>(res => { const off = w.indexers[0]!.ix.onRevoked((d, why) => { if (d === shop2.did) { off(); res(why); } }); });
+    await w.verifier.revoke(cred.id, 'license_revoked');
+    expect(await gone).toBe('паспорт отозван');   // пришло по WebSocket, без опроса
+    const { hits } = await w.agent.searchEverywhere(q('paint-large'));
+    expect(hits.some(h => h.author === shop2.did)).toBe(false);
+    // в публичном журнале верификатора — только номер паспорта
+    const pub = JSON.stringify(await w.verifier.log.list());
+    expect(pub).toContain(cred.id);
+    expect(pub).not.toContain(shop2.did);
+    expect((await w.verifier.log.list()).every(r => r.type === RT.credentialRevoke)).toBe(true);
+  });
+});
+
+// последним: отзыв аккредитации убирает арбитра из всех следующих сделок
+describe('7. отзыв аккредитации арбитра', () => {
+  test('за предвзятость: арбитр сразу выпадает у всех, депозит в сети изымается в пользу аккредитора', async () => {
+    const arb = w.arbiters[0]!;
+    const acc0 = w.openBal(w.accreditor.did as Did);
+    // ждём события подписки, а не проверяем по кругу
+    const out = () => !w.shopArbiterPolicy.arbiters.includes(arb.a.did) && !w.carrierArbiterPolicy.arbiters.includes(arb.a.did) && !w.buyerArbiters.trusted.some(a => a.did === arb.a.did);
+    const gone = new Promise<void>(res => { const off = w.onTrustChange(() => { if (out()) { off(); res(); } }); });
+    await w.accreditor.revoke(arb.a.did, 'предвзятые решения', new Date(), { slash: true });
+    await gone;
+    expect(w.openBal(w.accreditor.did as Did) - acc0).toBe(w.arbiterStake);   // депозит изъят операцией сети
+    // следующая покупка: дешёвого арбитра больше нет, дорогой не проходит по потолку — сделка без арбитра;
+    // страховка без арбитра невозможна (возмещение — по его решению), поэтому и без страховщика
+    w.setShopInsurance(true);
+    try {
+      const r = await doBuy(q('paint-large'), 1);
+      expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
+      expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.insurer).toBeUndefined();
+    } finally { w.setShopInsurance(false); }
+  }, 60_000);
 });

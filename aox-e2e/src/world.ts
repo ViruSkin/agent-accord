@@ -56,6 +56,9 @@ export interface World {
   /** Эмитент мира: выпускает ¤THB в закрытые кошельки (mint) и на открытые счета (issue). */
   issuer: Party;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
+  /** Выпуск на открытый счёт и открытый баланс (депозиты арбитров у аккредитора — открытые). */
+  issue(to: Did, amount: number): Promise<void>;
+  openBal(did: Did): number;
   indexers: { ix: Indexer; url: string }[];
   shop: Org; shop2: Org | null; carrier: Org;
   /** Два арбитра, которым доверяют все: конкретный выбирается жребием. */
@@ -232,7 +235,8 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const buyerArbiters: ArbiterChoice = { get trusted() { return buyerFeed.arbiters(); } };
 
   return {
-    dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, trustedChains, issuer, mint,
+    dir: o.dir, accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, trustedChains, issuer, mint, issue,
+    openBal: (did: Did) => chainNode.state.balances[did]?.[CUR] ?? 0,
     indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
     insurer: { i: insurer, url: url(insS) },
     setShopInsurance: on => { (shopArbiterPolicy as { insurance?: InsuranceChoice | null }).insurance = on ? insuranceChoice : null; },
