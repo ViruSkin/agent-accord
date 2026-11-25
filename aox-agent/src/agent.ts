@@ -112,11 +112,14 @@ export class Agent {
     const holder = (await documentHolding((await this.chainOf()).url, h.document))?.holder;
     if (!holder || !this.docKeys()[holder]) throw new Error('в сети этот документ держим не мы');
     this.documents.add([h], { transferred: true });
+    const all = this.heldBy(); all[h.document.id] = holder; writeFileSync(join(this.dir, 'document-holders.json'), JSON.stringify(all));
   }
-  /** Код владения для входа (QR): подпись текущего ключа владельца, свежая. Показывает человек. */
-  async holderCode(id: string): Promise<string> {
+  /** Каким нашим ключом держим полученные документы (выданные нам — ключом из самого документа). */
+  private heldBy(): Record<string, string> { const f = join(this.dir, 'document-holders.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Record<string, string> : {}; }
+  /** Код владения для входа (QR): свежая подпись нашего ключа, которым держим документ. Показывает человек. */
+  holderCode(id: string): string {
     const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
-    const holder = (await this.documentHolder(id)) ?? h.document.holder;
+    const holder = this.heldBy()[id] ?? h.document.holder;
     const keys = holder === this.did ? this.keys : this.keyFor(holder);
     return holderProofToQr(signHolderProof(keys, h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document)));
   }
