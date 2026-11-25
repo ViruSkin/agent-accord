@@ -49,6 +49,20 @@ describe('сеть из четырёх узлов', () => {
     expect(r.error).toContain('tag');
   });
 
+  test('передаваемый документ: передаёт только текущий владелец и не больше разрешённого', async () => {
+    const [issuer, k0, k1, k2] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
+    const tag = 'sha256:' + 'ab'.repeat(32);
+    const [ci, c0, c1] = [await connect(issuer), await connect(k0), await connect(k1)];
+    expect((await ci.send('document.register', { tag, holder: k0.did, transfers: 1 })).ok).toBe(true);
+    expect((await ci.send('document.register', { tag, holder: issuer.did, transfers: 5 })).error).toContain('уже');
+    expect((await c1.send('document.transfer', { tag, to: k1.did })).error).toContain('текущий владелец');
+    expect((await c0.send('document.transfer', { tag, to: k1.did })).ok).toBe(true);
+    expect((await c0.send('document.transfer', { tag, to: k2.did })).ok).toBe(false);      // второй раз тот же билет не продать
+    expect((await c1.send('document.transfer', { tag, to: k2.did })).error).toContain('дальше нельзя');
+    const h = await (await fetch(new URL('/holding?tag=' + encodeURIComponent(tag), nodes[0]!.url))).json() as { holder: string; hops: number };
+    expect(h.holder).toBe(k1.did);
+  });
+
   test('один узел из четырёх выключен — сеть работает; включился — догнал', async () => {
     const off = nodes[3]!; off.stop();
     peers.splice(3, 1);

@@ -344,6 +344,8 @@ export class ChainNode {
           const tags = (url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100);
           return Response.json(Object.fromEntries(tags.map(t => [t, node.state.uses?.[t] ?? null])));
         }
+        // кто держит передаваемый документ сейчас (одноразовый ключ) и сколько передач было
+        if (url.pathname === '/holding') return Response.json(node.state.holdings?.[url.searchParams.get('tag') ?? ''] ?? null);
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });
       },

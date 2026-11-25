@@ -11,6 +11,7 @@ export type TxType =
   | 'issue' | 'redeem' | 'redeem.paid' | 'clearing.settle'
   | 'transfer'
   | 'document.use'                                    // погашение документа у владельца по метке (ADR 0014)
+  | 'document.register' | 'document.transfer'         // передаваемый документ: выдача и передача (ADR 0016)
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
   | 'stake.lock' | 'stake.resolve'
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'

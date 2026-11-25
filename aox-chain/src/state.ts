@@ -137,6 +137,8 @@ export interface State {
   rate: Record<string, Record<string, true>>;
   /** Погашения документов у владельца (ADR 0014): метка → когда и кто погасил. Сеть не знает ни документа, ни владельца. */
   uses: Record<string, { at: number; by: Did }>;
+  /** Передаваемые документы (ADR 0016): метка → текущий владелец (одноразовый ключ), сколько передач было и можно. */
+  holdings?: Record<string, { holder: Did; hops: number; max: number; issuer: Did; at: number }>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
     /** Сколько денег в закрытых кошельках по валютам: вход и выход открыты, поэтому сумма известна (как «турникет»). */
     supply: Record<string, number> };
@@ -372,6 +374,28 @@ export class Machine {
           if (this.time - prev!.at < (after.ms as number)) fail('too_early', 'рано: интервал между погашениями не прошёл');
         }
         this.s.uses[tag as string] = { at: this.time, by: from };
+        return;
+      }
+      // ----- передаваемый документ (ADR 0016) -----
+      case 'document.register': {
+        // выдавший регистрирует документ сразу при выдаче: первая запись по метке побеждает, повтор — отказ
+        const { tag, holder, transfers } = b as { tag?: unknown; holder?: unknown; transfers?: unknown };
+        if (typeof tag !== 'string' || !HASH_ID_RE.test(tag) || !isDid(holder) || !Number.isSafeInteger(transfers) || (transfers as number) < 1) fail('bad_request', '{ tag, holder, transfers ≥ 1 }');
+        this.s.holdings ??= {};
+        if (this.s.holdings[tag as string]) fail('conflict', 'документ уже зарегистрирован');
+        this.s.holdings[tag as string] = { holder: holder as Did, hops: 0, max: transfers as number, issuer: from, at: this.time };
+        return;
+      }
+      case 'document.transfer': {
+        // передать может только тот, кто держит документ сейчас, и не больше разрешённого числа раз
+        const { tag, to } = b as { tag?: unknown; to?: unknown };
+        if (typeof tag !== 'string' || !HASH_ID_RE.test(tag) || !isDid(to)) fail('bad_request', '{ tag, to }');
+        const h = this.s.holdings?.[tag as string];
+        if (!h) fail('not_found', 'документ не зарегистрирован');
+        if (h!.holder !== from) fail('forbidden', 'передать может только текущий владелец');
+        if (h!.hops >= h!.max) fail('forbidden', 'передавать дальше нельзя');
+        if (to === from) fail('bad_request', 'передача самому себе');
+        this.s.holdings![tag as string] = { ...h!, holder: to as Did, hops: h!.hops + 1, at: this.time };
         return;
       }
       // ----- паспорт и лимит -----

@@ -1,5 +1,5 @@
 // Клиент сети: подписывает операции, отправляет узлу и узнаёт итог по подписке — без опроса.
-import { useTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'aox-core';
+import { useTag, holdingTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'aox-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
 import type { AccountView } from './views.ts';
@@ -28,6 +28,14 @@ export async function documentUseState(url: string, doc: UnsignedDocument): Prom
   while (used < count && m[tags[used]!]) used++;
   if (used === count) return { used, count, next: null, ready_at: Number.POSITIVE_INFINITY };
   return { used, count, next: used, ready_at: used === 0 ? 0 : m[tags[used - 1]!]!.at + doc.uses!.interval_ms };
+}
+
+/** Кто держит передаваемый документ сейчас: одноразовый ключ владельца, число передач и предел. null — не зарегистрирован. */
+export async function documentHolding(url: string, doc: UnsignedDocument): Promise<{ holder: Did; hops: number; max: number; issuer: Did; at: number } | null> {
+  const u = new URL('/holding', url); u.searchParams.set('tag', holdingTag(doc));
+  const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`узел сети: HTTP ${r.status}`);
+  return await r.json() as { holder: Did; hops: number; max: number; issuer: Did; at: number } | null;
 }
 
 /** Тело операции document.use для n-го погашения: метка и, начиная со второго, ссылка на предыдущее с интервалом. */
