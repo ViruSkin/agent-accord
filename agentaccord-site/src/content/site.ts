@@ -2,13 +2,15 @@
 import type { Lang } from '../i18n';
 
 type Card = { k?: string; h: string; p?: string; li?: string[] };
-type Phase = { h: string; st: 'done' | 'wip' | 'todo'; status: string; li: string[] };
+type Phase = { h: string; st: 'done' | 'wip' | 'todo'; status: string; li: string[]; layer?: 1 | 2 };
+/** Пример сферы (второй слой): что берёт из ядра и что задаёт сама. */
+type Sphere = { k: string; h: string; p: string; uses: string[]; adds: string[] };
 export interface SiteText {
   home: {
     title: string; badge: string; h1a: string; h1b: string; lead: string; ctaPaper: string; ctaCaps: string;
     problem: { h: string; sub: string; was: Card; now: Card };
     how: { h: string; sub: string; steps: { h: string; p: string }[] };
-    spheres: { h: string; sub: string; cards: Card[] };
+    layers: { h: string; sub: string; cards: Card[]; cta: string };
     money: { h: string; sub: string; cards: Card[] };
     ai: { h: string; sub: string; cards: Card[] };
     principles: { h: string; cards: Card[] };
@@ -17,6 +19,8 @@ export interface SiteText {
   caps: { title: string; h1: string; lead: string; groups: { h: string; sub: string; cards: Card[] }[] };
   road: { title: string; h1: string; lead: string; phases: Phase[]; note: string };
   paper: { title: string; note: string };
+  ex: { title: string; h1: string; lead: string; usesH: string; addsH: string; spheres: Sphere[]; third: { h: string; p: string; steps: string[] }; note: string };
+  layerLabel: Record<1 | 2, string>;
 }
 
 export const text: Record<Lang, SiteText> = {
@@ -32,18 +36,18 @@ export const text: Record<Lang, SiteText> = {
         was: { h: 'Platforms today', li: ['Keep everyone\'s data and decide what you see and in what order', 'Stand in the middle of every deal and take a cut', 'Lock in buyers, sellers, drivers and their reputation', 'Reviews and ratings are easy to fake and impossible to take with you'] },
         now: { h: 'Agent Accord', li: ['Each participant publishes signed records in its own journal', 'Agents talk and sign agreements directly with each other', 'Money sits in escrow and moves only on signed facts — no commissions', 'Reputation comes from real, closed deals and is computed by your own agent'] },
       },
-      how: { h: 'How it works', sub: 'One open environment; spheres plug in on top of a small core.', steps: [
-        { h: 'Publish', p: 'A shop, a car or a rental owner signs its catalogue, card or listing into its own journal. Nobody can forge it; it stays with its owner.' },
+      how: { h: 'How it works', sub: 'One open environment: a small core, and any kind of business on top of it.', steps: [
+        { h: 'Publish', p: 'A provider — a company or a private person — signs its catalogue or card into its own journal. Nobody can forge it; it stays with its owner.' },
         { h: 'Find', p: 'Indexers keep copies and answer searches with signed responses. Your agent checks every result itself — or skips indexers and uses its own list of trusted nodes.' },
-        { h: 'Verify', p: 'Passports from accredited verifiers prove a business is registered or a driver is licensed. Only the claims that are needed are disclosed.' },
-        { h: 'Agree', p: 'One side signs an offer, the others sign acceptance. Each party sees only its own part: the courier sees the address, not the order total.' },
-        { h: 'Pay and fulfil', p: 'Money is locked in shielded escrow on the Accord Network and released by signed facts — "delivered", "returned" — with deadlines as one-shot triggers.' },
+        { h: 'Verify', p: 'Passports from accredited verifiers prove a business is registered or a professional is licensed. Only the claims that are needed are disclosed.' },
+        { h: 'Agree', p: 'One side signs an offer, the others sign acceptance. Each party sees only its own part of the agreement.' },
+        { h: 'Pay and fulfil', p: 'Money is locked in shielded escrow on the Accord Network and released by signed facts of fulfilment, with deadlines as one-shot triggers.' },
         { h: 'Trust', p: 'Disputes go to an arbiter drawn by lot from those both sides accept; the loser pays. Reviews are tied to real closed deals and to a person, not to a throwaway key.' },
       ] },
-      spheres: { h: 'Working today', sub: 'Three spheres run end-to-end on the same core — in tests and as separate processes on a local network.', cards: [
-        { k: 'Commerce', h: 'Shops and delivery', li: ['Search across indexers, live quotes and reservations', 'Three-party deals: buyer, shop, courier', 'Exact address sealed for the courier only', 'Cargo insurance backed by the insurer\'s deposit', '"Delivered" counts only with the buyer\'s hand-over code'] },
-        { k: 'Taxi', h: 'Rides without a dispatcher', li: ['Cars stay "on the line" over a live socket', 'Tariff or bargaining — no hidden surge formula, no queue to game', 'Driver shift with licence and pre-shift medical check', 'Promised pickup time is an obligation with a penalty', 'Boarding confirmed by the passenger\'s code'] },
-        { k: 'Rental', h: 'Bikes and cars', li: ['Rental companies and private owners', 'Deposit in escrow, not a passport left at the counter', 'Hand-over and return acts with photos signed by both sides', 'Pay for days actually used; late days from the deposit', 'Damage claims decided by an arbiter'] },
+      layers: { h: 'Three layers', sub: 'Agent Accord is the first layer. Everything domain-specific is built on top of it — by anyone, without changing the core.', cta: 'See example spheres', cards: [
+        { k: 'Layer 1', h: 'Core — this project', li: ['Protocol: identity, journals, messages, agreements', 'The Accord Network: issuer currencies, shielded escrow', 'Passports, holder documents, reputation', 'Roles: indexer, verifier, accreditor, arbiter, insurer, gateway'] },
+        { k: 'Layer 2', h: 'Spheres', li: ['A profile of a deal: roles, facts, payment plan, checks', 'A catalogue schema for indexers', 'Formats of documents, such as a prescription', 'Built by anyone; the project publishes examples'] },
+        { k: 'Layer 3', h: 'Participants', li: ['A concrete shop, clinic, rental company or taxi', 'Built on a sphere with its own prices and rules', 'Runs its own node; no platform in between'] },
       ] },
       money: { h: 'Money: the Accord Network', sub: 'Its own network — not crypto speculation and no token. Fiat-backed currencies of accredited issuers, settled without fees.', cards: [
         { h: 'Issuer currencies', p: 'Each issuer mints ¤THB, ¤RUB and so on, fully backed by reserve attested by an accredited verifier. Issuers clear with each other the way banks do.' },
@@ -54,20 +58,20 @@ export const text: Record<Lang, SiteText> = {
       ai: { h: 'Any AI agent can join', sub: 'A gateway gives Claude, ChatGPT or any other agent one link: it gets instructions and tools; the human keeps the keys.', cards: [
         { h: 'MCP and A2A', p: 'The gateway speaks Model Context Protocol and Agent2Agent, plus plain text for agents that only read the web.' },
         { h: 'The human decides', p: 'Payments, facts and disputes need the person\'s confirmation on a private page. The AI never holds keys or the exact address.' },
-        { h: 'Codes only for the human', p: 'Meeting codes for boarding a taxi or signing a rental act are shown only to the person — an AI cannot forward them to fake a meeting.' },
+        { h: 'Codes only for the human', p: 'Meeting codes for a hand-over or for signing an act are shown only to the person — an AI cannot forward them to fake a meeting. Medical records and other documents stay with the person too.' },
       ] },
       principles: { h: 'Principles', cards: [
         { h: 'No mandatory centre', p: 'Every component except the participant itself is replaceable.' },
         { h: 'Verifiable', p: 'Everything that matters is signed and checked without trusting a third party.' },
-        { h: 'Small core', p: 'The core knows nothing about spheres; each sphere is a profile on top.' },
+        { h: 'Small core', p: 'The core knows nothing about any kind of business; spheres are profiles on top of it.' },
         { h: 'The agent represents you', p: 'Decisions are made on the participant\'s side, not by a platform.' },
         { h: 'Private by default', p: 'Only what a participant chose to make public is public.' },
         { h: 'No polling', p: 'Events arrive the moment they happen; deadlines fire exactly once. A timer-based check is a window for fraud.' },
       ] },
       end: { h: 'Open from the start', p: 'Specification, reference implementation and documentation will be published under the Agent Accord Project on GitHub.' },
     },
-    caps: { title: 'Capabilities — Agent Accord', h1: 'Capabilities', lead: 'What the reference implementation does today. Everything below runs in end-to-end tests and on a local multi-process network.', groups: [
-      { h: 'Core protocol', sub: 'Identity, records and messages shared by every sphere.', cards: [
+    caps: { title: 'Capabilities — Agent Accord', h1: 'Capabilities', lead: 'What the core — the first layer — does today. Everything below runs in end-to-end tests and on a local multi-process network.', groups: [
+      { h: 'Core protocol', sub: 'Identity, records and messages shared by every kind of deal.', cards: [
         { h: 'Identity', p: 'Ed25519 keys, did:key identifiers, canonical JSON (JCS) and SHA-256 everywhere.' },
         { h: 'Journals', p: 'Each participant keeps a hash-chained journal of signed records; subscribers receive new records instantly over WebSocket.' },
         { h: 'Envelopes', p: 'Every message is a signed envelope with recipient, expiry and replay protection; introduction by a single link.' },
@@ -76,8 +80,8 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Discovery', sub: 'Search without a gatekeeper.', cards: [
         { h: 'Schema-driven indexers', p: 'An indexer publishes the data schemas it accepts; a schema\'s id is the hash of its body, so the same schema means the same id everywhere.' },
         { h: 'Verified answers', p: 'Answers are signed; the agent re-checks every record against the query and compares indexers to spot omissions. Receipts prove an indexer knew about a record.' },
-        { h: 'Your own node list', p: 'Shops, couriers or cars you trust can be followed directly — the agent checks their passports itself and searches its local copies.' },
-        { h: 'Live presence', p: 'For taxis, availability is a live stream rather than a record: a car disappears from search the moment its connection drops.' },
+        { h: 'Your own node list', p: 'Providers you trust can be followed directly — the agent checks their passports itself and searches its local copies.' },
+        { h: 'Live presence', p: 'When availability changes every second, it is a live stream rather than a record: a provider disappears from search the moment its connection drops.' },
       ] },
       { h: 'Trust and identity', sub: 'Real people and organisations, minimal disclosure.', cards: [
         { h: 'Passports', p: 'Accredited verifiers issue passports for people, organisations and vehicles; holders disclose only selected claims. Revocations reach subscribers immediately.' },
@@ -89,7 +93,8 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Escrow plans', p: 'A small condition language — facts, deadlines, "after", "all/any/not", agreement of parties, deposits, co-signed facts — describes when each payout is released or refunded.' },
         { h: 'Meeting proof', p: 'A party\'s signature obtained in person (QR today; NFC and Bluetooth later) — optionally over an act with photos — proves the parties actually met.' },
         { h: 'Arbitration', p: 'The arbiter is drawn by lot from those all parties accept, within everyone\'s fee cap. Rulings carry hidden amounts; the losing side\'s deposit pays the fee.' },
-        { h: 'Insurance', p: 'An insurer\'s promise is backed by a deposit in the deal itself, released to the insured on an independent ruling.' },
+        { h: 'Insurance', p: 'An insurer\'s promise is backed by a deposit in the deal itself: it pays its share of a deal or compensates a loss on an independent ruling.' },
+        { h: 'Holder documents', p: 'Documents signed by several parties in order — a doctor, then a clinic — kept by the person and shown field by field. Uses are tags on the network: no double use, no use before the interval.' },
       ] },
       { h: 'Accord Network', sub: 'A purpose-built network for fiat-backed money.', cards: [
         { h: 'Consensus', p: 'Tendermint-style BFT among accredited validators; final in one block; deterministic integer state; blocks only when there is work.' },
@@ -99,18 +104,40 @@ export const text: Record<Lang, SiteText> = {
       ] },
     ] },
     road: { title: 'Roadmap — Agent Accord', h1: 'Roadmap', lead: 'Where the project stands and what comes next. Future items are plans, not dates.', note: 'The project is at concept stage: a working model with test money. Production use requires security review, real issuers and legal work in each jurisdiction.', phases: [
-      { h: 'Foundations', st: 'done', status: 'Done', li: ['Repository structure, glossary, decision records', 'Choice of the first sphere: commerce with delivery', 'Stack: TypeScript and Bun; Ed25519, did:key, SHA-256, JCS'] },
-      { h: 'Core protocol', st: 'done', status: 'Done', li: ['Signed records, journals, envelopes, live subscriptions', 'Passports, accreditation, selective disclosure, revocation', 'Quotes, offers, acceptances, sealed data', 'Indexers with schemas, receipts, verified search'] },
-      { h: 'Commerce', st: 'done', status: 'Done', li: ['Shop and courier nodes, buyer agent', 'Three-party agreements, escrow released on facts', 'Arbitration, cargo insurance, reviews and local reputation'] },
-      { h: 'Any AI agent', st: 'done', status: 'Done', li: ['Gateway with MCP and A2A; plain-text guide', 'Access only with the person\'s key; human confirmation for money and facts'] },
-      { h: 'Accord Network', st: 'done', status: 'Done', li: ['Own BFT network with issuer currencies and reserve attestation', 'Shielded wallets and shielded escrow with zero-knowledge proofs', 'Rate limits by passport, anonymous mode, closure certificates by validators'] },
-      { h: 'Taxi and rental', st: 'done', status: 'Done', li: ['Taxi: live presence, tariff or bargaining, driver shifts, pickup obligation, meeting proof', 'Bike and car rental: acts signed by both sides, deposits, overtime, no-return, arbiter', 'Reputation anchors; both spheres through the AI gateway and on the local network'] },
+      { h: 'Foundations', st: 'done', status: 'Done', layer: 1, li: ['Repository structure, glossary, decision records', 'Principles: no centre, verifiable, small core, no polling', 'Stack: TypeScript and Bun; Ed25519, did:key, SHA-256, JCS'] },
+      { h: 'Core protocol', st: 'done', status: 'Done', layer: 1, li: ['Signed records, journals, envelopes, live subscriptions', 'Passports, accreditation, selective disclosure, revocation', 'Quotes, offers, acceptances, sealed data, escrow conditions, meeting proof', 'Indexers with schemas, receipts, verified search; arbitration and insurance'] },
+      { h: 'Accord Network', st: 'done', status: 'Done', layer: 1, li: ['Own BFT network with issuer currencies and reserve attestation', 'Shielded wallets and shielded escrow with zero-knowledge proofs', 'Rate limits by passport, anonymous mode, closure certificates by validators'] },
+      { h: 'Any AI agent', st: 'done', status: 'Done', layer: 1, li: ['Gateway with MCP and A2A; plain-text guide', 'Access only with the person\'s key; human confirmation for money and facts'] },
+      { h: 'Holder documents', st: 'done', status: 'Done', layer: 1, li: ['Documents signed by several parties in order, selective disclosure', 'Use tags on the network: no double use, order and interval enforced'] },
+      { h: 'Example spheres', st: 'done', status: 'Done', layer: 2, li: ['Commerce with delivery or pickup; a pharmacy selling by prescription', 'Taxi; bike and car rental; clinic visits paid by the patient or an insurer', 'Each through the AI gateway and on the local network — no domain code in the core'] },
       { h: 'Clean-up and open source', st: 'wip', status: 'Now', li: ['Rename and tidy the code and documents under Agent Accord', 'Publish the specification and reference implementation on GitHub', 'This website and the WhitePaper'] },
-      { h: 'Demonstration world', st: 'todo', status: 'Next', li: ['Rebuild the generated world on the Accord Network: shops, couriers, taxis, rentals', 'Observer ("god mode") to watch the whole economy live'] },
+      { h: 'Demonstration world', st: 'todo', status: 'Next', li: ['Rebuild the generated world on the Accord Network from the example spheres', 'Observer ("god mode") to watch the whole economy live'] },
       { h: 'Review and hardening', st: 'todo', status: 'Planned', li: ['Public specification draft and call for review', 'Security review of cryptography and the network', 'Multi-validator network run by accredited organisations'] },
-      { h: 'Beyond', st: 'todo', status: 'Planned', li: ['Meeting proof over NFC and Bluetooth; QR images', 'New spheres, such as digital work with data released atomically on payment', 'A pilot with real participants in one city, together with a real issuer'] },
+      { h: 'Beyond', st: 'todo', status: 'Planned', li: ['Transferable rights: documents that pass from one holder to another', 'Meeting proof over NFC and Bluetooth; QR images', 'A pilot with real participants in one city, together with a real issuer'] },
     ] },
     paper: { title: 'WhitePaper — Agent Accord', note: 'Draft 0.1 · November 2026. The Markdown source lives in the site repository.' },
+    layerLabel: { 1: 'Layer 1 · core', 2: 'Layer 2 · example spheres' },
+    ex: { title: 'Examples — Agent Accord', h1: 'Example spheres', lead: 'Agent Accord is a core. These are examples of the second layer — kinds of business built on top of it without changing a line of the core. Each runs end-to-end in tests, through the AI gateway and on a local network. Anyone can build their own sphere the same way.',
+      usesH: 'Takes from the core', addsH: 'Defines itself',
+      spheres: [
+        { k: 'Commerce', h: 'Shops with delivery or pickup', p: 'A buyer\'s agent finds goods across indexers, gets live quotes and pays into escrow; a courier delivers, or the buyer collects at the counter.',
+          uses: ['Indexers with schemas, verified search', 'Sealed parts: the courier sees the address, not the goods', 'Escrow released by facts; meeting proof at hand-over', 'Arbiter drawn by lot; insurer\'s deposit in the deal'],
+          adds: ['A catalogue schema: variants, packaging, stock by location', 'Roles buyer, shop, courier; facts picked, handed over, delivered, collected', 'Weighed goods paid by the actual weight'] },
+        { k: 'Pharmacy', h: 'A shop that sells by prescription', p: 'Over-the-counter drugs like any shop; prescription drugs only against a prescription that the pharmacy redeems on the network at the counter.',
+          uses: ['Holder documents with selective disclosure', 'Use tags: no second pharmacy, no refill before the interval', 'Passports and live revocation of a doctor\'s licence'],
+          adds: ['A listing that requires a document of a given kind', 'The rule "a licensed doctor signs, the clinic signs on top"'] },
+        { k: 'Clinic', h: 'Visits and a medical record', p: 'Booking a doctor at a time; the clinic\'s own rules for no-shows and cancellations; payment by the patient or by an insurer with a guarantee and a yearly limit.',
+          uses: ['Escrow with deadlines as one-shot triggers', 'Meeting proof at the reception', 'Holder documents: medical record, prescriptions, insurance policy', 'Insurer\'s share as a deposit in the deal'],
+          adds: ['The clinic\'s rules in its quote: no-show fee, penalty, free cancellation', 'A medical record format as the clinic\'s schema', 'The insurer\'s rules: coverage, exclusions, limit, co-payment'] },
+        { k: 'Taxi', h: 'Rides without a dispatcher', p: 'Cars stay online over a live connection; the passenger chooses by tariff or bargaining; the promised pickup time is an obligation.',
+          uses: ['Live presence instead of records', 'Passports of drivers and vehicles; reputation anchors', 'Meeting proof at boarding; arbiter after the ride'],
+          adds: ['A driver\'s shift with a licence and a medical check', 'Tariff, bargaining and the pickup obligation'] },
+        { k: 'Rental', h: 'Bikes and cars', p: 'Rental companies and private owners; a deposit in escrow instead of a passport at the counter; acts with photos signed by both sides.',
+          uses: ['Deposits and payouts from a deposit', 'Meeting proof over an act with photos', 'Mandatory arbiter for damage claims'],
+          adds: ['A vehicle passport with its keeper', 'Pay for the days actually used; late days from the deposit'] },
+      ],
+      third: { h: 'The third layer: your shop or clinic', p: 'A concrete participant takes a sphere and runs its own node with its own prices and rules:', steps: ['get a passport from an accredited verifier (a registry, a licensing body)', 'run a node on the sphere\'s framework and connect it to the Accord Network', 'publish the catalogue to indexers — or just give clients a link', 'set your own rules: prices, deadlines, fees, which arbiters and insurers you accept'] },
+      note: 'Spheres are examples, not part of the protocol. Formats that belong to a domain — product categories, a medical record, a prescription — are described by the participants who use them.' },
   },
   ru: {
     home: {
@@ -124,18 +151,18 @@ export const text: Record<Lang, SiteText> = {
         was: { h: 'Платформы сегодня', li: ['Держат данные всех у себя и решают, что и в каком порядке показать', 'Стоят посередине каждой сделки и берут долю', 'Привязывают покупателей, продавцов, водителей и их репутацию', 'Отзывы легко подделать и нельзя забрать с собой'] },
         now: { h: 'Agent Accord', li: ['Каждый участник публикует подписанные записи в своём журнале', 'Агенты общаются и подписывают соглашения напрямую', 'Деньги лежат в эскроу и двигаются только по подписанным фактам — без комиссий', 'Репутация складывается из настоящих закрытых сделок и считается вашим агентом'] },
       },
-      how: { h: 'Как это работает', sub: 'Одна открытая среда; сферы подключаются поверх небольшого ядра.', steps: [
-        { h: 'Публикация', p: 'Магазин, машина или арендодатель подписывают каталог, карточку или объявление в своём журнале. Подделать нельзя, хранится у владельца.' },
+      how: { h: 'Как это работает', sub: 'Одна открытая среда: небольшое ядро и любые виды дел поверх него.', steps: [
+        { h: 'Публикация', p: 'Поставщик — компания или частник — подписывает каталог или карточку в своём журнале. Подделать нельзя, хранится у владельца.' },
         { h: 'Поиск', p: 'Индексаторы держат копии и отвечают подписанными ответами. Агент сам проверяет каждую находку — или обходится без индексаторов, по своему списку узлов.' },
-        { h: 'Проверка', p: 'Паспорта от аккредитованных верификаторов доказывают, что компания зарегистрирована, а у водителя есть права. Раскрывается только нужное.' },
-        { h: 'Соглашение', p: 'Одна сторона подписывает предложение, остальные — согласие. Каждая видит только свою часть: курьер видит адрес, но не сумму заказа.' },
-        { h: 'Оплата и исполнение', p: 'Деньги блокируются в закрытом эскроу сети Accord и выплачиваются по подписанным фактам — «доставлено», «возвращено»; сроки — разовые триггеры.' },
+        { h: 'Проверка', p: 'Паспорта от аккредитованных верификаторов доказывают, что компания зарегистрирована, а у специалиста есть лицензия. Раскрывается только нужное.' },
+        { h: 'Соглашение', p: 'Одна сторона подписывает предложение, остальные — согласие. Каждая сторона видит только свою часть соглашения.' },
+        { h: 'Оплата и исполнение', p: 'Деньги блокируются в закрытом эскроу сети Accord и выплачиваются по подписанным фактам исполнения; сроки — разовые триггеры.' },
         { h: 'Доверие', p: 'Спор решает арбитр, выбранный жребием из тех, кого принимают обе стороны; платит проигравший. Отзывы привязаны к настоящим сделкам и к человеку, а не к одноразовому ключу.' },
       ] },
-      spheres: { h: 'Работает уже сейчас', sub: 'Три сферы проходят от начала до конца на одном ядре — в тестах и отдельными процессами в локальной сети.', cards: [
-        { k: 'Торговля', h: 'Магазины и доставка', li: ['Поиск у индексаторов, живые котировки и резерв', 'Сделка на троих: покупатель, магазин, курьер', 'Точный адрес запечатан только для курьера', 'Страховка груза — депозитом страховщика', '«Доставлено» засчитывается только с кодом покупателя'] },
-        { k: 'Такси', h: 'Поездки без диспетчера', li: ['Машины «на линии» по живому соединению', 'Тариф или торг — без скрытой формулы спроса и без очереди, которую можно обмануть', 'Смена водителя с правами и предсменным медосмотром', 'Обещанное время подачи — обязательство с неустойкой', 'Посадка подтверждается кодом пассажира'] },
-        { k: 'Аренда', h: 'Байки и машины', li: ['Прокаты и частники', 'Залог в эскроу, а не паспорт на стойке', 'Акты выдачи и возврата с фото, подписанные обеими сторонами', 'Плата за фактические дни, опоздание — из залога', 'Претензии о повреждениях решает арбитр'] },
+      layers: { h: 'Три слоя', sub: 'Agent Accord — первый слой. Всё предметное строится поверх него — кем угодно и без изменений ядра.', cta: 'Примеры сфер', cards: [
+        { k: 'Слой 1', h: 'Ядро — этот проект', li: ['Протокол: личность, журналы, сообщения, соглашения', 'Сеть Accord: валюты эмитентов, закрытое эскроу', 'Паспорта, документы у владельца, репутация', 'Роли: индексатор, верификатор, аккредитор, арбитр, страховщик, шлюз'] },
+        { k: 'Слой 2', h: 'Сферы', li: ['Профиль сделки: роли, факты, план оплаты, проверки', 'Схема каталога для индексаторов', 'Форматы документов — например, рецепта', 'Делает кто угодно; проект публикует примеры'] },
+        { k: 'Слой 3', h: 'Участники', li: ['Конкретный магазин, клиника, прокат или такси', 'На основе сферы, со своими ценами и правилами', 'Свой узел, без платформы посередине'] },
       ] },
       money: { h: 'Деньги: сеть Accord', sub: 'Своя сеть — не криптоспекуляции и без токена. Валюты аккредитованных эмитентов с полным резервом, расчёт без комиссий.', cards: [
         { h: 'Валюты эмитентов', p: 'Каждый эмитент выпускает ¤THB, ¤RUB и другие с полным резервом, который подтверждает аккредитованный верификатор. Эмитенты рассчитываются между собой, как банки.' },
@@ -146,20 +173,20 @@ export const text: Record<Lang, SiteText> = {
       ai: { h: 'Подключится любой ИИ-агент', sub: 'Шлюз даёт Claude, ChatGPT или любому другому агенту одну ссылку: инструкцию и инструменты. Ключи остаются у человека.', cards: [
         { h: 'MCP и A2A', p: 'Шлюз говорит на Model Context Protocol и Agent2Agent, а для агентов, которые только читают веб, — обычным текстом.' },
         { h: 'Решает человек', p: 'Оплата, факты и споры — только с подтверждения человека на его личной странице. У ИИ нет ни ключей, ни точного адреса.' },
-        { h: 'Коды — только человеку', p: 'Коды встречи для посадки в такси или подписи акта аренды видит только человек: ИИ не может переслать их и подделать встречу.' },
+        { h: 'Коды — только человеку', p: 'Коды встречи для передачи или подписи акта видит только человек: ИИ не может переслать их и подделать встречу. Медкарта и другие документы тоже остаются у человека.' },
       ] },
       principles: { h: 'Принципы', cards: [
         { h: 'Нет обязательного центра', p: 'Заменяем любой компонент, кроме самого участника.' },
         { h: 'Проверяемость', p: 'Всё значимое подписано и проверяется без доверия третьей стороне.' },
-        { h: 'Маленькое ядро', p: 'Ядро ничего не знает про сферы; каждая сфера — профиль поверх.' },
+        { h: 'Маленькое ядро', p: 'Ядро ничего не знает о видах дел; сферы — профили поверх него.' },
         { h: 'Агент — ваш представитель', p: 'Решения принимаются на стороне участника, а не платформой.' },
         { h: 'Приватность по умолчанию', p: 'Публично только то, что участник сам сделал публичным.' },
         { h: 'Без опроса', p: 'События приходят в момент события, сроки срабатывают ровно один раз. Проверка по таймеру — окно для мошенника.' },
       ] },
       end: { h: 'Открыто с самого начала', p: 'Спецификация, эталонная реализация и документация будут опубликованы в Agent Accord Project на GitHub.' },
     },
-    caps: { title: 'Возможности — Agent Accord', h1: 'Возможности', lead: 'Что эталонная реализация умеет уже сейчас. Всё ниже проходит сквозные тесты и работает в локальной сети отдельными процессами.', groups: [
-      { h: 'Ядро протокола', sub: 'Идентичность, записи и сообщения — общие для всех сфер.', cards: [
+    caps: { title: 'Возможности — Agent Accord', h1: 'Возможности', lead: 'Что умеет ядро — первый слой — уже сейчас. Всё ниже проходит сквозные тесты и работает в локальной сети отдельными процессами.', groups: [
+      { h: 'Ядро протокола', sub: 'Идентичность, записи и сообщения — общие для любых сделок.', cards: [
         { h: 'Идентичность', p: 'Ключи Ed25519, идентификаторы did:key, канонический JSON (JCS) и SHA-256 везде.' },
         { h: 'Журналы', p: 'У каждого участника — цепочка подписанных записей; подписчики получают новые записи сразу по WebSocket.' },
         { h: 'Конверты', p: 'Каждое сообщение — подписанный конверт с адресатом, сроком и защитой от повтора; знакомство по одной ссылке.' },
@@ -168,8 +195,8 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Поиск', sub: 'Поиск без привратника.', cards: [
         { h: 'Индексаторы со схемами', p: 'Индексатор публикует схемы данных; id схемы — хеш её тела, поэтому одна схема везде имеет один id.' },
         { h: 'Проверенные ответы', p: 'Ответы подписаны; агент заново сверяет каждую запись с запросом и сравнивает индексаторы, чтобы заметить пропуски. Квитанция доказывает, что индексатор знал о записи.' },
-        { h: 'Свой список узлов', p: 'Магазины, курьеров или машины, которым вы доверяете, агент читает напрямую — сам проверяет их паспорта и ищет по своим копиям.' },
-        { h: 'Живое присутствие', p: 'В такси доступность — живой поток, а не запись: машина пропадает из поиска в момент, когда рвётся соединение.' },
+        { h: 'Свой список узлов', p: 'Поставщиков, которым вы доверяете, агент читает напрямую — сам проверяет их паспорта и ищет по своим копиям.' },
+        { h: 'Живое присутствие', p: 'Когда доступность меняется каждую секунду, это живой поток, а не запись: поставщик пропадает из поиска в момент, когда рвётся соединение.' },
       ] },
       { h: 'Доверие и личность', sub: 'Настоящие люди и организации, минимум раскрытия.', cards: [
         { h: 'Паспорта', p: 'Аккредитованные верификаторы выдают паспорта людям, организациям и машинам; владелец раскрывает только выбранные утверждения. Отзыв доходит до подписчиков сразу.' },
@@ -181,7 +208,8 @@ export const text: Record<Lang, SiteText> = {
         { h: 'План эскроу', p: 'Небольшой язык условий — факты, сроки, «после», «все/любое/не», согласие сторон, залоги, факты с подписью второй стороны — описывает, когда выплата освобождается или возвращается.' },
         { h: 'Подтверждение встречи', p: 'Подпись стороны, полученная лично (сейчас QR, позже NFC и Bluetooth), — в том числе над актом с фото — доказывает, что стороны действительно встретились.' },
         { h: 'Арбитраж', p: 'Арбитр — жребием из тех, кого принимают все стороны, в пределах потолков их платы. Суммы решения скрыты; плату арбитру платит залог проигравшего.' },
-        { h: 'Страховка', p: 'Обещание страховщика обеспечено депозитом в самой сделке и выплачивается застрахованному по решению независимой стороны.' },
+        { h: 'Страховка', p: 'Обещание страховщика обеспечено депозитом в самой сделке: он платит свою долю сделки или возмещает ущерб по решению независимой стороны.' },
+        { h: 'Документы у владельца', p: 'Документы с подписями нескольких сторон по порядку — врача, потом клиники; хранятся у человека и показываются по полям. Использование — метки в сети: без повторов и не раньше интервала.' },
       ] },
       { h: 'Сеть Accord', sub: 'Сеть, сделанная под деньги с полным резервом.', cards: [
         { h: 'Согласие узлов', p: 'BFT в духе Tendermint среди аккредитованных валидаторов; окончательность за один блок; детерминированное состояние на целых числах; блоки — только по работе.' },
@@ -191,17 +219,39 @@ export const text: Record<Lang, SiteText> = {
       ] },
     ] },
     road: { title: 'Дорожная карта — Agent Accord', h1: 'Дорожная карта', lead: 'Где проект сейчас и что дальше. Будущие пункты — планы, а не сроки.', note: 'Проект на стадии концепта: работающая модель с тестовыми деньгами. Для настоящего применения нужны проверка безопасности, настоящие эмитенты и правовая работа в каждой стране.', phases: [
-      { h: 'Основа', st: 'done', status: 'Сделано', li: ['Структура репозиториев, глоссарий, записи решений', 'Первая сфера — торговля с доставкой', 'Стек: TypeScript и Bun; Ed25519, did:key, SHA-256, JCS'] },
-      { h: 'Ядро протокола', st: 'done', status: 'Сделано', li: ['Подписанные записи, журналы, конверты, живые подписки', 'Паспорта, аккредитация, выборочное раскрытие, отзыв', 'Котировки, предложения, согласия, запечатанные данные', 'Индексаторы со схемами, квитанции, проверенный поиск'] },
-      { h: 'Торговля', st: 'done', status: 'Сделано', li: ['Узлы магазина и курьера, агент покупателя', 'Соглашения на троих, эскроу по фактам', 'Арбитраж, страховка груза, отзывы и локальная репутация'] },
-      { h: 'Любой ИИ-агент', st: 'done', status: 'Сделано', li: ['Шлюз с MCP и A2A; инструкция обычным текстом', 'Доступ только по ключу человека; деньги и факты — с его подтверждения'] },
-      { h: 'Сеть Accord', st: 'done', status: 'Сделано', li: ['Своя BFT-сеть с валютами эмитентов и подтверждением резерва', 'Закрытые кошельки и закрытое эскроу на доказательствах с нулевым разглашением', 'Лимиты по паспорту, анонимный режим, справки о закрытии от валидаторов'] },
-      { h: 'Такси и аренда', st: 'done', status: 'Сделано', li: ['Такси: живое присутствие, тариф или торг, смены водителей, обязательство подачи, подтверждение встречи', 'Аренда байков и машин: акты с подписью обеих сторон, залоги, доплата, невозврат, арбитр', 'Якоря репутации; обе сферы — через ИИ-шлюз и в локальной сети'] },
+      { h: 'Основа', st: 'done', status: 'Сделано', layer: 1, li: ['Структура репозиториев, глоссарий, записи решений', 'Принципы: без центра, проверяемость, маленькое ядро, без опроса', 'Стек: TypeScript и Bun; Ed25519, did:key, SHA-256, JCS'] },
+      { h: 'Ядро протокола', st: 'done', status: 'Сделано', layer: 1, li: ['Подписанные записи, журналы, конверты, живые подписки', 'Паспорта, аккредитация, выборочное раскрытие, отзыв', 'Котировки, предложения, согласия, запечатанные данные, условия эскроу, подтверждение встречи', 'Индексаторы со схемами, квитанции, проверенный поиск; арбитраж и страховка'] },
+      { h: 'Сеть Accord', st: 'done', status: 'Сделано', layer: 1, li: ['Своя BFT-сеть с валютами эмитентов и подтверждением резерва', 'Закрытые кошельки и закрытое эскроу на доказательствах с нулевым разглашением', 'Лимиты по паспорту, анонимный режим, справки о закрытии от валидаторов'] },
+      { h: 'Любой ИИ-агент', st: 'done', status: 'Сделано', layer: 1, li: ['Шлюз с MCP и A2A; инструкция обычным текстом', 'Доступ только по ключу человека; деньги и факты — с его подтверждения'] },
+      { h: 'Документы у владельца', st: 'done', status: 'Сделано', layer: 1, li: ['Документы с подписями нескольких сторон по порядку, выборочное раскрытие', 'Метки погашения в сети: без повторов, по порядку и с интервалом'] },
+      { h: 'Примеры сфер', st: 'done', status: 'Сделано', layer: 2, li: ['Торговля с доставкой или самовывозом; аптека с продажей по рецепту', 'Такси; аренда байков и машин; приём в клинике за свой счёт или по страховке', 'Каждая — через ИИ-шлюз и в локальной сети, без предметного кода в ядре'] },
       { h: 'Чистка и открытый код', st: 'wip', status: 'Сейчас', li: ['Переименовать и привести в порядок код и документы под Agent Accord', 'Опубликовать спецификацию и эталонную реализацию на GitHub', 'Этот сайт и WhitePaper'] },
-      { h: 'Мир для демонстрации', st: 'todo', status: 'Дальше', li: ['Пересобрать сгенерированный мир на сети Accord: магазины, курьеры, такси, прокаты', 'Наблюдатель («режим бога») — смотреть на всю экономику вживую'] },
+      { h: 'Мир для демонстрации', st: 'todo', status: 'Дальше', li: ['Пересобрать сгенерированный мир на сети Accord из примеров сфер', 'Наблюдатель («режим бога») — смотреть на всю экономику вживую'] },
       { h: 'Проверка и укрепление', st: 'todo', status: 'В планах', li: ['Публичный черновик спецификации и приглашение к ревью', 'Проверка безопасности криптографии и сети', 'Сеть из многих валидаторов — аккредитованных организаций'] },
-      { h: 'Дальше', st: 'todo', status: 'В планах', li: ['Подтверждение встречи по NFC и Bluetooth; картинка QR', 'Новые сферы — например, цифровая работа, где данные открываются ровно при оплате', 'Пилот с настоящими участниками в одном городе вместе с настоящим эмитентом'] },
+      { h: 'Дальше', st: 'todo', status: 'В планах', li: ['Передаваемые права: документы, которые переходят от одного владельца к другому', 'Подтверждение встречи по NFC и Bluetooth; картинка QR', 'Пилот с настоящими участниками в одном городе вместе с настоящим эмитентом'] },
     ] },
     paper: { title: 'WhitePaper — Agent Accord', note: 'Черновик 0.1 · ноябрь 2026. Исходник в Markdown лежит в репозитории сайта.' },
+    layerLabel: { 1: 'Слой 1 · ядро', 2: 'Слой 2 · примеры сфер' },
+    ex: { title: 'Примеры — Agent Accord', h1: 'Примеры сфер', lead: 'Agent Accord — это ядро. Здесь — примеры второго слоя: виды дел, построенные поверх ядра без единой строчки изменений в нём. Каждый проходит сквозные тесты, работает через ИИ-шлюз и в локальной сети. Так же любой может сделать свою сферу.',
+      usesH: 'Берёт из ядра', addsH: 'Задаёт сама',
+      spheres: [
+        { k: 'Торговля', h: 'Магазины с доставкой или самовывозом', p: 'Агент покупателя ищет товар у индексаторов, получает живые котировки и платит в эскроу; курьер доставляет, или покупатель забирает сам у прилавка.',
+          uses: ['Индексаторы со схемами, проверенный поиск', 'Запечатанные части: курьер видит адрес, а не товар', 'Эскроу по фактам; подтверждение встречи при передаче', 'Арбитр по жребию; депозит страховщика в сделке'],
+          adds: ['Схему каталога: варианты, упаковка, наличие по точкам', 'Роли покупатель, магазин, курьер; факты «собрано», «передано», «доставлено», «выдано»', 'Весовой товар — по фактическому весу'] },
+        { k: 'Аптека', h: 'Магазин с продажей по рецепту', p: 'Безрецептурное — как в любом магазине; рецептурное — только по рецепту, который аптека гасит в сети у прилавка.',
+          uses: ['Документы у владельца с выборочным раскрытием', 'Метки погашения: ни во второй аптеке, ни раньше срока', 'Паспорта и мгновенный отзыв лицензии врача'],
+          adds: ['Позицию, которая требует документ нужного вида', 'Правило «подписал врач с лицензией, поверх — клиника»'] },
+        { k: 'Клиника', h: 'Приём и медкарта', p: 'Запись к врачу на время; правила клиники о неявке и отмене; платит пациент или страховая — по гарантии и в пределах годового лимита.',
+          uses: ['Эскроу со сроками — разовыми триггерами', 'Подтверждение встречи на ресепшене', 'Документы у владельца: медкарта, рецепты, полис', 'Доля страховой — депозитом в сделке'],
+          adds: ['Правила клиники в котировке: плата за неявку, неустойка, бесплатная отмена', 'Формат медкарты — схему клиники', 'Правила страховой: что покрывает, исключения, лимит, доплата'] },
+        { k: 'Такси', h: 'Поездки без диспетчера', p: 'Машины на линии по живому соединению; пассажир выбирает по тарифу или торгом; обещанное время подачи — обязательство.',
+          uses: ['Живое присутствие вместо записей', 'Паспорта водителей и машин; якоря репутации', 'Подтверждение встречи при посадке; арбитр после поездки'],
+          adds: ['Смену водителя с правами и медосмотром', 'Тариф, торг и обязательство подачи'] },
+        { k: 'Аренда', h: 'Байки и машины', p: 'Прокаты и частники; залог в эскроу вместо паспорта на стойке; акты с фото, подписанные обеими сторонами.',
+          uses: ['Залоги и выплаты из залога', 'Подтверждение встречи над актом с фото', 'Обязательный арбитр для претензий о повреждениях'],
+          adds: ['Паспорт единицы транспорта с владельцем', 'Плату за фактические дни; опоздание — из залога'] },
+      ],
+      third: { h: 'Третий слой: ваш магазин или клиника', p: 'Конкретный участник берёт сферу и поднимает свой узел со своими ценами и правилами:', steps: ['получить паспорт у аккредитованного верификатора (реестр, лицензирующий орган)', 'поднять узел на фреймворке сферы и подключить его к сети Accord', 'опубликовать каталог у индексаторов — или просто дать клиентам ссылку', 'задать свои правила: цены, сроки, плату, каких арбитров и страховщиков принимаете'] },
+      note: 'Сферы — примеры, а не часть протокола. Предметные форматы — категории товаров, медкарта, рецепт — описывают сами участники, которые ими пользуются.' },
   },
 };

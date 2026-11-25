@@ -30,7 +30,15 @@ const h = text[lang].home;
     <div class="grid gap-4">{h.how.steps.map((s, i) => <div class="card flex items-start gap-4 p-5"><span class="grid size-9 shrink-0 place-items-center rounded-xl bg-indigo-50 font-bold text-accent">{i + 1}</span><div><h3 class="mb-1 text-lg font-semibold">{s.h}</h3><p class="text-[15.5px] text-slate-600">{s.p}</p></div></div>)}</div>
   </div></section>
 
-  {[h.spheres, h.money, h.ai].map(g => (
+  <section class="block-sec"><div class="wrap">
+    <h2 class="h2">{h.layers.h}</h2><p class="sub">{h.layers.sub}</p>
+    <div class="grid gap-5 md:grid-cols-3">{h.layers.cards.map((c, i) => (
+      <div class:list={['card', i === 0 && 'border-indigo-300 ring-1 ring-indigo-200']}><div class="mb-1.5 text-xs font-semibold uppercase tracking-wider text-accent">{c.k}</div><h3>{c.h}</h3><ul>{c.li?.map(x => <li>{x}</li>)}</ul></div>
+    ))}</div>
+    <div class="mt-8"><a class="btn btn-ghost" href={href(lang, 'examples')}>{h.layers.cta} →</a></div>
+  </div></section>
+
+  {[h.money, h.ai].map(g => (
     <section class="block-sec"><div class="wrap">
       <h2 class="h2">{g.h}</h2><p class="sub">{g.sub}</p>
       <div class="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{g.cards.map(c => (

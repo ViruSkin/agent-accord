@@ -18,7 +18,7 @@ Agent Accord is a protocol that lets agents meet on neutral ground:
 - money is held in shielded escrow on a purpose-built network — the Accord Network — and is released only by signed facts of fulfilment;
 - disputes go to an arbiter drawn by lot; reputation is computed by each agent from reviews tied to real, closed deals.
 
-The core knows nothing about particular spheres. Commerce with delivery, taxi rides, and bike and car rental already run on the same core as *profiles* on top of it.
+This paper describes the first layer — the core: protocol, network, money and roles. The core knows nothing about particular kinds of business. Spheres such as shops, taxis, rentals or clinics are a second layer built on top of it as *profiles*; concrete shops and clinics are a third layer. Examples of spheres are described separately, on the project's Examples page.
 
 ## 1. The problem
 
@@ -49,19 +49,29 @@ AI agents make this worse if they inherit the platforms. They make it fixable if
 
 1. **No mandatory centre.** Every component except the participant itself can be replaced.
 2. **Verifiable.** Everything that matters is signed and can be checked without trusting a third party.
-3. **Small core.** The core contains only what every sphere needs; spheres are profiles on top.
+3. **Small core.** The core contains only what every kind of deal needs; everything domain-specific lives above it.
 4. **The agent represents the participant.** Decisions are made on the participant's side.
 5. **Private by default.** Only what a participant chose to publish is public. In a deal, each party sees only its own part.
 6. **No polling.** Events are delivered the moment they happen over persistent connections. Contract deadlines fire as one-shot triggers. A periodic check is a window that a fraudster will use.
+
+### Three layers
+
+| Layer | What it is | Who builds it |
+|---|---|---|
+| **1. Core** | Protocol, the Accord Network and its money, documents and passports, the roles listed below | The Agent Accord Project — this paper |
+| **2. Spheres** | A *profile* of a deal (roles, facts, payment plan, checks), a catalogue schema for indexers, document formats | Anyone, without changing the core. The project publishes examples |
+| **3. Participants** | A concrete shop, clinic, rental company or taxi, built on a sphere | The organisations themselves |
+
+Formats that belong to a domain — product categories, a medical record, a prescription — are never part of the core. They are described by schemas of the participants who use them.
 
 ## 3. Participants
 
 | Role | Who | What it does |
 |---|---|---|
 | **Agent** | AI acting for a person | Searches, verifies, negotiates, signs, pays on the person's behalf |
-| **Node** | Program of an organisation or private provider | Publishes its journal, answers quotes, signs agreements, reports facts (a shop, courier, car, rental owner) |
+| **Node** | Program of an organisation or private provider | Publishes its journal, answers quotes, signs agreements, reports facts (any provider: a shop, a clinic, a car) |
 | **Indexer** | Search service | Keeps copies of public records, answers searches with signed responses |
-| **Verifier** | Registry, notary, medical post… | Issues passports: person, organisation or vehicle |
+| **Verifier** | Registry, notary, medical post… | Issues passports: person, organisation or vehicle; issues licences that make documents trusted |
 | **Accreditor** | Root of trust (e.g. a state body) | Accredits verifiers and arbiters; holds sphere keys for reputation anchors |
 | **Arbiter** | Accredited dispute resolver | Rules on disputes; its ruling releases money |
 | **Insurer** | Organisation taking on a risk | Backs its promise with a deposit in the deal |
@@ -93,7 +103,7 @@ An answer is signed by the indexer and bound to the hash of the query. The agent
 It also compares indexers with the same schema: a record shown by one and missing from another is a signal. A **receipt** — the indexer's signed statement that it has read a journal up to a given record — lets a seller prove an indexer knew about its offer.
 
 ### Your own list of nodes
-An indexer is helpful, not required. A person can add the shops, couriers or cars they trust directly. The agent then:
+An indexer is helpful, not required. A person can add the providers they trust directly. The agent then:
 
 - requests each node's passport and checks it against its own trusted accreditors;
 - follows the node's journal and the journals of the accreditors and verifiers;
@@ -119,15 +129,9 @@ A deal goes through four steps:
 3. **Acceptance.** Each party checks the offer against its own quote and its own rules, then signs.
 4. **Agreement.** The offer together with all acceptances is the agreement.
 
-The **payment plan** contains no amounts at all — only roles, conditions and which role funds which payout. Amounts live in shielded escrow lines; each recipient checks its own line before acting. A shop does not hand over goods until its line matches its quote.
+The **payment plan** contains no amounts at all — only roles, conditions and which role funds which payout. Amounts live in shielded escrow lines; each recipient checks its own line before acting. A provider does not deliver until its line matches its quote.
 
-A **profile** defines, for one sphere, the roles, facts, plan and checks:
-
-- `commerce/v1`;
-- `taxi/v0`;
-- `rental/v0`.
-
-Every party computes the plan from the profile and refuses anything else.
+A **profile** — part of the second layer — defines the roles, facts, payment plan and checks for one kind of deal. Every party computes the plan from the profile and refuses anything else. The core only checks signatures, conditions and money; it does not know what the deal is about.
 
 ## 8. The Accord Network
 
@@ -176,19 +180,11 @@ A **fact** is a statement signed by a role in the deal: "handed over", "delivere
 The network evaluates conditions at the block where they become true. Deadlines are one-shot triggers.
 
 ### Meeting proof
-Many frauds hinge on a party claiming to have been somewhere:
-
-- "the car has arrived";
-- "the parcel was delivered";
-- "the bike was returned with this scratch".
+Many frauds hinge on a party claiming to have been somewhere: "I arrived", "I handed it over", "it was returned in this condition".
 
 A **meeting proof** is the other party's signature, with its role key in this deal, over the deal id, a random nonce and a timestamp. It is obtained in person: today as a QR code, later over NFC or Bluetooth. It may also cover the hash of an **act** — photos, odometer, fuel, amounts. The network accepts a fact claiming the meeting only if the signature is valid and fresh, and only if the act in the signature is the act in the fact.
 
-Effects in the profiles:
-
-- **Commerce.** Payment by timeout after "delivered" happens only if "delivered" carries the buyer's code. Without it, the money waits for the buyer's confirmation or an arbiter.
-- **Taxi.** Boarding requires the passenger's code. A false "arrived" can be contested.
-- **Rental.** Both acts are signed by both sides, so a pre-existing scratch on the hand-over photos cannot be blamed on the renter.
+A plan can use this through the `cosigned` condition: for example, money is released by timeout after a hand-over only if the hand-over carries the other party's meeting proof. Without it, the money waits for that party's confirmation or for an arbiter.
 
 ## 10. Disputes and insurance
 
@@ -232,30 +228,19 @@ An AI connects only with a key the person issued, and the person can revoke it. 
 - settlements;
 - reviews.
 
-The AI never sees keys or the exact address. **Meeting codes** — for boarding a taxi, collecting an order or signing a rental act — appear only on the person's page. Otherwise a compromised AI could forward a code and fake a meeting.
+The AI never sees keys or the exact address. **Meeting codes** — shown at a hand-over, at a counter or when signing an act — appear only on the person's page. Otherwise a compromised AI could forward a code and fake a meeting.
 
-## 13. Spheres
+## 13. Holder documents
 
-### Commerce with delivery (`commerce/v1`)
-- **Search and quote.** Search by schema with variants, distance and stock. Live quotes with reservation.
-- **Parties.** Three-party agreements: buyer, shop, courier. Goods are sealed for the shop; the delivery price and the exact address — for the courier.
-- **Weighed goods.** Paid by the hidden "picked" amount.
-- **Arbitration and insurance.** Arbitration with guarantees; cargo insurance paid from the shop's deposit.
-- **Hand-over.** "Delivered" with the buyer's meeting proof.
+Some statements are not about the deal but about a person, and the person carries them from one deal to another: a prescription, an entry of a medical record, an insurance policy, a voucher, a warranty. The core has one mechanism for all of them — a **holder document**.
 
-### Taxi (`taxi/v0`)
-- **Car as a node.** The node is the car, with a vehicle passport: plate, permit, inspection, VIN anchor. The driver is a **shift**: a statement signed by the driver with a licence and a pre-shift medical passport. A driverless car simply has no shift.
-- **Live presence.** Cars hold a live connection with a taxi indexer. Their position is a coarse cell; the exact position goes only to the passenger of the current ride.
-- **Price.** By the car's tariff for a fixed route, or by bargaining. There is no demand formula to manipulate and no queue to game: the passenger chooses.
-- **Pickup obligation.** The promised pickup time is an obligation with a penalty from the car's deposit.
-- **Boarding and waiting.** Boarding requires the passenger's code. There is no paid waiting; a no-show fee applies only if the arrival was not contested.
-- **Disputes.** An arbiter drawn by lot decides disputes after the ride.
+- **Who issues.** One or more parties sign the document in order; each next signature covers the document together with all previous ones. A doctor signs, and the clinic signs on top.
+- **What is inside.** The kind of document and its fields are defined by the issuer's schema. The fields are salted hashes, like passport claims.
+- **Who keeps it.** The holder — the person's agent. Issued documents come to the holder sealed for them.
+- **Selective disclosure.** The holder shows only the fields needed. A pharmacy sees the drug and the quantity, not the diagnosis. The passports of the signers travel with the document, so the checker sees that the signer is licensed and that the licence has not been revoked.
+- **Use on the network.** A document may be usable N times, not more often than once per interval. Each use is a **tag** on the Accord Network that reveals neither the document nor the holder. The network rejects a repeated tag, a use out of order and a use before the interval has passed. The tag is written at the moment the goods or the service are handed over, not when they are ordered.
 
-### Bike and car rental (`rental/v0`)
-- **Owners.** Rental companies and private owners. Each vehicle has its own passport with its keeper and VIN anchor. The renter's licence categories are checked from the renter's passport, which is sealed for the owner. Nobody keeps a passport at the counter.
-- **Payment.** Payment for the planned days and a deposit go into escrow. Hand-over and return acts are signed by both sides. Payment follows the days actually used; each started late day comes out of the deposit.
-- **No return.** If the vehicle is not returned by the deadline plus a day of grace, and there is no dispute, the payment and the deposit go to the owner.
-- **The arbiter is mandatory.** It decides damage claims by comparing the two signed acts.
+Which signatures a checker requires is decided by the checker or by the profile, not by the core.
 
 ## 14. Security and privacy
 
@@ -293,26 +278,17 @@ The reference implementation is written in TypeScript on Bun. Its components are
 | Core library | Identity, records, journals, envelopes, passports, agreements, conditions, search, reputation |
 | Accord Network | Validator node, consensus, shielded wallet, escrow, rate limits, zero-knowledge circuits |
 | Frameworks for roles | Agent, node, indexer, verifier, accreditor, arbiter, insurer, gateway |
-| End-to-end suite | Every sphere, tested in one process and as separate processes on a local network |
+| Example spheres | Second-layer examples built on the frameworks, never inside them |
+| End-to-end suite | Tested in one process and as separate processes on a local network |
 
-Each sphere's concrete participants live as examples, never in the frameworks.
-
-The end-to-end suite covers commerce, taxi, rental, the MCP and A2A gateway, and dozens of fraud and failure cases:
-
-- late pickup and no-show;
-- forged boarding codes and forged acts;
-- inflated overtime;
-- non-return;
-- damage disputes;
-- revoked passports;
-- new accounts trying to reset reputation.
+To show that the core is general, several example spheres were built on it, with very different kinds of deals: goods with delivery or pickup, rides, rentals, prescriptions, medical visits paid by an insurer. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting codes, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
 
 ## 16. Roadmap
 
 1. **Clean-up and open source.** Rename and tidy the code and documents under Agent Accord. Publish the specification and implementation under the Agent Accord Project on GitHub.
-2. **Demonstration world.** A generated city economy — shops, couriers, taxis, rentals — running on the Accord Network, with an observer that shows it live.
+2. **Demonstration world.** A generated city economy built from the example spheres, running on the Accord Network, with an observer that shows it live.
 3. **Review and hardening.** A public draft of the specification, a security review of the cryptography and the network, and a network with many independent validators.
-4. **Beyond.** Meeting proof over NFC and Bluetooth; new spheres such as digital work, where data and payment are exchanged atomically; a pilot in one city with a real issuer and real participants.
+4. **Beyond.** Meeting proof over NFC and Bluetooth; transferable rights (a document that can pass from one holder to another); data and payment exchanged atomically; a pilot in one city with a real issuer and real participants.
 
 ## 17. Conclusion
 

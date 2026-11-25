@@ -1,10 +1,10 @@
 ---
 import '../styles/global.css';
 import { ui, href, GITHUB, type Lang } from '../i18n';
-interface Props { lang: Lang; title: string; description?: string; page: '' | 'capabilities' | 'roadmap' | 'whitepaper' }
+interface Props { lang: Lang; title: string; description?: string; page: '' | 'capabilities' | 'examples' | 'roadmap' | 'whitepaper' }
 const { lang, title, description, page } = Astro.props;
 const t = ui[lang];
-const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabilities], ['roadmap', t.roadmap], ['whitepaper', t.whitepaper]];
+const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabilities], ['examples', t.examples], ['roadmap', t.roadmap], ['whitepaper', t.whitepaper]];
 ---
 <!doctype html>
 <html lang={lang}>
