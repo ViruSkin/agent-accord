@@ -1,9 +1,9 @@
 // Пример узла арендодателя (ADR 0013, профиль rental/v0): прокат или частник. Котировка с бронью дат, проверка прав
 // арендатора по его паспорту, согласие только по плану профиля с арбитром по жребию, гарантия платы арбитру,
 // акт выдачи и акт возврата с подтверждением встречи арендатора, претензия о повреждении.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AoxError, meetingFromQr, verifyCredentialBundle, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote } from 'aox-core';
+import { seal, unseal, AoxError, meetingFromQr, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -17,8 +17,8 @@ export interface Unit {
 }
 export interface OwnerOptions {
   chains: Did[];
-  /** Доверенные аккредиторы — паспорта арендаторов и арбитры (живой список). */
-  trust: TrustFeed;
+  /** Доверенные аккредиторы — паспорта арендаторов и арбитры (живой список). Нужен службе; командной строке — нет. */
+  trust?: TrustFeed;
   arbiters: Did[];
   arbiter_fee_cap?: ArbiterFeeCap;
   /** Длина суток (в тестах — секунды), льгота на выдачу, льгота на возврат (по профилю — сутки), срок претензии. */
@@ -27,7 +27,7 @@ export interface OwnerOptions {
 }
 
 /** Что арендодатель хранит о сделке: даты, цена, акты. */
-interface DealFile { plate: string; days: number; per_day: number; handover?: Act; ret?: Act }
+interface DealFile { plate: string; days: number; per_day: number; handover?: Act; ret?: Act; pending?: Act }
 
 export class RentalOwner {
   readonly units = new Map<string, Unit>();
@@ -79,6 +79,7 @@ export class RentalOwner {
         if (p.keys?.owner !== qt.deal_key || JSON.stringify(p.pay_to?.owner) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
         // права арендатора — по его паспорту, запечатанному для нас; паспорт никто не забирает
         const cred = await unseal(t.renter_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
+        if (!this.opts.trust) throw new AoxError('forbidden', 'нечем проверить паспорт арендатора');
         const v = verifyCredentialBundle(cred, offer.roles.renter!, this.opts.trust.view);
         if (!v.ok) throw new AoxError('forbidden', `паспорт арендатора: ${v.errors.join('; ')}`);
         const u = this.units.get(qt.plate)!;
@@ -117,12 +118,14 @@ export class RentalOwner {
   handoverAct(id: HashId, o: { photos: string[]; odometer_km: number; fuel_pct: number }): Act {
     const d = this.dealFile(id);
     if (!d) throw new Error('аренда не оплачена');
-    return { kind: 'handover', plate: d.plate, photos: o.photos, odometer_km: o.odometer_km, fuel_pct: o.fuel_pct, at: new Date().toISOString() };
+    const act: Act = { kind: 'handover', plate: d.plate, photos: o.photos, odometer_km: o.odometer_km, fuel_pct: o.fuel_pct, at: new Date().toISOString() };
+    this.saveDeal(id, { ...d, pending: act });
+    return act;
   }
   /** Выдать: хеш акта и подтверждение встречи арендатора (его код покрывает этот акт). */
   async handOver(id: HashId, act: Act, code: string) {
     const r = await this.node.fact(id, 'handed', { about: actHash(act), cosign: meetingFromQr(code) as unknown as Json });
-    if (r.ok) this.saveDeal(id, { ...this.dealFile(id)!, handover: act });
+    if (r.ok) { const { pending: _p, ...rest } = this.dealFile(id)!; this.saveDeal(id, { ...rest, handover: act }); }
     return r;
   }
   /** Акт возврата: фото, пробег, топливо, дни, плата за них и доплата за опоздание (каждый начатый день). */
@@ -130,8 +133,28 @@ export class RentalOwner {
     const d = this.dealFile(id);
     if (!d?.handover) throw new Error('транспорт не выдавался');
     const at = new Date().toISOString();
-    return { kind: 'return', plate: d.plate, photos: o.photos, odometer_km: o.odometer_km, fuel_pct: o.fuel_pct, at,
+    const act: Act = { kind: 'return', plate: d.plate, photos: o.photos, odometer_km: o.odometer_km, fuel_pct: o.fuel_pct, at,
       ...returnAmounts({ handed_at: d.handover.at, returned_at: at, days: d.days, per_day: d.per_day, day_ms: this.day }) };
+    this.saveDeal(id, { ...d, pending: act });
+    return act;
+  }
+  /** Акт, который сейчас ждёт подписи арендатора (составлен, но ещё не в сети). */
+  pending(id: HashId): Act | null { return this.dealFile(id)?.pending ?? null; }
+
+  /**
+   * Сообщение rental.act: арендатор этой сделки забирает акт, который ему предстоит подписать (смотрит фото, пробег,
+   * суммы). Другим — отказ. Так акт попадает к человеку и его ИИ, а подпись (код встречи) остаётся у человека.
+   */
+  handlers(): Record<string, MessageHandler> {
+    return {
+      'rental.act': async env => {
+        const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
+        const d = this.node.deals().deal(id);
+        if (!d || d.agreement.offer.roles.renter !== env.from) throw new AoxError('forbidden', 'это не ваша аренда');
+        const d2 = this.dealFile(id);
+        return replyTo(this.node.keys, env, { type: 'rental.act', body: { pending: (d2?.pending ?? null) as unknown as Json, handover: (d2?.handover ?? null) as unknown as Json } });
+      },
+    };
   }
   /** Принять: хеш акта, суммы скрыто (открытия — обеим сторонам), подтверждение встречи арендатора. */
   async takeBack(id: HashId, act: Act, code: string) {
@@ -139,7 +162,7 @@ export class RentalOwner {
     const both = [offer.roles.renter!, this.did];
     const r = await this.node.fact(id, 'returned', { about: actHash(act), cosign: meetingFromQr(code) as unknown as Json }, 'owner',
       { rent: { value: act.rent!, to: both }, overtime: { value: act.overtime!, to: both } });
-    if (r.ok) this.saveDeal(id, { ...this.dealFile(id)!, ret: act });
+    if (r.ok) { const { pending: _p, ...rest } = this.dealFile(id)!; this.saveDeal(id, { ...rest, ret: act }); }
     return r;
   }
   /** Претензия о повреждении — в срок после возврата; дальше решает арбитр. */
@@ -153,4 +176,43 @@ export async function publishFleet(owner: RentalOwner, indexer: Did, card: { nam
   for (const u of owner.units.values()) await owner.node.publish(indexer, 'rental', 'rental.vehicle', {
     plate: u.plate, kind: u.kind, category: u.category, model: u.model, price_per_day: u.per_day, deposit: u.deposit, location: u.location, helmet: u.category === 'A',
   } as unknown as Json);
+}
+
+// ---------- парк на диске и служба ----------
+
+/** Единица парка на диске: <data>/units/<номер>.json (ключ единицы — секрет арендодателя, права 0600). */
+export function loadUnits(dir: string): Unit[] {
+  const p = join(dir, 'units');
+  if (!existsSync(p)) return [];
+  return readdirSync(p).filter(f => f.endsWith('.json')).map(f => {
+    const { seed_hex, ...u } = JSON.parse(readFileSync(join(p, f), 'utf8')) as Omit<Unit, 'keys'> & { seed_hex: string };
+    return { ...u, keys: keyPairFromSeed(fromHex(seed_hex)) };
+  });
+}
+export function saveUnit(dir: string, u: Unit) {
+  mkdirSync(join(dir, 'units'), { recursive: true });
+  const { keys, ...rest } = u;
+  writeFileSync(join(dir, 'units', `${u.plate.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`), JSON.stringify({ ...rest, seed_hex: toHex(keys.secretKey) }, null, 2) + '\n', { mode: 0o600 });
+}
+
+// bun examples/rental/owner-service.ts --data data/rent1 --port 7430 --chain <did сети>=<url> --chain-id <имя> --accreditor <did>=<url> [--day-ms N]
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { Node, startServer } = await import('../../src/index.ts');
+  const { TrustFeed } = await import('aox-core');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'day-ms': { type: 'string' } } });
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('нужны --chain <did сети>=<url>, --chain-id, --accreditor <did>=<url>'); process.exit(2); }
+  const dir = o.data ?? 'data/rental-owner';
+  const node = await Node.open(dir);
+  const feed = new TrustFeed(node.keys, Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>, { verifiers: true });
+  await feed.start();
+  const arbiters: Did[] = [];
+  const sync = () => arbiters.splice(0, arbiters.length, ...feed.arbiters().map(a => a.did));
+  sync(); feed.onChange(sync);
+  const owner = new RentalOwner(node, { chains: [o.chain.slice(0, o.chain.indexOf('=')) as Did], trust: feed, arbiters, ...(o['day-ms'] ? { day_ms: Number(o['day-ms']) } : {}), log: s => console.log(`${new Date().toISOString()}  ${s}`) });
+  for (const u of loadUnits(dir)) owner.addUnit(u);
+  await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
+  const s = startServer(node, Number(o.port ?? 7430), o.host ?? '127.0.0.1', { behavior: owner.behavior(), extra: owner.handlers() });
+  node.onEscrow(e => console.log(`${new Date().toISOString()}  ${e.escrow}  ${e.kind === 'fact' ? 'факт «' + String((e.change.fact as { event?: string } | null)?.event) + '»' : e.kind}`));
+  console.log(`арендодатель ${node.did}: в парке ${owner.units.size}, принимает брони на http://${s.hostname}:${s.port}`);
 }
