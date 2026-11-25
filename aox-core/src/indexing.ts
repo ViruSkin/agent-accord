@@ -81,3 +81,22 @@ export async function fetchIndexerSchemas(channel: Channel, keys: KeyPair, index
   }
   return out;
 }
+
+// ---------- схемы у самого участника ----------
+
+/** Схемы, по которым участник пишет записи, — у него самого (агенту без индексатора). Тело ответа: { schemas: SchemaBody[] }. */
+export const MT_SCHEMAS_GET = 'aox.schemas.get';
+export const MT_SCHEMAS = 'aox.schemas';
+
+/** Получить схемы участника. Id схемы — хеш её тела, поэтому подменить схему под чужим id нельзя. */
+export async function fetchParticipantSchemas(channel: Channel, keys: KeyPair, participant: Did): Promise<IndexerSchema[]> {
+  const res = await request(channel, keys, createEnvelope(keys, { to: participant, type: MT_SCHEMAS_GET, body: null }), MT_SCHEMAS);
+  const out: IndexerSchema[] = [];
+  for (const body of (res.body as unknown as { schemas?: SchemaBody[] }).schemas ?? []) {
+    const e = schemaErrors(body);
+    if (e.length) throw new Error(`схема ${(body as { name?: string })?.name}: ${e.join('; ')}`);
+    const id = schemaId(body);
+    if (!out.some(s => s.id === id)) out.push({ id, name: body.name, version: body.version, body });
+  }
+  return out;
+}

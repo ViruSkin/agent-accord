@@ -3,7 +3,7 @@ import { request } from './http.ts';
 import { createEnvelope, type Channel } from './envelope.ts';
 import type { Did, KeyPair } from './identity.ts';
 import type { Json } from './canonical.ts';
-import type { Credential, CredentialKind, Disclosure } from './credential.ts';
+import { MT_PRESENT, verifyCredentialBundle, type Credential, type CredentialKind, type Disclosure, type PresentationResult, type TrustView } from './credential.ts';
 // Решение по заявке приходит только по подписке (awaitCredential).
 
 export const MT_VERIFIER_APPLY = 'verifier.apply';
@@ -40,4 +40,19 @@ export function awaitCredential(verifierUrl: string, keys: KeyPair, verifier: Di
       onClose: () => { if (!done) reject(new Error('соединение с верификатором закрыто до решения')); },
     });
   });
+}
+
+// ---------- предъявление по запросу (spec 09 §Предъявление) ----------
+
+/** Попросить участника предъявить паспорт: тело — имена нужных утверждений. Ответ — конверт aox.credential.present. */
+export const MT_PRESENT_REQUEST = 'aox.credential.request';
+
+/**
+ * Попросить участника (например, магазин, найденный без индексатора) предъявить паспорт и проверить
+ * его по своей картине доверия. Участник раскрывает только то, что сам согласен раскрывать.
+ */
+export async function requestPresentation(channel: Channel, keys: KeyPair, holder: Did, claims: string[], view: TrustView): Promise<PresentationResult> {
+  const res = await request(channel, keys, createEnvelope(keys, { to: holder, type: MT_PRESENT_REQUEST, body: { claims } }), MT_PRESENT);
+  if (res.from !== holder) return { ok: false, errors: ['паспорт предъявил не тот участник'] };
+  return verifyCredentialBundle(res.body, holder, view, { audience: keys.did });
 }
