@@ -1,7 +1,7 @@
 {
   "v": 0,
   "name": "goods",
-  "version": "0.3",
+  "version": "0.5",
   "description": "Пример схемы индексатора товаров с доставкой: ядро позиции, упаковка у каждого варианта, атрибуты по категориям",
   "record_types": {
     "commerce.shop": {
@@ -163,6 +163,35 @@
               "type": "integer",
               "min": 1,
               "description": "довезти не дольше, ч (скоропортящееся)"
+            }
+          }
+        },
+        "fulfillment": {
+          "type": "array",
+          "items": {
+            "type": "enum",
+            "values": [
+              "delivery",
+              "pickup"
+            ]
+          },
+          "filter": true,
+          "description": "только эти способы получения; нет поля — как у магазина"
+        },
+        "requires_document": {
+          "type": "object",
+          "description": "продаётся только по документу владельца (ADR 0014): вид из схемы выдавшего, поля, которые должны совпасть, поле количества на одно погашение",
+          "fields": {
+            "type": {
+              "type": "string",
+              "required": true,
+              "filter": true
+            },
+            "fields": {
+              "type": "map"
+            },
+            "quantity_field": {
+              "type": "string"
             }
           }
         },
