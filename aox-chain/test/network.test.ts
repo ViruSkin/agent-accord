@@ -36,6 +36,19 @@ describe('сеть из четырёх узлов', () => {
     expect(same()).toBe(true);
   });
 
+  test('подписка оборвалась — клиент сам переподключается, узел досылает пропущенное и итоги операций', async () => {
+    const bob = generateKeyPair();
+    const b = await connect(bob, 0);
+    (b as unknown as { ws: WebSocket }).ws.close();            // обрыв не по нашей воле
+    const got = new Promise<number>(r => b.on(e => { if (e.kind === 'account') r(b.account!.balances.THB!); }));
+    const issuer = await connect(W.issuerA, 2);
+    await issuer.must('issue', { to: bob.did, currency: 'THB', amount: 1_00 });
+    expect(await got).toBe(1_00);
+    const r = await b.send('document.use', { tag: 'не метка' });  // итог своей операции тоже доходит
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('tag');
+  });
+
   test('один узел из четырёх выключен — сеть работает; включился — догнал', async () => {
     const off = nodes[3]!; off.stop();
     peers.splice(3, 1);

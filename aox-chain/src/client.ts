@@ -1,11 +1,38 @@
 // Клиент сети: подписывает операции, отправляет узлу и узнаёт итог по подписке — без опроса.
-import type { Did, HashId, Json, KeyPair } from 'aox-core';
+import { useTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'aox-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
 import type { AccountView } from './views.ts';
 
 export interface TxResult { id: HashId; ok: boolean; error: string | null; height: number }
 export type ClientEvent = Record<string, unknown> & { kind: string };
+
+/** Какие метки погашения документов уже есть в сети: когда и кем. Разовый запрос к узлу перед решением. */
+export async function documentUses(url: string, tags: HashId[]): Promise<Record<string, { at: number; by: Did } | null>> {
+  const u = new URL('/uses', url); u.searchParams.set('tags', tags.join(','));
+  const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`узел сети: HTTP ${r.status}`);
+  return await r.json() as Record<string, { at: number; by: Did } | null>;
+}
+
+/**
+ * Сколько раз документ уже погашен и когда можно следующий раз (по часам сети). next = null — погашен весь.
+ * Сеть всё равно проверит сама: повтор метки и слишком раннее погашение она не примет.
+ */
+export async function documentUseState(url: string, doc: UnsignedDocument): Promise<{ used: number; count: number; next: number | null; ready_at: number }> {
+  const count = doc.uses?.count ?? 0;
+  if (!count) throw new Error('документ не гасится');
+  const tags = Array.from({ length: count }, (_, i) => useTag(doc, i));
+  const m = await documentUses(url, tags);
+  let used = 0;
+  while (used < count && m[tags[used]!]) used++;
+  if (used === count) return { used, count, next: null, ready_at: Number.POSITIVE_INFINITY };
+  return { used, count, next: used, ready_at: used === 0 ? 0 : m[tags[used - 1]!]!.at + doc.uses!.interval_ms };
+}
+
+/** Тело операции document.use для n-го погашения: метка и, начиная со второго, ссылка на предыдущее с интервалом. */
+export const documentUseBody = (doc: UnsignedDocument, n: number): Json =>
+  ({ tag: useTag(doc, n), ...(n > 0 ? { after: { tag: useTag(doc, n - 1), ms: doc.uses?.interval_ms ?? 0 } } : {}) });
 
 export class ChainClient {
   account: AccountView | null = null;
@@ -18,37 +45,72 @@ export class ChainClient {
   height = 0;
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
+  private closed = false;
   private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket) {}
 
   get did(): Did { return this.keys.did; }
 
+  private static socket(url: string): WebSocket {
+    const u = new URL('/watch', url); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return new WebSocket(u.toString());
+  }
+
   /** Подключиться к узлу и подписаться на свой счёт. Готов, когда пришёл снимок счёта. */
   static connect(url: string, keys: KeyPair, chain: string): Promise<ChainClient> {
-    const u = new URL('/watch', url); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(u.toString());
+    const ws = ChainClient.socket(url);
     const c = new ChainClient(url, keys, chain, ws);
     return new Promise((resolve, reject) => {
       ws.onopen = () => ws.send(JSON.stringify(signWatch(keys, chain)));
       ws.onerror = () => reject(new Error('узел недоступен'));
       ws.onclose = () => reject(new Error('узел закрыл подписку'));
-      ws.onmessage = ev => {
-        const m = JSON.parse(String(ev.data)) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[] };
-        if (m.pool) c.pool = m.pool;
-        if (m.members) c.members = m.members;
-        if (m.pescrows) c.pescrows = m.pescrows;
-        c.height = m.height;
-        if (m.account) c.account = m.account;
-        if (m.t === 'snapshot') { resolve(c); return; }
-        for (const e of m.events ?? []) {
-          if (e.kind === 'tx') { const id = e.id as HashId; const w = c.waiting.get(id); if (w) { c.waiting.delete(id); w({ id, ok: e.ok as boolean, error: (e.error as string | null) ?? null, height: m.height }); } }
-          for (const fn of c.listeners) fn(e, m.height);
-        }
-      };
+      ws.onmessage = ev => { if (c.receive(String(ev.data)) === 'snapshot') { c.keep(ws); resolve(c); } };
     });
   }
 
+  /** Разобрать сообщение узла: снимок или события блока. */
+  private receive(raw: string): 'snapshot' | 'events' {
+    const m = JSON.parse(raw) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[] };
+    if (m.t === 'snapshot') {
+      // при переподключении снимок не заменяет то, что уже разобрано: пропущенное узел дошлёт событиями блоков
+      if (!this.height) { if (m.pool) this.pool = m.pool; if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; this.height = m.height; }
+      if (m.account) this.account = m.account;
+      return 'snapshot';
+    }
+    this.height = Math.max(this.height, m.height);
+    if (m.account) this.account = m.account;
+    for (const e of m.events ?? []) {
+      if (e.kind === 'tx') { const id = e.id as HashId; const w = this.waiting.get(id); if (w) { this.waiting.delete(id); w({ id, ok: e.ok as boolean, error: (e.error as string | null) ?? null, height: m.height }); } }
+      // подписчик не ломает доставку: иначе остальные события этого сообщения (итоги операций) потерялись бы
+      for (const fn of this.listeners) { try { fn(e, m.height); } catch (err) { console.error('подписчик клиента сети упал:', (err as Error).stack); } }
+    }
+    return 'events';
+  }
+
+  /**
+   * Держать подписку: оборвалась не по нашей воле — сразу подключиться снова и сказать узлу, до какого блока
+   * всё получено; события пропущенных блоков (итоги операций, записи кошелька, сделки) узел дошлёт сам.
+   */
+  private keep(ws: WebSocket) {
+    this.ws = ws;
+    ws.onerror = () => {};
+    ws.onmessage = ev => { this.receive(String(ev.data)); };
+    ws.onclose = () => { if (!this.closed) this.reconnect(0); };
+  }
+
+  private reconnect(attempt: number) {
+    if (this.closed) return;
+    const since = this.height;
+    const ws = ChainClient.socket(this.url);
+    let ok = false;
+    ws.onopen = () => ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain) as Record<string, Json>), since }));
+    ws.onmessage = ev => { if (this.receive(String(ev.data)) === 'snapshot') { ok = true; this.keep(ws); } };
+    // узел недоступен — следующая попытка с растущей паузой (это восстановление связи, не проверка состояния)
+    ws.onclose = () => { if (!ok && !this.closed) setTimeout(() => this.reconnect(attempt + 1), Math.min(5000, 200 * 2 ** attempt)); };
+    ws.onerror = () => {};
+  }
+
   on(fn: (e: ClientEvent, height: number) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
-  close() { this.ws.onclose = null; this.ws.close(); }
+  close() { this.closed = true; this.ws.onclose = null; this.ws.close(); }
 
   /** Отправить операцию. Обещание исполняется, когда операция попала в решённый блок. */
   async send(type: TxType, body: Json, at?: number): Promise<TxResult> {

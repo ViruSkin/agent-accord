@@ -59,6 +59,8 @@ export class ChainNode {
   private consensus: Consensus;
   private peers = new Map<Did, Sock>();
   private watchers = new Map<Sock, Did>();
+  /** События последних блоков: дослать подписчику, у которого оборвалась связь (по высоте, до которой он всё получил). */
+  private recent: { height: number; time: number; events: Executed['events'] }[] = [];
   private blockListeners = new Set<(b: Block, ev: ChainEvent[], results: Executed['results']) => void>();
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private server: ReturnType<typeof Bun.serve>;
@@ -292,12 +294,25 @@ export class ChainNode {
 
   // ---------- подписчики ----------
   private deliver(b: Block, exec: Executed) {
+    this.recent.push({ height: b.height, time: b.time, events: exec.events });
+    if (this.recent.length > RECENT_BLOCKS) this.recent.shift();
     for (const [sock, did] of this.watchers) {
       const mine = exec.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
       if (!mine.length) continue;
       // счёт заново — если двигались деньги или депозиты-гарантии, где мы сторона или получатель
       const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption');
       try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
+    }
+  }
+
+  /** Дослать события блоков после since: только свои и общие, как при обычной доставке. */
+  private replay(sock: Sock, did: Did, since: number) {
+    for (const r of this.recent) {
+      if (r.height <= since) continue;
+      const mine = r.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
+      if (!mine.length) continue;
+      const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption');
+      try { sock.send(JSON.stringify({ t: 'events', height: r.height, time: r.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
     }
   }
 
@@ -324,6 +339,11 @@ export class ChainNode {
           const cert = node.closureCert(url.searchParams.get('id') ?? '');
           return cert ? Response.json(cert) : Response.json({ error: 'сделка не закрыта' }, { status: 404 });
         }
+        // погашения документов: по меткам, которые может вычислить только видевший документ (ADR 0014)
+        if (url.pathname === '/uses') {
+          const tags = (url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100);
+          return Response.json(Object.fromEntries(tags.map(t => [t, node.state.uses?.[t] ?? null])));
+        }
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });
       },
@@ -338,9 +358,11 @@ export class ChainNode {
           try { ok = w.chain === node.state.chain && isDid(w.did) && Math.abs(node.now() - w.at) < 120_000 && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w)); } catch { ok = false; }
           if (!ok) { ws.close(); return; }
           node.watchers.set(ws as unknown as Sock, w.did);
+          const since = (w as { since?: unknown }).since;
           ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members,
             // открытые закрытые сделки — тоже всем: кто сторона, узнаёт по своим ключам и открытиям
             pescrows: Object.values(node.state.pescrows).filter(e => e.state === 'locked') }));
+          if (Number.isSafeInteger(since)) node.replay(ws as unknown as Sock, w.did, since as number);
         },
         close(ws) {
           node.watchers.delete(ws as unknown as Sock);
@@ -350,6 +372,9 @@ export class ChainNode {
     });
   }
 }
+
+/** Сколько последних блоков узел помнит для досылки событий после обрыва связи. */
+const RECENT_BLOCKS = 1000;
 
 export const signWatch = (keys: KeyPair, chain: string, at = Date.now()) => {
   const w = { chain, did: keys.did, at };

@@ -10,6 +10,7 @@ export type TxType =
   | 'reserve.attest'                                  // верификатор подтверждает резерв эмитента
   | 'issue' | 'redeem' | 'redeem.paid' | 'clearing.settle'
   | 'transfer'
+  | 'document.use'                                    // погашение документа у владельца по метке (ADR 0014)
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
   | 'stake.lock' | 'stake.resolve'
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'

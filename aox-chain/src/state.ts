@@ -135,6 +135,8 @@ export interface State {
   enrolled: Record<string, { index: number; expires: number }>;
   /** Метки операций по минутам: повтор — превышение лимита. */
   rate: Record<string, Record<string, true>>;
+  /** Погашения документов у владельца (ADR 0014): метка → когда и кто погасил. Сеть не знает ни документа, ни владельца. */
+  uses: Record<string, { at: number; by: Did }>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
     /** Сколько денег в закрытых кошельках по валютам: вход и выход открыты, поэтому сумма известна (как «турникет»). */
     supply: Record<string, number> };
@@ -161,7 +163,7 @@ export function genesisState(g: Genesis): State {
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
   return { chain: g.chain, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
     accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, pescrows: {},
-    members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true } }, enrolled: {}, rate: {},
+    members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true } }, enrolled: {}, rate: {}, uses: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
 }
 
@@ -354,6 +356,22 @@ export class Machine {
         if (!this.s.accreditors.includes(from)) fail('forbidden', 'отзывает только аккредитор сети');
         if (!isDid(b.subject) || !this.s.accreditations[b.subject as string]) fail('not_found', 'нет такой аккредитации');
         delete this.s.accreditations[b.subject as string];
+        return;
+      }
+      // ----- погашение документа у владельца (ADR 0014) -----
+      case 'document.use': {
+        // метка n-го погашения; after — метка предыдущего и интервал: гасить по порядку и не раньше срока
+        const tag = b.tag, after = b.after as { tag?: unknown; ms?: unknown } | undefined;
+        if (typeof tag !== 'string' || !HASH_ID_RE.test(tag)) fail('bad_request', '{ tag, after?: { tag, ms } }');
+        if (after !== undefined && (typeof after?.tag !== 'string' || !HASH_ID_RE.test(after.tag) || !Number.isSafeInteger(after.ms) || (after.ms as number) < 0)) fail('bad_request', 'after: { tag, ms }');
+        this.s.uses ??= {};
+        if (this.s.uses[tag as string]) fail('conflict', 'уже погашено');
+        if (after) {
+          const prev = this.s.uses[after.tag as string];
+          if (!prev) fail('conflict', 'предыдущее погашение не найдено: гасить по порядку');
+          if (this.time - prev!.at < (after.ms as number)) fail('too_early', 'рано: интервал между погашениями не прошёл');
+        }
+        this.s.uses[tag as string] = { at: this.time, by: from };
         return;
       }
       // ----- паспорт и лимит -----
