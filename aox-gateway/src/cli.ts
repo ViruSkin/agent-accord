@@ -52,9 +52,12 @@ try {
       const ti = o['taxi-indexer'];
       const taxi = ti?.includes('=') ? { did: ti.slice(0, ti.indexOf('=')) as Did, url: ti.slice(ti.indexOf('=') + 1) } : null;
       if (taxi) await gw.agent.addIndexer(taxi.did, taxi.url);
+      // инструменты сфер создаются один раз на службу: у них есть состояние (ответы машин такси)
+      const commerce = commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } });
+      const taxiT = taxi ? taxiTools({ chain, indexer: taxi }) : null;
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: (g, book) => [
-        ...commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } })(g, book),
-        ...(taxi ? taxiTools({ chain, indexer: taxi })(g, book) : []),
+        ...commerce(g, book),
+        ...(taxiT ? taxiT(g, book) : []),
       ], ...(taxi ? { ownerSections: [taxiOwnerSection] } : {}) });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');
       console.log(`шлюз поднят — ссылка для любого ИИ-агента (подключается с ключом): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);

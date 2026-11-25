@@ -13,10 +13,11 @@ export interface TaxiOptions { chain: ChainRef; indexer: { did: Did; url: string
 const geo = z.object({ lat_e6: z.number().int(), lon_e6: z.number().int() }).describe('точка: градусы × 10⁶, целые');
 
 export function taxiTools(o: TaxiOptions) {
+  // состояние — на всю службу шлюза: инструменты создаются заново на каждый запрос MCP
+  const bids = new Map<string, { bid: RideBid; pickup: Geo; dropoff: Geo; route: { distance_m: number; duration_s: number } }>();
+  let n = 0;
+  let open: { close(): void } | null = null;
   return (gw: Gateway, _book: HitBook): Tool[] => {
-    const bids = new Map<string, { bid: RideBid; pickup: Geo; dropoff: Geo; route: { distance_m: number; duration_s: number } }>();
-    let n = 0;
-    let open: { close(): void } | null = null;
     return [{
       name: 'taxi_order', title: 'Заказать такси',
       description: 'Заказ такси: откуда и куда. Индексатор такси разошлёт заказ свободным машинам рядом (ему уходят только грубые точки). Ответы машин придут событиями taxi.bid (номер b1, b2…, цена, время подачи) — жди их через aox_next_event. mode: tariff — каждая машина называет цену по своему тарифу; bid — человек называет свою цену (offer), машины соглашаются или называют свою.',
