@@ -7,11 +7,13 @@ import {
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument,
 } from 'aox-core';
 
 import { Party, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
+import { DocumentWallet } from './documents.ts';
 
 export interface IndexerEntry { did: Did; url: string; schemas: IndexerSchema[]; added_at: string }
 
@@ -46,7 +48,7 @@ export class Agent {
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
+    return { keys: join(dir, 'keys.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
   }
   static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys); return Agent.open(dir); }
   static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Agent> {
@@ -56,6 +58,20 @@ export class Agent {
     return new Agent(dir, keys, channel, await Log.open(keys, new FileLogStorage(p.log)));
   }
   get did(): Did { return this.keys.did; }
+
+  // ---------- документы у владельца (ADR 0014) ----------
+  /** Документы, выданные человеку: записи медкарты, рецепты и т. п. Формат — у выдавшего. */
+  get documents(): DocumentWallet { return new DocumentWallet(Agent.paths(this.dir).documents, this.did); }
+
+  /** Забрать свои документы у выдавшего (клиники): ответ запечатан для нас. Возвращает, сколько новых. */
+  async fetchDocuments(issuer: Did, url: string): Promise<number> {
+    const res = await request(this.channel(url), this.keys, createEnvelope(this.keys, { to: issuer, type: MT_DOCUMENT_FETCH, body: {} }), MT_DOCUMENTS);
+    if (res.from !== issuer) throw new Error('ответил не тот участник');
+    const sealed = (res.body as { sealed?: unknown } | null)?.sealed;
+    if (!isSealed(sealed)) throw new Error('документы должны быть запечатаны для нас');
+    const open = await unseal(sealed, this.keys) as { documents?: HeldDocument[] };
+    return this.documents.add(open.documents ?? []);
+  }
 
   // ---------- доверие и свой список узлов ----------
 

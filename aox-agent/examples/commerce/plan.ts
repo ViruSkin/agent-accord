@@ -6,16 +6,24 @@ import type { PlanPublic } from '../../../aox-chain/src/index.ts';
 export interface PlanPolicy {
   /** Сколько ждать подтверждения покупателя после «доставлено», прежде чем выплатить автоматически. */
   confirm_ms: number;
-  /** За сколько магазин должен передать заказ в доставку, иначе полный возврат. */
+  /** За сколько магазин должен передать заказ в доставку (при самовывозе — подготовить к выдаче), иначе полный возврат. */
   handover_ms: number;
+  /** Самовывоз: сколько заказ ждёт покупателя с момента оплаты; не забрал — полный возврат. По умолчанию — 5 суток. */
+  pickup_ms?: number;
 }
 export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
+export const DEFAULT_PICKUP_MS = 5 * 86_400_000;
+export type Fulfillment = 'delivery' | 'pickup';
 
 /** Номера выплат плана. */
 export const PAYOUT = { seller: 0, carrier: 1, arbiter: 2, premium: 3, indemnity: 4 } as const;
+/** Номера выплат плана самовывоза: перевозчика и страховки груза нет. */
+export const PAYOUT_PICKUP = { seller: 0, arbiter: 1 } as const;
+export const arbiterPayout = (f: Fulfillment) => f === 'pickup' ? PAYOUT_PICKUP.arbiter : PAYOUT.arbiter;
 
-export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy }): PlanPublic {
+export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy; pickup?: boolean }): PlanPublic {
   const pol = p.policy ?? DEFAULT_POLICY;
+  if (p.pickup) return pickupPlan(p.arbiter, pol);
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
   // выплата по сроку — только если «доставлено» с подтверждением встречи: подпись покупателя, полученная из рук в руки (ADR 0012);
   // без неё курьер ничего не получит, пока покупатель сам не подтвердит или не решит арбитр
@@ -44,4 +52,30 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
   };
 }
 
+/**
+ * План самовывоза: 0 — магазину, при арбитре 1 — плата арбитру (из залогов сторон).
+ * Выдача у прилавка — факт магазина `collected` с подтверждением встречи (код покупателя, ADR 0012);
+ * по сроку без спора выплата идёт только при нём. Полный возврат — если магазин не подготовил заказ (`ready`)
+ * к сроку или покупатель не забрал его к сроку самовывоза. «Выдано» без кода покупателя возврату не мешает.
+ */
+function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
+  const handed: Cond = { cosigned: { fact: 'collected', by: 'seller', with: 'buyer' } };
+  const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller'] } };
+  const quietly: Cond = { all: [handed, { after: { fact: 'collected', by: 'seller', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
+  const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
+  const received: Cond = { fact: 'received', by: 'buyer' };
+  const release: Cond = { any: [received, quietly, settled, ...(arbiter ? [ruling] : [])] };
+  const noDispute: Cond = { any: [received, quietly, settled] };
+  const payouts: PlanPublic['payouts'] = [{ to: 'seller', amount_from: [...(arbiter ? [{ fact: 'ruling', by: 'arbiter', field: 'seller' }] : []), { fact: 'settlement', by: 'buyer', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release }];
+  if (arbiter) payouts.push({ to: 'arbiter', release: ruling, cancel: noDispute, from_deposits: true });
+  const notTaken: Cond[] = [{ not: handed }, { not: received }];
+  return {
+    payer: 'buyer', payouts, dispute_event: 'disputed', settlement_event: 'settlement',
+    refund_all: { any: [
+      { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'ready', by: 'seller' } }, ...notTaken] },
+      { all: [{ deadline: { ms: pol.pickup_ms ?? DEFAULT_PICKUP_MS } }, ...notTaken] },
+    ] },
+    ...(arbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
+  };
+}
 export type { Did };
