@@ -2,7 +2,9 @@
 // сеть AOX, индексатор такси с живым присутствием, машины-узлы со сменой водителя, пассажиры.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, TrustFeed, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
+import type { ArbiterChoice } from '../../aox-agent/examples/taxi/ride.ts';
 import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
@@ -31,6 +33,10 @@ export interface TaxiWorld {
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   indexer: TaxiIndexer; indexerUrl: string;
   policy: TaxiPolicy;
+  /** Арбитр, аккредитованный по депозиту в сети: «суд» для споров о поездках. */
+  arbiter: { a: Arbiter; url: string };
+  /** Выбор арбитров пассажиром: аккредитованные сейчас (подписка на журнал аккредитора). */
+  arbiters: ArbiterChoice;
   /** Машина с водителем на смене (или беспилотник), на линии у индексатора такси. */
   addCar(name: string, o: { at: Geo; vin: string; plate: string; opts: Omit<CarOptions, 'chains' | 'policy'>; driver?: { document: string; medical?: boolean } | null; autonomous?: boolean; online?: boolean }): Promise<Car>;
   /** Пассажир: паспорт человека, доверенный аккредитор, индексатор такси, сеть, деньги. */
@@ -79,6 +85,24 @@ export async function startTaxiWorld(o: { dir: string; policy: TaxiPolicy }): Pr
   parties.push(issuer);
   const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
 
+  // арбитр: депозит-гарантия в сети в пользу аккредитора, аккредитация
+  accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд такси', tariff: { bp: 1_000, min: 1_000, max: 20_000, currency: CUR } });
+  const ars = arbiterServe(arbiter, 0); stops.push(ars);
+  arbiter.node.setConfig({ public_url: url(ars) });
+  parties.push(await arbiter.node.connectChain(chain));
+  await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
+  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Третейский суд такси' });
+  const arbDecision = arbiter.awaitAccreditation();
+  await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter.did)!.id);
+  await arbDecision;
+  const feed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) });
+  await feed.start();
+  /** Арбитры для машин: живой список по журналу аккредитора. */
+  const carArbiters: Did[] = [];
+  const syncArb = () => carArbiters.splice(0, carArbiters.length, ...feed.arbiters().map(a => a.did));
+  syncArb(); feed.onChange(syncArb);
+
   const indexer = await TaxiIndexer.init(d('taxi-indexer'), { accreditors: { [accreditor.did]: url(as) }, chains: trustedChains });
   const is = serveTaxiIndexer(indexer, 0); stops.push(is);
 
@@ -93,10 +117,11 @@ export async function startTaxiWorld(o: { dir: string; policy: TaxiPolicy }): Pr
   return {
     dir: o.dir, accreditor, accreditorUrl: url(as), registry: registry.v, registryUrl: registry.url, medical: medical.v, medicalUrl: medical.url,
     chain, chainNode, trustedChains, mint, indexer, indexerUrl: url(is), policy: o.policy, personBundle,
+    arbiter: { a: arbiter, url: url(ars) }, arbiters: { get trusted() { return feed.arbiters(); } },
     async addCar(name, c) {
       const node = await Node.init(d(name));
-      const car = new Car(node, { ...c.opts, chains: [chain.did], policy: o.policy }, c.at);
-      const s = nodeServe(node, 0, '127.0.0.1', { behavior: car.behavior() }); stops.push(s);
+      const car = new Car(node, { ...c.opts, chains: [chain.did], policy: o.policy, arbiters: carArbiters }, c.at);
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: car.behavior(), streams: car.streams() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
       await node.applyCredential(registry.v.did, registry.url, { vin: c.vin, country: 'RU', plate: c.plate, model: 'Лада Веста', color: 'белый',
@@ -127,6 +152,6 @@ export async function startTaxiWorld(o: { dir: string; policy: TaxiPolicy }): Pr
       agents.push(a);
       return a;
     },
-    stop() { for (const c of cars) c.goOffline(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); indexer.stop(); chainNode.stop(); },
+    stop() { feed.stop(); for (const c of cars) c.goOffline(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); indexer.stop(); chainNode.stop(); },
   };
 }

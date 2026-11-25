@@ -185,7 +185,7 @@ try {
     // медосмотр — каждую смену заново, смена — не дольше медосмотра
     await run('aox-agent', ['examples/taxi/driver.ts', 'medical', '--data', drv, '--medical', `${MED}=${url(P.medical)}`]);
     await run('aox-agent', ['examples/taxi/driver.ts', 'shift', '--data', drv, '--car', did(c.name), '--hours', '8', '--out', join(dir, 'shift.json')]);
-    await start(c.name, 'aox-node', ['examples/taxi/car-service.ts', '--data', dir, '--port', String(c.port), ...CHAIN, '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--at', c.at, '--tariff', c.tariff], 'на линии');
+    await start(c.name, 'aox-node', ['examples/taxi/car-service.ts', '--data', dir, '--port', String(c.port), ...CHAIN, '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--at', c.at, '--tariff', c.tariff], 'на линии');
   }
 
   // ---- шлюз для ИИ-агентов: личность человека, зона и адрес, деньги ----

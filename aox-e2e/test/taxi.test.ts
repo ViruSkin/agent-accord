@@ -3,12 +3,12 @@
 // опоздание, неявка, оспоренная подача; репутация по якорю — новый did машины не обнуляет историю.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { signMeeting, meetingToQr, type HashId } from '../../aox-core/src/index.ts';
+import { signMeeting, meetingToQr, subscribeStream, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 import type { Car } from '../../aox-node/examples/taxi/car-service.ts';
 import { feesOf } from '../../aox-node/examples/taxi/profile.ts';
-import { orderRide, quoteRide, bookRide, meetingQr, carReputation, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
+import { orderRide, quoteRide, bookRide, meetingQr, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
 import { startTaxiWorld, CUR, type TaxiWorld } from '../src/taxi-world.ts';
 import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
 import { taxiTools, taxiOwnerSection } from '../../aox-gateway/examples/taxi/ride.ts';
@@ -277,5 +277,76 @@ describe('6. ИИ через шлюз', () => {
       await gw.decide(ok.confirmation, true);
       await c;
     } finally { srv.stop(true); }
+  });
+});
+
+describe('7. арбитр — суд по спорам о поездках', () => {
+  test('спор после поездки: залоги сторон, решение со скрытыми суммами, проигравший платит арбитру', async () => {
+    await quiet();
+    const r = await bids({}, 2);
+    r.close();
+    const car = comfort, b = byCar(r.list, comfort);
+    const checked = await quoteRide(me, b, w.arbiters);
+    expect(checked.arbiter?.did).toBe(w.arbiter.a.did);
+    const fee = checked.arbiter!.fee;
+    expect(fee).toBe(Math.max(1_000, Math.round(b.price.amount / 10)));
+    const p0 = bal(me.party!), c0 = bal(car.node.party!), a0 = bal(w.arbiter.a.node.party!);
+    const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
+    await when(car.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'car');   // неустойка и гарантия платы арбитру
+    await car.arrived(id);
+    await car.met(id, meetingQr(me, id));
+    await car.dropped(id);
+    expect((await disputeRide(me, id, 'повёз длинной дорогой, вышло вдвое дольше')).status).toBe('open');
+    const c = closed(me.party!, id);
+    const half = Math.round(b.price.amount / 2);
+    expect((await w.arbiter.a.rule(id, { amounts: { car: half }, forfeit: ['car'], reason: 'маршрут удлинён без согласия пассажира' })).ok).toBe(true);
+    await c;
+    await balanceIs(w.arbiter.a.node.party!, a0 + fee);              // плата — из гарантии машины
+    await balanceIs(car.node.party!, c0 + half - fee);
+    await balanceIs(me.party!, p0 - half);                           // половина назад, залог пассажира вернулся
+  });
+});
+
+describe('8. где машина', () => {
+  test('после брони пассажир видит машину потоком от неё самой; посторонний — нет', async () => {
+    await quiet();
+    const r = await bids({}, 2);
+    r.close();
+    const car = comfort, b = byCar(r.list, comfort);
+    const id = await bookRide(me, await quoteRide(me, b), { chain: w.chain, pickup: home, dropoff: office, route, policy });
+    const seen: { lat_e6: number }[] = [];
+    let moved!: () => void;
+    const got = new Promise<void>(res => { moved = res; });
+    const t = trackCar(me, id, g => { seen.push(g); if (g.lat_e6 === 55_750_500) moved(); });
+    await t.ready;
+    expect(seen[0]!.lat_e6).toBe(car.position.lat_e6);              // сразу — где машина сейчас
+    await car.moveTo({ lat_e6: 55_750_500, lon_e6: 37_610_500 });
+    await got;                                                       // пришло в момент движения
+    t.close();
+    const stranger = await w.addPassenger('stranger', 10_000);
+    // посторонний подписывается на машину напрямую — машина отказывает: это не его поездка
+    const carUrl = (me.deals.agreement(id)!.offer.terms as { car_url: string }).car_url;
+    const bad = subscribeStream(carUrl, stranger.keys, car.did, 'taxi.track', { agreement: id }, { onEvent: () => {} });
+    await expect(bad.ready).rejects.toThrow(/не ваша поездка/);
+    bad.close();
+    const c = closed(me.party!, id);
+    await me.deals.fact(id, 'cancel');
+    await c;
+  });
+});
+
+describe('9. репутация водителя', () => {
+  test('водитель пересел на другую машину — его история с ним: по якорю документа, не по машине', async () => {
+    // тот же водитель (документ 7700000001), что получил отзыв «2» в сценарии 5, — на новой машине с другим VIN
+    const moved = await w.addCar('moved', { at: { lat_e6: 55_752_500, lon_e6: 37_612_500 }, vin: 'XTA00000000000099', plate: 'Х099ХХ77', driver: { document: '7700000001' },
+      opts: { tariff: { base: 5_000, per_km: 1_500, min: 10_000, currency: CUR }, class: 'van', seats: 7, ...fast } });
+    const r = await bids({ class: 'van', seats: 6 }, 1);
+    r.close();
+    const checked = await quoteRide(me, byCar(r.list, moved));
+    expect((await carReputation(me, checked, w.trustedChains)).reviewed_deals).toBe(0);   // машина новая
+    const rep = (await driverReputation(me, checked, w.trustedChains))!;
+    expect(rep.reviewed_deals).toBe(1);                                                   // а водитель — нет
+    expect(rep.rating).toBe(2);
+    moved.goOffline();
   });
 });
