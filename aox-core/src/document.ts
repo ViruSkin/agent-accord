@@ -129,18 +129,20 @@ export const holdingTag = (d: UnsignedDocument): HashId => hashId({ document: do
 
 export const HOLDER_PROOF_DOMAIN = 'aox/holder-proof/v0\n';
 /** Доказательство владения на сейчас: подпись текущего владельца над меткой документа и временем. Свежее — 5 минут. */
-export interface HolderProof { tag: HashId; at: string; nonce: string; by: Did; sig: string }
-const proofBytes = (p: Omit<HolderProof, 'sig'>) => concat(utf8(HOLDER_PROOF_DOMAIN), canonicalBytes({ tag: p.tag, at: p.at, nonce: p.nonce, by: p.by } as unknown as Json));
-export function signHolderProof(keys: KeyPair, tag: HashId, now = new Date()): HolderProof {
-  const p = { tag, at: now.toISOString(), nonce: rand16(), by: keys.did };
+/** for — кому выписан код (тот, кто будет его предъявлять по сети): переслать чужой код нельзя. Без for — код для показа (QR на входе). */
+export interface HolderProof { tag: HashId; at: string; nonce: string; by: Did; for?: Did; sig: string }
+const proofBytes = (p: Omit<HolderProof, 'sig'>) => concat(utf8(HOLDER_PROOF_DOMAIN), canonicalBytes({ tag: p.tag, at: p.at, nonce: p.nonce, by: p.by, ...(p.for ? { for: p.for } : {}) } as unknown as Json));
+export function signHolderProof(keys: KeyPair, tag: HashId, now = new Date(), forDid?: Did): HolderProof {
+  const p = { tag, at: now.toISOString(), nonce: rand16(), by: keys.did, ...(forDid ? { for: forDid } : {}) };
   return { ...p, sig: toB64u(signBytes(keys.secretKey, proofBytes(p))) };
 }
 /** Проверить доказательство: подпись, свежесть, что подписал тот, кто держит документ сейчас (по сети). */
-export function holderProofErrors(p: unknown, o: { tag: HashId; holder: Did; now?: Date; maxAgeMs?: number }): string[] {
+export function holderProofErrors(p: unknown, o: { tag: HashId; holder: Did; now?: Date; maxAgeMs?: number; requester?: Did }): string[] {
   const x = p as HolderProof;
   if (!x || typeof x !== 'object' || typeof x.sig !== 'string' || !isDid(x.by)) return ['доказательство: { tag, at, nonce, by, sig }'];
   if (x.tag !== o.tag) return ['доказательство — для другого документа'];
   if (x.by !== o.holder) return ['подписал не тот, кто держит документ сейчас'];
+  if (o.requester && x.for !== o.requester) return ['код выписан не вам'];
   const age = (o.now ?? new Date()).getTime() - Date.parse(x.at);
   if (!(age >= -60_000 && age <= (o.maxAgeMs ?? 5 * 60_000))) return ['доказательство устарело — покажите код заново'];
   try { if (!verifyBytes(x.by, fromB64u(x.sig), proofBytes(x))) return ['подпись не сходится']; } catch { return ['подпись не сходится']; }

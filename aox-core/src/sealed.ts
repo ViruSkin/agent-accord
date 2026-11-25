@@ -61,3 +61,22 @@ export async function unseal(s: Sealed, keys: KeyPair): Promise<Json> {
 
 export const isSealed = (x: unknown): x is Sealed =>
   typeof x === 'object' && x !== null && (x as Sealed).alg === SEALED_ALG && Array.isArray((x as Sealed).recipients);
+
+// ---------- общий ключ (ADR 0017): один зашифрованный текст для многих — посты канала, ключ периода ----------
+
+export const KEYED_ALG = 'aes256gcm';
+/** Зашифровано общим ключом: id ключа — хеш ключа, по нему получатель находит свой ключ. */
+export interface Keyed { v: 0; alg: typeof KEYED_ALG; key_id: string; nonce: string; ct: string }
+/** Новый случайный общий ключ (32 байта, base64url). */
+export const newGroupKey = (): string => toB64u(rand(32));
+export const groupKeyId = (key: string): string => toB64u(sha256(fromB64u(key))).slice(0, 22);
+export async function encryptWithKey(value: Json, key: string): Promise<Keyed> {
+  const nonce = rand(12);
+  return { v: 0, alg: KEYED_ALG, key_id: groupKeyId(key), nonce: toB64u(nonce), ct: toB64u(await gcm(fromB64u(key), nonce, canonicalBytes(value))) };
+}
+export async function decryptWithKey(k: Keyed, key: string): Promise<Json> {
+  if (k?.v !== 0 || k.alg !== KEYED_ALG) throw new Error('неизвестный формат');
+  if (k.key_id !== groupKeyId(key)) throw new Error('это зашифровано другим ключом');
+  return JSON.parse(new TextDecoder().decode(await gcm(fromB64u(key), fromB64u(k.nonce), fromB64u(k.ct), true))) as Json;
+}
+export const isKeyed = (x: unknown): x is Keyed => typeof x === 'object' && x !== null && (x as Keyed).alg === KEYED_ALG && typeof (x as Keyed).key_id === 'string';
