@@ -7,6 +7,11 @@ import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import { quoteVisit, bookVisit, cancelVisit, arrivalCode, confirmVisit, type InsuranceChoice } from '../../aox-agent/examples/clinic/visit.ts';
 import { payoutIndex } from '../../aox-agent/examples/clinic/profile.ts';
 import { startHealthWorld, type HealthWorld } from '../src/health-world.ts';
+import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
+import { HitBook } from '../../aox-gateway/src/tools.ts';
+import { clinicTools, documentTools, documentsSection } from '../../aox-gateway/examples/clinic/visit.ts';
+import { commerceTools } from '../../aox-gateway/examples/commerce/purchase.ts';
+import { handOut } from '../../aox-node/examples/shop/shop-service.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const policy = { confirm_ms: 2000, handover_ms: 8000, pickup_ms: 10_000 };
@@ -129,5 +134,63 @@ describe('приём в клинике', () => {
     await done;
     await balanceIs(me(), b0 + PENALTY);
     await balanceIs(clinic(), c0 - PENALTY);
+  });
+
+  test('через шлюз: ИИ записывает со страховкой и покупает по рецепту; код, медкарту и диагноз видит только человек', async () => {
+    const gw = await Gateway.init(w.dir + 'gateway', { zone: { lat_e6: 55_760_000, lon_e6: 37_640_000 }, address: { street: 'ул. Тестовая' } });
+    for (const x of w.indexers) await gw.agent.addIndexer(x.ix.did, x.url);
+    await gw.agent.addIndexer(w.clinicIndexer.ix.did, w.clinicIndexer.url);
+    const srv = await startGateway(gw, { port: 0, chain: w.chain, ownerSections: [documentsSection] });
+    try {
+      await w.mint(gw.agent.payTo(), 2_000_000);
+      await gw.agent.party!.wallet.waitBalance('RUB', 2_000_000);
+      const insurers = { [w.healthInsurerOrg.node.did]: w.healthInsurerOrg.url };
+      const book = new HitBook();
+      const tools = [...clinicTools({ chain: w.chain, arbiters: w.buyerArbiters, insurers })(gw, book), ...documentTools({ insurers })(gw),
+        ...commerceTools({ chain: w.chain, arbiters: w.buyerArbiters, policy })(gw, book)];
+      const out: string[] = [];
+      const run = async (n: string, a: Record<string, unknown>) => { const r = await tools.find(t => t.name === n)!.run(a); out.push(JSON.stringify(r)); return r as Record<string, any>; };
+      let seq = gw.lastSeq();
+      const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; out.push(JSON.stringify(e)); if (pred(e)) return e as any; } };
+      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); expect(d.kind).toBe('action.done'); return d.data.result; };
+      const page = async () => (await (await fetch(srv.confirmUrl)).text());
+
+      // полис от страховой — ИИ забирает документы, видит только список
+      w.healthInsurer.issuePolicy(gw.agent.did, { plan: 'базовый', covers: ['therapy'], excludes: ['dentistry'], annual_limit: { amount: 1_000_000, currency: 'RUB' }, copay_pct: 20 });
+      expect((await run('docs_fetch', {})).new).toBe(1);
+      expect((await run('docs_list', {})).documents[0].type).toBe('insurance.health.policy');
+      const { hits } = await gw.agent.searchEverywhere({ schema: 'clinic', type: 'clinic.service', filters: [{ path: 'category', op: 'eq', value: 'therapy' }] });
+      const h = book.put(hits.find(x => x.author === w.clinic.node.did)!);
+      const prep = await run('clinic_prepare', { hit: h, at: at(5).toISOString() });
+      expect(prep.summary.insurer_pays.amount).toBe(240_000);
+      expect(prep.summary.you_pay.amount).toBe(60_000);
+      const id = (await confirm(prep.confirmation)).agreement as HashId;
+      await when(clinic(), e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'clinic');
+      // ресепшен: код — со страницы человека
+      const code = /aoxmeet:[A-Za-z0-9_-]+/.exec(await page())![0];
+      expect((await w.desk.checkIn(id, code)).ok).toBe(true);
+      const doctor = await w.doctor('Иванова А. А.');
+      await w.desk.serve(id, { doctor, summary: 'ангина', diagnosis: 'J03.9' });
+      w.clinic.issue({ doctor, holder: gw.agent.did, type: 'health.rx', fields: { inn: 'amoxicillin', form: 'capsules', dose: '500 mg', quantity: 1, diagnosis: 'J03.9 ангина' }, ttlMs: 7 * 86_400_000, uses: { count: 1, interval_ms: 0 } });
+      const done = closed(gw.agent.party!, id);
+      await confirm((await run('clinic_report', { agreement: id, event: 'received' })).confirmation);
+      await done;
+      expect((await run('docs_fetch', {})).new).toBe(2);              // запись о приёме и рецепт
+      // аптека: ИИ передаёт только номер рецепта, шлюз показывает аптеке лекарство и количество
+      const rx = (await run('docs_list', { type: 'health.rx' })).documents[0].id;
+      const ph = await gw.agent.searchEverywhere({ schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'variants.attributes.inn', op: 'eq', value: 'amoxicillin' }] });
+      const hp = book.put(ph.hits.find(x => x.author === w.pharmacy.node.did)!);
+      await expect(run('commerce_prepare_purchase', { hit: hp, quantity: 1, fulfillment: 'pickup' })).rejects.toThrow(/по документу/);
+      const buy = await run('commerce_prepare_purchase', { hit: hp, quantity: 1, fulfillment: 'pickup', document: rx });
+      const pid = (await confirm(buy.confirmation)).agreementId as HashId;
+      await w.pharmacy.node.fact(pid, 'ready');
+      const code2 = [...(await page()).matchAll(/aoxmeet:[A-Za-z0-9_-]+/g)].map(m => m[0]).find(c => c !== code)!;
+      expect((await handOut(w.pharmacy.node, pid, code2)).ok).toBe(true);
+      // человек видит медкарту на своей странице; ИИ не видел ни кодов, ни диагноза, ни записи о приёме
+      expect(await page()).toContain('ангина');
+      const seen = out.join('\n');
+      expect(seen.includes('aoxmeet:')).toBe(false);
+      expect(seen.includes('J03.9') || seen.includes('ангина')).toBe(false);
+    } finally { srv.stop(true); gw.agent.close(); }
   });
 });

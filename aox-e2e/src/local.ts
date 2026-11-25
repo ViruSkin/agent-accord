@@ -9,7 +9,8 @@ const repo = (n: string) => join(ROOT, n);
 const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
-const P = { accreditor: 7100, verifier: 7200, registry: 7210, medical: 7220, rentReg: 7230, indexer: 7300, taxi: 7310, rentIdx: 7320, shop: 7400, car1: 7410, car2: 7420, rent1: 7430, rent2: 7440, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900 };
+const P = { accreditor: 7100, verifier: 7200, registry: 7210, medical: 7220, rentReg: 7230, indexer: 7300, taxi: 7310, rentIdx: 7320, shop: 7400, car1: 7410, car2: 7420, rent1: 7430, rent2: 7440, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900,
+  healthReg: 7240, clinicIdx: 7330, pharmacy: 7450, clinic: 7460, healthIns: 7910 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
 
@@ -223,6 +224,45 @@ try {
     }
   }
 
+  // ---- аптека и клиника (ADR 0014, 0015): реестр лицензий, индексатор клиник, страховая, клиника, аптека ----
+  log('здоровье: реестр лицензий, страховая, клиника, аптека…');
+  const HREG = await taxiVerifier('health-registry', P.healthReg, 'person,organization', 'Реестр медицинских лицензий', [], 'examples/health-registry/service.ts');
+  if (firstRun) await run('aox-indexer', ['src/cli.ts', 'init', '--data', join(D, 'clinic-indexer'), '--schema', 'examples/clinic-indexer/schema.json',
+    '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--chain', `${net.chain}=${net.validators.join(',')}`]);
+  await start('clinic-indexer', 'aox-indexer', ['src/cli.ts', 'serve', '--data', join(D, 'clinic-indexer'), '--port', String(P.clinicIdx)], 'слушает');
+  const CIX = did('clinic-indexer');
+  // страховая (ДМС): паспорт организации у нотариуса; полисы и гарантии на приём
+  const hinsDir = join(D, 'health-insurer'), clinicDir = join(D, 'clinic');
+  if (firstRun) {
+    for (const [dir, port] of [[hinsDir, P.healthIns], [clinicDir, P.clinic]] as const) { await run('aox-node', ['src/cli.ts', 'init', '--data', dir, '--public-url', url(port)]); await joinChain(dir); }
+    writeFileSync(join(hinsDir, 'claims.json'), JSON.stringify({ legal_name: 'АО «Страховая-Пример»', registration_number: '0000000000002', address: 'г. Пример' }));
+    await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', hinsDir, '--verifier', `${VER}=${url(P.verifier)}`, '--claims', join(hinsDir, 'claims.json')]);
+    const wait = run('aox-node', ['src/cli.ts', 'credential-wait', '--data', hinsDir]);
+    const apps = (await run('aox-verifier', ['src/cli.ts', 'applications', '--data', join(D, 'verifier')])).trim().split('\n');
+    await run('aox-verifier', ['src/cli.ts', 'approve', '--data', join(D, 'verifier'), '--', apps.at(-1)!.split(/\s+/)[0]!]);
+    await wait;
+    await mint(join(hinsDir, 'keys.json'), 2_000_000);
+    // клиника: паспорт медицинской организации, врачи с лицензиями, деньги на неустойки и гарантии арбитру
+    const clinicData = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/clinic/clinic.json'), 'utf8'));
+    writeFileSync(join(clinicDir, 'claims.json'), JSON.stringify(clinicData.organization_claims));
+    await run('aox-node', ['src/cli.ts', 'credential-apply', '--data', clinicDir, '--verifier', `${HREG}=${url(P.healthReg)}`, '--claims', join(clinicDir, 'claims.json')]);
+    await run('aox-node', ['src/cli.ts', 'credential-wait', '--data', clinicDir]);
+    for (const d of clinicData.doctors as { id: string }[]) await run('aox-node', ['examples/clinic/clinic-cli.ts', 'doctor-add', '--data', clinicDir, '--registry', `${HREG}=${url(P.healthReg)}`, '--id', d.id]);
+    await mint(join(clinicDir, 'keys.json'), 1_000_000);
+  }
+  const HINS = did('health-insurer'), CLINIC = did('clinic');
+  await start('health-insurer', 'aox-insurer', ['examples/health/health-insurer.ts', 'serve', '--data', hinsDir, '--port', String(P.healthIns), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--clinic', CLINIC], 'принимает');
+  await start('clinic', 'aox-node', ['examples/clinic/visit-service.ts', '--data', clinicDir, '--port', String(P.clinic), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--insurer', HINS], 'принимает записи');
+  if (firstRun) {
+    await run('aox-node', ['src/cli.ts', 'schemas', '--data', clinicDir, '--indexer', `${CIX}=${url(P.clinicIdx)}`]);
+    await run('aox-node', ['examples/clinic/clinic-cli.ts', 'publish', '--data', clinicDir, '--indexer', CIX]);
+    await run('aox-node', ['src/cli.ts', 'register', '--data', clinicDir, '--indexer', CIX, '--disclose', 'organization,legal_name']);
+  }
+  // аптека — магазин: безрецептурное с доставкой и самовывозом, рецептурное — самовывозом по рецепту
+  const pharmacyData = JSON.parse(readFileSync(join(repo('aox-node'), 'examples/pharmacy/pharmacy.json'), 'utf8'));
+  await organization('pharmacy', P.pharmacy, pharmacyData.organization_claims, ['examples/pharmacy/pharmacy-service.ts'], 'аптека', ['examples/shop/publish-catalog.ts', '--catalog', 'examples/pharmacy/pharmacy.json'], pharmacyData.disclose.join(','), ['--registry', HREG]);
+  if (firstRun) await mint(join(D, 'pharmacy', 'keys.json'), 1_000_000);
+
   // ---- шлюз для ИИ-агентов: личность человека, зона и адрес, деньги ----
   const gwDir = join(D, 'gateway');
   const keyFile = () => existsSync(join(D, 'ai-key')) ? readFileSync(join(D, 'ai-key'), 'utf8').trim() : '';
@@ -236,13 +276,16 @@ try {
     writeFileSync(join(gwDir, 'person.claims.json'), JSON.stringify({ name: 'Тест Тестов', document: { country: 'RU', number: '4500000001' }, licenses: ['A', 'B'] }));
     await run('aox-agent', ['src/cli.ts', 'credential-apply', '--data', gwDir, '--verifier', `${RREG}=${url(P.rentReg)}`, '--claims', join(gwDir, 'person.claims.json')]);
     await run('aox-agent', ['src/cli.ts', 'credential-wait', '--data', gwDir]);
+    // полис ДМС человека: терапия и диагностика, без стоматологии, лимит 50 000 ₽, доплата 10%
+    await run('aox-insurer', ['examples/health/health-insurer.ts', 'policy', did('gateway'), '--data', hinsDir, '--covers', 'therapy,diagnostics', '--excludes', 'dentistry', '--limit', '5000000', '--copay', '10']);
     // ключ подключения для ИИ-агента: шлюз хранит только хеш, сам ключ — здесь, только для вас
     const out = await run('aox-gateway', ['src/cli.ts', 'client', 'add', 'Claude Code', '--data', gwDir]);
     writeFileSync(join(D, 'ai-key'), (out.match(/aox_[A-Za-z0-9_-]+/)?.[0] ?? '') + '\n', { mode: 0o600 });
     // у магазина и доставки — деньги на залоги (плата арбитру, страховой взнос)
     for (const org of ['shop', 'carrier']) await mint(join(D, org, 'keys.json'), 1_000_000);
   }
-  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer), '--indexer', url(P.rentIdx), '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--rental'], 'шлюз поднят');
+  await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer), '--indexer', url(P.rentIdx), '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--rental',
+    '--indexer', url(P.clinicIdx), '--clinic', '--insurer', `${HINS}=${url(P.healthIns)}`], 'шлюз поднят');
   if (firstRun) writeFileSync(join(D, '.ready'), new Date().toISOString());
 
   const token = readFileSync(join(gwDir, 'owner-token'), 'utf8').trim();
@@ -256,6 +299,8 @@ try {
       reg('car1', 'car', 'Такси А001АА77', P.car1), reg('car2', 'car', 'Такси В002ВВ77', P.car2),
       reg('rental-registry', 'verifier', 'Реестр транспорта', P.rentReg), reg('rental-indexer', 'indexer', 'Индексатор проката', P.rentIdx),
       reg('rent1', 'owner', 'Прокат Phuket Wheels', P.rent1), reg('rent2', 'owner', 'Частник Сомчай', P.rent2),
+      reg('health-registry', 'verifier', 'Реестр лицензий', P.healthReg), reg('clinic-indexer', 'indexer', 'Индексатор клиник', P.clinicIdx),
+      reg('clinic', 'clinic', 'Клиника', P.clinic), reg('pharmacy', 'shop', 'Аптека', P.pharmacy), reg('health-insurer', 'insurer', 'Страховая ДМС', P.healthIns),
       reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
     ] }));
   }
@@ -280,6 +325,11 @@ try {
   индексатор проката ${url(P.rentIdx)} (схема rental)
   прокат           ${url(P.rent1)}  Phuket Wheels: Yamaha NMAX — 350 ₽/сут., залог 4000 ₽; Toyota Yaris — 1500 ₽/сут., залог 10 000 ₽
   частник          ${url(P.rent2)}  Сомчай: Honda Click — 250 ₽/сут., залог 3000 ₽
+  реестр лицензий  ${url(P.healthReg)}    врачи, клиники, аптеки
+  индексатор клиник ${url(P.clinicIdx)}  (схема clinic)
+  клиника          ${url(P.clinic)}  терапевт 3000 ₽, стоматолог 8000 ₽; неявка — 30%, бесплатная отмена за 2 ч
+  страховая (ДМС)  ${url(P.healthIns)}  у вас полис: терапия и диагностика, без стоматологии, лимит 50 000 ₽, доплата 10%
+  аптека           ${url(P.pharmacy)}  парацетамол без рецепта; амоксициллин и метформин — по рецепту, самовывоз
   шлюз             ${url(P.gateway)}
 
 Ссылка для ИИ-агента: ${url(P.gateway)}
@@ -288,6 +338,13 @@ try {
   и сказать:    «купи белой краски литра на 2–3 с доставкой»
             или «вызови такси от дома (55.760000, 37.640000) до 55.800000, 37.700000»
             или «найди скутер рядом на 2 дня»
+            или «запиши к терапевту на завтра в 10, по страховке»
+
+Клиника (id — bun examples/clinic/clinic-cli.ts visits --data …):
+  cd aox-node && bun examples/clinic/clinic-cli.ts checkin <id> <код со страницы подтверждений> --data ../aox-e2e/local-data/clinic
+                 bun examples/clinic/clinic-cli.ts serve <id> --doctor d-ivanova --summary "…" --data ../aox-e2e/local-data/clinic
+                 bun examples/clinic/clinic-cli.ts rx <id> --doctor d-ivanova --inn amoxicillin --form capsules --dose "500 mg" --quantity 1 --data …
+Аптека: bun examples/pharmacy/pharmacy-cli.ts ready <id> / hand-out <id> <код> --data ../aox-e2e/local-data/pharmacy
 
 Арендодатель на выдаче и возврате (id — bun examples/rental/owner-cli.ts rentals --data …):
   cd aox-node && bun examples/rental/owner-cli.ts act-handover <id> --data ../aox-e2e/local-data/rent2
