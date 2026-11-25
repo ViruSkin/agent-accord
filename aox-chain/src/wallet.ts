@@ -180,6 +180,8 @@ export class Wallet {
   /** Подобрать до двух записей на сумму; если не хватает двух — сначала объединить свои записи. */
   private async pick(amount: number, currency: string): Promise<OwnNote[]> {
     for (;;) {
+      // сдача от прошлой траты могла прийти в том же блоке и ещё разбираться — дождаться разбора уже пришедшего
+      await this.queue;
       const u = this.unspent(currency);
       if (u.reduce((s, n) => s + n.value, 0) < amount) throw new Error(`в закрытом кошельке недостаточно ${currency}`);
       // занять сразу, в том же такте: параллельная операция не возьмёт те же записи
