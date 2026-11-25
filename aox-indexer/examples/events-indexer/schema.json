@@ -1,0 +1,83 @@
+{
+  "v": 0,
+  "name": "events",
+  "version": "0.1",
+  "description": "Пример схемы индексатора мероприятий: площадки и сеансы. Свободные места — в котировке организатора (ADR 0016).",
+  "record_types": {
+    "event.venue": {
+      "description": "Площадка",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true
+        },
+        "address": {
+          "type": "text",
+          "search": true
+        },
+        "geo": {
+          "type": "geo",
+          "required": true
+        },
+        "kind": {
+          "type": "string",
+          "filter": true
+        }
+      }
+    },
+    "event.session": {
+      "description": "Сеанс или мероприятие",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "filter": true
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true
+        },
+        "kind": {
+          "type": "string",
+          "required": true,
+          "filter": true
+        },
+        "venue": {
+          "type": "string",
+          "search": true
+        },
+        "hall": {
+          "type": "string"
+        },
+        "starts_at": {
+          "type": "datetime",
+          "required": true,
+          "filter": "range"
+        },
+        "duration_min": {
+          "type": "integer"
+        },
+        "price": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "ticket": {
+          "type": "enum",
+          "values": [
+            "transferable",
+            "named"
+          ],
+          "filter": true
+        },
+        "geo": {
+          "type": "geo",
+          "required": true
+        }
+      }
+    }
+  }
+}
