@@ -7,7 +7,7 @@ import {
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
   type Did, type Json, type KeyPair, type Envelope, type MessageHandler, type StreamHandler, type TrustedChain, type SignedRecord, type Quote,
 } from 'aox-core';
-import { cellOf, nearCells, checkVehicle, type Geo } from './profile.ts';
+import { cellOf, nearCells, checkVehicle, checkShift, type Geo } from './profile.ts';
 
 export const MT_PRESENCE = 'taxi.presence';
 export const MT_PRESENCE_UPDATE = 'taxi.presence.update';
@@ -112,8 +112,12 @@ export class TaxiIndexer {
     const veh = checkVehicle((link?.terms as { vehicle?: unknown } | null)?.vehicle, { car: v.body.subject, view: this.trust.view, now: new Date(link?.issued_at ?? Date.now()) });
     const anchor = veh.ok ? veh.anchor : `did:${v.body.subject}`;
     if (veh.ok) this.anchors.set(v.body.subject, anchor);
-    const p = join(this.dir, 'reviews', `${fileOf(anchor)}.jsonl`);
-    if (!(existsSync(p) && readFileSync(p, 'utf8').includes(v.review.sig))) appendFileSync(p, JSON.stringify(v.review) + '\n');
+    // и по водителю: смена в котировке машины — его якорь (водитель на другой машине несёт свою историю)
+    const sh = checkShift((link?.terms as { shift?: unknown } | null)?.shift, { car: v.body.subject, view: this.trust.view, now: new Date(link?.issued_at ?? Date.now()) });
+    for (const a of [anchor, ...(sh.ok ? [sh.anchor] : [])]) {
+      const p = join(this.dir, 'reviews', `${fileOf(a)}.jsonl`);
+      if (!(existsSync(p) && readFileSync(p, 'utf8').includes(v.review.sig))) appendFileSync(p, JSON.stringify(v.review) + '\n');
+    }
     return { accepted: true };
   }
   /** Отзывы по якорю (или по did — тогда по якорю этой машины): все did одной машины — одна история. */
