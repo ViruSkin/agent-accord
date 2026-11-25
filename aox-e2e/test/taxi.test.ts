@@ -10,6 +10,8 @@ import type { Car } from '../../aox-node/examples/taxi/car-service.ts';
 import { feesOf } from '../../aox-node/examples/taxi/profile.ts';
 import { orderRide, quoteRide, bookRide, meetingQr, carReputation, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
 import { startTaxiWorld, CUR, type TaxiWorld } from '../src/taxi-world.ts';
+import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
+import { taxiTools, taxiOwnerSection } from '../../aox-gateway/examples/taxi/ride.ts';
 
 const policy = { grace_ms: 1500, free_wait_ms: 1500, confirm_ms: 1500 };
 let w: TaxiWorld;
@@ -230,5 +232,50 @@ describe('5. репутация по якорю', () => {
     expect(rep.reviewed_deals).toBe(1);
     expect(rep.rating).toBe(2);
     reborn.goOffline();
+  });
+});
+
+describe('6. ИИ через шлюз', () => {
+  test('ИИ заказывает и выбирает, человек подтверждает оплату и показывает код встречи — ИИ кода не видит', async () => {
+    const gw = await Gateway.init(w.dir + 'gateway');
+    await gw.agent.applyCredential(w.registry.did, w.registryUrl, { name: 'Человек со шлюзом', document: { country: 'RU', number: 'pass-gw' } });
+    await gw.agent.awaitCredential();
+    gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
+    await gw.agent.addIndexer(w.indexer.did, w.indexerUrl);
+    const srv = await startGateway(gw, { port: 0, chain: w.chain, ownerSections: [taxiOwnerSection] });
+    try {
+      await w.mint(gw.agent.payTo(), 500_000);
+      await gw.agent.party!.wallet.waitBalance(CUR, 500_000);
+      const tools = taxiTools({ chain: w.chain, indexer: { did: w.indexer.did, url: w.indexerUrl }, policy })(gw, new HitBook());
+      const tool = (name: string) => tools.find(t => t.name === name)!;
+      const outputs: string[] = [];
+      const run = async (name: string, args: Record<string, unknown>) => { const r = await tool(name).run(args); outputs.push(JSON.stringify(r)); return r as Record<string, any>; };
+      let seq = gw.lastSeq();
+      const next = async (pred: (e: { kind: string; data: any }) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; outputs.push(JSON.stringify(e)); if (pred(e as never)) return e as { kind: string; data: any }; } };
+
+      const ord = await run('taxi_order', { pickup: home, dropoff: office, mode: 'tariff' });
+      expect(ord.cars_nearby).toBeGreaterThanOrEqual(1);
+      let bid: { data: any };
+      do bid = await next(e => e.kind === 'taxi.bid'); while (bid.data.car !== comfort.did);
+      const book = await run('taxi_book', { bid: bid.data.bid });
+      expect(book.status).toBe('ждёт подтверждения человека');
+      await gw.decide(book.confirmation, true);                    // человек на своей странице
+      const done = await next(e => e.kind === 'action.done' || e.kind === 'action.failed');
+      expect(done.kind).toBe('action.done');
+      const id = done.data.result.agreement as HashId;
+      await when(comfort.node.party!, e => e.escrow === id && e.kind === 'deposit');
+      await comfort.arrived(id);
+      await next(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'arrived');
+      // код встречи — только на личной странице человека
+      const page = await (await fetch(srv.confirmUrl)).text();
+      const code = /aoxmeet:[A-Za-z0-9_-]+/.exec(page)![0];
+      expect(outputs.some(s => s.includes('aoxmeet:'))).toBe(false);
+      expect((await comfort.met(id, code)).ok).toBe(true);
+      await comfort.dropped(id);
+      const ok = await run('taxi_report', { agreement: id, event: 'ok' });
+      const c = closed(gw.agent.party!, id);
+      await gw.decide(ok.confirmation, true);
+      await c;
+    } finally { srv.stop(true); }
   });
 });

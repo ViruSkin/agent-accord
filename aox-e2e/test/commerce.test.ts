@@ -258,6 +258,8 @@ describe('3б. арбитр', () => {
     const r = await doBuy(q('paint-large'), 1, { arbiters: { trusted: w.buyerArbiters.trusted, fee_cap: { bp: 1, max: 100 } } });
     expect(r.ok).toBe(true);
     expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
+    // сделку не исполняем: дождаться возврата к сроку, чтобы он не пришёл посреди замеров балансов в следующих сценариях
+    await closedEv(me(), r.agreementId as HashId);
   }, 60_000);
 
   test('магазин требует арбитра, а общего нет — покупка не состоится', async () => {
