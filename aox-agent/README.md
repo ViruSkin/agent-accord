@@ -24,6 +24,16 @@
   неполноте или устаревших копиях.
 - **Доказательства:** подписанные ответы индексаторов сохраняются в `data/evidence/`.
 
+## Свой список узлов (без индексатора)
+Магазин или доставку, которых человек знает сам, агент держит в **своём списке узлов** (ADR 0011):
+- `agent.addAccreditor(did, url)` — доверенные аккредиторы человека: по ним агент проверяет паспорта;
+- `agent.nodes.add(url)` — паспорт организации по запросу (`aox.credential.request`), схемы
+  (`aox.schemas.get`), журнал целиком; дальше — подписка на журнал узла;
+- агент подписан и на журналы аккредиторов и их верификаторов: при отзыве паспорта узел выпадает
+  сразу (`nodes.onDropped`), новые записи узла приходят сами (`nodes.onChange`);
+- `searchEverywhere` ищет и по своему списку — тем же сопоставлением, которым проверяются ответы
+  индексаторов. Покупка с доставкой целиком возможна без единого индексатора.
+
 ## Сделки (шаг 3)
 
 - **Котировки** напрямую у узлов (`node.quote.request`): проверяется, что котировка от
@@ -63,6 +73,9 @@ bun install
 bun run cli init --data data/me
 bun run cli indexer-add --data data/me <did>=http://127.0.0.1:7300
 bun run cli search --data data/me --query examples/queries/warm-bulbs-near.json
+bun run cli accreditor-add --data data/me <did>=http://127.0.0.1:7100
+bun run cli node-add --data data/me http://127.0.0.1:7400      # магазин в свой список
+bun run cli nodes --data data/me
 bun run cli watch --data data/me --chain http://127.0.0.1:7600 --chain-id aox-local
 bun run cli fact <id> received --data data/me --chain http://127.0.0.1:7600 --chain-id aox-local
 bun test

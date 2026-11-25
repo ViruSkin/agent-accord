@@ -13,7 +13,12 @@ const HELP = `aox-agent — агент человека
   info                                          did, паспорт, индексаторы
   indexer-add <url> | <did>=<url>               добавить индексатор по ссылке (и получить его схемы)
   schemas                                       схемы всех индексаторов
-  search --query <файл.json> [--indexer <did>]  поиск по шаблону запроса (схема по имени); по умолчанию — везде
+  search --query <файл.json> [--indexer <did>]  поиск по шаблону запроса (схема по имени); по умолчанию — свой список узлов и все индексаторы
+
+  accreditor-add <did>=<url>                    доверенный аккредитор: по нему агент сам проверяет паспорта узлов
+  node-add <url>                                добавить узел (магазин, доставку) в свой список: паспорт, схемы, журнал
+  nodes                                         свой список узлов
+  node-remove <did>                             убрать узел из своего списка
   credential-apply --verifier <did>=<url> --claims <файл.json>   заявка на паспорт человека
   credential-wait                               дождаться решения верификатора (паспорт придёт сам)
 
@@ -37,8 +42,19 @@ try {
       const a = await Agent.open(dir); const c = a.credentialState();
       console.log(`did: ${a.did}\nпаспорт: ${c ? c.status : 'не запрашивался'}`);
       for (const ix of a.indexers()) console.log(`индексатор ${ix.did} ${ix.url}: ${ix.schemas.map(s => s.name + ' v' + s.version).join(', ')}`);
+      for (const n of a.nodes.list()) console.log(`свой узел ${n.did} ${n.url}: ${String(n.claims.legal_name ?? n.name)}${n.dropped ? ' — выпал: ' + n.dropped : ''}`);
       break;
     }
+    case 'accreditor-add': { const [d, u] = pair(need(arg, '<did>=<url>')); (await Agent.open(dir)).addAccreditor(d, u); console.log('аккредитор добавлен'); break; }
+    case 'node-add': {
+      const a = await Agent.open(dir);
+      const n = await a.nodes.add(need(arg, '<url>'));
+      a.close();
+      console.log(`добавлен: ${String(n.claims.legal_name ?? n.name)} (${n.did}), паспорт до ${n.credential.expires_at}`);
+      process.exit(0);
+    }
+    case 'nodes': for (const n of (await Agent.open(dir)).nodes.list()) console.log(`${n.did}  ${n.url}  ${String(n.claims.legal_name ?? n.name)}${n.dropped ? '  ВЫПАЛ: ' + n.dropped : ''}`); break;
+    case 'node-remove': (await Agent.open(dir)).nodes.remove(need(arg, '<did>') as Did); console.log('убран'); break;
     case 'indexer-add': { const v = need(arg, '<url>'); const e = v.startsWith('did:') ? await (await Agent.open(dir)).addIndexer(...pair(v)) : await (await Agent.open(dir)).addIndexer(v); console.log(`добавлен, схемы: ${e.schemas.map(s => s.name).join(', ')}`); break; }
     case 'schemas': for (const ix of (await Agent.open(dir)).indexers()) for (const s of ix.schemas) console.log(`${ix.did.slice(0, 24)}…  ${s.name} v${s.version}  [${Object.keys(s.body.record_types).join(', ')}]`); break;
     case 'search': {
@@ -50,9 +66,9 @@ try {
         if (!b) throw new Error('у индексатора нет такой схемы');
         const r = await a.searchAllPages(o.indexer as Did, b.query, b.schema);
         outcomes = [r]; hits = r.hits;
-      } else ({ outcomes, hits } = await a.searchEverywhere(t));
+      } else { await a.nodes.start(); ({ outcomes, hits } = await a.searchEverywhere(t)); a.close(); }
       if (o.json) { console.log(JSON.stringify(hits.map(h => ({ indexer: h.indexer, author: h.author, id: h.id, variants: h.variants, distance_m: h.distance_m, body: h.record.body })), null, 2)); break; }
-      for (const out of outcomes) console.log(`индексатор ${out.indexer.slice(0, 24)}…: найдено ${out.total}${out.errors.length ? ', ОТВЕТ НЕ ПРОШЁЛ ПРОВЕРКУ: ' + out.errors.join('; ') : ''}`);
+      for (const out of outcomes) console.log(`${out.own ? 'свой список' : 'индексатор ' + out.indexer.slice(0, 24) + '…'}: найдено ${out.total}${out.errors.length ? ', ОТВЕТ НЕ ПРОШЁЛ ПРОВЕРКУ: ' + out.errors.join('; ') : ''}`);
       for (const r of Agent.compare(outcomes)) console.log(`  ! ${r.indexer.slice(0, 24)}… не показал ${r.missing.length} записей, которые показали другие`);
       hits.forEach((h, i) => console.log(`${i + 1}. ${describeHit(h)}`));
       break;

@@ -11,13 +11,15 @@ import {
 
 import { Party, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
+import { OwnNodes } from './own.ts';
 
 export interface IndexerEntry { did: Did; url: string; schemas: IndexerSchema[]; added_at: string }
 
 /** Запрос без привязки к конкретному индексатору: схема указывается по имени. */
 export type QueryTemplate = Omit<SearchQuery, 'schema' | 'v'> & { v?: 0; schema: string };
 
-export interface Hit extends VerifiedHit { indexer: Did; schema: IndexerSchema }
+/** Находка. indexer — кто её выдал; у находок из своего списка узлов это сам агент (own). */
+export interface Hit extends VerifiedHit { indexer: Did; schema: IndexerSchema; own?: boolean }
 
 export interface SearchOutcome {
   indexer: Did;
@@ -26,6 +28,8 @@ export interface SearchOutcome {
   hits: Hit[];
   /** Ошибки проверки ответа: индексатор ответил неправильно — ответу не доверяем. */
   errors: string[];
+  /** Выдача своего списка узлов (не индексатора). */
+  own?: boolean;
 }
 
 export interface PersonCredentialState {
@@ -42,7 +46,7 @@ export class Agent {
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
+    return { keys: join(dir, 'keys.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
   }
   static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys); return Agent.open(dir); }
   static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Agent> {
@@ -52,6 +56,16 @@ export class Agent {
     return new Agent(dir, keys, channel, await Log.open(keys, new FileLogStorage(p.log)));
   }
   get did(): Did { return this.keys.did; }
+
+  // ---------- доверие и свой список узлов ----------
+
+  /** Доверенные аккредиторы человека: по их журналам агент сам проверяет паспорта узлов из своего списка. */
+  accreditors(): Record<Did, string> { const p = Agent.paths(this.dir).trust; return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as { accreditors: Record<Did, string> }).accreditors : {}; }
+  addAccreditor(did: Did, url: string) { writeFileSync(Agent.paths(this.dir).trust, JSON.stringify({ accreditors: { ...this.accreditors(), [did]: url } }, null, 2) + '\n'); }
+
+  private own: OwnNodes | null = null;
+  /** Свой список узлов: магазины и доставка, найденные без индексатора. */
+  get nodes(): OwnNodes { return this.own ??= new OwnNodes(Agent.paths(this.dir).own, this.keys, this.channel, () => this.accreditors()); }
 
   /** Сделки: котировки, соглашения, оплата через сеть. */
   get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, this.party); }
@@ -69,6 +83,8 @@ export class Agent {
   /** Одноразовый ключ сделки по ссылке. */
   dealKey(ref: string): Did { if (!this.party) throw new Error('агент не подключён к сети AOX'); return this.party.dealKey(ref).did; }
   disconnectChain() { this.party?.close(); this.party = null; }
+  /** Закрыть все подписки агента: сеть, свой список узлов. */
+  close() { this.disconnectChain(); this.own?.stop(); }
 
   // ---------- отзывы и репутация ----------
 
@@ -193,9 +209,11 @@ export class Agent {
     return out;
   }
 
-  /** Поиск по шаблону у всех добавленных индексаторов, где есть такая схема. Совпадающие записи объединяются. */
+  /** Поиск по шаблону в своём списке узлов и у всех добавленных индексаторов, где есть такая схема. Совпадающие записи объединяются. */
   async searchEverywhere(t: QueryTemplate): Promise<{ outcomes: SearchOutcome[]; hits: Hit[] }> {
     const outcomes: SearchOutcome[] = [];
+    const own = this.nodes.search(t, this.did);
+    if (own) outcomes.push(own);
     for (const ix of this.indexers()) {
       const b = this.bind(ix.did, t);
       if (!b) continue;
@@ -213,7 +231,7 @@ export class Agent {
    */
   static compare(outcomes: SearchOutcome[]): { indexer: Did; missing: RecordId[] }[] {
     const bySchema = new Map<RecordId, SearchOutcome[]>();
-    for (const o of outcomes) if (!o.errors.length) { const l = bySchema.get(o.query.schema) ?? []; l.push(o); bySchema.set(o.query.schema, l); }
+    for (const o of outcomes) if (!o.errors.length && !o.own) { const l = bySchema.get(o.query.schema) ?? []; l.push(o); bySchema.set(o.query.schema, l); }
     const report: { indexer: Did; missing: RecordId[] }[] = [];
     for (const group of bySchema.values()) {
       if (group.length < 2) continue;
