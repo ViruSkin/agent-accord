@@ -225,3 +225,24 @@ export class Cinema {
   }
 }
 const offerIdOf = (a: { offer: Parameters<typeof offerId>[0] }) => offerId(a.offer);
+
+// bun examples/cinema/cinema-service.ts --data <папка> --port 7470 --chain <did>=<url> --chain-id <имя> --accreditor <did>=<url> --registry <did реестра> … [--file cinema.json]
+if (import.meta.main) {
+  const { parseArgs } = await import('node:util');
+  const { Node, startServer } = await import('../../src/index.ts');
+  const { TrustFeed } = await import('aox-core');
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
+    accreditor: { type: 'string', multiple: true }, registry: { type: 'string', multiple: true }, file: { type: 'string' }, 'minute-ms': { type: 'string' }, indexer: { type: 'string' } } });
+  if (!o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length || !o.registry?.length) { console.error('нужны --chain <did>=<url>, --chain-id, --accreditor <did>=<url>, --registry <did>'); process.exit(2); }
+  const node = await Node.open(o.data ?? 'data/cinema');
+  const feed = new TrustFeed(node.keys, Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>, { verifiers: true });
+  await feed.start();
+  const data = JSON.parse(readFileSync(o.file ?? new URL('./cinema.json', import.meta.url).pathname, 'utf8')) as CinemaFile;
+  const cinema = new Cinema(node, data, { chains: [o.chain.slice(0, o.chain.indexOf('=')) as Did], view: feed.view, idRegistries: o.registry as Did[],
+    ...(o['minute-ms'] ? { minute_ms: Number(o['minute-ms']) } : {}), log: s => console.log(`${new Date().toISOString()}  ${s}`) });
+  await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
+  const s = startServer(node, Number(o.port ?? 7470), o.host ?? '127.0.0.1', { behavior: cinema.behavior(), extra: cinema.handlers() });
+  // сеансы считаются от запуска — публикуем их сами при каждом старте (журнал пишет только эта служба)
+  if (o.indexer) await cinema.publish(o.indexer as Did);
+  console.log(`кинотеатр ${node.did} («${data.card.name}») продаёт билеты на http://${s.hostname}:${s.port}`);
+}

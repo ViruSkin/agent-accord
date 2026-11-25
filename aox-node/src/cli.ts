@@ -69,6 +69,11 @@ try {
       console.log(`заявка подана: ${s.application_id} (${s.status}). Дождаться решения: credential-wait`);
       break;
     }
+    case 'passport-bind': {
+      // привязать паспорт организации к счёту в сети: операции считаются по лимиту организации
+      const n = await Node.open(dir); const c = n.config().chain; if (!c) throw new Error('узел не подключён к сети — сначала chain');
+      await n.connectChain(c); const r = await n.bindPassport(); console.log(r.ok ? 'паспорт привязан в сети' : `отказ: ${r.error}`); process.exit(r.ok ? 0 : 1);
+    }
     case 'credential-wait': { console.log('жду решения верификатора…'); const s = await (await Node.open(dir)).awaitCredential(); console.log(`статус: ${s.status}${s.credential ? ', паспорт ' + s.credential.id + ' до ' + s.credential.expires_at : ''}`); break; }
     case 'schemas': {
       const [did, url] = pair(need(o.indexer, '--indexer <did>=<url>'));
