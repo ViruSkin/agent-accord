@@ -1,12 +1,15 @@
 // Поездка на такси у агента пассажира (профиль taxi/v0, ADR 0012): заказ индексатору такси, ответы машин
 // потоком, проверка машины и смены водителя, бронь с оплатой и залогом неявки, QR-код встречи, репутация по якорю.
 import {
-  seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, signMeeting, meetingToQr, verifyReview, computeReputation,
+  seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, signMeeting, meetingToQr, verifyReview, computeReputation, commonArbiters, openDispute,
   MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
-  type Did, type Json, type Quote, type HashId, type TrustedChain, type Reputation, type SignedRecord, type StreamSubscription,
+  type Did, type Json, type Quote, type HashId, type TrustedChain, type Reputation, type SignedRecord, type StreamSubscription, type ArbiterFeeCap,
 } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, DEFAULT_POLICY, feesOf, roughOf, taxiPlan, checkShift, checkVehicle, type TaxiPolicy, type Geo, type Money, type CarQuoteTerms } from './profile.ts';
+import { PROFILE, PAYOUT, DEFAULT_POLICY, DEFAULT_FEE_CAP, feesOf, roughOf, taxiPlan, checkShift, checkVehicle, drawArbiter, arbiterSeed, type TaxiPolicy, type Geo, type Money, type CarQuoteTerms } from './profile.ts';
+
+/** Арбитры, которым доверяет человек (из журналов его аккредиторов), и его потолок платы. */
+export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap; require?: boolean }
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface RideOrder {
@@ -45,10 +48,14 @@ export function orderRide(agent: Agent, o: RideOrder, onBid: (b: RideBid) => voi
   return { ready, close: () => sub.close() };
 }
 
-export interface CheckedRide { bid: RideBid; quote: Quote; terms: CarQuoteTerms; vehicle: Record<string, Json>; car_anchor: string; driver_anchor: string | null }
+export interface CheckedRide {
+  bid: RideBid; quote: Quote; terms: CarQuoteTerms; vehicle: Record<string, Json>; car_anchor: string; driver_anchor: string | null;
+  /** Арбитр поездки по жребию (или null) и всё, чем машина проверит жребий. */
+  arbiter: { did: Did; url: string; quote: Quote; fee: number } | null; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+}
 
 /** Котировка у выбранной машины и проверка: паспорт машины, смена водителя (если не беспилотник), та же цена. */
-export async function quoteRide(agent: Agent, bid: RideBid): Promise<CheckedRide> {
+export async function quoteRide(agent: Agent, bid: RideBid, arbiters: ArbiterChoice = { trusted: [] }): Promise<CheckedRide> {
   const quote = await agent.deals.requestQuote(bid.car, bid.url, { request: bid.request });
   const t = quote.terms as unknown as CarQuoteTerms;
   const view = (await agent.trust()).view;
@@ -62,7 +69,19 @@ export async function quoteRide(agent: Agent, bid: RideBid): Promise<CheckedRide
   }
   const fare = (await unseal(t.fare as never, agent.keys)) as unknown as { price: Money };
   if (fare.price.amount !== bid.price.amount || fare.price.currency !== bid.price.currency || t.eta_s !== bid.eta_s) throw new Error('котировка не совпадает с ответом машины');
-  return { bid, quote, terms: t, vehicle: veh.claims, car_anchor: veh.anchor, driver_anchor: driver };
+  // арбитр — как суд: общий для обеих сторон, плата в пределах потолков обеих, выбор — жребием
+  const mine = arbiters.trusted.map(a => a.did), myCap = arbiters.fee_cap ?? DEFAULT_FEE_CAP;
+  const pool = commonArbiters(t.arbiters ?? [], mine);
+  const arbiter_quotes: Quote[] = [];
+  for (const d of pool) {
+    const a = arbiters.trusted.find(x => x.did === d)!;
+    try { arbiter_quotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: fare.price as unknown as Json })); } catch { /* арбитр не ответил — без него */ }
+  }
+  const fees = new Map(arbiter_quotes.map(q => [q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount] as const));
+  const { pick } = drawArbiter({ lists: [t.arbiters ?? [], mine], caps: [t.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap], fees, seed: arbiterSeed(t.request, quote.id) });
+  if (!pick && (arbiters.require || t.require_arbiter)) throw new Error('подходящего общего арбитра нет, а без него поездка невозможна');
+  const arbiter = pick ? { did: pick, url: arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! } : null;
+  return { bid, quote, terms: t, vehicle: veh.claims, car_anchor: veh.anchor, driver_anchor: driver, arbiter, arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
 }
 
 /** Бронь: соглашение (точные адреса — только машине), оплата проезда и залог на случай неявки. */
@@ -71,15 +90,18 @@ export async function bookRide(agent: Agent, r: CheckedRide, o: { chain: ChainRe
   const ref = `ride:${r.quote.id}`;
   const me = agent.dealKey(ref);
   const price = r.bid.price;
+  const ac = r.arbiter ? r.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: CarQuoteTerms['pay_to'] } : null;
   const terms = {
-    request: r.bid.request, eta_s: r.terms.eta_s, route: o.route,
+    request: r.bid.request, eta_s: r.terms.eta_s, route: o.route, car_url: r.bid.url,
+    arbiter_pool: r.arbiter_pool, arbiter_quotes: r.arbiter_quotes as unknown as Json, arbiter_fee_cap: r.arbiter_fee_cap as unknown as Json, ...(r.arbiter ? { arbiter_url: r.arbiter.url } : {}),
     pickup: await seal(o.pickup as unknown as Json, [r.bid.car]), dropoff: await seal(o.dropoff as unknown as Json, [r.bid.car]),
     fare: await seal({ price } as unknown as Json, [agent.did, r.bid.car]),
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: price.currency,
-      plan: taxiPlan({ eta_s: r.terms.eta_s, policy: o.policy ?? DEFAULT_POLICY }),
-      keys: { passenger: me, car: r.terms.deal_key }, pay_to: { passenger: agent.payTo(), car: r.terms.pay_to } },
+      plan: taxiPlan({ eta_s: r.terms.eta_s, policy: o.policy ?? DEFAULT_POLICY, arbiter: !!r.arbiter }),
+      keys: { passenger: me, car: r.terms.deal_key, ...(ac ? { arbiter: ac.deal_key } : {}) }, pay_to: { passenger: agent.payTo(), car: r.terms.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}) } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { passenger: agent.did, car: r.bid.car }, terms, quotes: [r.quote], urls: { [r.bid.car]: r.bid.url } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { passenger: agent.did, car: r.bid.car, ...(r.arbiter ? { arbiter: r.arbiter.did } : {}) }, terms,
+    quotes: [r.quote, ...(r.arbiter ? [r.arbiter.quote] : [])], urls: { [r.bid.car]: r.bid.url, ...(r.arbiter ? { [r.arbiter.did]: r.arbiter.url } : {}) } });
   if (!res.ok) throw new Error(`машина не согласилась: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: price.amount, to: r.terms.pay_to }]);
@@ -117,4 +139,60 @@ export async function carReputation(agent: Agent, r: CheckedRide, trustedChains:
     if (veh.ok && veh.anchor === r.car_anchor && link.issuer === v.body.subject) aliases.add(v.body.subject);
   }
   return computeReputation(r.bid.car, [...all.values()], { trustedChains, aliases: [...aliases] });
+}
+
+/**
+ * Спор по поездке — к арбитру, как в суд: факт «спор» останавливает выплату, пассажир вносит залог — плату арбитру
+ * (платит проигравший; если пассажир прав, залог вернётся), заявление — арбитру. Решение придёт событием сети.
+ */
+export async function disputeRide(agent: Agent, id: HashId, reason: string) {
+  const a = agent.deals.agreement(id);
+  if (!a) throw new Error('нет такой поездки');
+  const arb = a.offer.roles.arbiter;
+  const t = a.offer.terms as Record<string, Json>;
+  if (!arb || typeof t.arbiter_url !== 'string') throw new Error('в поездке нет арбитра');
+  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
+  const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
+  const pay = ((t.payment as Record<string, Json>).pay_to as unknown as Record<string, CarQuoteTerms['pay_to']>);
+  const f = await agent.deals.fact(id, 'disputed', { reason });
+  if (!f.ok) throw new Error(f.error ?? 'сеть не приняла спор');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: fee, to: pay.arbiter! }], 'passenger');
+  if (!d.ok) throw new Error(`залог не внесён: ${d.error}`);
+  return openDispute(new HttpChannel(t.arbiter_url), agent.keys, arb, id, reason);
+}
+
+/** Где машина — потоком от самой машины, в момент движения; только пассажиру этой поездки. */
+export function trackCar(agent: Agent, id: HashId, onPosition: (g: Geo) => void): { ready: Promise<void>; close(): void } {
+  const a = agent.deals.agreement(id);
+  if (!a) throw new Error('нет такой поездки');
+  const url = (a.offer.terms as { car_url?: string }).car_url;
+  if (!url) throw new Error('у поездки нет адреса машины');
+  const sub = subscribeStream(url, agent.keys, a.offer.roles.car!, 'taxi.track', { agreement: id }, { onEvent: env => { if (env.type === 'taxi.position') onPosition(env.body as unknown as Geo); } });
+  return { ready: sub.ready, close: () => sub.close() };
+}
+
+/**
+ * Репутация водителя по его якорю (документ раз в жизни): отзывы обо всех машинах, на которых он был на смене.
+ * Связь отзыва с водителем агент проверяет сам — по смене в котировке машины, на которую ссылается отзыв.
+ */
+export async function driverReputation(agent: Agent, r: CheckedRide, trustedChains: TrustedChain[]): Promise<Reputation | null> {
+  if (!r.driver_anchor) return null;
+  const view = (await agent.trust()).view;
+  const all = new Map<string, SignedRecord>();
+  for (const ix of agent.indexers()) {
+    try {
+      const res = await request(new HttpChannel(ix.url), agent.keys, createEnvelope(agent.keys, { to: ix.did, type: MT_INDEXER_REVIEWS, body: { anchor: r.driver_anchor } }), MT_INDEXER_REVIEW_LIST);
+      for (const x of (res.body as { reviews?: SignedRecord[] }).reviews ?? []) all.set(x.sig, x);
+    } catch { /* */ }
+  }
+  const mine: SignedRecord[] = [], cars = new Set<Did>();
+  for (const rec of all.values()) {
+    const v = verifyReview(rec, trustedChains);
+    if (!v.ok) continue;
+    const link = v.body.link as unknown as Quote;
+    if (link?.issuer !== v.body.subject) continue;
+    const s = checkShift((link.terms as { shift?: unknown } | null)?.shift, { car: v.body.subject, view, now: new Date(link.issued_at) });
+    if (s.ok && s.anchor === r.driver_anchor) { mine.push(rec); cars.add(v.body.subject); }
+  }
+  return computeReputation(r.bid.car, mine, { trustedChains, aliases: [...cars] });
 }
