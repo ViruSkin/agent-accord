@@ -15,7 +15,12 @@
     "exactOptionalPropertyTypes": true,
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "aox-core": [
+        "./node_modules/aox-core/src/index.ts"
+      ]
+    }
   },
   "include": ["src", "test", "examples"]
 }

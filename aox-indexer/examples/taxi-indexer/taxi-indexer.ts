@@ -1,0 +1,160 @@
+// Индексатор такси: живое присутствие машин по постоянному соединению, заказы пассажиров машинам рядом,
+// ответы машин пассажиру. Каталога нет: машина есть в поиске, пока держит соединение. ADR 0012, профиль taxi/v0
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  createKeyFile, loadKeyFile, replyTo, AoxError, TrustFeed, verifyReview, verifyEnvelope, hashId,
+  MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
+  type Did, type Json, type KeyPair, type Envelope, type MessageHandler, type StreamHandler, type TrustedChain, type SignedRecord, type Quote,
+} from 'aox-core';
+import { cellOf, nearCells, checkVehicle, type Geo } from './profile.ts';
+
+export const MT_PRESENCE = 'taxi.presence';
+export const MT_PRESENCE_UPDATE = 'taxi.presence.update';
+export const MT_REQUEST = 'taxi.request';
+export const MT_BID = 'taxi.bid';
+export const MT_ORDER = 'taxi.order';
+export const MT_OK = 'taxi.ok';
+
+export interface CarPresence { did: Did; url: string; cell: string; status: 'free' | 'busy'; class: string; seats: number; anchor: string; send: (type: string, body: Json) => void }
+export interface RideRequest {
+  pickup: Geo; dropoff: Geo; route: { distance_m: number; duration_s: number };
+  mode: 'tariff' | 'bid'; offer?: { amount: number; currency: string }; class: string; seats: number; expires_at: string;
+}
+interface OpenRequest { id: string; passenger: Did; body: RideRequest; cell: string; send: (type: string, body: Json) => void; sent: Set<Did> }
+
+export interface TaxiIndexerConfig { accreditors: Record<Did, string>; chains: TrustedChain[]; name?: string }
+
+const fileOf = (s: string) => hashId({ s }).slice('sha256:'.length);
+
+export class TaxiIndexer {
+  readonly cars = new Map<Did, CarPresence>();
+  private requests = new Map<string, OpenRequest>();
+  /** Якорь машины по did — из паспорта машины при подключении и из отзывов. */
+  private anchors = new Map<Did, string>();
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly trust: TrustFeed, readonly config: TaxiIndexerConfig) {
+    mkdirSync(join(dir, 'reviews'), { recursive: true });
+  }
+  get did(): Did { return this.keys.did; }
+
+  static async init(dir: string, config: TaxiIndexerConfig): Promise<TaxiIndexer> {
+    mkdirSync(dir, { recursive: true });
+    const keys = createKeyFile(join(dir, 'keys.json'));
+    const t = new TaxiIndexer(dir, keys, new TrustFeed(keys, config.accreditors, { verifiers: true }), config);
+    await t.start();
+    return t;
+  }
+  static async open(dir: string, config: TaxiIndexerConfig): Promise<TaxiIndexer> {
+    const t = new TaxiIndexer(dir, loadKeyFile(join(dir, 'keys.json')), new TrustFeed(loadKeyFile(join(dir, 'keys.json')), config.accreditors, { verifiers: true }), config);
+    await t.start();
+    return t;
+  }
+  private async start() {
+    await this.trust.start();
+    // паспорт машины отозван — она пропадает из поиска в тот же момент
+    this.trust.onChange(() => { for (const c of [...this.cars.values()]) this.recheck(c.did); });
+  }
+  private vehicleOf = new Map<Did, unknown>();
+  private recheck(did: Did) {
+    const v = checkVehicle(this.vehicleOf.get(did), { car: did, view: this.trust.view });
+    if (!v.ok) { this.cars.get(did)?.send('taxi.dropped', { reason: v.errors.join('; ') }); this.cars.delete(did); }
+  }
+  stop() { this.trust.stop(); }
+
+  /** Заказы, которые сейчас могут взять машины рядом. */
+  private offerTo(car: CarPresence) {
+    if (car.status !== 'free') return;
+    const now = Date.now();
+    for (const r of this.requests.values()) {
+      if (r.sent.has(car.did) || Date.parse(r.body.expires_at) <= now || !nearCells(car.cell, r.cell) || car.class !== r.body.class || car.seats < r.body.seats) continue;
+      r.sent.add(car.did);
+      car.send(MT_ORDER, { id: r.id, passenger: r.passenger, ...(r.body as unknown as Record<string, Json>) });
+    }
+  }
+
+  streams(): Record<string, StreamHandler> {
+    return {
+      // машина: соединение = присутствие; закрыто — машины нет
+      [MT_PRESENCE]: (env, send) => {
+        const b = (env.body ?? {}) as { url?: unknown; cell?: unknown; status?: unknown; class?: unknown; seats?: unknown; vehicle?: unknown };
+        if (typeof b.url !== 'string' || typeof b.cell !== 'string' || typeof b.class !== 'string' || !Number.isSafeInteger(b.seats)) throw new Error('{ url, cell, status, class, seats, vehicle }');
+        const v = checkVehicle(b.vehicle, { car: env.from, view: this.trust.view });
+        if (!v.ok) throw new Error(`паспорт машины не принят: ${v.errors.join('; ')}`);
+        this.vehicleOf.set(env.from, b.vehicle);
+        this.anchors.set(env.from, v.anchor);
+        const car: CarPresence = { did: env.from, url: b.url, cell: b.cell, status: b.status === 'busy' ? 'busy' : 'free', class: b.class, seats: b.seats as number, anchor: v.anchor, send };
+        this.cars.set(env.from, car);
+        send(MT_OK, { cell: car.cell });
+        this.offerTo(car);
+        return () => { if (this.cars.get(env.from) === car) this.cars.delete(env.from); };
+      },
+      // пассажир: заказ открыт, пока открыто соединение (или до срока); ответы машин приходят по нему
+      [MT_REQUEST]: (env, send) => {
+        const b = env.body as unknown as RideRequest;
+        if (!b || typeof b !== 'object' || !b.pickup || !b.dropoff || !b.route || !Number.isSafeInteger(b.route.distance_m) || (b.mode !== 'tariff' && b.mode !== 'bid') || typeof b.class !== 'string' || !Number.isSafeInteger(b.seats) || typeof b.expires_at !== 'string') throw new Error('{ pickup, dropoff, route, mode, class, seats, expires_at }');
+        if (b.mode === 'bid' && (!b.offer || !Number.isSafeInteger(b.offer.amount))) throw new Error('при торге нужна цена пассажира: offer');
+        const r: OpenRequest = { id: env.id, passenger: env.from, body: b, cell: cellOf(b.pickup), send, sent: new Set() };
+        this.requests.set(r.id, r);
+        const near = [...this.cars.values()].filter(c => c.status === 'free' && nearCells(c.cell, r.cell));
+        send(MT_OK, { id: r.id, cars: near.length });
+        for (const c of near) this.offerTo(c);
+        return () => this.requests.delete(r.id);
+      },
+    };
+  }
+
+  /** Принять копию отзыва: подпись автора, справка доверенной сети; якорь машины — из её котировки в отзыве. */
+  acceptReview(from: Did, record: unknown): { accepted: true } {
+    const v = verifyReview(record, this.config.chains);
+    if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
+    if (v.review.author !== from) throw new AoxError('forbidden', 'копию отзыва присылает его автор');
+    const link = v.body.link as unknown as Quote;
+    const veh = checkVehicle((link?.terms as { vehicle?: unknown } | null)?.vehicle, { car: v.body.subject, view: this.trust.view, now: new Date(link?.issued_at ?? Date.now()) });
+    const anchor = veh.ok ? veh.anchor : `did:${v.body.subject}`;
+    if (veh.ok) this.anchors.set(v.body.subject, anchor);
+    const p = join(this.dir, 'reviews', `${fileOf(anchor)}.jsonl`);
+    if (!(existsSync(p) && readFileSync(p, 'utf8').includes(v.review.sig))) appendFileSync(p, JSON.stringify(v.review) + '\n');
+    return { accepted: true };
+  }
+  /** Отзывы по якорю (или по did — тогда по якорю этой машины): все did одной машины — одна история. */
+  reviews(q: { subject?: Did; anchor?: string }): SignedRecord[] {
+    const anchor = q.anchor ?? (q.subject ? this.anchors.get(q.subject) ?? `did:${q.subject}` : null);
+    if (!anchor) return [];
+    const p = join(this.dir, 'reviews', `${fileOf(anchor)}.jsonl`);
+    return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord) : [];
+  }
+
+  handlers(): Record<string, MessageHandler> {
+    const ok = (env: Envelope, body: Json = {}) => replyTo(this.keys, env, { type: MT_OK, body });
+    return {
+      // схем каталога нет: такси ищут по присутствию, а не по записям
+      [MT_INDEXER_SCHEMAS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: [] } }),
+      [MT_PRESENCE_UPDATE]: async env => {
+        const car = this.cars.get(env.from);
+        if (!car) throw new AoxError('not_found', 'машина не на связи: сначала соединение taxi.presence');
+        const b = (env.body ?? {}) as { cell?: unknown; status?: unknown };
+        if (typeof b.cell === 'string') car.cell = b.cell;
+        if (b.status === 'free' || b.status === 'busy') car.status = b.status;
+        this.offerTo(car);
+        return ok(env, { cell: car.cell, status: car.status });
+      },
+      // ответ машины на заказ: подписанный машиной конверт пассажиру; индексатор только пересылает (цена в нём запечатана)
+      [MT_BID]: async env => {
+        const b = (env.body ?? {}) as { request?: unknown; bid?: unknown };
+        const r = typeof b.request === 'string' ? this.requests.get(b.request) : undefined;
+        if (!r) throw new AoxError('not_found', 'заказ уже закрыт');
+        if (!r.sent.has(env.from)) throw new AoxError('forbidden', 'этот заказ вам не отправлялся');
+        const v = verifyEnvelope(b.bid, { self: r.passenger });
+        if (!v.ok || v.envelope.from !== env.from || v.envelope.type !== MT_BID) throw new AoxError('bad_request', 'ответ: конверт taxi.bid от машины пассажиру');
+        const car = this.cars.get(env.from);
+        r.send(MT_BID, { bid: b.bid as Json, url: car?.url ?? null, anchor: car?.anchor ?? null });
+        return ok(env);
+      },
+      [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
+      [MT_INDEXER_REVIEWS]: async env => {
+        const b = (env.body ?? {}) as { subject?: unknown; anchor?: unknown };
+        return replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews({ ...(typeof b.subject === 'string' ? { subject: b.subject as Did } : {}), ...(typeof b.anchor === 'string' ? { anchor: b.anchor } : {}) }) as unknown as Json } });
+      },
+    };
+  }
+}
