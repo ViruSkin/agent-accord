@@ -240,7 +240,9 @@ Some statements are not about the deal but about a person, and the person carrie
 - **Selective disclosure.** The holder shows only the fields needed. A pharmacy sees the drug and the quantity, not the diagnosis. The passports of the signers travel with the document, so the checker sees that the signer is licensed and that the licence has not been revoked.
 - **Use on the network.** A document may be usable N times, not more often than once per interval. Each use is a **tag** on the Accord Network that reveals neither the document nor the holder. The network rejects a repeated tag, a use out of order and a use before the interval has passed. The tag is written at the moment the goods or the service are handed over, not when they are ordered.
 
-Which signatures a checker requires is decided by the checker or by the profile, not by the core.
+- **Transfer.** A document may be transferable up to N times, like a ticket bought for a group. It is issued to a one-time key of the holder, unrelated to the person, and the issuer registers it on the network. Only the current holder can transfer it, and only within the limit; a second transfer of the same document by the same holder is rejected, so a ticket cannot be sold twice. A **holder proof** — a fresh signature of the current holder — is shown at the entrance; the checker compares it with the holder on the network and uses the document once.
+
+Which signatures a checker requires, whether a document is transferable and how many times are decided by the issuer, the checker or the profile, not by the core.
 
 ## 14. Security and privacy
 
@@ -288,7 +290,7 @@ To show that the core is general, several example spheres were built on it, with
 1. **Clean-up and open source.** Rename and tidy the code and documents under Agent Accord. Publish the specification and implementation under the Agent Accord Project on GitHub.
 2. **Demonstration world.** A generated city economy built from the example spheres, running on the Accord Network, with an observer that shows it live.
 3. **Review and hardening.** A public draft of the specification, a security review of the cryptography and the network, and a network with many independent validators.
-4. **Beyond.** Meeting proof over NFC and Bluetooth; transferable rights (a document that can pass from one holder to another); data and payment exchanged atomically; a pilot in one city with a real issuer and real participants.
+4. **Beyond.** Meeting proof over NFC and Bluetooth; resale of transferable documents with transfer and payment in one deal; data and payment exchanged atomically; a pilot in one city with a real issuer and real participants.
 
 ## 17. Conclusion
 
