@@ -3,8 +3,8 @@
 // ИИ его не видит (иначе код можно было бы переслать водителю, не встретившись).
 import { z } from 'zod';
 import { distanceM, type Json, type Did, type HashId } from 'aox-core';
-import { orderRide, quoteRide, bookRide, meetingQr, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/taxi/ride.ts';
-import { PROFILE, type TaxiPolicy, type Geo } from '../../../aox-agent/examples/taxi/profile.ts';
+import { orderRide, quoteRide, bookRide, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/taxi/ride.ts';
+import type { TaxiPolicy, Geo } from '../../../aox-agent/examples/taxi/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
 
@@ -78,11 +78,3 @@ export function taxiTools(o: TaxiOptions) {
   };
 }
 
-/** Раздел личной страницы человека: код встречи по каждой текущей поездке. Код свежий при каждом открытии страницы. */
-export function taxiOwnerSection(gw: Gateway): string {
-  const p = gw.agent.party;
-  if (!p) return '';
-  const rides = gw.agent.deals.agreements().filter(d => d.agreement.offer.profile === PROFILE && d.agreement.offer.roles.passenger === gw.agent.did && p.deal(d.id) && !p.deal(d.id)!.closed);
-  if (!rides.length) return '';
-  return `<h2>Поездки</h2><p>Покажите код водителю при посадке. Никому больше его не передавайте.</p><ul>${rides.map(d => `<li>${d.id.slice(0, 18)}…<pre style="white-space:pre-wrap;word-break:break-all">${meetingQr(gw.agent, d.id)}</pre></li>`).join('')}</ul>`;
-}

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Gateway } from './gateway.ts';
 import { startGateway } from './server.ts';
 import { commerceTools } from '../examples/commerce/purchase.ts';
-import { taxiTools, taxiOwnerSection } from '../examples/taxi/ride.ts';
+import { taxiTools } from '../examples/taxi/ride.ts';
 import type { Did } from 'aox-core';
 
 const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
@@ -58,7 +58,7 @@ try {
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: (g, book) => [
         ...commerce(g, book),
         ...(taxiT ? taxiT(g, book) : []),
-      ], ...(taxi ? { ownerSections: [taxiOwnerSection] } : {}) });
+      ] });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');
       console.log(`шлюз поднят — ссылка для любого ИИ-агента (подключается с ключом): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;

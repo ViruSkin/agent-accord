@@ -8,6 +8,19 @@ import { aoxDoc } from './doc.ts';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
+/**
+ * Коды встречи по текущим сделкам человека (ADR 0012): показать курьеру при получении, водителю при посадке.
+ * Только на личной странице — ИИ их не видит, иначе код можно переслать, не встретившись.
+ */
+function meetingSection(gw: Gateway): string {
+  const p = gw.agent.party;
+  if (!p) return '';
+  const open = gw.agent.deals.agreements().filter(d => { const s = p.deal(d.id); return s && !s.closed; });
+  if (!open.length) return '';
+  return `<h2>Коды встречи</h2><p>Покажите код при встрече: курьеру — когда забираете заказ, водителю — при посадке. Никому больше не передавайте.</p><ul>${
+    open.map(d => `<li>${esc(d.agreement.offer.profile)} · ${d.id.slice(0, 18)}…<pre style="white-space:pre-wrap;word-break:break-all">${gw.agent.meetingCode(d.id)}</pre></li>`).join('')}</ul>`;
+}
+
 export interface GatewayServerOptions {
   port: number;
   hostname?: string;
@@ -36,7 +49,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' ? `
       <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Подтвердить</button> <button name="decision" value="no">Отклонить</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>AOX — подтверждения</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
-      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${meetingSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
   };
 
   /** Вход ИИ — только с ключом подключения (Authorization: Bearer <ключ>). */
