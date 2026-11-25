@@ -65,17 +65,24 @@ export function cancelSubscription(agent: Agent, service: Did) {
 export function resumeSubscriptions(agent: Agent) { for (const [d, s] of Object.entries(subs(agent))) if (s.active) arm(agent, d as Did); }
 export function stopRenewals(agent: Agent) { for (const [k, t] of timers) if (k.startsWith(agent.did)) { clearTimeout(t); timers.delete(k); } }
 
+/** Наибольшая задержка setTimeout (~24,8 суток): дольше — таймер сработает сразу, поэтому длинный срок ставим частями. */
+const MAX_DELAY = 2 ** 31 - 1;
+/** Продлевать не раньше чем за минуту до конца периода — предохранитель от любых сбоев триггера. */
+const RENEW_EARLY_MS = 60_000;
+
 function arm(agent: Agent, service: Did) {
   const s = subs(agent)[service];
   if (!s?.active) return;
   const k = agent.did + service;
   const old = timers.get(k); if (old) clearTimeout(old);
-  // срок из договора: ровно в конце периода — один раз
-  timers.set(k, setTimeout(() => { timers.delete(k); void renew(agent, service); }, Math.max(0, Date.parse(s.until) - Date.now())));
+  // срок из договора: ровно в конце периода — один раз (длинный срок — частями, каждая часть — тоже разовый триггер)
+  const left = Date.parse(s.until) - Date.now();
+  timers.set(k, setTimeout(() => { timers.delete(k); if (left > MAX_DELAY) arm(agent, service); else void renew(agent, service); }, Math.max(0, Math.min(left, MAX_DELAY))));
 }
 async function renew(agent: Agent, service: Did) {
   const s = subs(agent)[service];
   if (!s?.active) return;
+  if (Date.parse(s.until) - Date.now() > RENEW_EARLY_MS) { arm(agent, service); return; }   // рано — период ещё идёт
   try {
     const r = await purchase(agent, s.service, { plan: s.plan }, { chain: s.chain, after: s.until, maxPrice: s.max });
     const all = subs(agent); all[service]!.until = fieldsOf(r.access).until; saveSubs(agent, all);
