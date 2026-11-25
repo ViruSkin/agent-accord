@@ -44,6 +44,9 @@ try {
       const gw = await Gateway.open(dir);
       const feed = new TrustFeed(gw.agent.keys, Object.fromEntries((o.accreditor ?? []).map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>);
       await feed.start();
+      // те же аккредиторы — для проверки паспортов узлов из своего списка человека
+      for (const [d, u] of Object.entries(feed.accreditors) as [Did, string][]) gw.agent.addAccreditor(d, u);
+      await gw.agent.nodes.start();
       for (const u of o.indexer ?? []) await gw.agent.addIndexer(u);
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } }) });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');

@@ -40,6 +40,7 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
       async run() {
         const c = a.credentialState(), o = gw.owner();
         return { did: a.did, passport: c ? c.status : 'нет', indexers: a.indexers().map(i => ({ did: i.did, url: i.url, schemas: i.schemas.map(s => s.name) })),
+          own_nodes: a.nodes.list().filter(n => !n.dropped).map(n => ({ did: n.did, url: n.url, name: String(n.claims.legal_name ?? n.name) })),
           zone_set: !!o.zone, address_set: !!o.address, payments_need_human_confirmation: true } as unknown as Json;
       },
     },
@@ -50,11 +51,18 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
       async run(x) { const e = await a.addIndexer(String(x.url)); return { did: e.did, schemas: e.schemas.map(s => ({ name: s.name, version: s.version, record_types: Object.keys(s.body.record_types) })) } as unknown as Json; },
     },
     {
+      name: 'aox_add_node', title: 'Добавить узел в свой список',
+      description: 'Добавить магазин, службу доставки или другой узел по ссылке в свой список узлов — без индексатора. Шлюз сам проверит паспорт организации по доверенным аккредиторам человека, возьмёт схемы и каталог и подпишется на изменения. Поиск (aox_search) ищет и по своему списку.',
+      input: z.object({ url: z.string().describe('ссылка на узел, например http://127.0.0.1:7400') }),
+      async run(x) { const n = await a.nodes.add(String(x.url)); return { did: n.did, name: String(n.claims.legal_name ?? n.name), passport_until: n.credential.expires_at } as unknown as Json; },
+    },
+    {
       name: 'aox_schemas', title: 'Схемы данных индексаторов',
       description: 'Схемы подключённых индексаторов: типы записей, поля, по каким полям можно фильтровать (filter), искать текстом (search), оси вариантов. Нужны, чтобы составить запрос aox_search.',
       input: z.object({ name: z.string().optional().describe('имя схемы; без него — все') }),
       async run(x) {
         const out: Record<string, Json> = {};
+        for (const s of a.nodes.schemas()) if (!x.name || s.name === x.name) out[s.name] = s.body as unknown as Json;
         for (const ix of a.indexers()) for (const s of ix.schemas) if (!x.name || s.name === x.name) out[s.name] = s.body as unknown as Json;
         return out;
       },
