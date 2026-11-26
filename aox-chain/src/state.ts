@@ -286,7 +286,7 @@ export class Machine {
     if (!c || typeof c !== 'object' || !Array.isArray(ds)) fail('bad_request', '{ credential, disclosures }');
     let sig: Uint8Array = new Uint8Array();
     try { sig = fromB64u(c.sig); } catch { fail('bad_request', 'паспорт: sig'); }
-    if (sig.length !== 64 || !verifyBytes(c.issuer, sig, credentialSigningBytes(c))) fail('bad_request', 'паспорт: подпись не сходится');
+    if (!verifyBytes(c.issuer, sig, credentialSigningBytes(c))) fail('bad_request', 'паспорт: подпись не сходится');
     if (c.subject !== from) fail('forbidden', 'паспорт предъявляет только его владелец');
     if (!hasRole(this.s, c.issuer, 'verifier', this.time)) fail('forbidden', 'паспорт выдал неаккредитованный верификатор');
     const exp = Date.parse(c.expires_at);
@@ -706,7 +706,7 @@ export class Machine {
     if (typeof f!.role !== 'string' || e!.keys[f!.role] !== f!.party) fail('forbidden', 'факт подписан не ключом этой роли');
     let sig: Uint8Array = new Uint8Array();
     try { sig = fromB64u(f!.sig); } catch { fail('bad_request', 'sig'); }
-    if (sig.length !== 64 || !verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'подпись факта не сходится');
+    if (!verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'подпись факта не сходится');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
     // подтверждение встречи в факте (ADR 0012): подпись другой роли её ключом в этой сделке, свежая по часам сети
     const cosign = (f!.data as { cosign?: { role?: unknown } } | null)?.cosign;

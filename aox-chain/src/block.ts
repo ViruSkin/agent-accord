@@ -27,17 +27,17 @@ const VOTE_DOMAIN = 'aox/vote/v0\n', PROPOSAL_DOMAIN = 'aox/proposal/v0\n';
 const voteBytes = (v: Omit<Vote, 'sig'>) => concat(utf8(VOTE_DOMAIN), canonicalBytes({ v: v.v, chain: v.chain, kind: v.kind, height: v.height, round: v.round, block: v.block, validator: v.validator }));
 const proposalBytes = (p: Omit<Proposal, 'sig'>) => concat(utf8(PROPOSAL_DOMAIN), canonicalBytes({ v: p.v, chain: p.chain, height: p.height, round: p.round, valid_round: p.valid_round, block: blockId(p.block), proposer: p.proposer }));
 
-const sigOk = (did: Did, sig: string, msg: Uint8Array) => { try { const s = fromB64u(sig); return s.length === 64 && verifyBytes(did, s, msg); } catch { return false; } };
+const sigOk = (did: Did, sig: string, msg: Uint8Array) => { try { const s = fromB64u(sig); return verifyBytes(did, s, msg); } catch { return false; } };
 
 export function signVote(keys: KeyPair, v: Omit<Vote, 'sig' | 'validator' | 'v'>): Vote {
   const u = { v: 0 as const, ...v, validator: keys.did };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, voteBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, voteBytes(u))) };
 }
 export const voteOk = (v: Vote): boolean => !!v && v.v === 0 && (v.kind === 'prevote' || v.kind === 'precommit') && sigOk(v.validator, v.sig, voteBytes(v));
 
 export function signProposal(keys: KeyPair, p: Omit<Proposal, 'sig' | 'proposer' | 'v'>): Proposal {
   const u = { v: 0 as const, ...p, proposer: keys.did };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, proposalBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, proposalBytes(u))) };
 }
 export const proposalOk = (p: Proposal): boolean => !!p && p.v === 0 && !!p.block && sigOk(p.proposer, p.sig, proposalBytes(p));
 

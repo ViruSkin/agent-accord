@@ -25,7 +25,7 @@ const plan = (ms: number): PlanPublic => ({ payer: 'buyer',
     { to: 'seller', amount_from: { fact: 'picked', by: 'seller', field: 'amount' }, release: { any: [{ fact: 'received', by: 'buyer' }, { after: { fact: 'delivered', by: 'carrier', ms } }] } },
     { to: 'carrier', release: { any: [{ fact: 'received', by: 'buyer' }, { after: { fact: 'delivered', by: 'carrier', ms } }] } },
   ],
-  refund_all: { all: [{ deadline: { ms: 1500 } }, { not: { fact: 'handed_over', by: 'seller' } }] } });
+  refund_all: { all: [{ deadline: { ms: 6000 } }, { not: { fact: 'handed_over', by: 'seller' } }] } });
 
 /** Одноразовые ключи ролей сделки: в сети нет did участников. */
 async function deal() {

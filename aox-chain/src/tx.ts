@@ -33,7 +33,7 @@ const bytes = (t: UnsignedTx) => concat(utf8(TX_SIG_DOMAIN), canonicalBytes(Obje
 
 export function signTx(keys: KeyPair, input: { chain: string; type: TxType; body: Json; at?: number }): Tx {
   const u: UnsignedTx = { v: 0, chain: input.chain, from: keys.did, type: input.type, body: input.body, at: input.at ?? Date.now() };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, bytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, bytes(u))) };
 }
 
 export const txId = (t: Tx): HashId => hashId(t);
@@ -56,6 +56,6 @@ export function txErrors(raw: unknown, chain: string): string[] {
   if (t.body === undefined) return ['tx.body'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['tx.sig']; }
-  try { if (sig.length !== 64 || !verifyBytes(t.from, sig, bytes(t))) return ['tx: подпись не сходится']; } catch { return ['tx: подпись'] }
+  try { if (!verifyBytes(t.from, sig, bytes(t))) return ['tx: подпись не сходится']; } catch { return ['tx: подпись'] }
   return [];
 }

@@ -380,5 +380,5 @@ const RECENT_BLOCKS = 1000;
 
 export const signWatch = (keys: KeyPair, chain: string, at = Date.now()) => {
   const w = { chain, did: keys.did, at };
-  return { ...w, sig: toB64u(signBytes(keys.secretKey, watchBytes(w))) } as unknown as Json;
+  return { ...w, sig: toB64u(signBytes(keys, watchBytes(w))) } as unknown as Json;
 };

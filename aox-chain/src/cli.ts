@@ -17,10 +17,10 @@ try {
     // bun run cli init --dir data --nodes 4 --base-port 7700 [--chain aox-local]
     const n = Number(opt('nodes', '4')), port = Number(opt('base-port', '7700'));
     mkdirSync(dir, { recursive: true });
-    const acc = createKeyFile(join(dir, 'accreditor.json'));
+    const acc = createKeyFile(join(dir, 'accreditor.json'), { root: true });
     const ledger = createKeyFile(join(dir, 'ledger-id.json'));
     // эмитент и верификатор его резерва — в генезисе, чтобы локальной сетью можно было сразу пользоваться
-    const issuer = createKeyFile(join(dir, 'issuer.json'));
+    const issuer = createKeyFile(join(dir, 'issuer.json'), { root: true });
     const reserve = createKeyFile(join(dir, 'reserve-verifier.json'));
     const nodes = Array.from({ length: n }, (_, i) => ({ keys: createKeyFile(join(dir, `node${i + 1}`, 'keys.json')), url: `http://127.0.0.1:${port + i}` }));
     const now = Date.now();
