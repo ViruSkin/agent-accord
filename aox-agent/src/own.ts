@@ -24,7 +24,7 @@ export interface OwnNode {
 }
 interface Copy { record: SignedRecord; id: RecordId; schema: RecordId; key: string | null }
 
-const fileOf = (did: Did) => did.slice('did:key:'.length);
+const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
 export class OwnNodes {
   private trust: TrustFeed | null = null;

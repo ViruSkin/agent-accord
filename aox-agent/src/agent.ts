@@ -42,7 +42,7 @@ export interface PersonCredentialState {
 }
 
 export type ChannelFactory = (url: string) => Channel;
-const fileOf = (did: Did) => did.slice('did:key:'.length);
+const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
 export class Agent {
   /** Сторона в сети AOX: закрытый кошелёк, ключи сделок, свои строки эскроу. */
