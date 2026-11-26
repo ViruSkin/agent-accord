@@ -43,6 +43,17 @@ export interface Participant {
 
 export interface StoredCopy { record: SignedRecord; id: RecordId; schema: RecordId; key: string | null }
 
+/**
+ * Правила конкретного индексатора поверх схем (например, площадки объявлений): что принимать и что показывать.
+ * Фреймворк о сферах не знает — правила задаёт пример.
+ */
+export interface IndexerPolicy {
+  /** Принять ли запись, уже прошедшую схему: причины отказа (пусто — принять). Отказ попадает в квитанцию. */
+  admit?(p: Participant, r: SignedRecord, ix: Indexer): string[] | Promise<string[]>;
+  /** Показывать ли принятую запись в поиске сейчас (например, пока действует залог). */
+  visible?(p: Participant, c: StoredCopy): boolean;
+}
+
 /** Как индексатор ходит в сеть: по умолчанию HTTP; в тестах можно подменить. */
 export type ChannelFactory = (url: string) => Channel;
 
@@ -76,6 +87,10 @@ export class Indexer {
   }
 
   get did(): Did { return this.keys.did; }
+
+  private policy: IndexerPolicy = {};
+  /** Задать правила индексатора поверх схем. */
+  usePolicy(p: IndexerPolicy): void { this.policy = p; }
 
   /** Опубликовать ещё одну схему (новую версию). */
   async publishSchema(s: SchemaBody): Promise<RecordId> {
@@ -256,6 +271,8 @@ export class Indexer {
       if (!schema) { rejected.push({ id, errors: ['схема не этого индексатора'] }); continue; }
       const errors = validateBySchema(schema, r.type, r.body);
       if (errors.length) { rejected.push({ id, errors }); continue; }
+      const refused = this.policy.admit ? await this.policy.admit(p, r, this) : [];
+      if (refused.length) { rejected.push({ id, errors: refused }); continue; }
       const copy: StoredCopy = { record: r, id, schema: r.schema as RecordId, key: recordKey(schema, r.type, r.body) };
       appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n');
       accepted.push(id);
@@ -345,7 +362,7 @@ export class Indexer {
     const context = new Map<Did, SignedRecord[]>();
     for (const p of this.participants()) {
       if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) continue;   // отозванный или просроченный паспорт, разошедшаяся история — не показываем
-      const cur = this.current(p.did).filter(c => c.schema === q.schema);
+      const cur = this.current(p.did).filter(c => c.schema === q.schema && (!this.policy.visible || this.policy.visible(p, c)));
       const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
       const dist = authorDistance(schema, q, cur.map(c => c.record));
       if (q.near && (dist === null || dist > q.near.radius_m)) continue;
