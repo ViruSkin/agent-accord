@@ -29,20 +29,21 @@ export class FileLogStorage implements LogStorage {
   }
 }
 
-/** Файл ключей участника: { did, seed_hex }. Права 0600. Секрет — не коммитить. */
-export function createKeyFile(path: string): KeyPair {
+/** Файл ключей участника: { did, seed_hex, root? }. Права 0600. Секрет — не коммитить.
+ *  root — корневой набор с SLH-DSA (аккредитор, эмитент): ключ, которым подписывают редко и который живёт долго. */
+export function createKeyFile(path: string, opts: { root?: boolean } = {}): KeyPair {
   if (existsSync(path)) throw new Error(`файл ключей уже есть: ${path}`);
   mkdirSync(dirname(path), { recursive: true });
-  const k = generateKeyPair();
-  writeFileSync(path, JSON.stringify({ did: k.did, seed_hex: toHex(k.secretKey) }, null, 2) + '\n', { mode: 0o600 });
+  const k = generateKeyPair(opts);
+  writeFileSync(path, JSON.stringify({ did: k.did, seed_hex: toHex(k.secretKey), ...(k.root ? { root: true } : {}) }, null, 2) + '\n', { mode: 0o600 });
   chmodSync(path, 0o600);
   return k;
 }
 
 export function loadKeyFile(path: string): KeyPair {
   if (!existsSync(path)) throw new Error(`нет файла ключей: ${path} — сначала init`);
-  const j = JSON.parse(readFileSync(path, 'utf8')) as { did: string; seed_hex: string };
-  const k = keyPairFromSeed(fromHex(j.seed_hex));
+  const j = JSON.parse(readFileSync(path, 'utf8')) as { did: string; seed_hex: string; root?: boolean };
+  const k = keyPairFromSeed(fromHex(j.seed_hex), { root: !!j.root });
   if (k.did !== j.did) throw new Error('файл ключей повреждён: did не совпадает с seed');
   return k;
 }

@@ -91,7 +91,7 @@ export function issueCredential(issuer: KeyPair, input: IssueInput): { credentia
   };
   const errs = credentialStructureErrors(u, false);
   if (errs.length) throw new TypeError(`некорректный паспорт: ${errs.join('; ')}`);
-  return { credential: { ...u, sig: toB64u(signBytes(issuer.secretKey, credentialSigningBytes(u))) }, disclosures };
+  return { credential: { ...u, sig: toB64u(signBytes(issuer, credentialSigningBytes(u))) }, disclosures };
 }
 
 function credentialStructureErrors(c: unknown, signed: boolean): string[] {
@@ -260,7 +260,7 @@ export function verifyCredential(c: unknown, view: TrustView, opts: VerifyCreden
   const cred = c as Credential;
   let sig: Uint8Array;
   try { sig = fromB64u(cred.sig); } catch { return { ok: false, errors: ['sig: не base64url'] }; }
-  if (sig.length !== 64 || !verifyBytes(cred.issuer, sig, credentialSigningBytes(cred))) return { ok: false, errors: ['sig: подпись не сходится'] };
+  if (!verifyBytes(cred.issuer, sig, credentialSigningBytes(cred))) return { ok: false, errors: ['sig: подпись не сходится'] };
 
   const now = (opts.now ?? new Date()).getTime();
   const skew = opts.maxSkewMs ?? DEFAULT_SKEW_MS;

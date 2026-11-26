@@ -4,7 +4,8 @@ import { issueCredential, createPresentation, selectDisclosures, RT, recordId as
 
 const out = new URL('../../aox-protocol/test-vectors/v0/', import.meta.url);
 
-// Детерминированные ключи: Ed25519 даёт одинаковую подпись для одних и тех же данных.
+// Ключи выводятся из seed детерминированно; подписи ML-DSA случайные (защита от атак по сбоям), поэтому
+// примеры проверяют подписи, а не сравнивают их байты.
 const alice = keyPairFromSeed(fromHex('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'));
 const shop = keyPairFromSeed(fromHex('a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf'));
 
@@ -35,8 +36,8 @@ const wrongAuthor = { ...r0, author: alice.did };
 const vectors = {
   description: 'AOX v0: эталонные примеры записей. См. aox-protocol/spec/02-records-and-journal.md',
   keys: [
-    { name: 'shop', seed_hex: toHex(shop.secretKey), public_key_hex: toHex(shop.publicKey), did: shop.did },
-    { name: 'alice', seed_hex: toHex(alice.secretKey), public_key_hex: toHex(alice.publicKey), did: alice.did },
+    { name: 'shop', seed_hex: toHex(shop.secretKey), keyset: shop.keyset, did: shop.did },
+    { name: 'alice', seed_hex: toHex(alice.secretKey), keyset: alice.keyset, did: alice.did },
   ],
   valid: [valid(r0), valid(r1), valid(r2)],
   invalid: [
@@ -93,7 +94,7 @@ const envelopes = {
   invalid: [
     { name: 'изменено тело', receiver: shop.did, envelope: { ...e1, body: { q: 'другой запрос', limit: 10 } } },
     { name: 'адресовано другому получателю', receiver: alice.did, envelope: e1 },
-    { name: 'подпись с префиксом записи', receiver: shop.did, envelope: { ...e1, sig: toB64u(signBytes(alice.secretKey, concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes(e1u)))) } },
+    { name: 'подпись с префиксом записи', receiver: shop.did, envelope: { ...e1, sig: toB64u(signBytes(alice, concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes(e1u)))) } },
     { name: 'срок жизни больше суток', receiver: shop.did, envelope: createEnvelope(alice, { to: shop.did, type: 'example.request', id: 'ICEiIyQlJicoKSorLC0uLw', now: t0, ttlMs: 25 * 3600_000, body: null }) },
   ],
 };

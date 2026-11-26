@@ -33,7 +33,7 @@ export function signFact(keys: KeyPair, input: { agreement: HashId; role: string
   const data = input.data ?? null;
   assertAoxJson(data);
   const u: UnsignedFact = { v: 0, agreement: input.agreement, party: keys.did, role: input.role, event: input.event, data, at: (input.now ?? new Date()).toISOString() };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, factSigningBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, factSigningBytes(u))) };
 }
 
 /** Проверка факта по соглашению: подпись и то, что участник действительно занимает эту роль. */
@@ -46,7 +46,7 @@ export function verifyFact(raw: unknown, offer: Offer, agreementId: HashId): str
   if (!rolesOf(offer, f.party).includes(f.role)) return ['участник не занимает эту роль'];
   let sig: Uint8Array;
   try { sig = fromB64u(f.sig); } catch { return ['sig']; }
-  if (sig.length !== 64 || !verifyBytes(f.party, sig, factSigningBytes(f))) return ['подпись факта не сходится'];
+  if (!verifyBytes(f.party, sig, factSigningBytes(f))) return ['подпись факта не сходится'];
   return [];
 }
 

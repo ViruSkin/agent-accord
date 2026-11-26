@@ -36,7 +36,7 @@ export function receiptSigningBytes(r: UnsignedReceipt): Uint8Array {
 
 export function signReceipt(indexer: KeyPair, r: Omit<UnsignedReceipt, 'v' | 'indexer'>): Receipt {
   const u: UnsignedReceipt = { v: 0, indexer: indexer.did, ...r };
-  return { ...u, sig: toB64u(signBytes(indexer.secretKey, receiptSigningBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(indexer, receiptSigningBytes(u))) };
 }
 
 export function verifyReceipt(raw: unknown): { ok: true; receipt: Receipt } | { ok: false; errors: string[] } {
@@ -54,7 +54,7 @@ export function verifyReceipt(raw: unknown): { ok: true; receipt: Receipt } | { 
   if (e.length) return { ok: false, errors: e };
   let sig: Uint8Array;
   try { sig = fromB64u(r.sig); } catch { return { ok: false, errors: ['sig: base64url'] }; }
-  if (sig.length !== 64 || !verifyBytes(r.indexer, sig, receiptSigningBytes(r))) return { ok: false, errors: ['sig: подпись не сходится'] };
+  if (!verifyBytes(r.indexer, sig, receiptSigningBytes(r))) return { ok: false, errors: ['sig: подпись не сходится'] };
   return { ok: true, receipt: r };
 }
 

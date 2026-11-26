@@ -80,7 +80,7 @@ export function draftDocument(input: NewDocument): { document: Document; disclos
 /** Подписать документ поверх уже стоящих подписей (врач, затем клиника). */
 export function signDocument(keys: KeyPair, d: Document): Document {
   if (d.sigs.some(s => s.by === keys.did)) throw new Error('эта сторона уже подписала документ');
-  const sig = toB64u(signBytes(keys.secretKey, sigBytes(d, d.sigs)));
+  const sig = toB64u(signBytes(keys, sigBytes(d, d.sigs)));
   return { ...d, sigs: [...d.sigs, { by: keys.did, sig }] };
 }
 
@@ -107,7 +107,7 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
     const s = d.sigs[i]!;
     let sig: Uint8Array;
     try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: [`подпись ${i + 1}: не base64url`] }; }
-    if (!isDid(s.by) || sig.length !== 64 || !verifyBytes(s.by, sig, sigBytes(d, d.sigs.slice(0, i)))) return { ok: false, errors: [`подпись ${i + 1}: не сходится`] };
+    if (!isDid(s.by) || !verifyBytes(s.by, sig, sigBytes(d, d.sigs.slice(0, i)))) return { ok: false, errors: [`подпись ${i + 1}: не сходится`] };
   }
   if (new Set(d.sigs.map(s => s.by)).size !== d.sigs.length) return { ok: false, errors: ['одна сторона подписала дважды'] };
   const now = (opts.now ?? new Date()).getTime();
@@ -134,7 +134,7 @@ export interface HolderProof { tag: HashId; at: string; nonce: string; by: Did; 
 const proofBytes = (p: Omit<HolderProof, 'sig'>) => concat(utf8(HOLDER_PROOF_DOMAIN), canonicalBytes({ tag: p.tag, at: p.at, nonce: p.nonce, by: p.by, ...(p.for ? { for: p.for } : {}) } as unknown as Json));
 export function signHolderProof(keys: KeyPair, tag: HashId, now = new Date(), forDid?: Did): HolderProof {
   const p = { tag, at: now.toISOString(), nonce: rand16(), by: keys.did, ...(forDid ? { for: forDid } : {}) };
-  return { ...p, sig: toB64u(signBytes(keys.secretKey, proofBytes(p))) };
+  return { ...p, sig: toB64u(signBytes(keys, proofBytes(p))) };
 }
 /** Проверить доказательство: подпись, свежесть, что подписал тот, кто держит документ сейчас (по сети). */
 export function holderProofErrors(p: unknown, o: { tag: HashId; holder: Did; now?: Date; maxAgeMs?: number; requester?: Did }): string[] {

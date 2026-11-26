@@ -22,7 +22,7 @@ let seq = 0;
 function review(author: KeyPair, d: Deal, subject: Did, role: string, rating: number, o: { authorRole?: string; authorKey?: KeyPair; link?: unknown } = {}) {
   const authorRole = o.authorRole ?? (author === seller ? 'seller' : 'buyer');
   const key = o.authorKey ?? d.keys[authorRole]!;
-  const sig = toB64u(signBytes(key.secretKey, concat(utf8(REVIEW_AUTHOR_DOMAIN), canonicalBytes({ agreement: d.cert.closure.agreement, author: author.did, subject, role }))));
+  const sig = toB64u(signBytes(key, concat(utf8(REVIEW_AUTHOR_DOMAIN), canonicalBytes({ agreement: d.cert.closure.agreement, author: author.did, subject, role }))));
   return signRecord(author, { seq: seq++, prev: seq > 1 ? H(999) : null, type: RT_REVIEW, body: { subject, role, agreement: d.cert.closure.agreement, rating, text: '…', closure: d.cert,
     link: o.link ?? d.quotes[role === 'arbiter' ? 'arbiter' : 'seller'], author_proof: { role: authorRole, sig } } as never });
 }

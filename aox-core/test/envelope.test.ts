@@ -48,7 +48,7 @@ describe('envelope', () => {
   test('подпись записи нельзя выдать за подпись конверта', () => {
     const e = msg();
     const { sig: _, ...unsigned } = e;
-    const wrong = toB64u(signBytes(agent.secretKey, concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes(unsigned))));
+    const wrong = toB64u(signBytes(agent, concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes(unsigned))));
     expect(verifyEnvelope({ ...e, sig: wrong }, { now }).ok).toBe(false);
     // и наоборот: запись проверяется только как запись
     const r = signRecord(agent, { seq: 0, prev: null, type: 'example.note', body: null });

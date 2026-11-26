@@ -14,7 +14,7 @@ describe.skipIf(!present)('эталонные примеры v0', () => {
   test('ключи выводятся из seed', () => {
     for (const k of v.keys) {
       const kp = keyPairFromSeed(fromHex(k.seed_hex));
-      expect(toHex(kp.publicKey)).toBe(k.public_key_hex);
+      expect(kp.keyset).toEqual(k.keyset);
       expect(kp.did).toBe(k.did);
     }
   });

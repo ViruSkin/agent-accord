@@ -33,7 +33,7 @@ export function signQuote(keys: KeyPair, input: { to: Did; profile: string; requ
   const now = input.now ?? new Date();
   const u: UnsignedQuote = { v: 0, id: input.id ?? toB64u(crypto.getRandomValues(new Uint8Array(16))), issuer: keys.did, to: input.to, profile: input.profile,
     request: input.request, terms: input.terms, issued_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString() };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, quoteSigningBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, quoteSigningBytes(u))) };
 }
 
 export function verifyQuote(raw: unknown, opts: { now?: Date; issuer?: Did; to?: Did } = {}): { ok: true; quote: Quote } | { ok: false; errors: string[] } {
@@ -46,7 +46,7 @@ export function verifyQuote(raw: unknown, opts: { now?: Date; issuer?: Did; to?:
   if (e.length) return { ok: false, errors: e };
   let sig: Uint8Array;
   try { sig = fromB64u(q.sig); } catch { return { ok: false, errors: ['sig'] }; }
-  if (sig.length !== 64 || !verifyBytes(q.issuer, sig, quoteSigningBytes(q))) return { ok: false, errors: ['подпись котировки не сходится'] };
+  if (!verifyBytes(q.issuer, sig, quoteSigningBytes(q))) return { ok: false, errors: ['подпись котировки не сходится'] };
   if (opts.issuer && q.issuer !== opts.issuer) e.push('котировка не от того узла');
   if (opts.to && q.to !== opts.to) e.push('котировка выдана не нам');
   if (opts.now && Date.parse(q.expires_at) <= opts.now.getTime()) e.push('котировка просрочена');

@@ -61,7 +61,7 @@ export function createEnvelope(keys: KeyPair, input: NewEnvelope): Envelope {
   };
   const errors = structuralErrors(u, false);
   if (errors.length) throw new TypeError(`некорректный конверт: ${errors.join('; ')}`);
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, envelopeSigningBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, envelopeSigningBytes(u))) };
 }
 
 /** Ответ на сообщение: адресован отправителю, ссылается на его id. */
@@ -85,7 +85,7 @@ export function verifyEnvelope(raw: unknown, opts: VerifyEnvelopeOptions = {}): 
 
   let sig: Uint8Array;
   try { sig = fromB64u(e.sig); } catch { return { ok: false, errors: ['sig: не base64url'] }; }
-  if (sig.length !== 64 || !verifyBytes(e.from, sig, envelopeSigningBytes(e))) return { ok: false, errors: ['sig: подпись не сходится'] };
+  if (!verifyBytes(e.from, sig, envelopeSigningBytes(e))) return { ok: false, errors: ['sig: подпись не сходится'] };
 
   const now = (opts.now ?? new Date()).getTime();
   const created = Date.parse(e.created_at), expires = Date.parse(e.expires_at);
@@ -143,8 +143,8 @@ function structuralErrors(r: unknown, signed: boolean): string[] {
   if (e.length) return e;
   if (o.v !== ENVELOPE_VERSION) e.push(`v: ожидается ${ENVELOPE_VERSION}`);
   if (typeof o.id !== 'string' || !ID_RE.test(o.id)) e.push('id: 16 байт в base64url');
-  if (!isDid(o.from)) e.push('from: не did:key Ed25519');
-  if (!isDid(o.to)) e.push('to: не did:key Ed25519');
+  if (!isDid(o.from)) e.push('from: не did:aox');
+  if (!isDid(o.to)) e.push('to: не did:aox');
   if (typeof o.type !== 'string' || !TYPE_RE.test(o.type)) e.push('type: строка [a-z0-9._-]');
   if (o.reply_to !== null && (typeof o.reply_to !== 'string' || !ID_RE.test(o.reply_to))) e.push('reply_to: id сообщения или null');
   for (const k of ['created_at', 'expires_at'] as const)

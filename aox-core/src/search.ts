@@ -236,7 +236,7 @@ export const queryHash = (q: SearchQuery): HashId => hashId(q);
 
 export function signSearchResponse(keys: KeyPair, r: Omit<UnsignedSearchResponse, 'v' | 'indexer'>): SearchResponse {
   const u: UnsignedSearchResponse = { v: 0, indexer: keys.did, ...r };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, searchSigningBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, searchSigningBytes(u))) };
 }
 
 /** Тело ответа indexer.results: подписанный ответ плюс сами записи (результаты и контекст авторов). */
@@ -265,7 +265,7 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
   const r = b.response as SearchResponse;
   let sig: Uint8Array;
   try { sig = fromB64u(r.sig); } catch { return { ok: false, errors: ['sig: base64url'] }; }
-  if (r.indexer !== expected.indexer || !isDid(r.indexer) || sig.length !== 64 || !verifyBytes(r.indexer, sig, searchSigningBytes(r))) return { ok: false, errors: ['подпись ответа не сходится'] };
+  if (r.indexer !== expected.indexer || !isDid(r.indexer) || !verifyBytes(r.indexer, sig, searchSigningBytes(r))) return { ok: false, errors: ['подпись ответа не сходится'] };
   if (r.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['ответ не на этот запрос'] };
   const byId = new Map<RecordId, SignedRecord>();
   const errors: string[] = [];

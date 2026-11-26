@@ -9,7 +9,7 @@ import { request, type Requester } from './http.ts';
 export const MT_LOG_GET = 'aox.log.get';
 export const MT_LOG_RECORDS = 'aox.log.records';
 export const LOG_PAGE_DEFAULT = 100;
-export const LOG_PAGE_MAX = 1000;
+export const LOG_PAGE_MAX = 200; // запись с гибридной подписью — около 14 КБ (ADR 0019)
 
 export interface LogReader {
   head(): Promise<LogHead | null>;

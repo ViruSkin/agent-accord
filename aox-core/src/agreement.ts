@@ -57,7 +57,7 @@ export function createOffer(keys: KeyPair, input: { profile: string; roles: Reco
     terms: input.terms, quotes: input.quotes ?? [], created_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString() };
   const e = offerErrors(u);
   if (e.length) throw new Error(e.join('; '));
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, offerSigningBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, offerSigningBytes(u))) };
 }
 
 function offerErrors(o: UnsignedOffer): string[] {
@@ -80,7 +80,7 @@ export function verifyOffer(raw: unknown): { ok: true; offer: Offer; id: HashId 
   if (e.length) return { ok: false, errors: e };
   let sig: Uint8Array;
   try { sig = fromB64u(o.sig); } catch { return { ok: false, errors: ['sig'] }; }
-  if (sig.length !== 64 || !verifyBytes(o.author, sig, offerSigningBytes(o))) return { ok: false, errors: ['подпись предложения не сходится'] };
+  if (!verifyBytes(o.author, sig, offerSigningBytes(o))) return { ok: false, errors: ['подпись предложения не сходится'] };
   for (const q of o.quotes) {
     const v = verifyQuote(q, { to: o.author });
     if (!v.ok) return { ok: false, errors: [`котировка: ${v.errors.join('; ')}`] };
@@ -95,7 +95,7 @@ export function acceptOffer(keys: KeyPair, offer: Offer, now = new Date()): Acce
   if (keys.did === offer.author) throw new Error('автор подписывает само предложение');
   if (Date.parse(offer.expires_at) <= now.getTime()) throw new Error('предложение истекло');
   const u: UnsignedAcceptance = { v: 0, offer: offerId(offer), party: keys.did, accepted_at: now.toISOString() };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, acceptanceSigningBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, acceptanceSigningBytes(u))) };
 }
 
 export function verifyAcceptance(a: unknown, offer: Offer): string[] {
@@ -106,7 +106,7 @@ export function verifyAcceptance(a: unknown, offer: Offer): string[] {
   if (Date.parse(x.accepted_at) > Date.parse(offer.expires_at)) return ['согласие после срока предложения'];
   let sig: Uint8Array;
   try { sig = fromB64u(x.sig); } catch { return ['sig']; }
-  if (sig.length !== 64 || !verifyBytes(x.party, sig, acceptanceSigningBytes(x))) return ['подпись согласия не сходится'];
+  if (!verifyBytes(x.party, sig, acceptanceSigningBytes(x))) return ['подпись согласия не сходится'];
   return [];
 }
 

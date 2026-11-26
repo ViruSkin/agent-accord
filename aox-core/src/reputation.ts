@@ -37,7 +37,7 @@ export interface TrustedChain { chain: Did; validators: Did[] }
 
 export const CHAIN_CLOSURE_DOMAIN = 'aox/closure/v1\n';
 export const closureCertBytes = (c: ChainClosure) => concat(utf8(CHAIN_CLOSURE_DOMAIN), canonicalBytes(c as unknown as Json));
-export const signChainClosure = (keys: KeyPair, c: ChainClosure) => ({ validator: keys.did, sig: toB64u(signBytes(keys.secretKey, closureCertBytes(c))) });
+export const signChainClosure = (keys: KeyPair, c: ChainClosure) => ({ validator: keys.did, sig: toB64u(signBytes(keys, closureCertBytes(c))) });
 
 /** Проверка справки: больше 2/3 валидаторов доверенной сети подписали это закрытие. */
 export function verifyClosureCert(raw: unknown, trusted: TrustedChain[]): { ok: true; closure: ChainClosure } | { ok: false; errors: string[] } {
@@ -190,7 +190,7 @@ import type { Log } from './log.ts';
  */
 export async function writeReview(log: Log, input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer; author: { role: string; key: KeyPair } }): Promise<SignedRecord> {
   const agreement = input.cert.closure.agreement;
-  const sig = toB64u(signBytes(input.author.key.secretKey, authorBytes({ agreement, author: log.author, subject: input.subject, role: input.role })));
+  const sig = toB64u(signBytes(input.author.key, authorBytes({ agreement, author: log.author, subject: input.subject, role: input.role })));
   const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link: input.link, author_proof: { role: input.author.role, sig } } as unknown as Json;
   return log.append({ type: RT_REVIEW, body });
 }

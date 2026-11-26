@@ -22,7 +22,7 @@ const infoBytes = (i: UnsignedInfo) => concat(utf8(INFO_SIG_DOMAIN), canonicalBy
 
 export function signInfo(keys: KeyPair, i: { role: string; name: string; docs?: string | null }): ParticipantInfo {
   const u: UnsignedInfo = { v: 0, did: keys.did, role: i.role, name: i.name, endpoints: { messages: '/aox/v0/messages', ws: '/aox/v0/ws' }, docs: i.docs ?? null };
-  return { ...u, sig: toB64u(signBytes(keys.secretKey, infoBytes(u))) };
+  return { ...u, sig: toB64u(signBytes(keys, infoBytes(u))) };
 }
 
 export function verifyInfo(raw: unknown): ParticipantInfo {

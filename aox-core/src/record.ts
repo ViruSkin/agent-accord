@@ -64,7 +64,7 @@ export function signRecord(keys: KeyPair, input: NewRecord): SignedRecord {
   };
   const errors = structuralErrors(unsigned, false);
   if (errors.length) throw new TypeError(`некорректная запись: ${errors.join('; ')}`);
-  const sig = toB64u(signBytes(keys.secretKey, recordSigningBytes(unsigned)));
+  const sig = toB64u(signBytes(keys, recordSigningBytes(unsigned)));
   return { ...unsigned, sig };
 }
 
@@ -76,7 +76,6 @@ export function verifyRecord(r: unknown): VerifyResult {
   const rec = r as SignedRecord;
   let sig: Uint8Array;
   try { sig = fromB64u(rec.sig); } catch { return { ok: false, errors: ['sig: не base64url'] }; }
-  if (sig.length !== 64) return { ok: false, errors: ['sig: должна быть 64 байта'] };
   if (!verifyBytes(rec.author, sig, recordSigningBytes(rec))) return { ok: false, errors: ['sig: подпись не сходится'] };
   return { ok: true, id: recordId(rec) };
 }
@@ -91,7 +90,7 @@ function structuralErrors(r: unknown, signed: boolean): string[] {
   if (e.length) return e;
 
   if (o.v !== RECORD_VERSION) e.push(`v: ожидается ${RECORD_VERSION}`);
-  if (!isDid(o.author)) e.push('author: не did:key Ed25519');
+  if (!isDid(o.author)) e.push('author: не did:aox');
   if (!Number.isSafeInteger(o.seq) || (o.seq as number) < 0) e.push('seq: целое ≥ 0');
   if (o.seq === 0 && o.prev !== null) e.push('prev: у первой записи журнала должен быть null');
   if (o.seq !== 0 && (typeof o.prev !== 'string' || !HASH_ID_RE.test(o.prev))) e.push('prev: ожидается sha256:<hex>');

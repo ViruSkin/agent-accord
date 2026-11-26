@@ -17,7 +17,7 @@ const bytes = (t: Omit<MeetingToken, 'sig'>) => concat(utf8(MEETING_SIG_DOMAIN),
 /** Токен встречи: подписывает ключ роли в этой сделке (одноразовый ключ сделки, не did человека). */
 export function signMeeting(key: KeyPair, input: { role: string; escrow: string; about?: string; now?: number }): MeetingToken {
   const t = { role: input.role, escrow: input.escrow, nonce: toB64u(crypto.getRandomValues(new Uint8Array(16))), at: input.now ?? Date.now(), ...(input.about !== undefined ? { about: input.about } : {}) };
-  return { ...t, sig: toB64u(signBytes(key.secretKey, bytes(t))) };
+  return { ...t, sig: toB64u(signBytes(key, bytes(t))) };
 }
 
 /** Проверка токена: подпись ключом роли, та же сделка, не старше MEETING_MAX_AGE_MS. */
@@ -32,7 +32,7 @@ export function meetingErrors(raw: unknown, input: { key: Did | undefined; escro
   if (t.at > input.now + 60_000 || input.now - t.at > MEETING_MAX_AGE_MS) return ['токен встречи устарел'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['токен встречи: sig']; }
-  return sig.length === 64 && verifyBytes(input.key, sig, bytes(t)) ? [] : ['подпись токена встречи не сходится'];
+  return verifyBytes(input.key, sig, bytes(t)) ? [] : ['подпись токена встречи не сходится'];
 }
 
 /** Строка для QR-кода и обратно. */
