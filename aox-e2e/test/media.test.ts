@@ -126,7 +126,8 @@ describe('цифровые подписки', () => {
       expect((await run('media_posts', { hit: channel })).posts.map((p: { text: string | null }) => p.text)).toContain('Пост для подписчиков шлюза');
       await confirm((await run('media_cancel', { hit: video })).confirmation);
       await confirm((await run('media_cancel', { hit: channel })).confirmation);
-      expect((await run('media_list', {})).access.map((a: { kind: string }) => a.kind).sort()).toEqual(['rental', 'subscription', 'subscription']);
+      // период в мире — секунды: подписка могла честно продлиться до отмены, поэтому сверяем, что именно доступно, без повторов
+      expect([...new Set((await run('media_list', {})).access.map((a: { kind: string; plan?: string; item?: string }) => `${a.kind}:${a.plan ?? a.item}`))].sort()).toEqual(['rental:f-new', 'subscription:base', 'subscription:channel']);
     } finally { stopRenewals(gw.agent); srv.stop(true); gw.agent.close(); }
   });
 });

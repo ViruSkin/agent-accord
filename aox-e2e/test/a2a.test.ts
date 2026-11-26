@@ -67,7 +67,7 @@ describe('ИИ-агент через A2A', () => {
     const add = await skill('aox_add_indexer', { url: w.indexers[0]!.url });
     expect(add.last).toBe(TaskState.TASK_STATE_COMPLETED);
     const found = await skill('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }, { path: 'variants.attributes.volume', op: 'range', min: 2000 }] });
-    const hits = (found.artifacts[0]!.value as { hits: { id: string; seller: string }[] }).hits;
+    const hits = (found.artifacts[0]!.value as { hits: { id: string; author: string }[] }).hits;
     const hit = hits.find(h => h.author === w.shop.node.did)!;
 
     let asked = false;

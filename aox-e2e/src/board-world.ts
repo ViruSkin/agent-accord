@@ -3,7 +3,7 @@
 // и покупать — своего узла людям не нужно.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, type Json } from '../../aox-core/src/index.ts';
+import { HttpChannel, type Did, type Json } from '../../aox-core/src/index.ts';
 import { Verifier } from '../../aox-verifier/src/verifier.ts';
 import { startServer as verServe } from '../../aox-verifier/src/server.ts';
 import { idRegistryPolicy } from '../../aox-verifier/examples/id-registry/policy.ts';
@@ -19,7 +19,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
 export interface Person { name: string; gw: Gateway; url: string; srv: Awaited<ReturnType<typeof startGateway>> }
 export interface BoardWorld extends World {
-  board: Board; boardUrl: string; boardRef: { did: `did:key:${string}`; url: string };
+  board: Board; boardUrl: string; boardRef: { did: Did; url: string };
   /** Человек со шлюзом: паспорт по номеру документа (один номер — один якорь), площадка подключена, деньги. */
   person(name: string, docNumber: string, funds: number): Promise<Person>;
 }
