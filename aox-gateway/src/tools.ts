@@ -12,6 +12,37 @@ export interface Tool {
   run(args: Record<string, unknown>): Promise<Json>;
 }
 
+/**
+ * Сфера — набор инструментов из примеров (второй слой: покупки, поездки, подписки…). Ядро шлюза о сферах не знает;
+ * ИИ получает инструменты сферы, только когда она нужна, — описания всех сфер сразу не занимают его контекст.
+ */
+export interface Sphere {
+  name: string;
+  title: string;
+  /** Одна строка для ИИ: что можно делать в этой сфере. */
+  about: string;
+  /** Схемы индексаторов: поиск по такой схеме открывает сферу сам. */
+  schemas?: string[];
+  /** Открыта сразу (например, документы человека нужны в нескольких сферах). */
+  always?: boolean;
+  /** Запуск вместе со шлюзом, открыта сфера или нет (например, разовые триггеры продления подписок). */
+  start?(gw: Gateway): void;
+  tools(gw: Gateway, book: HitBook): Tool[];
+}
+
+/** Сферы одного подключения ИИ: какие открыты, открыть. */
+export interface SphereControl {
+  list(): { name: string; title: string; about: string; open: boolean; schemas: string[] }[];
+  /** Открыть сферу и вернуть её инструменты. */
+  open(name: string): Tool[];
+  /** Открыть сферы этой схемы; имена тех, что открылись сейчас. */
+  openForSchema(schema: string): string[];
+  /** Инструменты открытых сфер. */
+  tools(): Tool[];
+}
+
+const toolCard = (t: Tool) => ({ name: t.name, title: t.title, description: t.description, input: z.toJSONSchema(t.input) as unknown as Json });
+
 /** Найденное запоминается под короткими номерами, чтобы ИИ мог сослаться на позицию. */
 export class HitBook {
   private hits = new Map<string, Hit>();
@@ -30,12 +61,12 @@ const filterSchema = z.object({
   currency: z.string().optional(),
 });
 
-export function coreTools(gw: Gateway, book: HitBook): Tool[] {
+export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): Tool[] {
   const a = gw.agent;
   return [
     {
       name: 'aox_whoami', title: 'Кто я в AOX',
-      description: 'Идентичность человека в AOX (did), паспорт, подключённые индексаторы, есть ли зона и адрес доставки. Вызывай первым.',
+      description: 'Идентичность человека (did), паспорт, подключённые индексаторы и узлы, задана ли его зона (примерное место) и адрес. Вызывай первым.',
       input: z.object({}),
       async run() {
         const c = a.credentialState(), o = gw.owner();
@@ -52,7 +83,7 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_add_node', title: 'Добавить узел в свой список',
-      description: 'Добавить магазин, службу доставки или другой узел по ссылке в свой список узлов — без индексатора. Шлюз сам проверит паспорт организации по доверенным аккредиторам человека, возьмёт схемы и каталог и подпишется на изменения. Поиск (aox_search) ищет и по своему списку.',
+      description: 'Добавить узел организации по ссылке в свой список — без индексатора. Шлюз проверит паспорт организации по доверенным аккредиторам человека, возьмёт схемы и записи и подпишется на изменения. aox_search ищет и по своему списку.',
       input: z.object({ url: z.string().describe('ссылка на узел, например http://127.0.0.1:7400') }),
       async run(x) { const n = await a.nodes.add(String(x.url)); return { did: n.did, name: String(n.claims.legal_name ?? n.name), passport_until: n.credential.expires_at } as unknown as Json; },
     },
@@ -69,9 +100,9 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_search', title: 'Поиск',
-      description: 'Поиск у всех подключённых индексаторов по схеме. Ответы индексаторов проверяются (подписи, соответствие запросу). Возвращает находки с короткими номерами (h1, h2…) для следующих шагов. near_me — искать в радиусе от зоны человека.',
+      description: 'Поиск у подключённых индексаторов и в своём списке узлов по схеме. Ответы проверяются (подписи, соответствие запросу). Находки — с короткими номерами (h1, h2…) для следующих шагов, с репутацией автора записи. near_me — в радиусе от зоны человека. Поиск по схеме сферы открывает её инструменты.',
       input: z.object({
-        schema: z.string().describe('имя схемы, например goods'),
+        schema: z.string().describe('имя схемы из aox_schemas'),
         type: z.string().describe('тип записи из схемы'),
         filters: z.array(filterSchema).optional(),
         text: z.string().optional().describe('все слова должны встретиться в текстовых полях'),
@@ -89,15 +120,17 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
           t.near = { ...z0, radius_m: Number(x.near_me_radius_m) };
         }
         const { outcomes, hits } = await a.searchEverywhere(t);
-        // репутацию продавцов считаем сами — по отзывам с индексаторов, только со справками доверенных леджеров
+        // репутацию авторов записей считаем сами — по отзывам с индексаторов, только со справками доверенных сетей
         const reps = new Map<string, unknown>();
         for (const h of hits) if (!reps.has(h.author)) {
           const r = await a.reputation(h.author, gw.trustedChains);
           reps.set(h.author, { reviewed_deals: r.reviewed_deals, rating: r.rating, disputed: r.disputed, refunded: r.refunded });
         }
+        const opened = spheres?.openForSchema(t.schema) ?? [];
         return {
           indexers: outcomes.map(o => ({ indexer: o.indexer, found: o.total, problems: o.errors })),
-          hits: hits.map(h => ({ id: book.put(h), summary: describeHit(h), seller: h.author, seller_claims: h.claims, seller_reputation: reps.get(h.author), variants: h.variants, distance_m: h.distance_m, record: h.record.body })),
+          hits: hits.map(h => ({ id: book.put(h), summary: describeHit(h), author: h.author, author_claims: h.claims, author_reputation: reps.get(h.author), variants: h.variants, distance_m: h.distance_m, record: h.record.body })),
+          ...(opened.length ? { spheres_opened: opened, note: 'открыты инструменты сфер — список инструментов обновлён (если клиент его не обновил — aox_open_sphere покажет их, вызов через aox_call)' } : {}),
         } as unknown as Json;
       },
     },
@@ -109,7 +142,7 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_report', title: 'Сообщить факт по сделке',
-      description: 'Подготовить факт исполнения от имени человека по его сделке (словарь событий задаёт профиль сферы: например, received — получил, disputed — спор). Факт может сразу освободить выплату, поэтому его подтверждает человек в шлюзе; результат придёт событием action.done.',
+      description: 'Факт исполнения от имени человека по его сделке; словарь событий задаёт профиль сделки (aox_deals). Факт может сразу освободить выплату. Подтверждает человек.',
       input: z.object({ agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() }),
       async run(x) {
         const id = String(x.agreement), event = String(x.event), data = (x.data ?? {}) as Record<string, Json>;
@@ -123,7 +156,7 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_review', title: 'Отзыв о стороне сделки',
-      description: 'После закрытия сделки — отзыв от имени человека о магазине (seller), доставке (carrier) или арбитре (arbiter): оценка 1–5 и текст. Отзыв привязан к сделке справкой сети (закрытие, подписанное валидаторами), без покупки его не оставить. Отзыв публикуется от имени человека, поэтому его подтверждает человек; результат — событием action.done.',
+      description: 'После закрытия сделки — отзыв человека о стороне сделки (role — роль из соглашения): оценка 1–5 и текст. Отзыв привязан к сделке справкой сети, без сделки его не оставить. Публикуется от имени человека — подтверждает человек.',
       input: z.object({ agreement: z.string(), role: z.string(), rating: z.number().int().min(1).max(5), text: z.string() }),
       async run(x) {
         const input = { agreement: String(x.agreement), role: String(x.role), rating: Number(x.rating), text: String(x.text) };
@@ -136,17 +169,44 @@ export function coreTools(gw: Gateway, book: HitBook): Tool[] {
     },
     {
       name: 'aox_reputation', title: 'Репутация участника',
-      description: 'Репутация магазина, доставки или арбитра — считается здесь, по проверенным отзывам с индексаторов: число сделок с отзывами, средняя оценка, доли споров, возвратов и решений арбитра. Для арбитра — насколько его решения в пользу исполнителя (1 — всегда за магазин/доставку, 0 — всегда за покупателя).',
+      description: 'Репутация участника — считается здесь, по проверенным отзывам с индексаторов: число сделок с отзывами, средняя оценка, доли споров, возвратов и решений арбитра. Для арбитра — насколько его решения в пользу исполнителя (1 — всегда за исполнителя, 0 — всегда за человека).',
       input: z.object({ subject: z.string().describe('did участника') }),
       async run(x) { return (await a.reputation(String(x.subject) as Did, gw.trustedChains)) as unknown as Json; },
     },
     {
       name: 'aox_next_event', title: 'Дождаться события',
-      description: 'Ждать следующее событие после номера after: подтверждение человека, заключение сделки, блокировка оплаты, факты других сторон (передано, доставлено), выплаты. Возвращается сразу, как только событие произошло. Если клиент умеет подписываться на ресурсы, удобнее подписка на aox://events.',
+      description: 'Ждать следующее событие после номера after: решение человека, сделка, оплата, факты других сторон, выплаты, события сфер. Возвращается, как только событие произошло. Клиенту с подписками удобнее ресурс aox://events.',
       input: z.object({ after: z.number().int().min(0).optional().describe('номер последнего полученного события; 0 — с начала') }),
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
+    ...(spheres ? sphereTools(spheres) : []),
   ];
+}
+
+/** Сферы: список, открыть, вызвать инструмент открытой сферы (для клиентов, которые не обновляют список). */
+function sphereTools(sp: SphereControl): Tool[] {
+  return [{
+    name: 'aox_spheres', title: 'Сферы',
+    description: 'Наборы инструментов для разных видов сделок. Открытые уже в списке инструментов; закрытую открой aox_open_sphere, когда она нужна. Поиск по схеме сферы открывает её сам.',
+    input: z.object({}),
+    async run() { return sp.list() as unknown as Json; },
+  }, {
+    name: 'aox_open_sphere', title: 'Открыть сферу',
+    description: 'Открыть сферу: её инструменты появятся в списке (клиенту придёт tools/list_changed). Возвращает их описания; если клиент не обновил список — вызывай их через aox_call.',
+    input: z.object({ name: z.string().describe('имя сферы из aox_spheres') }),
+    async run(x) { return { opened: String(x.name), tools: sp.open(String(x.name)).map(toolCard) } as unknown as Json; },
+  }, {
+    name: 'aox_call', title: 'Вызвать инструмент сферы',
+    description: 'Вызвать инструмент открытой сферы по имени — если клиент не показывает новые инструменты после aox_open_sphere.',
+    input: z.object({ tool: z.string(), arguments: z.record(z.string(), z.any()).optional() }),
+    async run(x) {
+      const t = sp.tools().find(y => y.name === x.tool);
+      if (!t) throw new Error(`нет инструмента ${String(x.tool)} в открытых сферах — сначала aox_open_sphere`);
+      const args = t.input.safeParse(x.arguments ?? {});
+      if (!args.success) throw new Error(`неверные аргументы: ${args.error.message}`);
+      return t.run(args.data as Record<string, unknown>);
+    },
+  }];
 }
 
 /**

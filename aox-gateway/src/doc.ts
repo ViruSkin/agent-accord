@@ -3,8 +3,11 @@ import { z } from 'zod';
 import { GUIDE } from './guide.ts';
 import type { Tool } from './tools.ts';
 
-export function aoxDoc(base: string, tools: Tool[]): string {
-  const list = tools.map(t => `### \`${t.name}\` — ${t.title}\n${t.description}\n\n\`\`\`json\n${JSON.stringify(z.toJSONSchema(t.input), null, 2)}\n\`\`\``).join('\n\n');
+const card = (t: Tool) => `### \`${t.name}\` — ${t.title}\n${t.description}\n\n\`\`\`json\n${JSON.stringify(z.toJSONSchema(t.input), null, 2)}\n\`\`\``;
+
+export function aoxDoc(base: string, tools: Tool[], spheres: { name: string; title: string; about: string; tools: Tool[] }[] = []): string {
+  const list = tools.map(card).join('\n\n');
+  const sph = spheres.map(s => `## Сфера \`${s.name}\` — ${s.title}\n${s.about}\n\n${s.tools.map(card).join('\n\n')}`).join('\n\n');
   return `${GUIDE}
 ## Как подключиться
 
@@ -26,8 +29,10 @@ export function aoxDoc(base: string, tools: Tool[]): string {
 сразу. Покупка остаётся в работе, пока человек не подтвердит, затем завершается с id
 сделки. События по сделкам — навык \`aox_watch\` (поток, отмените, когда не нужен).
 
-## Инструменты
+## Инструменты ядра
 
 ${list}
+
+${sph}
 `;
 }

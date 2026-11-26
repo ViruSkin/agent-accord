@@ -4,7 +4,7 @@ import { openDispute, HttpChannel, type Json, type Did, type HashId, type Docume
 import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../aox-agent/examples/commerce/buy.ts';
 import type { PlanPolicy } from '../../../aox-agent/examples/commerce/plan.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
+import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface CommerceOptions {
   /** Сеть AOX: did сети, узел, имя. */
@@ -18,7 +18,7 @@ export interface CommerceOptions {
 export function commerceTools(o: CommerceOptions) {
   return (gw: Gateway, book: HitBook): Tool[] => [{
     name: 'commerce_prepare_purchase', title: 'Подготовить покупку с доставкой или самовывозом',
-    description: 'По находке из aox_search (тип commerce.listing): котировка магазина (цена, наличие, резерв на 10 минут) и лучшая доставка до зоны человека — или, при fulfillment=pickup, ближайшая к человеку точка самовывоза. Затем просит человека подтвердить оплату. После подтверждения шлюз сам заключает соглашение (покупатель, магазин, доставка; при самовывозе — без доставки и без адреса) и блокирует оплату. При самовывозе магазин сообщит фактом ready, что заказ готов; у прилавка человек показывает код встречи со страницы шлюза. Следи за результатом через aox_next_event.',
+    description: 'По находке commerce.listing: котировка магазина (цена, наличие, резерв на 10 минут) и лучшая доставка до зоны человека — или, при fulfillment=pickup, ближайшая точка самовывоза. После подтверждения человеком шлюз заключает соглашение и блокирует оплату. При самовывозе магазин сообщит фактом ready, что заказ готов. Получил — aox_report received.',
     input: z.object({
       hit: z.string().describe('номер находки из aox_search, например h3'),
       variant: z.number().int().min(0).optional().describe('индекс варианта в записи; по умолчанию — первый подходящий из находки'),
@@ -57,7 +57,7 @@ export function commerceTools(o: CommerceOptions) {
     },
   }, {
     name: 'commerce_dispute', title: 'Открыть спор по сделке',
-    description: 'Если с заказом что-то не так (не тот товар, брак, не доставлено) — открыть спор: автоматическая выплата магазину и доставке останавливается. Если в сделке есть арбитр: шлюз вносит залог — плату арбитру (её платит проигравший; если человек прав, залог вернётся) — и отправляет арбитру заявление. Решение придёт событием (escrow.fact ruling, затем выплаты). Без арбитра — только мировой исход (commerce_settle). Спор подтверждает человек в шлюзе; результат — событием action.done.',
+    description: 'С заказом что-то не так (не тот товар, брак, не доставлено) — спор: выплата магазину и доставке останавливается, арбитру уходит заявление; решение — событием escrow.fact ruling. Без арбитра — только мировой исход (commerce_settle).',
     input: z.object({ agreement: z.string(), reason: z.string().describe('что не так — словами человека') }),
     async run(x) {
       const id = String(x.agreement) as HashId;
@@ -79,7 +79,7 @@ export function commerceTools(o: CommerceOptions) {
     },
   }, {
     name: 'commerce_settle', title: 'Мировой исход',
-    description: 'Предложить мировой исход по сделке: сколько получат магазин и доставка (в минимальных единицах), остальное вернётся человеку. При самовывозе доставки нет — carrier не указывай. Исход наступает, когда магазин (и доставка) подпишут то же самое; тогда выплата сразу, арбитр не нужен (его плата отменяется). Подтверждает человек в шлюзе.',
+    description: 'Мировой исход: сколько получат магазин и доставка, остальное вернётся человеку (при самовывозе carrier не указывай). Наступает, когда другие стороны подпишут то же; тогда выплата сразу, плата арбитру отменяется.',
     input: z.object({ agreement: z.string(), seller: z.number().int().min(0), carrier: z.number().int().min(0).optional() }),
     async run(x) {
       const id = String(x.agreement) as HashId, seller = Number(x.seller), carrier = Number(x.carrier ?? 0);
@@ -96,3 +96,8 @@ export function commerceTools(o: CommerceOptions) {
     },
   }];
 }
+
+export const commerceSphere = (o: CommerceOptions): Sphere => ({
+  name: 'commerce', title: 'Покупки', schemas: ['goods', 'food'], tools: commerceTools(o),
+  about: 'Товары и еда: покупка с доставкой или самовывозом (и позиции по документу, например по рецепту), спор, мировой исход.',
+});

@@ -7,21 +7,30 @@ import type { Json, Did } from 'aox-core';
 import { subscribe, purchase, cancelSubscription, play, readPosts, resumeSubscriptions, onRenewalProblem, fieldsOf, type ChainRef, type Service } from '../../../aox-agent/examples/media/media.ts';
 import { ACCESS_TYPE } from '../../../aox-agent/examples/media/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
+import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+
+const started = new WeakSet<Gateway>();
+/** Вместе со шлюзом: разовые триггеры продления подписок и вопросы человеку о продлении. */
+export function startMedia(gw: Gateway) {
+  if (started.has(gw)) return;
+  started.add(gw);
+  resumeSubscriptions(gw.agent);
+  onRenewalProblem(e => gw.push('media.renewal_problem', e as unknown as Json));
+}
+
+export const mediaSphere = (o: { chain: ChainRef }): Sphere => ({
+  name: 'media', title: 'Цифровые подписки и покупки', schemas: ['media'], start: startMedia, tools: mediaTools(o),
+  about: 'Онлайн-кино, музыка, каналы: подписка с продлением по согласию, покупка навсегда и прокат, просмотр, посты, отмена.',
+});
 
 export function mediaTools(o: { chain: ChainRef }) {
-  let started = false;
   return (gw: Gateway, book: HitBook): Tool[] => {
-    if (!started) {
-      started = true;
-      resumeSubscriptions(gw.agent);                     // разовые триггеры продления — после запуска шлюза
-      onRenewalProblem(e => gw.push('media.renewal_problem', e as unknown as Json));
-    }
+    startMedia(gw);
     const svcOf = (hit: string): Service => { const h = book.get(hit); if (!h.url) throw new Error('у сервиса неизвестен адрес'); return { did: h.author as Did, url: h.url }; };
     const price = (m: { amount: number; currency: string }) => `${m.amount / 100} ${m.currency}`;
     return [{
       name: 'media_subscribe', title: 'Оформить подписку',
-      description: 'По находке сервиса (схема media, тип media.service): подписка на план. Деньги — в начале периода. Человек подтверждает цену и согласие: шлюз будет продлевать сам в конце каждого периода, пока цена не выше max_price (по умолчанию — текущая цена). Подорожает — придёт событие media.renewal_problem.',
+      description: 'По находке media.service: подписка на план, деньги — в начале периода. Человек подтверждает цену и согласие: шлюз продлевает сам в конце каждого периода, пока цена не выше max_price (по умолчанию — текущая). Подорожало — событие media.renewal_problem.',
       input: z.object({ hit: z.string(), plan: z.string(), max_price: z.number().int().positive().optional().describe('потолок цены продления в минимальных единицах') }),
       async run(x) {
         const svc = svcOf(String(x.hit));
@@ -36,7 +45,7 @@ export function mediaTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'media_buy', title: 'Купить или взять напрокат',
-      description: 'По находке вещи (тип media.item): купить навсегда или взять напрокат (rental_hours в записи). Подтверждает человек.',
+      description: 'По находке media.item: купить навсегда или напрокат (rental_hours в записи).',
       input: z.object({ hit: z.string() }),
       async run(x) {
         const h = book.get(String(x.hit)), rec = h.record.body as { code: string; title: string; price?: { amount: number; currency: string }; rental_hours?: number | null };
@@ -62,7 +71,7 @@ export function mediaTools(o: { chain: ChainRef }) {
       async run(x) { return { posts: await readPosts(gw.agent, svcOf(String(x.hit))) } as unknown as Json; },
     }, {
       name: 'media_cancel', title: 'Отменить подписку',
-      description: 'Отменить подписку (находка media.service): следующего периода не будет, оплаченный период действует до конца. Подтверждает человек.',
+      description: 'Отменить подписку (находка media.service): следующего периода не будет, оплаченный действует до конца.',
       input: z.object({ hit: z.string() }),
       async run(x) {
         const svc = svcOf(String(x.hit));

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { Did, Json, HashId } from 'aox-core';
 import { quoteVisit, bookVisit, cancelVisit, confirmVisit, disputeVisit, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/clinic/visit.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
+import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface ClinicOptions {
   chain: ChainRef; arbiters: ArbiterChoice;
@@ -27,7 +27,7 @@ export function documentsSection(gw: Gateway): string {
 export function documentTools(o: { insurers: Record<Did, string> }) {
   return (gw: Gateway): Tool[] => [{
     name: 'docs_list', title: 'Документы человека',
-    description: 'Список документов человека (записи медкарты, рецепты, полисы): номер, вид, кто выдал, сроки, сколько раз ещё можно использовать. Содержимого нет — его видит только человек. Номер рецепта передай в commerce_prepare_purchase (document), полис используется при записи к врачу сам.',
+    description: 'Документы человека (например, записи о приёме, рецепты, полисы): номер, вид, кто выдал, сроки, сколько раз ещё можно использовать. Содержимого нет — его видит только человек. Номер документа передают в сделку, которая его требует.',
     input: z.object({ type: z.string().optional() }),
     async run(x) {
       return { documents: gw.agent.documents.list(x.type ? String(x.type) : undefined).map(h => ({ id: h.document.id, type: h.document.type, issuer: h.document.sigs.at(-1)?.by ?? null,
@@ -35,7 +35,7 @@ export function documentTools(o: { insurers: Record<Did, string> }) {
     },
   }, {
     name: 'docs_fetch', title: 'Забрать новые документы',
-    description: 'Забрать новые документы человека у его клиник (по его записям) и страховых: запись о приёме, рецепты, полисы. Документы зашифрованы для человека; ты получишь только число новых.',
+    description: 'Забрать новые документы человека у тех, кто их выдаёт (по его сделкам и у его страховых). Документы зашифрованы для человека; ты получишь только число новых.',
     input: z.object({}),
     async run() {
       const from = new Map<Did, string>(Object.entries(o.insurers) as [Did, string][]);
@@ -56,7 +56,7 @@ export function documentTools(o: { insurers: Record<Did, string> }) {
 export function clinicTools(o: ClinicOptions) {
   return (gw: Gateway, book: HitBook): Tool[] => [{
     name: 'clinic_prepare', title: 'Записать к врачу',
-    description: 'По находке из aox_search (схема clinic, тип clinic.service): котировка клиники на время — врач, цена и правила клиники (плата за неявку, неустойка, до какого времени отмена бесплатна). Если у человека есть полис и use_insurance не false — гарантия страховой: сколько платит она, сколько доплачивает человек (лимит, исключения вроде стоматологии решает страховая). Затем просит человека подтвердить. На ресепшене человек покажет код со своей страницы — тебе он не нужен.',
+    description: 'По находке из aox_search (схема clinic, тип clinic.service): котировка клиники на время — врач, цена и правила клиники (плата за неявку, неустойка, до какого времени отмена бесплатна). Если у человека есть полис и use_insurance не false — гарантия страховой: сколько платит она, сколько доплачивает человек (лимит, исключения вроде стоматологии решает страховая). Затем — подтверждение человека.',
     input: z.object({ hit: z.string(), at: z.string().describe('время приёма, ISO'), doctor: z.string().optional(), use_insurance: z.boolean().optional() }),
     async run(x) {
       const hit = book.get(String(x.hit));
@@ -82,7 +82,7 @@ export function clinicTools(o: ClinicOptions) {
     },
   }, {
     name: 'clinic_report', title: 'Отмена, приём был, спор',
-    description: 'cancel — отменить запись (до срока бесплатной отмены — всё вернётся, позже — клиника получит плату за неявку); received — приём был (выплата клинике сразу); disputed — спор о фактах (не приняли, не в срок): залог — плата арбитру, её платит проигравший. Подтверждает человек.',
+    description: 'cancel — отменить запись (до срока бесплатной отмены — всё вернётся, позже — клиника получит плату за неявку); received — приём был (выплата клинике сразу); disputed — спор о фактах (не приняли, не в срок).',
     input: z.object({ agreement: z.string(), event: z.enum(['cancel', 'received', 'disputed']), reason: z.string().optional() }),
     async run(x) {
       const id = String(x.agreement) as HashId, ev = String(x.event);
@@ -97,3 +97,12 @@ export function clinicTools(o: ClinicOptions) {
     },
   }];
 }
+
+export const documentsSphere = (o: { insurers: Record<Did, string> }): Sphere => ({
+  name: 'documents', title: 'Документы человека', always: true, tools: documentTools(o),
+  about: 'Документы, выданные человеку: список и получение новых.',
+});
+export const clinicSphere = (o: ClinicOptions): Sphere => ({
+  name: 'clinic', title: 'Приём в клинике', schemas: ['clinic'], tools: clinicTools(o),
+  about: 'Запись к врачу со страховой или без, отмена, приём был, спор.',
+});

@@ -42,7 +42,7 @@ export class Gateway {
 
   private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
 
-  static paths(dir: string) { return { owner: join(dir, 'owner.json'), token: join(dir, 'owner-token'), clients: join(dir, 'clients.json') }; }
+  static paths(dir: string) { return { owner: join(dir, 'owner.json'), token: join(dir, 'owner-token'), clients: join(dir, 'clients.json'), spheres: join(dir, 'spheres-open.json') }; }
 
   static async init(dir: string, owner: Partial<Owner> = {}): Promise<Gateway> {
     await Agent.init(dir);
@@ -96,6 +96,20 @@ export class Gateway {
   authenticate(token: string): AiClient | null {
     const h = hashToken(token);
     return this.clients().find(c => c.hash === h && !c.revoked_at) ?? null;
+  }
+
+  // ---------- открытые сферы каждого подключения ----------
+  // Какие наборы инструментов сфер ИИ уже открыл: у каждого подключения свои, переживают перезапуск шлюза.
+
+  private openAll(): Record<string, string[]> { const p = Gateway.paths(this.dir).spheres; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Record<string, string[]> : {}; }
+  openSpheres(client: string): string[] { return this.openAll()[client] ?? []; }
+  /** Открыть сферу подключению; true — если она была закрыта. */
+  openSphere(client: string, name: string): boolean {
+    const all = this.openAll(), mine = all[client] ?? [];
+    if (mine.includes(name)) return false;
+    all[client] = [...mine, name];
+    writeFileSync(Gateway.paths(this.dir).spheres, JSON.stringify(all, null, 2) + '\n', { mode: 0o600 });
+    return true;
   }
 
   // ---------- события для ИИ ----------

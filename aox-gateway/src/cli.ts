@@ -3,12 +3,12 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { Gateway } from './gateway.ts';
 import { startGateway } from './server.ts';
-import { commerceTools } from '../examples/commerce/purchase.ts';
-import { taxiTools } from '../examples/taxi/ride.ts';
-import { rentalTools, RENTAL_PROFILES } from '../examples/rental/rent.ts';
-import { clinicTools, documentTools, documentsSection } from '../examples/clinic/visit.ts';
-import { ticketTools, ticketsSection } from '../examples/cinema/tickets.ts';
-import { mediaTools } from '../examples/media/media.ts';
+import { commerceSphere } from '../examples/commerce/purchase.ts';
+import { taxiSphere } from '../examples/taxi/ride.ts';
+import { rentalSphere, RENTAL_PROFILES } from '../examples/rental/rent.ts';
+import { clinicSphere, documentsSphere, documentsSection } from '../examples/clinic/visit.ts';
+import { ticketsSphere, ticketsSection } from '../examples/cinema/tickets.ts';
+import { mediaSphere } from '../examples/media/media.ts';
 import type { Did } from 'aox-core';
 
 const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
@@ -56,25 +56,20 @@ try {
       const ti = o['taxi-indexer'];
       const taxi = ti?.includes('=') ? { did: ti.slice(0, ti.indexOf('=')) as Did, url: ti.slice(ti.indexOf('=') + 1) } : null;
       if (taxi) await gw.agent.addIndexer(taxi.did, taxi.url);
-      // инструменты сфер создаются один раз на службу: у них есть состояние (ответы машин такси)
-      const commerce = commerceTools({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } });
-      const rentalT = o.rental ? rentalTools({ chain, arbiters: { get trusted() { return feed.arbiters(); } } }) : null;
-      // документы человека (медкарта, рецепты, полисы) и запись к врачу; страховые — откуда забирать полисы
+      // сферы создаются один раз на службу: у инструментов есть состояние (ответы машин такси); ИИ получает их по необходимости
+      const arbiters = { get trusted() { return feed.arbiters(); } };
       const insurers = Object.fromEntries((o.insurer ?? []).map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>;
-      const docsT = documentTools({ insurers });
-      const clinicT = o.clinic ? clinicTools({ chain, arbiters: { get trusted() { return feed.arbiters(); } }, insurers }) : null;
-      const ticketsT = o.tickets ? ticketTools({ chain }) : null;
-      const mediaT = o.media ? mediaTools({ chain }) : null;
-      const taxiT = taxi ? taxiTools({ chain, indexer: taxi, arbiters: { get trusted() { return feed.arbiters(); } } }) : null;
-      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, extraTools: (g, book) => [
-        ...commerce(g, book),
-        ...(taxiT ? taxiT(g, book) : []),
-        ...(rentalT ? rentalT(g, book) : []),
-        ...docsT(g),
-        ...(clinicT ? clinicT(g, book) : []),
-        ...(ticketsT ? ticketsT(g, book) : []),
-        ...(mediaT ? mediaT(g, book) : []),
-      ], actProfiles: RENTAL_PROFILES, ownerSections: [ticketsSection, documentsSection] });
+      const spheres = [
+        commerceSphere({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } }),
+        documentsSphere({ insurers }),
+        ...(taxi ? [taxiSphere({ chain, indexer: taxi, arbiters })] : []),
+        ...(o.rental ? [rentalSphere({ chain, arbiters })] : []),
+        ...(o.clinic ? [clinicSphere({ chain, arbiters, insurers })] : []),
+        ...(o.tickets ? [ticketsSphere({ chain })] : []),
+        ...(o.media ? [mediaSphere({ chain })] : []),
+      ];
+      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
+        actProfiles: RENTAL_PROFILES, ownerSections: [ticketsSection, documentsSection] });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');
       console.log(`шлюз поднят — ссылка для любого ИИ-агента (подключается с ключом): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;

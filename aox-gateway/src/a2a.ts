@@ -25,11 +25,11 @@ export function agentCard(base: string, tools: Tool[]): AgentCard {
     examples: [JSON.stringify({ tool: t.name, arguments: Object.fromEntries(Object.keys(t.input.shape).map(k => [k, '…'])) })],
     inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [],
   })), {
-    id: WATCH_SKILL, name: 'События шлюза', description: 'Поток событий: подтверждения человека, сделки, оплата, факты других сторон (передано, доставлено), выплаты. Задача не завершается сама — отмените её, когда события больше не нужны.',
+    id: WATCH_SKILL, name: 'События шлюза', description: 'Поток событий: решения человека, сделки, оплата, факты других сторон, выплаты. Задача не завершается сама — отмените её, когда события больше не нужны.',
     tags: ['aox', 'events'], examples: [JSON.stringify({ tool: WATCH_SKILL, arguments: { after: 0 } })], inputModes: ['application/json'], outputModes: ['application/json'], securityRequirements: [],
   }];
   return {
-    name: 'AOX: агент человека', description: 'Шлюз Agent Open Exchange: поиск у индексаторов, котировки, сделки с магазинами и доставкой, оплата через эскроу. Оплату подтверждает человек. Вызов навыка — сообщение с частью data { tool, arguments }. Подробно: ' + base + '/aox.md',
+    name: 'AOX: агент человека', description: 'Шлюз человека: поиск у индексаторов, котировки, соглашения с организациями, оплата через эскроу, документы. Деньги двигает только человек. Вызов навыка — сообщение с частью data { tool, arguments }. Подробно: ' + base + '/aox.md',
     supportedInterfaces: [{ url: base + A2A_PATH, protocolBinding: 'JSONRPC', tenant: '', protocolVersion: '1.0' }],
     provider: undefined, version: '0.0.0', documentationUrl: base + '/aox.md',
     capabilities: { streaming: true, pushNotifications: false, extensions: [] },

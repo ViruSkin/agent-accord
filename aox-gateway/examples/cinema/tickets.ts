@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Json, HashId, HeldDocument, Did } from 'aox-core';
 import { quoteTickets, buyTickets, fetchTickets, returnTickets, tickets, type ChainRef } from '../../../aox-agent/examples/cinema/tickets.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
+import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export const TICKETS_PROFILE = 'tickets/v0';
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -44,7 +44,7 @@ export function ticketTools(o: { chain: ChainRef }) {
     },
   }, {
     name: 'tickets_list', title: 'Мои билеты',
-    description: 'Билеты человека: номер, сеанс, место, можно ли передать. Кода для входа здесь нет — он только на странице человека.',
+    description: 'Билеты человека: номер, сеанс, место, можно ли передать. Кода для входа здесь нет.',
     input: z.object({}),
     async run() {
       return { tickets: tickets(gw.agent).map(h => ({ id: h.document.id, title: field(h, 'title'), starts_at: field(h, 'starts_at'), hall: field(h, 'hall'), row: field(h, 'row'), seat: field(h, 'seat'), transferable: h.document.transfers > 0 })) } as unknown as Json;
@@ -56,7 +56,7 @@ export function ticketTools(o: { chain: ChainRef }) {
     async run() { return { key: gw.agent.holderKey(`gift:${crypto.randomUUID()}`) } as unknown as Json; },
   }, {
     name: 'tickets_give', title: 'Подарить билет',
-    description: 'Передать билет другу: нужен его ключ (tickets_receive_key у его ИИ). Передача — операция в сети, подтверждает человек. Результат — пакет: перешли его другу, он примет его через tickets_accept. Пакет без ключа друга бесполезен.',
+    description: 'Передать билет другу: нужен его ключ (tickets_receive_key у его ИИ). Передача — операция в сети. Результат — пакет: перешли его другу, он примет его через tickets_accept. Пакет без ключа друга бесполезен.',
     input: z.object({ ticket: z.string(), to_key: z.string() }),
     async run(x) {
       const h = gw.agent.documents.get(String(x.ticket));
@@ -78,7 +78,7 @@ export function ticketTools(o: { chain: ChainRef }) {
     },
   }, {
     name: 'tickets_return', title: 'Сдать билеты в кассу',
-    description: 'Сдать все билеты покупки: организатор решит по своим правилам (срок, удержание, не передавались ли билеты). Ответ придёт событием escrow.fact: return_accepted (деньги вернутся за вычетом удержания) или return_refused с причиной. Подтверждает человек.',
+    description: 'Сдать все билеты покупки: организатор решит по своим правилам (срок, удержание, не передавались ли билеты). Ответ придёт событием escrow.fact: return_accepted (деньги вернутся за вычетом удержания) или return_refused с причиной.',
     input: z.object({ agreement: z.string() }),
     async run(x) {
       const id = String(x.agreement) as HashId;
@@ -91,3 +91,8 @@ export function ticketTools(o: { chain: ChainRef }) {
     },
   }];
 }
+
+export const ticketsSphere = (o: { chain: ChainRef }): Sphere => ({
+  name: 'tickets', title: 'Билеты на мероприятия', schemas: ['events'], tools: ticketTools(o),
+  about: 'Билеты на сеансы и мероприятия: покупка мест, передача другу, возврат по правилам организатора.',
+});

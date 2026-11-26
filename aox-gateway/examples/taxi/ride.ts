@@ -6,7 +6,7 @@ import { distanceM, type Json, type Did, type HashId } from 'aox-core';
 import { orderRide, quoteRide, bookRide, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/taxi/ride.ts';
 import type { TaxiPolicy, Geo } from '../../../aox-agent/examples/taxi/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
+import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface TaxiOptions { chain: ChainRef; indexer: { did: Did; url: string }; policy?: TaxiPolicy; /** Арбитры человека — «суд» для споров; выбор — жребием из общих с машиной. */ arbiters?: ArbiterChoice }
 
@@ -20,7 +20,7 @@ export function taxiTools(o: TaxiOptions) {
   return (gw: Gateway, _book: HitBook): Tool[] => {
     return [{
       name: 'taxi_order', title: 'Заказать такси',
-      description: 'Заказ такси: откуда и куда. Индексатор такси разошлёт заказ свободным машинам рядом (ему уходят только грубые точки). Ответы машин придут событиями taxi.bid (номер b1, b2…, цена, время подачи) — жди их через aox_next_event. mode: tariff — каждая машина называет цену по своему тарифу; bid — человек называет свою цену (offer), машины соглашаются или называют свою.',
+      description: 'Заказ такси: откуда и куда. Индексатор такси разошлёт заказ свободным машинам рядом (ему уходят только грубые точки). Ответы машин придут событиями taxi.bid (номер b1, b2…, цена, время подачи). mode: tariff — каждая машина называет цену по своему тарифу; bid — человек называет свою цену (offer), машины соглашаются или называют свою.',
       input: z.object({ pickup: geo, dropoff: geo, mode: z.enum(['tariff', 'bid']).default('tariff'), offer: z.number().int().positive().optional().describe('при торге: цена человека в минимальных единицах'), class: z.string().optional(), seats: z.number().int().positive().optional() }),
       async run(x) {
         const pickup = x.pickup as Geo, dropoff = x.dropoff as Geo;
@@ -35,7 +35,7 @@ export function taxiTools(o: TaxiOptions) {
       },
     }, {
       name: 'taxi_book', title: 'Поехать на выбранной машине',
-      description: 'По ответу машины (b1…): шлюз берёт котировку, сам проверяет паспорт машины и смену водителя (допуск, медосмотр), считает репутацию машины по её якорю (новый аккаунт историю не обнуляет) и просит человека подтвердить оплату. После подтверждения — соглашение, оплата и залог неявки. Код встречи для посадки человек увидит на своей странице шлюза; тебе он не нужен.',
+      description: 'По ответу машины (b1…): шлюз берёт котировку, проверяет паспорт машины и смену водителя (допуск, медосмотр), считает репутацию машины по её якорю (новый аккаунт историю не обнуляет). После подтверждения человеком — соглашение, оплата и залог неявки.',
       input: z.object({ bid: z.string() }),
       async run(x) {
         const b = bids.get(String(x.bid));
@@ -58,7 +58,7 @@ export function taxiTools(o: TaxiOptions) {
       },
     }, {
       name: 'taxi_report', title: 'Сообщить о поездке',
-      description: 'ok — доехали, всё хорошо (выплата водителю сразу); not_here — машина «подала», а её нет (всем всё назад); cancel — отменить до подачи (бесплатно); disputed — спор после поездки: если в поездке есть арбитр, шлюз вносит залог (плату арбитру — её платит проигравший) и отправляет ему заявление, решение придёт событием. Двигает деньги — подтверждает человек.',
+      description: 'ok — доехали, всё хорошо (выплата водителю сразу); not_here — машина «подала», а её нет (всем всё назад); cancel — отменить до подачи (бесплатно); disputed — спор после поездки.',
       input: z.object({ agreement: z.string(), event: z.enum(['ok', 'not_here', 'cancel', 'disputed']), reason: z.string().optional() }),
       async run(x) {
         const id = String(x.agreement) as HashId, ev = String(x.event);
@@ -78,3 +78,7 @@ export function taxiTools(o: TaxiOptions) {
   };
 }
 
+export const taxiSphere = (o: TaxiOptions): Sphere => ({
+  name: 'taxi', title: 'Такси', tools: taxiTools(o),
+  about: 'Заказ такси: ответы машин рядом (по тарифу или своя цена), поездка, сообщение о поездке и спор.',
+});

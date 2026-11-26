@@ -8,11 +8,12 @@ import { GUIDE } from './guide.ts';
 
 export const EVENTS_URI = 'aox://events';
 
-export function mcpHandler(gw: Gateway, tools: () => Tool[]) {
-  const factory = () => {
+/** tools(client) — инструменты этого подключения ИИ: ядро и открытые им сферы. */
+export function mcpHandler(gw: Gateway, tools: (client: string | null) => Tool[]) {
+  const factory = (ctx: { authInfo?: { clientId: string } }) => {
     // resources.subscribe — подписчики ресурса aox://events получают уведомление в момент события
     const server = new McpServer({ name: 'aox-gateway', version: '0.0.0' }, { instructions: GUIDE, capabilities: { resources: { subscribe: true, listChanged: true }, tools: { listChanged: true } } });
-    for (const t of tools()) {
+    for (const t of tools(ctx.authInfo?.clientId ?? null)) {
       server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.input }, async (args: Record<string, unknown>) => {
         try {
           const out = await t.run(args);
@@ -33,5 +34,11 @@ export function mcpHandler(gw: Gateway, tools: () => Tool[]) {
   // json — ответ инструмента одним телом; keepAliveMs: 0 — никаких периодических «пингов» в потоках
   const handler = createMcpHandler(factory, { responseMode: 'json', keepAliveMs: 0 });
   const off = gw.onPush(() => handler.notify.resourceUpdated(EVENTS_URI));
-  return { fetch: (req: Request) => handler.fetch(req), close: async () => { off(); await handler.close(); } };
+  return {
+    /** client — чьё подключение (по ключу): у каждого свои открытые сферы. */
+    fetch: (req: Request, client: string) => handler.fetch(req, { authInfo: { token: '', clientId: client, scopes: [] } }),
+    /** Список инструментов изменился (открыта сфера): клиенты перечитают его. */
+    toolsChanged: () => handler.notify.toolsChanged(),
+    close: async () => { off(); await handler.close(); },
+  };
 }

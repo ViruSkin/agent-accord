@@ -6,7 +6,7 @@ import { request, createEnvelope, HttpChannel, unseal, type Json, type HashId, t
 import { quoteRental, bookRental, signHandover, signReturn, disputeRental, type CheckedRental, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/rental/rent.ts';
 import type { Act, OwnerQuoteTerms, PricePart } from '../../../aox-agent/examples/rental/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool } from '../../src/tools.ts';
+import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface RentalOptions { chain: ChainRef; arbiters: ArbiterChoice }
 export const RENTAL_PROFILES = ['rental/v0'];
@@ -16,7 +16,7 @@ export function rentalTools(o: RentalOptions) {
   const rentals = new Map<string, CheckedRental>();
   return (gw: Gateway, book: HitBook): Tool[] => [{
     name: 'rental_prepare', title: 'Подготовить аренду',
-    description: 'По находке из aox_search (схема rental, тип rental.vehicle): котировка арендодателя на даты — цена за сутки, итог, залог; шлюз сам проверяет паспорт транспорта (номер, категория, владелец) и выбирает арбитра жребием. Затем просит человека подтвердить оплату и залог. Залог вернётся сам после возврата. Нужны права нужной категории (A — скутеры и мотоциклы, B — машины).',
+    description: 'По находке из aox_search (схема rental, тип rental.vehicle): котировка арендодателя на даты — цена за сутки, итог, залог; шлюз проверяет паспорт транспорта (номер, категория, владелец) и выбирает арбитра жребием. Человек подтверждает оплату и залог; залог вернётся сам после возврата. Нужны права нужной категории (A — скутеры и мотоциклы, B — машины).',
     input: z.object({ hit: z.string().describe('номер находки, например h2'), days: z.number().int().min(1).max(60), from: z.string().optional().describe('начало аренды, ISO-время; по умолчанию — сейчас') }),
     async run(x) {
       const hit = book.get(String(x.hit));
@@ -31,7 +31,7 @@ export function rentalTools(o: RentalOptions) {
     },
   }, {
     name: 'rental_act', title: 'Акт выдачи или возврата',
-    description: 'Взять у арендодателя акт, который ждёт подписи (выдачи или возврата): фото (их хеши), пробег, топливо; в акте возврата — дни, плата и доплата. Шлюз сам пересчитывает суммы: неверный акт не подписывается. Подписывает человек в шлюзе — код подписи появится на его странице, он покажет его арендодателю. Тебе код не нужен.',
+    description: 'Взять у арендодателя акт, который ждёт подписи (выдачи или возврата): фото (их хеши), пробег, топливо; в акте возврата — дни, плата и доплата. Шлюз сам пересчитывает суммы: неверный акт не подписывается. Подписывает человек у себя в шлюзе.',
     input: z.object({ agreement: z.string() }),
     async run(x) {
       const id = String(x.agreement) as HashId;
@@ -62,7 +62,7 @@ export function rentalTools(o: RentalOptions) {
     },
   }, {
     name: 'rental_report', title: 'Отмена или спор по аренде',
-    description: 'cancel — отменить до выдачи (бесплатно); disputed — спор (отказ выдать или принять, несогласие с претензией о повреждении): шлюз вносит залог — плату арбитру, её платит проигравший, — и отправляет заявление. Подтверждает человек.',
+    description: 'cancel — отменить до выдачи (бесплатно); disputed — спор (отказ выдать или принять, несогласие с претензией о повреждении).',
     input: z.object({ agreement: z.string(), event: z.enum(['cancel', 'disputed']), reason: z.string().optional() }),
     async run(x) {
       const id = String(x.agreement) as HashId, ev = String(x.event);
@@ -76,3 +76,8 @@ export function rentalTools(o: RentalOptions) {
     },
   }];
 }
+
+export const rentalSphere = (o: RentalOptions): Sphere => ({
+  name: 'rental', title: 'Аренда транспорта', schemas: ['rental'], tools: rentalTools(o),
+  about: 'Аренда байков и машин на даты: оплата и залог, акты выдачи и возврата, отмена и спор.',
+});
