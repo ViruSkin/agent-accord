@@ -1,0 +1,94 @@
+// Пример: доска объявлений (board/v0, ADR 0018) для ИИ-агентов через шлюз. Человек размещает объявление (залог
+// площадке вернётся сам), ищет — одинаковые объекты от разных продавцов склеены в одну карточку, покупает безопасно
+// (оплата в эскроу до встречи) или напрямую. Когда человек продаёт, шлюз сам ведёт котировки и соглашения.
+import { z } from 'zod';
+import type { Json, Did, HashId } from 'aox-core';
+import { postListing, withdrawListing, myListings, mySales, boardTerms, sellerBehavior, handOver, quoteListing, buyListing, type ChainRef, type Peer } from '../../../aox-agent/examples/board/board.ts';
+import { SCHEMA, LISTING, type Listing, type DealMode } from '../../../aox-agent/examples/board/profile.ts';
+import type { Gateway } from '../../src/gateway.ts';
+import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+
+const money = (m: { amount: number; currency: string }) => `${m.amount / 100} ${m.currency}`;
+
+export const boardSphere = (o: { chain: ChainRef }): Sphere => ({
+  name: 'board', title: 'Доска объявлений', schemas: [SCHEMA], tools: boardTools(o),
+  about: 'Объявления людей и организаций: разместить (залог вернётся сам), найти (один объект — одна карточка), купить безопасно или напрямую, передать на встрече.',
+  handlers: gw => gw.agent.handlers(sellerBehavior(gw.agent, { chains: [o.chain.did], chain: o.chain, onSale: d => gw.push('board.sold', { agreement: d.id, listing: (d.offer.terms as { what?: { listing?: string } }).what?.listing ?? null } as unknown as Json) })),
+});
+
+export function boardTools(o: { chain: ChainRef }) {
+  return (gw: Gateway, book: HitBook): Tool[] => {
+    const a = gw.agent;
+    const boards = () => a.indexers().filter(i => i.schemas.some(s => s.name === SCHEMA));
+    const boardOf = (did?: unknown): Peer => { const b = boards().find(i => !did || i.did === did); if (!b) throw new Error('нет подключённой площадки объявлений (aox_add_indexer)'); return { did: b.did, url: b.url }; };
+    return [{
+      name: 'board_post', title: 'Разместить объявление',
+      description: 'Объявление от имени человека: площадка берёт небольшой залог (вернётся сам, когда объявление снято или кончился срок) и по своим правилам принимает или отказывает (лимиты на человека, дубли одной вещи). object — номер вещи, если есть (схема:номер). Человек видит залог и правила и подтверждает.',
+      input: z.object({ title: z.string(), text: z.string().optional(), price: z.number().int().positive().describe('в минимальных единицах'), currency: z.string().optional(), object: z.string().optional(),
+        deals: z.array(z.enum(['safe', 'direct'])).optional().describe('safe — оплата в эскроу до встречи; direct — расчёт сами'), near_me: z.boolean().optional().describe('указать зону человека как место встречи'), board: z.string().optional() }),
+      async run(x) {
+        const board = boardOf(x.board);
+        if (!gw.url) throw new Error('у шлюза нет адреса для других участников');
+        const { terms } = await boardTerms(a, board, 'preview');
+        const zone = x.near_me ? gw.owner().zone : null;
+        const l = { title: String(x.title), ...(x.text ? { text: String(x.text) } : {}), price: { amount: Number(x.price), currency: String(x.currency ?? terms.deposit.currency) },
+          ...(x.object ? { object: String(x.object) } : {}), ...(zone ? { zone } : {}), deals: (x.deals as DealMode[] | undefined) ?? ['safe'] };
+        return askHuman(gw, `Объявление «${l.title}» за ${money(l.price)}; залог площадке ${money(terms.deposit)} (вернётся сам)`, { listing: l, deposit: terms.deposit, rules: terms.rules } as unknown as Json, async () => {
+          const r = await postListing(a, board, l, { chain: o.chain, publicUrl: gw.url!, maxDeposit: terms.deposit.amount });
+          return { code: r.code, accepted: r.accepted, refused: r.errors, deposit: r.deposit } as unknown as Json;
+        });
+      },
+    }, {
+      name: 'board_withdraw', title: 'Снять объявление',
+      description: 'Снять объявление (продано или передумал): площадка перестаёт его показывать, залог возвращается.',
+      input: z.object({ code: z.string(), board: z.string().optional() }),
+      async run(x) { return askHuman(gw, `Снять объявление ${String(x.code)}`, { code: String(x.code) }, async () => { await withdrawListing(a, boardOf(x.board), String(x.code)); return { withdrawn: true }; }); },
+    }, {
+      name: 'board_mine', title: 'Мои объявления и продажи',
+      description: 'Объявления человека и сделки, где он продавец.',
+      input: z.object({}),
+      async run() {
+        return { listings: (await myListings(a)).map(l => ({ code: l.code, title: l.title, price: l.price, status: l.status, until: l.until })),
+          sales: mySales(a).map(d => ({ agreement: d.id, status: d.status, what: (d.agreement.offer.terms as { what?: Json }).what ?? null, deal: (d.agreement.offer.terms as { deal?: string }).deal ?? null })) } as unknown as Json;
+      },
+    }, {
+      name: 'board_search', title: 'Найти на площадках',
+      description: 'Поиск объявлений на всех подключённых площадках. Объявления об одном объекте (одинаковый object) от разных продавцов — одна карточка с несколькими предложениями. Находки — с номерами для board_buy и репутацией продавца.',
+      input: z.object({ text: z.string().optional(), max_price: z.number().int().positive().optional(), near_me_radius_m: z.number().int().positive().optional() }),
+      async run(x) {
+        const t = { schema: SCHEMA, type: LISTING, filters: [{ path: 'status', op: 'eq' as const, value: 'active' }, ...(x.max_price ? [{ path: 'price', op: 'range' as const, max: Number(x.max_price) }] : [])],
+          ...(x.text ? { text: String(x.text) } : {}), ...(x.near_me_radius_m && gw.owner().zone ? { near: { ...gw.owner().zone!, radius_m: Number(x.near_me_radius_m) } } : {}) };
+        const { hits } = await a.searchEverywhere(t);
+        const groups = new Map<string, { object: string | null; title: string; offers: Json[] }>();
+        for (const h of hits) {
+          const l = h.record.body as unknown as Listing;
+          const k = l.object ? `o:${l.object}` : `r:${h.id}`;
+          const rep = await a.reputation(h.author, gw.trustedChains);
+          const g = groups.get(k) ?? { object: l.object ?? null, title: l.title, offers: [] };
+          g.offers.push({ id: book.put(h), title: l.title, price: l.price, deals: l.deals, seller: h.author, seller_kind: h.claims.organization ? 'organization' : 'person', seller_reputation: { reviewed_deals: rep.reviewed_deals, rating: rep.rating }, distance_m: h.distance_m } as unknown as Json);
+          groups.set(k, g);
+        }
+        return { items: [...groups.values()] } as unknown as Json;
+      },
+    }, {
+      name: 'board_buy', title: 'Купить по объявлению',
+      description: 'По находке board_search: котировка продавца (его агент отвечает сам) и сделка. safe — цена блокируется в эскроу, продавец получит её после встречи (код человека подтверждает передачу) или когда человек подтвердит получение (aox_report received); встречи не было к сроку — деньги вернутся. direct — только договорённость, расчёт сами. Подтверждает человек.',
+      input: z.object({ hit: z.string(), deal: z.enum(['safe', 'direct']).optional() }),
+      async run(x) {
+        const h = book.get(String(x.hit));
+        if (!h.url) throw new Error('у продавца неизвестен адрес');
+        const seller = { did: h.author, url: h.url };
+        const q = await quoteListing(a, seller, (h.record.body as unknown as Listing).code, x.deal as DealMode | undefined);
+        return askHuman(gw, `Купить «${q.terms.what.title}» за ${money(q.terms.what.price)} — ${q.terms.deal === 'safe' ? 'безопасная сделка (оплата до встречи в эскроу)' : 'напрямую (расчёт сами)'}`,
+          { what: q.terms.what, deal: q.terms.deal, meet_within_hours: q.terms.times.meet_ms / 3_600_000 } as unknown as Json,
+          async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal } as unknown as Json; });
+      },
+    }, {
+      name: 'board_hand_over', title: 'Передал вещь покупателю',
+      description: 'Продавец: на встрече покупатель показывает код со своей страницы шлюза — передай его сюда. Код подтверждает передачу; выплата продавцу — по правилам сделки. Подтверждает человек.',
+      input: z.object({ agreement: z.string(), code: z.string() }),
+      async run(x) { return askHuman(gw, `Передал вещь по сделке ${String(x.agreement).slice(0, 18)}…`, { agreement: String(x.agreement) }, async () => { const r = await handOver(a, String(x.agreement) as HashId, String(x.code)); return { accepted_in_block: r.height } as unknown as Json; }); },
+    }];
+  };
+}
+export type { Did };

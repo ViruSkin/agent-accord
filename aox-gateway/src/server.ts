@@ -1,5 +1,6 @@
 // Служба шлюза: MCP для ИИ-агентов, страница подтверждений для человека, карточка участника.
-import { serveParticipant, type Did } from 'aox-core';
+import { serveParticipant, MT_LOG_GET, handleLogGet, type Did } from 'aox-core';
+import { Agent } from '../../aox-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
 import { coreTools, HitBook, type Tool, type Sphere, type SphereControl } from './tools.ts';
 import { mcpHandler } from './mcp.ts';
@@ -93,12 +94,15 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   const core = () => [...coreTools(gw, book, spheres.length ? control(null) : undefined), ...(o.extraTools?.(gw, book) ?? [])];
   const doc = async () => new Response(aoxDoc(base, core(), spheres.map(s => ({ name: s.name, title: s.title, about: s.about, tools: s.tools(gw, book) }))), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
-    keys: gw.agent.keys, handlers: {}, port: o.port, hostname: o.hostname ?? '127.0.0.1',
+    // свой журнал человека (его объявления и отзывы забирают индексаторы) и сообщения сфер (человек — исполнитель)
+    keys: gw.agent.keys, handlers: { [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})) },
+    log: gw.agent.log, logFile: Agent.paths(gw.dir).log, port: o.port, hostname: o.hostname ?? '127.0.0.1',
     info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/aox.md' },
     routes: { '/mcp': needKey(mcp.fetch), '/confirm': confirmPage, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: needKey(a2a.rpc), '/aox.md': doc, '/': doc },
   });
   if (o.chain) await gw.connectChain(o.chain);
   base = `http://${srv.hostname}:${srv.port}`;
+  gw.url = base;
   return {
     ...srv,
     url: base,

@@ -37,6 +37,8 @@ export class Gateway {
   private waiters = new Set<(e: GatewayEvent) => void>();
   private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json> }>();
   private ledgerStops: (() => void)[] = [];
+  /** Адрес шлюза для других участников (задаёт служба при запуске): по нему забирают журнал человека и просят котировки. */
+  url: string | null = null;
   /** Сети, чьим справкам о закрытии доверяем при подсчёте репутации (did сети и её валидаторы). */
   trustedChains: TrustedChain[] = [];
 

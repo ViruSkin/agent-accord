@@ -1,6 +1,6 @@
 // Инструменты шлюза для ИИ-агентов — общие, без знания сферы. Сферы добавляют свои (examples/).
 import { z } from 'zod';
-import type { Json, Did } from 'aox-core';
+import type { Json, Did, MessageHandler } from 'aox-core';
 import { describeHit, type Hit, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
 
@@ -27,6 +27,8 @@ export interface Sphere {
   always?: boolean;
   /** Запуск вместе со шлюзом, открыта сфера или нет (например, разовые триггеры продления подписок). */
   start?(gw: Gateway): void;
+  /** Сообщения, которые шлюз принимает от других участников по этой сфере (например, котировки, когда человек продаёт). */
+  handlers?(gw: Gateway): Record<string, MessageHandler>;
   tools(gw: Gateway, book: HitBook): Tool[];
 }
 
