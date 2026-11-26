@@ -57,7 +57,7 @@ export interface IndexerPolicy {
 /** Как индексатор ходит в сеть: по умолчанию HTTP; в тестах можно подменить. */
 export type ChannelFactory = (url: string) => Channel;
 
-const fileOf = (did: Did) => did.slice('did:key:'.length);
+const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
 export class Indexer {
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly config: IndexerConfig, private readonly channel: ChannelFactory) {}
