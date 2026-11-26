@@ -64,7 +64,7 @@ const shiftBytes = (s: Omit<Shift, 'sig'>) => concat(utf8(SHIFT_SIG_DOMAIN), can
 /** Водитель подписывает смену своим ключом: «веду эту машину с … по …», с допуском и медосмотром. */
 export function signShift(driver: KeyPair, input: { car: Did; from: Date; until: Date; credentials: BundleT[] }): Shift {
   const s = { car: input.car, driver: driver.did, from: input.from.toISOString(), until: input.until.toISOString(), credentials: input.credentials };
-  return { ...s, sig: toB64u(signBytes(driver.secretKey, shiftBytes(s))) };
+  return { ...s, sig: toB64u(signBytes(driver, shiftBytes(s))) };
 }
 
 /** Проверка смены пассажиром: подпись водителя, паспорта водителя, допуск, медосмотр, срок и машина. */
@@ -73,7 +73,7 @@ export function checkShift(raw: unknown, o: { car: Did; view: TrustView; now?: D
   if (!s || typeof s !== 'object' || !isDid(s.driver) || typeof s.sig !== 'string' || !Array.isArray(s.credentials)) return { ok: false, errors: ['смена: { car, driver, from, until, credentials, sig }'] };
   let sig: Uint8Array;
   try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: ['смена: sig'] }; }
-  if (sig.length !== 64 || !verifyBytes(s.driver, sig, shiftBytes(s))) return { ok: false, errors: ['подпись водителя под сменой не сходится'] };
+  if (!verifyBytes(s.driver, sig, shiftBytes(s))) return { ok: false, errors: ['подпись водителя под сменой не сходится'] };
   if (s.car !== o.car) return { ok: false, errors: ['смена — на другую машину'] };
   if (Date.parse(s.from) > now.getTime() || Date.parse(s.until) <= now.getTime()) return { ok: false, errors: ['смена сейчас не действует'] };
   const claims: Record<string, Json> = {};

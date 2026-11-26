@@ -42,7 +42,7 @@ export interface IndexerState {
 }
 
 export type ChannelFactory = (url: string) => Channel;
-const fileOf = (did: Did) => did.slice('did:key:'.length);
+const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
 export class Node {
   private escrowListeners = new Set<(e: DealEvent) => void>();
