@@ -72,7 +72,7 @@ export const text: Record<Lang, SiteText> = {
     },
     caps: { title: 'Capabilities — Agent Accord', h1: 'Capabilities', lead: 'What the core — the first layer — does today. Everything below runs in end-to-end tests and on a local multi-process network.', groups: [
       { h: 'Core protocol', sub: 'Identity, records and messages shared by every kind of deal.', cards: [
-        { h: 'Identity', p: 'Ed25519 keys, did:key identifiers, canonical JSON (JCS) and SHA-256 everywhere.' },
+        { h: 'Identity', p: 'Post-quantum hybrid keys: every signature is Ed25519 and ML-DSA-87 at once (SLH-DSA too for root keys), encryption is X25519 with ML-KEM-1024. The identifier is a hash of the key set; canonical JSON (JCS) and SHA-256.' },
         { h: 'Journals', p: 'Each participant keeps a hash-chained journal of signed records; subscribers receive new records instantly over WebSocket.' },
         { h: 'Envelopes', p: 'Every message is a signed envelope with recipient, expiry and replay protection; introduction by a single link.' },
         { h: 'Sealed data', p: 'Parts of an agreement are encrypted for exactly the roles that need them.' },
@@ -104,7 +104,7 @@ export const text: Record<Lang, SiteText> = {
       ] },
     ] },
     road: { title: 'Roadmap — Agent Accord', h1: 'Roadmap', lead: 'Where the project stands and what comes next. Future items are plans, not dates.', note: 'The project is at concept stage: a working model with test money. Production use requires security review, real issuers and legal work in each jurisdiction.', phases: [
-      { h: 'Foundations', st: 'done', status: 'Done', layer: 1, li: ['Repository structure, glossary, decision records', 'Principles: no centre, verifiable, small core, no polling', 'Stack: TypeScript and Bun; Ed25519, did:key, SHA-256, JCS'] },
+      { h: 'Foundations', st: 'done', status: 'Done', layer: 1, li: ['Repository structure, glossary, decision records', 'Principles: no centre, verifiable, small core, no polling', 'Stack: TypeScript and Bun; JCS, SHA-256', 'Post-quantum hybrid keys: Ed25519 + ML-DSA-87, SLH-DSA for roots, X25519 + ML-KEM-1024'] },
       { h: 'Core protocol', st: 'done', status: 'Done', layer: 1, li: ['Signed records, journals, envelopes, live subscriptions', 'Passports, accreditation, selective disclosure, revocation', 'Quotes, offers, acceptances, sealed data, escrow conditions, meeting proof', 'Indexers with schemas, receipts, verified search; arbitration and insurance'] },
       { h: 'Accord Network', st: 'done', status: 'Done', layer: 1, li: ['Own BFT network with issuer currencies and reserve attestation', 'Shielded wallets and shielded escrow with zero-knowledge proofs', 'Rate limits by passport, anonymous mode, closure certificates by validators'] },
       { h: 'Any AI agent', st: 'done', status: 'Done', layer: 1, li: ['Gateway with MCP and A2A; plain-text guide', 'Access only with the person\'s key; human confirmation for money and facts'] },
@@ -196,7 +196,7 @@ export const text: Record<Lang, SiteText> = {
     },
     caps: { title: 'Возможности — Agent Accord', h1: 'Возможности', lead: 'Что умеет ядро — первый слой — уже сейчас. Всё ниже проходит сквозные тесты и работает в локальной сети отдельными процессами.', groups: [
       { h: 'Ядро протокола', sub: 'Идентичность, записи и сообщения — общие для любых сделок.', cards: [
-        { h: 'Идентичность', p: 'Ключи Ed25519, идентификаторы did:key, канонический JSON (JCS) и SHA-256 везде.' },
+        { h: 'Идентичность', p: 'Постквантовые гибридные ключи: каждая подпись — сразу Ed25519 и ML-DSA-87 (у корневых ключей ещё SLH-DSA), шифрование — X25519 вместе с ML-KEM-1024. Идентификатор — хеш набора ключей; канонический JSON (JCS) и SHA-256.' },
         { h: 'Журналы', p: 'У каждого участника — цепочка подписанных записей; подписчики получают новые записи сразу по WebSocket.' },
         { h: 'Конверты', p: 'Каждое сообщение — подписанный конверт с адресатом, сроком и защитой от повтора; знакомство по одной ссылке.' },
         { h: 'Запечатанные данные', p: 'Части соглашения шифруются ровно для тех ролей, которым они нужны.' },
@@ -228,7 +228,7 @@ export const text: Record<Lang, SiteText> = {
       ] },
     ] },
     road: { title: 'Дорожная карта — Agent Accord', h1: 'Дорожная карта', lead: 'Где проект сейчас и что дальше. Будущие пункты — планы, а не сроки.', note: 'Проект на стадии концепта: работающая модель с тестовыми деньгами. Для настоящего применения нужны проверка безопасности, настоящие эмитенты и правовая работа в каждой стране.', phases: [
-      { h: 'Основа', st: 'done', status: 'Сделано', layer: 1, li: ['Структура репозиториев, глоссарий, записи решений', 'Принципы: без центра, проверяемость, маленькое ядро, без опроса', 'Стек: TypeScript и Bun; Ed25519, did:key, SHA-256, JCS'] },
+      { h: 'Основа', st: 'done', status: 'Сделано', layer: 1, li: ['Структура репозиториев, глоссарий, записи решений', 'Принципы: без центра, проверяемость, маленькое ядро, без опроса', 'Стек: TypeScript и Bun; JCS, SHA-256', 'Постквантовые гибридные ключи: Ed25519 + ML-DSA-87, SLH-DSA у корней, X25519 + ML-KEM-1024'] },
       { h: 'Ядро протокола', st: 'done', status: 'Сделано', layer: 1, li: ['Подписанные записи, журналы, конверты, живые подписки', 'Паспорта, аккредитация, выборочное раскрытие, отзыв', 'Котировки, предложения, согласия, запечатанные данные, условия эскроу, подтверждение встречи', 'Индексаторы со схемами, квитанции, проверенный поиск; арбитраж и страховка'] },
       { h: 'Сеть Accord', st: 'done', status: 'Сделано', layer: 1, li: ['Своя BFT-сеть с валютами эмитентов и подтверждением резерва', 'Закрытые кошельки и закрытое эскроу на доказательствах с нулевым разглашением', 'Лимиты по паспорту, анонимный режим, справки о закрытии от валидаторов'] },
       { h: 'Любой ИИ-агент', st: 'done', status: 'Сделано', layer: 1, li: ['Шлюз с MCP и A2A; инструкция обычным текстом', 'Доступ только по ключу человека; деньги и факты — с его подтверждения'] },

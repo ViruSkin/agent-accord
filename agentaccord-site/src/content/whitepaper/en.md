@@ -81,7 +81,7 @@ Formats that belong to a domain — product categories, a medical record, a pres
 
 ## 4. Identity, records and messages
 
-- **Identity.** A participant is an Ed25519 key, written as a `did:key` identifier. Objects are serialised as canonical JSON (RFC 8785, integers only) and hashed with SHA-256.
+- **Identity.** A participant is a key set, and its `did:aox` identifier is the hash of that set. Signatures are hybrid: Ed25519 and the post-quantum ML-DSA-87 sign the same bytes, and a signature is valid only if both verify. Root participants (accreditors, issuers) add the hash-based SLH-DSA. Encryption combines X25519 with ML-KEM-1024. Every key names its algorithm, so an algorithm can be replaced without a fork; the next key set is committed in advance by its hash. Objects are serialised as canonical JSON (RFC 8785, integers only) and hashed with SHA-256.
 - **Journal.** Each participant keeps an append-only, hash-chained journal of signed records: a catalogue entry, a car's card, a review. The journal lives with its owner. Others fetch it or subscribe to it over WebSocket and receive new records instantly. A subscriber checks that each batch continues the known history, so a rewritten history is detected.
 - **Envelopes.** Every message is a signed envelope with sender, recipient, expiry and a replay guard. Participants introduce themselves by a single link that serves a signed card.
 - **Sealed data.** Any part of a document can be encrypted for a chosen set of recipients. This is how "each party sees only its part" is enforced:
@@ -312,5 +312,5 @@ AI agents are the natural users of such a protocol. They can check every signatu
 - *Rate-Limiting Nullifier (RLN)*, Privacy & Scaling Explorations.
 - L. Grassi et al. *Poseidon2: A Faster Version of the Poseidon Hash Function*, 2023.
 - Noir language and the UltraHonk proving system (Aztec).
-- RFC 8785 *JSON Canonicalization Scheme*; RFC 8032 *Ed25519*; W3C *did:key* method.
+- RFC 8785 *JSON Canonicalization Scheme*; RFC 8032 *Ed25519*; FIPS 203 *ML-KEM*; FIPS 204 *ML-DSA*; FIPS 205 *SLH-DSA*.
 - *Model Context Protocol* specification; *Agent2Agent (A2A) Protocol* v1.0.
