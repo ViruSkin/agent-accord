@@ -79,7 +79,7 @@ describe('ИИ-агент через MCP', () => {
 
     const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant',
       filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }, { path: 'variants.attributes.volume', op: 'range', min: 2000 }] });
-    const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
+    const hit = found.hits.find((h: any) => h.author === w.shop.node.did);
     expect(hit).toBeDefined();
 
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1 });
@@ -113,14 +113,14 @@ describe('ИИ-агент через MCP', () => {
     const rv = await call('aox_review', { agreement: id, role: 'seller', rating: 5, text: 'хорошая краска' });
     expect((await approve(rv.confirmation))!.data.result.sent_to_indexers).toBe(1);
     const again = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }] });
-    const mine = again.hits.find((h: any) => h.seller === w.shop.node.did);
-    expect(mine.seller_reputation.reviewed_deals).toBe(1);
-    expect(mine.seller_reputation.rating).toBe(5);
+    const mine = again.hits.find((h: any) => h.author === w.shop.node.did);
+    expect(mine.author_reputation.reviewed_deals).toBe(1);
+    expect(mine.author_reputation.rating).toBe(5);
   });
 
   test('самовывоз через ИИ: без адреса, «готово» приходит событием, у прилавка — код со страницы человека', async () => {
     const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', text: 'лампа' });
-    const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
+    const hit = found.hits.find((h: any) => h.author === w.shop.node.did);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1, fulfillment: 'pickup' });
     expect(prep.summary.fulfillment).toBe('pickup');
     expect(prep.summary.pickup_at.code).toBe('store-1');
@@ -155,7 +155,7 @@ describe('ИИ-агент через MCP', () => {
 
   test('спор через ИИ: commerce_dispute → арбитр решает → ИИ получает решение и выплаты событиями', async () => {
     const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', text: 'лампа' });
-    const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
+    const hit = found.hits.find((h: any) => h.author === w.shop.node.did);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 2 });
     const arb = w.arbiters.find(x => x.a.did === prep.summary.arbiter)!;
     expect(arb).toBeDefined();
@@ -181,7 +181,7 @@ describe('ИИ-агент через MCP', () => {
 
   test('человек отклонил — сделки нет, деньги не тронуты', async () => {
     const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', text: 'шланг', group: 'variant' });
-    const hit = found.hits.find((h: any) => h.seller === w.shop.node.did);
+    const hit = found.hits.find((h: any) => h.author === w.shop.node.did);
     const before = w.bal(gw.agent.party);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1 });
     const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'no');

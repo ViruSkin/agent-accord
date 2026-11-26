@@ -37,6 +37,7 @@ const car = async (...args: string[]) => {
 };
 const say = (s: string) => console.log(s);
 
+await call('aox_open_sphere', { name: 'taxi' });            // у такси нет схемы поиска — сферу открывает ИИ сам
 const ord = await call('taxi_order', { pickup: { lat_e6: 55_760_000, lon_e6: 37_640_000 }, dropoff: { lat_e6: 55_800_000, lon_e6: 37_700_000 }, mode: 'tariff' });
 say(`заказ принят индексатором, машин рядом: ${ord.cars_nearby}, маршрут ${ord.route_m} м`);
 const bids: any[] = [];
