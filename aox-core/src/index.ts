@@ -25,3 +25,4 @@ export * from './reputation.ts';
 export * from './trustfeed.ts';
 export * from './tap.ts';
 export * from './meeting.ts';
+export * from './provider.ts';
