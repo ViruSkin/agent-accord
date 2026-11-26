@@ -38,7 +38,7 @@ describe('арбитр', () => {
     expect(t.fee).toEqual({ amount: 500, currency: 'XTS' });   // 5% от 10000
     expect(await unseal(t.total, client)).toEqual({ amount: 10000, currency: 'XTS' });
     await expect(unseal(t.total, master)).rejects.toThrow();
-    expect(t.deal_key).toMatch(/^did:key:/);
+    expect(t.deal_key).toMatch(/^did:aox:z/);
     await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: {} }), MT_QUOTE)).rejects.toThrow(/сумма сделки/);
   });
 
