@@ -8,6 +8,8 @@ import {
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
+  ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
+  type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
 import { Party, ChainClient, documentHolding, type ShieldedAddress } from '../../aox-chain/src/index.ts';
@@ -153,6 +155,73 @@ export class Agent {
 
   /** Сделки: котировки, соглашения, оплата через сеть. */
   get deals(): AgentDeals { return new AgentDeals(this.dir, this.keys, this.channel, this.party); }
+
+  // ---------- человек — исполнитель (продаёт, сдаёт, оказывает услугу) ----------
+  // Те же котировки и соглашения, что у узла организации (spec 04), — из шлюза человека: своего узла ему не нужно.
+
+  /** Сделки, где человек — исполнитель: котировки по запросу и согласие на предложения по его правилам. */
+  provided(behavior: DealBehavior<unknown> = {}): ProviderDeals { return new ProviderDeals(join(this.dir, 'provided'), this.keys, behavior, () => this.party); }
+  /** Обработчики сообщений агента-исполнителя: свой журнал (его забирают индексаторы) и сделки. */
+  handlers(behavior?: DealBehavior<unknown>): Record<string, MessageHandler> {
+    return { [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env), ...(behavior ? this.provided(behavior).handlers() : {}) };
+  }
+  /** Опубликовать запись по схеме индексатора в свой журнал (индексатор заберёт её по подписке). */
+  async publish(indexer: Did, schemaRef: string, type: string, body: Json, visibility: Visibility = 'public'): Promise<SignedRecord> {
+    const s = this.schema(indexer, schemaRef);
+    if (!s) throw new Error(`у индексатора нет схемы ${schemaRef}`);
+    const errors = validateBySchema(s.body, type, body);
+    if (errors.length) throw new Error(`запись не подходит под схему ${s.name}: ${errors.join('; ')}`);
+    return this.log.append({ type, schema: s.id, body, visibility });
+  }
+  /**
+   * Опубликовать запись для индексатора и узнать, принял ли он её: квитанция именно на эту запись (её номер — в принятых
+   * или в отказах с причинами). Индексатор забирает запись по подписке на журнал или при регистрации — квитанция
+   * приходит потоком indexer.watch в момент выдачи, без опроса.
+   */
+  async publishTo(indexer: Did, schemaRef: string, type: string, body: Json, o: { publicUrl: string; disclose: string[]; timeoutMs?: number }): Promise<{ record: SignedRecord; accepted: boolean; errors: string[] }> {
+    const ix = this.indexer(indexer);
+    type Verdict = { accepted: boolean; errors: string[] };
+    const verdict = (r: Receipt, id: RecordId): Verdict | null => { const no = r.rejected.find(x => x.id === id); return r.accepted.includes(id) || no ? { accepted: !no, errors: no?.errors ?? [] } : null; };
+    const seen: Receipt[] = [];
+    let wanted: RecordId | null = null;
+    let done: ((v: Verdict) => void) | null = null;
+    const sub = subscribeStream(ix.url, this.keys, indexer, MT_INDEXER_WATCH, null, { onEvent: env => {
+      if (env.type !== MT_INDEXER_RECEIPT || env.body === null) return;
+      const v = verifyReceipt(env.body);
+      if (!v.ok || v.receipt.indexer !== indexer || v.receipt.author !== this.did) return;
+      if (!wanted) { seen.push(v.receipt); return; }
+      const x = verdict(v.receipt, wanted); if (x && done) done(x);
+    } });
+    const watching = await sub.ready.then(() => true, () => false);      // ещё не зарегистрированы — квитанцию даст регистрация
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const record = await this.publish(indexer, schemaRef, type, body);
+      wanted = recordId(record);
+      const fromStream = new Promise<Verdict>((res, rej) => {
+        done = res;
+        for (const r of seen.splice(0)) { const x = verdict(r, wanted!); if (x) res(x); }
+        timer = setTimeout(() => rej(new Error('индексатор не прислал квитанцию на запись')), o.timeoutMs ?? 30_000);   // разовый срок ожидания
+      });
+      fromStream.catch(() => {});
+      const direct = verdict(await this.registerAt(indexer, o.publicUrl, o.disclose), wanted);
+      return { record, ...(direct ?? (watching ? await fromStream : { accepted: false, errors: ['индексатор не принял запись'] })) };
+    } finally { clearTimeout(timer); sub.close(); }
+  }
+
+  /**
+   * Зарегистрироваться у индексатора как автор записей: адрес, по которому он заберёт журнал, и паспорт человека
+   * с раскрытыми утверждениями (например, якорь сферы). Квитанция проверяется.
+   */
+  async registerAt(indexer: Did, publicUrl: string, disclose: string[]): Promise<Receipt> {
+    const ix = this.indexer(indexer);
+    const cred = this.credentialState();
+    const body: Record<string, Json> = { url: publicUrl };
+    if (cred?.credential && cred.disclosures) { body.credential = cred.credential as unknown as Json; body.disclosures = selectDisclosures(cred.disclosures, disclose) as unknown as Json; }
+    const res = await request(this.channel(ix.url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_REGISTER, body, ttlMs: 60_000 }), MT_INDEXER_RECEIPT);
+    const v = verifyReceipt(res.body);
+    if (!v.ok || v.receipt.indexer !== indexer || v.receipt.author !== this.did) throw new Error(`квитанция не прошла проверку${v.ok ? '' : ': ' + v.errors.join('; ')}`);
+    return v.receipt;
+  }
 
   /** Подключиться к сети AOX. Справки о закрытии сделок сохраняются сами (для отзывов). */
   async connectChain(o: { url: string; chain: string }): Promise<Party> {
