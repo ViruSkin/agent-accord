@@ -1,0 +1,62 @@
+// Мир «доска объявлений» (ADR 0018): мир торговли + реестр удостоверений (паспорт человека с якорем сферы board),
+// площадка объявлений (индексатор со своими правилами и залогом) и люди со своими шлюзами: каждый может и продавать,
+// и покупать — своего узла людям не нужно.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { HttpChannel, type Json } from '../../aox-core/src/index.ts';
+import { Verifier } from '../../aox-verifier/src/verifier.ts';
+import { startServer as verServe } from '../../aox-verifier/src/server.ts';
+import { idRegistryPolicy } from '../../aox-verifier/examples/id-registry/policy.ts';
+import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
+import { Board, type BoardFile } from '../../aox-indexer/examples/board/board-service.ts';
+import { Party } from '../../aox-chain/src/index.ts';
+import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
+import { boardSphere } from '../../aox-gateway/examples/board/board.ts';
+import { startWorld, REPO, CUR, type World } from './world.ts';
+
+type Stoppable = { stop(force?: boolean): void; port: number | undefined };
+const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
+
+export interface Person { name: string; gw: Gateway; url: string; srv: Awaited<ReturnType<typeof startGateway>> }
+export interface BoardWorld extends World {
+  board: Board; boardUrl: string; boardRef: { did: `did:key:${string}`; url: string };
+  /** Человек со шлюзом: паспорт по номеру документа (один номер — один якорь), площадка подключена, деньги. */
+  person(name: string, docNumber: string, funds: number): Promise<Person>;
+}
+
+export async function startBoardWorld(o: { dir: string; tune?: (f: BoardFile) => void }): Promise<BoardWorld> {
+  const w = await startWorld({ dir: o.dir, policy: { confirm_ms: 2000, handover_ms: 8000 } });
+  const stops: Stoppable[] = [];
+  const people: Person[] = [];
+  const d = (n: string) => join(o.dir, n);
+  const idRegistry = await Verifier.init(d('id-registry'), idRegistryPolicy());
+  const rs = verServe(idRegistry, 0); stops.push(rs);
+  await idRegistry.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Реестр удостоверений', kinds: ['person'], url: url(rs), contact: 'id@registry.example' });
+  const acc = idRegistry.awaitAccreditation();
+  await w.accreditor.approve(w.accreditor.applications().find(a => a.verifier === idRegistry.did)!.id);
+  await acc;
+  const schema = JSON.parse(readFileSync(join(REPO('aox-indexer'), 'examples/board/schema.json'), 'utf8')) as Json;
+  const file = JSON.parse(readFileSync(join(REPO('aox-indexer'), 'examples/board/board.json'), 'utf8')) as BoardFile;
+  o.tune?.(file);
+  const ix = await Indexer.init(d('board'), [schema as never], { accreditors: { [w.accreditor.did]: w.accreditorUrl }, require_credential: ['person', 'organization'], required_claims: [], chains: w.trustedChains });
+  const party = await Party.open({ dir: d('board/chain'), keys: ix.keys, url: w.chain.url, chain: w.chain.chain });
+  const board = new Board(ix, party, file.rules, { chains: [w.chain.did] });
+  ix.usePolicy(board.policy());
+  const is = await ixServe(ix, 0, '127.0.0.1', { extra: board.handlers() }); stops.push(is);
+  const stop = w.stop;
+  return Object.assign(w, {
+    board, boardUrl: url(is), boardRef: { did: ix.did, url: url(is) },
+    async person(name: string, docNumber: string, funds: number) {
+      const gw = await Gateway.init(d(`person-${name}`));
+      await gw.agent.applyCredential(idRegistry.did, url(rs), { name, document: { country: 'RU', number: docNumber } });
+      await gw.agent.awaitCredential();
+      await gw.agent.addIndexer(ix.did, url(is));
+      const srv = await startGateway(gw, { port: 0, chain: w.chain, spheres: [boardSphere({ chain: w.chain })] });
+      if (funds) { await w.mint(gw.agent.payTo(), funds); await gw.agent.party!.wallet.waitBalance(CUR, funds); }
+      const p = { name, gw, url: srv.url, srv };
+      people.push(p);
+      return p;
+    },
+    stop: () => { for (const p of people) { p.srv.stop(true); p.gw.agent.close(); } party.close(); for (const s of stops) s.stop(true); stop(); },
+  }) as BoardWorld;
+}

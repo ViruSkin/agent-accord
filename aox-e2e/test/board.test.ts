@@ -1,0 +1,125 @@
+// Сквозные сценарии «доска объявлений» (board/v0, ADR 0018): человек размещает объявление из своего шлюза (залог
+// площадке), площадка принимает по своим правилам (лимит по якорю паспорта, дубли объекта), покупатель — другой человек —
+// покупает безопасно (эскроу до встречи, код при передаче) или напрямую. Своих узлов у людей нет.
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+setDefaultTimeout(120_000);
+import type { HashId, Json } from '../../aox-core/src/index.ts';
+import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales } from '../../aox-agent/examples/board/board.ts';
+import { SCHEMA, LISTING } from '../../aox-agent/examples/board/profile.ts';
+import { HitBook } from '../../aox-gateway/src/tools.ts';
+import { boardTools } from '../../aox-gateway/examples/board/board.ts';
+import { startBoardWorld, type BoardWorld, type Person } from '../src/board-world.ts';
+
+let w: BoardWorld;
+beforeAll(async () => {
+  w = await startBoardWorld({ dir: new URL('../.test-data/board/', import.meta.url).pathname, tune: f => { f.rules.max_active = 2; } });
+}, 180_000);
+afterAll(() => w?.stop());
+
+const post = (p: Person, title: string, extra: Record<string, unknown> = {}) =>
+  postListing(p.gw.agent, w.boardRef, { title, price: { amount: 150_000, currency: 'RUB' }, deals: ['safe', 'direct'], ...extra }, { chain: w.chain, publicUrl: p.url });
+const visible = async (p: Person, text: string) => (await p.gw.agent.searchEverywhere({ schema: SCHEMA, type: LISTING, text })).hits;
+
+describe('доска объявлений', () => {
+  test('объявление: с залогом площадка показывает; снял — пропало, залог вернулся', async () => {
+    const ann = await w.person('Аня', 'D-100', 100_000), bob = await w.person('Боря', 'D-200', 0);
+    const before = w.bal(ann.gw.agent.party);
+    const r = await post(ann, 'Велосипед горный');
+    expect(r.accepted).toBe(true);
+    expect(w.bal(ann.gw.agent.party)).toBe(before - 1000);
+    expect((await visible(bob, 'велосипед')).map(h => h.author)).toEqual([ann.gw.agent.did]);
+    await withdrawListing(ann.gw.agent, w.boardRef, r.code);
+    await ann.gw.agent.party!.wallet.waitUntil(() => w.bal(ann.gw.agent.party) === before);
+    expect(await visible(bob, 'велосипед')).toHaveLength(0);
+  });
+
+  test('без залога площадка не принимает', async () => {
+    const cat = await w.person('Катя', 'D-300', 0);
+    await cat.gw.agent.publish(w.boardRef.did, SCHEMA, LISTING, { code: 'fake-1', title: 'Без залога', price: { amount: 100, currency: 'RUB' }, deals: ['direct'], deposit: 'sha256:' + '0'.repeat(64), status: 'active', until: new Date(Date.now() + 86_400_000).toISOString() } as unknown as Json);
+    const receipt = await cat.gw.agent.registerAt(w.boardRef.did, cat.url, ['human', 'anchor_board']);
+    expect(receipt.rejected.flatMap(x => x.errors).join(' ')).toMatch(/нет залога/);
+  });
+
+  test('лимит — на человека, а не на аккаунт: второй аккаунт с тем же документом упирается в тот же лимит', async () => {
+    const one = await w.person('Дима-1', 'D-400', 100_000), two = await w.person('Дима-2', 'D-400', 100_000);
+    expect((await post(one, 'Гитара')).accepted).toBe(true);
+    expect((await post(two, 'Усилитель')).accepted).toBe(true);
+    const third = await post(two, 'Педаль эффектов');
+    expect(third.accepted).toBe(false);
+    expect(third.errors.join(' ')).toMatch(/не больше 2/);
+    // отказ — залог не нужен: снимаем, он возвращается
+    await withdrawListing(two.gw.agent, w.boardRef, third.code);
+  });
+
+  test('якорь объекта: у одного человека — одно объявление о вещи; у разных продавцов — одна карточка', async () => {
+    const eva = await w.person('Ева', 'D-500', 100_000), fil = await w.person('Филипп', 'D-600', 100_000), buyer = await w.person('Гоша', 'D-700', 0);
+    expect((await post(eva, 'Ноутбук', { object: 'serial:NB-778' })).accepted).toBe(true);
+    const again = await post(eva, 'Ноутбук почти новый', { object: 'serial:NB-778' });
+    expect(again.errors.join(' ')).toMatch(/том же объекте/);
+    expect((await post(fil, 'Продаю ноутбук', { object: 'serial:NB-778' })).accepted).toBe(true);
+    const tools = boardTools({ chain: w.chain })(buyer.gw, new HitBook());
+    const found = await tools.find(t => t.name === 'board_search')!.run({ text: 'ноутбук' }) as { items: { object: string | null; offers: unknown[] }[] };
+    expect(found.items).toHaveLength(1);
+    expect(found.items[0]!.object).toBe('serial:NB-778');
+    expect(found.items[0]!.offers).toHaveLength(2);
+  });
+
+  test('безопасная сделка: деньги в эскроу, на встрече код покупателя, продавец получает', async () => {
+    const seller = await w.person('Женя', 'D-800', 100_000), buyer = await w.person('Зина', 'D-900', 500_000);
+    const l = await post(seller, 'Кресло');
+    const s0 = w.bal(seller.gw.agent.party), b0 = w.bal(buyer.gw.agent.party);
+    const q = await quoteListing(buyer.gw.agent, { did: seller.gw.agent.did, url: seller.url }, l.code, 'safe');
+    const deal = await buyListing(buyer.gw.agent, { did: seller.gw.agent.did, url: seller.url }, q, { chain: w.chain });
+    await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b0 - 150_000);
+    expect(mySales(seller.gw.agent).map(d => d.id)).toContain(deal.id);
+    // встреча: покупатель показывает код со своей страницы, продавец передаёт его своему шлюзу
+    await expect(handOver(seller.gw.agent, deal.id, 'aoxmeet:испорчен')).rejects.toThrow();
+    await handOver(seller.gw.agent, deal.id, buyer.gw.agent.meetingCode(deal.id));
+    const r = await buyer.gw.agent.deals.fact(deal.id as HashId, 'received');
+    expect(r.ok).toBe(true);
+    await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s0 + 150_000);
+    expect(w.bal(seller.gw.agent.party)).toBe(s0 + 150_000);
+  });
+
+  test('напрямую: договорённость подписана, денег в сети нет', async () => {
+    const seller = await w.person('Ира', 'D-1000', 100_000), buyer = await w.person('Костя', 'D-1100', 0);
+    const l = await post(seller, 'Стол письменный', { deals: ['direct'] });
+    const peer = { did: seller.gw.agent.did, url: seller.url };
+    await expect(quoteListing(buyer.gw.agent, peer, l.code, 'safe')).rejects.toThrow(/не предлагает/);
+    const deal = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code), { chain: w.chain });
+    expect(deal.deal).toBe('direct');
+    expect(buyer.gw.agent.deals.agreement(deal.id)).not.toBeNull();
+    expect(seller.gw.agent.provided().deal(deal.id)?.status).toBe('concluded');
+  });
+
+  test('через шлюз: ИИ продавца размещает, ИИ покупателя находит и покупает, на встрече — код, деньги продавцу', async () => {
+    const sel = await w.person('Лиза', 'D-1200', 100_000), buy = await w.person('Миша', 'D-1300', 500_000);
+    const ai = (p: Person) => {
+      const tools = boardTools({ chain: w.chain })(p.gw, new HitBook());
+      let seq = p.gw.lastSeq();
+      const run = (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
+      const confirm = async (c: string) => {
+        await p.gw.decide(c, true);
+        for (;;) { const e = await p.gw.nextEvent(seq); seq = e.seq; const d = e.data as { id?: string; result?: any; error?: string }; if ((e.kind === 'action.done' || e.kind === 'action.failed') && d.id === c) { expect(d.error ?? null).toBeNull(); return d.result; } }
+      };
+      return { run, confirm };
+    };
+    const s = ai(sel), b = ai(buy);
+    const posted = await s.confirm((await s.run('board_post', { title: 'Палатка трёхместная', price: 90_000, deals: ['safe'] })).confirmation);
+    expect(posted.accepted).toBe(true);
+    const found = await b.run('board_search', { text: 'палатка' });
+    const offer = found.items[0].offers[0];
+    expect(offer.seller).toBe(sel.gw.agent.did);
+    const s0 = w.bal(sel.gw.agent.party);
+    const bought = await b.confirm((await b.run('board_buy', { hit: offer.id })).confirmation);
+    expect(bought.deal).toBe('safe');
+    expect((await s.run('board_mine', {})).sales.map((x: { agreement: string }) => x.agreement)).toContain(bought.agreement);
+    // код покупателя — со страницы его шлюза (ИИ его не видит); продавец передаёт его своему ИИ
+    const code = buy.gw.agent.meetingCode(bought.agreement);
+    await s.confirm((await s.run('board_hand_over', { agreement: bought.agreement, code })).confirmation);
+    expect((await buy.gw.agent.deals.fact(bought.agreement as HashId, 'received')).ok).toBe(true);
+    await sel.gw.agent.party!.wallet.waitUntil(() => w.bal(sel.gw.agent.party) === s0 + 90_000);
+    await s.confirm((await s.run('board_withdraw', { code: posted.code })).confirmation);
+    expect((await b.run('board_search', { text: 'палатка' })).items).toHaveLength(0);
+  });
+});
