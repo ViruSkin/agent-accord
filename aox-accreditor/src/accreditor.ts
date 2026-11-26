@@ -67,7 +67,7 @@ export class Accreditor {
 
   static async init(dir: string, policy: AccreditorPolicy = {}): Promise<Accreditor> {
     const p = Accreditor.paths(dir);
-    createKeyFile(p.keys);
+    createKeyFile(p.keys, { root: true });
     return Accreditor.open(dir, policy);
   }
 
