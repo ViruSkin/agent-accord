@@ -43,9 +43,9 @@ export class Wallet {
 
   constructor(readonly keys: KeyPair) {
     // ключ трат выводится из ключа AOX: один ключ человека — и подписи, и закрытый кошелёк
-    this.sk = fieldOf(sha256(concat(keys.secretKey, utf8('aox/shielded/sk/v0'))));
+    this.sk = fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('aox/shielded/sk/v0'))));
     this.owner = ownerOf(this.sk);
-    this.secret = fieldOf(sha256(concat(keys.secretKey, utf8('aox/member/v0'))));
+    this.secret = fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('aox/member/v0'))));
   }
 
   /** Внесён ли паспорт в список: тогда закрытые операции уходят без имени отправителя. */

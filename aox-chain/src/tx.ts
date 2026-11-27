@@ -56,6 +56,6 @@ export function txErrors(raw: unknown, chain: string): string[] {
   if (t.body === undefined) return ['tx.body'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['tx.sig']; }
-  try { if (!verifyBytes(t.from, sig, bytes(t))) return ['tx: подпись не сходится']; } catch { return ['tx: подпись'] }
+  try { if (!verifyBytes(t.from, sig, bytes(t), { at: new Date(t.at).toISOString() })) return ['tx: подпись не сходится']; } catch { return ['tx: подпись'] }
   return [];
 }
