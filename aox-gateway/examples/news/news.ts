@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { CHECK_VERDICTS, recordId, distanceM, type Json, type RecordId } from 'aox-core';
-import { searchNews, watchNews, followSource, groupEvents, history, respond, discussion, reportFact, translations, readStory, budget, setBudget, checksFor, NeedsConsent, type Interest, type NewsWatch } from '../../../aox-agent/examples/news/news.ts';
+import { searchNews, watchNews, followSource, groupEvents, history, respond, discussion, reportFact, translations, readStory, budget, setBudget, checksFor, capturesOf, NeedsConsent, type Interest, type NewsWatch } from '../../../aox-agent/examples/news/news.ts';
 import type { ChainRef } from '../../../aox-agent/examples/media/media.ts';
 import { FACT, STORY, anchorOf, type Fact, type Story } from '../../../aox-agent/examples/news/profile.ts';
 import type { Hit } from '../../../aox-agent/src/index.ts';
@@ -88,7 +88,7 @@ export function newsTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'news_feed', title: 'Лента: события из фактов',
-      description: 'Факты по интересу человека, склеенные в события: одно событие от разных источников — одна карточка. independent — сколько разных источников сообщили сами (два аккаунта одной редакции — один; пересказ чужого факта не считается; очевидцы — тоже источники). checks.trusted — выводы проверяющих, которым доверяет человек (news_checkers). Материалы (репортажи, разборы, мнения; у платных — price) — отдельно. Новость человеку пиши сам, под него, и ссылайся на факты (hit).',
+      description: 'Факты по интересу человека, склеенные в события: одно событие от разных источников — одна карточка. independent — сколько разных источников сообщили сами (два аккаунта одной редакции — один; пересказ чужого факта не считается; очевидцы — тоже источники). captured — сколько фактов подкреплены снимком, который подписало устройство с проверенным паспортом, рядом с местом и временем факта. checks.trusted — выводы проверяющих, которым доверяет человек (news_checkers). Материалы (репортажи, разборы, мнения; у платных — price) — отдельно. Новость человеку пиши сам, под него, и ссылайся на факты (hit).',
       input: z.object({ ...interestInput, since_hours: z.number().int().positive().optional().describe('по умолчанию 24') }),
       async run(x) {
         const since = new Date(Date.now() - Number(x.since_hours ?? 24) * 3_600_000).toISOString();
@@ -99,20 +99,22 @@ export function newsTools(o: { chain: ChainRef }) {
         const found = new Set(facts.map(h => h.id));
         const stories = all.filter(h => { const s = h.record.body as unknown as Story; return (s.facts ?? []).some(id => found.has(id)) || (!near || (s.zone && distanceM(near, s.zone) <= near.radius_m)); });
         const checks = await checksFor(a, facts.map(h => h.id), trustedCheckers(gw));
-        const events = groupEvents(facts).map(c => {
+        const captured = new Set<RecordId>();
+        await Promise.all(facts.map(async h => { if ((await capturesOf(a, h)).some(c => c.matches)) captured.add(h.id); }));
+        const events = groupEvents(facts, { captured }).map(c => {
           const cs = c.facts.flatMap(h => checks.get(h.id) ?? []);
-          return { kind: c.kind, what: c.what, happened_at: c.happened_at, place: c.place, independent: c.independent, retold: c.retold, facts: c.facts.map(short),
+          return { kind: c.kind, what: c.what, happened_at: c.happened_at, place: c.place, independent: c.independent, retold: c.retold, captured: c.captured, facts: c.facts.map(short),
             checks: { trusted: cs.filter(x => x.trusted).map(x => ({ verdict: x.verdict, by: x.by })), others: cs.filter(x => !x.trusted).length } };
         });
         return { events, stories: stories.map(short) } as unknown as Json;
       },
     }, {
       name: 'news_read', title: 'Прочитать запись',
-      description: 'Факт или материал по hit: текст, на чём основан, история правок (из журнала источника — старые версии не спрятать), переводы (lang — на какой язык), комментарии деревом, реакции (по людям, не по аккаунтам), проверки с доказательствами (trusted — от доверенных проверяющих). Платный материал: в пределах бюджета человека (news_budget) шлюз покупает сам и отдаёт полный текст; сверх бюджета — paid.needs_consent, тогда спроси человека (news_buy).',
+      description: 'Факт или материал по hit: текст, на чём основан, история правок (из журнала источника — старые версии не спрятать), переводы (lang — на какой язык), свидетельства съёмки (captures: устройство, производитель, модель, когда и как далеко от места факта снято, matches), комментарии деревом (from_source — ответ самого источника), реакции (по людям, не по аккаунтам), проверки с доказательствами (trusted — от доверенных проверяющих). Платный материал: в пределах бюджета человека (news_budget) шлюз покупает сам и отдаёт полный текст; сверх бюджета — paid.needs_consent, тогда спроси человека (news_buy).',
       input: z.object({ hit: z.string(), lang: z.string().optional() }),
       async run(x) {
         const h = book.get(String(x.hit));
-        const [versions, talk, tr] = await Promise.all([history(a, h), discussion(a, h.id), translations(a, h.id, x.lang ? String(x.lang) : undefined)]);
+        const [versions, talk, tr, caps] = await Promise.all([history(a, h), discussion(a, h.id), translations(a, h.id, x.lang ? String(x.lang) : undefined), capturesOf(a, h)]);
         const trusted = trustedCheckers(gw);
         let paid: Json | undefined, text: string | undefined;
         if (h.record.type === STORY && (h.record.body as unknown as Story).price) {
@@ -120,6 +122,7 @@ export function newsTools(o: { chain: ChainRef }) {
           catch (e) { if (!(e instanceof NeedsConsent)) throw e; paid = { price: e.price, needs_consent: e.reason } as unknown as Json; }
         }
         return { ...short(h), body: h.record.body, ...(text ? { full_text: text } : {}), ...(paid ? { paid } : {}), signed_by: h.author, versions,
+          ...(caps.length ? { captures: caps } : {}),
           translations: tr.map(t => ({ lang: t.t.lang, title: t.t.title ?? null, text: t.t.text, by: label(t.hit) })),
           ...talk, checks: talk.checks.map(c => ({ ...c, trusted: trusted.includes(c.anchor) })) } as unknown as Json;
       },
@@ -159,14 +162,14 @@ export function newsTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'news_report', title: 'Сообщить факт очевидцем',
-      description: 'Человек видел событие сам: факт от его имени (видно только его якорь, не имя). Место — зона человека или указанная точка; хотя бы одно доказательство (хеш снимка, ссылка). Индексатор ограничивает число фактов в час на человека. Подтверждает человек.',
+      description: 'Человек видел событие сам: факт от его имени (видно только его якорь, не имя). Место — зона человека или указанная точка; хотя бы одно доказательство (хеш снимка, ссылка). captures — свидетельства съёмки от камеры человека (строки axc0.…): устройство подписало снимок, время и место; снимок должен быть среди evidence. Индексатор ограничивает число фактов в час на человека. Подтверждает человек.',
       input: z.object({ what: z.string(), kind: z.string(), topics: z.array(z.string()).optional(), place: z.string().optional(), evidence: z.array(z.string()).min(1),
-        lat_e6: z.number().int().optional(), lon_e6: z.number().int().optional() }),
+        captures: z.array(z.string()).optional(), lat_e6: z.number().int().optional(), lon_e6: z.number().int().optional() }),
       async run(x) {
         if (!gw.url) throw new Error('у шлюза нет адреса для других участников');
         const zone = x.lat_e6 !== undefined && x.lon_e6 !== undefined ? { lat_e6: Number(x.lat_e6), lon_e6: Number(x.lon_e6) } : gw.owner().zone;
         if (!zone) throw new Error('нужно место: зона человека или lat_e6/lon_e6');
-        const f = { code: `w-${crypto.randomUUID()}`, what: String(x.what), kind: String(x.kind), zone, evidence: x.evidence as string[], ...(x.topics ? { topics: x.topics as string[] } : {}), ...(x.place ? { place: String(x.place) } : {}) };
+        const f = { code: `w-${crypto.randomUUID()}`, what: String(x.what), kind: String(x.kind), zone, evidence: x.evidence as string[], ...(x.captures ? { captures: x.captures as string[] } : {}), ...(x.topics ? { topics: x.topics as string[] } : {}), ...(x.place ? { place: String(x.place) } : {}) };
         return askHuman(gw, `Сообщить как очевидец: «${f.what}»`, f as unknown as Json, async () => {
           const r = await reportFact(a, f, { publicUrl: gw.url! });
           return { id: recordId(r.record), accepted: r.accepted, refused: r.errors } as unknown as Json;
