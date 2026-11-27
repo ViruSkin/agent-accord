@@ -10,6 +10,7 @@ import { clinicSphere, documentsSphere, documentsSection } from '../examples/cli
 import { ticketsSphere, ticketsSection } from '../examples/cinema/tickets.ts';
 import { mediaSphere } from '../examples/media/media.ts';
 import { boardSphere } from '../examples/board/board.ts';
+import { newsSphere } from '../examples/news/news.ts';
 import type { Did } from 'aox-core';
 
 const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
@@ -21,13 +22,13 @@ const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
   client add <имя>              выдать ключ подключения ИИ-агенту (показывается один раз)
   client list                   подключения ИИ-агентов
   client revoke <id>            отозвать ключ: этот ИИ больше не подключится
-  serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board]
+  serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news]
                                 арбитры — все, кого аккредитовали ваши доверенные аккредиторы; конкретный —
                                 жребием из общих со сторонами
                                 поднять шлюз: MCP на /mcp, подтверждения для человека на /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -69,6 +70,7 @@ try {
         ...(o.tickets ? [ticketsSphere({ chain })] : []),
         ...(o.media ? [mediaSphere({ chain })] : []),
         ...(o.board ? [boardSphere({ chain })] : []),
+        ...(o.news ? [newsSphere()] : []),
       ];
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
         actProfiles: RENTAL_PROFILES, ownerSections: [ticketsSection, documentsSection] });
