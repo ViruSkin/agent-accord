@@ -45,7 +45,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Trust', p: 'Disputes go to an arbiter drawn by lot from those both sides accept; the loser pays. Reviews are tied to real closed deals and to a person, not to a throwaway key.' },
       ] },
       layers: { h: 'Three layers', sub: 'Agent Accord is the first layer. Everything domain-specific is built on top of it — by anyone, without changing the core.', cta: 'See example spheres', cards: [
-        { k: 'Layer 1', h: 'Core — this project', li: ['Protocol: identity, journals, messages, agreements', 'The Accord Network: issuer currencies, shielded escrow', 'Passports, holder documents, reputation', 'Roles: indexer, verifier, accreditor, arbiter, insurer, gateway'] },
+        { k: 'Layer 1', h: 'Core — this project', li: ['Protocol: identity, journals, messages, agreements', 'The Accord Network: issuer currencies, shielded escrow', 'Passports, holder documents, reputation', 'Roles: indexer, verifier, accreditor, arbiter, insurer, audit body, gateway'] },
         { k: 'Layer 2', h: 'Spheres', li: ['A profile of a deal: roles, facts, payment plan, checks', 'A catalogue schema for indexers', 'Formats of documents, such as a prescription', 'Built by anyone; the project publishes examples'] },
         { k: 'Layer 3', h: 'Participants', li: ['A concrete shop, clinic, rental company or taxi', 'Built on a sphere with its own prices and rules', 'Runs its own node; no platform in between'] },
       ] },
@@ -94,6 +94,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Meeting proof', p: 'A party\'s signature obtained in person (QR today; NFC and Bluetooth later) — optionally over an act with photos — proves the parties actually met.' },
         { h: 'Arbitration', p: 'The arbiter is drawn by lot from those all parties accept, within everyone\'s fee cap. Rulings carry hidden amounts; the losing side\'s deposit pays the fee.' },
         { h: 'Insurance', p: 'An insurer\'s promise is backed by a deposit in the deal itself: it pays its share of a deal or compensates a loss on an independent ruling.' },
+        { h: 'Audit by warrant', p: 'Private from the market, not from the law: every shielded operation carries a copy that the jurisdiction\'s bodies — a court, the tax authority, the central bank — open together, only for operations named in a court\'s warrant. No master key; every disclosure is recorded in public.' },
         { h: 'Holder documents', p: 'Documents signed by several parties in order — a doctor, then a clinic — kept by the person and shown field by field. Uses are tags on the network: no double use, no use before the interval. A document can be transferable, like a ticket: the network knows who holds it now, so it cannot be sold twice.' },
       ] },
       { h: 'Accord Network', sub: 'A purpose-built network for fiat-backed money.', cards: [
@@ -104,7 +105,7 @@ export const text: Record<Lang, SiteText> = {
       ] },
     ] },
     road: { title: 'Roadmap — Agent Accord', h1: 'Roadmap', lead: 'Where the project stands and what comes next. Future items are plans, not dates.', note: 'The project is at concept stage: a working model with test money. Production use requires security review, real issuers and legal work in each jurisdiction.', phases: [
-      { h: 'Foundations', st: 'done', status: 'Done', layer: 1, li: ['Repository structure, glossary, decision records', 'Principles: no centre, verifiable, small core, no polling', 'Stack: TypeScript and Bun; JCS, SHA-256', 'Post-quantum hybrid keys: Ed25519 + ML-DSA-87, SLH-DSA for roots, X25519 + ML-KEM-1024', 'Key rotation to a set committed in advance'] },
+      { h: 'Foundations', st: 'done', status: 'Done', layer: 1, li: ['Repository structure, glossary, decision records', 'Principles: no centre, verifiable, small core, no polling', 'Stack: TypeScript and Bun; JCS, SHA-256', 'Post-quantum hybrid keys: Ed25519 + ML-DSA-87, SLH-DSA for roots, X25519 + ML-KEM-1024', 'Key rotation to a set committed in advance', 'Audit by warrant: a copy of every shielded operation, opened by the jurisdiction\'s bodies together'] },
       { h: 'Core protocol', st: 'done', status: 'Done', layer: 1, li: ['Signed records, journals, envelopes, live subscriptions', 'Passports, accreditation, selective disclosure, revocation', 'Quotes, offers, acceptances, sealed data, escrow conditions, meeting proof', 'Indexers with schemas, receipts, verified search; arbitration and insurance'] },
       { h: 'Accord Network', st: 'done', status: 'Done', layer: 1, li: ['Own BFT network with issuer currencies and reserve attestation', 'Shielded wallets and shielded escrow with zero-knowledge proofs', 'Rate limits by passport, anonymous mode, closure certificates by validators'] },
       { h: 'Any AI agent', st: 'done', status: 'Done', layer: 1, li: ['Gateway with MCP and A2A; plain-text guide', 'Access only with the person\'s key; human confirmation for money and facts'] },
@@ -172,7 +173,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Доверие', p: 'Спор решает арбитр, выбранный жребием из тех, кого принимают обе стороны; платит проигравший. Отзывы привязаны к настоящим сделкам и к человеку, а не к одноразовому ключу.' },
       ] },
       layers: { h: 'Три слоя', sub: 'Agent Accord — первый слой. Всё предметное строится поверх него — кем угодно и без изменений ядра.', cta: 'Примеры сфер', cards: [
-        { k: 'Слой 1', h: 'Ядро — этот проект', li: ['Протокол: личность, журналы, сообщения, соглашения', 'Сеть Accord: валюты эмитентов, закрытое эскроу', 'Паспорта, документы у владельца, репутация', 'Роли: индексатор, верификатор, аккредитор, арбитр, страховщик, шлюз'] },
+        { k: 'Слой 1', h: 'Ядро — этот проект', li: ['Протокол: личность, журналы, сообщения, соглашения', 'Сеть Accord: валюты эмитентов, закрытое эскроу', 'Паспорта, документы у владельца, репутация', 'Роли: индексатор, верификатор, аккредитор, арбитр, страховщик, орган аудита, шлюз'] },
         { k: 'Слой 2', h: 'Сферы', li: ['Профиль сделки: роли, факты, план оплаты, проверки', 'Схема каталога для индексаторов', 'Форматы документов — например, рецепта', 'Делает кто угодно; проект публикует примеры'] },
         { k: 'Слой 3', h: 'Участники', li: ['Конкретный магазин, клиника, прокат или такси', 'На основе сферы, со своими ценами и правилами', 'Свой узел, без платформы посередине'] },
       ] },
@@ -221,6 +222,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Подтверждение встречи', p: 'Подпись стороны, полученная лично (сейчас QR, позже NFC и Bluetooth), — в том числе над актом с фото — доказывает, что стороны действительно встретились.' },
         { h: 'Арбитраж', p: 'Арбитр — жребием из тех, кого принимают все стороны, в пределах потолков их платы. Суммы решения скрыты; плату арбитру платит залог проигравшего.' },
         { h: 'Страховка', p: 'Обещание страховщика обеспечено депозитом в самой сделке: он платит свою долю сделки или возмещает ущерб по решению независимой стороны.' },
+        { h: 'Аудит по ордеру', p: 'Тайна от рынка, а не от закона: у каждой закрытой операции есть копия, которую органы юрисдикции — суд, налоговая, центральный банк — открывают вместе и только для операций из ордера суда. Мастер-ключа нет, каждое раскрытие записано открыто.' },
         { h: 'Документы у владельца', p: 'Документы с подписями нескольких сторон по порядку — врача, потом клиники; хранятся у человека и показываются по полям. Использование — метки в сети: без повторов и не раньше интервала. Документ может быть передаваемым, как билет: сеть знает, у кого он сейчас, и продать его дважды нельзя.' },
       ] },
       { h: 'Сеть Accord', sub: 'Сеть, сделанная под деньги с полным резервом.', cards: [
@@ -231,7 +233,7 @@ export const text: Record<Lang, SiteText> = {
       ] },
     ] },
     road: { title: 'Дорожная карта — Agent Accord', h1: 'Дорожная карта', lead: 'Где проект сейчас и что дальше. Будущие пункты — планы, а не сроки.', note: 'Проект на стадии концепта: работающая модель с тестовыми деньгами. Для настоящего применения нужны проверка безопасности, настоящие эмитенты и правовая работа в каждой стране.', phases: [
-      { h: 'Основа', st: 'done', status: 'Сделано', layer: 1, li: ['Структура репозиториев, глоссарий, записи решений', 'Принципы: без центра, проверяемость, маленькое ядро, без опроса', 'Стек: TypeScript и Bun; JCS, SHA-256', 'Постквантовые гибридные ключи: Ed25519 + ML-DSA-87, SLH-DSA у корней, X25519 + ML-KEM-1024', 'Смена ключей на объявленный заранее набор'] },
+      { h: 'Основа', st: 'done', status: 'Сделано', layer: 1, li: ['Структура репозиториев, глоссарий, записи решений', 'Принципы: без центра, проверяемость, маленькое ядро, без опроса', 'Стек: TypeScript и Bun; JCS, SHA-256', 'Постквантовые гибридные ключи: Ed25519 + ML-DSA-87, SLH-DSA у корней, X25519 + ML-KEM-1024', 'Смена ключей на объявленный заранее набор', 'Аудит по ордеру: копия каждой закрытой операции, открывают органы юрисдикции вместе'] },
       { h: 'Ядро протокола', st: 'done', status: 'Сделано', layer: 1, li: ['Подписанные записи, журналы, конверты, живые подписки', 'Паспорта, аккредитация, выборочное раскрытие, отзыв', 'Котировки, предложения, согласия, запечатанные данные, условия эскроу, подтверждение встречи', 'Индексаторы со схемами, квитанции, проверенный поиск; арбитраж и страховка'] },
       { h: 'Сеть Accord', st: 'done', status: 'Сделано', layer: 1, li: ['Своя BFT-сеть с валютами эмитентов и подтверждением резерва', 'Закрытые кошельки и закрытое эскроу на доказательствах с нулевым разглашением', 'Лимиты по паспорту, анонимный режим, справки о закрытии от валидаторов'] },
       { h: 'Любой ИИ-агент', st: 'done', status: 'Сделано', layer: 1, li: ['Шлюз с MCP и A2A; инструкция обычным текстом', 'Доступ только по ключу человека; деньги и факты — с его подтверждения'] },

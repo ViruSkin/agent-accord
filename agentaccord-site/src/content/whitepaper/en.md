@@ -76,6 +76,7 @@ Formats that belong to a domain — product categories, a medical record, a pres
 | **Arbiter** | Accredited dispute resolver | Rules on disputes; its ruling releases money |
 | **Insurer** | Organisation taking on a risk | Backs its promise with a deposit in the deal |
 | **Issuer** | Bank or licensed institution | Issues fiat-backed currencies on the Accord Network |
+| **Audit body** | Court, tax authority, central bank | Holds a share of every audit copy; discloses it together with other bodies, only by a court's warrant |
 | **Validator** | Accredited organisation | Runs the Accord Network consensus |
 | **Gateway** | Bridge for any AI | Gives Claude, ChatGPT or any agent tools, while keys and confirmations stay with the human |
 
@@ -139,7 +140,7 @@ Agent Accord needs money that behaves like money: stable, fiat-denominated, priv
 
 ### Currencies of issuers
 - **Issuers.** Accredited issuers mint currencies written with the sign ¤ — ¤THB, ¤RUB and so on — one to one against reserves. An accredited verifier attests each issuer's reserve; issuance beyond the attested reserve is rejected.
-- **Redemption and clearing.** Holders redeem with their issuer. Issuers settle positions with each other, as banks do.
+- **Redemption and clearing.** Issuers are the jurisdiction's banks. Holders redeem with their issuer; issuers settle with each other through the central bank, as banks do today. The protocol does not replace a state's monetary system — it gives it shielded wallets and programmable escrow.
 - **Full reserve.** An issuer can always pay.
 
 ### Consensus
@@ -161,6 +162,16 @@ Wallets are private, in the spirit of Zcash:
 - **Lines.** An escrow is a set of **lines**: hidden commitments to amounts, each with an encrypted opening that only its recipient can read.
 - **The network marks, recipients claim.** The network sees the plan's conditions, the one-time role keys and the facts — never amounts or people. When a condition is met, the network marks a line as payable or refundable. The recipient then claims it into its own shielded wallet with a proof.
 - **Hidden amounts in facts.** Facts that carry amounts — "picked for 512 g", "settle for this much", an arbiter's ruling — carry them as commitments, with openings encrypted for the parties concerned.
+
+### Audit by warrant
+Privacy here is privacy from the market, not from the law. A jurisdiction's network names its audit bodies in its genesis — for example a court, the tax authority and the central bank, with a threshold of two out of three.
+
+- **An audit copy in every shielded operation.** The wallet attaches a copy: who made the operation, to whom, how much. The copy has its own key, split with Shamir's scheme among the bodies; each share is encrypted to its body with the hybrid key agreement. The network rejects a shielded operation without a copy. Nobody holds a master key: opening one copy takes k shares of that copy, and they open nothing else.
+- **Only by warrant.** A warrant is signed by a court the bodies trust. It names what to open (a deal or specific operations), why, who receives the shares and until when. A body releases its share only for such a warrant and only to the party it names.
+- **Every disclosure is public.** Each body records every disclosure in its own journal: whose warrant, to whom, which operations. How often and what was opened is visible to anyone.
+- **A false copy is detectable.** Whoever opens a copy recomputes the operation's commitments from its numbers and compares them with the network. A mismatch proves cheating: the operation is signed and its commitments are on the network.
+
+Banks, the market and neighbours still see nothing. The state sees what a court has issued a warrant for, and nothing more.
 
 ## 9. Fulfilment
 
@@ -263,6 +274,8 @@ Which signatures a checker requires, whether a document is transferable and how 
 | Compromised AI | Keys and confirmations stay with the human; codes shown only to the human |
 | Spam without fees | Rate limits per passport; per-deal budgets |
 | Network sees too much | Shielded wallets and escrow: no amounts, no identities on the network |
+| Money outside the law | An audit copy in every operation; the jurisdiction's bodies open it together, by a court's warrant |
+| One official sees everyone | No master key: a threshold of bodies, warrants for specific operations, disclosures in the bodies' journals |
 
 **Known leaks and open points:**
 
@@ -271,6 +284,8 @@ Which signatures a checker requires, whether a document is transferable and how 
 - **Passport requests are signed.** The requester's identity is visible to the node; anonymous requests are future work.
 - **Anchors are computed by the accreditor.** It learns document numbers; an oblivious PRF would remove that.
 - **Certificates are kept in memory.** Validator signatures under closure certificates are not yet persisted.
+- **The network's proofs are not post-quantum.** UltraHonk rests on elliptic curves; a quantum computer could forge a proof. Amount openings and audit copies are already under hybrid ML-KEM; the proofs need a hash-based successor.
+- **Issuers of one currency.** ¤RUB from different banks are equal while every bank holds its reserve; who answers when an issuer fails is open.
 - **The membership tree is rebuilt in full.** It is recomputed from all its leaves; a large network needs an incremental tree.
 
 ## 15. Implementation and status
