@@ -6,7 +6,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { CHECK_VERDICTS, recordId, distanceM, type Json, type RecordId } from 'aox-core';
-import { searchNews, watchNews, followSource, groupEvents, history, respond, discussion, type Interest, type NewsWatch } from '../../../aox-agent/examples/news/news.ts';
+import { searchNews, watchNews, followSource, groupEvents, history, respond, discussion, reportFact, translations, readStory, budget, setBudget, checksFor, NeedsConsent, type Interest, type NewsWatch } from '../../../aox-agent/examples/news/news.ts';
+import type { ChainRef } from '../../../aox-agent/examples/media/media.ts';
 import { FACT, STORY, anchorOf, type Fact, type Story } from '../../../aox-agent/examples/news/profile.ts';
 import type { Hit } from '../../../aox-agent/src/index.ts';
 import type { Gateway } from '../../src/gateway.ts';
@@ -18,7 +19,9 @@ const loadTopics = (gw: Gateway): Topic[] => existsSync(topicsFile(gw)) ? JSON.p
 const saveTopics = (gw: Gateway, t: Topic[]) => writeFileSync(topicsFile(gw), JSON.stringify(t, null, 2) + '\n');
 const watches = new WeakMap<Gateway, Map<string, NewsWatch>>();
 
-const label = (h: Hit) => typeof h.claims.legal_name === 'string' ? h.claims.legal_name : h.claims.organization ? 'организация' : 'человек';
+const label = (h: Hit) => typeof h.claims.legal_name === 'string' ? h.claims.legal_name : h.claims.organization ? 'организация' : h.record.type === FACT ? 'очевидец' : 'человек';
+const checkersFile = (gw: Gateway) => join(gw.dir, 'news-checkers.json');
+const trustedCheckers = (gw: Gateway): string[] => existsSync(checkersFile(gw)) ? JSON.parse(readFileSync(checkersFile(gw), 'utf8')) as string[] : [];
 const pushHit = (gw: Gateway, topic: string, h: Hit) => {
   const b = h.record.body as unknown as Fact & Story;
   gw.push('news.new', { topic, type: h.record.type, id: h.id, text: b.what ?? b.title, source: label(h), at: b.happened_at ?? h.record.created_at } as unknown as Json);
@@ -38,9 +41,9 @@ export function startNews(gw: Gateway) {
 }
 export function stopNews(gw: Gateway) { for (const w of watches.get(gw)?.values() ?? []) w.close(); watches.delete(gw); }
 
-export const newsSphere = (): Sphere => ({
-  name: 'news', title: 'Новости', schemas: ['news'], start: startNews, tools: newsTools(),
-  about: 'Факты и материалы источников: подписка на источник и на тему (место, рубрики, теги), лента событий с числом независимых подтверждений, история правок, комментарии, реакции, проверки.',
+export const newsSphere = (o: { chain: ChainRef }): Sphere => ({
+  name: 'news', title: 'Новости', schemas: ['news'], start: startNews, tools: newsTools(o),
+  about: 'Факты и материалы источников: подписка на источник и на тему (место, рубрики, теги), лента событий с числом независимых подтверждений, история правок и переводы, комментарии, реакции, проверки; сообщить факт очевидцем; платные материалы — агент покупает сам в пределах бюджета человека.',
 });
 
 const interestInput = {
@@ -54,11 +57,11 @@ const interestOf = (gw: Gateway, x: Record<string, unknown>, since?: string): In
     ...(x.text ? { text: String(x.text) } : {}), ...(since ? { since } : {}), ...(x.near_me_radius_m ? { near: { lat_e6: zone!.lat_e6, lon_e6: zone!.lon_e6, radius_m: Number(x.near_me_radius_m) } } : {}) };
 };
 
-export function newsTools() {
+export function newsTools(o: { chain: ChainRef }) {
   return (gw: Gateway, book: HitBook): Tool[] => {
     startNews(gw);
     const a = gw.agent;
-    const short = (h: Hit) => { const b = h.record.body as unknown as Fact & Story; return { hit: book.put(h), type: h.record.type === FACT ? 'fact' : 'story', text: b.what ?? b.title, kind: b.kind ?? b.form, source: label(h), anchor: anchorOf(h.claims, h.author), status: b.status, at: b.happened_at ?? h.record.created_at, corrected: !!b.note && b.status === 'published' }; };
+    const short = (h: Hit) => { const b = h.record.body as unknown as Fact & Story; return { hit: book.put(h), type: h.record.type === FACT ? 'fact' : 'story', text: b.what ?? b.title, kind: b.kind ?? b.form, source: label(h), anchor: anchorOf(h.claims, h.author), status: b.status, at: b.happened_at ?? h.record.created_at, corrected: !!b.note && b.status === 'published', ...(b.price ? { price: b.price } : {}) }; };
     return [{
       name: 'news_sources', title: 'Источники новостей',
       description: 'Свои источники — журналы редакций и служб, на которые человек подписан напрямую (без индексатора): новые записи приходят сразу. add_url — подписаться по ссылке (паспорт организации проверяется). Без параметров — список.',
@@ -85,7 +88,7 @@ export function newsTools() {
       },
     }, {
       name: 'news_feed', title: 'Лента: события из фактов',
-      description: 'Факты по интересу человека, склеенные в события: одно событие от разных источников — одна карточка. independent — сколько разных источников сообщили сами (два аккаунта одной редакции — один; пересказ чужого факта не считается). Материалы (репортажи, разборы, мнения) — отдельно. Новость человеку пиши сам, под него, и ссылайся на факты (hit).',
+      description: 'Факты по интересу человека, склеенные в события: одно событие от разных источников — одна карточка. independent — сколько разных источников сообщили сами (два аккаунта одной редакции — один; пересказ чужого факта не считается; очевидцы — тоже источники). checks.trusted — выводы проверяющих, которым доверяет человек (news_checkers). Материалы (репортажи, разборы, мнения; у платных — price) — отдельно. Новость человеку пиши сам, под него, и ссылайся на факты (hit).',
       input: z.object({ ...interestInput, since_hours: z.number().int().positive().optional().describe('по умолчанию 24') }),
       async run(x) {
         const since = new Date(Date.now() - Number(x.since_hours ?? 24) * 3_600_000).toISOString();
@@ -95,17 +98,79 @@ export function newsTools() {
         // материал — в ленту, если он о найденных фактах; без места — только так, с местом — если он в зоне
         const found = new Set(facts.map(h => h.id));
         const stories = all.filter(h => { const s = h.record.body as unknown as Story; return (s.facts ?? []).some(id => found.has(id)) || (!near || (s.zone && distanceM(near, s.zone) <= near.radius_m)); });
-        const events = groupEvents(facts).map(c => ({ kind: c.kind, what: c.what, happened_at: c.happened_at, place: c.place, independent: c.independent, retold: c.retold, facts: c.facts.map(short) }));
+        const checks = await checksFor(a, facts.map(h => h.id), trustedCheckers(gw));
+        const events = groupEvents(facts).map(c => {
+          const cs = c.facts.flatMap(h => checks.get(h.id) ?? []);
+          return { kind: c.kind, what: c.what, happened_at: c.happened_at, place: c.place, independent: c.independent, retold: c.retold, facts: c.facts.map(short),
+            checks: { trusted: cs.filter(x => x.trusted).map(x => ({ verdict: x.verdict, by: x.by })), others: cs.filter(x => !x.trusted).length } };
+        });
         return { events, stories: stories.map(short) } as unknown as Json;
       },
     }, {
       name: 'news_read', title: 'Прочитать запись',
-      description: 'Факт или материал по hit: текст, на чём основан, история правок (из журнала источника — старые версии не спрятать), комментарии деревом, реакции (по людям, не по аккаунтам), проверки с доказательствами.',
+      description: 'Факт или материал по hit: текст, на чём основан, история правок (из журнала источника — старые версии не спрятать), переводы (lang — на какой язык), комментарии деревом, реакции (по людям, не по аккаунтам), проверки с доказательствами (trusted — от доверенных проверяющих). Платный материал: в пределах бюджета человека (news_budget) шлюз покупает сам и отдаёт полный текст; сверх бюджета — paid.needs_consent, тогда спроси человека (news_buy).',
+      input: z.object({ hit: z.string(), lang: z.string().optional() }),
+      async run(x) {
+        const h = book.get(String(x.hit));
+        const [versions, talk, tr] = await Promise.all([history(a, h), discussion(a, h.id), translations(a, h.id, x.lang ? String(x.lang) : undefined)]);
+        const trusted = trustedCheckers(gw);
+        let paid: Json | undefined, text: string | undefined;
+        if (h.record.type === STORY && (h.record.body as unknown as Story).price) {
+          try { const r = await readStory(a, h, { chain: o.chain }); text = r.text; paid = { price: (h.record.body as unknown as Story).price!, bought_now: r.bought } as unknown as Json; if (r.bought) gw.push('news.bought', { hit: h.id, price: r.bought } as unknown as Json); }
+          catch (e) { if (!(e instanceof NeedsConsent)) throw e; paid = { price: e.price, needs_consent: e.reason } as unknown as Json; }
+        }
+        return { ...short(h), body: h.record.body, ...(text ? { full_text: text } : {}), ...(paid ? { paid } : {}), signed_by: h.author, versions,
+          translations: tr.map(t => ({ lang: t.t.lang, title: t.t.title ?? null, text: t.t.text, by: label(t.hit) })),
+          ...talk, checks: talk.checks.map(c => ({ ...c, trusted: trusted.includes(c.anchor) })) } as unknown as Json;
+      },
+    }, {
+      name: 'news_buy', title: 'Купить материал сверх бюджета',
+      description: 'Платный материал, на который бюджета не хватило: купить с согласия человека (навсегда, доступ — именной). Подтверждает человек.',
       input: z.object({ hit: z.string() }),
       async run(x) {
         const h = book.get(String(x.hit));
-        const [versions, talk] = await Promise.all([history(a, h), discussion(a, h.id)]);
-        return { ...short(h), body: h.record.body, signed_by: h.author, versions, ...talk } as unknown as Json;
+        const s = h.record.body as unknown as Story;
+        if (!s.price) throw new Error('материал бесплатный — news_read');
+        return askHuman(gw, `Купить «${s.title}» за ${s.price.amount / 100} ${s.price.currency}`, { price: s.price, source: label(h) } as unknown as Json, async () => {
+          const r = await readStory(a, h, { chain: o.chain, consent: true });
+          return { full_text: r.text, price: r.bought } as unknown as Json;
+        });
+      },
+    }, {
+      name: 'news_budget', title: 'Бюджет на новости',
+      description: 'Правило человека: сколько в месяц и сколько за один материал шлюз может тратить на платные материалы без вопроса. Без параметров — правило и потрачено за месяц. Задать или изменить — с подтверждения человека.',
+      input: z.object({ monthly: z.number().int().positive().optional().describe('в минимальных единицах'), per_item: z.number().int().positive().optional(), currency: z.string().optional() }),
+      async run(x) {
+        if (x.monthly === undefined && x.per_item === undefined) return budget(a) as unknown as Json;
+        const cur = String(x.currency ?? budget(a).rule?.monthly.currency ?? 'RUB');
+        const rule = { monthly: { amount: Number(x.monthly ?? budget(a).rule?.monthly.amount ?? 0), currency: cur }, per_item: { amount: Number(x.per_item ?? budget(a).rule?.per_item.amount ?? 0), currency: cur } };
+        return askHuman(gw, `Новости: до ${rule.monthly.amount / 100} ${cur} в месяц, не дороже ${rule.per_item.amount / 100} ${cur} за материал`, rule as unknown as Json, async () => { setBudget(a, rule); return budget(a) as unknown as Json; });
+      },
+    }, {
+      name: 'news_checkers', title: 'Доверенные проверяющие',
+      description: 'Кому из проверяющих доверяет человек (якорь из проверки: org:<номер> или якорь человека). Их выводы показываются отдельно в ленте и при чтении. add / remove; без параметров — список.',
+      input: z.object({ add: z.string().optional(), remove: z.string().optional() }),
+      async run(x) {
+        let l = trustedCheckers(gw);
+        if (x.add) l = [...new Set([...l, String(x.add)])];
+        if (x.remove) l = l.filter(y => y !== x.remove);
+        writeFileSync(checkersFile(gw), JSON.stringify(l, null, 2));
+        return { trusted: l } as unknown as Json;
+      },
+    }, {
+      name: 'news_report', title: 'Сообщить факт очевидцем',
+      description: 'Человек видел событие сам: факт от его имени (видно только его якорь, не имя). Место — зона человека или указанная точка; хотя бы одно доказательство (хеш снимка, ссылка). Индексатор ограничивает число фактов в час на человека. Подтверждает человек.',
+      input: z.object({ what: z.string(), kind: z.string(), topics: z.array(z.string()).optional(), place: z.string().optional(), evidence: z.array(z.string()).min(1),
+        lat_e6: z.number().int().optional(), lon_e6: z.number().int().optional() }),
+      async run(x) {
+        if (!gw.url) throw new Error('у шлюза нет адреса для других участников');
+        const zone = x.lat_e6 !== undefined && x.lon_e6 !== undefined ? { lat_e6: Number(x.lat_e6), lon_e6: Number(x.lon_e6) } : gw.owner().zone;
+        if (!zone) throw new Error('нужно место: зона человека или lat_e6/lon_e6');
+        const f = { code: `w-${crypto.randomUUID()}`, what: String(x.what), kind: String(x.kind), zone, evidence: x.evidence as string[], ...(x.topics ? { topics: x.topics as string[] } : {}), ...(x.place ? { place: String(x.place) } : {}) };
+        return askHuman(gw, `Сообщить как очевидец: «${f.what}»`, f as unknown as Json, async () => {
+          const r = await reportFact(a, f, { publicUrl: gw.url! });
+          return { id: recordId(r.record), accepted: r.accepted, refused: r.errors } as unknown as Json;
+        });
       },
     }, {
       name: 'news_respond', title: 'Откликнуться',

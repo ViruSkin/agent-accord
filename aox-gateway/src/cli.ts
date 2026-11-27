@@ -70,7 +70,7 @@ try {
         ...(o.tickets ? [ticketsSphere({ chain })] : []),
         ...(o.media ? [mediaSphere({ chain })] : []),
         ...(o.board ? [boardSphere({ chain })] : []),
-        ...(o.news ? [newsSphere()] : []),
+        ...(o.news ? [newsSphere({ chain })] : []),
       ];
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
         actProfiles: RENTAL_PROFILES, ownerSections: [ticketsSection, documentsSection] });
