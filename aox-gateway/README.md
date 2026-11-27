@@ -81,7 +81,9 @@ SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый за�
   (`cancel`, `disputed`).
 - **Доска объявлений** — [examples/board](examples/board/board.ts), включается `serve --board`: `board_post`,
   `board_search` (один объект — одна карточка), `board_buy`, `board_hand_over`, `board_withdraw`, `board_mine`,
-  `board_complain` (жалоба площадке: спор у арбитра, неправ автор — его залог площадке).
+  `board_complain` (жалоба площадке: спор у арбитра, неправ автор — его залог площадке), `board_dispute` (спор
+  покупателя в безопасной сделке — к арбитру сделки), `board_evidence` (объяснения арбитру; у продавца — событие
+  `board.disputed`).
 - **Новости** — [examples/news](examples/news/news.ts), включается `serve --news`: `news_sources` (подписка на журнал
   редакции напрямую), `news_topics` (подписка на тему — запрос к индексатору, новое приходит событием `news.new`),
   `news_feed` (события из фактов с числом независимых источников), `news_read` (история правок, комментарии, реакции,

@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { Json, Did, HashId } from 'aox-core';
 import { complain } from '../../../aox-agent/examples/bond/bond.ts';
-import { postListing, withdrawListing, myListings, mySales, boardTerms, sellerBehavior, handOver, quoteListing, buyListing, type ChainRef, type Peer } from '../../../aox-agent/examples/board/board.ts';
+import { postListing, withdrawListing, myListings, mySales, boardTerms, sellerBehavior, handOver, quoteListing, buyListing, disputeSale, saleEvidence, type ChainRef, type Peer } from '../../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING, type Listing, type DealMode } from '../../../aox-agent/examples/board/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
@@ -14,7 +14,8 @@ const money = (m: { amount: number; currency: string }) => `${m.amount / 100} ${
 export const boardSphere = (o: { chain: ChainRef }): Sphere => ({
   name: 'board', title: 'Доска объявлений', schemas: [SCHEMA], tools: boardTools(o),
   about: 'Объявления людей и организаций: разместить (залог вернётся сам), найти (один объект — одна карточка), купить безопасно или напрямую, передать на встрече.',
-  handlers: gw => gw.agent.handlers(sellerBehavior(gw.agent, { chains: [o.chain.did], chain: o.chain, onSale: d => gw.push('board.sold', { agreement: d.id, listing: (d.offer.terms as { what?: { listing?: string } }).what?.listing ?? null } as unknown as Json) })),
+  handlers: gw => gw.agent.handlers(sellerBehavior(gw.agent, { chains: [o.chain.did], chain: o.chain, onSale: d => gw.push('board.sold', { agreement: d.id, listing: (d.offer.terms as { what?: { listing?: string } }).what?.listing ?? null } as unknown as Json),
+    onDispute: d => gw.push('board.disputed', { agreement: d.id, reason: d.reason } as unknown as Json) })),
 });
 
 export function boardTools(o: { chain: ChainRef }) {
@@ -84,7 +85,7 @@ export function boardTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'board_buy', title: 'Купить по объявлению',
-      description: 'По находке board_search: котировка продавца (его агент отвечает сам) и сделка. safe — цена блокируется в эскроу, продавец получит её после встречи (код человека подтверждает передачу) или когда человек подтвердит получение (aox_report received); встречи не было к сроку — деньги вернутся. direct — только договорённость, расчёт сами. Подтверждает человек.',
+      description: 'По находке board_search: котировка продавца (его агент отвечает сам) и сделка. safe — цена блокируется в эскроу, продавец получит её после встречи (код человека подтверждает передачу) или когда человек подтвердит получение (aox_report received); встречи не было к сроку — деньги вернутся; вещь не та или сломана — спор (board_dispute), решает арбитр, выбранный жребием (плату arbiter_fee_if_dispute вносит каждая сторона, платит проигравший). direct — только договорённость, расчёт сами. Подтверждает человек.',
       input: z.object({ hit: z.string(), deal: z.enum(['safe', 'direct']).optional() }),
       async run(x) {
         const h = book.get(String(x.hit));
@@ -92,14 +93,24 @@ export function boardTools(o: { chain: ChainRef }) {
         const seller = { did: h.author, url: h.url };
         const q = await quoteListing(a, seller, (h.record.body as unknown as Listing).code, x.deal as DealMode | undefined);
         return askHuman(gw, `Купить «${q.terms.what.title}» за ${money(q.terms.what.price)} — ${q.terms.deal === 'safe' ? 'безопасная сделка (оплата до встречи в эскроу)' : 'напрямую (расчёт сами)'}`,
-          { what: q.terms.what, deal: q.terms.deal, meet_within_hours: q.terms.times.meet_ms / 3_600_000 } as unknown as Json,
-          async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal } as unknown as Json; });
+          { what: q.terms.what, deal: q.terms.deal, meet_within_hours: q.terms.times.meet_ms / 3_600_000, ...(q.terms.deal === 'safe' ? { arbiter_fee_cap_if_dispute: q.terms.arbiter_fee_max ?? null } : {}) } as unknown as Json,
+          async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal, arbiter: r.arbiter, arbiter_fee_if_dispute: r.arbiter_fee } as unknown as Json; });
       },
     }, {
       name: 'board_hand_over', title: 'Передал вещь покупателю',
       description: 'Продавец: на встрече покупатель показывает код со своей страницы шлюза — передай его сюда. Код подтверждает передачу; выплата продавцу — по правилам сделки. Подтверждает человек.',
       input: z.object({ agreement: z.string(), code: z.string() }),
       async run(x) { return askHuman(gw, `Передал вещь по сделке ${String(x.agreement).slice(0, 18)}…`, { agreement: String(x.agreement) }, async () => { const r = await handOver(a, String(x.agreement) as HashId, String(x.code)); return { accepted_in_block: r.height } as unknown as Json; }); },
+    }, {
+      name: 'board_dispute', title: 'Спор по покупке',
+      description: 'Покупатель, безопасная сделка: вещь не та, сломана или её не отдали. Выплата продавцу по сроку останавливается, дело — у арбитра сделки; плата арбитру — залогом (платит проигравший). Решение приходит событием. Подтверждает человек.',
+      input: z.object({ agreement: z.string(), reason: z.string() }),
+      async run(x) { return askHuman(gw, `Спор по покупке ${String(x.agreement).slice(0, 18)}…: ${String(x.reason)}`, { agreement: String(x.agreement), reason: String(x.reason) }, async () => (await disputeSale(a, String(x.agreement) as HashId, String(x.reason))) as unknown as Json); },
+    }, {
+      name: 'board_evidence', title: 'Объяснения арбитру',
+      description: 'Продавец или покупатель: объяснения и доказательства арбитру по спору о сделке (событие board.disputed — у продавца). Подтверждает человек.',
+      input: z.object({ agreement: z.string(), text: z.string() }),
+      async run(x) { return askHuman(gw, `Арбитру по сделке ${String(x.agreement).slice(0, 18)}…`, { text: String(x.text) }, async () => (await saleEvidence(a, String(x.agreement) as HashId, String(x.text))) as unknown as Json); },
     }];
   };
 }
