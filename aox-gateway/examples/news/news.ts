@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { CHECK_VERDICTS, recordId, distanceM, type Json, type RecordId } from 'aox-core';
-import { searchNews, watchNews, followSource, groupEvents, history, respond, discussion, reportFact, translations, readStory, budget, setBudget, checksFor, capturesOf, NeedsConsent, type Interest, type NewsWatch } from '../../../aox-agent/examples/news/news.ts';
+import { searchNews, watchNews, followSource, groupEvents, history, respond, discussion, reportFact, translations, readStory, budget, setBudget, checksFor, capturesOf, activeBond, witnessBond, complainNews, NeedsConsent, type Interest, type NewsWatch } from '../../../aox-agent/examples/news/news.ts';
 import type { ChainRef } from '../../../aox-agent/examples/media/media.ts';
 import { FACT, STORY, anchorOf, type Fact, type Story } from '../../../aox-agent/examples/news/profile.ts';
 import type { Hit } from '../../../aox-agent/src/index.ts';
@@ -61,7 +61,7 @@ export function newsTools(o: { chain: ChainRef }) {
   return (gw: Gateway, book: HitBook): Tool[] => {
     startNews(gw);
     const a = gw.agent;
-    const short = (h: Hit) => { const b = h.record.body as unknown as Fact & Story; return { hit: book.put(h), type: h.record.type === FACT ? 'fact' : 'story', text: b.what ?? b.title, kind: b.kind ?? b.form, source: label(h), anchor: anchorOf(h.claims, h.author), status: b.status, at: b.happened_at ?? h.record.created_at, corrected: !!b.note && b.status === 'published', ...(b.price ? { price: b.price } : {}) }; };
+    const short = (h: Hit) => { const b = h.record.body as unknown as Fact & Story; return { hit: book.put(h), type: h.record.type === FACT ? 'fact' : 'story', text: b.what ?? b.title, kind: b.kind ?? b.form, source: label(h), anchor: anchorOf(h.claims, h.author), status: b.status, at: b.happened_at ?? h.record.created_at, corrected: !!b.note && b.status === 'published', ...(b.price ? { price: b.price } : {}), ...(b.bond ? { bonded: true } : {}) }; };
     return [{
       name: 'news_sources', title: 'Источники новостей',
       description: 'Свои источники — журналы редакций и служб, на которые человек подписан напрямую (без индексатора): новые записи приходят сразу. add_url — подписаться по ссылке (паспорт организации проверяется). Без параметров — список.',
@@ -162,18 +162,41 @@ export function newsTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'news_report', title: 'Сообщить факт очевидцем',
-      description: 'Человек видел событие сам: факт от его имени (видно только его якорь, не имя). Место — зона человека или указанная точка; хотя бы одно доказательство (хеш снимка, ссылка). captures — свидетельства съёмки от камеры человека (строки axc0.…): устройство подписало снимок, время и место; снимок должен быть среди evidence. Индексатор ограничивает число фактов в час на человека. Подтверждает человек.',
+      description: 'Человек видел событие сам: факт от его имени (видно только его якорь, не имя). Место — зона человека или указанная точка; хотя бы одно доказательство (хеш снимка, ссылка). captures — свидетельства съёмки от камеры человека (строки axc0.…): устройство подписало снимок, время и место; снимок должен быть среди evidence. Есть залог очевидца (news_bond) — факт идёт под ним. Индексатор ограничивает число фактов в час на человека. Подтверждает человек.',
       input: z.object({ what: z.string(), kind: z.string(), topics: z.array(z.string()).optional(), place: z.string().optional(), evidence: z.array(z.string()).min(1),
         captures: z.array(z.string()).optional(), lat_e6: z.number().int().optional(), lon_e6: z.number().int().optional() }),
       async run(x) {
         if (!gw.url) throw new Error('у шлюза нет адреса для других участников');
         const zone = x.lat_e6 !== undefined && x.lon_e6 !== undefined ? { lat_e6: Number(x.lat_e6), lon_e6: Number(x.lon_e6) } : gw.owner().zone;
         if (!zone) throw new Error('нужно место: зона человека или lat_e6/lon_e6');
-        const f = { code: `w-${crypto.randomUUID()}`, what: String(x.what), kind: String(x.kind), zone, evidence: x.evidence as string[], ...(x.captures ? { captures: x.captures as string[] } : {}), ...(x.topics ? { topics: x.topics as string[] } : {}), ...(x.place ? { place: String(x.place) } : {}) };
+        const f = { code: `w-${crypto.randomUUID()}`, what: String(x.what), kind: String(x.kind), zone, evidence: x.evidence as string[], ...(x.captures ? { captures: x.captures as string[] } : {}), ...(activeBond(a) ? { bond: activeBond(a)!.id } : {}), ...(x.topics ? { topics: x.topics as string[] } : {}), ...(x.place ? { place: String(x.place) } : {}) };
         return askHuman(gw, `Сообщить как очевидец: «${f.what}»`, f as unknown as Json, async () => {
           const r = await reportFact(a, f, { publicUrl: gw.url! });
           return { id: recordId(r.record), accepted: r.accepted, refused: r.errors } as unknown as Json;
         });
+      },
+    }, {
+      name: 'news_bond', title: 'Залог очевидца',
+      description: 'Залог очевидца у индексатора новостей: с ним лимит фактов в час выше, а у фактов человека — отметка bonded. Вернётся сам в срок; потерять — только если на факт пожаловались и арбитр решил, что он ложный. post: true — внести (подтверждает человек). Без параметров — действующий залог.',
+      input: z.object({ post: z.boolean().optional() }),
+      async run(x) {
+        if (!x.post) return { bond: activeBond(a) } as unknown as Json;
+        const ix = a.indexers().find(i => i.schemas.some(s => s.name === 'news'));
+        if (!ix) throw new Error('нет подключённого индексатора новостей');
+        const { terms } = await (await import('../../../aox-agent/examples/bond/bond.ts')).bondTerms(a, { did: ix.did, url: ix.url }, { witness: true });
+        return askHuman(gw, `Залог очевидца ${terms.deposit.amount / 100} ${terms.deposit.currency} на ${Math.round(terms.term_ms / 86_400_000)} дн. (вернётся сам; потерять — только по решению арбитра)`, { deposit: terms.deposit, term_ms: terms.term_ms, rules: terms.rules ?? null } as unknown as Json, async () => {
+          const b = await witnessBond(a, { chain: o.chain, indexer: ix.did, maxDeposit: terms.deposit.amount });
+          return { bond: b } as unknown as Json;
+        });
+      },
+    }, {
+      name: 'news_complain', title: 'Пожаловаться на запись',
+      description: 'Жалоба индексатору новостей на запись (например, ложный факт очевидца) с доказательствами. Если за фактом стоит залог, индексатор может открыть спор у арбитра. Не публично, но от имени человека — подтверждает человек.',
+      input: z.object({ hit: z.string(), text: z.string(), evidence: z.array(z.string()).min(1) }),
+      async run(x) {
+        const h = book.get(String(x.hit));
+        return askHuman(gw, `Пожаловаться на «${short(h).text.slice(0, 60)}»`, { text: String(x.text), evidence: x.evidence as string[] } as unknown as Json, async () =>
+          complainNews(a, h, { text: String(x.text), evidence: x.evidence as string[] }) as unknown as Json);
       },
     }, {
       name: 'news_respond', title: 'Откликнуться',

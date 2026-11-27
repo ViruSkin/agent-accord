@@ -3,6 +3,7 @@
 // (оплата в эскроу до встречи) или напрямую. Когда человек продаёт, шлюз сам ведёт котировки и соглашения.
 import { z } from 'zod';
 import type { Json, Did, HashId } from 'aox-core';
+import { complain } from '../../../aox-agent/examples/bond/bond.ts';
 import { postListing, withdrawListing, myListings, mySales, boardTerms, sellerBehavior, handOver, quoteListing, buyListing, type ChainRef, type Peer } from '../../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING, type Listing, type DealMode } from '../../../aox-agent/examples/board/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
@@ -43,6 +44,17 @@ export function boardTools(o: { chain: ChainRef }) {
       description: 'Снять объявление (продано или передумал): площадка перестаёт его показывать, залог возвращается.',
       input: z.object({ code: z.string(), board: z.string().optional() }),
       async run(x) { return askHuman(gw, `Снять объявление ${String(x.code)}`, { code: String(x.code) }, async () => { await withdrawListing(a, boardOf(x.board), String(x.code)); return { withdrawn: true }; }); },
+    }, {
+      name: 'board_complain', title: 'Пожаловаться на объявление',
+      description: 'Жалоба площадке на объявление (приманка, мошенничество) с доказательствами. Площадка может открыть спор у арбитра: неправ автор — его залог уходит площадке, объявление снимается. От имени человека — подтверждает человек.',
+      input: z.object({ hit: z.string(), text: z.string(), evidence: z.array(z.string()).min(1) }),
+      async run(x) {
+        const h = book.get(String(x.hit));
+        const ix = a.indexers().find(i => i.did === h.indexer);
+        if (!ix) throw new Error('площадка этой находки не подключена');
+        return askHuman(gw, `Пожаловаться на объявление «${String((h.record.body as { title?: string }).title ?? '').slice(0, 60)}»`, { text: String(x.text), evidence: x.evidence as string[] } as unknown as Json, async () =>
+          complain(a, { did: ix.did, url: ix.url }, { about: h.id, text: String(x.text), evidence: x.evidence as string[] }) as unknown as Json);
+      },
     }, {
       name: 'board_mine', title: 'Мои объявления и продажи',
       description: 'Объявления человека и сделки, где он продавец.',
