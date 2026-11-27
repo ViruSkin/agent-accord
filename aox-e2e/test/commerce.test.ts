@@ -573,8 +573,10 @@ describe('8. самовывоз', () => {
   const arbiterOf = (id: HashId) => w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter) ?? null;
   const funded = (id: string) => me().deal(id)?.lines.length ? Promise.resolve() : when(me(), e => e.escrow === id && e.kind === 'line').then(() => {});
 
+  let firstPickup: HashId | null = null;
   test('сделка на двоих (и арбитр): без доставки и адреса, точка — магазин рядом, не склад', async () => {
     const r = await pickup();
+    firstPickup = r.agreementId as HashId;
     expect(r.ok).toBe(true);
     const a = w.agent.deals.agreement(r.agreementId as HashId)!;
     expect(verifyAgreement(a).ok).toBe(true);
@@ -597,6 +599,8 @@ describe('8. самовывоз', () => {
   });
 
   test('заказ готов → выдача у прилавка по коду покупателя → выплата магазину ровно по сроку', async () => {
+    // сделка первого сценария не выдана и вернётся по сроку самовывоза — дождаться, чтобы её возврат не попал в замер
+    if (firstPickup) await closedEv(shop(), firstPickup);
     await quiet();
     const before = { me: w.bal(me()), shop: w.bal(shop()) };
     const r = await pickup();
