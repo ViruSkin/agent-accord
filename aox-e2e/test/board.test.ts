@@ -5,7 +5,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(120_000);
 import type { HashId, Json } from '../../aox-core/src/index.ts';
 import { complain, bondEvidence } from '../../aox-agent/examples/bond/bond.ts';
-import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales } from '../../aox-agent/examples/board/board.ts';
+import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales, disputeSale, saleEvidence } from '../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING } from '../../aox-agent/examples/board/profile.ts';
 import { HitBook } from '../../aox-gateway/src/tools.ts';
 import { boardTools } from '../../aox-gateway/examples/board/board.ts';
@@ -148,5 +148,27 @@ describe('доска объявлений', () => {
     await honest.gw.agent.party!.wallet.waitUntil(() => w.bal(honest.gw.agent.party) === honestAfterPost + 1000);   // прав — залог вернулся
     await w.board.party.wallet.waitUntil(() => w.bal(w.board.party) !== hostBefore);
     expect(w.bal(liar.gw.agent.party)).toBe(liarAfterPost);                       // неправ — залог не вернулся
+  });
+
+  test('спор в безопасной сделке: арбитр — жребием; продавец сам вносит плату арбитру; решение делит цену, платит проигравший', async () => {
+    const seller = await w.person('Роман', 'D-1400', 100_000), buyer = await w.person('Света', 'D-1500', 500_000);
+    const l = await post(seller, 'Пылесос моющий');
+    const peer = { did: seller.gw.agent.did, url: seller.url };
+    const b0 = w.bal(buyer.gw.agent.party);
+    const deal = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code, 'safe'), { chain: w.chain });
+    expect(w.arbiters.map(x => x.a.did)).toContain(deal.arbiter!);
+    const fee = deal.arbiter_fee!;
+    await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b0 - 150_000);
+    await handOver(seller.gw.agent, deal.id, buyer.gw.agent.meetingCode(deal.id));
+    const s1 = w.bal(seller.gw.agent.party), b1 = w.bal(buyer.gw.agent.party);
+    await disputeSale(buyer.gw.agent, deal.id, 'Пылесос не включается');
+    await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s1 - fee);     // продавец внёс свою плату арбитру сам
+    const c = await saleEvidence(seller.gw.agent, deal.id, 'При мне работал');
+    expect(c.statement).toBe('Пылесос не включается');
+    expect(c.evidence.map(e => e.text)).toContain('При мне работал');
+    const arb = w.arbiters.find(x => x.a.did === deal.arbiter)!;
+    await arb.a.rule(deal.id, { amounts: { seller: 50_000 }, forfeit: ['seller'], reason: 'неисправен; продавцу — треть за запчасти' });
+    await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s1 - fee + 50_000);
+    await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b1 + 100_000);     // остаток цены и своя плата арбитру — назад
   });
 });
