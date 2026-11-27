@@ -3,12 +3,13 @@
 // независимых подтверждений; правки видны историей; комментарии, реакции и проверки — отклики ядра о чужой записи.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { recordId, RESPONSES_SCHEMA_NAME, RT_CHECK, type Json, type RecordId } from '../../aox-core/src/index.ts';
-import { followSource, searchNews, watchNews, groupEvents, history, respond, discussion, reportFact, translations, readStory, setBudget, budget, NeedsConsent } from '../../aox-agent/examples/news/news.ts';
+import { recordId, RESPONSES_SCHEMA_NAME, RT_CHECK, fileHash, signCapture, captureToken, type Json, type RecordId, type SignedRecord } from '../../aox-core/src/index.ts';
+import { followSource, searchNews, watchNews, groupEvents, history, respond, discussion, reportFact, translations, readStory, setBudget, budget, capturesOf, NeedsConsent } from '../../aox-agent/examples/news/news.ts';
 import { FACT, STORY } from '../../aox-agent/examples/news/profile.ts';
 import type { Hit } from '../../aox-agent/src/index.ts';
 import { HitBook } from '../../aox-gateway/src/tools.ts';
 import { newsTools } from '../../aox-gateway/examples/news/news.ts';
+import type { ResponseSeen } from '../../aox-node/examples/news/newsroom.ts';
 import { startNewsWorld, CITY, NEAR, FAR, type NewsWorld, type Reader, type Source } from '../src/news-world.ts';
 
 let w: NewsWorld;
@@ -215,5 +216,77 @@ describe('новости', () => {
     expect((await run('news_feed', { topics: ['bridges'] })).events[0].checks).toEqual({ trusted: [], others: 1 });
     await run('news_checkers', { add: 'org:1000000000004' });
     expect((await run('news_feed', { topics: ['bridges'] })).events[0].checks).toEqual({ trusted: [{ verdict: 'misleading', by: 'Проверка фактов «Факт»' }], others: 0 });
+  });
+
+  test('снимок с устройства: свидетельство съёмки проверяется; подделку индексатор не принимает; снятое далеко — не подкрепляет', async () => {
+    const v = await w.reader('Тихон', 'N-1200');
+    const cam = await w.camera('К-1');
+    const photo = new TextEncoder().encode('кадр: дым над складом');
+    const hash = fileHash(photo);
+    const cap = signCapture(cam.keys, { hash, zone: NEAR }, cam.passport);
+    await w.accepted(B.node, B.room.report({ code: 'b-fire', what: 'Пожар на складе у реки', kind: 'emergency.fire', topics: ['fires'], zone: NEAR }));
+    const ok = await reportFact(v.gw.agent, { code: 'w-fire', what: 'Горит склад, видно с набережной', kind: 'emergency.fire', topics: ['fires'], zone: NEAR, evidence: [hash], captures: [captureToken(cap)] }, { publicUrl: v.url });
+    expect(ok.accepted).toBe(true);
+    const forged = await reportFact(v.gw.agent, { code: 'w-fire-2', what: 'Горит склад', kind: 'emergency.fire', topics: ['fires'], zone: FAR, evidence: [hash], captures: [captureToken({ ...cap, zone: FAR })] }, { publicUrl: v.url });
+    expect(forged.accepted).toBe(false);
+    expect(forged.errors.join(' ')).toMatch(/свидетельство съёмки/);
+    const away = signCapture(cam.keys, { hash: fileHash(new TextEncoder().encode('другой кадр')), zone: FAR }, cam.passport);
+    const far = await reportFact(v.gw.agent, { code: 'w-fire-3', what: 'Дым над складом', kind: 'emergency.fire', topics: ['fires'], zone: NEAR, evidence: [away.hash], captures: [captureToken(away)] }, { publicUrl: v.url });
+    expect(far.accepted).toBe(true);                         // подпись верна — принято, но снято за 20 км
+
+    const r = await w.reader('Роза', 'N-1300');
+    const hits = await searchNews(r.gw.agent, { topics: ['fires'] });
+    const mine = byCode(hits, 'w-fire')!, other = byCode(hits, 'w-fire-3')!;
+    const c1 = await capturesOf(r.gw.agent, mine);
+    expect(c1.map(c => [c.ok, c.matches, c.maker, c.model])).toEqual([[true, true, 'Пример-Оптика', 'К-1']]);
+    const c3 = await capturesOf(r.gw.agent, other);
+    expect(c3[0]!.ok).toBe(true);
+    expect(c3[0]!.matches).toBe(false);
+    expect(c3[0]!.distance_m!).toBeGreaterThan(10_000);
+    const captured = new Set(hits.filter(h => h === mine).map(h => h.id));
+    const card = groupEvents(hits, { captured }).find(c => c.kind === 'emergency.fire')!;
+    expect(card.independent).toBe(2);
+    expect(card.captured).toBe(1);
+  });
+
+  test('отклики у источника: редакция видит комментарии и реакции о своих записях сразу и отвечает от своего имени', async () => {
+    const r = await w.reader('Лада', 'N-1400');
+    const seen: ResponseSeen[] = [];
+    let wake: (() => void) | null = null;
+    await A.room.watchResponses(x => { seen.push(x); wake?.(); });
+    const next = (n: number) => new Promise<void>(res => { if (seen.length >= n) return res(); wake = () => { if (seen.length >= n) res(); }; });
+    const f = await w.accepted(A.node, A.room.report({ code: 'a-park', what: 'В парке откроют каток', kind: 'city.park', topics: ['parks'] }));
+    const hit = byCode(await searchNews(r.gw.agent, { topics: ['parks'] }), 'a-park')!;
+    const base = seen.length;
+    await respond(r.gw.agent, hit, { kind: 'comment', text: 'А когда именно?' }, { publicUrl: r.url });
+    await next(base + 1);
+    await respond(r.gw.agent, hit, { kind: 'reaction', value: 'useful' }, { publicUrl: r.url });
+    await next(base + 2);
+    const mine = A.room.responses(recordId(f) as RecordId);
+    expect(mine.map(x => x.type).sort()).toEqual(['response.comment', 'response.reaction']);
+    const q = mine.find(x => x.type === 'response.comment')!;
+    await w.accepted(A.node, A.room.reply(q, 'С 1 декабря, вход свободный'));
+    const d = await discussion(r.gw.agent, recordId(f) as RecordId);
+    expect(d.comments.map(c => [c.text, c.from_source, c.replies.map(x => [x.text, x.from_source, x.by])])).toEqual([['А когда именно?', false, [['С 1 декабря, вход свободный', true, 'Редакция «Утро»']]]]);
+  });
+
+  test('эмбарго: партнёр получает запись заранее, запечатанной; перевод выходит сам в ту секунду, когда источник опубликовал', async () => {
+    const r = await w.reader('Глеб', 'N-1500');
+    const at = new Date(Date.now() + 2_500).toISOString();
+    const res = await A.room.embargo(at, 'fact', { code: 'a-water', what: 'Отчёт о качестве воды: норма', kind: 'health.water', topics: ['water'], happened_at: at }, [{ did: C.node.did, url: C.url }]);
+    expect(res).toEqual([{ partner: C.node.did, ok: true }]);
+    expect(C.room.embargoed().map(e => [e.from, e.code, e.at])).toEqual([[A.node.did, 'a-water', at]]);
+    expect(B.room.embargoed()).toEqual([]);
+    expect((await A.node.log.list()).some(x => (x.body as { code?: string }).code === 'a-water')).toBe(false);
+    expect(byCode(await searchNews(r.gw.agent, { topics: ['water'] }), 'a-water')).toBeUndefined();
+    C.room.prepareTranslation(A.node.did, 'a-water', { code: 'tr-a-water-en', lang: 'en', text: 'Water quality report: normal' });
+    expect(() => C.room.prepareTranslation(A.node.did, 'нет-такой', { code: 'x', lang: 'en', text: 'x' })).toThrow();
+    const lifted = await new Promise<{ record: SignedRecord; published: SignedRecord[] }>(res => { const off = C.room.onLifted(x => { off(); res(x); }); });
+    expect(Date.parse(lifted.record.created_at)).toBeGreaterThanOrEqual(Date.parse(at));
+    expect(lifted.published.length).toBe(1);
+    await w.accepted(C.node, Promise.resolve(lifted.published[0]!));
+    expect(C.room.embargoed()).toEqual([]);
+    const tr = await translations(r.gw.agent, recordId(lifted.record) as RecordId, 'en');
+    expect(tr.map(x => [x.t.text, x.hit.claims.legal_name])).toEqual([['Water quality report: normal', 'Агрегатор «Обзор»']]);
   });
 });
