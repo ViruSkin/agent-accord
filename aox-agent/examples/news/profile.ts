@@ -16,6 +16,8 @@ export interface Fact {
   based_on?: RecordId[]; evidence?: string[]; note?: string;
   /** Свидетельства съёмки (строкой, captureToken): устройство подписало снимок из evidence, время и место. */
   captures?: string[];
+  /** Залог очевидца (bond/v0) у индексатора: за фактом стоят деньги автора, потерять их — по решению арбитра. */
+  bond?: string;
 }
 export interface Story {
   code: string; title: string; text: string; form: 'report' | 'analysis' | 'opinion'; status: Status;
@@ -31,7 +33,11 @@ export interface SourceCard { code: string; name: string; about?: string; topics
  * Правила индексатора. witness_facts_per_hour — сколько фактов в час человек (очевидец, без паспорта организации) может
  * сообщить; у очевидца факт — только с местом и хотя бы одним доказательством.
  */
-export interface NewsRules { comments_per_hour: number; reactions: string[]; witness_facts_per_hour: number }
+export interface NewsRules {
+  comments_per_hour: number; reactions: string[]; witness_facts_per_hour: number;
+  /** Залог очевидца по выбору: с ним лимит выше (facts_per_hour), за ложный факт залог теряется по решению арбитра. */
+  witness_bond?: { deposit: { amount: number; currency: string }; term_ms: number; arbiter_fee_max: number; facts_per_hour: number };
+}
 
 /** Утверждения, которые человек раскрывает индексатору новостей: якорь сферы (без имени и документа). */
 export const PERSON_DISCLOSE = ['anchor_news'];

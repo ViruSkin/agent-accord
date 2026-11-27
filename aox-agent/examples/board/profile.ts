@@ -22,29 +22,17 @@ export interface Listing {
   /** Якорь объекта: номер, по которому вещь опознаётся независимо от фото и текста (схема:номер). */
   object?: string;
   deals: DealMode[];
-  /** Сделка залога с площадкой: пока залог заблокирован, объявление показывают. */
+  /** Сделка залога с площадкой (bond/v0): пока залог заблокирован, объявление показывают. */
   deposit: string;
   status: 'active' | 'closed';
   until: string;
 }
 
-/** Что площадка говорит в котировке залога. */
-export interface DepositQuoteTerms { deposit: Money; listing_ms: number; deal_key: string; pay_to: ShieldedAddress; rules: BoardRules }
 /** Правила площадки, которые автор видит до размещения. */
-export interface BoardRules { max_active: number; max_per_hour: number; deposit: Money; listing_ms: number }
+/** arbiter_fee_max — какую плату арбитру площадка готова рисковать, открывая спор по жалобе. */
+export interface BoardRules { max_active: number; max_per_hour: number; deposit: Money; listing_ms: number; arbiter_fee_max: number }
 
-/**
- * План залога за объявление. Платит автор, получатель единственной выплаты — площадка, но получить её площадка сама
- * не может: нужна подпись автора (мировой исход) — решение арбитра по жалобе подключается вместе с жалобами.
- * Возврат всего залога автору — снял объявление, площадка закрыла его как исполненное или кончился срок.
- */
-export function depositPlan(listing_ms: number): PlanPublic {
-  return {
-    payer: 'author',
-    payouts: [{ to: 'board', release: { agree: { fact: 'forfeit', by: ['author', 'board'] } } }],
-    refund_all: { any: [{ fact: 'withdrawn', by: 'author' }, { fact: 'released', by: 'board' }, { deadline: { ms: listing_ms } }] },
-  };
-}
+/** Залог за объявление — общий профиль bond/v0 (aox-agent/examples/bond): вернётся сам, потерять — только по решению арбитра. */
 
 /** Сроки безопасной сделки. */
 export interface SaleTimes { meet_ms: number; confirm_ms: number }

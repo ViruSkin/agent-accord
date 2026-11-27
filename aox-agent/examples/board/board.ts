@@ -2,7 +2,9 @@
 // нужно, котировки и соглашения ведёт его агент (шлюз). Покупатель — тоже человек со своим агентом.
 import { AoxError, meetingFromQr, verifyOffer, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, SCHEMA, LISTING, depositPlan, salePlan, DEFAULT_SALE, type Listing, type DealMode, type DepositQuoteTerms, type SaleQuoteTerms, type SaleTimes, type Money } from './profile.ts';
+import { PROFILE, SCHEMA, LISTING, salePlan, DEFAULT_SALE, type Listing, type DealMode, type SaleQuoteTerms, type SaleTimes, type Money } from './profile.ts';
+import { bondTerms, postBond, withdrawBond } from '../bond/bond.ts';
+import type { BondQuoteTerms } from '../bond/profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface Peer { did: Did; url: string }
@@ -18,32 +20,22 @@ export async function myListings(agent: Agent): Promise<Listing[]> {
 }
 
 /** Что площадка хочет за размещение: правила и залог (котировка площадки). */
-export async function boardTerms(agent: Agent, board: Peer, code: string): Promise<{ quote: Quote; terms: DepositQuoteTerms }> {
-  const quote = await agent.deals.requestQuote(board.did, board.url, { listing: code });
-  return { quote, terms: quote.terms as unknown as DepositQuoteTerms };
+export async function boardTerms(agent: Agent, board: Peer, code: string): Promise<{ quote: Quote; terms: BondQuoteTerms }> {
+  return bondTerms(agent, board, { listing: code });
 }
 
 /**
- * Разместить объявление: залог площадке (закрытая сделка: вернётся сам, когда снимешь объявление или кончится срок),
- * запись в свой журнал, регистрация у площадки — она заберёт журнал и по своим правилам примет или откажет.
- * publicUrl — адрес агента человека, по которому площадка забирает журнал, а покупатели просят котировку.
+ * Разместить объявление: залог площадке (bond/v0: вернётся сам, когда снимешь объявление или кончится срок; потерять —
+ * только по решению арбитра по жалобе), запись в свой журнал, регистрация у площадки — она заберёт журнал и по своим
+ * правилам примет или откажет. publicUrl — адрес агента человека, по которому площадка забирает журнал, а покупатели
+ * просят котировку.
  */
 export async function postListing(agent: Agent, board: Peer, l: Omit<Listing, 'deposit' | 'status' | 'until' | 'code'> & { code?: string }, o: { chain: ChainRef; publicUrl: string; maxDeposit?: number }): Promise<{ code: string; deposit: HashId; record: SignedRecord; accepted: boolean; errors: string[] }> {
-  await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const code = l.code ?? `l-${crypto.randomUUID().slice(0, 8)}`;
-  const { quote, terms: t } = await boardTerms(agent, board, code);
-  if (o.maxDeposit !== undefined && t.deposit.amount > o.maxDeposit) throw new Error(`залог ${t.deposit.amount / 100} выше согласия ${o.maxDeposit / 100}`);
-  const ref = `board-deposit:${quote.id}`;
-  const terms = { what: { deposit: { listing: code } }, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.deposit.currency, plan: depositPlan(t.listing_ms),
-    keys: { author: agent.dealKey(ref), board: t.deal_key }, pay_to: { author: agent.payTo(), board: t.pay_to } } } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { author: agent.did, board: board.did }, terms, quotes: [quote], urls: { [board.did]: board.url } });
-  if (!res.ok) throw new Error(`площадка не согласилась: ${res.refusals.map(x => x.reason).join('; ')}`);
-  agent.party!.bind(ref, res.id);
-  const f = await agent.deals.fund(res.id, [{ cap: t.deposit.amount, to: t.pay_to }]);
-  if (!f.ok) throw new Error(`залог не заблокирован: ${f.error}`);
-  const body: Listing = { ...l, code, deposit: res.id, status: 'active', until: new Date(Date.now() + t.listing_ms).toISOString() };
+  const b = await postBond(agent, board, { listing: code }, { chain: o.chain, ...(o.maxDeposit !== undefined ? { maxDeposit: o.maxDeposit } : {}) });
+  const body: Listing = { ...l, code, deposit: b.id, status: 'active', until: b.until };
   const r = await agent.publishTo(board.did, SCHEMA, LISTING, body as unknown as Json, { publicUrl: o.publicUrl, disclose: ['human', 'anchor_board'] });
-  return { code, deposit: res.id, ...r };
+  return { code, deposit: b.id, ...r };
 }
 
 /** Снять объявление: запись «закрыто» и возврат залога (факт автора withdrawn). */
@@ -51,8 +43,7 @@ export async function withdrawListing(agent: Agent, board: Peer, code: string): 
   const l = (await myListings(agent)).find(x => x.code === code);
   if (!l) throw new Error('нет такого объявления');
   if (l.status === 'active') await agent.publish(board.did, SCHEMA, LISTING, { ...l, status: 'closed' } as unknown as Json);
-  const r = await agent.deals.fact(l.deposit as HashId, 'withdrawn', {}, 'author');
-  if (!r.ok && !/закрыт/.test(r.error ?? '')) throw new Error(`залог не возвращён: ${r.error}`);
+  await withdrawBond(agent, l.deposit as HashId);
 }
 
 // ---------- продавец ----------

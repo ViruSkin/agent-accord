@@ -14,6 +14,8 @@ import { join } from 'node:path';
 import { SCHEMA, FACT, STORY, TRANSLATION, PERSON_DISCLOSE, anchorOf, type Fact, type Story, type Geo, type Translation } from './profile.ts';
 import { purchase, play, fieldsOf, type ChainRef } from '../media/media.ts';
 import { ACCESS_TYPE } from '../media/profile.ts';
+import { postBond, complain, type Bond } from '../bond/bond.ts';
+import type { Complaint } from '../bond/profile.ts';
 
 /** Что интересно человеку. near — место самой записи (on: 'record'). */
 export interface Interest { topics?: string[]; tags?: string[]; kind?: string; text?: string; lang?: string; since?: string; near?: Geo & { radius_m: number } }
@@ -214,6 +216,31 @@ export async function capturesOf(a: Agent, h: Hit, o: { radius_m?: number; windo
     return { ok: v.ok, errors: v.ok ? [] : v.errors, device: c.device, maker: typeof claims.maker === 'string' ? claims.maker : null, model: typeof claims.model === 'string' ? claims.model : null,
       taken_at: c.taken_at, distance_m, matches: v.ok && listed && inTime && distance_m !== null && distance_m <= rad };
   });
+}
+
+// ---------- залог очевидца и жалобы ----------
+
+const bondFile = (a: Agent) => join(a.dir, 'news-bonds.json');
+const bonds = (a: Agent): (Bond & { indexer: Did })[] => existsSync(bondFile(a)) ? JSON.parse(readFileSync(bondFile(a), 'utf8')) : [];
+/** Действующий залог очевидца у индексатора (срок не кончился). */
+export const activeBond = (a: Agent, indexer?: Did) => bonds(a).filter(b => (!indexer || b.indexer === indexer) && Date.parse(b.until) > Date.now()).at(-1) ?? null;
+/**
+ * Внести залог очевидца индексатору новостей: с ним лимит фактов выше. Залог вернётся сам в срок; потерять его можно,
+ * только если на факт пожаловались, индексатор открыл спор и арбитр решил, что факт ложный.
+ */
+export async function witnessBond(a: Agent, o: { chain: ChainRef; indexer?: Did; maxDeposit?: number }): Promise<Bond & { indexer: Did }> {
+  const ix = newsIndexers(a).find(i => !o.indexer || i.did === o.indexer);
+  if (!ix) throw new Error('нет подключённого индексатора новостей');
+  const b = await postBond(a, { did: ix.did, url: ix.url }, { witness: true }, { chain: o.chain, ...(o.maxDeposit !== undefined ? { maxDeposit: o.maxDeposit } : {}) });
+  const x = { ...b, indexer: ix.did };
+  writeFileSync(bondFile(a), JSON.stringify([...bonds(a), x], null, 2));
+  return x;
+}
+/** Пожаловаться индексатору новостей на запись (например, ложный факт очевидца). Спор открывает индексатор. */
+export async function complainNews(a: Agent, h: Hit, c: { text: string; evidence: string[] }): Promise<Complaint> {
+  const ix = newsIndexers(a).find(i => i.did === h.indexer) ?? newsIndexers(a)[0];
+  if (!ix) throw new Error('нет подключённого индексатора новостей');
+  return complain(a, { did: ix.did, url: ix.url }, { about: h.id, ...c });
 }
 
 // ---------- переводы ----------
