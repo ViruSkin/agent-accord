@@ -1,24 +1,29 @@
 // Пример: площадка объявлений (ADR 0018) — индексатор со своими правилами поверх схемы board. Объявления живут в
 // журналах авторов; площадка хранит копии и решает, что принять и что показать:
 //   — лимиты по якорю паспорта (сфера board): сколько угодно аккаунтов у одного человека — один якорь и один лимит;
-//   — залог за объявление: закрытая сделка «автор ↔ площадка», пока залог заблокирован — объявление видно;
+//   — залог за объявление (bond/v0): закрытая сделка «автор ↔ площадка ↔ арбитр», пока залог заблокирован — объявление
+//     видно; на объявление жалуются площадке, спор решает арбитр — проиграл автор, залог у площадки, объявление снято;
 //   — один якорь объекта (номер вещи) — одно действующее объявление у одного человека.
 // Площадка может работать внутри индексатора (как здесь) или отдельным узлом — правила те же.
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, ProviderDeals, type Did, type Json, type HashId, type DealBehavior, type MessageHandler } from 'aox-core';
+import type { Did, Json, MessageHandler } from 'aox-core';
 import { Indexer, type IndexerPolicy, type Participant, type StoredCopy } from '../../src/index.ts';
 import type { Party } from '../../../aox-chain/src/index.ts';
-import { PROFILE, LISTING, depositPlan, type Listing, type BoardRules, type DepositQuoteTerms } from '../../../aox-agent/examples/board/profile.ts';
+import { LISTING, type Listing, type BoardRules } from '../../../aox-agent/examples/board/profile.ts';
+import { BondDesk } from '../bond/bond-desk.ts';
 
 export interface BoardFile { name: string; rules: BoardRules }
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const HOUR = 3_600_000;
 
 export class Board {
-  readonly deals: ProviderDeals;
+  readonly bonds: BondDesk;
   constructor(readonly ix: Indexer, readonly party: Party, readonly rules: BoardRules, readonly o: { chains: Did[] }) {
-    this.deals = new ProviderDeals(join(ix.dir, 'board-deals'), ix.keys, this.behavior(), () => this.party);
+    this.bonds = new BondDesk(ix, party, { deposit: rules.deposit, term_ms: rules.listing_ms, arbiter_fee_max: rules.arbiter_fee_max }, {
+      chains: o.chains, name: 'board-bond', rules: rules as unknown as Json,
+      what: w => typeof (w as { listing?: unknown } | null)?.listing === 'string' && (w as { listing: string }).listing ? null : 'what: { listing: код объявления }',
+      bondOf: about => { for (const p of ix.participants()) { const c = ix.copies(p.did).find(x => x.id === about); if (c?.record.type === LISTING) return (c.record.body as unknown as Listing).deposit; } return null; },
+    });
   }
 
   /** Кто стоит за аккаунтом: якорь человека в сфере board или организация (её паспорт — одна организация). */
@@ -28,26 +33,9 @@ export class Board {
     return null;
   }
 
-  /** Залог по объявлению сейчас: наша сделка с этим автором, строка заблокирована и не меньше правил. */
-  depositOk(id: string, author: Did): boolean {
-    const d = this.deals.deal(id as HashId);
-    if (!d || d.status !== 'concluded' || d.agreement.offer.roles.author !== author) return false;
-    const v = this.party.deal(id);
-    const line = v?.lines.find(l => l?.payout === 0 && l.opening);
-    return !!v && !v.closed && line?.state === 'locked' && (line.opening!.cap >= this.rules.deposit.amount) && line.opening!.currency === this.rules.deposit.currency;
-  }
-  /** Подождать, пока сеть покажет залог (автор публикует объявление сразу после блокировки): по событию, не опросом. */
-  private waitDeposit(id: string, author: Did, ms = 10_000): Promise<boolean> {
-    if (this.depositOk(id, author)) return Promise.resolve(true);
-    return new Promise(res => {
-      const t = setTimeout(() => { off(); res(this.depositOk(id, author)); }, ms);
-      const off = this.party.on(e => { if (e.escrow === id && this.depositOk(id, author)) { clearTimeout(t); off(); res(true); } });
-    });
-  }
-
   private live(p: Participant, c: StoredCopy): boolean {
     const l = c.record.body as unknown as Listing;
-    return l.status === 'active' && Date.parse(l.until) > Date.now() && this.depositOk(l.deposit, p.did);
+    return l.status === 'active' && Date.parse(l.until) > Date.now() && this.bonds.ok(l.deposit, p.did);
   }
   /** Действующие объявления всех аккаунтов с этим якорем. */
   private liveByAnchor(anchor: string): { p: Participant; l: Listing }[] {
@@ -72,7 +60,7 @@ export class Board {
         if (l.status === 'closed') return [];                                    // снять объявление можно всегда
         const anchor = this.anchorOf(p);
         if (!anchor) return ['нужен паспорт человека с якорем площадки (anchor_board) или паспорт организации'];
-        if (!(await this.waitDeposit(l.deposit, p.did))) return [`нет залога ${this.rules.deposit.amount / 100} ${this.rules.deposit.currency} по сделке с площадкой`];
+        if (!(await this.bonds.wait(l.deposit, p.did))) return [`нет залога ${this.rules.deposit.amount / 100} ${this.rules.deposit.currency} по сделке с площадкой`];
         const mine = this.liveByAnchor(anchor).filter(x => !(x.p.did === p.did && x.l.code === l.code));
         const isNew = !this.ix.current(p.did).some(c => c.record.type === LISTING && (c.record.body as unknown as Listing).code === l.code);
         if (isNew && mine.length >= this.rules.max_active) return [`не больше ${this.rules.max_active} действующих объявлений на человека`];
@@ -85,25 +73,7 @@ export class Board {
     };
   }
 
-  /** Залог за объявление: котировка с правилами площадки и согласие только на её же план. */
-  behavior(): DealBehavior<unknown> {
-    return {
-      quote: async env => {
-        const code = (env.body as { listing?: unknown } | null)?.listing;
-        if (typeof code !== 'string' || !code) throw new AoxError('bad_request', 'listing: код объявления');
-        const terms: DepositQuoteTerms = { deposit: this.rules.deposit, listing_ms: this.rules.listing_ms, deal_key: this.party.dealKey(`deposit:${env.id}`).did, pay_to: this.party.address, rules: this.rules };
-        return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
-      },
-      accept: async (offer, { roles, myQuotes }) => {
-        if (!same(roles, ['board']) || myQuotes.length !== 1 || offer.roles.author !== offer.author) throw new AoxError('forbidden', 'нужна наша котировка; автор — тот, кто предлагает');
-        const t = myQuotes[0]!.terms as unknown as DepositQuoteTerms;
-        const p = (offer.terms as { payment?: { mode?: string; chain?: Did; currency?: string; plan?: unknown; keys?: Record<string, string>; pay_to?: Record<string, unknown> } }).payment;
-        if (p?.mode !== 'chain-escrow' || !this.o.chains.includes(p.chain as Did) || p.currency !== t.deposit.currency) throw new AoxError('forbidden', 'залог — через доверенную сеть, в валюте площадки');
-        if (!same(p.plan, depositPlan(t.listing_ms)) || p.keys?.board !== t.deal_key || !same(p.pay_to?.board, t.pay_to)) throw new AoxError('forbidden', 'план, ключ или адрес площадки не наши');
-      },
-    };
-  }
-  handlers(): Record<string, MessageHandler> { return this.deals.handlers(); }
+  handlers(): Record<string, MessageHandler> { return this.bonds.handlers(); }
 }
 
 if (import.meta.main) {

@@ -7,13 +7,18 @@
 //   — человек без паспорта организации — очевидец: сообщает факты (с местом и хотя бы одним доказательством, не больше
 //     witness_facts_per_hour новых в час на якорь) и переводы; материалы и карточки источника — у организаций;
 //   — свидетельство съёмки в факте (captures) должно проверяться: подпись устройства, паспорт устройства от
-//     аккредитованного верификатора; снимок — среди evidence. Поддельное не принимается ни от кого.
+//     аккредитованного верификатора; снимок — среди evidence. Поддельное не принимается ни от кого;
+//   — залог очевидца по выбору (bond/v0): с залогом лимит фактов выше; на факт жалуются индексатору, спор решает
+//     арбитр — неправ очевидец, залог у индексатора, его факты под этим залогом больше не показываются.
 // Чему верить и что показывать, решает агент человека; индексатор только не пускает мусор и накрутку.
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RESPONSES_SCHEMA, RT_COMMENT, RT_REACTION, RT_CHECK, parseCaptureToken, verifyCapture, type SchemaBody, type RecordId, type Did } from 'aox-core';
+import { RESPONSES_SCHEMA, RT_COMMENT, RT_REACTION, RT_CHECK, parseCaptureToken, verifyCapture, type SchemaBody, type RecordId, type Did, type Json } from 'aox-core';
 import { Indexer, type IndexerConfig, type IndexerPolicy, type Participant, type StoredCopy } from '../../src/index.ts';
 import { anchorOf, FACT, STORY, SOURCE, type Fact, type NewsRules } from '../../../aox-agent/examples/news/profile.ts';
+import type { Party } from '../../../aox-chain/src/index.ts';
+import type { MessageHandler } from 'aox-core';
+import { BondDesk } from '../bond/bond-desk.ts';
 
 export interface NewsFile { name: string; rules: NewsRules }
 const HOUR = 3_600_000;
@@ -25,7 +30,17 @@ export const initNewsIndexer = (dir: string, config: Partial<IndexerConfig>) =>
   Indexer.init(dir, newsSchemas(), { require_credential: ['person', 'organization'], required_claims: [], ...config });
 
 export class NewsDesk {
-  constructor(readonly ix: Indexer, readonly rules: NewsRules) {}
+  /** Залоги очевидцев — если в правилах есть witness_bond и индексатор подключён к сети. */
+  readonly bonds: BondDesk | null = null;
+  constructor(readonly ix: Indexer, readonly rules: NewsRules, o: { party?: Party; chains?: Did[] } = {}) {
+    const wb = rules.witness_bond;
+    if (wb && o.party) this.bonds = new BondDesk(ix, o.party, { deposit: wb.deposit, term_ms: wb.term_ms, arbiter_fee_max: wb.arbiter_fee_max }, {
+      chains: o.chains ?? [], name: 'news-bond', rules: wb as unknown as Json,
+      what: w => (w as { witness?: unknown } | null)?.witness === true ? null : 'what: { witness: true }',
+      bondOf: about => { const c = this.find(about as RecordId); return c?.record.type === FACT ? (c.record.body as unknown as Fact).bond ?? null : null; },
+    });
+  }
+  handlers(): Record<string, MessageHandler> { return this.bonds?.handlers() ?? {}; }
 
   private find(id: RecordId): StoredCopy | null {
     for (const p of this.ix.participants()) { const c = this.ix.copies(p.did).find(x => x.id === id); if (c) return c; }
@@ -51,7 +66,7 @@ export class NewsDesk {
     return readFileSync(this.witnessFile(), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x) as { anchor: string; at: number }).filter(x => x.anchor === anchor && x.at > since).length;
   }
   /** Очевидец: человек сообщает факт с места. */
-  private witness(p: Participant, r: { type: string; body: unknown }): string[] {
+  private async witness(p: Participant, r: { type: string; body: unknown }): Promise<string[]> {
     if (r.type === STORY || r.type === SOURCE) return ['материалы и карточку источника публикуют организации; человек сообщает факты как очевидец'];
     if (r.type !== FACT) return [];
     const f = r.body as Fact;
@@ -60,7 +75,12 @@ export class NewsDesk {
     if (!f.zone || !f.evidence?.length) return ['очевидец сообщает факт с местом (zone) и хотя бы одним доказательством (evidence)'];
     const isNew = !this.ix.current(p.did).some(c => c.record.type === FACT && (c.record.body as unknown as Fact).code === f.code);
     if (!isNew || f.status === 'withdrawn') return [];
-    if (this.recentWitness(anchor) >= this.rules.witness_facts_per_hour) return [`не больше ${this.rules.witness_facts_per_hour} новых фактов в час от очевидца`];
+    let limit = this.rules.witness_facts_per_hour;
+    if (f.bond) {
+      if (!this.bonds || !(await this.bonds.wait(f.bond, p.did))) return ['залог очевидца не найден: нет действующей сделки залога с этим индексатором'];
+      limit = this.rules.witness_bond!.facts_per_hour;
+    }
+    if (this.recentWitness(anchor) >= limit) return [`не больше ${limit} новых фактов в час от очевидца${f.bond ? ' с залогом' : ''}`];
     appendFileSync(this.witnessFile(), JSON.stringify({ anchor, at: Date.now() }) + '\n');
     return [];
   }
@@ -83,6 +103,8 @@ export class NewsDesk {
 
   policy(): IndexerPolicy {
     return {
+      // факты под залогом, который очевидец потерял по решению арбитра, не показываются
+      visible: (_p, c) => !(c.record.type === FACT && (c.record.body as unknown as Fact).bond && this.bonds?.isForfeited((c.record.body as unknown as Fact).bond!)),
       admit: async (p, r) => {
         const bad = await this.captures(r);
         if (bad.length) return bad;
@@ -113,11 +135,19 @@ export class NewsDesk {
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { startServer } = await import('../../src/index.ts');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' } } });
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, file: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' } } });
   if (!o.data) { console.error('нужен --data <папка индексатора> [--file news.json]'); process.exit(2); }
   const f = JSON.parse(readFileSync(o.file ?? new URL('./news.json', import.meta.url).pathname, 'utf8')) as NewsFile;
   const ix = await Indexer.open(o.data);
-  ix.usePolicy(new NewsDesk(ix, f.rules).policy());
-  const s = await startServer(ix, Number(o.port ?? 7370), o.host ?? '127.0.0.1');
+  // залог очевидцев — только с сетью: --chain <did>=<url> --chain-id <имя>
+  let party: Party | undefined, chains: Did[] = [];
+  if (o.chain?.includes('=') && o['chain-id']) {
+    const { Party: P } = await import('../../../aox-chain/src/index.ts');
+    party = await P.open({ dir: join(o.data, 'chain'), keys: ix.keys, url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
+    chains = [o.chain.slice(0, o.chain.indexOf('=')) as Did];
+  }
+  const desk = new NewsDesk(ix, f.rules, { ...(party ? { party } : {}), chains });
+  ix.usePolicy(desk.policy());
+  const s = await startServer(ix, Number(o.port ?? 7370), o.host ?? '127.0.0.1', { extra: desk.handlers() });
   console.log(`${f.name} (${ix.did}) слушает http://${s.hostname}:${s.port}`);
 }
