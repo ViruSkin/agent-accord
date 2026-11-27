@@ -4,7 +4,7 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { recordId, RESPONSES_SCHEMA_NAME, RT_CHECK, fileHash, signCapture, captureToken, type Json, type RecordId, type SignedRecord } from '../../aox-core/src/index.ts';
-import { followSource, searchNews, watchNews, groupEvents, history, respond, discussion, reportFact, translations, readStory, setBudget, budget, capturesOf, NeedsConsent } from '../../aox-agent/examples/news/news.ts';
+import { followSource, searchNews, watchNews, groupEvents, history, respond, discussion, reportFact, translations, readStory, setBudget, budget, capturesOf, witnessBond, activeBond, complainNews, NeedsConsent } from '../../aox-agent/examples/news/news.ts';
 import { FACT, STORY } from '../../aox-agent/examples/news/profile.ts';
 import type { Hit } from '../../aox-agent/src/index.ts';
 import { HitBook } from '../../aox-gateway/src/tools.ts';
@@ -288,5 +288,30 @@ describe('новости', () => {
     expect(C.room.embargoed()).toEqual([]);
     const tr = await translations(r.gw.agent, recordId(lifted.record) as RecordId, 'en');
     expect(tr.map(x => [x.t.text, x.hit.claims.legal_name])).toEqual([['Water quality report: normal', 'Агрегатор «Обзор»']]);
+  });
+
+  test('залог очевидца: с ним лимит выше; ложный факт — жалоба, спор у арбитра, залог индексатору, факты под залогом скрыты', async () => {
+    const v = await w.reader('Степан', 'N-1600', 100_000);
+    const start = w.bal(v.gw.agent.party);
+    const b = await witnessBond(v.gw.agent, { chain: w.chain });
+    expect(w.bal(v.gw.agent.party)).toBe(start - 50_000);
+    expect(activeBond(v.gw.agent)?.id).toBe(b.id);
+    const rep = (n: number) => reportFact(v.gw.agent, { code: `w-flood-${n}`, what: `Подтопило улицу, снимок ${n}`, kind: 'city.flood', topics: ['floods'], zone: NEAR, evidence: [`photo-${n}`], bond: b.id }, { publicUrl: v.url });
+    for (const n of [1, 2, 3]) expect((await rep(n)).accepted).toBe(true);          // без залога лимит — 2 в час
+    const fake = await reportFact(v.gw.agent, { code: 'w-flood-x', what: 'Чужой залог', kind: 'city.flood', topics: ['floods'], zone: NEAR, evidence: ['p'], bond: 'sha256:' + '1'.repeat(64) }, { publicUrl: v.url });
+    expect(fake.errors.join(' ')).toMatch(/залог очевидца не найден/);
+
+    const r = await w.reader('Нина', 'N-1700');
+    const hit = byCode(await searchNews(r.gw.agent, { topics: ['floods'] }), 'w-flood-3')!;
+    const c = await complainNews(r.gw.agent, hit, { text: 'На этом месте сухо, снимок прошлогодний', evidence: ['https://example.org/webcam'] });
+    expect(c.bond).toBe(b.id);
+    await w.desk.bonds!.dispute(c.id, 'Жалоба читателя: факт ложный');
+    const did = w.desk.bonds!.deals.deal(b.id)!.agreement.offer.roles.arbiter!;
+    const arb = w.arbiters.find(x => x.a.did === did)!;
+    const ruled = new Promise<{ forfeited: boolean }>(res => { const off = w.desk.bonds!.onRuling(x => { off(); res(x); }); });
+    await arb.a.rule(b.id, { amounts: { host: 50_000 }, forfeit: ['author'], reason: 'снимок с другого года, на месте сухо' });
+    expect((await ruled).forfeited).toBe(true);
+    expect((await searchNews(r.gw.agent, { topics: ['floods'] })).filter(h => (h.record.body as { bond?: string }).bond === b.id)).toEqual([]);
+    expect(w.bal(v.gw.agent.party)).toBe(start - 50_000);                          // залог не вернулся
   });
 });

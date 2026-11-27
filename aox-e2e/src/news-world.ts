@@ -14,6 +14,7 @@ import type { Node } from '../../aox-node/src/index.ts';
 import { Newsroom, NEWSROOM_DISCLOSE } from '../../aox-node/examples/news/newsroom.ts';
 import { MediaService } from '../../aox-node/examples/media/media-service.ts';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
+import { Party } from '../../aox-chain/src/index.ts';
 import { newsSphere, stopNews } from '../../aox-gateway/examples/news/news.ts';
 import { startWorld, REPO, CUR, type World } from './world.ts';
 
@@ -30,7 +31,7 @@ export interface Source { node: Node; url: string; room: Newsroom }
 /** Камера (телефон) человека: свой ключ и паспорт устройства от производителя. */
 export interface Camera { keys: KeyPair; passport: { credential: Credential; disclosures: Disclosure[] } }
 export interface NewsWorld extends World {
-  news: Indexer; newsUrl: string;
+  news: Indexer; newsUrl: string; desk: NewsDesk;
   /** Редакция: узел организации с паспортом, зарегистрирован у индексатора новостей. Тот же номер — та же организация. */
   /** paid — редакция продаёт платные материалы (покупка навсегда, ADR 0017). */
   source(name: string, legalName: string, regNumber: string, o?: { paid?: boolean }): Promise<Source>;
@@ -75,8 +76,11 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
   const file = JSON.parse(readFileSync(join(REPO('aox-indexer'), 'examples/news/news.json'), 'utf8')) as NewsFile;
   o.tune?.(file);
   const ix = await initNewsIndexer(d('news'), { accreditors: { [w.accreditor.did]: w.accreditorUrl }, chains: w.trustedChains });
-  ix.usePolicy(new NewsDesk(ix, file.rules).policy());
-  const is = await ixServe(ix, 0, '127.0.0.1'); stops.push(is);
+  const party = await Party.open({ dir: d('news/chain'), keys: ix.keys, url: w.chain.url, chain: w.chain.chain });
+  await w.mint(party.address, 100_000); await party.wallet.waitBalance(CUR, 100_000);   // индексатору — на плату арбитру, если откроет спор
+  const desk = new NewsDesk(ix, file.rules, { party, chains: [w.chain.did] });
+  ix.usePolicy(desk.policy());
+  const is = await ixServe(ix, 0, '127.0.0.1', { extra: desk.handlers() }); stops.push(is);
   const stop = w.stop;
 
   const accepted = async (node: Node, rec: Promise<SignedRecord>): Promise<SignedRecord> => {
@@ -93,7 +97,7 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
   };
 
   return Object.assign(w, {
-    news: ix, newsUrl: url(is), accepted, maker, camera,
+    news: ix, newsUrl: url(is), desk, accepted, maker, camera,
     async source(name: string, legalName: string, regNumber: string, so: { paid?: boolean } = {}) {
       const claims = { legal_name: legalName, registration_number: regNumber, address: 'г. Пример' };
       let shop: MediaService | undefined;
@@ -123,7 +127,7 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
       readers.push(p);
       return p;
     },
-    stop: () => { for (const s of sources) s.room.stop(); for (const p of readers) { stopNews(p.gw); p.srv.stop(true); p.gw.agent.nodes.stop(); p.gw.agent.close(); } for (const s of stops) s.stop(true); stop(); },
+    stop: () => { for (const s of sources) s.room.stop(); for (const p of readers) { stopNews(p.gw); p.srv.stop(true); p.gw.agent.nodes.stop(); p.gw.agent.close(); } party.close(); for (const s of stops) s.stop(true); stop(); },
   }) as NewsWorld;
 }
 export type { Did };

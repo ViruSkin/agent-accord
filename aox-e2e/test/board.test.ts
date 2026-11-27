@@ -4,6 +4,7 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import type { HashId, Json } from '../../aox-core/src/index.ts';
+import { complain, bondEvidence } from '../../aox-agent/examples/bond/bond.ts';
 import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales } from '../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING } from '../../aox-agent/examples/board/profile.ts';
 import { HitBook } from '../../aox-gateway/src/tools.ts';
@@ -121,5 +122,31 @@ describe('доска объявлений', () => {
     await sel.gw.agent.party!.wallet.waitUntil(() => w.bal(sel.gw.agent.party) === s0 + 90_000);
     await s.confirm((await s.run('board_withdraw', { code: posted.code })).confirmation);
     expect((await b.run('board_search', { text: 'палатка' })).items).toHaveLength(0);
+  });
+
+  test('жалоба на объявление: спор открывает площадка своим залогом за арбитра; неправ автор — залог площадке и объявления нет, прав — залог ему', async () => {
+    const liar = await w.person('Олег-К', 'D-1100', 100_000), honest = await w.person('Ирина', 'D-1200', 100_000), buyer = await w.person('Павел', 'D-1300', 0);
+    const fake = await post(liar, 'Квадрокоптер почти даром');
+    const fair = await post(honest, 'Байдарка туристическая');
+    expect([fake.accepted, fair.accepted]).toEqual([true, true]);
+    const hostBefore = w.bal(w.board.party), liarAfterPost = w.bal(liar.gw.agent.party), honestAfterPost = w.bal(honest.gw.agent.party);
+    const idOf = async (text: string) => (await visible(buyer, text))[0]!.id;
+    const c1 = await complain(buyer.gw.agent, w.boardRef, { about: await idOf('квадрокоптер'), text: 'Просит предоплату на карту, квадрокоптера нет', evidence: ['https://example.org/chat-1'] });
+    const c2 = await complain(buyer.gw.agent, w.boardRef, { about: await idOf('байдарка'), text: 'Мне не понравилась цена', evidence: ['https://example.org/chat-2'] });
+    expect([c1.bond, c2.bond]).toEqual([fake.deposit, fair.deposit]);
+    const arbiterOf = (id: string) => { const did = w.board.bonds.deals.deal(id as HashId)!.agreement.offer.roles.arbiter!; return w.arbiters.find(x => x.a.did === did)!; };
+    for (const [c, why] of [[c1, 'Объявление-приманка'], [c2, 'Покупатель недоволен ценой']] as const) await w.board.bonds.dispute(c.id, why);
+    const a1 = arbiterOf(fake.deposit);
+    const ev = await bondEvidence(liar.gw.agent, { did: a1.a.did, url: a1.url }, fake.deposit, 'Квадрокоптер есть, просто дешёвый');
+    expect(ev.evidence.map(e => e.text)).toContain('Квадрокоптер есть, просто дешёвый');
+    const ruled = new Promise<void>(res => { let n = 0; const off = w.board.bonds.onRuling(() => { if (++n === 2) { off(); res(); } }); });
+    await a1.a.rule(fake.deposit, { amounts: { host: 1000 }, forfeit: ['author'], reason: 'вещи нет, просил предоплату вне сделки' });
+    await arbiterOf(fair.deposit).a.rule(fair.deposit, { amounts: { host: 0 }, forfeit: ['host'], reason: 'цена — не нарушение' });
+    await ruled;
+    expect(w.board.bonds.complaints().filter(c => [c1.id, c2.id].includes(c.id)).map(c => c.status).sort()).toEqual(['rejected', 'upheld']);
+    expect(await visible(buyer, 'квадрокоптер')).toHaveLength(0);
+    await honest.gw.agent.party!.wallet.waitUntil(() => w.bal(honest.gw.agent.party) === honestAfterPost + 1000);   // прав — залог вернулся
+    await w.board.party.wallet.waitUntil(() => w.bal(w.board.party) !== hostBefore);
+    expect(w.bal(liar.gw.agent.party)).toBe(liarAfterPost);                       // неправ — залог не вернулся
   });
 });

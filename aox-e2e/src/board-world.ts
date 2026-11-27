@@ -41,6 +41,7 @@ export async function startBoardWorld(o: { dir: string; tune?: (f: BoardFile) =>
   const ix = await Indexer.init(d('board'), [schema as never], { accreditors: { [w.accreditor.did]: w.accreditorUrl }, require_credential: ['person', 'organization'], required_claims: [], chains: w.trustedChains });
   const party = await Party.open({ dir: d('board/chain'), keys: ix.keys, url: w.chain.url, chain: w.chain.chain });
   const board = new Board(ix, party, file.rules, { chains: [w.chain.did] });
+  await w.mint(party.address, 100_000); await party.wallet.waitBalance(CUR, 100_000);   // площадке — на плату арбитру, если откроет спор
   ix.usePolicy(board.policy());
   const is = await ixServe(ix, 0, '127.0.0.1', { extra: board.handlers() }); stops.push(is);
   const stop = w.stop;
@@ -48,6 +49,7 @@ export async function startBoardWorld(o: { dir: string; tune?: (f: BoardFile) =>
     board, boardUrl: url(is), boardRef: { did: ix.did, url: url(is) },
     async person(name: string, docNumber: string, funds: number) {
       const gw = await Gateway.init(d(`person-${name}`));
+      gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);             // кому доверять: арбитров залога человек берёт у своих аккредиторов
       await gw.agent.applyCredential(idRegistry.did, url(rs), { name, document: { country: 'RU', number: docNumber } });
       await gw.agent.awaitCredential();
       await gw.agent.addIndexer(ix.did, url(is));
