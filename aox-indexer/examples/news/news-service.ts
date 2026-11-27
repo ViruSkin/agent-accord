@@ -5,11 +5,13 @@
 //   — реакция и проверка: одна от человека на запись, сколько бы аккаунтов у него ни было (свою можно заменить);
 //   — реакции — из словаря индексатора;
 //   — человек без паспорта организации — очевидец: сообщает факты (с местом и хотя бы одним доказательством, не больше
-//     witness_facts_per_hour новых в час на якорь) и переводы; материалы и карточки источника — у организаций.
+//     witness_facts_per_hour новых в час на якорь) и переводы; материалы и карточки источника — у организаций;
+//   — свидетельство съёмки в факте (captures) должно проверяться: подпись устройства, паспорт устройства от
+//     аккредитованного верификатора; снимок — среди evidence. Поддельное не принимается ни от кого.
 // Чему верить и что показывать, решает агент человека; индексатор только не пускает мусор и накрутку.
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RESPONSES_SCHEMA, RT_COMMENT, RT_REACTION, RT_CHECK, type SchemaBody, type RecordId, type Did } from 'aox-core';
+import { RESPONSES_SCHEMA, RT_COMMENT, RT_REACTION, RT_CHECK, parseCaptureToken, verifyCapture, type SchemaBody, type RecordId, type Did } from 'aox-core';
 import { Indexer, type IndexerConfig, type IndexerPolicy, type Participant, type StoredCopy } from '../../src/index.ts';
 import { anchorOf, FACT, STORY, SOURCE, type Fact, type NewsRules } from '../../../aox-agent/examples/news/profile.ts';
 
@@ -63,9 +65,27 @@ export class NewsDesk {
     return [];
   }
 
+  /** Свидетельства съёмки факта: каждое проверяется, снятый файл — среди доказательств. */
+  private async captures(r: { type: string; body: unknown }): Promise<string[]> {
+    if (r.type !== FACT) return [];
+    const f = r.body as Fact;
+    if (!f.captures?.length) return [];
+    const view = await this.ix.trustView();
+    for (const t of f.captures) {
+      const c = parseCaptureToken(t);
+      if (!c) return ['captures: не свидетельство съёмки'];
+      const v = verifyCapture(c, view);
+      if (!v.ok) return [`свидетельство съёмки не проверяется: ${v.errors.join('; ')}`];
+      if (!(f.evidence ?? []).includes(c.hash)) return ['снимок из свидетельства съёмки должен быть среди evidence'];
+    }
+    return [];
+  }
+
   policy(): IndexerPolicy {
     return {
-      admit: (p, r) => {
+      admit: async (p, r) => {
+        const bad = await this.captures(r);
+        if (bad.length) return bad;
         if (p.credential?.kind === 'person' && ![RT_COMMENT, RT_REACTION, RT_CHECK].includes(r.type)) return this.witness(p, r);
         if (![RT_COMMENT, RT_REACTION, RT_CHECK].includes(r.type)) return [];
         const b = r.body as { about: RecordId; about_author: Did; parent?: RecordId; value?: string };
