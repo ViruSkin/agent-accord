@@ -28,3 +28,4 @@ export * from './meeting.ts';
 export * from './provider.ts';
 export * from './response.ts';
 export * from './capture.ts';
+export * from './audit.ts';
