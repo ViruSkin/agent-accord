@@ -27,6 +27,7 @@
 | 08 | [Профили сфер](spec/08-domain-profiles.md) | набросок |
 | 09 | [Верификация и аккредитация](spec/09-verification.md) | v0 |
 | 10 | [Сообщения и конверт](spec/10-envelope.md) | v0 |
+| 11 | [Аудит по ордеру](spec/11-audit.md) | v0 |
 
 - `schemas/` — машиночитаемые схемы ядра
 - `spec/domains/` — профили сфер; первая — [commerce](spec/domains/commerce/README.md)
