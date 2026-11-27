@@ -166,7 +166,7 @@ export function schemaErrors(s: unknown): string[] {
     for (const [k, v] of Object.entries(spec.fields)) { if (!NAME_RE.test(k)) out.push(`${p}.fields.${k}: имя [a-z_][a-z0-9_]*`); fieldSpecErrors(v, `${p}.${k}`, out); }
     if (spec.key !== undefined) {
       const kf = (spec.fields as Record<string, FieldSpec>)[spec.key as string];
-      if (!kf || kf.type !== 'string' || !kf.required) out.push(`${p}.key: должно указывать на обязательное поле string`);
+      if (!kf || !['string', 'ref', 'did'].includes(kf.type) || !kf.required) out.push(`${p}.key: должно указывать на обязательное поле string, ref или did`);
     }
     if (spec.variants !== undefined) {
       const vr = spec.variants as Record<string, unknown>;

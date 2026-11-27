@@ -26,8 +26,11 @@ export interface SearchQuery {
   filters?: Filter[];
   /** Все слова должны встретиться в полях с search: true. */
   text?: string;
-  /** Зона поиска: у автора должна быть запись с geo-полем (filter: true) в пределах радиуса — сама найденная или другая (например, точка магазина). */
-  near?: { lat_e6: number; lon_e6: number; radius_m: number };
+  /**
+   * Зона поиска. По умолчанию (on: 'author') у автора должна быть запись с geo-полем (filter: true) в пределах радиуса —
+   * сама найденная или другая (например, точка магазина). on: 'record' — место самой найденной записи (событие, факт).
+   */
+  near?: { lat_e6: number; lon_e6: number; radius_m: number; on?: 'author' | 'record' };
   /** object — по объекту (позиции), variant — по каждому подходящему варианту. */
   group?: 'object' | 'variant';
   offset?: number;
@@ -99,6 +102,8 @@ export function queryErrors(schema: SchemaBody, q: unknown): string[] {
   if (q.near !== undefined) {
     const n = q.near as Record<string, unknown>;
     if (!isObj(n) || !Number.isSafeInteger(n.lat_e6) || !Number.isSafeInteger(n.lon_e6) || !Number.isSafeInteger(n.radius_m) || (n.radius_m as number) <= 0) e.push('near: { lat_e6, lon_e6, radius_m }');
+    else if (n.on !== undefined && n.on !== 'author' && n.on !== 'record') e.push("near.on: 'author' | 'record'");
+    else if (Object.keys(n).some(k => !['lat_e6', 'lon_e6', 'radius_m', 'on'].includes(k))) e.push('near: лишнее поле');
   }
   if (q.group !== undefined && q.group !== 'object' && q.group !== 'variant') e.push('group: object | variant');
   if (q.offset !== undefined && (!Number.isSafeInteger(q.offset) || (q.offset as number) < 0)) e.push('offset: целое ≥ 0');
@@ -206,6 +211,14 @@ export function authorDistance(schema: SchemaBody, q: SearchQuery, authorRecords
   return ds.length ? Math.min(...ds) : null;
 }
 
+/** Расстояние для найденной записи: по месту самой записи (near.on = 'record') или по записям автора. */
+export function hitDistance(schema: SchemaBody, q: SearchQuery, rec: SignedRecord, authorRecords: SignedRecord[]): number | null {
+  if (!q.near) return null;
+  return authorDistance(schema, q, q.near.on === 'record' ? [rec] : authorRecords);
+}
+/** Проходит ли найденная запись зону поиска. Без зоны — да. */
+export const inZone = (q: SearchQuery, d: number | null): boolean => !q.near || (d !== null && d <= q.near.radius_m);
+
 // ---------- подписанный ответ ----------
 
 export interface SearchItem { id: RecordId; author: Did; variants: number[]; distance_m: number | null }
@@ -288,10 +301,34 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
     if (it.variants.some(i => !m.variants.includes(i))) { errors.push(`${it.id}: варианты не подходят под запрос`); continue; }
     const context = (byAuthor.get(rec.author) ?? []).filter(x => recordId(x) !== it.id && x.type !== expected.query.type);
     if (expected.query.near) {
-      const d = authorDistance(expected.schema, expected.query, [rec, ...context]);
-      if (d === null || d > expected.query.near.radius_m) { errors.push(`${it.id}: автор вне зоны поиска`); continue; }
+      const d = hitDistance(expected.schema, expected.query, rec, [rec, ...context]);
+      if (!inZone(expected.query, d)) { errors.push(`${it.id}: вне зоны поиска`); continue; }
     }
     hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null });
   }
   return errors.length ? { ok: false, errors } : { ok: true, response: r, hits };
+}
+
+// ---------- подписка на запрос ----------
+
+/** Поток: новые записи под запрос — в момент приёма индексатором. Тело открытия — SearchQuery. spec: 03 §Подписка на запрос */
+export const MT_INDEXER_QUERY_WATCH = 'indexer.query.watch';
+/** Событие потока: запись под запрос и то, что индексатор знает об авторе. Запись подписана автором — агент проверяет её сам. */
+export const MT_INDEXER_QUERY_MATCH = 'indexer.query.match';
+/** Первое событие потока: подписка принята (запрос проверен), дальше — только новые записи. */
+export const MT_INDEXER_QUERY_WATCHING = 'indexer.query.watching';
+export interface QueryMatchBody { query_hash: HashId; record: SignedRecord; context: SignedRecord[]; author: { claims: Record<string, Json>; url: string | null } }
+
+/** Проверка события подписки агентом: подпись записи и что она действительно под запрос (с зоной). */
+export function verifyQueryMatch(body: unknown, expected: { query: SearchQuery; schema: SchemaBody }): { ok: true; hit: VerifiedHit } | { ok: false; errors: string[] } {
+  const b = body as QueryMatchBody;
+  if (!isObj(b) || !isObj(b.record) || !Array.isArray(b.context) || !isObj(b.author)) return { ok: false, errors: ['ожидается { query_hash, record, context, author }'] };
+  if (b.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['событие не по этому запросу'] };
+  const v = verifyRecord(b.record);
+  if (!v.ok) return { ok: false, errors: v.errors };
+  const context = b.context.filter(r => verifyRecord(r).ok && r.author === b.record.author && r.schema === expected.query.schema);
+  if (!matchRecord(expected.schema, expected.query, b.record)) return { ok: false, errors: ['запись не подходит под запрос'] };
+  const d = hitDistance(expected.schema, expected.query, b.record, [b.record, ...context]);
+  if (!inZone(expected.query, d)) return { ok: false, errors: ['запись вне зоны'] };
+  return { ok: true, hit: { author: b.record.author, record: b.record, id: v.id, variants: [], distance_m: d, context, claims: (b.author.claims ?? {}) as Record<string, Json>, url: typeof b.author.url === 'string' ? b.author.url : null } };
 }
