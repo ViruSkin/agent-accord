@@ -80,7 +80,9 @@ SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый за�
   шлюз сам пересчитывает суммы, неверный акт не подпишет; подписывает человек — код на его странице), `rental_report`
   (`cancel`, `disputed`).
 - **Доска объявлений** — [examples/board](examples/board/board.ts), включается `serve --board`: `board_post`,
-  `board_search` (один объект — одна карточка), `board_buy`, `board_hand_over`, `board_withdraw`, `board_mine`,
+  `board_search` (один объект — одна карточка), `board_offer` (своя цена: ИИ продавца отвечает сам — согласен, встречная
+  или последняя; `board_buy` покупает по последнему ответу), `board_haggle` (порог торга продавца, покупатели его не
+  видят; о каждом предложении — событие `board.offer`), `board_buy`, `board_hand_over`, `board_withdraw`, `board_mine`,
   `board_complain` (жалоба площадке: спор у арбитра, неправ автор — его залог площадке), `board_dispute` (спор
   покупателя в безопасной сделке — к арбитру сделки), `board_evidence` (объяснения арбитру; у продавца — событие
   `board.disputed`).
