@@ -9,7 +9,11 @@ import {
   MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, type Did, type Json, type RecordId, type SignedRecord, type CheckVerdict, type Filter,
 } from 'aox-core';
 import type { Agent, Hit, QueryTemplate } from '../../src/index.ts';
-import { SCHEMA, FACT, STORY, PERSON_DISCLOSE, anchorOf, type Fact, type Story, type Geo } from './profile.ts';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { SCHEMA, FACT, STORY, TRANSLATION, PERSON_DISCLOSE, anchorOf, type Fact, type Story, type Geo, type Translation } from './profile.ts';
+import { purchase, play, fieldsOf, type ChainRef } from '../media/media.ts';
+import { ACCESS_TYPE } from '../media/profile.ts';
 
 /** Что интересно человеку. near — место самой записи (on: 'record'). */
 export interface Interest { topics?: string[]; tags?: string[]; kind?: string; text?: string; lang?: string; since?: string; near?: Geo & { radius_m: number } }
@@ -143,7 +147,8 @@ export interface Discussion {
   checks: { verdict: CheckVerdict; text: string; evidence: string[]; by: string; anchor: string; at: string }[];
 }
 
-const who = (h: Hit) => typeof h.claims.legal_name === 'string' ? h.claims.legal_name : typeof h.claims.name === 'string' ? h.claims.name : 'человек';
+/** Кто: название организации, иначе «человек» (имени не видно — только якорь). */
+export const who = (h: Hit) => typeof h.claims.legal_name === 'string' ? h.claims.legal_name : h.claims.organization ? 'организация' : 'человек';
 
 /** Обсуждение записи у всех индексаторов, где есть схема откликов: дерево комментариев, реакции по людям, проверки. */
 export async function discussion(a: Agent, id: RecordId): Promise<Discussion> {
@@ -163,4 +168,84 @@ export async function discussion(a: Agent, id: RecordId): Promise<Discussion> {
   for (const [, h] of latest(rs)) { const v = (h.record.body as { value: string }).value; reactions[v] = (reactions[v] ?? 0) + 1; }
   const checks = latest(ks).map(([anchor, h]) => { const b = h.record.body as { verdict: CheckVerdict; text: string; evidence: string[] }; return { verdict: b.verdict, text: b.text, evidence: b.evidence, by: who(h), anchor, at: h.record.created_at }; });
   return { comments: roots.map(strip), reactions, checks };
+}
+
+// ---------- очевидец ----------
+
+/** Сообщить факт с места как очевидец: место и хотя бы одно доказательство (хеш снимка). Запись — в журнале человека. */
+export async function reportFact(a: Agent, f: Omit<Fact, 'status' | 'happened_at'> & { happened_at?: string }, o: { publicUrl: string; indexer?: Did }) {
+  const ix = o.indexer ?? newsIndexers(a)[0]?.did;
+  if (!ix) throw new Error('нет подключённого индексатора новостей');
+  const body: Fact = { ...f, happened_at: f.happened_at ?? new Date().toISOString(), status: 'published' };
+  return a.publishTo(ix, SCHEMA, FACT, body as unknown as Json, { publicUrl: o.publicUrl, disclose: PERSON_DISCLOSE });
+}
+
+// ---------- переводы ----------
+
+/** Переводы записи у индексаторов новостей: кто перевёл — тот и подписал. lang — только на этот язык. */
+export async function translations(a: Agent, id: RecordId, lang?: string): Promise<{ hit: Hit; t: Translation }[]> {
+  const f: Filter[] = [{ path: 'of', op: 'eq', value: id }, ...(lang ? [{ path: 'lang', op: 'eq' as const, value: lang }] : [])];
+  return (await a.searchEverywhere({ schema: SCHEMA, type: TRANSLATION, filters: f })).hits.map(h => ({ hit: h, t: h.record.body as unknown as Translation }));
+}
+
+// ---------- платные материалы: агент платит сам в пределах правила человека ----------
+
+export interface Money { amount: number; currency: string }
+/** Правило человека: сколько в месяц и сколько за один материал агент может тратить на новости без вопроса. */
+export interface NewsBudget { monthly: Money; per_item: Money }
+interface Spent { at: string; amount: number; currency: string; code: string; source: Did }
+const budgetFile = (a: Agent) => join(a.dir, 'news-budget.json');
+const readBudget = (a: Agent): { rule: NewsBudget | null; spent: Spent[] } => existsSync(budgetFile(a)) ? JSON.parse(readFileSync(budgetFile(a), 'utf8')) : { rule: null, spent: [] };
+export function setBudget(a: Agent, rule: NewsBudget | null) { writeFileSync(budgetFile(a), JSON.stringify({ ...readBudget(a), rule }, null, 2)); }
+export function budget(a: Agent): { rule: NewsBudget | null; spent_this_month: Money | null } {
+  const b = readBudget(a), m = new Date().toISOString().slice(0, 7);
+  return { rule: b.rule, spent_this_month: b.rule ? { amount: b.spent.filter(s => s.at.startsWith(m) && s.currency === b.rule!.monthly.currency).reduce((n, s) => n + s.amount, 0), currency: b.rule.monthly.currency } : null };
+}
+/** Почему агент не может купить сам (null — может). */
+export function overBudget(a: Agent, price: Money): string | null {
+  const { rule, spent_this_month } = budget(a);
+  if (!rule) return 'человек не задал бюджет на новости';
+  if (price.currency !== rule.per_item.currency || price.currency !== rule.monthly.currency) return `цена в ${price.currency}, бюджет — в ${rule.monthly.currency}`;
+  if (price.amount > rule.per_item.amount) return `дороже ${rule.per_item.amount / 100} ${rule.per_item.currency} за материал`;
+  if (spent_this_month!.amount + price.amount > rule.monthly.amount) return `бюджет месяца ${rule.monthly.amount / 100} ${rule.monthly.currency} кончится`;
+  return null;
+}
+
+export class NeedsConsent extends Error { constructor(readonly price: Money, readonly reason: string) { super(`нужно согласие человека: ${reason}`); } }
+
+/**
+ * Полный текст материала. Бесплатный — как есть. Платный: уже куплен — по коду владения; нет — агент покупает сам,
+ * если цена в пределах бюджета (consent: true — человек согласился на эту покупку сверх правила), иначе NeedsConsent.
+ */
+export async function readStory(a: Agent, h: Hit, o: { chain: ChainRef; consent?: boolean }): Promise<{ text: string; bought: Money | null }> {
+  const s = h.record.body as unknown as Story;
+  if (!s.price) return { text: s.text, bought: null };
+  if (!h.url) throw new Error('у источника неизвестен адрес');
+  const svc = { did: h.author, url: h.url };
+  const owned = a.documents.list(ACCESS_TYPE).some(d => fieldsOf(d).item === s.code);
+  if (owned) { try { return { text: (await play(a, svc, s.code)).content, bought: null }; } catch { /* доступ не этого источника — купить */ } }
+  const why = overBudget(a, s.price);
+  if (why && !o.consent) throw new NeedsConsent(s.price, why);
+  const r = await purchase(a, svc, { item: s.code }, { chain: o.chain, maxPrice: s.price.amount });
+  const b = readBudget(a);
+  b.spent.push({ at: new Date().toISOString(), amount: r.price.amount, currency: r.price.currency, code: s.code, source: h.author });
+  writeFileSync(budgetFile(a), JSON.stringify(b, null, 2));
+  return { text: (await play(a, svc, s.code)).content, bought: r.price };
+}
+
+// ---------- проверки по записям и доверенные проверяющие ----------
+
+/** Проверки сразу по многим записям (один запрос на индексатор). trusted — якоря проверяющих, которым доверяет человек. */
+export async function checksFor(a: Agent, ids: RecordId[], trusted: string[] = []) {
+  const out = new Map<RecordId, { verdict: CheckVerdict; by: string; anchor: string; trusted: boolean }[]>();
+  if (!ids.length) return out;
+  const hits = (await a.searchEverywhere({ schema: RESPONSES_SCHEMA_NAME, type: RT_CHECK, filters: [{ path: 'about', op: 'in', values: ids }] })).hits;
+  for (const h of hits) {
+    const b = h.record.body as { about: RecordId; verdict: CheckVerdict };
+    const anchor = anchorOf(h.claims, h.author);
+    const l = out.get(b.about) ?? [];
+    l.push({ verdict: b.verdict, by: who(h), anchor, trusted: trusted.includes(anchor) });
+    out.set(b.about, l);
+  }
+  return out;
 }

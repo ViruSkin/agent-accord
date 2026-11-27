@@ -6,6 +6,7 @@ export const SCHEMA = 'news';
 export const FACT = 'news.fact';
 export const STORY = 'news.story';
 export const SOURCE = 'news.source';
+export const TRANSLATION = 'news.translation';
 export type Status = 'published' | 'withdrawn';
 export interface Geo { lat_e6: number; lon_e6: number }
 
@@ -17,10 +18,18 @@ export interface Fact {
 export interface Story {
   code: string; title: string; text: string; form: 'report' | 'analysis' | 'opinion'; status: Status;
   facts?: RecordId[]; topics?: string[]; tags?: string[]; zone?: Geo; lang?: string; note?: string;
+  /** Платный материал: text — вступление, полный текст продаёт источник (покупка навсегда, ADR 0017). */
+  price?: { amount: number; currency: string };
 }
+/** Перевод записи: кто перевёл — тот и подписал. */
+export interface Translation { code: string; of: RecordId; lang: string; title?: string; text: string }
 /** Карточка источника: кто он, о чём пишет, где (зона охвата). */
 export interface SourceCard { code: string; name: string; about?: string; topics?: string[]; zone?: Geo; lang?: string[] }
-export interface NewsRules { comments_per_hour: number; reactions: string[] }
+/**
+ * Правила индексатора. witness_facts_per_hour — сколько фактов в час человек (очевидец, без паспорта организации) может
+ * сообщить; у очевидца факт — только с местом и хотя бы одним доказательством.
+ */
+export interface NewsRules { comments_per_hour: number; reactions: string[]; witness_facts_per_hour: number }
 
 /** Утверждения, которые человек раскрывает индексатору новостей: якорь сферы (без имени и документа). */
 export const PERSON_DISCLOSE = ['anchor_news'];
