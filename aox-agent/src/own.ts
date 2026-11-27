@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  discover, fetchLog, subscribeLog, requestPresentation, fetchParticipantSchemas, TrustFeed, matchRecord, authorDistance, queryErrors, recordKey, recordId,
+  discover, fetchLog, subscribeLog, requestPresentation, fetchParticipantSchemas, TrustFeed, matchRecord, authorDistance, hitDistance, inZone, queryErrors, recordKey, recordId,
   type Channel, type Did, type Json, type KeyPair, type LogHead, type LogSubscription, type IndexerSchema, type SearchQuery, type SignedRecord, type RecordId,
 } from 'aox-core';
 import type { Hit, QueryTemplate, SearchOutcome } from './agent.ts';
@@ -174,13 +174,15 @@ export class OwnNodes {
     for (const n of this.list()) {
       if (n.dropped || (this.trust && this.trust.credentialProblem(n.credential as never))) continue;
       const cur = this.current(n.did).filter(c => c.schema === schema.id).map(c => c.record);
-      const dist = authorDistance(schema.body, query, cur);
-      if (query.near && (dist === null || dist > query.near.radius_m)) continue;
+      const byAuthor = authorDistance(schema.body, query, cur);
+      if (query.near && query.near.on !== 'record' && !inZone(query, byAuthor)) continue;
       const context = cur.filter(r => r.type !== query.type);
       for (const r of cur) {
         if (r.type !== query.type) continue;
         const m = matchRecord(schema.body, query, r);
         if (!m) continue;
+        const dist = query.near?.on === 'record' ? hitDistance(schema.body, query, r, cur) : byAuthor;
+        if (!inZone(query, dist)) continue;
         const base = { author: n.did, record: r, id: recordId(r), distance_m: dist, context, claims: n.claims, url: n.url, indexer: source, schema, own: true };
         if (query.group === 'variant' && m.variants.length) for (const v of m.variants) hits.push({ ...base, variants: [v] });
         else hits.push({ ...base, variants: m.variants });
