@@ -3,13 +3,15 @@
 //   — ответ — только на комментарий о той же записи;
 //   — комментарии: лимит в час на человека (по якорю, а не по аккаунту);
 //   — реакция и проверка: одна от человека на запись, сколько бы аккаунтов у него ни было (свою можно заменить);
-//   — реакции — из словаря индексатора.
+//   — реакции — из словаря индексатора;
+//   — человек без паспорта организации — очевидец: сообщает факты (с местом и хотя бы одним доказательством, не больше
+//     witness_facts_per_hour новых в час на якорь) и переводы; материалы и карточки источника — у организаций.
 // Чему верить и что показывать, решает агент человека; индексатор только не пускает мусор и накрутку.
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RESPONSES_SCHEMA, RT_COMMENT, RT_REACTION, RT_CHECK, type SchemaBody, type RecordId, type Did } from 'aox-core';
 import { Indexer, type IndexerConfig, type IndexerPolicy, type Participant, type StoredCopy } from '../../src/index.ts';
-import { anchorOf, type NewsRules } from '../../../aox-agent/examples/news/profile.ts';
+import { anchorOf, FACT, STORY, SOURCE, type Fact, type NewsRules } from '../../../aox-agent/examples/news/profile.ts';
 
 export interface NewsFile { name: string; rules: NewsRules }
 const HOUR = 3_600_000;
@@ -40,9 +42,31 @@ export class NewsDesk {
     return readFileSync(this.admittedFile(), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x) as { anchor: string; at: number }).filter(x => x.anchor === anchor && x.at > since).length;
   }
 
+  private witnessFile() { return join(this.ix.dir, 'news-witness.jsonl'); }
+  private recentWitness(anchor: string): number {
+    if (!existsSync(this.witnessFile())) return 0;
+    const since = Date.now() - HOUR;
+    return readFileSync(this.witnessFile(), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x) as { anchor: string; at: number }).filter(x => x.anchor === anchor && x.at > since).length;
+  }
+  /** Очевидец: человек сообщает факт с места. */
+  private witness(p: Participant, r: { type: string; body: unknown }): string[] {
+    if (r.type === STORY || r.type === SOURCE) return ['материалы и карточку источника публикуют организации; человек сообщает факты как очевидец'];
+    if (r.type !== FACT) return [];
+    const f = r.body as Fact;
+    const anchor = anchorOf(p.claims, p.did);
+    if (anchor.startsWith('did:')) return ['очевидцу нужен якорь человека (anchor_news)'];
+    if (!f.zone || !f.evidence?.length) return ['очевидец сообщает факт с местом (zone) и хотя бы одним доказательством (evidence)'];
+    const isNew = !this.ix.current(p.did).some(c => c.record.type === FACT && (c.record.body as unknown as Fact).code === f.code);
+    if (!isNew || f.status === 'withdrawn') return [];
+    if (this.recentWitness(anchor) >= this.rules.witness_facts_per_hour) return [`не больше ${this.rules.witness_facts_per_hour} новых фактов в час от очевидца`];
+    appendFileSync(this.witnessFile(), JSON.stringify({ anchor, at: Date.now() }) + '\n');
+    return [];
+  }
+
   policy(): IndexerPolicy {
     return {
       admit: (p, r) => {
+        if (p.credential?.kind === 'person' && ![RT_COMMENT, RT_REACTION, RT_CHECK].includes(r.type)) return this.witness(p, r);
         if (![RT_COMMENT, RT_REACTION, RT_CHECK].includes(r.type)) return [];
         const b = r.body as { about: RecordId; about_author: Did; parent?: RecordId; value?: string };
         const target = this.find(b.about);

@@ -1,7 +1,7 @@
 {
   "v": 0,
   "name": "news",
-  "version": "0.1",
+  "version": "0.2",
   "description": "Новости как факты (ADR 0020): факт — что, где, когда, на чём основано; материал — подача фактов редакцией (репортаж, разбор, мнение). Правки — новая запись с тем же code, история остаётся в журнале источника.",
   "record_types": {
     "news.fact": {
@@ -191,6 +191,11 @@
         "note": {
           "type": "text",
           "max": 1000
+        },
+        "price": {
+          "type": "money",
+          "filter": "range",
+          "description": "платный материал: text — вступление, полный текст продаёт источник (покупка навсегда, ADR 0017)"
         }
       }
     },
@@ -240,6 +245,43 @@
             "max": 10
           },
           "max": 10
+        }
+      }
+    },
+    "news.translation": {
+      "description": "Перевод чужой или своей записи; переводчик подписывает свой текст",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 1,
+          "max": 120
+        },
+        "of": {
+          "type": "ref",
+          "required": true,
+          "filter": true
+        },
+        "lang": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 2,
+          "max": 10
+        },
+        "title": {
+          "type": "text",
+          "search": true,
+          "max": 300
+        },
+        "text": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "min": 1,
+          "max": 50000
         }
       }
     }

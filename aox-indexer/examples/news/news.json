@@ -6,6 +6,7 @@
       "useful",
       "inaccurate",
       "important"
-    ]
+    ],
+    "witness_facts_per_hour": 5
   }
 }
