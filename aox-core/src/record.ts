@@ -76,7 +76,7 @@ export function verifyRecord(r: unknown): VerifyResult {
   const rec = r as SignedRecord;
   let sig: Uint8Array;
   try { sig = fromB64u(rec.sig); } catch { return { ok: false, errors: ['sig: не base64url'] }; }
-  if (!verifyBytes(rec.author, sig, recordSigningBytes(rec))) return { ok: false, errors: ['sig: подпись не сходится'] };
+  if (!verifyBytes(rec.author, sig, recordSigningBytes(rec), { at: rec.created_at })) return { ok: false, errors: ['sig: подпись не сходится'] };
   return { ok: true, id: recordId(rec) };
 }
 

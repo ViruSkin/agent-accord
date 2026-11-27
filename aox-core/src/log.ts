@@ -1,7 +1,8 @@
 // Журнал участника. spec: 02 §Журнал
 import { tap } from './tap.ts';
 import { recordId, signRecord, verifyRecord, type NewRecord, type RecordId, type SignedRecord } from './record.ts';
-import type { Did, KeyPair } from './identity.ts';
+import { sigGen, verifyRotation, type Did, type KeyPair } from './identity.ts';
+import { fromB64u } from './bytes.ts';
 
 /** Голова журнала: последняя запись. */
 export interface LogHead { author: Did; seq: number; id: RecordId }
@@ -80,10 +81,13 @@ export type ChainResult =
   | { ok: true; head: LogHead | null }
   | { ok: false; errors: ChainError[] };
 
+/** Запись о смене ключей в журнале автора: тело — KeyRotation (spec 01 §Смена ключей, spec 02). */
+export const RT_KEYS_ROTATED = 'aox.keys.rotated';
+
 /**
- * Проверяет отрезок журнала одного автора: подписи, подряд идущие seq, ссылки prev.
- * anchor — уже известная проверяющему голова. Отрезок должен продолжать её.
- * Без anchor отрезок должен начинаться с seq 0.
+ * Проверяет отрезок журнала одного автора: подписи, подряд идущие seq, ссылки prev. После записи о смене ключей все
+ * следующие записи ДОЛЖНЫ быть подписаны новым набором (или более поздним): иначе — подлог прежним ключом.
+ * anchor — уже известная проверяющему голова. Отрезок должен продолжать её. Без anchor отрезок должен начинаться с seq 0.
  */
 export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
   const errors: ChainError[] = [];
@@ -91,6 +95,7 @@ export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
   let expectedPrev: RecordId | null = anchor ? anchor.id : null;
   const author: Did | undefined = anchor?.author;
   let head: LogHead | null = anchor ?? null;
+  let minGen = 0;
 
   records.forEach((raw, index) => {
     const res = verifyRecord(raw);
@@ -101,6 +106,14 @@ export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
     if (r.author !== who) errors.push({ seq, index, error: `другой автор: ${r.author}` });
     if (r.seq !== expectedSeq) errors.push({ seq, index, error: r.seq > expectedSeq ? `пропуск: ожидался seq ${expectedSeq}` : `повтор или откат: ожидался seq ${expectedSeq}` });
     if (r.prev !== expectedPrev) errors.push({ seq, index, error: 'prev не совпадает с id предыдущей записи' });
+    const gen = (() => { try { return sigGen(fromB64u(r.sig)); } catch { return null; } })() ?? 0;
+    if (gen < minGen) errors.push({ seq, index, error: `подписано прежним набором ключей (${gen}) после смены на ${minGen}` });
+    if (r.type === RT_KEYS_ROTATED) {
+      const v = verifyRotation(r.body);
+      if (!v.ok) errors.push(...v.errors.map(error => ({ seq, index, error: `смена ключей: ${error}` })));
+      else if (v.rotation.did !== r.author) errors.push({ seq, index, error: 'смена ключей чужого did' });
+      else minGen = Math.max(minGen, v.rotation.n);
+    }
     expectedSeq = r.seq + 1;
     expectedPrev = res.id;
     head = { author: r.author, seq: r.seq, id: res.id };

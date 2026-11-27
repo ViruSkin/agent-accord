@@ -1,7 +1,7 @@
 // Запечатанные данные: шифрование для конкретных получателей по их did. spec: 04 §Закрытые условия
 // Ключ каждому получателю — гибридное согласование X25519 + ML-KEM-1024 (identity.ts), данные — AES-256-GCM. ADR 0019
 import { canonicalBytes, type Json } from './canonical.ts';
-import { isDid, kemEncap, kemDecap, type Did, type KeyPair } from './identity.ts';
+import { isDid, kemEncap, kemDecapAll, type Did, type KeyPair } from './identity.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { fromB64u, toB64u, utf8 } from './bytes.ts';
 
@@ -44,7 +44,10 @@ export async function unseal(s: Sealed, keys: KeyPair): Promise<Json> {
   if (s?.v !== 1 || s.alg !== SEALED_ALG) throw new Error('неизвестный формат запечатанных данных');
   const r = s.recipients.find(x => x.to === keys.did);
   if (!r) throw new Error('эти данные запечатаны не для нас');
-  const cek = await gcm(kemDecap(keys, r, 'sealed'), fromB64u(r.nonce), fromB64u(r.key), true);
+  // запечатано могло быть для прежнего набора ключей (до смены) — пробуем каждый свой набор
+  let cek: Uint8Array | null = null;
+  for (const k of kemDecapAll(keys, r, 'sealed')) { try { cek = await gcm(k, fromB64u(r.nonce), fromB64u(r.key), true); break; } catch { /* не этот набор */ } }
+  if (!cek) throw new Error('не открывается ни одним нашим набором ключей');
   const pt = await gcm(cek, fromB64u(s.nonce), fromB64u(s.ct), true);
   return JSON.parse(new TextDecoder().decode(pt)) as Json;
 }

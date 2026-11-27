@@ -80,7 +80,7 @@ export function verifyOffer(raw: unknown): { ok: true; offer: Offer; id: HashId 
   if (e.length) return { ok: false, errors: e };
   let sig: Uint8Array;
   try { sig = fromB64u(o.sig); } catch { return { ok: false, errors: ['sig'] }; }
-  if (!verifyBytes(o.author, sig, offerSigningBytes(o))) return { ok: false, errors: ['подпись предложения не сходится'] };
+  if (!verifyBytes(o.author, sig, offerSigningBytes(o), { at: o.created_at })) return { ok: false, errors: ['подпись предложения не сходится'] };
   for (const q of o.quotes) {
     const v = verifyQuote(q, { to: o.author });
     if (!v.ok) return { ok: false, errors: [`котировка: ${v.errors.join('; ')}`] };
@@ -106,7 +106,7 @@ export function verifyAcceptance(a: unknown, offer: Offer): string[] {
   if (Date.parse(x.accepted_at) > Date.parse(offer.expires_at)) return ['согласие после срока предложения'];
   let sig: Uint8Array;
   try { sig = fromB64u(x.sig); } catch { return ['sig']; }
-  if (!verifyBytes(x.party, sig, acceptanceSigningBytes(x))) return ['подпись согласия не сходится'];
+  if (!verifyBytes(x.party, sig, acceptanceSigningBytes(x), { at: x.accepted_at })) return ['подпись согласия не сходится'];
   return [];
 }
 

@@ -46,7 +46,7 @@ export function verifyQuote(raw: unknown, opts: { now?: Date; issuer?: Did; to?:
   if (e.length) return { ok: false, errors: e };
   let sig: Uint8Array;
   try { sig = fromB64u(q.sig); } catch { return { ok: false, errors: ['sig'] }; }
-  if (!verifyBytes(q.issuer, sig, quoteSigningBytes(q))) return { ok: false, errors: ['подпись котировки не сходится'] };
+  if (!verifyBytes(q.issuer, sig, quoteSigningBytes(q), { at: q.issued_at })) return { ok: false, errors: ['подпись котировки не сходится'] };
   if (opts.issuer && q.issuer !== opts.issuer) e.push('котировка не от того узла');
   if (opts.to && q.to !== opts.to) e.push('котировка выдана не нам');
   if (opts.now && Date.parse(q.expires_at) <= opts.now.getTime()) e.push('котировка просрочена');

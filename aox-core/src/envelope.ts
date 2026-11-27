@@ -85,7 +85,8 @@ export function verifyEnvelope(raw: unknown, opts: VerifyEnvelopeOptions = {}): 
 
   let sig: Uint8Array;
   try { sig = fromB64u(e.sig); } catch { return { ok: false, errors: ['sig: не base64url'] }; }
-  if (!verifyBytes(e.from, sig, envelopeSigningBytes(e))) return { ok: false, errors: ['sig: подпись не сходится'] };
+  // конверт — живое сообщение: подпись прежним набором после известной смены ключей не принимается (spec 01 §Смена ключей)
+  if (!verifyBytes(e.from, sig, envelopeSigningBytes(e), { live: true })) return { ok: false, errors: ['sig: подпись не сходится или ключи отправителя сменены'] };
 
   const now = (opts.now ?? new Date()).getTime();
   const created = Date.parse(e.created_at), expires = Date.parse(e.expires_at);
