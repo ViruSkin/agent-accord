@@ -68,9 +68,9 @@ export interface VerifierPolicy {
 /** Что верификатор может сделать при выдаче: например, получить якорь репутации у своего аккредитора (ADR 0012). */
 export interface DeriveContext { anchor(sphere: string, country: string, number: string): Promise<string> }
 
-/** Отметка вида, которую ставит любой верификатор: human — за агентом человек, organization — организация, vehicle — машина. */
+/** Отметка вида, которую ставит любой верификатор: human — за агентом человек, organization — организация, vehicle — машина, device — устройство. */
 export const markKind = (kind: CredentialKind, claims: Record<string, Json>): Record<string, Json> =>
-  ({ ...claims, ...(kind === 'person' ? { human: true } : kind === 'vehicle' ? { vehicle: true } : { organization: true }) });
+  ({ ...claims, ...(kind === 'person' ? { human: true } : kind === 'vehicle' ? { vehicle: true } : kind === 'device' ? { device: true } : { organization: true }) });
 
 export class Verifier {
   private appListeners = new Set<(a: Application) => void>();
