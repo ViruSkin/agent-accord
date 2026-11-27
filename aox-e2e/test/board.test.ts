@@ -171,4 +171,39 @@ describe('доска объявлений', () => {
     await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s1 - fee + 50_000);
     await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b1 + 100_000);     // остаток цены и своя плата арбитру — назад
   });
+  const step = <T,>(label: string, p: Promise<T>, ms = 40_000) => Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`торг: не дождались — ${label}`)), ms))]);
+  test('торг: ИИ продавца отвечает сам по правилу человека — встречная цена, последняя цена; покупка по цене после торга', async () => {
+    const sel = await w.person('Нина', 'D-2400', 100_000), buy = await w.person('Олег', 'D-2500', 500_000);
+    const peer = { did: sel.gw.agent.did, url: sel.url };
+    // без правила торга — цена объявления
+    const plain = await post(sel, 'Глобус настольный');
+    const q0 = await quoteListing(buy.gw.agent, peer, plain.code, 'direct', { offer: 100_000 });
+    expect(q0.terms.bargain?.answer).toBe('no_haggle');
+    expect(q0.terms.what.price.amount).toBe(150_000);
+    // правило: не ниже 1 600 ₽, две встречные цены; порог в объявление не попадает
+    const l = await postListing(sel.gw.agent, w.boardRef, { title: 'Самокат электрический', price: { amount: 200_000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: sel.url, haggle: { floor: 160_000, rounds: 2 } });
+    expect(JSON.stringify(l.record.body)).not.toContain('160000');
+    const tools = boardTools({ chain: w.chain })(buy.gw, new HitBook());
+    const run = (nm: string, x: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(x) as Promise<Record<string, any>>;
+    const offer = (await run('board_search', { text: 'самокат' })).items[0].offers[0];
+    expect(offer.haggle).toBe(true);
+    let seq = sel.gw.lastSeq();
+    const answers = [];
+    for (let i = 0; i < 3; i++) { const r = await run('board_offer', { hit: offer.id, price: 150_000 }); answers.push([r.answer, r.price.amount]); }
+    expect(answers).toEqual([['counter', 175_000], ['counter', 162_500], ['last', 162_500]]);
+    // о каждом предложении человек-продавец узнаёт событием
+    const seen = [];
+    while (seen.length < 3) { const e = await step('событие board.offer у продавца', sel.gw.nextEvent(seq)); seq = e.seq; if (e.kind === 'board.offer') seen.push((e.data as { offered: number }).offered); }
+    expect(seen).toEqual([150_000, 150_000, 150_000]);
+    // покупка — по последнему ответу продавца
+    const b0 = w.bal(buy.gw.agent.party);
+    const ask = await run('board_buy', { hit: offer.id });
+    expect(ask.summary.what.price.amount).toBe(162_500);
+    await buy.gw.decide(ask.confirmation, true);
+    let bseq = 0, bought: any;
+    for (;;) { const e = await step('покупка после подтверждения', buy.gw.nextEvent(bseq), 80_000); bseq = e.seq; const d = e.data as { id?: string; result?: any; error?: string }; if ((e.kind === 'action.done' || e.kind === 'action.failed') && d.id === ask.confirmation) { expect(d.error ?? null).toBeNull(); bought = d.result; break; } }
+    await step('блокировка цены', buy.gw.agent.party!.wallet.waitUntil(() => w.bal(buy.gw.agent.party) === b0 - 162_500));
+    expect(w.bal(buy.gw.agent.party)).toBe(b0 - 162_500);
+    expect(mySales(sel.gw.agent).map(d => d.id)).toContain(bought.agreement);
+  });
 });
