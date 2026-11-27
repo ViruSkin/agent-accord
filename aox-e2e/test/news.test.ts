@@ -4,22 +4,23 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { recordId, RESPONSES_SCHEMA_NAME, RT_CHECK, type Json, type RecordId } from '../../aox-core/src/index.ts';
-import { followSource, searchNews, watchNews, groupEvents, history, respond, discussion } from '../../aox-agent/examples/news/news.ts';
-import { FACT } from '../../aox-agent/examples/news/profile.ts';
+import { followSource, searchNews, watchNews, groupEvents, history, respond, discussion, reportFact, translations, readStory, setBudget, budget, NeedsConsent } from '../../aox-agent/examples/news/news.ts';
+import { FACT, STORY } from '../../aox-agent/examples/news/profile.ts';
 import type { Hit } from '../../aox-agent/src/index.ts';
 import { HitBook } from '../../aox-gateway/src/tools.ts';
 import { newsTools } from '../../aox-gateway/examples/news/news.ts';
 import { startNewsWorld, CITY, NEAR, FAR, type NewsWorld, type Reader, type Source } from '../src/news-world.ts';
 
 let w: NewsWorld;
-let A: Source, A2: Source, B: Source, C: Source, checker: Source;
+let A: Source, A2: Source, B: Source, C: Source, P: Source, checker: Source;
 beforeAll(async () => {
-  w = await startNewsWorld({ dir: new URL('../.test-data/news/', import.meta.url).pathname, tune: f => { f.rules.comments_per_hour = 3; } });
+  w = await startNewsWorld({ dir: new URL('../.test-data/news/', import.meta.url).pathname, tune: f => { f.rules.comments_per_hour = 3; f.rules.witness_facts_per_hour = 2; } });
   A = await w.source('a', 'Редакция «Утро»', '1000000000001');
   A2 = await w.source('a2', 'Редакция «Утро»', '1000000000001');        // второй узел той же редакции
   B = await w.source('b', 'Городская служба оповещения', '1000000000002');
   C = await w.source('c', 'Агрегатор «Обзор»', '1000000000003');
   checker = await w.source('check', 'Проверка фактов «Факт»', '1000000000004');
+  P = await w.source('p', 'Деловая газета «Пример»', '1000000000005', { paid: true });
 }, 240_000);
 afterAll(() => w?.stop());
 
@@ -125,7 +126,7 @@ describe('новости', () => {
 
   test('через шлюз: ИИ подписывает человека на тему, собирает ленту из фактов, читает с историей и комментирует', async () => {
     const r = await w.reader('Фёдор', 'N-700');
-    const tools = newsTools()(r.gw, new HitBook());
+    const tools = newsTools({ chain: w.chain })(r.gw, new HitBook());
     let seq = r.gw.lastSeq();
     const run = (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
     const confirm = async (c: string) => {
@@ -148,5 +149,71 @@ describe('новости', () => {
     const done = await confirm((await run('news_respond', { hit: feed.events[0].facts[0].hit, kind: 'comment', text: 'Объезд через проспект' })).confirmation);
     expect(done.accepted).toBe(true);
     expect((await run('news_read', { hit: feed.events[0].facts[0].hit })).comments.map((c: { text: string }) => c.text)).toEqual(['Объезд через проспект']);
+  });
+
+  test('очевидец: человек сообщает факт с места и доказательством — это ещё один независимый источник; без доказательства и сверх лимита — нет', async () => {
+    const v = await w.reader('Вера', 'N-800'), v2 = await w.reader('Вера-2', 'N-800'), r = await w.reader('Яна', 'N-810');
+    const at = ago(10), ev = { kind: 'utilities.power', topics: ['utilities'], happened_at: at, zone: NEAR };
+    await w.accepted(B.node, B.room.report({ code: 'b-power', what: 'Авария на подстанции, нет света', ...ev }));
+    const seen = await reportFact(v.gw.agent, { code: 'v-power', what: 'У нас в доме нет света, во дворе тоже', ...ev, evidence: ['sha256:' + 'b'.repeat(64)] }, { publicUrl: v.url });
+    expect(seen.accepted).toBe(true);
+    const bare = await reportFact(v.gw.agent, { code: 'v-bare', what: 'Слышала, что-то случилось', ...ev }, { publicUrl: v.url });
+    expect(bare.accepted).toBe(false);
+    expect(bare.errors.join(' ')).toMatch(/доказательств/);
+    // лимит — на человека: второй факт со второго аккаунта ещё можно, третий — нет
+    expect((await reportFact(v2.gw.agent, { code: 'v2-1', what: 'Светофоры не работают', ...ev, kind: 'transport.lights', evidence: ['x'] }, { publicUrl: v2.url })).accepted).toBe(true);
+    const over = await reportFact(v.gw.agent, { code: 'v-3', what: 'Лифт стоит', ...ev, kind: 'utilities.lift', evidence: ['y'] }, { publicUrl: v.url });
+    expect(over.accepted).toBe(false);
+    expect(over.errors.join(' ')).toMatch(/в час от очевидца/);
+    const card = groupEvents(await searchNews(r.gw.agent, { topics: ['utilities'] })).find(c => c.kind === 'utilities.power')!;
+    expect(card.independent).toBe(2);                        // служба и очевидец
+    expect(card.facts.some(h => h.author === v.gw.agent.did && !h.claims.legal_name)).toBe(true);   // имени очевидца нет — только якорь
+  });
+
+  test('платный материал: агент покупает сам в пределах бюджета человека, второй раз не платит; дороже правила — спросить человека', async () => {
+    const r = await w.reader('Захар', 'N-900', 100_000);
+    await w.accepted(P.node, P.room.publishPaid({ code: 'p-1', title: 'Разбор бюджета города', text: 'Куда пойдут деньги — коротко…', form: 'analysis', topics: ['economy'], price: { amount: 500, currency: 'RUB' }, full: 'Полный разбор: статьи расходов по порядку.' }));
+    await w.accepted(P.node, P.room.publishPaid({ code: 'p-2', title: 'Большое расследование', text: 'Вступление…', form: 'report', topics: ['economy'], price: { amount: 5_000, currency: 'RUB' }, full: 'Всё расследование целиком.' }));
+    const hits = await searchNews(r.gw.agent, { topics: ['economy'] }, STORY);
+    const cheap = byCode(hits, 'p-1')!, big = byCode(hits, 'p-2')!;
+    expect((cheap.record.body as { text: string }).text).toBe('Куда пойдут деньги — коротко…');   // в открытом журнале — только вступление
+    await expect(readStory(r.gw.agent, cheap, { chain: w.chain })).rejects.toThrow(NeedsConsent);  // бюджета ещё нет
+    setBudget(r.gw.agent, { monthly: { amount: 3_000, currency: 'RUB' }, per_item: { amount: 1_000, currency: 'RUB' } });
+    const first = await readStory(r.gw.agent, cheap, { chain: w.chain });
+    expect(first).toEqual({ text: 'Полный разбор: статьи расходов по порядку.', bought: { amount: 500, currency: 'RUB' } });
+    const again = await readStory(r.gw.agent, cheap, { chain: w.chain });
+    expect(again.bought).toBeNull();
+    expect(budget(r.gw.agent).spent_this_month).toEqual({ amount: 500, currency: 'RUB' });
+    const ask = await readStory(r.gw.agent, big, { chain: w.chain }).catch(e => e);
+    expect(ask).toBeInstanceOf(NeedsConsent);
+    expect((ask as NeedsConsent).reason).toMatch(/за материал/);
+    expect((await readStory(r.gw.agent, big, { chain: w.chain, consent: true })).text).toBe('Всё расследование целиком.');
+  });
+
+  test('перевод — отдельная запись со своим подписантом; отложенная публикация выходит ровно в срок, не раньше', async () => {
+    const r = await w.reader('Эля', 'N-1000');
+    const f = await w.accepted(A.node, A.room.report({ code: 'a-expo', what: 'В городе открылась выставка роботов', kind: 'culture.expo', topics: ['culture'] }));
+    await w.accepted(C.node, C.room.translate({ code: 'tr-a-expo-en', of: recordId(f) as RecordId, lang: 'en', text: 'A robot exhibition opened in the city' }));
+    const tr = await translations(r.gw.agent, recordId(f) as RecordId, 'en');
+    expect(tr.map(x => [x.t.text, x.hit.claims.legal_name])).toEqual([['A robot exhibition opened in the city', 'Агрегатор «Обзор»']]);
+
+    const at = new Date(Date.now() + 2_000).toISOString();
+    A.room.schedule(at, 'fact', { code: 'a-later', what: 'Итоги голосования', kind: 'politics.vote', topics: ['politics'], happened_at: at });
+    const before = (await A.node.log.list()).some(x => (x.body as { code?: string }).code === 'a-later');
+    expect(before).toBe(false);
+    const out = await w.accepted(A.node, new Promise(res => { const off = A.room.onPublished(x => { off(); res(x); }); }));
+    expect(Date.parse(out.created_at)).toBeGreaterThanOrEqual(Date.parse(at));
+    expect(byCode(await searchNews(r.gw.agent, { topics: ['politics'] }), 'a-later')).toBeDefined();
+  });
+
+  test('доверенные проверяющие: в ленте их вывод виден отдельно от остальных', async () => {
+    const r = await w.reader('Юра', 'N-1100');
+    const tools = newsTools({ chain: w.chain })(r.gw, new HitBook());
+    const run = (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
+    const f = await w.accepted(C.node, C.room.report({ code: 'c-bridge', what: 'Мост закроют навсегда', kind: 'transport.bridge', topics: ['bridges'], zone: NEAR }));
+    await w.accepted(checker.node, checker.node.publish(w.news.did, RESPONSES_SCHEMA_NAME, RT_CHECK, { about: recordId(f), about_author: C.node.did, verdict: 'misleading', text: 'Закроют на ремонт на неделю', evidence: ['https://example.org/notice'] } as unknown as Json));
+    expect((await run('news_feed', { topics: ['bridges'] })).events[0].checks).toEqual({ trusted: [], others: 1 });
+    await run('news_checkers', { add: 'org:1000000000004' });
+    expect((await run('news_feed', { topics: ['bridges'] })).events[0].checks).toEqual({ trusted: [{ verdict: 'misleading', by: 'Проверка фактов «Факт»' }], others: 0 });
   });
 });

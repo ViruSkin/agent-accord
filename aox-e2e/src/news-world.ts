@@ -11,9 +11,10 @@ import { startServer as ixServe, type Indexer } from '../../aox-indexer/src/inde
 import { NewsDesk, initNewsIndexer, type NewsFile } from '../../aox-indexer/examples/news/news-service.ts';
 import type { Node } from '../../aox-node/src/index.ts';
 import { Newsroom, NEWSROOM_DISCLOSE } from '../../aox-node/examples/news/newsroom.ts';
+import { MediaService } from '../../aox-node/examples/media/media-service.ts';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
 import { newsSphere, stopNews } from '../../aox-gateway/examples/news/news.ts';
-import { startWorld, REPO, type World } from './world.ts';
+import { startWorld, REPO, CUR, type World } from './world.ts';
 
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
@@ -28,9 +29,10 @@ export interface Source { node: Node; url: string; room: Newsroom }
 export interface NewsWorld extends World {
   news: Indexer; newsUrl: string;
   /** Редакция: узел организации с паспортом, зарегистрирован у индексатора новостей. Тот же номер — та же организация. */
-  source(name: string, legalName: string, regNumber: string): Promise<Source>;
+  /** paid — редакция продаёт платные материалы (покупка навсегда, ADR 0017). */
+  source(name: string, legalName: string, regNumber: string, o?: { paid?: boolean }): Promise<Source>;
   /** Человек со шлюзом: паспорт по номеру документа, индексатор новостей подключён, зона — центр города. */
-  reader(name: string, docNumber: string): Promise<Reader>;
+  reader(name: string, docNumber: string, funds?: number): Promise<Reader>;
   /** Дождаться, что индексатор принял запись узла (квитанция приходит потоком). */
   accepted(node: Node, record: Promise<SignedRecord>): Promise<SignedRecord>;
 }
@@ -39,6 +41,7 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
   const w = await startWorld({ dir: o.dir });
   const stops: Stoppable[] = [];
   const readers: Reader[] = [];
+  const sources: Source[] = [];
   const d = (n: string) => join(o.dir, n);
   const idRegistry = await Verifier.init(d('id-registry'), idRegistryPolicy());
   const rs = verServe(idRegistry, 0); stops.push(rs);
@@ -69,27 +72,36 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
 
   return Object.assign(w, {
     news: ix, newsUrl: url(is), accepted,
-    async source(name: string, legalName: string, regNumber: string) {
-      const org = await w.org(`news-${name}`, { legal_name: legalName, registration_number: regNumber, address: 'г. Пример' }, () => ({}));
+    async source(name: string, legalName: string, regNumber: string, so: { paid?: boolean } = {}) {
+      const claims = { legal_name: legalName, registration_number: regNumber, address: 'г. Пример' };
+      let shop: MediaService | undefined;
+      const org = await w.org(`news-${name}`, claims, n => {
+        if (!so.paid) return {};
+        shop = new MediaService(n, { organization_claims: claims, disclose: NEWSROOM_DISCLOSE, card: { name: legalName, kind: 'news' }, plans: [], items: [] }, { chains: [w.chain.did] });
+        return { behavior: shop.behavior(), extra: shop.handlers() };
+      });
       await org.node.fetchSchemas(ix.did, url(is));
-      const room = new Newsroom(org.node, ix.did);
+      const room = new Newsroom(org.node, ix.did, shop);
       await room.card({ name: legalName, about: 'Новости города', zone: CITY, lang: ['ru'] });
       await org.node.register(ix.did, NEWSROOM_DISCLOSE);
-      return { node: org.node, url: org.url, room };
+      const s = { node: org.node, url: org.url, room };
+      sources.push(s);
+      return s;
     },
-    async reader(name: string, docNumber: string) {
+    async reader(name: string, docNumber: string, funds = 0) {
       const gw = await Gateway.init(d(`reader-${name}`));
       gw.setOwner({ zone: CITY });
       gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
       await gw.agent.applyCredential(idRegistry.did, url(rs), { name, document: { country: 'RU', number: docNumber } });
       await gw.agent.awaitCredential();
       await gw.agent.addIndexer(ix.did, url(is));
-      const srv = await startGateway(gw, { port: 0, chain: w.chain, spheres: [newsSphere()] });
+      const srv = await startGateway(gw, { port: 0, chain: w.chain, spheres: [newsSphere({ chain: w.chain })] });
+      if (funds) { await w.mint(gw.agent.payTo(), funds); await gw.agent.party!.wallet.waitBalance(CUR, funds); }
       const p = { name, gw, url: srv.url, srv };
       readers.push(p);
       return p;
     },
-    stop: () => { for (const p of readers) { stopNews(p.gw); p.srv.stop(true); p.gw.agent.nodes.stop(); p.gw.agent.close(); } for (const s of stops) s.stop(true); stop(); },
+    stop: () => { for (const s of sources) s.room.stop(); for (const p of readers) { stopNews(p.gw); p.srv.stop(true); p.gw.agent.nodes.stop(); p.gw.agent.close(); } for (const s of stops) s.stop(true); stop(); },
   }) as NewsWorld;
 }
 export type { Did };
