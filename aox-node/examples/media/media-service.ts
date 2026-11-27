@@ -13,11 +13,11 @@ import { PROFILE, ACCESS_TYPE, MT_PLAY, MT_KEY, mediaPlan, samePlan, type What, 
 
 export interface MediaFile {
   organization_claims: Record<string, Json>; disclose: string[];
-  card: { name: string; kind: 'video' | 'music' | 'channel'; description?: string };
+  card: { name: string; kind: 'video' | 'music' | 'channel' | 'news'; description?: string };
   /** Подписки: период и цена; что входит — все вещи с in_subscription или список кодов. */
   plans: { id: string; title: string; period_days: number; price: Money; includes: 'all' | string[] }[];
-  /** Вещи: фильм, трек. price — купить навсегда (rental_hours: null) или взять напрокат на часы. content — сам контент (в примере — текст). */
-  items: { code: string; title: string; kind: 'film' | 'track'; price?: Money; rental_hours?: number | null; in_subscription: boolean; content: string }[];
+  /** Вещи: фильм, трек, статья. price — купить навсегда (rental_hours: null) или взять напрокат на часы. content — сам контент (в примере — текст). */
+  items: { code: string; title: string; kind: 'film' | 'track' | 'article'; price?: Money; rental_hours?: number | null; in_subscription: boolean; content: string }[];
   /** Канал: ключ постов меняется каждые столько дней; читают те, у кого подписка покрывает время поста. */
   key_epoch_days?: number;
 }
