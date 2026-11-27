@@ -14,6 +14,8 @@ export interface Fact {
   code: string; what: string; kind: string; happened_at: string; status: Status;
   topics?: string[]; tags?: string[]; zone?: Geo; place?: string; lang?: string;
   based_on?: RecordId[]; evidence?: string[]; note?: string;
+  /** Свидетельства съёмки (строкой, captureToken): устройство подписало снимок из evidence, время и место. */
+  captures?: string[];
 }
 export interface Story {
   code: string; title: string; text: string; form: 'report' | 'analysis' | 'opinion'; status: Status;

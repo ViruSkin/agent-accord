@@ -6,7 +6,7 @@
 //   — история правок — из журнала источника, отклики — из стандартной схемы откликов ядра.
 import {
   subscribeStream, verifyQueryMatch, fetchLog, HttpChannel, distanceM, RESPONSES_SCHEMA_NAME, RT_COMMENT, RT_REACTION, RT_CHECK,
-  MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, type Did, type Json, type RecordId, type SignedRecord, type CheckVerdict, type Filter,
+  MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, parseCaptureToken, verifyCapture, type Did, type Json, type RecordId, type SignedRecord, type CheckVerdict, type Filter,
 } from 'aox-core';
 import type { Agent, Hit, QueryTemplate } from '../../src/index.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -76,13 +76,15 @@ export interface EventCard {
   independent: number;
   /** Сколько сообщений — пересказ чужого факта. */
   retold: number;
+  /** Сколько фактов подкреплены проверенным свидетельством съёмки рядом с местом и временем факта (см. capturesOf). */
+  captured: number;
 }
 
 /**
  * Склеить факты об одном событии: тот же вид, время в пределах окна, место рядом (или одно и то же название места, если
  * координат нет). Независимые — разные якоря (два аккаунта одной редакции — один источник), пересказ не считается.
  */
-export function groupEvents(hits: Hit[], o: { window_ms?: number; radius_m?: number } = {}): EventCard[] {
+export function groupEvents(hits: Hit[], o: { window_ms?: number; radius_m?: number; captured?: Set<RecordId> } = {}): EventCard[] {
   const win = o.window_ms ?? 3 * 3_600_000, rad = o.radius_m ?? 3_000;
   const facts = hits.filter(h => h.record.type === FACT).sort((x, y) => Date.parse(fb(x).happened_at) - Date.parse(fb(y).happened_at));
   const cards: EventCard[] = [];
@@ -91,7 +93,7 @@ export function groupEvents(hits: Hit[], o: { window_ms?: number; radius_m?: num
     const f = fb(h);
     const c = cards.find(c => c.kind === f.kind && Math.abs(Date.parse(c.happened_at) - Date.parse(f.happened_at)) <= win && near(c, f));
     if (c) c.facts.push(h);
-    else cards.push({ kind: f.kind, what: f.what, happened_at: f.happened_at, place: f.place ?? null, zone: f.zone ?? null, facts: [h], sources: [], independent: 0, retold: 0 });
+    else cards.push({ kind: f.kind, what: f.what, happened_at: f.happened_at, place: f.place ?? null, zone: f.zone ?? null, facts: [h], sources: [], independent: 0, retold: 0, captured: 0 });
   }
   for (const c of cards) {
     const ids = new Map(c.facts.map(h => [h.id, h.author]));
@@ -102,6 +104,7 @@ export function groupEvents(hits: Hit[], o: { window_ms?: number; radius_m?: num
     }
     c.sources = [...own];
     c.independent = own.size;
+    c.captured = c.facts.filter(h => o.captured?.has(h.id)).length;
   }
   return cards.sort((x, y) => y.independent - x.independent || Date.parse(y.happened_at) - Date.parse(x.happened_at));
 }
@@ -139,7 +142,8 @@ export async function respond(a: Agent, h: Hit, x: ResponseInput, o: { publicUrl
   return a.publishTo(ix, RESPONSES_SCHEMA_NAME, type, body as unknown as Json, { publicUrl: o.publicUrl, disclose: PERSON_DISCLOSE });
 }
 
-export interface CommentNode { id: RecordId; text: string; by: string; anchor: string; at: string; replies: CommentNode[] }
+/** from_source — пишет сам автор записи (ответ редакции). */
+export interface CommentNode { id: RecordId; text: string; by: string; anchor: string; at: string; from_source: boolean; replies: CommentNode[] }
 export interface Discussion {
   comments: CommentNode[];
   /** Реакции: сколько разных людей (якорей). */
@@ -156,12 +160,12 @@ export async function discussion(a: Agent, id: RecordId): Promise<Discussion> {
   const [cs, rs, ks] = await Promise.all([of(RT_COMMENT), of(RT_REACTION), of(RT_CHECK)]);
   const nodes = new Map<RecordId, CommentNode & { parent: RecordId | null }>();
   for (const h of cs.sort((x, y) => x.record.created_at.localeCompare(y.record.created_at))) {
-    const b = h.record.body as { text: string; parent?: RecordId };
-    nodes.set(h.id, { id: h.id, text: b.text, by: who(h), anchor: anchorOf(h.claims, h.author), at: h.record.created_at, replies: [], parent: b.parent ?? null });
+    const b = h.record.body as { text: string; parent?: RecordId; about_author: Did };
+    nodes.set(h.id, { id: h.id, text: b.text, by: who(h), anchor: anchorOf(h.claims, h.author), at: h.record.created_at, from_source: h.author === b.about_author, replies: [], parent: b.parent ?? null });
   }
   const roots: CommentNode[] = [];
   for (const n of nodes.values()) { const p = n.parent && nodes.get(n.parent); (p ? p.replies : roots).push(n); }
-  const strip = (n: CommentNode & { parent?: RecordId | null }): CommentNode => ({ id: n.id, text: n.text, by: n.by, anchor: n.anchor, at: n.at, replies: n.replies.map(strip) });
+  const strip = (n: CommentNode & { parent?: RecordId | null }): CommentNode => ({ id: n.id, text: n.text, by: n.by, anchor: n.anchor, at: n.at, from_source: n.from_source, replies: n.replies.map(strip) });
   // по последнему отклику каждого человека
   const latest = (hs: Hit[]) => { const m = new Map<string, Hit>(); for (const h of hs.sort((x, y) => x.record.created_at.localeCompare(y.record.created_at))) m.set(anchorOf(h.claims, h.author), h); return [...m.entries()]; };
   const reactions: Record<string, number> = {};
@@ -178,6 +182,38 @@ export async function reportFact(a: Agent, f: Omit<Fact, 'status' | 'happened_at
   if (!ix) throw new Error('нет подключённого индексатора новостей');
   const body: Fact = { ...f, happened_at: f.happened_at ?? new Date().toISOString(), status: 'published' };
   return a.publishTo(ix, SCHEMA, FACT, body as unknown as Json, { publicUrl: o.publicUrl, disclose: PERSON_DISCLOSE });
+}
+
+// ---------- свидетельства съёмки ----------
+
+export interface CaptureCheck {
+  ok: boolean; errors: string[];
+  device: Did | null; maker: string | null; model: string | null; taken_at: string | null;
+  /** Расстояние от места съёмки до места факта, м (null — у одного из них нет места). */
+  distance_m: number | null;
+  /** Проверено, снято рядом (radius_m) и в пределах окна от времени факта. */
+  matches: boolean;
+}
+/**
+ * Свидетельства съёмки факта — своей картиной доверия агента (производитель аккредитован у тех, кому верит человек;
+ * паспорт устройства не отозван). Индексатор их тоже проверяет, но верить ему на слово агент не обязан.
+ */
+export async function capturesOf(a: Agent, h: Hit, o: { radius_m?: number; window_ms?: number } = {}): Promise<CaptureCheck[]> {
+  const f = h.record.body as unknown as Fact;
+  if (!f.captures?.length) return [];
+  const view = (await a.trust()).view;
+  const rad = o.radius_m ?? 1_000, win = o.window_ms ?? 3 * 3_600_000;
+  return f.captures.map(t => {
+    const c = parseCaptureToken(t);
+    if (!c) return { ok: false, errors: ['не свидетельство съёмки'], device: null, maker: null, model: null, taken_at: null, distance_m: null, matches: false };
+    const v = verifyCapture(c, view);
+    const distance_m = c.zone && f.zone ? Math.round(distanceM(c.zone, f.zone)) : null;
+    const inTime = Math.abs(Date.parse(c.taken_at) - Date.parse(f.happened_at)) <= win;
+    const listed = (f.evidence ?? []).includes(c.hash);
+    const claims = v.ok ? v.claims : {};
+    return { ok: v.ok, errors: v.ok ? [] : v.errors, device: c.device, maker: typeof claims.maker === 'string' ? claims.maker : null, model: typeof claims.model === 'string' ? claims.model : null,
+      taken_at: c.taken_at, distance_m, matches: v.ok && listed && inTime && distance_m !== null && distance_m <= rad };
+  });
 }
 
 // ---------- переводы ----------
