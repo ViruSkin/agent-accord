@@ -1,0 +1,11 @@
+{
+  "name": "Индексатор новостей «Пример»",
+  "rules": {
+    "comments_per_hour": 20,
+    "reactions": [
+      "useful",
+      "inaccurate",
+      "important"
+    ]
+  }
+}

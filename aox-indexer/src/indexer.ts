@@ -7,7 +7,7 @@ import {
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, MT_INDEXER_RECEIPT, type StreamHandler,
   type KeyPair, type Envelope, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord,
   type LogHead, type Receipt, type CredentialKind, type Channel,
-  queryErrors, matchRecord, authorDistance, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
+  queryErrors, matchRecord, authorDistance, hitDistance, inZone, queryHash as qHash, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCHING, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
   verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
 } from 'aox-core';
@@ -254,6 +254,32 @@ export class Indexer {
   private follows = new Map<Did, LogSubscription>();
   private ingestQueue = new Map<Did, Promise<unknown>>();
   private receiptListeners = new Set<(r: Receipt) => void>();
+  private copyListeners = new Set<(p: Participant, copies: StoredCopy[]) => void>();
+  /** Новые принятые записи участника — в момент приёма (для подписок на запрос и правил индексатора). */
+  onCopies(fn: (p: Participant, copies: StoredCopy[]) => void): () => void { this.copyListeners.add(fn); return () => this.copyListeners.delete(fn); }
+
+  /**
+   * Подписка на запрос: проверить запрос и присылать каждую новую запись под него — сразу после приёма, с учётом
+   * правил показа (visible) и паспорта автора. Ни опроса, ни «новое с прошлого раза».
+   */
+  async watchQuery(q: SearchQuery, send: (body: Json) => void): Promise<() => void> {
+    const schema = (await this.schemas()).find(s => s.id === q.schema)?.body;
+    if (!schema) throw new AoxError('not_found', 'у индексатора нет такой схемы');
+    const errs = queryErrors(schema, q);
+    if (errs.length) throw new AoxError('bad_request', errs.join('; '));
+    const hash = qHash(q);
+    return this.onCopies((p, copies) => {
+      if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) return;
+      const cur = this.current(p.did).filter(c => c.schema === q.schema && (!this.policy.visible || this.policy.visible(p, c)));
+      const all = cur.map(c => c.record);
+      const context = all.filter(r => r.type !== q.type);
+      for (const c of copies) {
+        if (!cur.some(x => x.id === c.id) || !matchRecord(schema, q, c.record)) continue;
+        if (!inZone(q, hitDistance(schema, q, c.record, all))) continue;
+        send({ query_hash: hash, record: c.record, context, author: { claims: p.claims, url: p.url } } as unknown as Json);
+      }
+    });
+  }
 
   /** Квитанции в момент выдачи (после регистрации и после каждой новой порции записей участника). */
   onReceipt(fn: (r: Receipt) => void): () => void { this.receiptListeners.add(fn); return () => this.receiptListeners.delete(fn); }
@@ -264,6 +290,7 @@ export class Indexer {
     const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
     const accepted: RecordId[] = [];
     const rejected: { id: RecordId; errors: string[] }[] = [];
+    const fresh: StoredCopy[] = [];
     for (const r of records) {
       if (r.visibility !== 'public' || r.schema === null) continue;   // не для индексатора
       const id = recordId(r);
@@ -276,10 +303,12 @@ export class Indexer {
       const copy: StoredCopy = { record: r, id, schema: r.schema as RecordId, key: recordKey(schema, r.type, r.body) };
       appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n');
       accepted.push(id);
+      fresh.push(copy);
     }
     const receipt = signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
     this.saveParticipant({ ...p, head, synced_at: new Date().toISOString(), last_receipt: receipt });
     for (const fn of this.receiptListeners) { try { fn(receipt); } catch { /* */ } }
+    if (fresh.length) for (const fn of this.copyListeners) { try { fn(this.participant(did)!, fresh); } catch { /* */ } }
     return receipt;
   }
 
@@ -364,12 +393,15 @@ export class Indexer {
       if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) continue;   // отозванный или просроченный паспорт, разошедшаяся история — не показываем
       const cur = this.current(p.did).filter(c => c.schema === q.schema && (!this.policy.visible || this.policy.visible(p, c)));
       const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
-      const dist = authorDistance(schema, q, cur.map(c => c.record));
-      if (q.near && (dist === null || dist > q.near.radius_m)) continue;
+      const all = cur.map(c => c.record);
+      const byAuthor = authorDistance(schema, q, all);
+      if (q.near && q.near.on !== 'record' && !inZone(q, byAuthor)) continue;
       for (const c of cur) {
         if (c.record.type !== q.type) continue;
         const m = matchRecord(schema, q, c.record);
         if (!m) continue;
+        const dist = q.near?.on === 'record' ? hitDistance(schema, q, c.record, all) : byAuthor;
+        if (!inZone(q, dist)) continue;
         context.set(p.did, ctx);
         if (q.group === 'variant' && m.variants.length) for (const v of m.variants) found.push({ id: c.id, author: p.did, variants: [v], distance_m: dist, seq: c.record.seq });
         else found.push({ id: c.id, author: p.did, variants: m.variants, distance_m: dist, seq: c.record.seq });
@@ -399,6 +431,12 @@ export class Indexer {
   /** Поток indexer.watch: участник получает свои квитанции в момент выдачи. */
   streams(): Record<string, StreamHandler> {
     return {
+      [MT_INDEXER_QUERY_WATCH]: (env, send) => {
+        let off: (() => void) | null = null, closed = false;
+        this.watchQuery(env.body as unknown as SearchQuery, b => send(MT_INDEXER_QUERY_MATCH, b))
+          .then(f => { if (closed) f(); else { off = f; send(MT_INDEXER_QUERY_WATCHING, { query_hash: qHash(env.body as unknown as SearchQuery) }); } }, e => send('aox.error', { code: 'bad_request', message: (e as Error).message }));
+        return () => { closed = true; off?.(); };
+      },
       [MT_INDEXER_WATCH]: (env, send) => {
         const p = this.participant(env.from);
         if (!p) throw new Error('участник не зарегистрирован');
