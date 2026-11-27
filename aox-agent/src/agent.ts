@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
+  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
@@ -50,9 +50,10 @@ export class Agent {
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
+    return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
   }
-  static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys); return Agent.open(dir); }
+  /** Новый агент. Запасной секрет (следующий набор ключей) — отдельным файлом next-key.json: его СЛЕДУЕТ унести с машины. */
+  static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys, { nextPath: Agent.paths(dir).next }); return Agent.open(dir); }
   static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Agent> {
     const p = Agent.paths(dir);
     const keys = loadKeyFile(p.keys);
@@ -60,6 +61,19 @@ export class Agent {
     return new Agent(dir, keys, channel, await Log.open(keys, new FileLogStorage(p.log)));
   }
   get did(): Did { return this.keys.did; }
+
+  /**
+   * Сменить ключи (spec 01 §Смена ключей): на набор, объявленный заранее, — нужен запасной секрет (nextPath, по
+   * умолчанию next-key.json; новый запасной секрет пишется туда же). did, паспорт, журнал, репутация и кошелёк — те же.
+   * Запись о смене — в свой журнал: подписчики (индексаторы, стороны сделок) узнают сразу, и подписи прежними ключами,
+   * сделанные позже, у них больше не пройдут.
+   */
+  async rotateKeys(o: { nextPath?: string; afterPath?: string } = {}): Promise<{ rotation: KeyRotation; record: SignedRecord }> {
+    const p = Agent.paths(this.dir);
+    const rotation = rotateKeyFile(p.keys, this.keys, { nextPath: o.nextPath ?? p.next, ...(o.afterPath ? { afterPath: o.afterPath } : {}) });
+    const record = await this.log.append({ type: RT_KEYS_ROTATED, body: rotation as unknown as Json });
+    return { rotation, record };
+  }
 
   // ---------- документы у владельца (ADR 0014) ----------
   /** Документы, выданные человеку: записи медкарты, рецепты и т. п. Формат — у выдавшего. */
