@@ -22,13 +22,16 @@ const HELP = `aox-gateway — шлюз AOX для ИИ-агентов (MCP)
   client add <имя>              выдать ключ подключения ИИ-агенту (показывается один раз)
   client list                   подключения ИИ-агентов
   client revoke <id>            отозвать ключ: этот ИИ больше не подключится
+  keys rotate [--next <файл>] [--after <файл>]
+                                сменить ключи на объявленный заранее набор (запасной секрет, по умолчанию next-key.json
+                                в папке шлюза — его СЛЕДУЕТ хранить вне машины); did, паспорт и кошелёк те же
   serve [--port 7700] --chain <did сети>=<url узла> --chain-id <имя сети> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news]
                                 арбитры — все, кого аккредитовали ваши доверенные аккредиторы; конкретный —
                                 жребием из общих со сторонами
                                 поднять шлюз: MCP на /mcp, подтверждения для человека на /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' } } });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -43,6 +46,14 @@ try {
       else if (sub === 'revoke') { if (!arg) throw new Error('client revoke <id>'); gw.revokeClient(arg); console.log('отозван: со следующего запроса этот ИИ не подключится'); }
       else throw new Error('client add <имя> | list | revoke <id>');
       break;
+    }
+    case 'keys': {
+      // смена ключей — только человек и только здесь: ИИ запасного секрета не видит. Шлюз при этом остановлен.
+      if (sub !== 'rotate') throw new Error('keys rotate [--next <файл запасного секрета>] [--after <куда записать новый>]');
+      const gw = await Gateway.open(dir);
+      const r = await gw.agent.rotateKeys({ ...(o.next ? { nextPath: String(o.next) } : {}), ...(o.after ? { afterPath: String(o.after) } : {}) });
+      console.log(`ключи сменены: набор ${r.rotation.n}, did тот же (${gw.agent.did}). Новый запасной секрет — унесите с машины.`);
+      gw.agent.close(); break;
     }
     case 'serve': {
       if (!o.chain?.includes('=') || !o['chain-id']) throw new Error('нужны --chain <did сети>=<url узла> и --chain-id <имя сети>');
