@@ -1,7 +1,7 @@
 {
   "v": 0,
   "name": "board",
-  "version": "0.1",
+  "version": "0.2",
   "description": "Пример схемы площадки объявлений: объявления людей и организаций (ADR 0018). Объявление живёт в журнале автора; площадка хранит копию.",
   "record_types": {
     "board.listing": {
@@ -46,6 +46,11 @@
               "direct"
             ]
           }
+        },
+        "haggle": {
+          "type": "boolean",
+          "filter": true,
+          "description": "торг уместен: ИИ продавца отвечает на предложенную цену сам"
         },
         "deposit": {
           "type": "string",
