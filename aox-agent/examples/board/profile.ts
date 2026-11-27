@@ -22,6 +22,8 @@ export interface Listing {
   /** Якорь объекта: номер, по которому вещь опознаётся независимо от фото и текста (схема:номер). */
   object?: string;
   deals: DealMode[];
+  /** Торг уместен: ИИ продавца отвечает на предложенную цену сам, в рамках правила человека (порог покупатели не видят). */
+  haggle?: boolean;
   /** Сделка залога с площадкой (bond/v0): пока залог заблокирован, объявление показывают. */
   deposit: string;
   status: 'active' | 'closed';
@@ -68,9 +70,34 @@ export const saleSeed = (sellerQuote: string) => `sale|${sellerQuote}`;
 /** Потолок платы арбитру по умолчанию — десятая часть цены. */
 export const saleFeeMax = (price: number) => Math.floor(price / 10);
 
+/**
+ * Торг: правило человека для своего ИИ. Ниже floor не соглашаться; одному покупателю — не больше rounds встречных цен,
+ * потом цена последняя. Правило хранит агент продавца, в объявление и котировки оно не попадает.
+ */
+export interface HaggleRule { floor: number; rounds?: number }
+export const DEFAULT_ROUNDS = 3;
+/** Ответ продавца на предложенную цену: принял, встречная цена, последняя цена, без торга. */
+export type BargainAnswer = 'accepted' | 'counter' | 'last' | 'no_haggle';
+export interface Bargain { asked: number; offered: number; answer: BargainAnswer }
+
+/**
+ * Один ход торга. prev — прежняя цена продавца этому покупателю (сначала — цена объявления), round — сколько встречных
+ * цен уже было. Не ниже порога соглашается сразу; ниже — встречная цена посередине между прежней и предложенной, но не
+ * ниже порога; встречные кончились — прежняя цена последняя.
+ */
+export function haggle(prev: number, offered: number, rule: HaggleRule | null, round: number): { price: number; answer: BargainAnswer } {
+  if (!rule) return { price: prev, answer: 'no_haggle' };
+  if (offered >= prev) return { price: prev, answer: 'accepted' };
+  if (offered >= rule.floor) return { price: offered, answer: 'accepted' };
+  if (round >= (rule.rounds ?? DEFAULT_ROUNDS)) return { price: prev, answer: 'last' };
+  return { price: Math.max(rule.floor, Math.ceil((prev + offered) / 2)), answer: 'counter' };
+}
+
 /** Что продавец говорит в котировке сделки. */
 export interface SaleQuoteTerms {
   what: { listing: string; title: string; price: Money }; deal: DealMode; deal_key: string; pay_to: ShieldedAddress | null; times: SaleTimes;
   /** Безопасная сделка: арбитры, которым доверяет продавец, и сколько он готов платить арбитру, если проиграет спор. */
   arbiters?: string[]; arbiter_fee_max?: number;
+  /** Котировка в ответ на предложенную цену: what.price — цена после торга. */
+  bargain?: Bargain;
 }

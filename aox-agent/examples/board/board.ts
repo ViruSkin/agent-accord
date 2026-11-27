@@ -2,7 +2,9 @@
 // нужно, котировки и соглашения ведёт его агент (шлюз). Покупатель — тоже человек со своим агентом.
 import { AoxError, meetingFromQr, verifyOffer, verifyQuote, commonArbiters, pickArbiter, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, SCHEMA, LISTING, salePlan, DEFAULT_SALE, SALE_PAYOUT, saleSeed, saleFeeMax, type Listing, type DealMode, type SaleQuoteTerms, type SaleTimes, type Money } from './profile.ts';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PROFILE, SCHEMA, LISTING, salePlan, DEFAULT_SALE, SALE_PAYOUT, saleSeed, saleFeeMax, haggle, type Listing, type DealMode, type SaleQuoteTerms, type SaleTimes, type Money, type HaggleRule, type BargainAnswer } from './profile.ts';
 import { bondTerms, postBond, withdrawBond, bondEvidence } from '../bond/bond.ts';
 import type { BondQuoteTerms } from '../bond/profile.ts';
 
@@ -19,6 +21,21 @@ export async function myListings(agent: Agent): Promise<Listing[]> {
   return [...by.values()];
 }
 
+// ---------- торг: правило человека, у его агента ----------
+
+const haggleFile = (a: Agent) => join(a.dir, 'board-haggle.json');
+const haggleRules = (a: Agent): Record<string, HaggleRule> => existsSync(haggleFile(a)) ? JSON.parse(readFileSync(haggleFile(a), 'utf8')) : {};
+/** Правило торга по объявлению (null — без торга). */
+export const haggleRule = (a: Agent, code: string): HaggleRule | null => haggleRules(a)[code] ?? null;
+/** Задать или снять правило торга. Порог — не выше цены объявления; покупатели его не видят. */
+export function setHaggle(a: Agent, code: string, rule: HaggleRule | null, price?: number) {
+  if (rule && (!Number.isInteger(rule.floor) || rule.floor <= 0 || (price !== undefined && rule.floor > price))) throw new Error('порог торга — целое число больше нуля и не выше цены');
+  if (rule && rule.rounds !== undefined && (!Number.isInteger(rule.rounds) || rule.rounds < 0)) throw new Error('число встречных цен — целое, не меньше нуля');
+  const all = haggleRules(a);
+  if (rule) all[code] = rule; else delete all[code];
+  writeFileSync(haggleFile(a), JSON.stringify(all, null, 2));
+}
+
 /** Что площадка хочет за размещение: правила и залог (котировка площадки). */
 export async function boardTerms(agent: Agent, board: Peer, code: string): Promise<{ quote: Quote; terms: BondQuoteTerms }> {
   return bondTerms(agent, board, { listing: code });
@@ -30,10 +47,11 @@ export async function boardTerms(agent: Agent, board: Peer, code: string): Promi
  * правилам примет или откажет. publicUrl — адрес агента человека, по которому площадка забирает журнал, а покупатели
  * просят котировку.
  */
-export async function postListing(agent: Agent, board: Peer, l: Omit<Listing, 'deposit' | 'status' | 'until' | 'code'> & { code?: string }, o: { chain: ChainRef; publicUrl: string; maxDeposit?: number }): Promise<{ code: string; deposit: HashId; record: SignedRecord; accepted: boolean; errors: string[] }> {
+export async function postListing(agent: Agent, board: Peer, l: Omit<Listing, 'deposit' | 'status' | 'until' | 'code' | 'haggle'> & { code?: string }, o: { chain: ChainRef; publicUrl: string; maxDeposit?: number; haggle?: HaggleRule }): Promise<{ code: string; deposit: HashId; record: SignedRecord; accepted: boolean; errors: string[] }> {
   const code = l.code ?? `l-${crypto.randomUUID().slice(0, 8)}`;
+  if (o.haggle) setHaggle(agent, code, o.haggle, l.price.amount);
   const b = await postBond(agent, board, { listing: code }, { chain: o.chain, ...(o.maxDeposit !== undefined ? { maxDeposit: o.maxDeposit } : {}) });
-  const body: Listing = { ...l, code, deposit: b.id, status: 'active', until: b.until };
+  const body: Listing = { ...l, code, ...(o.haggle ? { haggle: true } : {}), deposit: b.id, status: 'active', until: b.until };
   const r = await agent.publishTo(board.did, SCHEMA, LISTING, body as unknown as Json, { publicUrl: o.publicUrl, disclose: ['human', 'anchor_board'] });
   return { code, deposit: b.id, ...r };
 }
@@ -44,6 +62,7 @@ export async function withdrawListing(agent: Agent, board: Peer, code: string): 
   if (!l) throw new Error('нет такого объявления');
   if (l.status === 'active') await agent.publish(board.did, SCHEMA, LISTING, { ...l, status: 'closed' } as unknown as Json);
   await withdrawBond(agent, l.deposit as HashId);
+  if (haggleRule(agent, code)) setHaggle(agent, code, null);
 }
 
 // ---------- продавец ----------
@@ -57,9 +76,14 @@ type SalePayment = { mode?: string; chain?: Did; currency?: string; plan?: unkno
  * Поведение агента-продавца: котировка по своему действующему объявлению (цена, вид сделки, сроки, свои арбитры) и
  * согласие только на то, что сам котировал. Платёж безопасной сделки — только через доверенную сеть, арбитр — жребием
  * среди общих. Покупатель открыл спор — агент продавца сразу вносит свою плату арбитру залогом (проиграет — заплатит).
+ * Покупатель предложил свою цену — агент торгуется сам по правилу человека (haggle): принимает не ниже порога, иначе
+ * встречная цена; человек узнаёт о каждом предложении (onOffer).
  */
-export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef; times?: SaleTimes; onSale?: (deal: { id: HashId; offer: Offer }) => void; onDispute?: (deal: { id: HashId; reason: string }) => void }): DealBehavior<unknown> {
+export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef; times?: SaleTimes; onSale?: (deal: { id: HashId; offer: Offer }) => void; onDispute?: (deal: { id: HashId; reason: string }) => void;
+  onOffer?: (x: { listing: string; buyer: Did; offered: number; price: number; answer: BargainAnswer }) => void }): DealBehavior<unknown> {
   const times = o.times ?? DEFAULT_SALE;
+  // ход торга с каждым покупателем: прежняя цена и сколько встречных уже было
+  const talks = new Map<string, { price: number; round: number }>();
   let watching = false;
   const watch = () => {
     if (watching || !agent.party) return;
@@ -79,15 +103,26 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
   };
   return {
     async quote(env) {
-      const b = (env.body ?? {}) as { listing?: unknown; deal?: unknown };
+      const b = (env.body ?? {}) as { listing?: unknown; deal?: unknown; offer?: unknown };
       const l = (await myListings(agent)).find(x => x.code === b.listing);
       if (!l || l.status !== 'active' || Date.parse(l.until) <= Date.now()) throw new AoxError('not_found', 'объявление снято или его нет');
       const deal = (b.deal ?? l.deals[0]) as DealMode;
       if (!l.deals.includes(deal)) throw new AoxError('forbidden', `продавец не предлагает такую сделку: ${l.deals.join(', ')}`);
       if (deal === 'safe' && !agent.party) throw new AoxError('unavailable', 'продавец не подключён к сети');
       watch();
-      const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(l.price.amount) } : {};
-      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price: l.price }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? agent.payTo() : null, times, ...safe };
+      let price = l.price, bargain: SaleQuoteTerms['bargain'];
+      if (b.offer !== undefined) {
+        const offered = Number(b.offer);
+        if (!Number.isInteger(offered) || offered <= 0) throw new AoxError('bad_request', 'предложенная цена — целое число больше нуля');
+        const k = `${env.from}|${l.code}`, t = talks.get(k) ?? { price: l.price.amount, round: 0 };
+        const h = haggle(t.price, offered, haggleRule(agent, l.code), t.round);
+        talks.set(k, { price: h.price, round: t.round + (h.answer === 'counter' ? 1 : 0) });
+        price = { ...l.price, amount: h.price };
+        bargain = { asked: l.price.amount, offered, answer: h.answer };
+        o.onOffer?.({ listing: l.code, buyer: env.from as Did, offered, price: h.price, answer: h.answer });
+      }
+      const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(price.amount) } : {};
+      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? agent.payTo() : null, times, ...safe, ...(bargain ? { bargain } : {}) };
       return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
     },
     async accept(offer, { roles, myQuotes }) {
@@ -124,9 +159,12 @@ export async function handOver(agent: Agent, id: HashId, buyerCode: string) {
 
 // ---------- покупатель ----------
 
-/** Котировка продавца по объявлению: цена и вид сделки. */
-export async function quoteListing(agent: Agent, seller: Peer, code: string, deal?: DealMode): Promise<{ quote: Quote; terms: SaleQuoteTerms }> {
-  const quote = await agent.deals.requestQuote(seller.did, seller.url, { listing: code, ...(deal ? { deal } : {}) });
+/**
+ * Котировка продавца по объявлению: цена и вид сделки. offer — своя цена (торг): ИИ продавца примет, назовёт встречную
+ * или последнюю; в котировке — цена после торга и ответ (bargain). Купить можно по любой его котировке, пока она действует.
+ */
+export async function quoteListing(agent: Agent, seller: Peer, code: string, deal?: DealMode, o: { offer?: number } = {}): Promise<{ quote: Quote; terms: SaleQuoteTerms }> {
+  const quote = await agent.deals.requestQuote(seller.did, seller.url, { listing: code, ...(deal ? { deal } : {}), ...(o.offer !== undefined ? { offer: o.offer } : {}) });
   return { quote, terms: quote.terms as unknown as SaleQuoteTerms };
 }
 
