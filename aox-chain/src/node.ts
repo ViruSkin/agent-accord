@@ -345,6 +345,13 @@ export class ChainNode {
           return Response.json(Object.fromEntries(tags.map(t => [t, node.state.uses?.[t] ?? null])));
         }
         // кто держит передаваемый документ сейчас (одноразовый ключ) и сколько передач было
+        // органы аудита и копии операций (spec 11): копии зашифрованы долями органов, читать их может любой — открыть нет
+        if (url.pathname === '/audit') {
+          const s = node.state, q = url.searchParams;
+          if (!q.has('escrow') && !q.has('tx')) return Response.json(s.audit ?? null);
+          const txs = new Set((q.get('tx') ?? '').split(',').filter(Boolean));
+          return Response.json(Object.values(s.audits ?? {}).filter(c => (q.has('escrow') && c.escrow === q.get('escrow')) || txs.has(c.tx)));
+        }
         if (url.pathname === '/holding') return Response.json(node.state.holdings?.[url.searchParams.get('tag') ?? ''] ?? null);
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });

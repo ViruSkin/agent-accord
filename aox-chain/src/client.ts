@@ -3,6 +3,7 @@ import { useTag, holdingTag, type Did, type HashId, type Json, type KeyPair, typ
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
 import type { AccountView } from './views.ts';
+import type { AuditConfig, AuditCopy } from './state.ts';
 
 export interface TxResult { id: HashId; ok: boolean; error: string | null; height: number }
 export type ClientEvent = Record<string, unknown> & { kind: string };
@@ -41,6 +42,22 @@ export async function documentHolding(url: string, doc: UnsignedDocument): Promi
 /** Тело операции document.use для n-го погашения: метка и, начиная со второго, ссылка на предыдущее с интервалом. */
 export const documentUseBody = (doc: UnsignedDocument, n: number): Json =>
   ({ tag: useTag(doc, n), ...(n > 0 ? { after: { tag: useTag(doc, n - 1), ms: doc.uses?.interval_ms ?? 0 } } : {}) });
+
+/** Органы аудита сети (null — сеть копий не требует). spec 11 */
+export async function auditConfig(url: string): Promise<AuditConfig | null> {
+  const r = await fetch(new URL('/audit', url));
+  if (!r.ok) throw new Error(`узел: HTTP ${r.status}`);
+  return await r.json() as AuditConfig | null;
+}
+/** Копии операций для аудита: по сделке или по id операций. Открыть их могут только органы вместе. */
+export async function auditCopies(url: string, scope: { escrow?: string; txs?: string[] }): Promise<AuditCopy[]> {
+  const u = new URL('/audit', url);
+  if (scope.escrow) u.searchParams.set('escrow', scope.escrow);
+  if (scope.txs?.length) u.searchParams.set('tx', scope.txs.join(','));
+  const r = await fetch(u);
+  if (!r.ok) throw new Error(`узел: HTTP ${r.status}`);
+  return await r.json() as AuditCopy[];
+}
 
 export class ChainClient {
   account: AccountView | null = null;

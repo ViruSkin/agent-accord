@@ -1,13 +1,15 @@
 // Закрытый кошелёк: записи, доказательства, переводы без раскрытия сумм и сторон. ADR 0009 п. 18
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, utf8, generateKeyPair, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
+import { concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS } from './state.ts';
 import type { PlanPublic } from './state.ts';
 import { decryptNote, encryptNote, encryptFor, type NoteCipher } from './notes.ts';
 import type { TxType } from './tx.ts';
-import type { ChainClient, TxResult } from './client.ts';
+import { auditConfig, type ChainClient, type TxResult } from './client.ts';
+import type { AuditConfig } from './state.ts';
+import type { AuditPayload } from './audit.ts';
 
 /** Закрытый адрес: did (для шифрования записи) и владелец записи (поле). Передаётся плательщику напрямую. */
 export interface ShieldedAddress { did: Did; owner: string }
@@ -40,6 +42,8 @@ export class Wallet {
   private quota = 0;
   private memberLeaves: bigint[] = [];
   private used = new Map<number, number>();
+  /** Органы аудита сети: каждой закрытой операции — копия для них (spec 11). */
+  private audit: AuditConfig | null = null;
 
   constructor(readonly keys: KeyPair) {
     // ключ трат выводится из ключа AOX: один ключ человека — и подписи, и закрытый кошелёк
@@ -88,6 +92,8 @@ export class Wallet {
   /** Подключить к клиенту сети: снимок записей, затем каждая новая запись по подписке. */
   async attach(client: ChainClient) {
     this.client = client;
+    this.audit = await auditConfig(client.url).catch(() => null);
+    for (const m of this.audit?.members ?? []) rememberKeySet(m.keyset);
     const initial = client.pool;
     for (const m of client.members) this.memberLeaves[m.index] = unhex(m.leaf);
     client.on(e => {
@@ -139,6 +145,12 @@ export class Wallet {
   }
   balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
 
+  /** Копия операции для органов аудита (если они есть у сети): открыть её могут только k из них вместе, по ордеру. */
+  private async auditOf(p: AuditPayload): Promise<{ audit?: AuditSealed }> {
+    const a = this.audit;
+    return a ? { audit: await sealForAudit(p as unknown as Json, a.members.map(m => m.did), a.k) } : {};
+  }
+
   // ---------- построение операции ----------
   private async build(o: { inputs: OwnNote[]; outs: { to: ShieldedAddress; value: number }[]; currency: string; pubIn: number; pubOut: number; pubAsset: bigint; binding: bigint }) {
     const asset = assetField(o.currency);
@@ -165,7 +177,9 @@ export class Wallet {
     };
     const proof = await prove(witness, pub);
     const notes = await Promise.all(outData.map(x => encryptNote({ value: x.value, currency: o.currency, rho: hex(x.rho), owner: x.to.owner }, x.to.did)));
-    return { proof, inputs: pub, notes };
+    const audit = await this.auditOf({ v: 0, kind: 'pool', by: this.keys.did, currency: o.currency, pub_in: o.pubIn, pub_out: o.pubOut,
+      outs: outData.map(x => ({ to: x.to.did, owner: x.to.owner, value: x.value, rho: hex(x.rho) })) });
+    return { proof, inputs: pub, notes, ...audit };
   }
 
   private async submit(type: TxType, body: Record<string, unknown>, spentNfs: string[]): Promise<TxResult> {
@@ -279,7 +293,9 @@ export class Wallet {
     const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
     // открытие каждой строки — получателю, зашифровано без его имени
     const sealedOpenings = await Promise.all(openings.map(op => encryptFor(op, op.recipient.did)));
-    const txBody = { ...extra, escrow: o.escrow, proof, inputs: pub, notes, openings: sealedOpenings };
+    const audit = await this.auditOf({ v: 0, kind: 'lock', by: this.keys.did, owner: hex(this.owner), currency: o.currency, escrow: o.escrow, change: { value: change, rho: hex(changeRho) },
+      lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
+    const txBody = { ...extra, escrow: o.escrow, proof, inputs: pub, notes, openings: sealedOpenings, ...audit };
     // подписывает одноразовый ключ сделки; блокировку плательщика — с доказательством лимита по паспорту
     if (!this.client) throw new Error('кошелёк не подключён');
     const r = type === 'shield.escrow.open' && this.anonymous ? await this.client.sendTx(await this.rateLimited(type, txBody, signer))
@@ -331,7 +347,9 @@ export class Wallet {
     }, claimPublic(pub));
     const notes = [await encryptNote({ value: pay, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
-    return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: { escrow: op.escrow, line: o.line, proof, inputs: pub, notes } as unknown as Json }));
+    const audit = await this.auditOf({ v: 0, kind: 'claim', by: this.keys.did, currency: op.currency, escrow: op.escrow,
+      pay: { to: op.recipient.did, owner: op.recipient.owner, value: pay, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) } });
+    return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: { escrow: op.escrow, line: o.line, proof, inputs: pub, notes, ...audit } as unknown as Json }));
   }
 
   /** Дождаться, пока кошелёк разберёт все уже полученные записи. */

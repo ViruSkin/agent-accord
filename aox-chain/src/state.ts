@@ -4,7 +4,7 @@
 import {
   verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, rolesOf, isDid, hashId,
-  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors,
+  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors, auditSealedErrors, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
@@ -13,9 +13,19 @@ import { isNoteCipher, type NoteCipher } from './notes.ts';
 
 export interface Limit { burst: number; per_min: number }
 
+/**
+ * Органы аудита юрисдикции (spec 11, ADR 0023): каждая закрытая операция несёт копию, которую открывают только k из
+ * них вместе и только по ордеру. Ключи органов — здесь же: кошелёк шифрует их долями без лишних запросов.
+ */
+export interface AuditConfig { members: { did: Did; name: string; keyset: KeySet }[]; k: number }
+/** Копия операции для аудита: что за операция, по какой сделке, её открытые обязательства (cm) и запечатанное содержимое. */
+export interface AuditCopy { tx: HashId; type: string; escrow: string | null; cms: string[]; sealed: AuditSealed; at: number }
+
 export interface Genesis {
   v: 0;
   chain: string;
+  /** Органы аудита; нет — копий для аудита сеть не требует. */
+  audit?: AuditConfig;
   /** did, которым соглашения называют эту сеть в плане оплаты (plan.ledger). */
   ledger: Did;
   time: number;
@@ -101,6 +111,9 @@ export interface Stake { id: string; party: Did; beneficiary: Did; amount: numbe
 
 export interface State {
   chain: string;
+  audit?: AuditConfig | null;
+  /** Копии закрытых операций для аудита: id операции → копия. */
+  audits?: Record<string, AuditCopy>;
   ledger: Did;
   height: number;
   time: number;
@@ -163,7 +176,7 @@ const fail = (code: string, msg: string): never => { throw new TxError(code, msg
 export function genesisState(g: Genesis): State {
   const accreditations: State['accreditations'] = {};
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
-  return { chain: g.chain, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
+  return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
     accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, pescrows: {},
     members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true } }, enrolled: {}, rate: {}, uses: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
@@ -508,14 +521,34 @@ export class Machine {
         this.emit({ kind: 'stake', id: st!.id, state: st!.state, to: [st!.party, st!.beneficiary] });
         return;
       }
-      case 'shield.escrow.open': return this.openP(tx, id);
+      case 'shield.escrow.open': return this.audited(tx, id, () => this.openP(tx, id));
       case 'shield.escrow.fact': return this.factP(tx);
-      case 'shield.escrow.deposit': return this.depositP(tx, id);
-      case 'shield.escrow.claim': return this.claimP(tx, id);
+      case 'shield.escrow.deposit': return this.audited(tx, id, () => this.depositP(tx, id));
+      case 'shield.escrow.claim': return this.audited(tx, id, () => this.claimP(tx, id));
       case 'shield.mint': case 'shield.deposit': case 'shield.transfer': case 'shield.withdraw': case 'shield.redeem':
-        return this.shielded(tx, id);
+        return this.audited(tx, id, () => this.shielded(tx, id));
       default: fail('bad_request', `неизвестная операция ${String(tx.type)}`);
     }
+  }
+
+  // ---------- копии для аудита (spec 11, ADR 0023) ----------
+  /**
+   * Закрытая операция в юрисдикции с органами аудита ДОЛЖНА нести копию: строение проверяется до операции, копия
+   * сохраняется после. Содержимое сеть не видит; совпадает ли оно с операцией, органы проверят по cm, когда откроют.
+   */
+  private audited(tx: Tx, id: HashId, fn: () => void) {
+    const a = this.s.audit;
+    const b = tx.body as { audit?: unknown; escrow?: unknown; inputs?: Record<string, unknown> } | null;
+    if (a) {
+      const e = auditSealedErrors(b?.audit, a.members.map(m => m.did), a.k);
+      if (e.length) fail('bad_request', `нужна копия для аудита: ${e.join('; ')}`);
+    }
+    fn();
+    if (!a) return;
+    const p = b?.inputs ?? {};
+    const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest]
+      : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? [])] : ((p.cm as unknown[]) ?? []);
+    (this.s.audits ??= {})[id] = { tx: id, type: tx.type, escrow: typeof b?.escrow === 'string' ? b.escrow : null, cms: cms.map(String), sealed: b!.audit as AuditSealed, at: tx.at };
   }
 
   // ---------- закрытые кошельки (ADR 0009 п. 18) ----------
