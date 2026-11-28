@@ -28,8 +28,10 @@
 | 09 | [Верификация и аккредитация](spec/09-verification.md) | v0 |
 | 10 | [Сообщения и конверт](spec/10-envelope.md) | v0 |
 | 11 | [Аудит по ордеру](spec/11-audit.md) | v0 |
+| 12 | [Сеть Accord](spec/12-network.md) | v0: операции, блоки, согласие, деньги эмитентов, эскроу, закрытые кошельки |
 
 - `schemas/` — машиночитаемые схемы ядра
+- `test-vectors/` — эталонные примеры по всем разделам ([описание проверок](test-vectors/README.md))
 - `spec/domains/` — профили сфер; первая — [commerce](spec/domains/commerce/README.md)
 - [CHANGELOG.md](CHANGELOG.md)
 
