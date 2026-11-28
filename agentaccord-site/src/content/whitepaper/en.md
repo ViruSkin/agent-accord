@@ -309,7 +309,7 @@ To show that the core is general, several example spheres were built on it, with
 1. **Clean-up and open source.** Rename and tidy the code and documents under Agent Accord. Publish the specification and implementation under the Agent Accord Project on GitHub.
 2. **Demonstration world.** A generated city economy built from the example spheres, running on the Accord Network, with an observer that shows it live.
 3. **Review and hardening.** A public draft of the specification, a security review of the cryptography and the network, and a network with many independent validators.
-4. **Beyond.** Radio-level distance measurement (UWB); resale of transferable documents with transfer and payment in one deal; data and payment exchanged atomically; a pilot in one city with a real issuer and real participants.
+4. **Beyond.** Radio-level distance measurement (UWB); resale of transferable documents with transfer and payment in one deal; data and payment exchanged atomically.
 
 ## 17. Conclusion
 
