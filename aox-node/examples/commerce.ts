@@ -2,7 +2,7 @@
 // Каждая сторона видит только свою часть (spec 04): состав и цены — покупатель и магазин, цену доставки —
 // покупатель и курьер, адрес — курьер. Оплата — закрытое эскроу сети AOX (ADR 0009 п. 21): в плане нет сумм,
 // суммы — в строках, открытия которых получают только их получатели.
-import { AoxError, pickArbiter, commonArbiters, verifyQuote, withinCap, seal, unseal, isSealed, type TrustFeed, type Json, type Did, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap, type KeyPair } from 'aox-core';
+import { arbiterQuoteFee, AoxError, pickArbiter, commonArbiters, verifyQuote, withinCap, seal, unseal, isSealed, type TrustFeed, type Json, type Did, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap, type KeyPair } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
 
 export const PROFILE = 'commerce/v1';
@@ -170,7 +170,7 @@ export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new AoxError('forbidden', `котировка арбитра: ${v.errors.join('; ')}`);
-    fees.set(q.issuer, ((q.terms as Body).fee as unknown as Money).amount);
+    fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists, caps, fees, seed: arbiterSeed(sq.id, cq?.id ?? null) });
   if (pool.some(d => !fees.has(d))) throw new AoxError('forbidden', 'нужны котировки всех общих арбитров — иначе отсев нельзя проверить');

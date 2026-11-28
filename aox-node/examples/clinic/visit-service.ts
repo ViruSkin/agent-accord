@@ -4,7 +4,7 @@
 // На ресепшене — код встречи пациента; после приёма — запись в медкарту (документ у владельца, ADR 0014).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, seal, unseal, meetingFromQr, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap } from 'aox-core';
+import { arbiterQuoteFee, AoxError, seal, unseal, meetingFromQr, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -102,7 +102,7 @@ export class ClinicDesk {
         }
         // арбитр обязателен: жребий из общих с подходящей платой, котировки всех общих приложены
         const fees = new Map<Did, number>();
-        for (const aq of (t.arbiter_quotes ?? []) as unknown as Quote[]) if (verifyQuote(aq, { to: offer.author }).ok) fees.set(aq.issuer, ((aq.terms as Record<string, Json>).fee as unknown as Money).amount);
+        for (const aq of (t.arbiter_quotes ?? []) as unknown as Quote[]) if (verifyQuote(aq, { to: offer.author }).ok) fees.set(aq.issuer, arbiterQuoteFee(aq));
         const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(q.id) });
         if (pool.some(d => !fees.has(d))) throw new AoxError('forbidden', 'нужны котировки всех общих арбитров');
         if (!pick || offer.roles.arbiter !== pick) throw new AoxError('forbidden', 'арбитр должен быть выбран жребием среди общих');

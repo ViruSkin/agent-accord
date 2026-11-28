@@ -1,6 +1,6 @@
 // Профиль taxi/v0 (aox-protocol/spec/domains/taxi): план оплаты, смена водителя, паспорт машины, клетки, сборы.
 // Одинаков у всех сторон сферы: копии в aox-node/examples/taxi, aox-agent/examples/taxi, aox-indexer/examples/taxi-indexer. ADR 0012
-import { canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote,
+import { arbiterQuoteFee, canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote,
   type Did, type KeyPair, type TrustView, type Credential, type Disclosure, type Json, type Offer, type Quote, type ArbiterFeeCap } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
@@ -134,7 +134,7 @@ export function checkRideArbiter(offer: Offer, carQuote: Quote, me: { arbiters: 
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
-    fees.set(q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount);
+    fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const lists = [ct.arbiters, (t.arbiter_pool ?? []) as Did[]];
   const { pool, pick } = drawArbiter({ lists, caps: [ct.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(ct.request, carQuote.id) });

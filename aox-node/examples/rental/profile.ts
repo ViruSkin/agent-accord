@@ -1,6 +1,6 @@
 // Профиль rental/v0 (aox-protocol/spec/domains/rental): план оплаты, акты выдачи и возврата, паспорт единицы транспорта,
 // жребий арбитра. Одинаков у обеих сторон: копии в aox-node/examples/rental и aox-agent/examples/rental. ADR 0013
-import { hashId, verifyCredentialBundle, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u,
+import { arbiterQuoteFee, hashId, verifyCredentialBundle, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u,
   type Did, type Json, type TrustView, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
@@ -99,7 +99,7 @@ export function checkRentalArbiter(offer: Offer, ownerQuote: Quote, mine: Did[])
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
-    fees.set(q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount);
+    fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(qt.plate, ownerQuote.id) });
   if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
