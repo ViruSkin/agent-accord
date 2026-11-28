@@ -1,10 +1,10 @@
 // Пример: кинотеатр (профиль tickets/v0, ADR 0016). Сеансы — в каталоге индексатора, свободные места — в котировке.
 // Правила — у организатора на каждый сеанс: передаваемые билеты (на компанию) или именные, лимит на человека по якорю
 // паспорта, когда деньги уходят кинотеатру, возврат в кассу. Билет — документ у владельца на одноразовый ключ;
-// передаваемый регистрируется в сети. На входе — код владения (свежая подпись того, кто держит билет сейчас).
+// передаваемый регистрируется в сети. На входе — турникет вызывает телефон по ближнему каналу: доказательство владения на этот вызов (ADR 0027).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, offerId, seal, unseal, draftDocument, signDocument, verifyCredentialBundle, selectDisclosures, replyTo, holdingTag, documentDigest, holderProofFromQr, holderProofErrors,
+import { AoxError, offerId, seal, unseal, draftDocument, signDocument, verifyCredentialBundle, selectDisclosures, replyTo, holdingTag, documentDigest, requestEntry, type ProximityLink,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustView, type HeldDocument, type MessageHandler, type PresentationBody, type Document } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
@@ -192,18 +192,22 @@ export class Cinema {
   }
 
   /**
-   * Контроль на входе: код владения (QR) — свежая подпись того, кто держит билет сейчас (передаваемый — по сети).
-   * Билет гасится в сети: второй раз по нему не пройти.
+   * Контроль на входе: турникет вызывает телефон зрителя по ближнему каналу (ADR 0027). Телефон называет билет
+   * подсказкой и подписывает доказательство владения на этот вызов — тем ключом, которым держит билет сейчас
+   * (передаваемый — по сети). Билет гасится в сети: второй раз по нему не пройти.
    */
-  async admit(code: string): Promise<{ ok: true; ticket: Record<string, Json> } | { ok: false; error: string }> {
-    let proof; try { proof = holderProofFromQr(code); } catch { return { ok: false, error: 'это не код билета' }; }
-    let doc: Document | null = null, fields: Record<string, Json> = {};
-    for (const it of Object.values(this.issued())) for (const h of it.docs) if ((h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document)) === proof.tag) { doc = h.document; fields = Object.fromEntries(h.disclosures.map(d => [d.name, d.value])); }
-    if (!doc) return { ok: false, error: 'такого билета мы не выдавали' };
-    const holder = doc.transfers > 0 ? (await this.node.documentHolding(doc))?.holder : doc.holder;
-    if (!holder) return { ok: false, error: 'билет не зарегистрирован в сети' };
-    const errs = holderProofErrors(proof, { tag: proof.tag, holder });
-    if (errs.length) return { ok: false, error: errs.join('; ') };
+  async admit(link: ProximityLink): Promise<{ ok: true; ticket: Record<string, Json> } | { ok: false; error: string }> {
+    const live = Object.values(this.issued()).filter(it => !it.voided).flatMap(it => it.docs);
+    const tagOf = (d: Document) => d.transfers > 0 ? holdingTag(d) : documentDigest(d);
+    const byTag = new Map(live.map(h => [tagOf(h.document), h] as const));
+    let tag: HashId;
+    try {
+      ({ tag } = await requestEntry(link, { key: this.node.keys, tags: [...byTag.keys()], holderOf: async t => {
+        const d = byTag.get(t)!.document;
+        return d.transfers > 0 ? (await this.node.documentHolding(d))?.holder ?? null : d.holder;
+      } }));
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
+    const h = byTag.get(tag)!, doc = h.document, fields = Object.fromEntries(h.disclosures.map(d => [d.name, d.value])) as Record<string, Json>;
     const r = await this.node.useDocument(doc);
     if (!r.ok) return { ok: false, error: r.error === 'документ уже погашен полностью' ? 'по этому билету уже прошли' : `не погашен: ${r.error}` };
     return { ok: true, ticket: fields };
