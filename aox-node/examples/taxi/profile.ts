@@ -31,7 +31,7 @@ export const roughOf = (g: Geo): Geo => ({ lat_e6: Math.floor(g.lat_e6 / 10_000)
  */
 export function taxiPlan(o: { eta_s: number; policy?: TaxiPolicy; arbiter?: boolean }): PlanPublic {
   const p = o.policy ?? DEFAULT_POLICY;
-  const met = { cosigned: { fact: 'met', by: 'car', with: 'passenger' } };
+  const met = { cosigned: { fact: 'met', by: 'car', with: 'passenger', near: true } };   // посадка — по ближнему каналу (ADR 0026)
   const arrived = { fact: 'arrived', by: 'car' }, notHere = { fact: 'not_here', by: 'passenger' };
   const late = { all: [{ deadline: { ms: o.eta_s * 1000 + p.grace_ms } }, { not: met }, { not: arrived }] };
   const noShow = { all: [{ after: { fact: 'arrived', by: 'car', ms: p.free_wait_ms } }, { not: met }, { not: notHere }] };

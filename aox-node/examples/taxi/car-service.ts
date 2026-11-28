@@ -4,6 +4,7 @@
 import {
   seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AoxError, meetingFromQr, selectDisclosures, distanceM,
   type Did, type Json, type Offer, type StreamSubscription, type HashId, type StreamHandler, type ArbiterFeeCap, type Quote,
+type MeetingToken, type ProximityLink,
 } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
@@ -199,8 +200,13 @@ export class Car {
 
   /** Подал машину. */
   arrived(id: HashId) { return this.node.fact(id, 'arrived'); }
-  /** Посадка: QR-код пассажира, отсканированный у машины, — подтверждение встречи. */
-  met(id: HashId, qr: string) { return this.node.fact(id, 'met', { cosign: meetingFromQr(qr) as unknown as Json }); }
+  /**
+   * Посадка: машина вызывает телефон пассажира по ближнему каналу (Bluetooth LE, NFC), пассажир подтверждает — его токен
+   * на вызов машины уходит в факт met (ADR 0026).
+   */
+  async board(id: HashId, link: ProximityLink) { return this.met(id, await this.node.meet(id, link, { with: 'passenger' })); }
+  /** Факт посадки с готовым подтверждением встречи (строка aoxmeet: — транспорт концепта). */
+  met(id: HashId, cosign: MeetingToken | string) { return this.node.fact(id, 'met', { cosign: (typeof cosign === 'string' ? meetingFromQr(cosign) : cosign) as unknown as Json }); }
   /** Высадил. */
   dropped(id: HashId) { return this.node.fact(id, 'dropped'); }
 }

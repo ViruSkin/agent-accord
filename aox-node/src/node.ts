@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  requestMeeting, type MeetingToken, type ProximityLink,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
   writeReview, sendReview, type Closure,
@@ -280,6 +281,23 @@ export class Node {
   }
   /** Одноразовый ключ сделки по ссылке (например, id запроса котировки). */
   dealKey(ref: string): Did { return this.chain().dealKey(ref).did; }
+
+  /**
+   * Подтверждение встречи по ближнему каналу (ADR 0026): вызов устройству другой стороны (with), её токен — на наш вызов и
+   * только для нашего ключа роли. Кладётся в факт как cosign.
+   */
+  async meet(agreementId: HashId, link: ProximityLink, opts: { with: string; role?: string; about?: string }): Promise<MeetingToken> {
+    const d = this.deals().deal(agreementId);
+    if (!d || d.status !== 'concluded') throw new Error('нет заключённого соглашения с таким id');
+    const my = rolesOf(d.agreement.offer, this.did);
+    const role = opts.role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!role || !my.includes(role)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    const keys = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+    const peerKey = keys[opts.with];
+    if (!peerKey) throw new Error(`в сделке нет ключа роли ${opts.with}`);
+    const { token } = await requestMeeting(link, { key: this.chain().keyFor(agreementId), role, with: opts.with, escrow: agreementId, peerKey, ...(opts.about !== undefined ? { about: opts.about } : {}) });
+    return token;
+  }
 
   /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, взнос, покрытие). */
   async deposit(agreementId: HashId, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[]): Promise<TxResult> {
