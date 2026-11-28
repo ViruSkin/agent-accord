@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  mirrorsOf, type StorageRef,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, HttpChannel, fetchLog, TrustView,
   verifyCredentialBundle, schemaErrors, schemaId, validateBySchema, recordKey, signReceipt, recordId, isDid, RT, RT_SCHEMA, MT_LOG_GET,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, MT_INDEXER_RECEIPT, type StreamHandler,
@@ -37,6 +38,8 @@ export interface Participant {
   synced_at: string | null;
   /** Последняя выданная квитанция. */
   last_receipt?: Receipt | null;
+  /** Зеркала журнала участника из его записи aox.storage (spec 13). */
+  mirrors?: StorageRef[];
   /** История участника разошлась с известной индексатору — он исключён до разбирательства. */
   diverged?: string;
 }
@@ -276,7 +279,7 @@ export class Indexer {
       for (const c of copies) {
         if (!cur.some(x => x.id === c.id) || !matchRecord(schema, q, c.record)) continue;
         if (!inZone(q, hitDistance(schema, q, c.record, all))) continue;
-        send({ query_hash: hash, record: c.record, context, author: { claims: p.claims, url: p.url } } as unknown as Json);
+        send({ query_hash: hash, record: c.record, context, author: { claims: p.claims, url: p.url, ...(p.mirrors?.length ? { mirrors: p.mirrors } : {}) } } as unknown as Json);
       }
     });
   }
@@ -306,7 +309,8 @@ export class Indexer {
       fresh.push(copy);
     }
     const receipt = signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
-    this.saveParticipant({ ...p, head, synced_at: new Date().toISOString(), last_receipt: receipt });
+    const m = mirrorsOf(records);
+    this.saveParticipant({ ...p, head, synced_at: new Date().toISOString(), last_receipt: receipt, ...(m.length ? { mirrors: m } : {}) });
     for (const fn of this.receiptListeners) { try { fn(receipt); } catch { /* */ } }
     if (fresh.length) for (const fn of this.copyListeners) { try { fn(this.participant(did)!, fresh); } catch { /* */ } }
     return receipt;
@@ -413,7 +417,7 @@ export class Indexer {
     const page = found.slice(offset, offset + limit);
     const authorsInPage = [...new Set(page.map(x => x.author))];
     const authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null }> = {};
-    for (const d of authorsInPage) { const p = this.participant(d)!; authors[d] = { claims: p.claims, credential_expires_at: p.credential?.expires_at ?? null, url: p.url }; }
+    for (const d of authorsInPage) { const p = this.participant(d)!; authors[d] = { claims: p.claims, credential_expires_at: p.credential?.expires_at ?? null, url: p.url, ...(p.mirrors?.length ? { mirrors: p.mirrors } : {}) }; }
     const records = new Map<RecordId, SignedRecord>();
     for (const it of page) {
       const c = this.current(it.author).find(x => x.id === it.id);
