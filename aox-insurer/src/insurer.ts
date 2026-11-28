@@ -5,7 +5,7 @@
 // Страховщик — организация: построен на фреймворке узла (aox-node). spec: 05 (выплаты из залога роли)
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, tariffFee, seal, unseal, isSealed, type ArbiterTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'aox-core';
+import { AoxError, percentFee, seal, unseal, isSealed, type PercentTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'aox-core';
 import type { DealEvent, PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
 
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
@@ -15,8 +15,8 @@ import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
 
 export const INSURER_ROLE = 'insurer';
 
-/** Тариф: процент от покрытия (в сотых долях процента), не меньше min и не больше max. */
-export type InsurerTariff = ArbiterTariff;
+/** Тариф: процент от покрытия (в сотых долях процента), не меньше min и не больше max. Взнос закрыт — его видят только стороны. */
+export type InsurerTariff = PercentTariff;
 export interface InsurerConfig { tariff: InsurerTariff; /** Наибольшее покрытие в одной сделке. */ max_coverage: number }
 
 /** Возмещение освобождается только фактом другой стороны (не нашим и не застрахованного) — например, решением арбитра. */
@@ -63,7 +63,7 @@ export class Insurer {
         if (!b?.coverage || !Number.isSafeInteger(b.coverage.amount) || b.coverage.currency !== c.tariff.currency || typeof b.insured !== 'string')
           throw new AoxError('bad_request', `{ coverage: { amount, currency: "${c.tariff.currency}" }, insured: did }`);
         if (b.coverage.amount! > c.max_coverage) throw new AoxError('forbidden', `покрытие больше ${c.max_coverage}`);
-        const part = { coverage: b.coverage, premium: { amount: tariffFee(c.tariff, b.coverage.amount!), currency: c.tariff.currency } };
+        const part = { coverage: b.coverage, premium: { amount: percentFee(c.tariff, b.coverage.amount!), currency: c.tariff.currency } };
         return { profile: 'insurer/v0', ttlMs: 10 * 60_000, terms: { sealed: await seal(part as unknown as Json, [...new Set([req.from, b.insured as Did, me])]) as unknown as Json, insured: b.insured, tariff: c.tariff as unknown as Json,
           deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json } };
       },
