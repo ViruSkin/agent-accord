@@ -25,6 +25,7 @@ export * from './reputation.ts';
 export * from './trustfeed.ts';
 export * from './tap.ts';
 export * from './meeting.ts';
+export * from './proximity.ts';
 export * from './provider.ts';
 export * from './response.ts';
 export * from './capture.ts';

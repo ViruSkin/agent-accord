@@ -60,7 +60,8 @@ export type Cond =
   | { deadline: { ms: number } }                               // прошло ms с блокировки средств
   | { agree: { fact: string; by: string[] } }                  // все роли подписали факт с одинаковыми данными
   | { deposited: { by: string; min: number } }                // роль внесла в сделку залог не меньше min
-  | { cosigned: { fact: string; by: string; with: string } };  // факт роли by с подтверждением встречи от роли with (сеть проверила подпись при приёме)
+  /** Факт роли by с подтверждением встречи от роли with (сеть проверила подпись при приёме). near — только полученное по ближнему каналу (ADR 0026). */
+  | { cosigned: { fact: string; by: string; with: string; near?: boolean } };
 
 export interface AmountSource { fact: string; by: string; field: string }
 
@@ -143,7 +144,8 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
   }
   if (keys === 'cosigned') {
     const v = o.cosigned as Record<string, unknown> | null;
-    if (typeof v?.fact !== 'string') out.push(`${path}.cosigned: { fact, by, with }`);
+    if (typeof v?.fact !== 'string') out.push(`${path}.cosigned: { fact, by, with, near? }`);
+    if (v?.near !== undefined && typeof v.near !== 'boolean') out.push(`${path}.cosigned.near: boolean`);
     role(v?.by); role(v?.with);
     return;
   }
@@ -206,7 +208,8 @@ export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: 
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
   if ('cosigned' in c) return facts.some(f => f.fact.event === c.cosigned.fact && f.fact.role === c.cosigned.by
-    && ((f.fact.data as { cosign?: { role?: unknown } } | null)?.cosign?.role === c.cosigned.with));
+    && ((f.fact.data as { cosign?: { role?: unknown } } | null)?.cosign?.role === c.cosigned.with)
+    && (!c.cosigned.near || typeof (f.fact.data as { cosign?: { challenge?: unknown } }).cosign?.challenge === 'string'));
   if ('agree' in c) {
     // сравниваются последние подписи: стороны могут пересмотреть свои предложения, пока не сошлись
     const datas = c.agree.by.map(r => lastFact(facts, c.agree.fact, r));
