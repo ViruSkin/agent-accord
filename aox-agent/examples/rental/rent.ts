@@ -1,6 +1,6 @@
 // Аренда байка или машины у агента арендатора (профиль rental/v0, ADR 0013): поиск, котировка с проверкой паспорта
 // единицы транспорта, арбитр по жребию, бронь с залогом, подпись актов выдачи и возврата кодом встречи, спор.
-import { unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'aox-core';
+import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, rentalPlan, checkUnit, drawArbiter, arbiterSeed, actHash, returnAmounts,
   type Act, type OwnerQuoteTerms, type PricePart, type Money } from './profile.ts';
@@ -31,7 +31,7 @@ export async function quoteRental(agent: Agent, hit: Hit, o: { from: Date; days:
     const a = o.arbiters.trusted.find(x => x.did === d)!;
     try { arbiter_quotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: price.total as unknown as Json })); } catch { /* */ }
   }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount] as const));
+  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: arbiterSeed(t.plate, quote.id) });
   if (!pick) throw new Error('нет общего арбитра с подходящей платой — без арбитра аренда невозможна');
   return { owner: hit.author, url: hit.url, quote, terms: t, price, unit: u.claims, unit_anchor: u.anchor,

@@ -1,7 +1,7 @@
 // Запись к врачу у агента пациента (профиль clinic/v0, ADR 0015): котировка клиники на время (правила клиники —
 // в ней), гарантия страховой по полису (если есть), арбитр по жребию, запись с оплатой в эскроу, отмена, код встречи
 // на ресепшене, подтверждение приёма, спор. Записи о приёме приходят в медкарту (документы у владельца).
-import { unseal, commonArbiters, openDispute, HttpChannel, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type DocumentPresentation } from 'aox-core';
+import { arbiterQuoteFee, unseal, commonArbiters, openDispute, HttpChannel, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type DocumentPresentation } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, DEFAULT_FEE_CAP, clinicPlan, payoutIndex, drawArbiter, arbiterSeed, type ClinicQuoteTerms, type PricePart, type SharePart, type Money } from './profile.ts';
 
@@ -41,7 +41,7 @@ export async function quoteVisit(agent: Agent, hit: Hit, o: { at: Date; arbiters
     const a = o.arbiters.trusted.find(x => x.did === d)!;
     try { arbiter_quotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: price.price as unknown as Json })); } catch { /* */ }
   }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount] as const));
+  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: arbiterSeed(quote.id) });
   if (!pick) throw new Error('нет общего арбитра с подходящей платой — без арбитра запись невозможна');
   const share = insurance ? insurance.share.patient : price.price;

@@ -1,7 +1,7 @@
 // Поездка на такси у агента пассажира (профиль taxi/v0, ADR 0012): заказ индексатору такси, ответы машин
 // потоком, проверка машины и смены водителя, бронь с оплатой и залогом неявки, QR-код встречи, репутация по якорю.
 import {
-  seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, verifyReview, computeReputation, commonArbiters, openDispute,
+  arbiterQuoteFee, seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, verifyReview, computeReputation, commonArbiters, openDispute,
   MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
   type Did, type Json, type Quote, type HashId, type TrustedChain, type Reputation, type SignedRecord, type StreamSubscription, type ArbiterFeeCap,
 } from 'aox-core';
@@ -77,7 +77,7 @@ export async function quoteRide(agent: Agent, bid: RideBid, arbiters: ArbiterCho
     const a = arbiters.trusted.find(x => x.did === d)!;
     try { arbiter_quotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: fare.price as unknown as Json })); } catch { /* арбитр не ответил — без него */ }
   }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount] as const));
+  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters ?? [], mine], caps: [t.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap], fees, seed: arbiterSeed(t.request, quote.id) });
   if (!pick && (arbiters.require || t.require_arbiter)) throw new Error('подходящего общего арбитра нет, а без него поездка невозможна');
   const arbiter = pick ? { did: pick, url: arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! } : null;

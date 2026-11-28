@@ -4,7 +4,7 @@
 //   quotePurchase  — котировка магазина и лучшая доставка до зоны покупателя;
 //   executePurchase — соглашение и блокировка оплаты в сети (строки магазину и доставке);
 //   buy            — всё сразу: поиск, выбор самого дешёвого варианта с доставкой, покупка.
-import { seal, unseal, isSealed, distanceM, pickArbiter, commonArbiters, withinCap, type Did, type Json, type Quote, type ArbiterFeeCap, type HashId, type KeyPair, type DocumentPresentation } from 'aox-core';
+import { seal, unseal, isSealed, distanceM, arbiterQuoteFee, pickArbiter, commonArbiters, withinCap, type Did, type Json, type Quote, type ArbiterFeeCap, type HashId, type KeyPair, type DocumentPresentation } from 'aox-core';
 import type { ShieldedAddress } from '../../../aox-chain/src/index.ts';
 import { Agent, type QueryTemplate, type Hit } from '../../src/index.ts';
 import { commercePlan, arbiterPayout, type PlanPolicy, type Fulfillment } from './plan.ts';
@@ -98,7 +98,7 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
     const a = input.arbiters.trusted.find(x => x.did === d)!;
     arbiterQuotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: { amount: total, currency: goodsMax.currency } }));
   }
-  const fee = (q: Quote) => ((q.terms as Body).fee as unknown as Money).amount;
+  const fee = (q: Quote) => arbiterQuoteFee(q, total);   // знаем сумму — сверяем плату с корзиной
   const caps = [st.arbiter_fee_cap ?? DEFAULT_FEE_CAP, ct.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap] as unknown as ArbiterFeeCap[];
   const eligible = arbiterQuotes.filter(q => caps.every(cp => fee(q) <= cp.max)).map(q => q.issuer);
   const pick = pickArbiter(eligible, `${sq.id}|${cq.id}`);
@@ -159,7 +159,7 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
     const a = input.arbiters.trusted.find(x => x.did === d)!;
     arbiterQuotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: goodsMax as unknown as Json }));
   }
-  const fee = (q: Quote) => ((q.terms as Body).fee as unknown as Money).amount;
+  const fee = (q: Quote) => arbiterQuoteFee(q, goodsMax.amount);   // знаем сумму — сверяем плату с корзиной
   const caps = [st.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap] as unknown as ArbiterFeeCap[];
   const eligible = arbiterQuotes.filter(q => caps.every(cp => fee(q) <= cp.max)).map(q => q.issuer);
   const pick = pickArbiter(eligible, `${sq.id}|pickup`);

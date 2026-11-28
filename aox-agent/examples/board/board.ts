@@ -1,6 +1,6 @@
 // Доска объявлений у агента человека (board/v0, ADR 0018). Человек — автор объявления и продавец: своего узла ему не
 // нужно, котировки и соглашения ведёт его агент (шлюз). Покупатель — тоже человек со своим агентом.
-import { AoxError, meetingFromQr, verifyOffer, verifyQuote, commonArbiters, pickArbiter, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior } from 'aox-core';
+import { AoxError, meetingFromQr, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -136,7 +136,7 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         if (!same(p.plan, salePlan(t.times)) || p.keys?.seller !== t.deal_key || !same(p.pay_to?.seller, t.pay_to)) throw new AoxError('forbidden', 'план, ключ или адрес продавца не наши');
         // арбитр — жребием среди наших, чьи котировки приложил покупатель и чья плата не выше нашего потолка
         const fees = new Map<Did, number>();
-        for (const aq of (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[]) { const v = verifyQuote(aq, { to: offer.author }); if (v.ok && (t.arbiters ?? []).includes(aq.issuer)) fees.set(aq.issuer, feeOf(aq)); }
+        for (const aq of (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[]) { const v = verifyQuote(aq, { to: offer.author }); if (v.ok && (t.arbiters ?? []).includes(aq.issuer)) fees.set(aq.issuer, arbiterQuoteFee(aq)); }
         const pick = pickArbiter([...fees].filter(([, f]) => f <= (t.arbiter_fee_max ?? 0)).map(([d]) => d), saleSeed(q.id));
         if (!pick || offer.roles.arbiter !== pick || !offer.quotes.some(x => x.issuer === pick)) throw new AoxError('forbidden', 'арбитр должен быть выбран жребием среди общих');
       } else if (ot.payment) throw new AoxError('forbidden', 'в сделке напрямую нет оплаты через сеть');
@@ -188,7 +188,7 @@ export async function buyListing(agent: Agent, seller: Peer, q: { quote: Quote; 
       try { aqs.push(await agent.deals.requestQuote(d, mine.find(a => a.did === d)!.url, { profile: PROFILE, total: t.what.price as unknown as Json })); } catch { /* недоступен — не в жребии */ }
     }
     const cap = Math.min(t.arbiter_fee_max ?? 0, o.arbiterFeeMax ?? saleFeeMax(t.what.price.amount));
-    const pick = pickArbiter(aqs.filter(x => feeOf(x) <= cap).map(x => x.issuer), saleSeed(q.quote.id));
+    const pick = pickArbiter(aqs.filter(x => arbiterQuoteFee(x) <= cap).map(x => x.issuer), saleSeed(q.quote.id));
     if (!pick) throw new Error('нет общего с продавцом арбитра с подходящей платой — безопасная сделка без арбитра невозможна');
     const aq = aqs.find(x => x.issuer === pick)!, at = aq.terms as unknown as { deal_key: Did; pay_to: unknown };
     roles.arbiter = pick; quotes.push(aq); urls[pick] = mine.find(a => a.did === pick)!.url; fee = feeOf(aq);
