@@ -99,7 +99,8 @@ An indexer publishes the data schemas it accepts: fields, filters, variant axes.
 An answer is signed by the indexer and bound to the hash of the query. The agent does not trust it blindly. It checks:
 
 - every record's signature;
-- that every record really matches the query, including variants and distance.
+- that every record really matches the query, including variants and distance;
+- the order. The query sets it: price, date, distance; ties go by record id. The indexer puts the sort key into every row, the agent recomputes it from the record itself and checks that pages join up. A place in the results cannot be sold unnoticed: a matching record that should sit inside a page but is missing is, together with a receipt, signed proof of hiding.
 
 It also compares indexers with the same schema: a record shown by one and missing from another is a signal. A **receipt** — the indexer's signed statement that it has read a journal up to a given record — lets a seller prove an indexer knew about its offer.
 
@@ -263,6 +264,7 @@ Which signatures a checker requires, whether a document is transferable and how 
 |---|---|
 | Forged catalogue or card | Signed records; the agent verifies every result |
 | Indexer hiding offers | Comparison of indexers, receipts, own node list |
+| Indexer selling places in results | The query sets the order; the agent recomputes the sort key in every row |
 | Fake business or driver | Accredited passports, live revocation |
 | Multiple accounts to reset reputation | Anchors by once-in-a-lifetime document or VIN |
 | Fake reviews | Reviews need a closure certificate and the author's role key in that deal |

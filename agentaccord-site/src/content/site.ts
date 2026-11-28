@@ -79,7 +79,7 @@ export const text: Record<Lang, SiteText> = {
       ] },
       { h: 'Discovery', sub: 'Search without a gatekeeper.', cards: [
         { h: 'Schema-driven indexers', p: 'An indexer publishes the data schemas it accepts; a schema\'s id is the hash of its body, so the same schema means the same id everywhere.' },
-        { h: 'Verified answers', p: 'Answers are signed; the agent re-checks every record against the query and compares indexers to spot omissions. Receipts prove an indexer knew about a record.' },
+        { h: 'Verified answers', p: 'Answers are signed; the agent re-checks every record against the query, recomputes the order the query asked for and compares indexers to spot omissions. Receipts prove an indexer knew about a record.' },
         { h: 'Your own node list', p: 'Providers you trust can be followed directly — the agent checks their passports itself and searches its local copies.' },
         { h: 'Live presence', p: 'When availability changes every second, it is a live stream rather than a record: a provider disappears from search the moment its connection drops.' },
       ] },
@@ -207,7 +207,7 @@ export const text: Record<Lang, SiteText> = {
       ] },
       { h: 'Поиск', sub: 'Поиск без привратника.', cards: [
         { h: 'Индексаторы со схемами', p: 'Индексатор публикует схемы данных; id схемы — хеш её тела, поэтому одна схема везде имеет один id.' },
-        { h: 'Проверенные ответы', p: 'Ответы подписаны; агент заново сверяет каждую запись с запросом и сравнивает индексаторы, чтобы заметить пропуски. Квитанция доказывает, что индексатор знал о записи.' },
+        { h: 'Проверенные ответы', p: 'Ответы подписаны; агент заново сверяет каждую запись с запросом, пересчитывает порядок, который задал запрос, и сравнивает индексаторы, чтобы заметить пропуски. Квитанция доказывает, что индексатор знал о записи.' },
         { h: 'Свой список узлов', p: 'Поставщиков, которым вы доверяете, агент читает напрямую — сам проверяет их паспорта и ищет по своим копиям.' },
         { h: 'Живое присутствие', p: 'Когда доступность меняется каждую секунду, это живой поток, а не запись: поставщик пропадает из поиска в момент, когда рвётся соединение.' },
       ] },
