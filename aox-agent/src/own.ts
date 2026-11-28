@@ -183,7 +183,7 @@ export class OwnNodes {
         if (!m) continue;
         const dist = query.near?.on === 'record' ? hitDistance(schema.body, query, r, cur) : byAuthor;
         if (!inZone(query, dist)) continue;
-        const base = { author: n.did, record: r, id: recordId(r), distance_m: dist, context, claims: n.claims, url: n.url, indexer: source, schema, own: true };
+        const base = { author: n.did, record: r, id: recordId(r), distance_m: dist, context, claims: n.claims, url: n.url, mirrors: [], indexer: source, schema, own: true };
         if (query.group === 'variant' && m.variants.length) for (const v of m.variants) hits.push({ ...base, variants: [v] });
         else hits.push({ ...base, variants: m.variants });
       }
