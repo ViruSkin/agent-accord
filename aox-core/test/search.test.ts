@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair, signRecord, recordId, queryErrors, matchRecord, distanceM, authorDistance, signSearchResponse, queryHash,
-  verifySearchResults, type SchemaBody, type SearchQuery, type SignedRecord } from '../src/index.ts';
+  verifySearchResults, hitSortKey, hitDistance, compareHits, omissionProof, pageOrderErrors, type SchemaBody, type SearchQuery, type SignedRecord } from '../src/index.ts';
 
 // Выдуманная сфера: прокат инструмента. Язык поиска не должен зависеть от торговли.
 const S = 'sha256:' + '1'.repeat(64) as `sha256:${string}`;
@@ -64,7 +64,7 @@ describe('подписанный ответ', () => {
   const query = q({ filters: [{ path: 'options.props.color', op: 'eq', value: 'red' }], near: { lat_e6: 59_931_000, lon_e6: 30_361_000, radius_m: 5000 } });
   const resp = (items: { rec: SignedRecord; variants: number[] }[]) => signSearchResponse(ix, {
     query_hash: queryHash(query), at: new Date().toISOString(), total: items.length, offset: 0, next_offset: null,
-    items: items.map(x => ({ id: recordId(x.rec), author: x.rec.author, variants: x.variants, distance_m: 100 })), authors: {},
+    items: items.map(x => { const d = hitDistance(schema, query, x.rec, [x.rec, pointA]); return { id: recordId(x.rec), author: x.rec.author, variants: x.variants, distance_m: d, key: hitSortKey(schema, query, x.rec, x.variants, d) }; }), authors: {},
   });
 
   test('честный ответ проходит, записи и контекст на месте', () => {
@@ -84,5 +84,68 @@ describe('подписанный ответ', () => {
     expect(otherQuery.ok).toBe(false);
     const otherIndexer = verifySearchResults({ response: resp([]), records: [] }, { indexer: generateKeyPair().did, query, schema });
     expect(otherIndexer.ok).toBe(false);
+  });
+});
+
+describe('порядок выдачи', () => {
+  // четыре инструмента одного проката, точка — pointA
+  const tools = [70000, 30000, 50000, 30000].map((amount, i) => rec(a, 10 + i, 'demo.tool', { code: `t${i}`, title: `Инструмент ${i}`, kind: 'drill',
+    options: [{ props: { power: 500 + i, color: 'red' }, price: { amount, currency: 'XTS' } }] }));
+  const query = q({ filters: [{ path: 'kind', op: 'eq', value: 'drill' }], sort: [{ path: 'options.price', currency: 'XTS' }], limit: 2 });
+  const row = (r: SignedRecord, qq: SearchQuery = query) => ({ id: recordId(r), author: r.author, variants: [0], distance_m: null, key: hitSortKey(schema, qq, r, [0], null) });
+  const honest = (qq: SearchQuery = query) => tools.map(r => row(r, qq)).sort((x, y) => compareHits(qq, x, y));
+  const page = (items: ReturnType<typeof row>[], offset: number, next: number | null, qq: SearchQuery = query) => signSearchResponse(ix, {
+    query_hash: queryHash(qq), at: new Date().toISOString(), total: 4, offset, next_offset: next, items, authors: {} });
+
+  test('запрос с sort проверяется по схеме', () => {
+    expect(queryErrors(schema, query)).toEqual([]);
+    expect(queryErrors(schema, q({ sort: [{ path: 'options.price' }] }))[0]).toMatch(/currency/);
+    expect(queryErrors(schema, q({ sort: [{ by: 'distance' }] }))[0]).toMatch(/near/);
+    expect(queryErrors(schema, q({ sort: [{ path: 'title' }] }))[0]).toMatch(/не для фильтра/);
+    expect(queryErrors(schema, q({ sort: [{ path: 'kind', dir: 'up' as never }] }))[0]).toMatch(/asc/);
+  });
+
+  test('ключ — из записи; равные цены — по id; desc переворачивает ключ, но не id', () => {
+    const h = honest();
+    expect(h.map(x => x.key[0])).toEqual([30000, 30000, 50000, 70000]);
+    expect(h[0]!.id < h[1]!.id).toBe(true);
+    const qd = { ...query, sort: [{ path: 'options.price', dir: 'desc' as const, currency: 'XTS' }] };
+    expect(honest(qd).map(x => x.key[0])).toEqual([70000, 50000, 30000, 30000]);
+    // сумма в другой валюте — без значения, в конец
+    const eur = rec(b, 20, 'demo.tool', { code: 'e', title: 'e', kind: 'drill', options: [{ props: { power: 1 }, price: { amount: 1, currency: 'EUR' } }] });
+    expect(hitSortKey(schema, query, eur, [0], null)).toEqual([null]);
+    expect(compareHits(query, row(eur), honest()[3]!)).toBe(1);
+  });
+
+  test('честная первая страница проходит; переставленная или с чужим ключом — нет', () => {
+    const h = honest();
+    expect(verifySearchResults({ response: page(h.slice(0, 2), 0, 2), records: tools }, { indexer: ix.did, query, schema }).ok).toBe(true);
+    const swapped = verifySearchResults({ response: page([h[1]!, h[0]!], 0, 2), records: tools }, { indexer: ix.did, query, schema });
+    expect(swapped.ok).toBe(false);
+    if (!swapped.ok) expect(swapped.errors.join()).toMatch(/не по порядку/);
+    // «поднять» дорогой товар наверх, подделав его ключ
+    const lifted = verifySearchResults({ response: page([{ ...h[3]!, key: [1] }, h[0]!], 0, 2), records: tools }, { indexer: ix.did, query, schema });
+    expect(lifted.ok).toBe(false);
+    if (!lifted.ok) expect(lifted.errors.join()).toMatch(/ключ порядка/);
+  });
+
+  test('пропуск внутри страницы — подписанное доказательство; страницы — подряд и по порядку', () => {
+    const h = honest();
+    // на первой странице вместо второго дешёвого — товар за 50 000: дешёвый скрыт
+    const hidden = page([h[0]!, h[2]!], 0, 2);
+    const cheap = tools.find(r => recordId(r) === h[1]!.id)!;
+    const proof = omissionProof({ schema, query }, hidden, { record: cheap, context: [] });
+    expect(proof?.record).toBe(h[1]!.id);
+    expect(proof?.before?.id).toBe(h[0]!.id);
+    expect(proof?.after?.id).toBe(h[2]!.id);
+    // честная страница: дорогой товар стоит после неё — это не пропуск
+    const dear = tools.find(r => recordId(r) === h[3]!.id)!;
+    expect(omissionProof({ schema, query }, page(h.slice(0, 2), 0, 2), { record: dear, context: [] })).toBeNull();
+    // вторая страница
+    const q2 = { ...query, offset: 2 };
+    const p1 = page(h.slice(0, 2), 0, 2), p2 = page(h.slice(2).map(x => row(tools.find(r => recordId(r) === x.id)!, q2)), 2, null, q2);
+    expect(pageOrderErrors(query, p1, p2)).toEqual([]);
+    const p2bad = page([h[0]!, h[3]!], 2, null, q2);
+    expect(pageOrderErrors(query, p1, p2bad).join()).toMatch(/не после последней/);
   });
 });

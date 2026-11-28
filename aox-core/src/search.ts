@@ -33,9 +33,21 @@ export interface SearchQuery {
   near?: { lat_e6: number; lon_e6: number; radius_m: number; on?: 'author' | 'record' };
   /** object — по объекту (позиции), variant — по каждому подходящему варианту. */
   group?: 'object' | 'variant';
+  /**
+   * Порядок выдачи (v0.2): ключи по очереди, затем всегда id записи и номер варианта. Без sort — по расстоянию при near,
+   * иначе только по id. Порядок проверяем: ключ каждой строки агент пересчитывает по подписанной записи сам.
+   */
+  sort?: SortKey[];
   offset?: number;
   limit?: number;
 }
+
+/** Ключ порядка: расстояние (по возрастанию) или поле записи с filter. Для денег — валюта: суммы в другой валюте идут в конец. */
+export type SortKey = { by: 'distance' } | { path: string; dir?: 'asc' | 'desc'; currency?: string };
+export const SORT_KEYS_MAX = 3;
+/** Значение ключа порядка в строке выдачи; null — у записи нет значения (такие идут в конец при любом направлении). */
+export type SortValue = number | string | null;
+const SORTABLE = ['integer', 'money', 'datetime', 'string', 'enum', 'map-value'];
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const isScalar = (x: unknown): x is Scalar => typeof x === 'string' || typeof x === 'boolean' || Number.isSafeInteger(x);
@@ -77,7 +89,7 @@ export function resolvePath(schema: SchemaBody, type: string, path: string): Res
 export function queryErrors(schema: SchemaBody, q: unknown): string[] {
   const e: string[] = [];
   if (!isObj(q)) return ['запрос — объект'];
-  const allowed = ['v', 'schema', 'type', 'filters', 'text', 'near', 'group', 'offset', 'limit'];
+  const allowed = ['v', 'schema', 'type', 'filters', 'text', 'near', 'group', 'sort', 'offset', 'limit'];
   for (const k of Object.keys(q)) if (!allowed.includes(k)) e.push(`${k}: лишнее поле`);
   if (q.v !== 0) e.push('v: 0');
   if (typeof q.schema !== 'string' || !HASH_ID_RE.test(q.schema)) e.push('schema: id схемы');
@@ -106,6 +118,20 @@ export function queryErrors(schema: SchemaBody, q: unknown): string[] {
     else if (Object.keys(n).some(k => !['lat_e6', 'lon_e6', 'radius_m', 'on'].includes(k))) e.push('near: лишнее поле');
   }
   if (q.group !== undefined && q.group !== 'object' && q.group !== 'variant') e.push('group: object | variant');
+  if (q.sort !== undefined) {
+    if (!Array.isArray(q.sort) || q.sort.length === 0 || q.sort.length > SORT_KEYS_MAX) e.push(`sort: от 1 до ${SORT_KEYS_MAX} ключей`);
+    else q.sort.forEach((k, i) => {
+      if (!isObj(k)) { e.push(`sort[${i}]: { by: "distance" } или { path, dir?, currency? }`); return; }
+      if ('by' in k) { if (k.by !== 'distance' || Object.keys(k).length !== 1) e.push(`sort[${i}]: { by: "distance" }`); else if (!q.near) e.push(`sort[${i}]: по расстоянию — только с near`); return; }
+      if (Object.keys(k).some(x => !['path', 'dir', 'currency'].includes(x))) e.push(`sort[${i}]: лишнее поле`);
+      if (k.dir !== undefined && k.dir !== 'asc' && k.dir !== 'desc') e.push(`sort[${i}].dir: asc | desc`);
+      if (typeof k.path !== 'string') { e.push(`sort[${i}].path: строка`); return; }
+      const r = resolvePath(schema, q.type as string, k.path);
+      if (typeof r === 'string') { e.push(`sort[${i}]: ${r}`); return; }
+      if (!SORTABLE.includes(r.spec.type)) e.push(`sort[${i}]: по полю ${r.spec.type} порядка нет`);
+      if (r.spec.type === 'money' && typeof k.currency !== 'string') e.push(`sort[${i}].currency: обязательна для денег`);
+    });
+  }
   if (q.offset !== undefined && (!Number.isSafeInteger(q.offset) || (q.offset as number) < 0)) e.push('offset: целое ≥ 0');
   if (q.limit !== undefined && (!Number.isSafeInteger(q.limit) || (q.limit as number) < 1 || (q.limit as number) > SEARCH_LIMIT_MAX)) e.push(`limit: 1..${SEARCH_LIMIT_MAX}`);
   return e;
@@ -221,7 +247,65 @@ export const inZone = (q: SearchQuery, d: number | null): boolean => !q.near || 
 
 // ---------- подписанный ответ ----------
 
-export interface SearchItem { id: RecordId; author: Did; variants: number[]; distance_m: number | null }
+/** Строка выдачи. key — значения ключей порядка (sort запроса), которые агент пересчитает сам по записи. */
+export interface SearchItem { id: RecordId; author: Did; variants: number[]; distance_m: number | null; key: SortValue[] }
+
+// ---------- порядок выдачи (spec: 03 §Порядок выдачи) ----------
+
+/** Ключи порядка запроса: свой sort; без него — по расстоянию при near, иначе ни одного (только id). */
+export const effectiveSort = (q: SearchQuery): SortKey[] => q.sort ?? (q.near ? [{ by: 'distance' }] : []);
+
+function sortValue(spec: FieldSpec | { type: 'map-value' }, x: unknown, currency?: string): SortValue {
+  if (isObj(x) && 'amount' in x) return spec.type === 'money' && x.currency === currency && Number.isSafeInteger(x.amount) ? x.amount as number : null;
+  if (spec.type === 'datetime') { const n = typeof x === 'string' ? Date.parse(x) : NaN; return Number.isNaN(n) ? null : n; }
+  if (typeof x === 'number' && Number.isFinite(x)) return x;
+  if (typeof x === 'string') return x;
+  return null;
+}
+/** Числа раньше строк, строки — по кодам символов (одинаково везде, без локали). */
+const cmpValue = (a: number | string, b: number | string): number =>
+  typeof a === typeof b ? (a < b ? -1 : a > b ? 1 : 0) : typeof a === 'number' ? -1 : 1;
+
+/**
+ * Ключ порядка строки выдачи по подписанной записи: для каждого ключа sort — наименьшее (asc) или наибольшее (desc)
+ * значение поля; для поля варианта — среди вариантов строки.
+ */
+export function hitSortKey(schema: SchemaBody, q: SearchQuery, rec: SignedRecord, variants: number[], distance_m: number | null): SortValue[] {
+  const body = rec.body as Record<string, unknown>;
+  const vf = schema.record_types[q.type]?.variants?.field;
+  const list = vf && Array.isArray(body[vf]) ? body[vf] as unknown[] : [];
+  return effectiveSort(q).map(k => {
+    if ('by' in k) return distance_m;
+    const res = resolvePath(schema, q.type, k.path);
+    if (typeof res === 'string') return null;
+    const raw = res.variant ? variants.flatMap(i => valuesAt(list[i], res.inner)) : valuesAt(body, k.path.split('.'));
+    const xs = raw.map(x => sortValue(res.spec, x, k.currency)).filter((x): x is number | string => x !== null);
+    if (!xs.length) return null;
+    return xs.reduce((m, x) => (k.dir === 'desc' ? cmpValue(x, m) > 0 : cmpValue(x, m) < 0) ? x : m);
+  });
+}
+
+/** Сравнение строк выдачи: ключи sort (null — в конец), затем id записи, затем номер варианта. */
+export function compareHits(q: SearchQuery, a: Pick<SearchItem, 'key' | 'id' | 'variants'>, b: Pick<SearchItem, 'key' | 'id' | 'variants'>): number {
+  const keys = effectiveSort(q);
+  for (let i = 0; i < keys.length; i++) {
+    const x = a.key[i] ?? null, y = b.key[i] ?? null;
+    if (x === null || y === null) { if (x !== y) return x === null ? 1 : -1; continue; }
+    const c = cmpValue(x, y);
+    if (c) return 'dir' in keys[i]! && (keys[i] as { dir?: string }).dir === 'desc' ? -c : c;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : (a.variants[0] ?? -1) - (b.variants[0] ?? -1);
+}
+
+/** Страницы одной выдачи идут подряд и по порядку: следующая начинается там, где кончилась прежняя, и строго после неё. */
+export function pageOrderErrors(q: SearchQuery, prev: SearchResponse, next: SearchResponse): string[] {
+  const e: string[] = [];
+  if (prev.query_hash === next.query_hash) e.push('у страниц должны быть разные запросы (offset)');
+  if (prev.next_offset !== next.offset) e.push(`следующая страница должна начинаться с ${prev.next_offset}`);
+  const last = prev.items[prev.items.length - 1], first = next.items[0];
+  if (last && first && compareHits(q, last, first) >= 0) e.push('первая строка следующей страницы не после последней строки прежней');
+  return e;
+}
 
 export interface UnsignedSearchResponse {
   v: 0;
@@ -304,9 +388,43 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
       const d = hitDistance(expected.schema, expected.query, rec, [rec, ...context]);
       if (!inZone(expected.query, d)) { errors.push(`${it.id}: вне зоны поиска`); continue; }
     }
+    const d = expected.query.near ? hitDistance(expected.schema, expected.query, rec, [rec, ...context]) : null;
+    if (it.distance_m !== d) { errors.push(`${it.id}: расстояние не сходится с записями автора`); continue; }
+    if (!Array.isArray(it.key) || JSON.stringify(it.key) !== JSON.stringify(hitSortKey(expected.schema, expected.query, rec, it.variants, d))) { errors.push(`${it.id}: ключ порядка не сходится с записью`); continue; }
     hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null });
   }
+  if (r.offset !== (expected.query.offset ?? 0)) errors.push('offset ответа — не из запроса');
+  for (let i = 1; i < r.items.length; i++) if (compareHits(expected.query, r.items[i - 1]!, r.items[i]!) >= 0) { errors.push(`строки ${i - 1} и ${i} не по порядку запроса`); break; }
   return errors.length ? { ok: false, errors } : { ok: true, response: r, hits };
+}
+
+/**
+ * Доказательство пропуска (spec: 03 §Порядок выдачи). Запись подходит под запрос и по порядку попадает внутрь страницы
+ * (между её первой и последней строкой; у первой страницы — до последней, у последней — после первой), но её на
+ * странице нет. Возвращает строки, между которыми она должна стоять, или null. Вместе с квитанцией индексатора о приёме
+ * записи до `at` ответа — подписанное доказательство, что индексатор скрыл её.
+ */
+export function omissionProof(expected: { schema: SchemaBody; query: SearchQuery }, response: SearchResponse, candidate: { record: SignedRecord; context: SignedRecord[] }):
+  { record: RecordId; variants: number[]; key: SortValue[]; before: SearchItem | null; after: SearchItem | null } | null {
+  const q = expected.query, rec = candidate.record;
+  const m = matchRecord(expected.schema, q, rec);
+  if (!m) return null;
+  const d = q.near ? hitDistance(expected.schema, q, rec, [rec, ...candidate.context]) : null;
+  if (!inZone(q, d)) return null;
+  const id = recordId(rec);
+  const rows = q.group === 'variant' && m.variants.length ? m.variants.map(v => [v]) : [m.variants];
+  const items = response.items;
+  for (const variants of rows) {
+    const c = { id, variants, key: hitSortKey(expected.schema, q, rec, variants, d) };
+    if (items.some(x => x.id === id && JSON.stringify(x.variants) === JSON.stringify(variants))) continue;
+    const first = items[0], last = items[items.length - 1];
+    const afterFirst = response.offset === 0 || (first !== undefined && compareHits(q, first, c) < 0);
+    const beforeLast = response.next_offset === null || (last !== undefined && compareHits(q, c, last) < 0);
+    if (!afterFirst || !beforeLast) continue;
+    const pos = items.findIndex(x => compareHits(q, c, x) < 0);
+    return { record: id, variants, key: c.key, before: pos > 0 ? items[pos - 1]! : pos === -1 ? last ?? null : null, after: pos === -1 ? null : items[pos]! };
+  }
+  return null;
 }
 
 // ---------- подписка на запрос ----------
