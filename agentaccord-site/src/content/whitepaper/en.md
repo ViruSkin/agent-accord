@@ -194,7 +194,7 @@ The network evaluates conditions at the block where they become true. Deadlines 
 ### Meeting proof
 Many frauds hinge on a party claiming to have been somewhere: "I arrived", "I handed it over", "it was returned in this condition".
 
-A **meeting proof** is the other party's signature, with its role key in this deal, over the deal id, a random nonce and a timestamp. It is obtained in person: today as a QR code, later over NFC or Bluetooth. It may also cover the hash of an **act** — photos, odometer, fuel, amounts. The network accepts a fact claiming the meeting only if the signature is valid and fresh, and only if the act in the signature is the act in the fact.
+A **meeting proof** is the other party's signature, with its role key in this deal, over the deal id, a random nonce and a timestamp. It is obtained in person — over a near channel (Bluetooth LE, NFC), not as an image. The party that needs the proof sends a fresh challenge with its signature. The person's device checks that this is a party to its deal and that it is close: the ping–pong round trip is short, nothing is relayed over the network. Only after the person agrees does it sign the proof — over this challenge and for this party only. A bystander on the air sees neither the deal nor the roles. It may also cover the hash of an **act** — photos, odometer, fuel, amounts. The network accepts a fact claiming the meeting only if the signature is valid and fresh, and only if the act in the signature is the act in the fact.
 
 A plan can use this through the `cosigned` condition: for example, money is released by timeout after a hand-over only if the hand-over carries the other party's meeting proof. Without it, the money waits for that party's confirmation or for an arbiter.
 
@@ -309,7 +309,7 @@ To show that the core is general, several example spheres were built on it, with
 1. **Clean-up and open source.** Rename and tidy the code and documents under Agent Accord. Publish the specification and implementation under the Agent Accord Project on GitHub.
 2. **Demonstration world.** A generated city economy built from the example spheres, running on the Accord Network, with an observer that shows it live.
 3. **Review and hardening.** A public draft of the specification, a security review of the cryptography and the network, and a network with many independent validators.
-4. **Beyond.** Meeting proof over NFC and Bluetooth; resale of transferable documents with transfer and payment in one deal; data and payment exchanged atomically; a pilot in one city with a real issuer and real participants.
+4. **Beyond.** Radio-level distance measurement (UWB); resale of transferable documents with transfer and payment in one deal; data and payment exchanged atomically; a pilot in one city with a real issuer and real participants.
 
 ## 17. Conclusion
 
