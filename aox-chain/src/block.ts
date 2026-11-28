@@ -76,7 +76,7 @@ export function execute(s: State, txs: Tx[], time: number, proofOk?: ProofCheck)
 /** Собрать блок: исполнить операции и записать хеш получившегося состояния. */
 export function buildBlock(s: State, txs: Tx[], time: number, proposer: Did, proofOk?: ProofCheck): { block: Block; exec: Executed } {
   const draft = execute(s, txs, time, proofOk);
-  const block: Block = { v: 0, chain: s.chain, height: s.height + 1, time, prev: s.last, proposer, txs, state: stateHash({ ...draft.state, last: null }) };
+  const block: Block = { v: 0, chain: s.chain, height: s.height + 1, time, prev: s.last, proposer, txs, state: stateHash(draft.state) };
   draft.state.last = blockId(block);
   return { block, exec: draft };
 }
@@ -90,7 +90,7 @@ export function verifyBlock(s: State, b: Block, now: number, proofOk?: ProofChec
   if (b.time > now + s.params.max_drift_ms) return { ok: false, error: 'время блока из будущего' };
   if (!Array.isArray(b.txs) || new Set(b.txs.map(t => t.sig)).size !== b.txs.length) return { ok: false, error: 'повтор операций в блоке' };
   const exec = execute(s, b.txs, b.time, proofOk);
-  if (stateHash({ ...exec.state, last: null }) !== b.state) return { ok: false, error: 'состояние после блока не сходится' };
+  if (stateHash(exec.state) !== b.state) return { ok: false, error: 'состояние после блока не сходится' };
   exec.state.last = blockId(b);
   return { ok: true, exec };
 }

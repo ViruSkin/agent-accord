@@ -1,7 +1,7 @@
 // Эталонные примеры сети Accord (spec 12): операции, блоки, итоги, хеши состояний; хеш Poseidon2, записи, дерево.
 // Пишет aox-protocol/test-vectors/v0/chain.json. Запуск: bun run gen-vectors
 import { keyPairFromSeed, fromHex, toHex, createOffer, acceptOffer, signFact, utf8, type KeyPair, type Json, type HashId } from 'aox-core';
-import { DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
+import { stateProof, stateLeaves, leafHash, keyPath, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
   fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
 
 const out = new URL('../../aox-protocol/test-vectors/v0/chain.json', import.meta.url);
@@ -68,6 +68,18 @@ await Bun.write(out, JSON.stringify({
   checks: ['каждая операция: id = хеш JCS операции; подпись по "aox/tx/v0\\n" ‖ JCS(без sig)',
     'исполнить блоки по порядку от генезиса: итоги (ok, code) и state_hash каждого блока совпадают',
     'инвариант: позиция эмитента = деньги в обращении (открытые счета + эскроу + депозиты)'],
+  state_root: {
+    rule: 'spec 12 §Корень состояния: листья { k, v }, путь — SHA-256(JCS(k)), лист — SHA-256("aox/state-leaf/v1\\n" ‖ JCS({k, v})), узел — SHA-256("aox/state-node/v1\\n" ‖ левый ‖ правый), пустое — 32 нулевых байта; поддерево с одним листом — сам лист',
+    after_block: blocks.length,
+    root: blocks.at(-1)!.state_hash,
+    leaves: stateLeaves(s).slice(0, 6).map(l => ({ ...l, path_hex: toHex(keyPath(l.k)), hash_hex: toHex(leafHash(l)) })),
+    leaf_count: stateLeaves(s).length,
+    proofs: [
+      { name: 'остаток Алисы', proof: stateProof(s, ['balance', alice!.did, 'RUB']) },
+      { name: 'остаток Боба', proof: stateProof(s, ['balance', bob!.did, 'RUB']) },
+      { name: 'нет такого счёта (отсутствие)', proof: stateProof(s, ['balance', stranger!.did, 'RUB']) },
+    ],
+  },
   hash: {
     poseidon2_sponge: [{ xs: ['0x01', '0x02', '0x03'].map(x => f(BigInt(x))), tag: 1, out: f(hash([1n, 2n, 3n], 1n)) },
       { xs: [f(5n)], tag: 4, out: f(hash([5n], 4n)) }, { xs: [1n, 2n, 3n, 4n, 5n].map(f), tag: 5, out: f(hash([1n, 2n, 3n, 4n, 5n], 5n)) }],

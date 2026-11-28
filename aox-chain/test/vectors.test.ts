@@ -2,8 +2,8 @@
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { keyPairFromSeed, fromHex, utf8 } from 'aox-core';
-import { genesisState, verifyBlock, stateHash, blockId, txErrors, txId, hash, hex, unhex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
+import { keyPairFromSeed, fromHex, utf8, toHex as toHexU } from 'aox-core';
+import { verifyStateProof, stateLeaves, leafHash, keyPath, genesisState, verifyBlock, stateHash, blockId, txErrors, txId, hash, hex, unhex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
   fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier } from '../src/index.ts';
 
 const path = process.env.AOX_CHAIN_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/chain.json', import.meta.url));
@@ -33,6 +33,16 @@ describe.skipIf(!v)('эталонные примеры сети Accord', () => {
     for (const b of v.blocks.slice(0, -1)) { const r = verifyBlock(s2, b.block, b.block.time); if (r.ok) s2 = r.exec.state; }
     expect(verifyBlock(s2, { ...last, txs: last.txs.slice(0, 1) }, last.time).ok).toBe(false);
   });
+  test('корень состояния: листья, доказательства присутствия и отсутствия', () => {
+    const r = v.state_root;
+    expect(r.root).toBe(v.blocks.at(-1).state_hash);
+    for (const l of r.leaves) { expect(toHexU(keyPath(l.k))).toBe(l.path_hex); expect(toHexU(leafHash({ k: l.k, v: l.v }))).toBe(l.hash_hex); }
+    for (const p of r.proofs) expect([p.name, verifyStateProof(r.root, p.proof)]).toEqual([p.name, true]);
+    expect(r.proofs[0].proof.value).toBeGreaterThan(0);
+    expect(r.proofs[2].proof.value).toBeNull();
+    expect(verifyStateProof(r.root, { ...r.proofs[0].proof, value: r.proofs[0].proof.value + 1 })).toBe(false);
+  });
+
   test('хеш Poseidon2 и производные', () => {
     const h = v.hash;
     for (const c of h.poseidon2_sponge) expect(hex(hash(c.xs.map(unhex), BigInt(c.tag)))).toBe(c.out);

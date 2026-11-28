@@ -182,7 +182,8 @@ export function genesisState(g: Genesis): State {
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
 }
 
-export const stateHash = (s: State): HashId => hashId(s as unknown as Json);
+/** Корень состояния (spec 12 §Корень состояния): разреженное дерево Меркла по листьям состояния. */
+export { stateRoot as stateHash } from './merkle.ts';
 
 export const hasRole = (s: State, did: string, role: string, at = s.time): boolean => {
   const a = s.accreditations[did];

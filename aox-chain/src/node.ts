@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
 import { genesisState, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
+import { stateProof, type StateKey } from './merkle.ts';
 import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed } from './block.ts';
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, type Tx } from './tx.ts';
@@ -65,6 +66,8 @@ export class ChainNode {
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private server: ReturnType<typeof Bun.serve>;
   private blocksPath: string;
+  /** Последний решённый блок и решение по нему: для доказательств листьев состояния (/proof). */
+  private lastDecided: { block: Block; commit: Commit } | null = null;
   private now: () => number;
   private syncing = false;
   /** Операции, чьи доказательства проверены. Проверка асинхронная — до исполнения блока. */
@@ -89,7 +92,8 @@ export class ChainNode {
     // восстановить состояние по своим блокам
     if (existsSync(this.blocksPath)) for (const line of readFileSync(this.blocksPath, 'utf8').split('\n')) {
       if (!line.trim()) continue;
-      const { block } = JSON.parse(line) as { block: Block };
+      const { block, commit } = JSON.parse(line) as { block: Block; commit: Commit };
+      this.lastDecided = { block, commit };
       // свои блоки уже проверены при решении
       const v = verifyBlock(this.state, block, block.time, () => true);
       if (!v.ok) throw new Error(`блок ${block.height}: ${v.error}`);
@@ -189,6 +193,7 @@ export class ChainNode {
     if (!v.ok) throw new Error(`решённый блок не исполняется: ${v.error}`);
     appendFileSync(this.blocksPath, JSON.stringify({ block: b, commit: c }) + '\n');
     this.state = v.exec.state;
+    this.lastDecided = { block: b, commit: c };
     this.notePool(v.exec.events);
     for (const tx of b.txs) { const id = txId(tx); this.mempool.delete(id); this.verified.delete(id); }
     for (const [id, tx] of this.mempool) if (this.state.seen[id] !== undefined || this.state.time - tx.at > this.state.params.tx_ttl_ms) this.mempool.delete(id);
@@ -284,6 +289,8 @@ export class ChainNode {
     let m = this.closureSigs.get(escrow); if (!m) this.closureSigs.set(escrow, m = new Map());
     m.set(validator, sig);
   }
+  /** Последний решённый блок с решением (состояние узла — после него). */
+  decided() { return this.lastDecided; }
   /** Справка о закрытии: закрытие из состояния сети и собранные подписи валидаторов. */
   closureCert(escrow: string): { closure: ChainClosure; sigs: { validator: Did; sig: string }[] } | null {
     const c = this.state.pescrows[escrow]?.closure as unknown as ChainClosure | undefined;
@@ -351,6 +358,14 @@ export class ChainNode {
           if (!q.has('escrow') && !q.has('tx')) return Response.json(s.audit ?? null);
           const txs = new Set((q.get('tx') ?? '').split(',').filter(Boolean));
           return Response.json(Object.values(s.audits ?? {}).filter(c => (q.has('escrow') && c.escrow === q.get('escrow')) || txs.has(c.tx)));
+        }
+        // доказательство листа состояния (spec 12 §Корень состояния): ключ — JSON-массив, например ["balance","did:aox:…","RUB"]
+        if (url.pathname === '/proof') {
+          let key: StateKey;
+          try { key = JSON.parse(url.searchParams.get('key') ?? ''); if (!Array.isArray(key) || !key.every(x => typeof x === 'string' || Number.isSafeInteger(x))) throw 0; } catch { return Response.json({ error: 'key: JSON-массив строк и чисел' }, { status: 400 }); }
+          const d = node.decided();
+          if (!d) return Response.json({ error: 'блоков ещё нет' }, { status: 404 });
+          return Response.json({ block: d.block, commit: d.commit, proof: stateProof(node.state, key) });
         }
         if (url.pathname === '/holding') return Response.json(node.state.holdings?.[url.searchParams.get('tag') ?? ''] ?? null);
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });

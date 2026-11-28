@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, type EscrowPlan } from 'aox-core';
-import { ChainNode, ChainClient, stateHash, type Peer } from '../src/index.ts';
+import { ChainNode, ChainClient, stateHash, provenState, validatorsOf, type Peer } from '../src/index.ts';
 import { world } from './helpers.ts';
 
 const dir = new URL('../.test-data/net/', import.meta.url).pathname;
@@ -34,6 +34,11 @@ describe('сеть из четырёх узлов', () => {
     expect(await got).toBe(25_000_00);              // Алиса узнала о деньгах по подписке на другом узле
     await Promise.all(nodes.map(n => reach(n, res.height)));
     expect(same()).toBe(true);
+    // лёгкая проверка: остаток Алисы с доказательством от любого узла — без доверия к нему
+    const trust = { chain: W.g.chain, validators: validatorsOf(nodes[0]!.state) };
+    expect((await provenState(nodes[2]!.url, ['balance', alice.did, 'THB'], trust)).value).toBe(25_000_00);
+    expect((await provenState(nodes[1]!.url, ['balance', alice.did, 'USD'], trust)).value).toBeNull();
+    await expect(provenState(nodes[0]!.url, ['balance', alice.did, 'THB'], { ...trust, validators: [generateKeyPair().did] })).rejects.toThrow(/кворумом/);
   });
 
   test('подписка оборвалась — клиент сам переподключается, узел досылает пропущенное и итоги операций', async () => {

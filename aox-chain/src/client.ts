@@ -2,6 +2,8 @@
 import { useTag, holdingTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'aox-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
+import { blockId, commitOk, type Block, type Commit } from './block.ts';
+import { verifyStateProof, type StateKey, type StateProof } from './merkle.ts';
 import type { AccountView } from './views.ts';
 import type { AuditConfig, AuditCopy } from './state.ts';
 
@@ -157,4 +159,19 @@ export class ChainClient {
     if (!r.ok) throw new Error(`${type}: ${r.error}`);
     return r;
   }
+}
+
+/**
+ * Лёгкая проверка листа состояния без доверия к узлу (spec 12 §Корень состояния): решение по блоку подписано
+ * кворумом известных валидаторов, корень — из этого блока, доказательство сходится с корнем.
+ */
+export async function provenState(url: string, key: StateKey, trust: { chain: string; validators: Did[] }): Promise<{ height: number; value: Json | null }> {
+  const u = new URL('/proof', url); u.searchParams.set('key', JSON.stringify(key));
+  const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`узел не дал доказательства: ${r.status}`);
+  const a = await r.json() as { block: Block; commit: Commit; proof: StateProof };
+  if (a.block?.chain !== trust.chain || blockId(a.block) !== a.commit?.block || a.commit.height !== a.block.height) throw new Error('решение не о этом блоке');
+  if (!commitOk(a.commit, trust.validators, trust.chain)) throw new Error('блок не подписан кворумом известных валидаторов');
+  if (JSON.stringify(a.proof?.key) !== JSON.stringify(key) || !verifyStateProof(a.block.state, a.proof)) throw new Error('доказательство не сходится с корнем состояния');
+  return { height: a.block.height, value: a.proof.value };
 }
