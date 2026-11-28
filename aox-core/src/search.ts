@@ -317,7 +317,7 @@ export interface UnsignedSearchResponse {
   items: SearchItem[];
   next_offset: number | null;
   /** Что индексатор знает об авторах (раскрытые при регистрации утверждения паспорта). */
-  authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null }>;
+  authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null; mirrors?: { did: Did; url: string }[] }>;
 }
 export interface SearchResponse extends UnsignedSearchResponse { sig: string }
 
@@ -350,6 +350,8 @@ export interface VerifiedHit {
   claims: Record<string, Json>;
   /** Адрес узла автора, как его знает индексатор (для прямых запросов: котировки, предложения). */
   url: string | null;
+  /** Зеркала журнала автора (spec 13): читать журнал, когда автор не на связи или читателей много. */
+  mirrors: { did: Did; url: string }[];
 }
 
 /**
@@ -391,7 +393,7 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
     const d = expected.query.near ? hitDistance(expected.schema, expected.query, rec, [rec, ...context]) : null;
     if (it.distance_m !== d) { errors.push(`${it.id}: расстояние не сходится с записями автора`); continue; }
     if (!Array.isArray(it.key) || JSON.stringify(it.key) !== JSON.stringify(hitSortKey(expected.schema, expected.query, rec, it.variants, d))) { errors.push(`${it.id}: ключ порядка не сходится с записью`); continue; }
-    hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null });
+    hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null, mirrors: r.authors[rec.author]?.mirrors ?? [] });
   }
   if (r.offset !== (expected.query.offset ?? 0)) errors.push('offset ответа — не из запроса');
   for (let i = 1; i < r.items.length; i++) if (compareHits(expected.query, r.items[i - 1]!, r.items[i]!) >= 0) { errors.push(`строки ${i - 1} и ${i} не по порядку запроса`); break; }
@@ -435,7 +437,7 @@ export const MT_INDEXER_QUERY_WATCH = 'indexer.query.watch';
 export const MT_INDEXER_QUERY_MATCH = 'indexer.query.match';
 /** Первое событие потока: подписка принята (запрос проверен), дальше — только новые записи. */
 export const MT_INDEXER_QUERY_WATCHING = 'indexer.query.watching';
-export interface QueryMatchBody { query_hash: HashId; record: SignedRecord; context: SignedRecord[]; author: { claims: Record<string, Json>; url: string | null } }
+export interface QueryMatchBody { query_hash: HashId; record: SignedRecord; context: SignedRecord[]; author: { claims: Record<string, Json>; url: string | null; mirrors?: { did: Did; url: string }[] } }
 
 /** Проверка события подписки агентом: подпись записи и что она действительно под запрос (с зоной). */
 export function verifyQueryMatch(body: unknown, expected: { query: SearchQuery; schema: SchemaBody }): { ok: true; hit: VerifiedHit } | { ok: false; errors: string[] } {
@@ -448,5 +450,5 @@ export function verifyQueryMatch(body: unknown, expected: { query: SearchQuery; 
   if (!matchRecord(expected.schema, expected.query, b.record)) return { ok: false, errors: ['запись не подходит под запрос'] };
   const d = hitDistance(expected.schema, expected.query, b.record, [b.record, ...context]);
   if (!inZone(expected.query, d)) return { ok: false, errors: ['запись вне зоны'] };
-  return { ok: true, hit: { author: b.record.author, record: b.record, id: v.id, variants: [], distance_m: d, context, claims: (b.author.claims ?? {}) as Record<string, Json>, url: typeof b.author.url === 'string' ? b.author.url : null } };
+  return { ok: true, hit: { author: b.record.author, record: b.record, id: v.id, variants: [], distance_m: d, context, claims: (b.author.claims ?? {}) as Record<string, Json>, url: typeof b.author.url === 'string' ? b.author.url : null, mirrors: Array.isArray(b.author.mirrors) ? b.author.mirrors : [] } };
 }

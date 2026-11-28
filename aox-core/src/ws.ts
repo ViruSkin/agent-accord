@@ -69,7 +69,8 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
       const url = new URL(req.url);
       if (url.pathname === WS_PATH) return srv.upgrade(req, { data: {} }) ? undefined : new Response('upgrade failed', { status: 400 });
       if (url.pathname === INFO_PATH && info) return new Response(info, { headers: { 'content-type': 'application/json' } });
-      const route = opts.routes?.[url.pathname];
+      // маршрут по точному пути; ключ «/путь/*» — по началу пути (например, /blob/<отпечаток>)
+      const route = opts.routes?.[url.pathname] ?? Object.entries(opts.routes ?? {}).find(([k]) => k.endsWith('/*') && url.pathname.startsWith(k.slice(0, -1)))?.[1];
       if (route) return route(req);
       return http(req);
     },
@@ -115,6 +116,8 @@ export interface LogSubscription { close(): void; head(): LogHead | null; ready:
  */
 export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts: {
   anchor?: LogHead; onRecords: (records: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void;
+  /** Вся проверенная порция как пришла, с заглушками закрытых записей (зеркалу журнала нужна цепочка целиком). */
+  onRaw?: (entries: unknown[], head: LogHead | null) => void;
 }): LogSubscription {
   let head: LogHead | null = opts.anchor ?? null;
   const ws = new WebSocket(wsUrl(httpBase));
@@ -138,6 +141,7 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
     if (!chk.ok) { fail(new Error(`журнал ${author} не продолжает известную историю: ${chk.errors.map(x => x.error).join('; ')}`)); return; }
     head = chk.head;
     if (recs.some(r => r.author !== author)) { fail(new Error('чужие записи в журнале')); return; }
+    opts.onRaw?.(all, chk.head);
     opts.onRecords(recs);
     resolveReady();
   };
