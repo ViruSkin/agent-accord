@@ -92,9 +92,14 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const arbiters: SimWorld['arbiters'] = [];
   const stake = 5_000_000;   // 50 000 ฿
   accreditor.setConfig({ ledger: { did: ledger.did, url: url(ls) }, arbiter_min_stake: { amount: stake, currency: cur } });
-  for (const [i, tariff] of [[1, { bp: 200, min: 10_000, max: 400_000 }], [2, { bp: 300, min: 15_000, max: 600_000 }]] as const) {
+  // тарифы — корзины по сумме сделки (плата одна на корзину и не выдаёт сумму)
+  const tariffs = [
+    [{ upto: 500_000, fee: 10_000 }, { upto: 5_000_000, fee: 60_000 }, { upto: null, fee: 400_000 }],
+    [{ upto: 500_000, fee: 15_000 }, { upto: 5_000_000, fee: 90_000 }, { upto: null, fee: 600_000 }],
+  ];
+  for (const [i, brackets] of [[1, tariffs[0]!], [2, tariffs[1]!]] as const) {
     const name = `${['Andaman', 'Siam Trade'][i - 1]} Arbitration`;
-    const a = await Arbiter.init(d(`arbiter${i}`), { name, tariff: { ...tariff, currency: cur } });
+    const a = await Arbiter.init(d(`arbiter${i}`), { name, tariff: { currency: cur, brackets } });
     const s = arbiterServe(a, 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
     ledger.mint(a.did, stake, cur);
