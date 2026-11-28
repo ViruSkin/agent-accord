@@ -13,3 +13,7 @@ bun install
 bun run dev      # http://localhost:4321
 bun run build    # статический сайт в dist/
 ```
+
+## Лицензия
+Код сайта — [Apache 2.0](LICENSE). Тексты (страницы, WhitePaper) — [CC BY 4.0](LICENSE-CONTENT), с указанием
+источника (Agent Accord Project).

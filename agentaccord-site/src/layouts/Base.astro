@@ -36,7 +36,7 @@ const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabil
     <main class="flex-1"><slot /></main>
     <footer class="border-t border-slate-200 bg-slate-50 py-9 text-sm text-slate-500">
       <div class="wrap flex flex-wrap justify-between gap-5">
-        <span>© 2026 {t.rights} · agentaccord.org</span>
+        <span>© 2026 {t.rights} · agentaccord.org · <a class="underline" href="https://creativecommons.org/licenses/by/4.0/">{t.license}</a></span>
         <span>{t.status}</span>
       </div>
     </footer>
