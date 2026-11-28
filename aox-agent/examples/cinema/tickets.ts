@@ -1,6 +1,6 @@
 // Билеты у агента покупателя (профиль tickets/v0, ADR 0016): котировка на места с ключом владельца на каждый билет,
-// покупка с оплатой в эскроу, получение билетов, подарок другу (передача в сети), возврат в кассу, код для входа.
-import { unseal, selectDisclosures, type Did, type Json, type Quote, type HashId, type HeldDocument } from 'aox-core';
+// покупка с оплатой в эскроу, получение билетов, подарок другу (передача в сети), возврат в кассу, вход по ближнему каналу (ADR 0027).
+import { unseal, selectDisclosures, type ProximityLink, type Did, type Json, type Quote, type HashId, type HeldDocument } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, TICKET_TYPE, ticketsPlan, type TicketsQuoteTerms, type PricePart } from './profile.ts';
 
@@ -48,3 +48,16 @@ export async function fetchTickets(agent: Agent, id: HashId): Promise<number> {
 export const tickets = (agent: Agent): HeldDocument[] => agent.documents.list(TICKET_TYPE);
 /** Сдать билеты в кассу (организатор решит по своим правилам: срок, не передавались ли). */
 export const returnTickets = (agent: Agent, id: HashId) => agent.deals.fact(id, 'return', {}, 'buyer');
+/**
+ * На входе: турникет вызывает телефон по ближнему каналу (ADR 0027). Телефон берёт билет ticket (id документа) или
+ * билет этого кинотеатра на ближайший сеанс; confirm — согласие человека на вход по нему. null — отказ.
+ */
+export function enter(agent: Agent, link: ProximityLink, o: { ticket?: string; confirm?: (h: HeldDocument) => boolean | Promise<boolean> } = {}) {
+  return agent.answerEntry(link, async r => {
+    const mine = tickets(agent).filter(h => r.tickets.some(t => t.id === h.document.id));
+    const starts = (h: HeldDocument) => Date.parse(String(h.disclosures.find(d => d.name === 'starts_at')?.value ?? ''));
+    const pick = o.ticket ? mine.find(h => h.document.id === o.ticket) : mine.sort((a, b) => starts(a) - starts(b))[0];
+    if (!pick || (o.confirm && !await o.confirm(pick))) return null;
+    return r.tickets.find(t => t.id === pick.document.id)!.tag;
+  });
+}

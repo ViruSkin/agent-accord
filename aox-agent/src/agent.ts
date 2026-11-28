@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
@@ -139,12 +139,30 @@ export class Agent {
   }
   /** Каким нашим ключом держим полученные документы (выданные нам — ключом из самого документа). */
   private heldBy(): Record<string, string> { const f = join(this.dir, 'document-holders.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Record<string, string> : {}; }
-  /** Код владения для входа (QR): свежая подпись нашего ключа, которым держим документ. Показывает человек. */
-  holderCode(id: string, forDid?: Did): string {
+  /** Ключ, которым держим документ (выданный нам — ключ из самого документа, подаренный — одноразовый). */
+  private holdingKeys(id: string): KeyPair {
     const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
     const holder = this.heldBy()[id] ?? h.document.holder;
-    const keys = holder === this.did ? this.keys : this.keyFor(holder);
-    return holderProofToQr(signHolderProof(keys, h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document), new Date(), forDid));
+    return holder === this.did ? this.keys : this.keyFor(holder);
+  }
+  /** Код владения для предъявления по сети (for — кому): свежая подпись нашего ключа, которым держим документ. */
+  holderCode(id: string, forDid?: Did): string {
+    const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
+    return holderProofToQr(signHolderProof(this.holdingKeys(id), h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document), new Date(), forDid));
+  }
+  /** Документы, по которым устройство человека может пройти на входе по ближнему каналу (ADR 0027). */
+  entryTickets(): EntryTicket[] {
+    const now = Date.now();
+    // пройти можно у любого, кто подписал документ (выдавший); у документа с несколькими подписями — у каждого из них
+    return this.documents.list().filter(h => Date.parse(h.document.expires_at) > now).flatMap(h => [...new Set(h.document.sigs.map(s => s.by))].map(issuer => ({
+      tag: h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document), issuer, key: this.holdingKeys(h.document.id), id: h.document.id })));
+  }
+  /**
+   * Ответить на вызов входа по ближнему каналу: проверить подпись выдавшего, спросить человека, по какому документу
+   * пройти (confirm возвращает метку или null), подписать доказательство владения на этот вызов. null — отказ.
+   */
+  answerEntry(link: ProximityLink, confirm: (r: EntryRequest) => HashId | null | Promise<HashId | null>): Promise<HolderProof | null> {
+    return answerEntry(link, { tickets: this.entryTickets(), confirm });
   }
 
   /** Забрать свои документы у выдавшего (клиники): ответ запечатан для нас. Возвращает, сколько новых. */
