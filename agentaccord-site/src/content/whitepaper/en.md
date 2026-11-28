@@ -301,6 +301,7 @@ The reference implementation is written in TypeScript on Bun. Its components are
 | Frameworks for roles | Agent, node, indexer, verifier, accreditor, arbiter, insurer, gateway |
 | Example spheres | Second-layer examples built on the frameworks, never inside them |
 | End-to-end suite | Tested in one process and as separate processes on a local network |
+| Test vectors | For every core section: inputs and the correct result, so another team can check its own implementation in any language |
 
 To show that the core is general, several example spheres were built on it, with very different kinds of deals: goods with delivery or pickup, rides, rentals, prescriptions, medical visits paid by an insurer. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting proofs, a meeting relayed from afar, a swapped act, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
 
