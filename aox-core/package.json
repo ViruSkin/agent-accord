@@ -10,7 +10,8 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "gen-vectors": "bun scripts/gen-vectors.ts"
+    "gen-vectors": "bun scripts/gen-vectors.ts",
+    "gen-vectors:sections": "bun scripts/gen-vectors-sections.ts"
   },
   "dependencies": {
     "@noble/curves": "^2.4.0",
