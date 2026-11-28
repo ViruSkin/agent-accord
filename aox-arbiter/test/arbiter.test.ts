@@ -10,7 +10,7 @@ const chainKeys = { v: generateKeyPair(), acc: generateKeyPair(), id: generateKe
 const t0 = Date.now();
 const chainNode = new ChainNode({ dir: dir + 'chain', genesis: { v: 0, chain: 't', ledger: chainKeys.id.did, time: t0, accreditors: [chainKeys.acc.did],
   accreditations: [{ subject: chainKeys.v.did, roles: ['validator'], until: t0 + 86_400_000 }], params: DEFAULT_PARAMS }, keys: chainKeys.v, port: 0 });
-const arb = await Arbiter.init(dir + 'arbiter', { tariff: { bp: 500, min: 100, max: 10000, currency: 'XTS' } });
+const arb = await Arbiter.init(dir + 'arbiter', { tariff: { currency: 'XTS', brackets: [{ upto: 5000, fee: 100 }, { upto: 50_000, fee: 500 }, { upto: null, fee: 10_000 }] } });
 await arb.node.connectChain({ url: chainNode.url, chain: 't' });
 const srv = startServer(arb, 0);
 afterAll(async () => { srv.stop(true); arb.node.stopWatching(); chainNode.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
@@ -35,7 +35,7 @@ describe('арбитр', () => {
   test('котировка арбитра — его плата за дело (открыта), сумма сделки — только тому, кто спросил', async () => {
     quote = ((await request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: { total: { amount: 10000, currency: 'XTS' } } }), MT_QUOTE)).body as unknown as { quote: Quote }).quote;
     const t = quote.terms as { fee: unknown; total: never; deal_key: string; pay_to: unknown };
-    expect(t.fee).toEqual({ amount: 500, currency: 'XTS' });   // 5% от 10000
+    expect(t.fee).toEqual({ amount: 500, currency: 'XTS' });   // корзина «до 50 000»: одна плата на всю корзину
     expect(await unseal(t.total, client)).toEqual({ amount: 10000, currency: 'XTS' });
     await expect(unseal(t.total, master)).rejects.toThrow();
     expect(t.deal_key).toMatch(/^did:aox:z/);

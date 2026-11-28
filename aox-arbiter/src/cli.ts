@@ -8,9 +8,10 @@ const HELP = `aox-arbiter — арбитр AOX
 
 Использование: bun run cli <команда> [параметры]    данные: --data <папка> или AOX_DATA (по умолчанию ./data)
 
-  init [--public-url http://127.0.0.1:7800] [--name <название>] [--percent 2 --min 10000 --max 200000 --currency RUB]
-                                           тариф: процент от суммы сделки, не меньше min и не больше max
-                                           (в минимальных единицах); платит проигравший
+  init [--public-url http://127.0.0.1:7800] [--name <название>] [--bracket 100000:2000 --bracket 1000000:15000 --bracket :80000 --currency RUB]
+                                           тариф — корзины «до суммы:плата» (в минимальных единицах; пустая сумма —
+                                           без границы): плата одна на всю корзину и не выдаёт сумму сделки;
+                                           каждая граница — не меньше чем вдвое выше прежней; платит проигравший
   apply-accreditation --accreditor <did>=<url> --stake <сумма> [--currency THB] --name <название>   (депозит — в сети AOX из настроек узла)
                                            депозит в леджере в пользу аккредитора и заявка на аккредитацию
   accreditation-wait                       дождаться решения аккредитора (придёт само)
@@ -24,11 +25,13 @@ const HELP = `aox-arbiter — арбитр AOX
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' },
-  pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, percent: { type: 'string' }, min: { type: 'string' }, max: { type: 'string' }, currency: { type: 'string' } } });
+  pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
+/** --bracket 100000:2000 → { upto: 100000, fee: 2000 }; --bracket :80000 → { upto: null, fee: 80000 }. */
+const bracket = (s: string) => { const [u, f] = s.split(':'); if (f === undefined || !/^\d+$/.test(f) || (u !== '' && !/^\d+$/.test(u!))) throw new Error(`--bracket <до суммы>:<плата>, получено «${s}»`); return { upto: u === '' ? null : Number(u), fee: Number(f) }; };
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 try {
   switch (cmd) {
-    case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.percent ? { tariff: { bp: Math.round(Number(o.percent) * 100), min: Number(o.min ?? 0), max: Number(o.max ?? 0), currency: o.currency ?? 'RUB' } } : {}) })).did}`); break;
+    case 'init': console.log(`создан арбитр ${(await Arbiter.init(dir, { public_url: o['public-url'] ?? null, ...(o.name ? { name: o.name } : {}), ...(o.bracket?.length ? { tariff: { currency: o.currency ?? 'RUB', brackets: o.bracket.map(bracket) } } : {}) })).did}`); break;
     case 'apply-accreditation': {
       const pair = (s: string | undefined, what: string) => { if (!s?.includes('=')) throw new Error(what); return { did: s.slice(0, s.indexOf('=')) as never, url: s.slice(s.indexOf('=') + 1) }; };
       const acc = pair(o.accreditor, '--accreditor <did>=<url>');

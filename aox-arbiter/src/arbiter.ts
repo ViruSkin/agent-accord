@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   replyTo, AoxError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
-  tariffFee, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
+  tariffFee, tariffErrors, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
   type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
 } from 'aox-core';
 import type { DealEvent, PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
@@ -34,21 +34,26 @@ export interface Ruling {
 }
 
 export interface ArbiterConfig { tariff: ArbiterTariff }
+/** Без тарифа — бесплатно при любой сумме. */
+const FREE_TARIFF: ArbiterTariff = { currency: 'RUB', brackets: [{ upto: null, fee: 0 }] };
 
 export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
   private constructor(readonly node: Node) {}
 
   static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff } = {}): Promise<Arbiter> {
+    const tariff = config.tariff ?? FREE_TARIFF;
+    const bad = tariffErrors(tariff);
+    if (bad.length) throw new Error(`тариф: ${bad.join('; ')}`);
     await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
-    writeFileSync(join(dir, 'arbiter.json'), JSON.stringify({ tariff: config.tariff ?? { bp: 0, min: 0, max: 0, currency: 'RUB' } }, null, 2) + '\n');
+    writeFileSync(join(dir, 'arbiter.json'), JSON.stringify({ tariff }, null, 2) + '\n');
     return Arbiter.open(dir);
   }
 
-  /** Тариф арбитра: плату за конкретную сделку он считает в котировке от суммы сделки. */
+  /** Тариф арбитра — корзины по сумме сделки: плату за конкретную сделку он называет в котировке. */
   config(): ArbiterConfig {
     const p = join(this.node.dir, 'arbiter.json');
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterConfig : { tariff: { bp: 0, min: 0, max: 0, currency: 'RUB' } };
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterConfig : { tariff: FREE_TARIFF };
   }
   static async open(dir: string): Promise<Arbiter> {
     const n = await Node.open(dir);
@@ -193,8 +198,11 @@ export class Arbiter {
         const t = tariff();
         const total = (req.body as { total?: { amount?: number; currency?: string } } | null)?.total;
         if (!total || !Number.isSafeInteger(total.amount) || total.currency !== t.currency) throw new AoxError('bad_request', `нужна сумма сделки: { total: { amount, currency: "${t.currency}" } }`);
-        // плата открыта (её сверяют все стороны), сумма сделки — только покупателю и нам
-        return { profile: 'arbiter/v0', terms: { fee: { amount: tariffFee(t, total.amount!), currency: t.currency }, total: await seal(total as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
+        const fee = tariffFee(t, total.amount!);
+        if (fee === null) throw new AoxError('forbidden', 'сумма сделки выше нашего тарифа');
+        // плата открыта (её сверяют все стороны) и одна на всю корзину — выдаёт только диапазон суммы;
+        // сама сумма — только покупателю и нам
+        return { profile: 'arbiter/v0', terms: { fee: { amount: fee, currency: t.currency }, total: await seal(total as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
           deal_key: self.node.dealKey(`quote:${req.id}`), pay_to: self.node.payTo() as unknown as Json }, ttlMs: 10 * 60_000 };
       },
       async accept(offer, ctx) {
