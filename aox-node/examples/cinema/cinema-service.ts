@@ -53,9 +53,11 @@ export class Cinema {
   }
   private async publishSession(indexer: Did, id: string) {
     const s = this.sessions.get(id)!;
-    await this.node.publish(indexer, 'events', 'event.session', {
+    const wait = this.node.watching(indexer);          // подписаны на квитанции — дождёмся, что сеанс виден в поиске
+    const rec = await this.node.publish(indexer, 'events', 'event.session', {
       code: s.id, title: s.title, kind: 'cinema', venue: this.data.card.name, hall: s.hall.name, starts_at: new Date(s.starts_at).toISOString(), duration_min: s.duration_min,
       price: s.price, ticket: s.rules.transfers > 0 ? 'transferable' : 'named', geo: this.data.card.geo } as unknown as Json);
+    if (wait) await this.node.indexedBy(indexer, rec);
   }
   private f(n: string) { return join(this.node.dir, n); }
   private read<T>(n: string, d: T): T { return existsSync(this.f(n)) ? JSON.parse(readFileSync(this.f(n), 'utf8')) as T : d; }

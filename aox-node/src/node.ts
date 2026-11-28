@@ -173,6 +173,15 @@ export class Node {
   /** Квитанции индексаторов в момент выдачи: индексатор сам забирает новые записи узла по подписке. */
   onReceipt(fn: (r: Receipt) => void): () => void { this.receiptListeners.add(fn); return () => this.receiptListeners.delete(fn); }
 
+  /** Подписаны ли мы сейчас на квитанции этого индексатора. */
+  watching(indexer: Did): boolean { return this.indexerSubs.has(indexer); }
+  /** Дождаться квитанции индексатора, покрывающей запись: по событию квитанции, без опроса. Нужна подписка (watchIndexer). */
+  indexedBy(indexer: Did, record: SignedRecord): Promise<Receipt> {
+    const last = this.indexer(indexer).last_receipt;
+    if (last && last.seq >= record.seq) return Promise.resolve(last);
+    return new Promise(res => { const off = this.onReceipt(r => { if (r.indexer === indexer && r.seq >= record.seq) { off(); res(r); } }); });
+  }
+
   /** Получать квитанции индексатора сразу (WebSocket). */
   async watchIndexer(indexer: Did): Promise<void> {
     if (this.indexerSubs.has(indexer)) return;
