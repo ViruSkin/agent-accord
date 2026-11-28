@@ -240,7 +240,7 @@ An AI connects only with a key the person issued, and the person can revoke it. 
 - settlements;
 - reviews.
 
-The AI never sees keys or the exact address. **Meeting codes** — shown at a hand-over, at a counter or when signing an act — appear only on the person's page. Otherwise a compromised AI could forward a code and fake a meeting.
+The AI never sees keys or the exact address. A **meeting** — at a hand-over, at a counter or when signing an act — is confirmed by the person's own device over a near channel, with their consent; the AI only sees that it was requested. There is no code to forward, so a compromised AI cannot fake a meeting.
 
 ## 13. Holder documents
 
@@ -302,7 +302,7 @@ The reference implementation is written in TypeScript on Bun. Its components are
 | Example spheres | Second-layer examples built on the frameworks, never inside them |
 | End-to-end suite | Tested in one process and as separate processes on a local network |
 
-To show that the core is general, several example spheres were built on it, with very different kinds of deals: goods with delivery or pickup, rides, rentals, prescriptions, medical visits paid by an insurer. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting codes, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
+To show that the core is general, several example spheres were built on it, with very different kinds of deals: goods with delivery or pickup, rides, rentals, prescriptions, medical visits paid by an insurer. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting proofs, a meeting relayed from afar, a swapped act, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
 
 ## 16. Roadmap
 
