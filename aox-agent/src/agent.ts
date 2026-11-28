@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr, answerMeeting, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
@@ -262,6 +262,24 @@ export class Agent {
     const role = a ? rolesOf(a.offer, this.did)[0] : undefined;
     if (!role) throw new Error('мы не сторона этой сделки');
     return meetingToQr(signMeeting(this.party.keyFor(agreement), { role, escrow: agreement, ...(about ? { about } : {}) }));
+  }
+  /** Открытые сделки, по которым устройство человека готово подтвердить встречу по ближнему каналу (ADR 0026). */
+  meetingDeals(): MeetingDeal[] {
+    const p = this.party;
+    if (!p) return [];
+    return this.deals.agreements().flatMap(d => {
+      const s = p.deal(d.id);
+      const role = rolesOf(d.agreement.offer, this.did)[0];
+      const peers = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+      return s && !s.closed && role ? [{ escrow: d.id, role, key: p.keyFor(d.id), peers }] : [];
+    });
+  }
+  /**
+   * Ответить на вызов встречи по ближнему каналу (Bluetooth LE, NFC): найти сделку, проверить, что вызывает её сторона и
+   * что она рядом, спросить человека (confirm) и подписать подтверждение на этот вызов. null — отказ.
+   */
+  answerMeeting(link: ProximityLink, confirm: (r: MeetingRequest) => boolean | Promise<boolean>): Promise<MeetingToken | null> {
+    return answerMeeting(link, { deals: this.meetingDeals(), confirm });
   }
   /** Закрыть все подписки агента: сеть, свой список узлов. */
   close() { this.disconnectChain(); this.own?.stop(); }
