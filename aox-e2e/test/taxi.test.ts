@@ -3,7 +3,7 @@
 // опоздание, неявка, оспоренная подача; репутация по якорю — новый did машины не обнуляет историю.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { signMeeting, meetingToQr, subscribeStream, tariffFee, type HashId } from '../../aox-core/src/index.ts';
+import { signMeeting, meetingToQr, subscribeStream, tariffFee, proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 import type { Car } from '../../aox-node/examples/taxi/car-service.ts';
@@ -51,6 +51,13 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => w?.stop());
 
+/** Посадка по ближнему каналу: машина вызывает телефон пассажира, пассажир подтверждает (ADR 0026). */
+async function boardNear(car: Car, passenger: Agent, id: HashId) {
+  const [carEnd, phone] = proximityPair();
+  const [r] = await Promise.all([car.board(id, carEnd), passenger.answerMeeting(phone, req => req.escrow === id && req.peerRole === 'car')]);
+  return r;
+}
+
 describe('1. присутствие', () => {
   test('заказ получают только свободные машины рядом; по тарифу каждая называет свою цену; дальняя не отвечает', async () => {
     const r = await bids({}, 2);
@@ -88,7 +95,7 @@ describe('2. поездка', () => {
     // машина видит точный адрес подачи; индексатор такси видел только клетку
     await when(cheap.node.party!, e => e.escrow === id && e.kind === 'deposit');   // залог неустойки машины
     await cheap.arrived(id);
-    expect((await cheap.met(id, meetingQr(me, id))).ok).toBe(true);
+    expect((await boardNear(cheap, me, id)).ok).toBe(true);
     await cheap.dropped(id);
     const c = closed(me.party!, id);
     await me.deals.fact(id, 'ok');
@@ -117,7 +124,7 @@ describe('2. поездка', () => {
     const res = await cheap.met(id, forged);
     expect(res.ok).toBe(false);
     // настоящая посадка и завершение
-    expect((await cheap.met(id, meetingQr(me, id))).ok).toBe(true);
+    expect((await boardNear(cheap, me, id)).ok).toBe(true);
     await cheap.dropped(id);
     const c = closed(me.party!, id);
     await me.deals.fact(id, 'ok');
@@ -210,7 +217,7 @@ describe('5. репутация по якорю', () => {
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
     await when(cheap.node.party!, e => e.escrow === id && e.kind === 'deposit');
     await cheap.arrived(id);
-    await cheap.met(id, meetingQr(me, id));
+    await boardNear(cheap, me, id);
     await cheap.dropped(id);
     const c = closed(me.party!, id);
     await me.deals.fact(id, 'ok');
@@ -266,11 +273,15 @@ describe('6. ИИ через шлюз', () => {
       await when(comfort.node.party!, e => e.escrow === id && e.kind === 'deposit');
       await comfort.arrived(id);
       await next(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'arrived');
-      // код встречи — только на личной странице человека
-      const page = await (await fetch(srv.confirmUrl)).text();
-      const code = /aoxmeet:[A-Za-z0-9_-]+/.exec(page)![0];
+      // посадка по ближнему каналу: подтверждает человек на своей странице, ИИ видит только запрос
+      const [carEnd, phone] = proximityPair();
+      const answered = gw.answerMeeting(phone);
+      const boarded = comfort.board(id, carEnd);
+      const ask = await next(e => e.kind === 'confirmation.requested' && String(e.data.title).startsWith('Встреча'));
+      await gw.decide(ask.data.id as string, true);
+      expect((await answered)?.peer).toBe(comfort.node.party!.keyFor(id).did);
+      expect((await boarded).ok).toBe(true);
       expect(outputs.some(s => s.includes('aoxmeet:'))).toBe(false);
-      expect((await comfort.met(id, code)).ok).toBe(true);
       await comfort.dropped(id);
       const ok = await run('taxi_report', { agreement: id, event: 'ok' });
       const c = closed(gw.agent.party!, id);
@@ -294,7 +305,7 @@ describe('7. арбитр — суд по спорам о поездках', () 
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
     await when(car.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'car');   // неустойка и гарантия платы арбитру
     await car.arrived(id);
-    await car.met(id, meetingQr(me, id));
+    await boardNear(car, me, id);
     await car.dropped(id);
     expect((await disputeRide(me, id, 'повёз длинной дорогой, вышло вдвое дольше')).status).toBe('open');
     const c = closed(me.party!, id);
