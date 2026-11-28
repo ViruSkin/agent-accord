@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
 import { commerceTools } from '../../aox-gateway/examples/commerce/purchase.ts';
 import { handOut } from '../../aox-node/examples/shop/shop-service.ts';
+import { proximityPair } from '../../aox-core/src/index.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const order = JSON.parse(readFileSync(join(REPO('aox-agent'), 'examples/commerce/order.json'), 'utf8'));
@@ -118,7 +119,7 @@ describe('ИИ-агент через MCP', () => {
     expect(mine.author_reputation.rating).toBe(5);
   });
 
-  test('самовывоз через ИИ: без адреса, «готово» приходит событием, у прилавка — код со страницы человека', async () => {
+  test('самовывоз через ИИ: без адреса, «готово» приходит событием, у прилавка — встреча по ближнему каналу, согласие на странице человека', async () => {
     const found = await call('aox_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', text: 'лампа' });
     const hit = found.hits.find((h: any) => h.author === w.shop.node.did);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1, fulfillment: 'pickup' });
@@ -131,10 +132,15 @@ describe('ИИ-агент через MCP', () => {
     expect((a.offer.terms as Record<string, unknown>).address).toBeUndefined();  // адрес магазину не нужен и не передан
     await w.shop.node.fact(id, 'ready');
     expect((await waitFor(e => e.kind === 'escrow.fact' && e.data.change.event === 'ready')).data.agreement).toBe(id);
-    // код встречи — на личной странице человека (там же, где подтверждения), ИИ его не получает
-    const page = await (await fetch(srv.confirmUrl)).text();
-    expect(page).toContain(gw.agent.meetingCode(id).slice(0, 12));
-    expect((await handOut(w.shop.node, id, gw.agent.meetingCode(id))).ok).toBe(true);
+    // у прилавка: терминал магазина вызывает телефон человека; согласие — на его странице, ИИ видит лишь запрос
+    const [counter, phone] = proximityPair();
+    const answered = gw.answerMeeting(phone);
+    const handed = handOut(w.shop.node, id, counter);
+    const asked = await waitFor(e => e.kind === 'confirmation.requested' && String(e.data.title).startsWith('Встреча по сделке'));
+    expect(asked.data.details.agreement).toBe(id);
+    await approve(asked.data.id);
+    expect((await handed).ok).toBe(true);
+    expect(await answered).not.toBeNull();
     const rep = await call('aox_report', { agreement: id, event: 'received' });
     await approve(rep.confirmation);
     await waitFor(e => e.kind === 'escrow.closed' && e.data.agreement === id);

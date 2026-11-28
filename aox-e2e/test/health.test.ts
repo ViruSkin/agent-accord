@@ -4,7 +4,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(120_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { verifyDocument, draftDocument, signDocument, useTag, type HashId, type Json, type Document } from '../../aox-core/src/index.ts';
+import { verifyDocument, draftDocument, signDocument, useTag, proximityPair, type HashId, type Json, type Document } from '../../aox-core/src/index.ts';
 import { documentUses } from '../../aox-chain/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy } from '../../aox-agent/examples/commerce/buy.ts';
@@ -28,10 +28,12 @@ const extra: Agent[] = [];
 const pharmacyQuoted = () => logs.filter(l => l.includes('Аптека') || l.includes('рецепт') || l.includes('документ'));
 const pickup = (query: QueryTemplate, docs: ReturnType<Agent['documents']['present']>[] = []) =>
   buy(w.agent, { query, quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, policy, fulfillment: 'pickup', ...(docs.length ? { documents: docs } : {}), log: s => logs.push(s) });
-/** Выдать у прилавка: аптека гасит рецепт в сети и кладёт код встречи покупателя в «выдано». */
+/** Выдать у прилавка: встреча с телефоном покупателя по ближнему каналу, аптека гасит рецепт в сети и пишет «выдано». */
 async function dispense(id: HashId) {
   await w.pharmacy.node.fact(id, 'ready');
-  return handOut(w.pharmacy.node, id, w.agent.meetingCode(id));
+  const [counter, phone] = proximityPair();
+  const [r] = await Promise.all([handOut(w.pharmacy.node, id, counter), w.agent.answerMeeting(phone, q => q.escrow === id)]);
+  return r;
 }
 /** Рецепт пациенту от врача: клиника выдаёт, агент забирает свои документы. */
 async function prescribe(doctorName: string, fields: Record<string, Json>, uses = { count: 1, interval_ms: 0 }) {

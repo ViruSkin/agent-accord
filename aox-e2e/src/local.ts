@@ -404,28 +404,26 @@ try {
             или «подпиши меня на онлайн-кино и включи "Тихую реку"»
 
 Клиника (id — bun examples/clinic/clinic-cli.ts visits --data …):
-  cd aox-node && bun examples/clinic/clinic-cli.ts checkin <id> <код со страницы подтверждений> --data ../aox-e2e/local-data/clinic
-                 bun examples/clinic/clinic-cli.ts serve <id> --doctor d-ivanova --summary "…" --data ../aox-e2e/local-data/clinic
+  cd aox-node && bun examples/clinic/clinic-cli.ts serve <id> --doctor d-ivanova --summary "…" --data ../aox-e2e/local-data/clinic
                  bun examples/clinic/clinic-cli.ts rx <id> --doctor d-ivanova --inn amoxicillin --form capsules --dose "500 mg" --quantity 1 --data …
-Аптека: bun examples/pharmacy/pharmacy-cli.ts ready <id> / hand-out <id> <код> --data ../aox-e2e/local-data/pharmacy
+Аптека: bun examples/pharmacy/pharmacy-cli.ts ready <id> --data ../aox-e2e/local-data/pharmacy
 Кинотеатр, контроль на входе (код — на странице подтверждений, раздел «Билеты»):
   cd aox-node && bun examples/cinema/cinema-cli.ts admit <код> --data ../aox-e2e/local-data/cinema
 Автор канала публикует пост: cd aox-node && bun examples/media/media-cli.ts post "текст" --data ../aox-e2e/local-data/media-channel
 
 Арендодатель на выдаче и возврате (id — bun examples/rental/owner-cli.ts rentals --data …):
   cd aox-node && bun examples/rental/owner-cli.ts act-handover <id> --data ../aox-e2e/local-data/rent2
-                 bun examples/rental/owner-cli.ts hand <id> <код акта со страницы подтверждений> --data ../aox-e2e/local-data/rent2
-                 bun examples/rental/owner-cli.ts act-return <id> …   затем   take <id> <код> …
+                 bun examples/rental/owner-cli.ts act-return <id> …
 
-Курьер отдаёт заказ из рук в руки — с кодом встречи покупателя (код — на странице подтверждений):
-  cd aox-node && bun run cli fact <id> delivered --meeting <код> --data ../aox-e2e/local-data/carrier
+Встреча (курьер у двери, прилавок, ресепшен, посадка, выдача по акту) — по ближнему каналу между устройствами рядом
+(ADR 0026); в локальной сети из процессов её нет. Без неё выплата по сроку не наступает — человек подтверждает
+«получил» сам (через ИИ, с подтверждения на своей странице), или по сроку деньги вернутся.
 
 Водитель отмечает поездку (id — в журнале local-data/logs/car1.log или: bun examples/taxi/car-cli.ts rides):
   cd aox-node && bun examples/taxi/car-cli.ts arrived --data ../aox-e2e/local-data/car1 <id>
-                 bun examples/taxi/car-cli.ts met     --data ../aox-e2e/local-data/car1 <id> <код со страницы подтверждений>
                  bun examples/taxi/car-cli.ts dropped --data ../aox-e2e/local-data/car1 <id>
 
-Подтверждения оплаты и код встречи для такси — только для вас, ИИ эту ссылку не давайте:
+Подтверждения оплаты и встреч — только для вас, ИИ эту ссылку не давайте:
   ${url(P.gateway)}/confirm?token=${token}
 
 Остановить всё — Ctrl+C.

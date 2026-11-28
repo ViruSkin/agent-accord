@@ -60,6 +60,12 @@ async function newBuyer(name: string, funds: number): Promise<Agent> {
   return a;
 }
 const extra: Agent[] = [];
+/** Выдача у прилавка: терминал магазина вызывает встречу по ближнему каналу, телефон покупателя отвечает. */
+async function handOutNear(id: HashId) {
+  const [counter, phone] = proximityPair();
+  const [r] = await Promise.all([handOut(w.shop.node, id, counter), w.agent.answerMeeting(phone, q => q.escrow === id && q.peerRole === 'seller')]);
+  return r;
+}
 
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/commerce/', import.meta.url).pathname, policy, second: true, buyerFunds: 5_000_000 });
@@ -601,7 +607,7 @@ describe('8. самовывоз', () => {
     await expect(w.agent.deals.requestQuote(w.shop.node.did, w.shop.url, { items: [{ product_code: 'screws-wood-4x40', sku: 'screws-wood-4x40-zn', quantity: 500 }], fulfillment: 'pickup' })).rejects.toThrow(/точке самовывоза/);
   });
 
-  test('заказ готов → выдача у прилавка по коду покупателя → выплата магазину ровно по сроку', async () => {
+  test('заказ готов → выдача у прилавка: встреча с телефоном покупателя → выплата магазину ровно по сроку', async () => {
     // сделка первого сценария не выдана и вернётся по сроку самовывоза — дождаться, чтобы её возврат не попал в замер
     if (firstPickup) await closedEv(shop(), firstPickup);
     await quiet();
@@ -613,7 +619,7 @@ describe('8. самовывоз', () => {
     await w.shop.node.fact(id, 'ready');
     await buyerSees;                                            // агент сразу узнал: можно идти
     const closed = closedEv(shop(), id);
-    expect((await handOut(w.shop.node, id, w.agent.meetingCode(id))).ok).toBe(true);
+    expect((await handOutNear(id)).ok).toBe(true);
     const at = Date.now();
     await closed;
     expect(Date.now() - at).toBeGreaterThanOrEqual(policy.confirm_ms - 50);
@@ -626,7 +632,7 @@ describe('8. самовывоз', () => {
     const id = r.agreementId as HashId;
     await linesOf(id, 1, 1);
     await w.shop.node.fact(id, 'ready');
-    await handOut(w.shop.node, id, w.agent.meetingCode(id));
+    await handOutNear(id);
     const closed = closedEv(shop(), id);
     const at = Date.now();
     await w.agent.deals.fact(id, 'received');
@@ -634,7 +640,7 @@ describe('8. самовывоз', () => {
     expect(Date.now() - at).toBeLessThan(policy.confirm_ms);
   }, 60_000);
 
-  test('не забрал к сроку — полный возврат; «выдано» без кода покупателя возврату не мешает', async () => {
+  test('не забрал к сроку — полный возврат; «выдано» без встречи с покупателем возврату не мешает', async () => {
     await quiet();
     const b0 = w.bal(me()), s0 = w.bal(shop());
     const r = await pickup();
@@ -656,7 +662,7 @@ describe('8. самовывоз', () => {
     const arb = arbiterOf(id)!;
     await linesOf(id, 1, 1);
     await w.shop.node.fact(id, 'ready');
-    await handOut(w.shop.node, id, w.agent.meetingCode(id));
+    await handOutNear(id);
     await quiet();
     const b0 = w.bal(me()), s0 = w.bal(shop()), a0 = w.bal(arb.a.node.party!);
     await w.agent.deals.fact(id, 'disputed', { reason: 'дома увидел: банка без крышки' });

@@ -1,5 +1,6 @@
 // Проверка аренды в локальной сети (bun run local уже поднята): ИИ по MCP находит скутер и бронирует, человек подтверждает
-// оплату и подписывает акты на своей странице, арендодатель-частник выдаёт и принимает своей командной строкой.
+// оплату и подписывает акт выдачи на своей странице, арендодатель-частник составляет акт своей командной строкой.
+// Саму выдачу (встречу устройств по ближнему каналу, ADR 0026) из командной строки не сделать — сценарий на ней кончается.
 // Запуск: bun src/try-rental.ts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,16 +55,9 @@ const sign = async () => {
   say(`ИИ показывает акт: ${act.summary ? JSON.stringify({ ...act.summary, photos: act.summary.photos.length }) : ''}`);
   await approve(act.confirmation);
   await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === act.confirmation);
-  const page = await (await fetch(confirmUrl)).text();
-  return /aoxmeet:[A-Za-z0-9_-]+/.exec(page.slice(page.indexOf('Подписанные акты')))![0];
 };
 await owner('act-handover', id);
-say(await owner('hand', id, await sign()));
-await next(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'handed');
-say('ИИ узнал: скутер выдан');
-await owner('act-return', id, '--odometer', '10080', '--fuel', '60');
-say(await owner('take', id, await sign()));
-await next(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'returned');
-say('скутер принят; плата за фактический день ушла частнику, залог вернётся сам после срока претензий');
+await sign();
+say('акт выдачи подписан человеком; выдача у скутера: встреча — по ближнему каналу (Bluetooth LE, NFC) между устройствами рядом (ADR 0026); из командной строки её нет — шаг пропущен');
 await mcp.close();
 process.exit(0);

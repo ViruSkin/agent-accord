@@ -3,14 +3,14 @@
 // по фактическим дням, доплата за опоздание из залога, невозврат, «не выдали», претензия и решение арбитра.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import type { HashId } from '../../aox-core/src/index.ts';
+import { proximityPair, type HashId, type MeetingToken, type ProximityLink } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, QueryTemplate, Hit } from '../../aox-agent/src/index.ts';
 import type { RentalOwner } from '../../aox-node/examples/rental/owner-service.ts';
 import { quoteRental, bookRental, signHandover, signReturn, disputeRental, type CheckedRental } from '../../aox-agent/examples/rental/rent.ts';
 import { startRentalWorld, CUR, type RentalWorld } from '../src/rental-world.ts';
 import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
-import { rentalTools, RENTAL_PROFILES } from '../../aox-gateway/examples/rental/rent.ts';
+import { rentalTools } from '../../aox-gateway/examples/rental/rent.ts';
 
 const timing = { day_ms: 6_000, handover_grace_ms: 15_000, return_grace_ms: 6_000, claim_ms: 4_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
@@ -28,14 +28,23 @@ async function find(plate: string): Promise<Hit> {
   const { hits } = await me.searchEverywhere({ schema: 'rental', type: 'rental.vehicle', filters: [], near: { ...phuket, radius_m: 20_000 } });
   return hits.find(h => (h.record.body as { plate: string }).plate === plate)!;
 }
-/** Бронь и выдача: арендатор смотрит акт выдачи и подписывает его кодом встречи. */
+/**
+ * Встреча под акт по ближнему каналу: устройство арендодателя вызывает (owner — handOver или takeBack), устройство
+ * арендатора подтверждает только акт, который он проверил (renter). Результат — ответ сети на факт.
+ */
+async function meetAct(owner: (l: ProximityLink) => Promise<{ ok: boolean }>, renter: (l: ProximityLink) => Promise<MeetingToken | null>) {
+  const [door, phone] = proximityPair();
+  const [r] = await Promise.all([owner(door), renter(phone)]);
+  return r;
+}
+/** Бронь и выдача: арендатор смотрит акт выдачи и подтверждает встречу под этот акт. */
 async function rentAndTake(owner: RentalOwner, plate: string, days: number) {
   await quiet();
   const r = await quoteRental(me, await find(plate), { from: new Date(), days, arbiters: w.arbiters });
   const id = await bookRental(me, r, { chain: w.chain });
   await when(owner.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'owner');   // гарантия платы арбитру
   const act = owner.handoverAct(id, { photos: photos('out' + plate), odometer_km: 12_340, fuel_pct: 100 });
-  expect((await owner.handOver(id, act, signHandover(me, id, act, r))).ok).toBe(true);
+  expect((await meetAct(l => owner.handOver(id, act, l), l => signHandover(me, id, act, r, l))).ok).toBe(true);
   return { r, id, handover: act };
 }
 
@@ -68,7 +77,7 @@ describe('2. аренда', () => {
     const act = somchai.returnAct(id, { photos: photos('in1001'), odometer_km: 12_410, fuel_pct: 60 });
     expect(act.days_used).toBe(1);
     const c = closed(me.party!, id);
-    expect((await somchai.takeBack(id, act, signReturn(me, id, act, handover, r))).ok).toBe(true);
+    expect((await meetAct(l => somchai.takeBack(id, act, l), l => signReturn(me, id, act, handover, r, l))).ok).toBe(true);
     await c;                                                     // через срок претензии — залог вернулся сам
     await balanceIs(somchai.node.party!, s0 + 25_000);
     await balanceIs(me.party!, p0 - 25_000);
@@ -79,14 +88,13 @@ describe('2. аренда', () => {
     await expect(bookRental(me, r, { chain: w.chain })).rejects.toThrow(/категории B/);
   });
 
-  test('чужой акт без подписи арендатора сеть не принимает: код покрывает другой акт', async () => {
+  test('подменённый акт не проходит: устройство арендатора подтверждает встречу только под проверенный акт', async () => {
     const { r, id, handover } = await rentAndTake(wheels, 'ภก 2001', 1);
     const real = wheels.returnAct(id, { photos: photos('in2001'), odometer_km: 12_400, fuel_pct: 90 });
-    const code = signReturn(me, id, real, handover, r);
-    const forged = { ...real, photos: photos('scratched') };      // подменили фото после подписи
-    expect((await wheels.takeBack(id, forged, code)).ok).toBe(false);
+    const forged = { ...real, photos: photos('scratched') };      // арендатор смотрел одни фото, в факт идут другие
+    await expect(meetAct(l => wheels.takeBack(id, forged, l), l => signReturn(me, id, real, handover, r, l))).rejects.toThrow(/не подтверждена/);
     const c = closed(me.party!, id);
-    expect((await wheels.takeBack(id, real, code)).ok).toBe(true);
+    expect((await meetAct(l => wheels.takeBack(id, real, l), l => signReturn(me, id, real, handover, r, l))).ok).toBe(true);
     await c;
   });
 });
@@ -100,7 +108,7 @@ describe('3. сроки и залог', () => {
     const act = somchai.returnAct(id, { photos: photos('late'), odometer_km: 12_500, fuel_pct: 40 });
     expect([act.days_used, act.rent, act.overtime]).toEqual([2, 25_000, 25_000]);
     const c = closed(me.party!, id);
-    await somchai.takeBack(id, act, signReturn(me, id, act, handover, r));
+    await meetAct(l => somchai.takeBack(id, act, l), l => signReturn(me, id, act, handover, r, l));
     await c;
     await balanceIs(somchai.node.party!, s0 + 50_000);
     await balanceIs(me.party!, p0 - 50_000);
@@ -109,10 +117,11 @@ describe('3. сроки и залог', () => {
   test('завышенную доплату агент арендатора не подписывает', async () => {
     const { r, id, handover } = await rentAndTake(somchai, 'ภก 1001', 2);
     const act = { ...somchai.returnAct(id, { photos: photos('x'), odometer_km: 12_600, fuel_pct: 50 }), overtime: 100_000 };
-    expect(() => signReturn(me, id, act, handover, r)).toThrow(/неверные суммы/);
+    const [, phone] = proximityPair();
+    await expect(signReturn(me, id, act, handover, r, phone)).rejects.toThrow(/неверные суммы/);
     const honest = somchai.returnAct(id, { photos: photos('x'), odometer_km: 12_600, fuel_pct: 50 });
     const c = closed(me.party!, id);
-    await somchai.takeBack(id, honest, signReturn(me, id, honest, handover, r));
+    await meetAct(l => somchai.takeBack(id, honest, l), l => signReturn(me, id, honest, handover, r, l));
     await c;
   });
 
@@ -141,7 +150,7 @@ describe('4. арбитр', () => {
     const p0 = bal(me.party!), o0 = bal(wheels.node.party!), a0 = bal(w.arbiter.a.node.party!);
     const { r, id, handover } = await rentAndTake(wheels, 'ภก 2001', 1);
     const act = wheels.returnAct(id, { photos: photos('in-dispute'), odometer_km: 12_450, fuel_pct: 80 });
-    await wheels.takeBack(id, act, signReturn(me, id, act, handover, r));
+    await meetAct(l => wheels.takeBack(id, act, l), l => signReturn(me, id, act, handover, r, l));
     expect((await wheels.claimDamage(id, 'царапина на левом зеркале', photos('mirror'))).ok).toBe(true);
     expect((await disputeRental(me, id, 'царапина на зеркале есть на фото акта выдачи')).status).toBe('open');
     const c = closed(me.party!, id);
@@ -155,13 +164,13 @@ describe('4. арбитр', () => {
 });
 
 describe('5. ИИ через шлюз', () => {
-  test('ИИ находит и бронирует, показывает акты; человек подтверждает оплату и подписывает акты — ИИ кода не видит', async () => {
+  test('ИИ находит и бронирует, показывает акты; человек подтверждает оплату, подписывает акты и встречи под них', async () => {
     const gw = await Gateway.init(w.dir + 'gateway');
     await gw.agent.applyCredential(w.registry.did, w.registryUrl, { name: 'Человек со шлюзом', document: { country: 'RU', number: 'gw-renter' }, licenses: ['A'] });
     await gw.agent.awaitCredential();
     gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
     await gw.agent.addIndexer(w.indexer.ix.did, w.indexer.url);
-    const srv = await startGateway(gw, { port: 0, chain: w.chain, actProfiles: RENTAL_PROFILES });
+    const srv = await startGateway(gw, { port: 0, chain: w.chain });
     try {
       await w.mint(gw.agent.payTo(), 2_000_000);
       await gw.agent.party!.wallet.waitBalance(CUR, 2_000_000);
@@ -185,17 +194,28 @@ describe('5. ИИ через шлюз', () => {
       const a1 = await run('rental_act', { agreement: id });
       await confirm(a1.confirmation);
       const page = async () => (await (await fetch(srv.confirmUrl)).text());
-      const code1 = /aoxmeet:[A-Za-z0-9_-]+/.exec(await page())![0];
-      expect((await somchai.handOver(id, somchai.pending(id)!, code1)).ok).toBe(true);
+      // встреча под акт: устройство арендодателя вызывает, человек соглашается у себя
+      const nearby = async (start: (l: ProximityLink) => Promise<{ ok: boolean }>) => {
+        const [door, phone] = proximityPair();
+        const answered = gw.answerMeeting(phone);
+        const done = start(door);
+        const asked = await next(e => e.kind === 'confirmation.requested' && String(e.data.title).startsWith('Встреча по сделке'));
+        expect(asked.data.details.act).toBeString();
+        await confirm(asked.data.id);
+        expect((await done).ok).toBe(true);
+        expect(await answered).not.toBeNull();
+      };
+      // акт, которого человек не подписывал, устройство не подтверждает и не спрашивает
+      const unsigned = { ...somchai.pending(id)!, odometer_km: 1 };
+      await expect(meetAct(l => somchai.handOver(id, unsigned, l), l => gw.answerMeeting(l))).rejects.toThrow(/не подтверждена/);
+      await nearby(l => somchai.handOver(id, somchai.pending(id)!, l));
       // возврат
       somchai.returnAct(id, { photos: photos('gw-in'), odometer_km: 20_080, fuel_pct: 70 });
       const a2 = await run('rental_act', { agreement: id });
       await confirm(a2.confirmation);
-      const code2 = gw.privateCodes()[0]!.code;
-      expect((await page()).includes(code2)).toBe(true);
-      expect(out.some(s => s.includes('aoxmeet:'))).toBe(false);     // ни в ответах ИИ, ни в его событиях
+      expect(await page()).toContain('Подписать акт возврата');       // подписанные акты — на странице человека
       const c = closed(gw.agent.party!, id);
-      expect((await somchai.takeBack(id, somchai.pending(id)!, code2)).ok).toBe(true);
+      await nearby(l => somchai.takeBack(id, somchai.pending(id)!, l));
       await c;
     } finally { srv.stop(true); }
   });

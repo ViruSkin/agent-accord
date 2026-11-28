@@ -56,10 +56,7 @@ while (deposits() < 2) { const e = await call('aox_next_event', { after }); afte
 say(await car('arrived', id));
 await next(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'arrived');
 say('ИИ узнал: машина подъехала');
-const page = await (await fetch(confirmUrl)).text();
-const code = /aoxmeet:[A-Za-z0-9_-]+/.exec(page)?.[0];
-if (!code) throw new Error('нет кода встречи на странице человека');
-say(await car('met', id, code));
+say('посадка: встреча — по ближнему каналу (Bluetooth LE, NFC) между устройствами рядом (ADR 0026); из командной строки её нет — шаг пропущен');
 say(await car('dropped', id));
 const ok = await call('taxi_report', { agreement: id, event: 'ok' });
 await approve(ok.confirmation);

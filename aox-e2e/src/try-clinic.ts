@@ -33,7 +33,6 @@ const cli = async (script: string, data: string, ...args: string[]) => {
   if (await p.exited !== 0) throw new Error(out);
   return out.trim();
 };
-const codes = async () => [...(await (await fetch(confirmUrl)).text()).matchAll(/aoxmeet:[A-Za-z0-9_-]+/g)].map(m => m[0]);
 const say = (s: string) => console.log(s);
 
 say(`полисы человека: ${JSON.stringify((await call('docs_fetch')))}`);
@@ -43,8 +42,7 @@ const prep = await call('clinic_prepare', { hit: h.id, at: new Date(Date.now() +
 say(`ИИ готовит запись: ${JSON.stringify(prep.summary)}`);
 const id = (await approve(prep.confirmation)).agreement as string;
 say(`записан: ${id}`);
-const before = new Set(await codes());
-say(await cli('examples/clinic/clinic-cli.ts', 'clinic', 'checkin', id, (await codes()).at(-1)!));
+say('ресепшен: встреча — по ближнему каналу (Bluetooth LE, NFC) между устройствами рядом (ADR 0026); из командной строки её нет — шаг пропущен');
 say(await cli('examples/clinic/clinic-cli.ts', 'clinic', 'serve', id, '--doctor', 'd-ivanova', '--summary', 'ОРВИ; покой, питьё', '--diagnosis', 'J06.9'));
 say(await cli('examples/clinic/clinic-cli.ts', 'clinic', 'rx', id, '--doctor', 'd-ivanova', '--inn', 'amoxicillin', '--form', 'capsules', '--dose', '500 mg', '--quantity', '1', '--diagnosis', 'J06.9'));
 await approve((await call('clinic_report', { agreement: id, event: 'received' })).confirmation);
@@ -56,8 +54,6 @@ const buy = await call('commerce_prepare_purchase', { hit: drugs.hits[0].id, qua
 say(`ИИ готовит покупку по рецепту: ${JSON.stringify(buy.summary)}`);
 const pid = (await approve(buy.confirmation)).agreementId as string;
 say(await cli('examples/pharmacy/pharmacy-cli.ts', 'pharmacy', 'ready', pid));
-const code = (await codes()).filter(c => !before.has(c)).at(-1)!;
-say(await cli('examples/pharmacy/pharmacy-cli.ts', 'pharmacy', 'hand-out', pid, code));
-say('лекарство выдано, рецепт погашен в сети');
+say('выдача у прилавка: встреча — по ближнему каналу (Bluetooth LE, NFC) между устройствами рядом (ADR 0026); из командной строки её нет — шаг пропущен');
 await mcp.close();
 process.exit(0);

@@ -1,9 +1,10 @@
 // Сквозные сценарии «доска объявлений» (board/v0, ADR 0018): человек размещает объявление из своего шлюза (залог
 // площадке), площадка принимает по своим правилам (лимит по якорю паспорта, дубли объекта), покупатель — другой человек —
-// покупает безопасно (эскроу до встречи, код при передаче) или напрямую. Своих узлов у людей нет.
+// покупает безопасно (эскроу до встречи, передача — встречей телефонов по ближнему каналу) или напрямую. Своих узлов у людей нет.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import type { HashId, Json } from '../../aox-core/src/index.ts';
+import { proximityPair, type HashId, type Json } from '../../aox-core/src/index.ts';
+import type { Agent } from '../../aox-agent/src/index.ts';
 import { complain, bondEvidence } from '../../aox-agent/examples/bond/bond.ts';
 import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales, disputeSale, saleEvidence } from '../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING } from '../../aox-agent/examples/board/profile.ts';
@@ -19,6 +20,12 @@ afterAll(() => w?.stop());
 
 const post = (p: Person, title: string, extra: Record<string, unknown> = {}) =>
   postListing(p.gw.agent, w.boardRef, { title, price: { amount: 150_000, currency: 'RUB' }, deals: ['safe', 'direct'], ...extra }, { chain: w.chain, publicUrl: p.url });
+/** Передача на встрече: телефон продавца вызывает, телефон покупателя (answer) подтверждает. */
+async function meet(seller: Agent, id: HashId, answer: (l: ReturnType<typeof proximityPair>[0]) => Promise<unknown>) {
+  const [a, b] = proximityPair();
+  const [r] = await Promise.all([handOver(seller, id, a), answer(b)]);
+  return r;
+}
 const visible = async (p: Person, text: string) => (await p.gw.agent.searchEverywhere({ schema: SCHEMA, type: LISTING, text })).hits;
 
 describe('доска объявлений', () => {
@@ -65,7 +72,7 @@ describe('доска объявлений', () => {
     expect(found.items[0]!.offers).toHaveLength(2);
   });
 
-  test('безопасная сделка: деньги в эскроу, на встрече код покупателя, продавец получает', async () => {
+  test('безопасная сделка: деньги в эскроу, на встрече — телефон покупателя рядом, продавец получает', async () => {
     const seller = await w.person('Женя', 'D-800', 100_000), buyer = await w.person('Зина', 'D-900', 500_000);
     const l = await post(seller, 'Кресло');
     const s0 = w.bal(seller.gw.agent.party), b0 = w.bal(buyer.gw.agent.party);
@@ -73,9 +80,10 @@ describe('доска объявлений', () => {
     const deal = await buyListing(buyer.gw.agent, { did: seller.gw.agent.did, url: seller.url }, q, { chain: w.chain });
     await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b0 - 150_000);
     expect(mySales(seller.gw.agent).map(d => d.id)).toContain(deal.id);
-    // встреча: покупатель показывает код со своей страницы, продавец передаёт его своему шлюзу
-    await expect(handOver(seller.gw.agent, deal.id, 'aoxmeet:испорчен')).rejects.toThrow();
-    await handOver(seller.gw.agent, deal.id, buyer.gw.agent.meetingCode(deal.id));
+    // встреча: чужой телефон рядом сделку не знает — передачи нет; телефон покупателя подтверждает
+    const stranger = await w.person('Посторонний', 'D-950', 0);
+    await expect(meet(seller.gw.agent, deal.id as HashId, l => stranger.gw.agent.answerMeeting(l, () => true))).rejects.toThrow(/нет такой сделки/);
+    await meet(seller.gw.agent, deal.id as HashId, l => buyer.gw.agent.answerMeeting(l, q => q.escrow === deal.id && q.peerRole === 'seller'));
     const r = await buyer.gw.agent.deals.fact(deal.id as HashId, 'received');
     expect(r.ok).toBe(true);
     await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s0 + 150_000);
@@ -93,7 +101,7 @@ describe('доска объявлений', () => {
     expect(seller.gw.agent.provided().deal(deal.id)?.status).toBe('concluded');
   });
 
-  test('через шлюз: ИИ продавца размещает, ИИ покупателя находит и покупает, на встрече — код, деньги продавцу', async () => {
+  test('через шлюз: ИИ продавца размещает, ИИ покупателя находит и покупает, на встрече — телефоны, деньги продавцу', async () => {
     const sel = await w.person('Лиза', 'D-1200', 100_000), buy = await w.person('Миша', 'D-1300', 500_000);
     const ai = (p: Person) => {
       const tools = boardTools({ chain: w.chain })(p.gw, new HitBook());
@@ -115,9 +123,13 @@ describe('доска объявлений', () => {
     const bought = await b.confirm((await b.run('board_buy', { hit: offer.id })).confirmation);
     expect(bought.deal).toBe('safe');
     expect((await s.run('board_mine', {})).sales.map((x: { agreement: string }) => x.agreement)).toContain(bought.agreement);
-    // код покупателя — со страницы его шлюза (ИИ его не видит); продавец передаёт его своему ИИ
-    const code = buy.gw.agent.meetingCode(bought.agreement);
-    await s.confirm((await s.run('board_hand_over', { agreement: bought.agreement, code })).confirmation);
+    // встреча: телефон продавца вызывает, покупатель соглашается на странице своего шлюза (ИИ видит лишь запрос)
+    let seq = buy.gw.lastSeq();
+    await meet(sel.gw.agent, bought.agreement as HashId, async l => {
+      const answered = buy.gw.answerMeeting(l);
+      for (;;) { const e = await buy.gw.nextEvent(seq); seq = e.seq; if (e.kind === 'confirmation.requested' && String((e.data as { title: string }).title).startsWith('Встреча по сделке')) { await buy.gw.decide((e.data as { id: string }).id, true); break; } }
+      expect(await answered).not.toBeNull();
+    });
     expect((await buy.gw.agent.deals.fact(bought.agreement as HashId, 'received')).ok).toBe(true);
     await sel.gw.agent.party!.wallet.waitUntil(() => w.bal(sel.gw.agent.party) === s0 + 90_000);
     await s.confirm((await s.run('board_withdraw', { code: posted.code })).confirmation);
@@ -159,7 +171,7 @@ describe('доска объявлений', () => {
     expect(w.arbiters.map(x => x.a.did)).toContain(deal.arbiter!);
     const fee = deal.arbiter_fee!;
     await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b0 - 150_000);
-    await handOver(seller.gw.agent, deal.id, buyer.gw.agent.meetingCode(deal.id));
+    await meet(seller.gw.agent, deal.id as HashId, l => buyer.gw.agent.answerMeeting(l, q => q.escrow === deal.id));
     const s1 = w.bal(seller.gw.agent.party), b1 = w.bal(buyer.gw.agent.party);
     await disputeSale(buyer.gw.agent, deal.id, 'Пылесос не включается');
     await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s1 - fee);     // продавец внёс свою плату арбитру сам

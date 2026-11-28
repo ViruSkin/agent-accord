@@ -3,12 +3,12 @@
 // опоздание, неявка, оспоренная подача; репутация по якорю — новый did машины не обнуляет историю.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { signMeeting, meetingToQr, subscribeStream, tariffFee, proximityPair, type HashId } from '../../aox-core/src/index.ts';
+import { signMeeting, subscribeStream, tariffFee, proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 import type { Car } from '../../aox-node/examples/taxi/car-service.ts';
 import { feesOf } from '../../aox-node/examples/taxi/profile.ts';
-import { orderRide, quoteRide, bookRide, meetingQr, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
+import { orderRide, quoteRide, bookRide, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
 import { startTaxiWorld, CUR, TAXI_ARBITER_TARIFF, type TaxiWorld } from '../src/taxi-world.ts';
 import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
 import { taxiTools } from '../../aox-gateway/examples/taxi/ride.ts';
@@ -120,7 +120,7 @@ describe('2. поездка', () => {
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
     await when(cheap.node.party!, e => e.escrow === id && e.kind === 'deposit');
     await cheap.arrived(id);
-    const forged = meetingToQr(signMeeting(cheap.node.party!.keyFor(id), { role: 'passenger', escrow: id }));
+    const forged = signMeeting(cheap.node.party!.keyFor(id), { role: 'passenger', escrow: id });
     const res = await cheap.met(id, forged);
     expect(res.ok).toBe(false);
     // настоящая посадка и завершение

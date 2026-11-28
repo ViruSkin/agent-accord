@@ -1,10 +1,10 @@
-// Сквозные сценарии «приём в клинике» (clinic/v0, ADR 0015): правила клиники в котировке, код встречи на ресепшене,
+// Сквозные сценарии «приём в клинике» (clinic/v0, ADR 0015): правила клиники в котировке, встреча на ресепшене по ближнему каналу,
 // запись о приёме в медкарту, страховая с гарантией и лимитом, неявка, бесплатная отмена, срыв приёма клиникой.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import type { HashId } from '../../aox-core/src/index.ts';
+import { proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
-import { quoteVisit, bookVisit, cancelVisit, arrivalCode, confirmVisit, type InsuranceChoice } from '../../aox-agent/examples/clinic/visit.ts';
+import { quoteVisit, bookVisit, cancelVisit, arrive, confirmVisit, type InsuranceChoice } from '../../aox-agent/examples/clinic/visit.ts';
 import { payoutIndex } from '../../aox-agent/examples/clinic/profile.ts';
 import { startHealthWorld, type HealthWorld } from '../src/health-world.ts';
 import { Gateway, startGateway } from '../../aox-gateway/src/index.ts';
@@ -23,6 +23,12 @@ const me = () => w.agent.party!, clinic = () => w.clinic.node.party!, ins = () =
 const quiet = () => Promise.all([me(), clinic(), ins(), ...w.arbiters.map(x => x.a.node.party!)].map(p => p.idle()));
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
+/** Ресепшен вызывает встречу по ближнему каналу, телефон пациента подтверждает «пришёл». */
+async function checkIn(id: HashId) {
+  const [desk, phone] = proximityPair();
+  const [r] = await Promise.all([w.desk.checkIn(id, desk), arrive(w.agent, id, phone)]);
+  return r;
+}
 const linesOf = (id: string, payout: number) => new Promise<void>(res => {
   const ok = () => !!me().deal(id)?.lines.some(l => l?.payout === payout);
   if (ok()) return res();
@@ -62,13 +68,13 @@ describe('приём в клинике', () => {
     await balanceIs(me(), b0);
   });
 
-  test('за свой счёт: код на ресепшене, приём, запись о приёме в медкарте, выплата клинике', async () => {
+  test('за свой счёт: встреча на ресепшене, приём, запись о приёме в медкарте, выплата клинике', async () => {
     await quiet();
     const b0 = w.bal(me()), c0 = w.bal(clinic());
     const v = await quoteVisit(w.agent, await service('therapy'), { at: at(5), arbiters: w.buyerArbiters });
     const id = await bookVisit(w.agent, v, { chain: w.chain });
     await linesOf(id, payoutIndex(false).penalty);
-    expect((await w.desk.checkIn(id, arrivalCode(w.agent, id))).ok).toBe(true);
+    expect((await checkIn(id)).ok).toBe(true);
     const doctor = await w.doctor('Иванова А. А.');
     const done = closed(me(), id);
     const s = await w.desk.serve(id, { doctor, summary: 'ОРВИ; покой, питьё', diagnosis: 'J06.9' });
@@ -94,7 +100,7 @@ describe('приём в клинике', () => {
     expect(w.agent.deals.agreement(id)!.offer.roles.insurer).toBe(w.healthInsurerOrg.node.did);
     await linesOf(id, payoutIndex(true).insured);                      // страховая внесла свою долю
     await linesOf(id, payoutIndex(true).penalty);
-    await w.desk.checkIn(id, arrivalCode(w.agent, id));
+    await checkIn(id);
     const done = closed(me(), id);
     await w.desk.serve(id, { doctor: await w.doctor('Иванова А. А.'), summary: 'осмотр' });
     expect((await confirmVisit(w.agent, id)).ok).toBe(true);
@@ -166,9 +172,17 @@ describe('приём в клинике', () => {
       expect(prep.summary.you_pay.amount).toBe(60_000);
       const id = (await confirm(prep.confirmation)).agreement as HashId;
       await when(clinic(), e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'clinic');
-      // ресепшен: код — со страницы человека
-      const code = /aoxmeet:[A-Za-z0-9_-]+/.exec(await page())![0];
-      expect((await w.desk.checkIn(id, code)).ok).toBe(true);
+      // ресепшен вызывает телефон человека по ближнему каналу; согласие — на странице человека
+      const nearby = async (start: (link: ReturnType<typeof proximityPair>[0]) => Promise<{ ok: boolean }>, agreement: HashId) => {
+        const [desk, phone] = proximityPair();
+        const answered = gw.answerMeeting(phone);
+        const done = start(desk);
+        const asked = await next(e => e.kind === 'confirmation.requested' && String(e.data.title).startsWith('Встреча по сделке') && e.data.details.agreement === agreement);
+        await confirm(asked.data.id);
+        expect((await done).ok).toBe(true);
+        expect(await answered).not.toBeNull();
+      };
+      await nearby(l => w.desk.checkIn(id, l), id);
       const doctor = await w.doctor('Иванова А. А.');
       await w.desk.serve(id, { doctor, summary: 'ангина', diagnosis: 'J03.9' });
       w.clinic.issue({ doctor, holder: gw.agent.did, type: 'health.rx', fields: { inn: 'amoxicillin', form: 'capsules', dose: '500 mg', quantity: 1, diagnosis: 'J03.9 ангина' }, ttlMs: 7 * 86_400_000, uses: { count: 1, interval_ms: 0 } });
@@ -184,8 +198,7 @@ describe('приём в клинике', () => {
       const buy = await run('commerce_prepare_purchase', { hit: hp, quantity: 1, fulfillment: 'pickup', document: rx });
       const pid = (await confirm(buy.confirmation)).agreementId as HashId;
       await w.pharmacy.node.fact(pid, 'ready');
-      const code2 = [...(await page()).matchAll(/aoxmeet:[A-Za-z0-9_-]+/g)].map(m => m[0]).find(c => c !== code)!;
-      expect((await handOut(w.pharmacy.node, pid, code2)).ok).toBe(true);
+      await nearby(l => handOut(w.pharmacy.node, pid, l), pid);
       // человек видит медкарту на своей странице; ИИ не видел ни кодов, ни диагноза, ни записи о приёме
       expect(await page()).toContain('ангина');
       const seen = out.join('\n');
