@@ -168,7 +168,7 @@ export class Storage {
   serve(o: { port: number; hostname?: string }) {
     const srv = serveParticipant({ keys: this.keys, handlers: this.handlers(), streams: this.streams(), port: o.port, ...(o.hostname ? { hostname: o.hostname } : {}),
       info: { role: 'storage', name: 'Хранилище AOX' },
-      routes: { [BLOB_PATH]: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
+      routes: { [BLOB_PATH + '*']: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
     return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); srv.stop(force); } };
   }
 }
