@@ -3,13 +3,13 @@
 // опоздание, неявка, оспоренная подача; репутация по якорю — новый did машины не обнуляет историю.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { signMeeting, meetingToQr, subscribeStream, type HashId } from '../../aox-core/src/index.ts';
+import { signMeeting, meetingToQr, subscribeStream, tariffFee, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 import type { Car } from '../../aox-node/examples/taxi/car-service.ts';
 import { feesOf } from '../../aox-node/examples/taxi/profile.ts';
 import { orderRide, quoteRide, bookRide, meetingQr, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
-import { startTaxiWorld, CUR, type TaxiWorld } from '../src/taxi-world.ts';
+import { startTaxiWorld, CUR, TAXI_ARBITER_TARIFF, type TaxiWorld } from '../src/taxi-world.ts';
 import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
 import { taxiTools } from '../../aox-gateway/examples/taxi/ride.ts';
 
@@ -289,7 +289,7 @@ describe('7. арбитр — суд по спорам о поездках', () 
     const checked = await quoteRide(me, b, w.arbiters);
     expect(checked.arbiter?.did).toBe(w.arbiter.a.did);
     const fee = checked.arbiter!.fee;
-    expect(fee).toBe(Math.max(1_000, Math.round(b.price.amount / 10)));
+    expect(fee).toBe(tariffFee(TAXI_ARBITER_TARIFF, b.price.amount)!);   // корзина цены поездки
     const p0 = bal(me.party!), c0 = bal(car.node.party!), a0 = bal(w.arbiter.a.node.party!);
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
     await when(car.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'car');   // неустойка и гарантия платы арбитру

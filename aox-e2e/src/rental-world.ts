@@ -66,7 +66,7 @@ export async function startRentalWorld(o: { dir: string; timing: RentalTiming })
 
   // арбитр — обязателен в аренде: депозит в сети, аккредитация
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд аренды', tariff: { bp: 500, min: 2_000, max: 50_000, currency: CUR } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд аренды', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));

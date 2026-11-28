@@ -2,7 +2,7 @@
 // сеть AOX, индексатор такси с живым присутствием, машины-узлы со сменой водителя, пассажиры.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, TrustFeed, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, TrustFeed, type ArbiterTariff, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
 import type { ArbiterChoice } from '../../aox-agent/examples/taxi/ride.ts';
 import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
@@ -20,6 +20,8 @@ import { signShift, type TaxiPolicy, type Geo, type BundleT } from '../../aox-no
 import { Agent } from '../../aox-agent/src/index.ts';
 
 export const CUR = 'RUB';
+/** Тариф арбитра такси — корзины по цене поездки. */
+export const TAXI_ARBITER_TARIFF: ArbiterTariff = { currency: CUR, brackets: [{ upto: 20_000, fee: 1_000 }, { upto: 200_000, fee: 10_000 }, { upto: null, fee: 20_000 }] };
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
@@ -87,7 +89,7 @@ export async function startTaxiWorld(o: { dir: string; policy: TaxiPolicy }): Pr
 
   // арбитр: депозит-гарантия в сети в пользу аккредитора, аккредитация
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд такси', tariff: { bp: 1_000, min: 1_000, max: 20_000, currency: CUR } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд такси', tariff: TAXI_ARBITER_TARIFF });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));

@@ -5,7 +5,7 @@
 export const CUR = 'RUB';
 import { rmSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, TrustFeed, generateKeyPair, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { HttpChannel, TrustFeed, generateKeyPair, type ArbiterTariff, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
 import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
@@ -67,7 +67,7 @@ export interface World {
   /** Два арбитра, которым доверяют все: конкретный выбирается жребием. */
   arbiters: { a: Arbiter; url: string }[];
   /** Тарифы арбитров: первый — 2% (20–2000 ₽), второй — дорогой: не меньше 1500 ₽, выше потолков сторон (1000 ₽). */
-  arbiterTariffs: { bp: number; min: number; max: number; currency: string }[];
+  arbiterTariffs: ArbiterTariff[];
   /** Правила магазина и доставки об арбитрах — можно менять на ходу в тестах. */
   shopArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
   carrierArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
@@ -146,7 +146,11 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const issue = async (to: Did, amount: number) => { await issuer.client.must('issue', { to, currency: CUR, amount }); };
 
   // арбитр: тоже организация с паспортом
-  const arbiterTariffs = [{ bp: 200, min: 2000, max: 200000, currency: CUR }, { bp: 1000, min: 150_000, max: 500000, currency: CUR }];
+  // тарифы — корзины по сумме сделки: плата одна на корзину; у второго даже нижняя корзина выше потолков сторон
+  const arbiterTariffs: ArbiterTariff[] = [
+    { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 15_000 }, { upto: 10_000_000, fee: 80_000 }, { upto: null, fee: 200_000 }] },
+    { currency: CUR, brackets: [{ upto: 10_000_000, fee: 150_000 }, { upto: null, fee: 500_000 }] },
+  ];
   const arbitersList: { a: Arbiter; url: string }[] = [];
   for (const [i, port] of [[1, P.arbiter], [2, P.arbiter2]] as [number, number | undefined][]) {
     const a = await Arbiter.init(d(`arbiter${i}`), { name: `Третейский арбитр №${i}`, tariff: arbiterTariffs[i - 1]! });

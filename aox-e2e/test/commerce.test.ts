@@ -210,7 +210,7 @@ describe('3б. арбитр', () => {
     expect(((a.offer.terms as Record<string, Json>).arbiter_quotes as unknown[]).length).toBe(2);
     expect(a.offer.roles.arbiter).toBe(w.arbiters[0]!.a.did);   // у второго плата выше абсолютного потолка
     const total = (r.summary.total_max as Money).amount;
-    expect(feeOf(id)).toBe(tariffFee(w.arbiterTariffs[0]!, total));
+    expect(feeOf(id)).toBe(tariffFee(w.arbiterTariffs[0]!, total)!);   // плата корзины, в которую попала сумма
     await linesOf(id, 2, 2);                                     // магазин и доставка внесли гарантии сами
     await quiet();
     const b0 = w.bal(me()), s0 = w.bal(shop()), c0 = w.bal(carrier());
@@ -427,7 +427,7 @@ describe('3д. аккредитация арбитров', () => {
 
   test('депозит в сети ниже минимума — заявка не принимается', async () => {
     const { Arbiter } = await import('../../aox-arbiter/src/index.ts');
-    const cheap = await Arbiter.init(new URL('../.test-data/commerce/cheap-arbiter/', import.meta.url).pathname, { public_url: 'http://127.0.0.1:1', tariff: { bp: 100, min: 0, max: 1000, currency: CUR } });
+    const cheap = await Arbiter.init(new URL('../.test-data/commerce/cheap-arbiter/', import.meta.url).pathname, { public_url: 'http://127.0.0.1:1', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 0 }, { upto: null, fee: 1000 }] } });
     await cheap.node.connectChain(w.chain);
     try {
       await w.issue(cheap.did, 1000);
