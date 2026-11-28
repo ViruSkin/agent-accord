@@ -31,11 +31,29 @@ describe('выбор арбитра', () => {
     expect(pickArbiter([], 's')).toBeNull();
   });
   test('тариф и потолок платы', async () => {
-    const { tariffFee, withinCap } = await import('../src/index.ts');
-    const t = { bp: 200, min: 10000, max: 200000, currency: 'XTS' };
-    expect(tariffFee(t, 100000)).toBe(10000);        // 2% = 2000 < минимума
-    expect(tariffFee(t, 3000000)).toBe(60000);       // 2%
-    expect(tariffFee(t, 50000000)).toBe(200000);     // упёрлось в максимум
+    const { tariffFee, tariffBracket, tariffErrors, percentFee, withinCap } = await import('../src/index.ts');
+    const t = { currency: 'XTS', brackets: [{ upto: 100000, fee: 2000 }, { upto: 1000000, fee: 15000 }, { upto: 10000000, fee: 80000 }] };
+    expect(tariffErrors(t)).toEqual([]);
+    expect(tariffFee(t, 1)).toBe(2000);
+    expect(tariffFee(t, 100000)).toBe(2000);          // граница — в своей корзине
+    expect(tariffFee(t, 100001)).toBe(15000);
+    expect(tariffFee(t, 300000)).toBe(tariffFee(t, 999999));   // разные суммы одной корзины — одна плата
+    expect(tariffBracket(t, 3000000)).toEqual({ from: 1000000, upto: 10000000, fee: 80000 });
+    expect(tariffFee(t, 10000001)).toBeNull();        // выше тарифа — арбитр не берётся
+    expect(tariffFee({ ...t, brackets: [...t.brackets, { upto: null, fee: 200000 }] }, 1e12)).toBe(200000);
+    expect(tariffErrors({ currency: 'XTS', brackets: [{ upto: 100000, fee: 2000 }, { upto: 150000, fee: 3000 }] }).join()).toMatch(/выдаёт сумму/);
+    expect(tariffErrors({ currency: 'XTS', brackets: [{ upto: 100000, fee: 5000 }, { upto: 1000000, fee: 3000 }] }).join()).toMatch(/не убывает/);
+    expect(tariffErrors({ currency: 'XTS', brackets: [{ upto: null, fee: 1 }, { upto: 10, fee: 2 }] }).join()).toMatch(/только у последней/);
+    expect(tariffErrors({ currency: 'XTS', brackets: [] }).length).toBe(1);
+    expect(percentFee({ bp: 200, min: 10000, max: 200000, currency: 'XTS' }, 3000000)).toBe(60000);
+    const { arbiterQuoteFee } = await import('../src/index.ts');
+    const q = (fee: number, tariff: unknown = t) => ({ terms: { fee: { amount: fee, currency: 'XTS' }, tariff } });
+    expect(arbiterQuoteFee(q(15000))).toBe(15000);
+    expect(arbiterQuoteFee(q(15000), 500000)).toBe(15000);              // покупатель знает сумму — корзина сходится
+    expect(arbiterQuoteFee(q(15000), 50000)).toBe(Infinity);            // плата не по корзине суммы
+    expect(arbiterQuoteFee(q(12345))).toBe(Infinity);                   // платы нет среди корзин
+    expect(arbiterQuoteFee(q(3000, { currency: 'XTS', brackets: [{ upto: 100000, fee: 2000 }, { upto: 120000, fee: 3000 }] }))).toBe(Infinity); // узкие корзины
+    expect(arbiterQuoteFee({ terms: { fee: { amount: 2000, currency: 'XTS' } } })).toBe(Infinity);   // без тарифа
     expect(withinCap(60000, 3000000, { bp: 500, max: 100000 })).toBe(true);
     expect(withinCap(60000, 1000000, { bp: 500, max: 100000 })).toBe(false); // 6% > 5%
     expect(withinCap(150000, 9000000, { bp: 500, max: 100000 })).toBe(false); // больше max
