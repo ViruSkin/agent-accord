@@ -8,6 +8,22 @@ import { fromB64u } from './bytes.ts';
 export interface LogHead { author: Did; seq: number; id: RecordId }
 
 /**
+ * Заглушка закрытой записи в выдаче журнала тому, кому запись не адресована (spec 02 §Закрытые записи, ADR 0029):
+ * место в цепочке (seq, prev, id) без содержимого. id подтверждает следующая запись автора — её prev.
+ */
+export interface RedactedRecord { v: 0; redacted: true; author: Did; seq: number; prev: RecordId | null; id: RecordId }
+export const isRedacted = (r: unknown): r is RedactedRecord => typeof r === 'object' && r !== null && (r as { redacted?: unknown }).redacted === true;
+/** Может ли reader читать запись: публичная, своя или адресованная ему. */
+export function readableBy(r: SignedRecord, reader: Did | null): boolean {
+  if (r.visibility === 'public') return true;
+  if (reader === r.author) return true;
+  return typeof r.visibility === 'object' && reader !== null && r.visibility.to.includes(reader);
+}
+/** Запись для выдачи reader: сама запись или заглушка. */
+export const redactFor = (r: SignedRecord, reader: Did | null): SignedRecord | RedactedRecord =>
+  readableBy(r, reader) ? r : { v: 0, redacted: true, author: r.author, seq: r.seq, prev: r.prev, id: recordId(r) };
+
+/**
  * Хранилище журнала одного автора. Реализует каждый участник у себя
  * (файл, SQLite, …). append ДОЛЖЕН сохранять запись атомарно.
  */
@@ -98,6 +114,16 @@ export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
   let minGen = 0;
 
   records.forEach((raw, index) => {
+    if (isRedacted(raw)) {
+      const x = raw, seq = Number.isSafeInteger(x.seq) ? x.seq : null;
+      const who = head?.author ?? author ?? x.author;
+      if (x.v !== 0 || typeof x.id !== 'string' || Object.keys(x).length !== 6) { errors.push({ seq, index, error: 'заглушка закрытой записи: поля' }); return; }
+      if (x.author !== who) errors.push({ seq, index, error: `другой автор: ${x.author}` });
+      if (x.seq !== expectedSeq) errors.push({ seq, index, error: `заглушка не на своём месте: ожидался seq ${expectedSeq}` });
+      if (x.prev !== expectedPrev) errors.push({ seq, index, error: 'prev не совпадает с id предыдущей записи' });
+      expectedSeq = x.seq + 1; expectedPrev = x.id; head = { author: x.author, seq: x.seq, id: x.id };
+      return;
+    }
     const res = verifyRecord(raw);
     const seq = typeof (raw as SignedRecord)?.seq === 'number' ? (raw as SignedRecord).seq : null;
     if (!res.ok) { errors.push(...res.errors.map(error => ({ seq, index, error }))); return; }

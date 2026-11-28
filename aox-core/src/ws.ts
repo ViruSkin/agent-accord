@@ -3,7 +3,7 @@ import { tap } from './tap.ts';
 import { watch, type FSWatcher } from 'node:fs';
 import { createEnvelope, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
 import { createMessageServer, errorReply, MESSAGES_PATH, type MessageHandler } from './http.ts';
-import { verifyChain, type Log, type LogHead } from './log.ts';
+import { verifyChain, redactFor, isRedacted, type Log, type LogHead } from './log.ts';
 import type { SignedRecord } from './record.ts';
 import type { Did, KeyPair } from './identity.ts';
 import type { Json } from './canonical.ts';
@@ -54,7 +54,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
       if (!recs.length && !initial) return;
       if (!recs.length) { out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: [], head: (await log.head()) as unknown as Json } })); return; }
       s.sendFrom = recs.at(-1)!.seq + 1;
-      out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: recs as unknown as Json, head: (await log.head()) as unknown as Json } }));
+      out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: recs.map(r => redactFor(r, s.did)) as unknown as Json, head: (await log.head()) as unknown as Json } }));
     }).catch(() => {});
   };
   const pushAll = () => { for (const ws of subs) push(ws); };
@@ -132,8 +132,9 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
     tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: env });
     if (env.from !== author) { fail(new Error('сообщение не от того, на кого подписались')); return; }
     if (env.type !== MT_LOG_PUSH) { fail(new Error(`подписка отклонена: ${JSON.stringify(env.body)}`)); return; }
-    const recs = (env.body as { records?: SignedRecord[] }).records ?? [];
-    const chk = verifyChain(recs, head ?? undefined);
+    const all = (env.body as { records?: unknown[] }).records ?? [];
+    const chk = verifyChain(all, head ?? undefined);
+    const recs = all.filter(r => !isRedacted(r)) as SignedRecord[];
     if (!chk.ok) { fail(new Error(`журнал ${author} не продолжает известную историю: ${chk.errors.map(x => x.error).join('; ')}`)); return; }
     head = chk.head;
     if (recs.some(r => r.author !== author)) { fail(new Error('чужие записи в журнале')); return; }

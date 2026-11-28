@@ -394,4 +394,30 @@ const agreementId = offerId(offer);
     expected_reputation: rep,
   });
 }
+// ---------- 02: закрытые записи в выдаче журнала ----------
+{
+  const owner = K(0xc0), friend = K(0xc1), stranger = K(0xc2);
+  const { Log, MemoryLogStorage, handleLogGet, createEnvelope } = await import('../src/index.ts');
+  const log = await Log.open(owner, new MemoryLogStorage());
+  await log.append({ type: 'example.note', created_at: iso(T0), body: { text: 'для всех' } });
+  await log.append({ type: 'example.note', created_at: iso(T0 + 1000), body: { text: 'только другу' }, visibility: { to: [friend.did] } });
+  await log.append({ type: 'example.note', created_at: iso(T0 + 2000), body: { text: 'для себя' }, visibility: 'private' });
+  await log.append({ type: 'example.note', created_at: iso(T0 + 3000), body: { text: 'снова для всех' } });
+  const view = async (who: KeyPair) => ((await handleLogGet(owner, log, createEnvelope(who, { to: owner.did, type: 'aox.log.get', body: { from_seq: 0 } }))).body as unknown as { records: unknown[] }).records;
+  const sView = await view(stranger), fView = await view(friend);
+  const head = await log.head();
+  await save('logs-redacted.json', {
+    description: 'AOX: закрытые записи в выдаче журнала — заглушка { v, redacted, author, seq, prev, id } на месте записи, не адресованной читателю. См. spec/02-records-and-journal.md §Закрытые записи, ADR 0029',
+    keys: [keyRow('owner', 0xc0, owner), keyRow('friend', 0xc1, friend), keyRow('stranger', 0xc2, stranger)],
+    views: [
+      { reader: 'stranger', records: sView, expected_redacted: [false, true, true, false], expected_head: head },
+      { reader: 'friend', records: fView, expected_redacted: [false, false, true, false], expected_head: head },
+    ],
+    invalid: [
+      { reason: 'подменён id заглушки — следующая запись подписала другой prev', records: [sView[0], { ...(sView[1] as object), id: H(1) }, ...sView.slice(2)] },
+      { reason: 'заглушка не на своём месте', records: [sView[0], { ...(sView[1] as object), seq: 7 }, ...sView.slice(2)] },
+      { reason: 'лишнее поле в заглушке (содержимое)', records: [sView[0], { ...(sView[1] as object), body: { text: '?' } }, ...sView.slice(2)] },
+    ],
+  });
+}
 console.log('готово');

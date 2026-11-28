@@ -10,7 +10,7 @@ import {
   verifyDocument, documentDigest, useTag, holdingTag, holderProofErrors, schemaId, schemaErrors, validateBySchema,
   queryErrors, matchRecord, hitDistance, hitSortKey, compareHits, verifySearchResults, pageOrderErrors, omissionProof,
   tariffErrors, tariffFee, arbiterQuoteFee, pickArbiter, percentFee, withinCap, combineShares, openAuditShare, openAudit, auditSealedErrors,
-  verifyWarrant, verifyClosureCert, computeReputation, recordId, type Json,
+  verifyWarrant, verifyClosureCert, computeReputation, recordId, verifyChain, type Json,
 } from '../src/index.ts';
 
 const dir = process.env.AOX_VECTORS_DIR ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/', import.meta.url));
@@ -171,6 +171,16 @@ describe('эталонные примеры по разделам', () => {
     expect(verifyWarrant(v.warrant.warrant, { now: new Date(v.warrant.verify_at) }).ok).toBe(true);
     expect(verifyWarrant(v.warrant.warrant, { now: new Date(v.warrant.expired_at) }).ok).toBe(false);
     expect(verifyWarrant(v.warrant.tampered, { now: new Date(v.warrant.verify_at) }).ok).toBe(false);
+  });
+
+  test('02: закрытые записи в выдаче журнала', () => {
+    const v = load('logs-redacted.json'); if (!v) return;
+    keys(v);
+    for (const x of v.views) {
+      expect(x.records.map((r: { redacted?: boolean }) => r.redacted === true)).toEqual(x.expected_redacted);
+      expect(verifyChain(x.records)).toEqual({ ok: true, head: x.expected_head });
+    }
+    for (const x of v.invalid) expect([x.reason, verifyChain(x.records).ok]).toEqual([x.reason, false]);
   });
 
   test('07: справка о закрытии и репутация', () => {
