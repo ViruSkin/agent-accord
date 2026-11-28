@@ -110,12 +110,15 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
         text: z.string().optional().describe('все слова должны встретиться в текстовых полях'),
         near_me_radius_m: z.number().int().positive().optional(),
         group: z.enum(['object', 'variant']).optional().describe('variant — по строке на каждый подходящий вариант'),
+        sort: z.array(z.union([z.object({ by: z.literal('distance') }), z.object({ path: z.string(), dir: z.enum(['asc', 'desc']).optional(), currency: z.string().optional() })])).min(1).max(3).optional()
+          .describe('порядок выдачи: поля с фильтром (деньги — с currency) или { by: "distance" } вместе с near_me_radius_m; при равенстве — по id. Порядок индексатора проверяется по самим записям'),
       }),
       async run(x) {
         const t: QueryTemplate = { schema: String(x.schema), type: String(x.type) };
         if (x.filters) t.filters = x.filters as QueryTemplate['filters'];
         if (x.text) t.text = String(x.text);
         if (x.group) t.group = x.group as 'object' | 'variant';
+        if (x.sort) t.sort = x.sort as QueryTemplate['sort'];
         if (x.near_me_radius_m) {
           const z0 = gw.owner().zone;
           if (!z0) throw new Error('зона человека не задана — поиск рядом невозможен');
