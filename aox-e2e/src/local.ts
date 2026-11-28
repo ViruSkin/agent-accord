@@ -407,8 +407,7 @@ try {
   cd aox-node && bun examples/clinic/clinic-cli.ts serve <id> --doctor d-ivanova --summary "…" --data ../aox-e2e/local-data/clinic
                  bun examples/clinic/clinic-cli.ts rx <id> --doctor d-ivanova --inn amoxicillin --form capsules --dose "500 mg" --quantity 1 --data …
 Аптека: bun examples/pharmacy/pharmacy-cli.ts ready <id> --data ../aox-e2e/local-data/pharmacy
-Кинотеатр, контроль на входе (код — на странице подтверждений, раздел «Билеты»):
-  cd aox-node && bun examples/cinema/cinema-cli.ts admit <код> --data ../aox-e2e/local-data/cinema
+Кинотеатр, контроль на входе — турникет вызывает телефон по ближнему каналу (ADR 0027); из командной строки его нет.
 Автор канала публикует пост: cd aox-node && bun examples/media/media-cli.ts post "текст" --data ../aox-e2e/local-data/media-channel
 
 Арендодатель на выдаче и возврате (id — bun examples/rental/owner-cli.ts rentals --data …):
