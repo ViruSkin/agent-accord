@@ -71,6 +71,7 @@ Formats that belong to a domain — product categories, a medical record, a pres
 | **Agent** | AI acting for a person | Searches, verifies, negotiates, signs, pays on the person's behalf |
 | **Node** | Program of an organisation or private provider | Publishes its journal, answers quotes, signs agreements, reports facts (any provider: a shop, a clinic, a car) |
 | **Indexer** | Search service | Keeps copies of public records, answers searches with signed responses |
+| **Storage** | Space and delivery provider | Keeps and serves files and a mirror of a participant's journal when the participant is offline or has too many readers. No trust needed — everything is checked by signature and content hash |
 | **Verifier** | Registry, notary, medical post… | Issues passports: person, organisation or vehicle; issues licences that make documents trusted |
 | **Accreditor** | Root of trust (e.g. a state body) | Accredits verifiers and arbiters; holds sphere keys for reputation anchors |
 | **Arbiter** | Accredited dispute resolver | Rules on disputes; its ruling releases money |

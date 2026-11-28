@@ -39,6 +39,7 @@ export const text: Record<Lang, SiteText> = {
       how: { h: 'How it works', sub: 'One open environment: a small core, and any kind of business on top of it.', steps: [
         { h: 'Publish', p: 'A provider — a company or a private person — signs its catalogue or card into its own journal. Nobody can forge it; it stays with its owner.' },
         { h: 'Find', p: 'Indexers keep copies and answer searches with signed responses. Your agent checks every result itself — or skips indexers and uses its own list of trusted nodes.' },
+        { h: 'Stay available', p: 'Storage providers keep files and mirrors of journals, so a shop with a million buyers or a person whose phone is off stays readable. Everything is checked by signature and content hash — no provider has to be trusted.' },
         { h: 'Verify', p: 'Passports from accredited verifiers prove a business is registered or a professional is licensed. Only the claims that are needed are disclosed.' },
         { h: 'Agree', p: 'One side signs an offer, the others sign acceptance. Each party sees only its own part of the agreement.' },
         { h: 'Pay and fulfil', p: 'Money is locked in shielded escrow on the Accord Network and released by signed facts of fulfilment, with deadlines as one-shot triggers.' },
@@ -167,6 +168,7 @@ export const text: Record<Lang, SiteText> = {
       how: { h: 'Как это работает', sub: 'Одна открытая среда: небольшое ядро и любые виды дел поверх него.', steps: [
         { h: 'Публикация', p: 'Поставщик — компания или частник — подписывает каталог или карточку в своём журнале. Подделать нельзя, хранится у владельца.' },
         { h: 'Поиск', p: 'Индексаторы держат копии и отвечают подписанными ответами. Агент сам проверяет каждую находку — или обходится без индексаторов, по своему списку узлов.' },
+        { h: 'Всегда доступно', p: 'Хранилища держат файлы и зеркала журналов: магазин с миллионом покупателей или человек с выключенным телефоном остаются доступны. Всё проверяется подписью и отпечатком — доверять хранилищу не нужно.' },
         { h: 'Проверка', p: 'Паспорта от аккредитованных верификаторов доказывают, что компания зарегистрирована, а у специалиста есть лицензия. Раскрывается только нужное.' },
         { h: 'Соглашение', p: 'Одна сторона подписывает предложение, остальные — согласие. Каждая сторона видит только свою часть соглашения.' },
         { h: 'Оплата и исполнение', p: 'Деньги блокируются в закрытом эскроу сети Accord и выплачиваются по подписанным фактам исполнения; сроки — разовые триггеры.' },
