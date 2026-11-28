@@ -2,7 +2,7 @@
 // Ключи, паспорт и счёт человека остаются в шлюзе. ИИ просит — шлюз подписывает по правилам человека.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { toB64u, type Did, type Json, type TrustedChain } from 'aox-core';
+import { toB64u, type Did, type Json, type TrustedChain, type MeetingToken, type ProximityLink } from 'aox-core';
 import { Agent } from '../../aox-agent/src/index.ts';
 
 /** Что человек разрешил и что о нём известно шлюзу. Не уходит к ИИ целиком. */
@@ -35,7 +35,7 @@ export class Gateway {
   readonly ownerToken: string;
   private events: GatewayEvent[] = [];
   private waiters = new Set<(e: GatewayEvent) => void>();
-  private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json> }>();
+  private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json>; declined?: () => void }>();
   private ledgerStops: (() => void)[] = [];
   /** Адрес шлюза для других участников (задаёт служба при запуске): по нему забирают журнал человека и просят котировки. */
   url: string | null = null;
@@ -160,9 +160,9 @@ export class Gateway {
    * Попросить человека подтвердить действие (например, оплату). ИИ не может подтвердить сам:
    * подтверждение — только со страницы шлюза по личной ссылке человека.
    */
-  requestConfirmation(title: string, details: Json, action: () => Promise<Json>): PendingConfirmation {
+  requestConfirmation(title: string, details: Json, action: () => Promise<Json>, declined?: () => void): PendingConfirmation {
     const id = toB64u(crypto.getRandomValues(new Uint8Array(9)));
-    const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action };
+    const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action, ...(declined ? { declined } : {}) };
     this.pending.set(id, p);
     this.push('confirmation.requested', { id, title, details });
     return { id, title, details, created_at: p.created_at, status: 'pending' };
@@ -175,9 +175,22 @@ export class Gateway {
     if (!p || p.status !== 'pending') throw new Error('нет такого ожидающего подтверждения');
     p.status = confirm ? 'confirmed' : 'declined';
     this.push(confirm ? 'confirmation.confirmed' : 'confirmation.declined', { id, title: p.title });
-    if (!confirm) return;
+    if (!confirm) { p.declined?.(); return; }
     try { this.push('action.done', { id, result: await p.action() }); }
     catch (e) { this.push('action.failed', { id, error: (e as Error).message }); }
+  }
+
+  // ---------- встреча по ближнему каналу ----------
+
+  /**
+   * Вызов встречи пришёл по ближнему каналу (Bluetooth LE, NFC) от стороны сделки, которая рядом (ADR 0026). Подписать
+   * подтверждение может только человек — на своей странице; ИИ видит лишь, что встреча запрошена.
+   */
+  answerMeeting(link: ProximityLink): Promise<MeetingToken | null> {
+    return this.agent.answerMeeting(link, r => new Promise<boolean>(resolve => {
+      this.requestConfirmation(`Встреча по сделке: рядом ${r.peerRole}`, { agreement: r.escrow, my_role: r.role, peer_role: r.peerRole, ...(r.about ? { act: r.about } : {}) } as unknown as Json,
+        async () => { resolve(true); return 'встреча подтверждена'; }, () => resolve(false));
+    }));
   }
 
   // ---------- коды только для человека ----------
