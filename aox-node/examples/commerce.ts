@@ -72,12 +72,12 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
 
 /**
  * План самовывоза: 0 — магазину, при арбитре 1 — плата арбитру (из залогов сторон).
- * Выдача у прилавка — факт магазина `collected` с подтверждением встречи (код покупателя, ADR 0012);
+ * Выдача у прилавка — факт магазина `collected` с подтверждением встречи (ближний канал, ADR 0012, 0026);
  * по сроку без спора выплата идёт только при нём. Полный возврат — если магазин не подготовил заказ (`ready`)
  * к сроку или покупатель не забрал его к сроку самовывоза. «Выдано» без кода покупателя возврату не мешает.
  */
 function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
-  const handed: Cond = { cosigned: { fact: 'collected', by: 'seller', with: 'buyer' } };
+  const handed: Cond = { cosigned: { fact: 'collected', by: 'seller', with: 'buyer', near: true } };
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller'] } };
   const quietly: Cond = { all: [handed, { after: { fact: 'collected', by: 'seller', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
   const ruling: Cond = { fact: 'ruling', by: 'arbiter' };

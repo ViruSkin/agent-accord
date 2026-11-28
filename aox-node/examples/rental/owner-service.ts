@@ -3,7 +3,7 @@
 // акт выдачи и акт возврата с подтверждением встречи арендатора, претензия о повреждении.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AoxError, meetingFromQr, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler } from 'aox-core';
+import { seal, unseal, AoxError, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -114,7 +114,7 @@ export class RentalOwner {
     };
   }
 
-  /** Акт выдачи: фото, пробег, топливо. Арендатор смотрит его и подписывает кодом встречи. */
+  /** Акт выдачи: фото, пробег, топливо. Арендатор смотрит его и подтверждает встречу под этот акт. */
   handoverAct(id: HashId, o: { photos: string[]; odometer_km: number; fuel_pct: number }): Act {
     const d = this.dealFile(id);
     if (!d) throw new Error('аренда не оплачена');
@@ -122,9 +122,10 @@ export class RentalOwner {
     this.saveDeal(id, { ...d, pending: act });
     return act;
   }
-  /** Выдать: хеш акта и подтверждение встречи арендатора (его код покрывает этот акт). */
-  async handOver(id: HashId, act: Act, code: string) {
-    const r = await this.node.fact(id, 'handed', { about: actHash(act), cosign: meetingFromQr(code) as unknown as Json });
+  /** Выдать: встреча с арендатором по ближнему каналу под этот акт (ADR 0026), хеш акта и его подтверждение — в факт. */
+  async handOver(id: HashId, act: Act, link: ProximityLink) {
+    const cosign = await this.node.meet(id, link, { with: 'renter', role: 'owner', about: actHash(act) });
+    const r = await this.node.fact(id, 'handed', { about: actHash(act), cosign: cosign as unknown as Json });
     if (r.ok) { const { pending: _p, ...rest } = this.dealFile(id)!; this.saveDeal(id, { ...rest, handover: act }); }
     return r;
   }
@@ -143,7 +144,7 @@ export class RentalOwner {
 
   /**
    * Сообщение rental.act: арендатор этой сделки забирает акт, который ему предстоит подписать (смотрит фото, пробег,
-   * суммы). Другим — отказ. Так акт попадает к человеку и его ИИ, а подпись (код встречи) остаётся у человека.
+   * суммы). Другим — отказ. Так акт попадает к человеку и его ИИ, а подпись (подтверждение встречи) остаётся у человека.
    */
   handlers(): Record<string, MessageHandler> {
     return {
@@ -156,11 +157,12 @@ export class RentalOwner {
       },
     };
   }
-  /** Принять: хеш акта, суммы скрыто (открытия — обеим сторонам), подтверждение встречи арендатора. */
-  async takeBack(id: HashId, act: Act, code: string) {
+  /** Принять: встреча под акт возврата, хеш акта, суммы скрыто (открытия — обеим сторонам), подтверждение арендатора. */
+  async takeBack(id: HashId, act: Act, link: ProximityLink) {
+    const cosign = await this.node.meet(id, link, { with: 'renter', role: 'owner', about: actHash(act) });
     const offer = this.node.deals().deal(id)!.agreement.offer;
     const both = [offer.roles.renter!, this.did];
-    const r = await this.node.fact(id, 'returned', { about: actHash(act), cosign: meetingFromQr(code) as unknown as Json }, 'owner',
+    const r = await this.node.fact(id, 'returned', { about: actHash(act), cosign: cosign as unknown as Json }, 'owner',
       { rent: { value: act.rent!, to: both }, overtime: { value: act.overtime!, to: both } });
     if (r.ok) { const { pending: _p, ...rest } = this.dealFile(id)!; this.saveDeal(id, { ...rest, ret: act }); }
     return r;

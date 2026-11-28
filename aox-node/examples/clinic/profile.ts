@@ -21,12 +21,12 @@ export interface ClinicRules { no_show_fee: Money; penalty: Money; free_cancel_b
 export interface PlanParams { cancel_free_ms: number; arrive_ms: number; serve_ms: number; confirm_ms: number; insured: boolean }
 
 export function clinicPlan(p: PlanParams): PlanPublic {
-  const arrived: Cond = { cosigned: { fact: 'arrived', by: 'clinic', with: 'patient' } };
+  const arrived: Cond = { cosigned: { fact: 'arrived', by: 'clinic', with: 'patient', near: true } };
   const served: Cond = { fact: 'served', by: 'clinic' };
   const disputed: Cond = { fact: 'disputed', by: 'patient' };
   const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
   const clinicCancel: Cond = { all: [{ fact: 'cancelled', by: 'clinic' }, { not: arrived }] };
-  // приём состоялся: пациент пришёл (код встречи) и подтвердил сам — или клиника отметила приём и он молчал срок
+  // приём состоялся: пациент пришёл (встреча по ближнему каналу) и подтвердил сам — или клиника отметила приём и он молчал срок
   const done: Cond = { any: [{ all: [arrived, { fact: 'received', by: 'patient' }] }, { all: [arrived, served, { after: { fact: 'served', by: 'clinic', ms: p.confirm_ms } }, { not: disputed }] }] };
   const noShow: Cond = { all: [{ deadline: { ms: p.arrive_ms } }, { not: arrived }, { not: { fact: 'cancelled', by: 'clinic' } }] };
   // пациент пришёл, а приёма к сроку не было — вина клиники (если пациент не открыл спор — тогда решает арбитр)

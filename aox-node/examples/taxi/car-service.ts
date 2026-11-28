@@ -1,8 +1,8 @@
 // Пример узла такси — машина (ADR 0012, профиль taxi/v0). Держит присутствие у индексатора такси по сокету,
 // отвечает на заказы рядом (тариф или торг), выдаёт котировку со сменой водителя и паспортом машины,
-// соглашается только по плану профиля, вносит залог неустойки, сообщает «подал», «посадка» (с QR пассажира), «высадил».
+// соглашается только по плану профиля, вносит залог неустойки, сообщает «подал», «посадка» (встреча с телефоном пассажира по ближнему каналу), «высадил».
 import {
-  seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AoxError, meetingFromQr, selectDisclosures, distanceM,
+  seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AoxError, selectDisclosures, distanceM,
   type Did, type Json, type Offer, type StreamSubscription, type HashId, type StreamHandler, type ArbiterFeeCap, type Quote,
 type MeetingToken, type ProximityLink,
 } from 'aox-core';
@@ -205,8 +205,8 @@ export class Car {
    * на вызов машины уходит в факт met (ADR 0026).
    */
   async board(id: HashId, link: ProximityLink) { return this.met(id, await this.node.meet(id, link, { with: 'passenger' })); }
-  /** Факт посадки с готовым подтверждением встречи (строка aoxmeet: — транспорт концепта). */
-  met(id: HashId, cosign: MeetingToken | string) { return this.node.fact(id, 'met', { cosign: (typeof cosign === 'string' ? meetingFromQr(cosign) : cosign) as unknown as Json }); }
+  /** Факт посадки с готовым подтверждением встречи. */
+  met(id: HashId, cosign: MeetingToken) { return this.node.fact(id, 'met', { cosign: cosign as unknown as Json }); }
   /** Высадил. */
   dropped(id: HashId) { return this.node.fact(id, 'dropped'); }
 }

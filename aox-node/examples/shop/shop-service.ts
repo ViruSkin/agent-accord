@@ -2,7 +2,7 @@
 // Состав и цены магазин запечатывает для покупателя; адрес покупателя он не видит; оплату доставки — тоже.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, distanceM, meetingFromQr, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument } from 'aox-core';
+import { AoxError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
 import { PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
@@ -267,11 +267,12 @@ export async function useDealDocuments(node: Node, id: HashId): Promise<{ ok: bo
 }
 
 /**
- * Самовывоз: выдать заказ у прилавка. Покупатель показывает код встречи со своей страницы (QR, ADR 0012);
- * магазин кладёт его в факт `collected` — сеть проверяет подпись покупателя. Без кода по сроку ничего не выплачивается.
+ * Самовывоз: выдать заказ у прилавка. Терминал магазина вызывает встречу по ближнему каналу (Bluetooth LE, NFC,
+ * ADR 0026), телефон покупателя подтверждает; подтверждение — в факт `collected`, сеть проверяет подпись покупателя
+ * на этот вызов. Без встречи по сроку ничего не выплачивается.
  */
-export async function handOut(node: Node, id: HashId, meetingQr: string) {
-  const cosign = meetingFromQr(meetingQr) as unknown as Json;      // код проверяем до погашения документов
+export async function handOut(node: Node, id: HashId, link: ProximityLink) {
+  const cosign = await node.meet(id, link, { with: 'buyer', role: 'seller' }) as unknown as Json;   // встреча — до погашения документов
   const u = await useDealDocuments(node, id);
   if (!u.ok) return { id: '' as HashId, ok: false, error: `документ не погашен: ${u.error}`, height: 0 };
   return node.fact(id, 'collected', { cosign });

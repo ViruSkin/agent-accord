@@ -4,9 +4,9 @@
 //   bun examples/rental/owner-cli.ts publish  --data <папка> --indexer <did> --name "…" --owner-kind company|private
 //   bun examples/rental/owner-cli.ts rentals  --data <папка>
 //   bun examples/rental/owner-cli.ts act-handover <id> --data <папка> [--odometer 12340 --fuel 100 --photos h1,h2]
-//   bun examples/rental/owner-cli.ts hand <id> <код арендатора> --data <папка>
 //   bun examples/rental/owner-cli.ts act-return <id> --data <папка> [--odometer … --fuel …]
-//   bun examples/rental/owner-cli.ts take <id> <код арендатора> --data <папка>
+// Выдача и приём по акту — встреча с арендатором по ближнему каналу с устройства арендодателя (RentalOwner.handOver,
+// takeBack; ADR 0026).
 //   bun examples/rental/owner-cli.ts damage <id> --text "…" --data <папка>
 import { parseArgs } from 'node:util';
 import { HttpChannel, applyForCredential, awaitCredential, selectDisclosures, generateKeyPair, hashId, type Did, type HashId } from 'aox-core';
@@ -14,7 +14,7 @@ import { Node } from '../../src/index.ts';
 import { RentalOwner, loadUnits, saveUnit, publishFleet } from './owner-service.ts';
 import { PROFILE, type Act } from './profile.ts';
 
-const { values: o, positionals: [cmd, id, code] } = parseArgs({ allowPositionals: true, options: {
+const { values: o, positionals: [cmd, id] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, registry: { type: 'string' }, plate: { type: 'string' }, vin: { type: 'string' }, model: { type: 'string' }, kind: { type: 'string' },
   category: { type: 'string' }, 'per-day': { type: 'string' }, deposit: { type: 'string' }, at: { type: 'string' }, currency: { type: 'string' },
   indexer: { type: 'string' }, name: { type: 'string' }, 'owner-kind': { type: 'string' }, odometer: { type: 'string' }, fuel: { type: 'string' }, photos: { type: 'string' }, text: { type: 'string' }, 'day-ms': { type: 'string' } } });
@@ -45,16 +45,9 @@ try {
     case 'rentals': for (const d of node.deals().deals().filter(x => x.agreement.offer.profile === PROFILE)) console.log(`${d.id}  ${d.status}  ${d.updated_at}`); break;
     case 'act-handover': show(owner.handoverAct(id as HashId, { photos: photos(), odometer_km: Number(o.odometer ?? 10_000), fuel_pct: Number(o.fuel ?? 100) })); break;
     case 'act-return': show(owner.returnAct(id as HashId, { photos: photos(), odometer_km: Number(o.odometer ?? 10_100), fuel_pct: Number(o.fuel ?? 80) })); break;
-    case 'hand': case 'take': {
-      const act = owner.pending(id as HashId);
-      if (!act) throw new Error('нет составленного акта — сначала act-handover / act-return');
-      await chain();
-      const r = cmd === 'hand' ? await owner.handOver(id as HashId, act, code ?? '') : await owner.takeBack(id as HashId, act, code ?? '');
-      console.log(r.ok ? `«${cmd === 'hand' ? 'выдано' : 'принято'}» в блоке ${r.height}` : `отказ: ${r.error}`);
-      process.exit(r.ok ? 0 : 1);
-    }
+    case 'hand': case 'take': console.error('встреча подтверждается по ближнему каналу (Bluetooth LE, NFC) с устройства арендодателя рядом с арендатором, а не из командной строки (ADR 0026)'); process.exit(2);
     case 'damage': { await chain(); const r = await owner.claimDamage(id as HashId, o.text ?? 'повреждение', photos()); console.log(r.ok ? `претензия в блоке ${r.height}` : `отказ: ${r.error}`); process.exit(r.ok ? 0 : 1); }
-    default: console.log('команды: unit-add | publish | rentals | act-handover | hand | act-return | take | damage'); if (cmd) process.exit(2);
+    default: console.log('команды: unit-add | publish | rentals | act-handover | act-return | damage'); if (cmd) process.exit(2);
   }
 } catch (e) { console.error('ошибка:', (e as Error).message); process.exit(1); }
 process.exit(0);

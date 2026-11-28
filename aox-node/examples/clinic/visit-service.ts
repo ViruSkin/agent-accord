@@ -1,10 +1,10 @@
 // Пример: клиника принимает пациентов (профиль clinic/v0, ADR 0015). Услуги и врачи — в каталоге индексатора,
 // свободное время — в котировке (живое расписание у самой клиники). Правила клиники — в котировке: плата за неявку,
 // неустойка за срыв, бесплатная отмена. Платит пациент или страховая с доплатой пациента (гарантия страховой).
-// На ресепшене — код встречи пациента; после приёма — запись в медкарту (документ у владельца, ADR 0014).
+// На ресепшене — встреча с телефоном пациента по ближнему каналу; после приёма — запись в медкарту (документ у владельца, ADR 0014).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, AoxError, seal, unseal, meetingFromQr, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap } from 'aox-core';
+import { arbiterQuoteFee, AoxError, seal, unseal, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -135,8 +135,11 @@ export class ClinicDesk {
     };
   }
 
-  /** Ресепшен: пациент показал код встречи — «пришёл». */
-  checkIn(id: HashId, code: string) { return this.node.fact(id, 'arrived', { cosign: meetingFromQr(code) as unknown as Json }); }
+  /** Ресепшен: встреча с пациентом по ближнему каналу (ADR 0026) — «пришёл». */
+  async checkIn(id: HashId, link: ProximityLink) {
+    const cosign = await this.node.meet(id, link, { with: 'patient', role: 'clinic' });
+    return this.node.fact(id, 'arrived', { cosign: cosign as unknown as Json });
+  }
   /** Приём состоялся: факт «принят» и запись о приёме в медкарту пациента (подпись врача и клиники); рецепты — отдельно. */
   async serve(id: HashId, o: { doctor: Doctor; summary: string; diagnosis?: string; ttlMs?: number }) {
     const offer = this.node.deals().deal(id)!.agreement.offer;

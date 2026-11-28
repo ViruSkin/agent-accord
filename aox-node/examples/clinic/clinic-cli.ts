@@ -2,7 +2,7 @@
 //   bun examples/clinic/clinic-cli.ts doctor-add --data <папка> --registry <did>=<url> --id d-ivanova [--file clinic.json]
 //   bun examples/clinic/clinic-cli.ts publish    --data <папка> --indexer <did>
 //   bun examples/clinic/clinic-cli.ts visits     --data <папка>
-//   bun examples/clinic/clinic-cli.ts checkin <id> <код пациента> --data <папка>
+// «Пришёл» на ресепшене — встреча по ближнему каналу с терминала ресепшена (ClinicDesk.checkIn, ADR 0026).
 //   bun examples/clinic/clinic-cli.ts serve   <id> --doctor d-ivanova --summary "…" [--diagnosis "…"] --data <папка>
 //   bun examples/clinic/clinic-cli.ts rx      <id> --doctor d-ivanova --inn amoxicillin --form capsules --dose "500 mg" --quantity 1 [--fills 1 --interval-days 0] --data <папка>
 //   bun examples/clinic/clinic-cli.ts cancel  <id> --reason "…" --data <папка>
@@ -15,7 +15,7 @@ import { Clinic } from './clinic-service.ts';
 import { ClinicDesk, loadDoctor, type ClinicFile } from './visit-service.ts';
 import { PROFILE } from './profile.ts';
 
-const { values: o, positionals: [cmd, id, code] } = parseArgs({ allowPositionals: true, options: {
+const { values: o, positionals: [cmd, id] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, registry: { type: 'string' }, id: { type: 'string' }, file: { type: 'string' }, indexer: { type: 'string' }, doctor: { type: 'string' },
   summary: { type: 'string' }, diagnosis: { type: 'string' }, inn: { type: 'string' }, form: { type: 'string' }, dose: { type: 'string' }, quantity: { type: 'string' },
   fills: { type: 'string' }, 'interval-days': { type: 'string' }, reason: { type: 'string' } } });
@@ -43,7 +43,7 @@ try {
     }
     case 'publish': await desk.publish(o.indexer as Did); node.stopIndexers(); console.log(`опубликовано: карточка и ${data.services.length} услуг`); break;
     case 'visits': for (const d of node.deals().deals().filter(x => x.agreement.offer.profile === PROFILE)) console.log(`${d.id}  ${d.status}  ${String((d.agreement.offer.terms as { at?: string }).at)}  ${d.updated_at}`); break;
-    case 'checkin': { await chain(); const r = await desk.checkIn(id as HashId, code ?? ''); console.log(r.ok ? `«пришёл» в блоке ${r.height}` : `отказ: ${r.error}`); process.exit(r.ok ? 0 : 1); }
+    case 'checkin': console.error('встреча подтверждается по ближнему каналу (Bluetooth LE, NFC) с устройства ресепшена, а не из командной строки (ADR 0026)'); process.exit(2);
     case 'serve': {
       await chain();
       const r = await desk.serve(id as HashId, { doctor: loadDoctor(dir, o.doctor ?? 'd-ivanova'), summary: o.summary ?? 'приём', ...(o.diagnosis ? { diagnosis: o.diagnosis } : {}) });
@@ -58,7 +58,7 @@ try {
       break;
     }
     case 'cancel': { await chain(); const r = await desk.cancel(id as HashId, o.reason ?? 'клиника отменила'); console.log(r.ok ? 'отменено' : `отказ: ${r.error}`); process.exit(r.ok ? 0 : 1); }
-    default: console.log('команды: doctor-add | publish | visits | checkin | serve | rx | cancel'); if (cmd) process.exit(2);
+    default: console.log('команды: doctor-add | publish | visits | serve | rx | cancel'); if (cmd) process.exit(2);
   }
 } catch (e) { console.error('ошибка:', (e as Error).message); process.exit(1); }
 process.exit(0);
