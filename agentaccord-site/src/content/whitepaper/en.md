@@ -200,7 +200,7 @@ A plan can use this through the `cosigned` condition: for example, money is rele
 ## 10. Disputes and insurance
 
 ### Arbitration as a court
-- **Choice by lot.** Every party names the arbiters it accepts and its cap on the arbiter's fee. The arbiter is drawn by lot, seeded by the deal's quotes, from those common to all parties whose fee fits under every cap. Each party re-runs the draw and refuses a deal with any other arbiter. The fee is visible, the deal amount is not.
+- **Choice by lot.** Every party names the arbiters it accepts and its cap on the arbiter's fee. The arbiter is drawn by lot, seeded by the deal's quotes, from those common to all parties whose fee fits under every cap. Each party re-runs the draw and refuses a deal with any other arbiter. The fee is visible, the deal amount is not: the tariff is set in brackets of the deal amount, one fee per bracket, so the fee reveals only a range.
 - **The loser pays.** The arbiter's fee is posted as deposits:
   - performers post a guarantee up front;
   - the party that opens a dispute posts its share then.
@@ -279,7 +279,7 @@ Which signatures a checker requires, whether a document is transferable and how 
 
 **Known leaks and open points:**
 
-- **Percentage fees leak price.** An arbiter's fee as a percentage of the deal hints at the amount.
+- **A bracket reveals a range.** The arbiter's fee is one per bracket of amounts, not a percentage: the parties learn that the deal is, say, between 10,000 and 100,000, but not the amount itself. A proof of "fee by tariff" without brackets is future work.
 - **Reviews link people.** A review links its author to the party they dealt with.
 - **Passport requests are signed.** The requester's identity is visible to the node; anonymous requests are future work.
 - **Anchors are computed by the accreditor.** It learns document numbers; an oblivious PRF would remove that.
