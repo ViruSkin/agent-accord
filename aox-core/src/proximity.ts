@@ -11,6 +11,8 @@ import { canonicalBytes } from './canonical.ts';
 import { signBytes, verifyBytes, isDid, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { signMeeting, meetingErrors, type MeetingToken } from './meeting.ts';
+import { signHolderProof, holderProofErrors, type HolderProof } from './document.ts';
+import type { HashId } from './canonical.ts';
 
 /** Ближний канал: кадры байтов между двумя устройствами рядом. receive ждёт следующий кадр не дольше timeoutMs. */
 export interface ProximityLink {
@@ -30,7 +32,8 @@ const FRAME_MS = 2_000;
 type Frame =
   | { t: 'hello'; v: number; challenge: string; hint: string; box: string }
   | { t: 'ping'; n: string } | { t: 'pong'; mac: string }
-  | { t: 'token'; box: string } | { t: 'refuse'; reason: string } | { t: 'done' };
+  | { t: 'token'; box: string } | { t: 'refuse'; reason: string } | { t: 'done' }
+  | { t: 'entry'; v: number; challenge: string; venue: Did; at: number; sig: string } | { t: 'present'; hint: string } | { t: 'go' } | { t: 'proof'; box: string };
 
 /** Сделка, по которой устройство человека готово подтвердить встречу. peers — ключи ролей этой сделки. */
 export interface MeetingDeal { escrow: string; role: string; key: KeyPair; peers: Record<string, Did> }
@@ -131,6 +134,82 @@ export async function answerMeeting(link: ProximityLink, input: { deals: Meeting
   link.send(enc({ t: 'token', box: await box(k, token) }));
   const end = await answerPings(link, k, FRAME_MS * (MEET_PINGS + 1));
   return end.t === 'done' ? token : null;
+}
+
+// ---------- вход по документу (билет) по ближнему каналу, ADR 0027 ----------
+
+/** Документ, по которому устройство человека готово пройти: метка (как в доказательстве владения), кто выдал, ключ владельца. */
+export interface EntryTicket { tag: HashId; issuer: Did; key: KeyPair; id?: string; label?: string }
+/** Что видит человек перед входом: кто вызывает (выдавший) и по каким его документам можно пройти. */
+export interface EntryRequest { venue: Did; tickets: EntryTicket[] }
+
+const entryKey = (tag: string, challenge: string) => sha256(concat(utf8('aox/entry-key/v1\n'), utf8(tag), utf8('\n'), fromB64u(challenge)));
+/** Подсказка о документе: по ней турникет находит билет среди выданных, посторонний не узнаёт ни билет, ни его владельца. */
+export const entryHint = (tag: string, challenge: string) => toB64u(sha256(concat(utf8('aox/entry-hint/v1\n'), utf8(tag), utf8('\n'), fromB64u(challenge))).slice(0, 16));
+const entryHelloBytes = (h: { venue: Did; challenge: string; at: number }) => concat(utf8('aox/entry-hello/v1\n'), canonicalBytes({ venue: h.venue, challenge: h.challenge, at: h.at }));
+
+/**
+ * Турникет (выдавший документ): вызов со своей подписью, подсказка от телефона — какой билет, круг «пинг–понг»,
+ * доказательство владения на этот вызов и для себя (for). tags — метки выданных документов; holderOf — кто держит
+ * документ сейчас (передаваемый — по сети). Возвращает метку и доказательство; погасить документ — дело вызывающего.
+ */
+export async function requestEntry(link: ProximityLink, input: { key: KeyPair; tags: HashId[]; holderOf: (tag: HashId) => Did | null | Promise<Did | null>; maxRttMs?: number; now?: () => number }): Promise<{ tag: HashId; proof: HolderProof; rttMs: number }> {
+  const now = input.now ?? Date.now;
+  const fail = (reason: string): never => { link.send(enc({ t: 'refuse', reason })); throw new Error(reason); };
+  const challenge = toB64u(rand(16)), at = now(), venue = input.key.did;
+  link.send(enc({ t: 'entry', v: MEET_LINK_V, challenge, venue, at, sig: toB64u(signBytes(input.key, entryHelloBytes({ venue, challenge, at }))) }));
+  const f = await next(link, MEET_CONFIRM_MS);
+  if (f.t === 'refuse') throw new Error(`вход не подтверждён: ${f.reason}`);
+  if (f.t !== 'present' || typeof f.hint !== 'string') return fail('ожидался билет');
+  const tag = input.tags.find(t => entryHint(t, challenge) === f.hint);
+  if (!tag) return fail('такого билета мы не выдавали');
+  const k = entryKey(tag, challenge);
+  const rttMs = await measure(link, k);
+  link.send(enc({ t: 'go' }));
+  const p = await answerPings(link, k, FRAME_MS * (MEET_PINGS + 2));
+  if (p.t === 'refuse') throw new Error(`вход не подтверждён: ${p.reason}`);
+  if (p.t !== 'proof') return fail('ожидалось доказательство владения');
+  if (rttMs > (input.maxRttMs ?? MEET_MAX_RTT_MS)) return fail(`телефон далеко: круг ${Math.round(rttMs)} мс — похоже на пересылку`);
+  let proof: HolderProof;
+  try { proof = await unbox<HolderProof>(k, p.box); } catch { return fail('доказательство не расшифровано'); }
+  const holder = await input.holderOf(tag);
+  if (!holder) return fail('билет не зарегистрирован в сети');
+  const errs = holderProofErrors(proof, { tag, holder, requester: venue, challenge, now: new Date(now()) });
+  if (errs.length) return fail(errs.join('; '));
+  link.send(enc({ t: 'done' }));
+  return { tag, proof, rttMs };
+}
+
+/**
+ * Телефон человека на входе: проверить подпись выдавшего, спросить человека, по какому билету пройти (confirm
+ * возвращает метку или null), измерить круг и подписать доказательство владения на этот вызов только для турникета.
+ * null — отказ (причина ушла турникету).
+ */
+export async function answerEntry(link: ProximityLink, input: { tickets: EntryTicket[]; confirm: (r: EntryRequest) => HashId | null | Promise<HashId | null>; maxRttMs?: number; now?: () => number }): Promise<HolderProof | null> {
+  const now = input.now ?? Date.now;
+  const refuse = (reason: string) => { link.send(enc({ t: 'refuse', reason })); return null; };
+  const f = await next(link, MEET_CONFIRM_MS);
+  if (f.t !== 'entry' || f.v !== MEET_LINK_V || typeof f.challenge !== 'string' || !isDid(f.venue) || !Number.isSafeInteger(f.at)) return refuse('ожидался вызов входа');
+  if (Math.abs(now() - f.at) > 60_000) return refuse('вызов устарел');
+  let ok = false;
+  try { ok = verifyBytes(f.venue, fromB64u(f.sig), entryHelloBytes({ venue: f.venue, challenge: f.challenge, at: f.at })); } catch { ok = false; }
+  if (!ok) return refuse('вызов подписан не тем, кто вызывает');
+  const mine = input.tickets.filter(t => t.issuer === f.venue);
+  if (!mine.length) return refuse('у меня нет ваших билетов');
+  const tag = await input.confirm({ venue: f.venue, tickets: mine });
+  const t = tag ? mine.find(x => x.tag === tag) : undefined;
+  if (!t) return refuse('человек не подтвердил');
+  link.send(enc({ t: 'present', hint: entryHint(t.tag, f.challenge) }));
+  const k = entryKey(t.tag, f.challenge);
+  const g = await answerPings(link, k, MEET_CONFIRM_MS);
+  if (g.t === 'refuse') return null;
+  if (g.t !== 'go') return refuse('ожидался замер круга');
+  const rttMs = await measure(link, k);
+  if (rttMs > (input.maxRttMs ?? MEET_MAX_RTT_MS)) return refuse(`турникет далеко: круг ${Math.round(rttMs)} мс`);
+  const proof = signHolderProof(t.key, t.tag, new Date(now()), f.venue, f.challenge);
+  link.send(enc({ t: 'proof', box: await box(k, proof) }));
+  const end = await next(link, FRAME_MS * 2);
+  return end.t === 'done' ? proof : null;
 }
 
 /** Метка для рекламы по BLE: случайная на каждый сеанс — по ней не узнать ни человека, ни сделку. */

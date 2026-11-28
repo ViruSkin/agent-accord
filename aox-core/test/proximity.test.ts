@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, proximityPair, requestMeeting, answerMeeting, meetingErrors, meetingHint, evalCond, signFact, signMeeting, type ReceivedFact, type HashId, type ProximityLink } from '../src/index.ts';
+import { generateKeyPair, proximityPair, requestMeeting, answerMeeting, meetingErrors, meetingHint, evalCond, signFact, signMeeting, requestEntry, answerEntry, holderProofErrors, type ReceivedFact, type HashId, type ProximityLink } from '../src/index.ts';
 
 // Выдуманная сделка: мастер приехал чинить кондиционер, клиент подтверждает приезд.
 const escrow = 'sha256:' + '7'.repeat(64);
@@ -52,5 +52,36 @@ describe('встреча по ближнему каналу (ADR 0026)', () => {
 
   test('подсказка о сделке каждый раз новая: по эфиру сделки не связать', () => {
     expect(meetingHint(escrow, 'AAAAAAAAAAAAAAAAAAAAAA')).not.toBe(meetingHint(escrow, 'AQAAAAAAAAAAAAAAAAAAAA'));
+  });
+});
+
+// Выдуманный вход: библиотека выдала читательский абонемент, читатель проходит через рамку у входа.
+describe('вход по документу через ближний канал (ADR 0027)', () => {
+  const library = generateKeyPair(), reader = generateKeyPair(), other = generateKeyPair();
+  const tag = ('sha256:' + 'b'.repeat(64)) as HashId, foreign = ('sha256:' + 'c'.repeat(64)) as HashId;
+  const card = { tag, issuer: library.did, key: reader, id: 'card-1' };
+  const gate = (link: ProximityLink, key = library, holder = reader.did) => requestEntry(link, { key, tags: [foreign, tag], holderOf: () => holder });
+
+  test('вызов рамки — человек выбрал документ — доказательство на этот вызов и только для рамки', async () => {
+    const [g, p] = proximityPair();
+    const seen: unknown[] = [];
+    const [res, proof] = await Promise.all([gate(g), answerEntry(p, { tickets: [card, { tag: foreign, issuer: other.did, key: reader }], confirm: r => { seen.push(r); return r.tickets[0]!.tag; } })]);
+    expect(res.tag).toBe(tag);
+    expect(proof!.sig).toBe(res.proof.sig);
+    expect((seen[0] as { tickets: unknown[] }).tickets).toHaveLength(1);       // только документы этой рамки
+    expect(holderProofErrors(res.proof, { tag, holder: reader.did, requester: library.did, challenge: res.proof.challenge! })).toEqual([]);
+    expect(holderProofErrors(res.proof, { tag, holder: reader.did, requester: library.did, challenge: 'другой' })[0]).toMatch(/другой вызов/);
+  });
+
+  test('пересылка через сеть, чужой держатель, отказ человека, чужая рамка — входа нет', async () => {
+    const run = async (o: { delayMs?: number; holder?: typeof reader.did; yes?: boolean; key?: typeof library }) => {
+      const [g, p] = proximityPair({ delayMs: o.delayMs ?? 0 });
+      const [res, proof] = await Promise.all([gate(g, o.key ?? library, o.holder ?? reader.did).catch(e => e as Error), answerEntry(p, { tickets: [card], confirm: r => o.yes === false ? null : r.tickets[0]!.tag })]);
+      return { err: String(res instanceof Error ? res.message : ''), proof };
+    };
+    expect((await run({ delayMs: 25 })).err).toMatch(/далеко/);
+    expect((await run({ holder: other.did })).err).toMatch(/не тот, кто держит/);   // билет уже передан другому
+    expect((await run({ yes: false })).err).toMatch(/не подтвердил/);
+    expect((await run({ key: other })).err).toMatch(/нет ваших билетов/);          // рамка чужого заведения
   });
 });
