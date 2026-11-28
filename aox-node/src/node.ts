@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  requestMeeting, type MeetingToken, type ProximityLink,
+  requestMeeting, type MeetingToken, type ProximityLink, askMirror, mirrorsOf, RT_STORAGE, type StorageReceipt,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
   writeReview, sendReview, type Closure,
@@ -172,6 +172,19 @@ export class Node {
 
   /** Квитанции индексаторов в момент выдачи: индексатор сам забирает новые записи узла по подписке. */
   onReceipt(fn: (r: Receipt) => void): () => void { this.receiptListeners.add(fn); return () => this.receiptListeners.delete(fn); }
+
+  /**
+   * Завести зеркало своего журнала в хранилище (spec 13): хранилище подписывается на журнал узла и отдаёт его за
+   * узел — когда узел не на связи или читателей слишком много. Список зеркал — публичной записью aox.storage.
+   */
+  async useStorage(storage: Did, url: string): Promise<StorageReceipt> {
+    const pub = this.config().public_url;
+    if (!pub) throw new Error('не задан public_url — адрес, по которому хранилище заберёт журнал');
+    const r = await askMirror(this.channel(url), this.keys, storage, pub);
+    const known = mirrorsOf(await this.log.list());
+    if (!known.some(m => m.did === storage && m.url === url)) await this.log.append({ type: RT_STORAGE, body: { mirrors: [...known.filter(m => m.did !== storage), { did: storage, url }] } as unknown as Json });
+    return r;
+  }
 
   /** Подписаны ли мы сейчас на квитанции этого индексатора. */
   watching(indexer: Did): boolean { return this.indexerSubs.has(indexer); }
