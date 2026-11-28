@@ -111,8 +111,10 @@
 | `aox.document.fetch` → `aox.documents` | 09 | Владелец забирает свои документы |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (подписка) | 06 | Дело у арбитра и его ход |
 | `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
+| `storage.put` → `storage.upload`; `storage.mirror` → `storage.mirroring` | 13 | Загрузка файла; зеркало журнала |
+| `storage.log.get` → `storage.log.records`; `storage.log.subscribe` (подписка) | 13 | Журнал автора из зеркала |
 
-Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `audit.disclosed`, отклики
+Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `audit.disclosed`, `aox.storage`, отклики
 `response.comment`, `response.reaction`, `response.check`. Сообщения `ledger.*` — прежнего симулятора сети
 (`aox-ledger`); у сети Accord — свои операции (раздел 05, `aox-chain`).
 
