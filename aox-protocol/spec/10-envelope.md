@@ -88,7 +88,35 @@
 ## Эталонные примеры
 [../test-vectors/v0/envelopes.json](../test-vectors/v0/envelopes.json)
 
-## Открытые вопросы
-- Шифрование `body` для получателя (точный адрес и другие закрытые данные).
-- Как найти адрес узла (URL) по did — связано с разделом 01.
-- Каталог типов сообщений ядра (регистрация, поиск, котировка…).
+## Каталог типов сообщений ядра
+Сферы добавляют свои типы (с префиксом сферы); ядро их не знает. Ответ на любой запрос МОЖЕТ быть `aox.error`. «Подписка» — сообщение по WebSocket, после
+которого события приходят сами (§WebSocket).
+
+| Запрос → ответ | Раздел | Назначение |
+|---|---|---|
+| `aox.log.get` → `aox.log.records` | 02 | Страница журнала (закрытые записи — заглушками) |
+| `aox.log.subscribe` → `aox.log.push` | 02, 10 | Подписка на журнал по WebSocket |
+| `aox.schemas.get` → `aox.schemas` | 03 | Схемы участника |
+| `indexer.schemas` → `indexer.schema_list` | 03 | Схемы индексатора |
+| `indexer.register` → `indexer.receipt` | 03 | Регистрация у индексатора, подписанная квитанция |
+| `indexer.watch` (подписка) | 03 | Участник получает от индексатора события о своих записях (квитанции) |
+| `indexer.search` → `indexer.results` | 03 | Поиск, подписанный ответ |
+| `indexer.query.watch` → `indexer.query.watching`, `indexer.query.match` | 03 | Постоянный запрос: новое — сразу |
+| `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | Отзыв индексатору; отзывы об участнике |
+| `node.quote.request` → `node.quote` | 04 | Котировка |
+| `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Предложение, согласие, полное соглашение |
+| `verifier.apply` → `verifier.application`; `verifier.watch` (подписка) | 09 | Заявка на паспорт и решение по ней |
+| `aox.credential.request` → `aox.credential.present` | 09 | Запрос и предъявление паспорта |
+| `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу |
+| `aox.document.fetch` → `aox.documents` | 09 | Владелец забирает свои документы |
+| `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (подписка) | 06 | Дело у арбитра и его ход |
+| `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
+
+Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `audit.disclosed`, отклики
+`response.comment`, `response.reaction`, `response.check`. Сообщения `ledger.*` — прежнего симулятора сети
+(`aox-ledger`); у сети Accord — свои операции (раздел 05, `aox-chain`).
+
+## Решения (ADR 0030)
+- **Закрытые данные в сообщении** — запечатанные значения в теле (раздел 04 §Закрытые условия): шифруется то, что
+  закрыто, а не весь конверт, чтобы проверка подписи не требовала расшифровки.
+- **Адрес по did** — без глобального реестра (раздел 01 §Решения о поиске и делегировании).
