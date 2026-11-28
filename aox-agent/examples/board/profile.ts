@@ -42,13 +42,13 @@ export const DEFAULT_SALE: SaleTimes = { meet_ms: 3 * 86_400_000, confirm_ms: 86
 
 /**
  * План безопасной сделки: покупатель блокирует цену; продавец получает её, когда покупатель подтвердил получение или
- * когда передача на встрече подтверждена кодом покупателя (handed, cosigned) и после неё прошло confirm_ms без спора.
+ * когда передача на встрече подтверждена телефоном покупателя по ближнему каналу (handed, cosigned near) и после неё прошло confirm_ms без спора.
  * Встречи не было к сроку — всё назад покупателю. Спор покупателя (вещь не та, сломана) — к арбитру, выбранному жребием:
  * он решает, сколько получает продавец (остаток — покупателю), а плату ему вносит каждая сторона залогом, платит
  * проигравший.
  */
 export function salePlan(t: SaleTimes = DEFAULT_SALE): PlanPublic {
-  const handed = { cosigned: { fact: 'handed', by: 'seller', with: 'buyer' } };
+  const handed = { cosigned: { fact: 'handed', by: 'seller', with: 'buyer', near: true } };
   const received = { fact: 'received', by: 'buyer' };
   const quietly = { all: [handed, { after: { fact: 'handed', by: 'seller', ms: t.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
   const settled = { agree: { fact: 'settlement', by: ['buyer', 'seller'] } };

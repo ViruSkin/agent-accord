@@ -1,7 +1,7 @@
 // Запись к врачу у агента пациента (профиль clinic/v0, ADR 0015): котировка клиники на время (правила клиники —
-// в ней), гарантия страховой по полису (если есть), арбитр по жребию, запись с оплатой в эскроу, отмена, код встречи
-// на ресепшене, подтверждение приёма, спор. Записи о приёме приходят в медкарту (документы у владельца).
-import { arbiterQuoteFee, unseal, commonArbiters, openDispute, HttpChannel, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type DocumentPresentation } from 'aox-core';
+// в ней), гарантия страховой по полису (если есть), арбитр по жребию, запись с оплатой в эскроу, отмена, встреча
+// на ресепшене по ближнему каналу, подтверждение приёма, спор. Записи о приёме приходят в медкарту (документы у владельца).
+import { arbiterQuoteFee, unseal, commonArbiters, openDispute, HttpChannel, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type DocumentPresentation, type ProximityLink } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, DEFAULT_FEE_CAP, clinicPlan, payoutIndex, drawArbiter, arbiterSeed, type ClinicQuoteTerms, type PricePart, type SharePart, type Money } from './profile.ts';
 
@@ -79,8 +79,8 @@ export async function bookVisit(agent: Agent, v: CheckedVisit, o: { chain: Chain
 
 /** Отменить запись. До срока бесплатной отмены — всё назад; позже — клиника получит плату за неявку. */
 export const cancelVisit = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel', {}, 'patient');
-/** Код для ресепшена: человек показывает его со своей страницы (QR). */
-export const arrivalCode = (agent: Agent, id: HashId) => agent.meetingCode(id);
+/** На ресепшене: ресепшен вызывает встречу по ближнему каналу (ADR 0026), устройство пациента подтверждает «пришёл». null — отказ. */
+export const arrive = (agent: Agent, id: HashId, link: ProximityLink) => agent.answerMeeting(link, r => r.escrow === id && r.peerRole === 'clinic');
 /** Приём был — подтвердить (выплата клинике сразу). */
 export const confirmVisit = (agent: Agent, id: HashId) => agent.deals.fact(id, 'received', {}, 'patient');
 

@@ -1,10 +1,10 @@
 // Аренда байка или машины у агента арендатора (профиль rental/v0, ADR 0013): поиск, котировка с проверкой паспорта
-// единицы транспорта, арбитр по жребию, бронь с залогом, подпись актов выдачи и возврата кодом встречи, спор.
+// единицы транспорта, арбитр по жребию, бронь с залогом, подпись актов выдачи и возврата встречей по ближнему каналу (ADR 0026), спор.
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, rentalPlan, checkUnit, drawArbiter, arbiterSeed, actHash, returnAmounts,
   type Act, type OwnerQuoteTerms, type PricePart, type Money } from './profile.ts';
-import type { ArbiterFeeCap } from 'aox-core';
+import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'aox-core';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
@@ -66,18 +66,31 @@ export async function bookRental(agent: Agent, r: CheckedRental, o: { chain: Cha
   return res.id;
 }
 
-/** Подписать акт выдачи кодом встречи: человек посмотрел фото и согласен. Код покрывает именно этот акт. */
-export function signHandover(agent: Agent, id: HashId, act: Act, r: CheckedRental): string {
+/** Проверить акт выдачи до подписи: акт этого транспорта. */
+export function checkHandover(act: Act, r: CheckedRental) {
   if (act.kind !== 'handover' || act.plate !== r.terms.plate) throw new Error('это не акт выдачи этого транспорта');
-  return agent.meetingCode(id, actHash(act));
 }
-/** Подписать акт возврата: агент сам пересчитывает дни, плату и доплату — неверный акт не подпишет. */
-export function signReturn(agent: Agent, id: HashId, act: Act, handover: Act, r: CheckedRental): string {
+/** Проверить акт возврата до подписи: агент сам пересчитывает дни, плату и доплату — неверный акт не подпишет. */
+export function checkReturn(act: Act, handover: Act, r: CheckedRental) {
   if (act.kind !== 'return' || act.plate !== r.terms.plate) throw new Error('это не акт возврата этого транспорта');
   const want = returnAmounts({ handed_at: handover.at, returned_at: act.at, days: r.terms.days, per_day: r.price.per_day.amount, day_ms: r.terms.plan.day_ms });
   if (act.days_used !== want.days_used || act.rent !== want.rent || act.overtime !== want.overtime)
     throw new Error(`в акте неверные суммы: дней ${act.days_used}, плата ${act.rent}, доплата ${act.overtime}; должно быть ${want.days_used}, ${want.rent}, ${want.overtime}`);
-  return agent.meetingCode(id, actHash(act));
+}
+/**
+ * Встреча при выдаче (ближний канал, ADR 0026): человек посмотрел фото и согласен — устройство подтверждает встречу
+ * только под этот акт. Арендодатель с другим актом подтверждения не получит. null — отказ.
+ */
+export async function signHandover(agent: Agent, id: HashId, act: Act, r: CheckedRental, link: ProximityLink): Promise<MeetingToken | null> {
+  checkHandover(act, r);
+  const h = actHash(act);
+  return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'owner' && q.about === h);
+}
+/** Встреча при возврате: суммы акта пересчитаны; подтверждение — только под этот акт. */
+export async function signReturn(agent: Agent, id: HashId, act: Act, handover: Act, r: CheckedRental, link: ProximityLink): Promise<MeetingToken | null> {
+  checkReturn(act, handover, r);
+  const h = actHash(act);
+  return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'owner' && q.about === h);
 }
 
 /** Спор — к арбитру: факт «спор» останавливает автоматику, залог — плата арбитру (платит проигравший), заявление. */

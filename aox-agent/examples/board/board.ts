@@ -1,6 +1,6 @@
 // Доска объявлений у агента человека (board/v0, ADR 0018). Человек — автор объявления и продавец: своего узла ему не
 // нужно, котировки и соглашения ведёт его агент (шлюз). Покупатель — тоже человек со своим агентом.
-import { AoxError, meetingFromQr, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior } from 'aox-core';
+import { AoxError, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -149,10 +149,14 @@ const offerId = (offer: Offer) => { const v = verifyOffer(offer); if (!v.ok) thr
 /** Продажи человека: сделки, где он продавец. */
 export function mySales(agent: Agent) { return agent.provided().deals().filter(d => d.agreement.offer.profile === PROFILE && d.agreement.offer.roles.seller === agent.did); }
 
-/** Передал вещь на встрече: код покупателя подтверждает передачу (факт handed с подписью покупателя). */
-export async function handOver(agent: Agent, id: HashId, buyerCode: string) {
+/**
+ * Передал вещь на встрече: телефон продавца вызывает встречу по ближнему каналу (ADR 0026), телефон покупателя
+ * подтверждает — факт handed с его подписью на этот вызов. Покупателя рядом нет — подтверждения нет.
+ */
+export async function handOver(agent: Agent, id: HashId, link: ProximityLink) {
   if (!agent.party) throw new Error('агент не подключён к сети');
-  const r = await agent.party.fact(id, 'seller', 'handed', { cosign: meetingFromQr(buyerCode) as unknown as Json });
+  const cosign = await agent.meet(id, link, { with: 'buyer', role: 'seller' });
+  const r = await agent.party.fact(id, 'seller', 'handed', { cosign: cosign as unknown as Json });
   if (!r.ok) throw new Error(`сеть не приняла передачу: ${r.error}`);
   return r;
 }

@@ -17,8 +17,8 @@ export interface PlanParams { handover_ms: number; return_ms: number; claim_ms: 
 export const DAY_MS = 86_400_000;
 
 export function rentalPlan(p: PlanParams): PlanPublic {
-  const handed = { cosigned: { fact: 'handed', by: 'owner', with: 'renter' } };
-  const returned = { cosigned: { fact: 'returned', by: 'owner', with: 'renter' } };
+  const handed = { cosigned: { fact: 'handed', by: 'owner', with: 'renter', near: true } };
+  const returned = { cosigned: { fact: 'returned', by: 'owner', with: 'renter', near: true } };
   const disputed = { any: [{ fact: 'disputed', by: 'renter' }, { fact: 'disputed', by: 'owner' }] };
   // невозврат — только того, что выдали: без подтверждённой выдачи действует «не выдали» (всё назад)
   const noReturn = { all: [{ deadline: { ms: p.return_ms } }, handed, { not: returned }, { not: disputed }] };

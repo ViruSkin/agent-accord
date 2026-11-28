@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr, answerMeeting, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
@@ -253,15 +253,21 @@ export class Agent {
   dealKey(ref: string): Did { if (!this.party) throw new Error('агент не подключён к сети AOX'); return this.party.dealKey(ref).did; }
   disconnectChain() { this.party?.close(); this.party = null; }
   /**
-   * Код встречи по сделке (ADR 0012): подпись ключом нашей роли в этой сделке. Человек показывает его другой стороне
-   * при встрече — курьеру при получении, водителю при посадке. Свежий при каждом вызове, живёт несколько минут.
+   * Вызвать встречу по ближнему каналу (ADR 0026) со своей стороны: так человек-исполнитель (продавец на доске
+   * объявлений) получает подтверждение другой стороны для своего факта. with — роль, чьё подтверждение нужно;
+   * about — что именно она подтверждает (хеш акта).
    */
-  meetingCode(agreement: string, about?: string): string {
+  async meet(agreement: HashId, link: ProximityLink, opts: { with: string; role?: string; about?: string }): Promise<MeetingToken> {
     if (!this.party) throw new Error('агент не подключён к сети AOX');
-    const a = this.deals.agreement(agreement as HashId);
-    const role = a ? rolesOf(a.offer, this.did)[0] : undefined;
-    if (!role) throw new Error('мы не сторона этой сделки');
-    return meetingToQr(signMeeting(this.party.keyFor(agreement), { role, escrow: agreement, ...(about ? { about } : {}) }));
+    const offer = this.deals.agreement(agreement)?.offer ?? this.provided().deal(agreement)?.agreement.offer;
+    if (!offer) throw new Error('нет такой сделки');
+    const my = rolesOf(offer, this.did);
+    const role = opts.role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!role || !my.includes(role)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    const peerKey = ((offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys ?? {})[opts.with];
+    if (!peerKey) throw new Error(`в сделке нет ключа роли ${opts.with}`);
+    const { token } = await requestMeeting(link, { key: this.party.keyFor(agreement), role, with: opts.with, escrow: agreement, peerKey, ...(opts.about !== undefined ? { about: opts.about } : {}) });
+    return token;
   }
   /** Открытые сделки, по которым устройство человека готово подтвердить встречу по ближнему каналу (ADR 0026). */
   meetingDeals(): MeetingDeal[] {
