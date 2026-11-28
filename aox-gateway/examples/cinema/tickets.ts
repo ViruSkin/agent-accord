@@ -1,9 +1,9 @@
 // Пример: билеты (tickets/v0, ADR 0016) для ИИ-агентов через шлюз. ИИ находит сеанс (aox_search по схеме events),
 // покупает билеты на компанию, дарит их друзьям и принимает подарки, сдаёт в кассу. Платит и дарит — только с
-// подтверждения человека. Код для входа — только на странице человека (свежий при каждом открытии), ИИ его не видит.
+// подтверждения человека. На входе турникет вызывает телефон по ближнему каналу; согласие — на странице человека, ИИ видит лишь запрос (ADR 0027).
 import { z } from 'zod';
-import type { Json, HashId, HeldDocument, Did } from 'aox-core';
-import { quoteTickets, buyTickets, fetchTickets, returnTickets, tickets, type ChainRef } from '../../../aox-agent/examples/cinema/tickets.ts';
+import type { Json, HashId, HeldDocument, Did, ProximityLink, HolderProof } from 'aox-core';
+import { quoteTickets, buyTickets, fetchTickets, returnTickets, tickets, enter, type ChainRef } from '../../../aox-agent/examples/cinema/tickets.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
@@ -11,13 +11,24 @@ export const TICKETS_PROFILE = 'tickets/v0';
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const field = (h: HeldDocument, n: string) => h.disclosures.find(d => d.name === n)?.value;
 
-/** Раздел страницы человека: его билеты и свежий код для входа на каждый. */
+/** Раздел страницы человека: его билеты. Кодов для показа нет — на входе турникет вызывает телефон. */
 export function ticketsSection(gw: Gateway): string {
   const list = tickets(gw.agent).filter(h => Date.parse(h.document.expires_at) > Date.now());
   if (!list.length) return '';
-  return `<h2>Билеты</h2><p>Код для входа — покажите его на контроле. Он годен 5 минут: обновите страницу перед входом.</p><ul>${list.map(h =>
-    `<li><b>${esc(String(field(h, 'title')))}</b> · ${esc(String(field(h, 'starts_at')))} · ${esc(String(field(h, 'hall')))}, ряд ${field(h, 'row')}, место ${field(h, 'seat')}${h.document.transfers ? '' : ' · именной'}
-      <pre style="white-space:pre-wrap;word-break:break-all">${gw.agent.holderCode(h.document.id)}</pre></li>`).join('')}</ul>`;
+  return `<h2>Билеты</h2><p>На входе турникет вызовет ваш телефон по ближнему каналу — подтвердите вход здесь.</p><ul>${list.map(h =>
+    `<li><b>${esc(String(field(h, 'title')))}</b> · ${esc(String(field(h, 'starts_at')))} · ${esc(String(field(h, 'hall')))}, ряд ${field(h, 'row')}, место ${field(h, 'seat')}${h.document.transfers ? '' : ' · именной'}</li>`).join('')}</ul>`;
+}
+
+/**
+ * Вызов турникета пришёл на телефон (ближний канал, ADR 0027): шлюз выбирает билет этого кинотеатра на ближайший
+ * сеанс и спрашивает человека на его странице. ИИ видит только, что вход запрошен.
+ */
+export function answerEntry(gw: Gateway, link: ProximityLink): Promise<HolderProof | null> {
+  return enter(gw.agent, link, { confirm: h => new Promise<boolean>(resolve => {
+    gw.requestConfirmation(`Вход по билету: «${String(field(h, 'title'))}», ряд ${field(h, 'row')}, место ${field(h, 'seat')}`,
+      { ticket: h.document.id, starts_at: field(h, 'starts_at') ?? null, hall: field(h, 'hall') ?? null } as unknown as Json,
+      async () => { resolve(true); return 'вход подтверждён'; }, () => resolve(false));
+  }) });
 }
 
 export function ticketTools(o: { chain: ChainRef }) {
