@@ -5,7 +5,7 @@ import {
   selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, type SchemaBody, type Receipt, type KeyPair, type SignedRecord,
 } from 'aox-core';
-import { serveParticipant, verifySearchResults, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
+import { serveParticipant, verifySearchResults, pageOrderErrors, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
 import { Indexer, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ix/', import.meta.url).pathname;
@@ -145,6 +145,16 @@ describe('поиск', () => {
     expect(p1.response.total).toBe(all.response.total);
     expect(p1.hits.length).toBe(Math.min(2, all.response.total));
     expect(p1.response.authors[p1.hits[0]!.author]?.claims.legal_name).toBe('Мастерская-пример');
+  });
+
+  test('порядок по полю: страницы подряд, ключ каждой строки сходится с записью', async () => {
+    const q: SearchQuery = { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 1 }], sort: [{ path: 'size', dir: 'desc' }], limit: 1 };
+    const all = await search({ ...q, limit: 200 });
+    const sizes = all.hits.map(h => (h.record.body as { size: number }).size);
+    expect(sizes).toEqual([...sizes].sort((a, b) => b - a));
+    const p1 = await search(q), p2 = await search({ ...q, offset: 1 });
+    expect(pageOrderErrors(q, p1.response, p2.response)).toEqual([]);
+    expect(p1.hits[0]!.id).toBe(all.hits[0]!.id);
   });
 
   test('неверный запрос — ошибка', async () => {

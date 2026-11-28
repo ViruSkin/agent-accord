@@ -7,7 +7,7 @@ import {
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, MT_INDEXER_RECEIPT, type StreamHandler,
   type KeyPair, type Envelope, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord,
   type LogHead, type Receipt, type CredentialKind, type Channel,
-  queryErrors, matchRecord, authorDistance, hitDistance, inZone, queryHash as qHash, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCHING, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
+  queryErrors, matchRecord, authorDistance, hitDistance, inZone, hitSortKey, compareHits, queryHash as qHash, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCHING, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
   verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
 } from 'aox-core';
@@ -378,7 +378,8 @@ export class Indexer {
 
   /**
    * Поиск по копиям. Возвращает **все** совпадения по фильтру (постранично) и
-   * записи-контекст авторов. Порядок: по расстоянию, если задана зона, иначе по автору и seq.
+   * записи-контекст авторов. Порядок — по sort запроса (без него — по расстоянию при near), затем по id и варианту;
+   * ключ порядка каждой строки агент пересчитает сам (spec: 03 §Порядок выдачи).
    */
   async search(q: SearchQuery): Promise<SearchResultsBody> {
     const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
@@ -387,7 +388,7 @@ export class Indexer {
     const errs = queryErrors(schema, q);
     if (errs.length) throw new AoxError('bad_request', errs.join('; '));
 
-    const found: (SearchItem & { seq: number })[] = [];
+    const found: SearchItem[] = [];
     const context = new Map<Did, SignedRecord[]>();
     for (const p of this.participants()) {
       if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) continue;   // отозванный или просроченный паспорт, разошедшаяся история — не показываем
@@ -403,11 +404,11 @@ export class Indexer {
         const dist = q.near?.on === 'record' ? hitDistance(schema, q, c.record, all) : byAuthor;
         if (!inZone(q, dist)) continue;
         context.set(p.did, ctx);
-        if (q.group === 'variant' && m.variants.length) for (const v of m.variants) found.push({ id: c.id, author: p.did, variants: [v], distance_m: dist, seq: c.record.seq });
-        else found.push({ id: c.id, author: p.did, variants: m.variants, distance_m: dist, seq: c.record.seq });
+        const rows = q.group === 'variant' && m.variants.length ? m.variants.map(v => [v]) : [m.variants];
+        for (const variants of rows) found.push({ id: c.id, author: p.did, variants, distance_m: dist, key: hitSortKey(schema, q, c.record, variants, dist) });
       }
     }
-    found.sort((a, b) => (a.distance_m ?? 0) - (b.distance_m ?? 0) || a.author.localeCompare(b.author) || a.seq - b.seq);
+    found.sort((a, b) => compareHits(q, a, b));
     const offset = q.offset ?? 0, limit = q.limit ?? SEARCH_LIMIT_DEFAULT;
     const page = found.slice(offset, offset + limit);
     const authorsInPage = [...new Set(page.map(x => x.author))];
@@ -421,7 +422,7 @@ export class Indexer {
     for (const d of authorsInPage) for (const r of context.get(d) ?? []) records.set(recordId(r), r);
     const response = signSearchResponse(this.keys, {
       query_hash: queryHash(q), at: new Date().toISOString(), total: found.length, offset,
-      items: page.map(({ seq: _s, ...x }) => x), next_offset: offset + limit < found.length ? offset + limit : null, authors,
+      items: page, next_offset: offset + limit < found.length ? offset + limit : null, authors,
     });
     return { response, records: [...records.values()] };
   }
