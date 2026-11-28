@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
-  type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors,
+  type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, signMeeting, meetingToQr,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
@@ -32,6 +32,8 @@ export interface SearchOutcome {
   hits: Hit[];
   /** Ошибки проверки ответа: индексатор ответил неправильно — ответу не доверяем. */
   errors: string[];
+  /** Подписанный ответ последней страницы (у своего списка узлов — нет). */
+  response?: SearchResponse;
   /** Выдача своего списка узлов (не индексатора). */
   own?: boolean;
 }
@@ -371,15 +373,17 @@ export class Agent {
     const v = verifySearchResults(res.body, { indexer, query, schema: schema.body });
     if (!v.ok) return { indexer, query, total: 0, hits: [], errors: v.errors };
     this.saveEvidence(v.response, query);
-    return { indexer, query, total: v.response.total, hits: v.hits.map(h => ({ ...h, indexer, schema })), errors: [] };
+    return { indexer, query, total: v.response.total, hits: v.hits.map(h => ({ ...h, indexer, schema })), errors: [], response: v.response };
   }
 
-  /** Все страницы выдачи. */
+  /** Все страницы выдачи; страницы проверяются на стык: каждая следующая — ровно с конца прежней и строго после неё. */
   async searchAllPages(indexer: Did, query: SearchQuery, schema: IndexerSchema, maxPages = 20): Promise<SearchOutcome> {
     const out: SearchOutcome = { indexer, query, total: 0, hits: [], errors: [] };
     let offset = query.offset ?? 0;
     for (let i = 0; i < maxPages; i++) {
       const page = await this.search(indexer, { ...query, offset }, schema);
+      if (out.response && page.response) page.errors.push(...pageOrderErrors(query, out.response, page.response));
+      if (page.response) out.response = page.response;
       out.total = page.total; out.hits.push(...page.hits); out.errors.push(...page.errors);
       if (page.errors.length || out.hits.length >= page.total || page.hits.length === 0) break;
       offset += page.hits.length;
@@ -399,8 +403,12 @@ export class Agent {
       catch (e) { outcomes.push({ indexer: ix.did, query: b.query, total: 0, hits: [], errors: [(e as Error).message] }); }
     }
     const seen = new Map<string, Hit>();
-    for (const o of outcomes) for (const h of o.hits) { const k = `${h.id} ${h.variants.join(',')}`; if (!seen.has(k)) seen.set(k, h); }
-    return { outcomes, hits: [...seen.values()] };
+    const keyed = new Map<Hit, SortValue[]>();
+    for (const o of outcomes) for (const h of o.hits) { const k = `${h.id} ${h.variants.join(',')}`; if (!seen.has(k)) { seen.set(k, h); keyed.set(h, hitSortKey(h.schema.body, o.query, h.record, h.variants, h.distance_m)); } }
+    const hits = [...seen.values()];
+    // свой порядок — общий для всех источников: тот же ключ, что проверялся у каждого индексатора
+    if (t.sort) { const o0 = outcomes[0]!.query; hits.sort((a, b) => compareHits(o0, { ...a, key: keyed.get(a)! }, { ...b, key: keyed.get(b)! })); }
+    return { outcomes, hits };
   }
 
   /**

@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import {
-  generateKeyPair, Log, MemoryLogStorage, createMessageServer, replyTo, signRecord, recordId, matchRecord, authorDistance, signSearchResponse,
+  generateKeyPair, hitSortKey, compareHits, Log, MemoryLogStorage, createMessageServer, replyTo, signRecord, recordId, matchRecord, authorDistance, signSearchResponse,
   queryHash, schemaId, RT_SCHEMA, MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS,
   type SchemaBody, type Json, type SearchQuery, type SignedRecord, type KeyPair,
 } from 'aox-core';
@@ -41,8 +41,8 @@ async function fakeIndexer(records: SignedRecord[], mode: 'honest' | 'hide' | 'j
         const ctx = recsBy(sid).filter(x => x.author === r.author && x.type !== q.type);
         const d = authorDistance(schema, q, ctx);
         if (mode !== 'junk' && q.near && (d === null || d > q.near.radius_m)) return [];
-        return [{ id: recordId(r), author: r.author, variants: m.variants, distance_m: d }];
-      });
+        return [{ id: recordId(r), author: r.author, variants: m.variants, distance_m: d, key: hitSortKey(schema, q, r, m.variants, d) }];
+      }).sort((x, y) => compareHits(q, x, y));
       const response = signSearchResponse(k, { query_hash: queryHash(q), at: new Date().toISOString(), total: items.length, offset: 0, items, next_offset: null, authors: {} });
       return replyTo(k, e, { type: MT_INDEXER_RESULTS, body: { response, records: recsBy(sid) } as unknown as Json });
     },
