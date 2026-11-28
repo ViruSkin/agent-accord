@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { Json, Did, HashId } from 'aox-core';
 import { complain } from '../../../aox-agent/examples/bond/bond.ts';
-import { postListing, withdrawListing, myListings, mySales, boardTerms, sellerBehavior, handOver, quoteListing, buyListing, disputeSale, saleEvidence, haggleRule, setHaggle, type ChainRef, type Peer } from '../../../aox-agent/examples/board/board.ts';
+import { postListing, withdrawListing, myListings, mySales, boardTerms, sellerBehavior, quoteListing, buyListing, disputeSale, saleEvidence, haggleRule, setHaggle, type ChainRef, type Peer } from '../../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING, type Listing, type DealMode } from '../../../aox-agent/examples/board/profile.ts';
 import type { Quote } from 'aox-core';
 import type { SaleQuoteTerms } from '../../../aox-agent/examples/board/profile.ts';
@@ -117,7 +117,7 @@ export function boardTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'board_buy', title: 'Купить по объявлению',
-      description: 'По находке board_search (после board_offer — по последнему ответу продавца на торг, если он ещё действует): котировка продавца (его агент отвечает сам) и сделка. safe — цена блокируется в эскроу, продавец получит её после встречи (код человека подтверждает передачу) или когда человек подтвердит получение (aox_report received); встречи не было к сроку — деньги вернутся; вещь не та или сломана — спор (board_dispute), решает арбитр, выбранный жребием (плату arbiter_fee_if_dispute вносит каждая сторона, платит проигравший). direct — только договорённость, расчёт сами. Подтверждает человек.',
+      description: 'По находке board_search (после board_offer — по последнему ответу продавца на торг, если он ещё действует): котировка продавца (его агент отвечает сам) и сделка. safe — цена блокируется в эскроу, продавец получит её после встречи (телефон человека подтверждает передачу по ближнему каналу) или когда человек подтвердит получение (aox_report received); встречи не было к сроку — деньги вернутся; вещь не та или сломана — спор (board_dispute), решает арбитр, выбранный жребием (плату arbiter_fee_if_dispute вносит каждая сторона, платит проигравший). direct — только договорённость, расчёт сами. Подтверждает человек.',
       input: z.object({ hit: z.string(), deal: z.enum(['safe', 'direct']).optional() }),
       async run(x) {
         const h = book.get(String(x.hit));
@@ -131,11 +131,6 @@ export function boardTools(o: { chain: ChainRef }) {
           { what: q.terms.what, deal: q.terms.deal, meet_within_hours: q.terms.times.meet_ms / 3_600_000, ...(q.terms.deal === 'safe' ? { arbiter_fee_cap_if_dispute: q.terms.arbiter_fee_max ?? null } : {}) } as unknown as Json,
           async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal, arbiter: r.arbiter, arbiter_fee_if_dispute: r.arbiter_fee } as unknown as Json; });
       },
-    }, {
-      name: 'board_hand_over', title: 'Передал вещь покупателю',
-      description: 'Продавец: на встрече покупатель показывает код со своей страницы шлюза — передай его сюда. Код подтверждает передачу; выплата продавцу — по правилам сделки. Подтверждает человек.',
-      input: z.object({ agreement: z.string(), code: z.string() }),
-      async run(x) { return askHuman(gw, `Передал вещь по сделке ${String(x.agreement).slice(0, 18)}…`, { agreement: String(x.agreement) }, async () => { const r = await handOver(a, String(x.agreement) as HashId, String(x.code)); return { accepted_in_block: r.height } as unknown as Json; }); },
     }, {
       name: 'board_dispute', title: 'Спор по покупке',
       description: 'Покупатель, безопасная сделка: вещь не та, сломана или её не отдали. Выплата продавцу по сроку останавливается, дело — у арбитра сделки; плата арбитру — залогом (платит проигравший). Решение приходит событием. Подтверждает человек.',

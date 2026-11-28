@@ -1,10 +1,10 @@
 // Пример: аренда байков и машин для ИИ-агентов через шлюз (профиль rental/v0, ADR 0013). ИИ ищет (aox_search по схеме
 // rental), бронирует, показывает человеку акты выдачи и возврата и проверяет суммы. Платит и подписывает акты только
-// человек: код подписи — на его личной странице, ИИ его не видит.
+// человек: подписанный акт шлюз подтверждает на встрече по ближнему каналу (ADR 0026), с согласия человека на месте.
 import { z } from 'zod';
 import { request, createEnvelope, HttpChannel, unseal, type Json, type HashId, type Quote } from 'aox-core';
-import { quoteRental, bookRental, signHandover, signReturn, disputeRental, type CheckedRental, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/rental/rent.ts';
-import type { Act, OwnerQuoteTerms, PricePart } from '../../../aox-agent/examples/rental/profile.ts';
+import { quoteRental, bookRental, checkHandover, checkReturn, disputeRental, type CheckedRental, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/rental/rent.ts';
+import { actHash, type Act, type OwnerQuoteTerms, type PricePart } from '../../../aox-agent/examples/rental/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
@@ -50,14 +50,13 @@ export function rentalTools(o: RentalOptions) {
       if (!b.pending) throw new Error('арендодатель ещё не составил акт');
       const act = b.pending;
       // проверка до вопроса человеку: акт этого транспорта, суммы возврата верны
-      if (act.kind === 'handover') signHandover(gw.agent, id, act, r);
-      else { if (!b.handover) throw new Error('нет акта выдачи'); signReturn(gw.agent, id, act, b.handover, r); }
+      if (act.kind === 'handover') checkHandover(act, r);
+      else { if (!b.handover) throw new Error('нет акта выдачи'); checkReturn(act, b.handover, r); }
       const title = act.kind === 'handover' ? `Подписать акт выдачи ${act.plate}: пробег ${act.odometer_km} км, бензин ${act.fuel_pct}%, фото ${act.photos.length}`
         : `Подписать акт возврата ${act.plate}: ${act.days_used} дн., плата ${act.rent! / 100}, доплата ${act.overtime! / 100}`;
       return askHuman(gw, title, act as unknown as Json, async () => {
-        const code = act.kind === 'handover' ? signHandover(gw.agent, id, act, r) : signReturn(gw.agent, id, act, b.handover!, r);
-        gw.privateCode(title, code);
-        return { signed: act.kind, next: 'Человек покажет код арендодателю со своей страницы; придёт событие escrow.fact (handed или returned).' } as unknown as Json;
+        gw.approveAct(id, actHash(act), title);
+        return { signed: act.kind, next: 'На встрече устройство арендодателя вызовет подтверждение по ближнему каналу — человек согласится у себя; придёт событие escrow.fact (handed или returned).' } as unknown as Json;
       });
     },
   }, {

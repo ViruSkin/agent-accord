@@ -5,7 +5,7 @@ import { Gateway } from './gateway.ts';
 import { startGateway } from './server.ts';
 import { commerceSphere } from '../examples/commerce/purchase.ts';
 import { taxiSphere } from '../examples/taxi/ride.ts';
-import { rentalSphere, RENTAL_PROFILES } from '../examples/rental/rent.ts';
+import { rentalSphere } from '../examples/rental/rent.ts';
 import { clinicSphere, documentsSphere, documentsSection } from '../examples/clinic/visit.ts';
 import { ticketsSphere, ticketsSection } from '../examples/cinema/tickets.ts';
 import { mediaSphere } from '../examples/media/media.ts';
@@ -84,7 +84,7 @@ try {
         ...(o.news ? [newsSphere({ chain })] : []),
       ];
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
-        actProfiles: RENTAL_PROFILES, ownerSections: [ticketsSection, documentsSection] });
+        ownerSections: [ticketsSection, documentsSection] });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('ключей подключения для ИИ ещё нет — выдайте: bun run cli client add <имя>');
       console.log(`шлюз поднят — ссылка для любого ИИ-агента (подключается с ключом): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  текст: ${s.docUrl}\n  для вас (подтверждения, ссылку никому не давайте): ${s.confirmUrl}`);
       break;

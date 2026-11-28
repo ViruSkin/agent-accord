@@ -10,19 +10,12 @@ import { aoxDoc } from './doc.ts';
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /**
- * Коды встречи по текущим сделкам человека (ADR 0012): показать курьеру при получении, водителю при посадке.
- * Только на личной странице — ИИ их не видит, иначе код можно переслать, не встретившись.
+ * Подписанные акты (выдачи, возврата): на встрече по ближнему каналу (ADR 0026) устройство человека подтверждает
+ * только их. Кодов для показа нет: подтверждение встречи подписывается на вызов той стороны, что рядом.
  */
-function meetingSection(gw: Gateway, skip: string[] = []): string {
-  const signed = gw.privateCodes();
-  const acts = signed.length ? `<h2>Подписанные акты</h2><p>Покажите код другой стороне — он подтверждает именно этот акт.</p><ul>${signed.map(c => `<li>${esc(c.title)} · ${esc(c.at)}<pre style="white-space:pre-wrap;word-break:break-all">${esc(c.code)}</pre></li>`).join('')}</ul>` : '';
-  const p = gw.agent.party;
-  if (!p) return acts;
-  // сделки, где встреча подтверждает акт (аренда), — код только через подпись акта
-  const open = gw.agent.deals.agreements().filter(d => { const s = p.deal(d.id); return s && !s.closed && !skip.includes(d.agreement.offer.profile); });
-  if (!open.length) return acts;
-  return `<h2>Коды встречи</h2><p>Покажите код тому, с кем встречаетесь по сделке, — в момент встречи. Никому больше не передавайте.</p><ul>${
-    open.map(d => `<li>${esc(d.agreement.offer.profile)} · ${d.id.slice(0, 18)}…<pre style="white-space:pre-wrap;word-break:break-all">${gw.agent.meetingCode(d.id)}</pre></li>`).join('')}</ul>` + acts;
+function actsSection(gw: Gateway): string {
+  const signed = gw.signedActs();
+  return signed.length ? `<h2>Подписанные акты</h2><p>Встреча будет подтверждена только под эти акты.</p><ul>${signed.map(a => `<li>${esc(a.title)} · ${esc(a.at)}</li>`).join('')}</ul>` : '';
 }
 
 export interface GatewayServerOptions {
@@ -36,8 +29,6 @@ export interface GatewayServerOptions {
   chain?: { did: Did; url: string; chain: string };
   /** Разделы личной страницы человека от сфер. */
   ownerSections?: ((gw: Gateway) => string)[];
-  /** Профили, где код встречи выдаётся только подписью акта: общий код по ним не показывать. */
-  actProfiles?: string[];
 }
 
 export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
@@ -77,7 +68,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' ? `
       <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Подтвердить</button> <button name="decision" value="no">Отклонить</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>AOX — подтверждения</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
-      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${meetingSection(gw, o.actProfiles)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
   };
 
   /** Вход ИИ — только с ключом подключения (Authorization: Bearer <ключ>). */

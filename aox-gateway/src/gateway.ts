@@ -187,18 +187,23 @@ export class Gateway {
    * подтверждение может только человек — на своей странице; ИИ видит лишь, что встреча запрошена.
    */
   answerMeeting(link: ProximityLink): Promise<MeetingToken | null> {
-    return this.agent.answerMeeting(link, r => new Promise<boolean>(resolve => {
-      this.requestConfirmation(`Встреча по сделке: рядом ${r.peerRole}`, { agreement: r.escrow, my_role: r.role, peer_role: r.peerRole, ...(r.about ? { act: r.about } : {}) } as unknown as Json,
-        async () => { resolve(true); return 'встреча подтверждена'; }, () => resolve(false));
-    }));
+    return this.agent.answerMeeting(link, r => {
+      // встреча под акт (выдача, возврат): только под акт, который человек уже посмотрел и подписал у себя
+      const act = r.about !== undefined ? this.acts.find(a => a.agreement === r.escrow && a.hash === r.about) : undefined;
+      if (r.about !== undefined && !act) return false;
+      return new Promise<boolean>(resolve => {
+        this.requestConfirmation(`Встреча по сделке: рядом ${r.peerRole}${act ? ` — ${act.title}` : ''}`, { agreement: r.escrow, my_role: r.role, peer_role: r.peerRole, ...(r.about ? { act: r.about } : {}) } as unknown as Json,
+          async () => { resolve(true); return 'встреча подтверждена'; }, () => resolve(false));
+      });
+    });
   }
 
-  // ---------- коды только для человека ----------
-  // Коды встречи, которыми человек подписывает акты (выдачи, возврата): видны только на его личной странице, ИИ их не получает.
-  private codes: { title: string; code: string; at: string }[] = [];
-  /** Положить код на личную страницу человека (не в события ИИ). */
-  privateCode(title: string, code: string) { this.codes.unshift({ title, code, at: new Date().toISOString() }); this.codes.splice(10); }
-  privateCodes() { return [...this.codes]; }
+  // ---------- подписанные акты ----------
+  // Акты (выдачи, возврата), которые человек посмотрел и подписал: на встрече устройство подтверждает только их.
+  private acts: { agreement: string; hash: string; title: string; at: string }[] = [];
+  /** Человек подписал акт по сделке: встреча под этот акт будет подтверждена (после его согласия на месте). */
+  approveAct(agreement: string, hash: string, title: string) { this.acts.unshift({ agreement, hash, title, at: new Date().toISOString() }); this.acts.splice(20); }
+  signedActs() { return this.acts.map(a => ({ ...a })); }
 
   stop() { for (const s of this.ledgerStops) s(); this.ledgerStops = []; this.agent.disconnectChain(); }
 }
