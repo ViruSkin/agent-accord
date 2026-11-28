@@ -45,3 +45,7 @@ bun run hub -- --watch-dir ../aox-e2e/local-data/tap
 cd ../aox-e2e && AOX_TAP_DIR=local-data/tap bun run local
 ```
 Экран — `web/` (TanStack Start + Tailwind + shadcn): см. `web/README.md`.
+
+## Лицензия
+[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
+системах; лицензия включает разрешение на патенты участников.
