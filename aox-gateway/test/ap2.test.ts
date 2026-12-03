@@ -1,0 +1,135 @@
+import { expect, test, afterAll } from 'bun:test';
+import { rmSync } from 'node:fs';
+import type { Json } from 'aox-core';
+import { Gateway, generateEcKey, closeMandate, signJws, verifyJws, issueSd, chainString, parseChain, sha256b64u, VCT, type EcKeyPair, type PaymentRequest } from '../src/index.ts';
+
+const dir = new URL('../.test-data/ap2/', import.meta.url).pathname;
+rmSync(dir, { recursive: true, force: true });
+const gw = await Gateway.init(dir);
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const shop = { id: 'did:aox:shop', name: 'Лавка' };
+const pay = (amount: number, payee = shop): PaymentRequest => ({ payee, amount: { amount, currency: 'THB' }, items: [{ id: 'tea', title: 'Чай', quantity: 2 }] });
+
+/** Ждать событие, которое подходит под условие (события приходят сами, без опроса). */
+async function waitFor(kind: string, pred: (d: Record<string, unknown>) => boolean, after = 0) {
+  for (;;) { const e = await gw.nextEvent(after); after = e.seq; if (e.kind === kind && pred(e.data as Record<string, unknown>)) return e.data as Record<string, unknown>; }
+}
+
+/** Человек выдаёт открытые мандаты: ИИ просит, человек подтверждает на своей странице. */
+async function openMandates(agent: EcKeyPair, payment: Record<string, unknown>[], checkout: Record<string, unknown>[] = [{ type: 'checkout.allowed_merchants', allowed: [shop] }]) {
+  const r = gw.ap2.requestOpen({ agent_key: agent.publicJwk, checkout_constraints: checkout, payment_constraints: payment }) as { confirmation: string };
+  const from = gw.lastSeq();
+  await gw.decide(r.confirmation, true);
+  const done = await waitFor('action.done', d => d.id === r.confirmation, from);
+  return done.result as { checkout_mandate: string; payment_mandate: string };
+}
+
+/** Оплата, ждущая подтверждения, и подготовленные ИИ закрытые мандаты. */
+async function attempt(agent: EcKeyPair, m: { checkout_mandate: string; payment_mandate: string }, amount: number, opts: { fail?: boolean; nonce?: string; aud?: string; payee?: typeof shop } = {}) {
+  let ran = 0;
+  const c = gw.requestConfirmation('Оплатить чай', {}, async () => { ran++; if (opts.fail) throw new Error('сеть не приняла'); return { agreement: 'a1' }; }, undefined, pay(amount, opts.payee));
+  const p = await gw.ap2.checkout(c.id);
+  const aud = opts.aud ?? gw.did, nonce = opts.nonce ?? p.nonce;
+  const ck = await closeMandate(m.checkout_mandate, agent, { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash }, aud, nonce);
+  const pm = await closeMandate(m.payment_mandate, agent, { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: { id: 'accord', type: 'aox.accord', description: 'деньги эмитентов в сети Accord (эскроу)' } }, aud, nonce);
+  const from = gw.lastSeq();
+  const out = await gw.ap2.pay(c.id, ck, pm) as { status: string; error?: string; error_description?: string; checkout_receipt: string };
+  return { c, out, ran: () => ran, from, ck, pm };
+}
+const receipt = async (id: string, from: number) => (await waitFor('ap2.payment_receipt', d => d.confirmation === id, from)).status;
+
+test('ES256: подпись сходится, подмена — нет', async () => {
+  const k = await generateEcKey('t');
+  const jws = await signJws({ typ: 'JWT' }, { a: 1 }, k);
+  expect((await verifyJws(jws, k.publicJwk)).payload.a).toBe(1);
+  const [h, , s] = jws.split('.');
+  await expect(verifyJws(`${h}.${Buffer.from('{"a":2}').toString('base64url')}.${s}`, k.publicJwk)).rejects.toThrow();
+  expect(await signJws({}, { a: 1 }, k)).not.toBe(await signJws({}, { a: 1 }, k));   // ECDSA — со случайностью (AP2: не детерминированная подпись)
+});
+
+test('без человека: оплата в рамках мандата проходит один раз, квитанции подписаны шлюзом', async () => {
+  const agent = await generateEcKey();
+  const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }]);
+  const a = await attempt(agent, m, 30_000);
+  expect(a.out.status).toBe('accepted');
+  expect(await receipt(a.c.id, a.from)).toBe('Success');
+  expect(a.ran()).toBe(1);
+  expect(gw.confirmation(a.c.id)?.status).toBe('confirmed');
+  expect((await verifyJws(a.out.checkout_receipt, await gw.ap2.publicJwk())).payload.status).toBe('Success');
+  // тот же открытый мандат второй раз — нельзя (без agent_recurrence мандат одноразовый)
+  const b = await attempt(agent, m, 10_000);
+  expect(b.out.status).toBe('rejected');
+  expect(b.out.error_description).toContain('уже использован');
+  expect(b.ran()).toBe(0);
+  expect(gw.confirmation(b.c.id)?.status).toBe('pending');   // человек может подтвердить сам
+});
+
+test('нарушение ограничений: сумма выше потолка, чужой продавец, чужой nonce и aud — отказ с квитанцией', async () => {
+  const agent = await generateEcKey();
+  const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }]);
+  const over = await attempt(agent, m, 60_000);
+  expect(over.out.error).toBe('unresolved_constraint');
+  expect((await verifyJws(over.out.checkout_receipt, await gw.ap2.publicJwk())).payload.status).toBe('Error');
+  expect((await attempt(agent, m, 1000, { payee: { id: 'did:aox:other', name: 'Другой' } })).out.error).toBe('unresolved_constraint');
+  expect((await attempt(agent, m, 1000, { nonce: 'x' })).out.error_description).toContain('nonce');
+  expect((await attempt(agent, m, 1000, { aud: 'did:aox:else' })).out.error_description).toContain('aud');
+  expect((await attempt(agent, m, 40_000)).out.status).toBe('accepted');   // отказы мандат не расходуют
+});
+
+test('чужой ключ: мандат, который шлюз не выдавал, и закрытие не тем ключом — не принимаются', async () => {
+  const agent = await generateEcKey(), thief = await generateEcKey();
+  const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }]);
+  expect((await attempt(thief, m, 1000)).out.error).toBe('invalid_credential');
+  // корень той же формы, но подписан не шлюзом
+  const forged = await issueSd({ typ: 'dc+sd-jwt', claims: { iss: gw.did, iat: 1 }, mandate: { vct: VCT.paymentOpen, constraints: [], cnf: { jwk: agent.publicJwk } }, key: thief });
+  const r = await attempt(agent, { ...m, payment_mandate: chainString([forged]) }, 1000);
+  expect(r.out.error_description).toContain('не выдавал');
+});
+
+test('отзыв человеком действует сразу', async () => {
+  const agent = await generateEcKey();
+  const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }]);
+  gw.ap2.revoke(sha256b64u(parseChain(m.payment_mandate)[0]!.jwt));
+  expect((await attempt(agent, m, 1000)).out.error_description).toContain('отозван');
+});
+
+test('повторяющиеся платежи: в пределах бюджета и числа раз', async () => {
+  const agent = await generateEcKey();
+  const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 30_000 }, { type: 'payment.budget', currency: 'THB', max: 500 },
+    { type: 'payment.agent_recurrence', frequency: 'WEEKLY', max_occurrences: 3 }]);
+  for (const n of [20_000, 20_000]) { const a = await attempt(agent, m, n); expect(a.out.status).toBe('accepted'); await receipt(a.c.id, a.from); }
+  const third = await attempt(agent, m, 20_000);   // 600 > 500
+  expect(third.out.error_description).toContain('бюджет');
+  const small = await attempt(agent, m, 5_000);
+  expect(small.out.status).toBe('accepted');
+});
+
+test('оплата не удалась — мандат снова можно использовать, квитанция с ошибкой', async () => {
+  const agent = await generateEcKey();
+  const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }]);
+  const a = await attempt(agent, m, 1000, { fail: true });
+  expect(a.out.status).toBe('accepted');
+  expect(await receipt(a.c.id, a.from)).toBe('Error');
+  expect((await attempt(agent, m, 1000)).out.status).toBe('accepted');
+});
+
+test('с человеком: подтвердил сам — закрытые мандаты от его имени и квитанции', async () => {
+  const c = gw.requestConfirmation('Оплатить', {}, async () => ({ ok: true }) as Json, undefined, pay(1000));
+  const p = await gw.ap2.checkout(c.id);
+  const from = gw.lastSeq();
+  await gw.decide(c.id, true);
+  const ev = await waitFor('ap2.mandates', d => d.confirmation === c.id, from);
+  const pm = parseChain(String(ev.payment_mandate));
+  const v = await verifyJws(pm[0]!.jwt, await gw.ap2.publicJwk());
+  expect(v.header.typ).toBe('dc+sd-jwt');
+  expect(await receipt(c.id, from)).toBe('Success');
+  expect(p.checkout_hash).toBe(sha256b64u(p.checkout_jwt));
+});
+
+test('открытый мандат без потолка платежа и с неизвестным ограничением — не выдаётся', async () => {
+  const agent = await generateEcKey();
+  expect(() => gw.ap2.requestOpen({ agent_key: agent.publicJwk, checkout_constraints: [], payment_constraints: [{ type: 'payment.budget', currency: 'THB', max: 10 }] })).toThrow('payment.amount_range');
+  expect(() => gw.ap2.requestOpen({ agent_key: agent.publicJwk, checkout_constraints: [{ type: 'checkout.mystery' }], payment_constraints: [{ type: 'payment.amount_range', currency: 'THB', max: 1 }] })).toThrow('не проверяет');
+  expect(() => gw.ap2.requestOpen({ agent_key: { ...agent.publicJwk, d: 'x' }, checkout_constraints: [], payment_constraints: [{ type: 'payment.amount_range', currency: 'THB', max: 1 }] })).toThrow('закрытая часть');
+});

@@ -1,3 +1,4 @@
+import { recordId } from 'aox-core';
 // Пример: приём в клинике и медкарта для ИИ-агентов через шлюз (clinic/v0, ADR 0014, 0015). ИИ ищет услугу
 // (aox_search по схеме clinic), записывает человека (со страховкой, если есть полис), отменяет, подтверждает приём.
 // Платит и показывает код на ресепшене только человек. Медкарту ИИ не читает: он видит только список документов
@@ -6,7 +7,7 @@ import { z } from 'zod';
 import type { Did, Json, HashId } from 'aox-core';
 import { quoteVisit, bookVisit, cancelVisit, confirmVisit, disputeVisit, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/clinic/visit.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface ClinicOptions {
   chain: ChainRef; arbiters: ArbiterChoice;
@@ -78,7 +79,7 @@ export function clinicTools(o: ClinicOptions) {
       return askHuman(gw, `Записаться: ${v.terms.service.title}, ${v.terms.doctor.name}, ${v.terms.at}; вы платите ${m(v.pay.share)}${v.insurance ? ` (страховая — ${m(v.insurance.share.insured)})` : ''}, при неявке — ${m(v.price.no_show_fee)}`, details, async () => {
         const id = await bookVisit(gw.agent, v, { chain: o.chain });
         return { agreement: id, next: 'Записан. На ресепшене человек покажет код со своей страницы. После приёма — docs_fetch (запись о приёме, рецепты) и clinic_report received.' } as unknown as Json;
-      });
+      }, { payee: payeeOf(hit), amount: v.pay.share, items: [{ id: recordId(hit.record), title: `${v.terms.service.title}, ${v.terms.at}`, quantity: 1 }] });
     },
   }, {
     name: 'clinic_report', title: 'Отмена, приём был, спор',

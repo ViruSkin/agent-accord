@@ -13,6 +13,14 @@ const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
  * Подписанные акты (выдачи, возврата): на встрече по ближнему каналу (ADR 0026) устройство человека подтверждает
  * только их. Кодов для показа нет: подтверждение встречи подписывается на вызов той стороны, что рядом.
  */
+/** Открытые мандаты AP2: что человек разрешил ИИ без подтверждения; отозвать — сразу. */
+function mandatesSection(gw: Gateway, token: string): string {
+  const list = gw.ap2.active();
+  if (!list.length) return '';
+  return `<h2>Разрешено ИИ без подтверждения (AP2)</h2><ul>${list.map(m => `<li><b>${esc(m.title)}</b> · потрачено ${m.usage.total_amount / 100}, платежей ${m.usage.total_uses}<ul>${m.summary.map(s => `<li>${esc(s)}</li>`).join('')}</ul>
+    <form method="post" action="/confirm?token=${encodeURIComponent(token)}"><input type="hidden" name="revoke" value="${esc(m.ref)}"><button>Отозвать</button></form></li>`).join('')}</ul>`;
+}
+
 function actsSection(gw: Gateway): string {
   const signed = gw.signedActs();
   return signed.length ? `<h2>Подписанные акты</h2><p>Встреча будет подтверждена только под эти акты.</p><ul>${signed.map(a => `<li>${esc(a.title)} · ${esc(a.at)}</li>`).join('')}</ul>` : '';
@@ -62,13 +70,14 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     const url = new URL(req.url);
     if (req.method === 'POST') {
       const f = await req.formData();
-      await gw.decide(String(f.get('id')), f.get('decision') === 'yes').catch(() => {});
+      if (f.get('revoke')) { try { gw.ap2.revoke(String(f.get('revoke'))); } catch { /* уже нет */ } }
+      else await gw.decide(String(f.get('id')), f.get('decision') === 'yes').catch(() => {});
       return Response.redirect(`${url.origin}/confirm?token=${encodeURIComponent(gw.ownerToken)}`, 303);
     }
     const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' ? `
       <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Подтвердить</button> <button name="decision" value="no">Отклонить</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>AOX — подтверждения</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
-      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${mandatesSection(gw, gw.ownerToken)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
   };
 
   /** Вход ИИ — только с ключом подключения (Authorization: Bearer <ключ>). */

@@ -1,3 +1,4 @@
+import { recordId } from 'aox-core';
 // Пример: билеты (tickets/v0, ADR 0016) для ИИ-агентов через шлюз. ИИ находит сеанс (aox_search по схеме events),
 // покупает билеты на компанию, дарит их друзьям и принимает подарки, сдаёт в кассу. Платит и дарит — только с
 // подтверждения человека. На входе турникет вызывает телефон по ближнему каналу; согласие — на странице человека, ИИ видит лишь запрос (ADR 0027).
@@ -5,7 +6,7 @@ import { z } from 'zod';
 import type { Json, HashId, HeldDocument, Did, ProximityLink, HolderProof } from 'aox-core';
 import { quoteTickets, buyTickets, fetchTickets, returnTickets, tickets, enter, type ChainRef } from '../../../aox-agent/examples/cinema/tickets.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export const TICKETS_PROFILE = 'tickets/v0';
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -51,7 +52,7 @@ export function ticketTools(o: { chain: ChainRef }) {
         await new Promise<void>(res => { if (gw.agent.party!.deal(id)?.facts.some(f => f.event === 'issued')) return res(); const off = gw.agent.party!.on(e => { if (e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'issued') { off(); res(); } }); });
         const n = await fetchTickets(gw.agent, id);
         return { agreement: id, tickets: n, next: 'Билеты у человека. Код для входа — на его странице. Подарить другу — tickets_give.' } as unknown as Json;
-      });
+      }, { payee: payeeOf(hit), amount: q.price.total, items: [{ id: recordId(hit.record), title: `«${q.terms.session.title}», ${q.terms.session.starts_at}`, quantity: q.terms.seats.length }] });
     },
   }, {
     name: 'tickets_list', title: 'Мои билеты',

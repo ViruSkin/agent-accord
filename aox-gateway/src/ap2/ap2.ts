@@ -1,0 +1,300 @@
+// AP2 на шлюзе (ADR 0033): страница человека — Trusted Surface, шлюз — Credential Provider и проверяющий за продавца,
+// внешний ИИ-агент — Shopping Agent. Оплата — деньги эмитентов в сети Accord (эскроу), не карты.
+//
+// С человеком (Human Present): сфера просит подтвердить оплату → ИИ берёт Checkout JWT (ap2_checkout) → человек
+// подтверждает на своей странице → шлюз выпускает закрытые мандаты, подписанные от имени человека, и квитанции.
+// Без человека (Human Not Present): человек заранее подписывает открытые мандаты с ограничениями (ap2_request_mandates) →
+// ИИ закрывает их своим ключом под конкретную оплату (ap2_pay) → шлюз проверяет цепочку и ограничения и платит сам.
+//
+// Подписи AP2 (ES256) классические. Поэтому корень мандата шлюз принимает, только если сам его выдал и он не отозван:
+// подделка подписи корня ничего не даёт. Всё, что уходит в сеть, подписано, как и раньше, гибридным ключом человека.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { Json } from 'aox-core';
+import type { Gateway } from '../gateway.ts';
+import type { Tool } from '../tools.ts';
+import { generateEcKey, signJws, peekJwt, verifySd, issueSd, parseChain, chainString, sdHash, sha256b64u, leafReference, checkEcJwk, type EcKeyPair, type EcJwk, type SdToken } from './jose.ts';
+import { VCT, INSTRUMENT_TYPE, Ap2Error, checkoutOf, checkCheckout, checkPayment, checkConstraints, reusable, describeOpen,
+  type PaymentRequest, type PaymentInstrument, type OpenCheckoutMandate, type OpenPaymentMandate, type ClosedCheckoutMandate, type ClosedPaymentMandate, type MandateUsage, type Checkout } from './mandates.ts';
+
+/** Способ оплаты шлюза. Сумма и валюта — в самом платеже; деньги — у эмитентов в сети Accord. */
+export const INSTRUMENT: PaymentInstrument = { id: 'accord', type: INSTRUMENT_TYPE, description: 'деньги эмитентов в сети Accord (эскроу)' };
+/** Самый долгий срок открытого мандата: AP2 советает ставить exp как можно короче. */
+export const MAX_OPEN_HOURS = 24 * 30;
+const SKEW_S = 300;
+
+interface Issued {
+  kind: 'checkout' | 'payment'; pair: string; issued_at: string; exp: number; revoked_at: string | null; consumed: boolean;
+  usage: MandateUsage; summary: string[]; title: string;
+}
+interface State { issued: Record<string, Issued> }
+interface Prepared { checkout: Checkout; checkout_jwt: string; checkout_hash: string; nonce: string; payment: PaymentRequest }
+/** Резерв по мандату до исхода оплаты: не удалась — вернуть. */
+interface Reserved { payment: string; checkout: string; amount: number; consumed: boolean; checkoutTokens: SdToken[]; paymentTokens: SdToken[] }
+
+const now = () => Math.floor(Date.now() / 1000);
+
+export class Ap2 {
+  private key: EcKeyPair | null = null;
+  private prepared = new Map<string, Prepared>();
+  private reserved = new Map<string, Reserved>();
+  constructor(private gw: Gateway) {}
+
+  private paths() { return { key: join(this.gw.dir, 'ap2-key.json'), state: join(this.gw.dir, 'ap2.json') }; }
+  private state(): State { const p = this.paths().state; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as State : { issued: {} }; }
+  private save(s: State) { writeFileSync(this.paths().state, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 }); }
+
+  /** Ключ ES256 шлюза для мандатов и квитанций AP2. Только для AP2: ключи человека в сети — другие (гибридные). */
+  async signingKey(): Promise<EcKeyPair> {
+    if (this.key) return this.key;
+    const p = this.paths().key;
+    if (existsSync(p)) this.key = JSON.parse(readFileSync(p, 'utf8')) as EcKeyPair;
+    else { this.key = await generateEcKey('ap2-' + sha256b64u(this.gw.did).slice(0, 12)); writeFileSync(p, JSON.stringify(this.key) + '\n', { mode: 0o600 }); }
+    return this.key;
+  }
+  async publicJwk(): Promise<EcJwk> { return (await this.signingKey()).publicJwk; }
+
+  private async receipt(claims: Record<string, unknown>): Promise<string> {
+    const k = await this.signingKey();
+    return signJws({ typ: 'JWT', kid: k.kid }, { iss: this.gw.did, iat: now(), ...claims }, k);
+  }
+
+  /** Checkout JWT для оплаты, которую ждёт подтверждение id: подписан шлюзом, привязан к nonce. Один на подтверждение. */
+  async checkout(id: string): Promise<Prepared> {
+    const have = this.prepared.get(id);
+    if (have) return have;
+    const c = this.gw.confirmation(id);
+    if (!c) throw new Error('нет такого подтверждения');
+    if (!c.payment) throw new Ap2Error('mandates_not_supported', 'это действие — не оплата');
+    if (c.status !== 'pending') throw new Error('подтверждение уже решено');
+    const checkout = checkoutOf(id, c.payment);
+    const k = await this.signingKey();
+    const checkout_jwt = await signJws({ typ: 'JWT', kid: k.kid }, { iss: this.gw.did, iat: now(), ...checkout }, k);
+    const p = { checkout, checkout_jwt, checkout_hash: sha256b64u(checkout_jwt), nonce: crypto.randomUUID(), payment: c.payment };
+    this.prepared.set(id, p);
+    return p;
+  }
+
+  /** ИИ просит открытые мандаты: шлюз проверяет, что сможет их проверить, и спрашивает человека. */
+  requestOpen(input: { agent_key: unknown; checkout_constraints: unknown; payment_constraints: unknown; ttl_hours?: number; title?: string }): Json {
+    const jwk = checkEcJwk(input.agent_key);
+    const cc = checkConstraints('checkout', input.checkout_constraints ?? []);
+    const pc = checkConstraints('payment', input.payment_constraints);
+    if (!pc.some(c => c.type === 'payment.amount_range')) throw new Ap2Error('invalid_mandate', 'нужен потолок платежа payment.amount_range');
+    const ttl = Math.min(Math.max(Number(input.ttl_hours ?? 24), 1), MAX_OPEN_HOURS);
+    const iat = now(), exp = iat + Math.round(ttl * 3600);
+    const co: OpenCheckoutMandate = { vct: VCT.checkoutOpen, constraints: cc, cnf: { jwk }, iat, exp };
+    const po0: OpenPaymentMandate = { vct: VCT.paymentOpen, constraints: pc, cnf: { jwk }, iat, exp, payment_instrument: INSTRUMENT };
+    const summary = [...describeOpen(co, po0), ...(cc.some(c => c.type === 'checkout.allowed_merchants') ? [] : ['у любого продавца']), `действует до ${new Date(exp * 1000).toISOString()}`];
+    const title = input.title ? String(input.title).slice(0, 120) : 'Покупки без вашего подтверждения';
+    const c = this.gw.requestConfirmation(`Разрешить ИИ: ${title}`, { ap2_open_mandate: summary } as unknown as Json, async () => {
+      const k = await this.signingKey();
+      const root = { iss: this.gw.did, iat };
+      const cTok = await issueSd({ typ: 'dc+sd-jwt', claims: root, mandate: co as unknown as Record<string, unknown>, key: k });
+      const cRef = sha256b64u(cTok.jwt);
+      // оплата привязана к своему мандату заказа: под чужой заказ её не предъявить (payment.reference)
+      const po: OpenPaymentMandate = { ...po0, constraints: [...pc, { type: 'payment.reference', conditional_transaction_id: cRef }] };
+      const pTok = await issueSd({ typ: 'dc+sd-jwt', claims: root, mandate: po as unknown as Record<string, unknown>, key: k });
+      const pRef = sha256b64u(pTok.jwt);
+      const s = this.state();
+      const rec = (kind: Issued['kind'], pair: string): Issued => ({ kind, pair, issued_at: new Date().toISOString(), exp, revoked_at: null, consumed: false, usage: { total_amount: 0, total_uses: 0 }, summary, title });
+      s.issued[cRef] = rec('checkout', pRef); s.issued[pRef] = rec('payment', cRef);
+      this.save(s);
+      return { checkout_mandate: chainString([cTok]), payment_mandate: chainString([pTok]), expires_at: new Date(exp * 1000).toISOString(),
+        next: 'Храни мандаты. Для оплаты: ap2_checkout по подтверждению оплаты, затем закрой оба мандата своим ключом (aud — did шлюза, nonce — из ap2_checkout) и вызови ap2_pay.' } as unknown as Json;
+    });
+    return { confirmation: c.id, status: 'ждёт подтверждения человека', summary: summary as unknown as Json,
+      next: 'Человек подтверждает на своей странице. Затем aox_next_event: action.done с мандатами.' } as unknown as Json;
+  }
+
+  /** Проверить цепочку «открытый мандат шлюза → закрытый мандат агента». */
+  private async verifyChain(chain: string, kind: 'checkout' | 'payment', p: Prepared) {
+    let tokens: SdToken[];
+    try { tokens = parseChain(chain); } catch (e) { throw new Ap2Error('invalid_credential', (e as Error).message); }
+    if (tokens.length !== 2) throw new Ap2Error('invalid_credential', 'ожидается цепочка из двух звеньев: открытый мандат шлюза и закрытый мандат агента');
+    const [root, hop] = tokens as [SdToken, SdToken];
+    const ref = sha256b64u(root.jwt);
+    const rec = this.state().issued[ref];
+    // корень — только выданный этим шлюзом: классической подписи одной не верим (ADR 0033)
+    if (!rec || rec.kind !== kind) throw new Ap2Error('invalid_credential', 'этот шлюз такого мандата не выдавал');
+    if (rec.revoked_at) throw new Ap2Error('invalid_credential', 'мандат отозван человеком');
+    if (rec.consumed) throw new Ap2Error('invalid_mandate', 'мандат уже использован');
+    const t = now();
+    if (t > rec.exp + SKEW_S) throw new Ap2Error('invalid_credential', 'срок мандата истёк');
+    const r = await verifySd(root, await this.publicJwk()).catch(e => { throw new Ap2Error('invalid_credential', `корень: ${(e as Error).message}`); });
+    const open = r.mandate;
+    if (open.vct !== (kind === 'checkout' ? VCT.checkoutOpen : VCT.paymentOpen)) throw new Ap2Error('invalid_credential', `корень — не ${kind === 'checkout' ? VCT.checkoutOpen : VCT.paymentOpen}`);
+    const cnf = (open.cnf as { jwk?: unknown } | undefined)?.jwk;
+    if (peekJwt(hop.jwt).header.typ !== 'kb+sd-jwt') throw new Ap2Error('invalid_credential', 'закрытый мандат — не kb+sd-jwt');
+    const h = await verifySd(hop, checkEcJwk(cnf)).catch(e => { throw new Ap2Error('invalid_credential', `закрытый мандат: ${(e as Error).message}`); });
+    if (h.payload.sd_hash !== sdHash(root)) throw new Ap2Error('invalid_credential', 'закрытый мандат не привязан к открытому (sd_hash)');
+    if ('issuer_jwt_hash' in h.payload) throw new Ap2Error('invalid_credential', 'ожидается sd_hash, не issuer_jwt_hash');
+    if (h.payload.aud !== this.gw.did) throw new Ap2Error('invalid_credential', 'aud — не этот шлюз');
+    if (h.payload.nonce !== p.nonce) throw new Ap2Error('invalid_credential', 'nonce не от этой оплаты');
+    const iat = h.payload.iat;
+    if (!Number.isSafeInteger(iat) || (iat as number) > t + SKEW_S) throw new Ap2Error('invalid_credential', 'iat закрытого мандата неверен');
+    const closed = h.mandate;
+    if ('cnf' in closed) throw new Ap2Error('invalid_mandate', 'закрытый мандат не должен нести cnf');
+    if (closed.vct !== (kind === 'checkout' ? VCT.checkout : VCT.payment)) throw new Ap2Error('invalid_mandate', `закрытый мандат — не ${kind === 'checkout' ? VCT.checkout : VCT.payment}`);
+    if (typeof closed.exp === 'number' && t > closed.exp + SKEW_S) throw new Ap2Error('invalid_mandate', 'срок закрытого мандата истёк');
+    // поля, заданные в открытом мандате, в закрытом не меняются (AP2 §Verification and Processing Rules, п. 2)
+    for (const f of ['payee', 'payment_amount', 'payment_instrument', 'execution_date'] as const)
+      if (f in open && JSON.stringify(open[f]) !== JSON.stringify(closed[f])) throw new Ap2Error('invalid_mandate', `${f} изменено относительно открытого мандата`);
+    return { tokens, ref, rec, open, closed };
+  }
+
+  /**
+   * Оплата по мандатам без человека: проверить обе цепочки и ограничения, зарезервировать использование мандата и
+   * выполнить действие. Квитанция о заказе — сразу; квитанция об оплате — событием ap2.payment_receipt.
+   */
+  pay(id: string, checkoutChain: string, paymentChain: string): Promise<Json> {
+    // по одному: проверка и резерв мандата не должны перемежаться с другой оплатой по тому же мандату
+    const r = this.lock.then(() => this.payNow(id, checkoutChain, paymentChain));
+    this.lock = r.then(() => {}, () => {});
+    return r;
+  }
+  private lock: Promise<void> = Promise.resolve();
+
+  private async payNow(id: string, checkoutChain: string, paymentChain: string): Promise<Json> {
+    const p = this.prepared.get(id);
+    if (!p) throw new Ap2Error('invalid_mandate', 'сначала ap2_checkout: у оплаты нет Checkout JWT и nonce');
+    let cc: Awaited<ReturnType<Ap2['verifyChain']>>, pp: typeof cc;
+    try {
+      cc = await this.verifyChain(checkoutChain, 'checkout', p);
+      pp = await this.verifyChain(paymentChain, 'payment', p);
+      if (cc.rec.pair !== pp.ref) throw new Ap2Error('invalid_mandate', 'мандаты заказа и оплаты выданы не вместе');
+      const ck = cc.closed as unknown as ClosedCheckoutMandate, pm = pp.closed as unknown as ClosedPaymentMandate;
+      if (ck.checkout_jwt !== p.checkout_jwt || ck.checkout_hash !== p.checkout_hash) throw new Ap2Error('invalid_mandate', 'закрытый мандат — на другой заказ');
+      const cv = checkCheckout(cc.open as unknown as OpenCheckoutMandate, p.checkout);
+      if (cv.length) throw new Ap2Error('unresolved_constraint', cv.join('; '));
+      if (pm.transaction_id !== p.checkout_hash) throw new Ap2Error('invalid_mandate', 'transaction_id — не хеш этого заказа');
+      if (!pm.payee || pm.payee.id !== p.payment.payee.id) throw new Ap2Error('invalid_mandate', 'получатель не тот, кому эта оплата');
+      if (!pm.payment_amount || pm.payment_amount.amount !== p.payment.amount.amount || pm.payment_amount.currency !== p.payment.amount.currency) throw new Ap2Error('invalid_mandate', 'сумма не та, что у оплаты');
+      if (pm.payment_instrument?.id !== INSTRUMENT.id || pm.payment_instrument.type !== INSTRUMENT.type) throw new Ap2Error('invalid_mandate', `способ оплаты — только ${INSTRUMENT.type}`);
+      const pv = checkPayment(pp.open as unknown as OpenPaymentMandate, pm, pp.rec.usage, cc.ref);
+      if (pv.length) throw new Ap2Error('unresolved_constraint', pv.join('; '));
+      if (this.gw.confirmation(id)?.status !== 'pending') throw new Ap2Error('invalid_mandate', 'оплата уже решена');
+    } catch (e) {
+      const err = e instanceof Ap2Error ? e : new Ap2Error('invalid_credential', (e as Error).message);
+      // отказ — квитанция с ошибкой: с ней агент может предъявить другой мандат (AP2 §Autonomous)
+      const fail = { status: 'Error', error: err.code, error_description: err.message };
+      let cref: string | null = null, pref: string | null = null;
+      try { cref = leafReference(parseChain(checkoutChain)); } catch { /* */ }
+      try { pref = leafReference(parseChain(paymentChain)); } catch { /* */ }
+      return { status: 'rejected', error: err.code, error_description: err.message,
+        checkout_receipt: await this.receipt({ ...fail, reference: cref }), payment_receipt: await this.receipt({ ...fail, reference: pref, payment_id: id }) } as unknown as Json;
+    }
+    // резерв: учёт до исполнения, чтобы два платежа не прошли по одному мандату одновременно
+    const s = this.state();
+    const pr = s.issued[pp.ref]!, cr = s.issued[cc.ref]!;
+    const once = !reusable(pp.open as unknown as OpenPaymentMandate);
+    pr.usage = { total_amount: pr.usage.total_amount + p.payment.amount.amount, total_uses: pr.usage.total_uses + 1 };
+    if (once) { pr.consumed = true; cr.consumed = true; }
+    this.save(s);
+    this.reserved.set(id, { payment: pp.ref, checkout: cc.ref, amount: p.payment.amount.amount, consumed: once, checkoutTokens: cc.tokens, paymentTokens: pp.tokens });
+    // решение — сразу, без await между проверкой статуса и его сменой: человек не успеет решить то же подтверждение
+    void this.gw.decide(id, true, 'mandate').catch(e => this.settled(id, false, (e as Error).message));
+    const checkout_receipt = await this.receipt({ status: 'Success', reference: leafReference(cc.tokens), order_id: id });
+    return { status: 'accepted', checkout_receipt, next: 'Оплата выполняется. Квитанция об оплате придёт событием ap2.payment_receipt (aox_next_event).' } as unknown as Json;
+  }
+
+  /** Человек подтвердил оплату сам (Human Present): закрытые мандаты от его имени — доказательство для спора. */
+  async humanConfirmed(id: string): Promise<void> {
+    const p = this.prepared.get(id);
+    if (!p) return;   // ИИ не просил Checkout JWT — AP2 в этой оплате не участвовал
+    const k = await this.signingKey();
+    const root = { iss: this.gw.did, iat: now() };
+    const ck: ClosedCheckoutMandate = { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash };
+    const pm: ClosedPaymentMandate = { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: INSTRUMENT };
+    const cTok = await issueSd({ typ: 'dc+sd-jwt', claims: root, mandate: ck as unknown as Record<string, unknown>, key: k });
+    const pTok = await issueSd({ typ: 'dc+sd-jwt', claims: root, mandate: pm as unknown as Record<string, unknown>, key: k });
+    this.reserved.set(id, { payment: '', checkout: '', amount: 0, consumed: false, checkoutTokens: [cTok], paymentTokens: [pTok] });
+    this.gw.push('ap2.mandates', { confirmation: id, checkout_mandate: chainString([cTok]), payment_mandate: chainString([pTok]),
+      checkout_receipt: await this.receipt({ status: 'Success', reference: leafReference([cTok]), order_id: id }) });
+  }
+
+  /** Исход оплаты: квитанция об оплате; не удалась — резерв по мандату снимается. */
+  async settled(id: string, ok: boolean, error?: string): Promise<void> {
+    const r = this.reserved.get(id);
+    if (!r) return;
+    this.reserved.delete(id);
+    if (!ok && r.payment) {
+      const s = this.state(), pr = s.issued[r.payment], cr = s.issued[r.checkout];
+      if (pr) { pr.usage = { total_amount: pr.usage.total_amount - r.amount, total_uses: pr.usage.total_uses - 1 }; if (r.consumed) pr.consumed = false; }
+      if (cr && r.consumed) cr.consumed = false;
+      this.save(s);
+    }
+    const receipt = await this.receipt({ status: ok ? 'Success' : 'Error', reference: leafReference(r.paymentTokens), payment_id: id,
+      ...(ok ? {} : { error: 'invalid_mandate', error_description: error ?? 'оплата не выполнена' }) });
+    this.gw.push('ap2.payment_receipt', { confirmation: id, status: ok ? 'Success' : 'Error', receipt });
+  }
+
+  /** Действующие открытые мандаты (для страницы человека). */
+  active(): ({ ref: string } & Issued)[] {
+    const t = now();
+    return Object.entries(this.state().issued).filter(([, r]) => r.kind === 'payment' && !r.revoked_at && !r.consumed && r.exp > t).map(([ref, r]) => ({ ref, ...r }));
+  }
+
+  /** Отозвать пару мандатов: дальше по ним не платится. Действует сразу. */
+  revoke(ref: string): void {
+    const s = this.state(), r = s.issued[ref];
+    if (!r) throw new Error('нет такого мандата');
+    const at = new Date().toISOString();
+    r.revoked_at ??= at;
+    const pair = s.issued[r.pair];
+    if (pair) pair.revoked_at ??= at;
+    this.save(s);
+    this.gw.push('ap2.revoked', { mandate: ref });
+  }
+}
+
+const jwkSchema = z.object({ kty: z.literal('EC'), crv: z.literal('P-256'), x: z.string(), y: z.string() }).passthrough();
+
+/** Инструменты AP2 для ИИ-агента — общие, без знания сфер. */
+export function ap2Tools(gw: Gateway): Tool[] {
+  const run = async (f: () => Promise<Json> | Json): Promise<Json> => {
+    try { return await f(); }
+    catch (e) { if (e instanceof Ap2Error) return { error: e.code, error_description: e.message }; throw e; }
+  };
+  return [{
+    name: 'ap2_info', title: 'AP2: как платить по мандатам',
+    description: 'Agent Payments Protocol (AP2 v0.2): did шлюза (aud для закрытых мандатов), его ключ ES256, способ оплаты, ограничения, которые шлюз проверяет. Вызывай, если твоя платформа платит по AP2.',
+    input: z.object({}),
+    async run() {
+      return { version: '0.2', aud: gw.did, issuer_key: await gw.ap2.publicJwk(), payment_instrument: INSTRUMENT,
+        checkout_constraints: ['checkout.allowed_merchants', 'checkout.line_items'],
+        payment_constraints: ['payment.amount_range', 'payment.budget', 'payment.allowed_payees', 'payment.allowed_payment_instruments', 'payment.agent_recurrence', 'payment.execution_date'],
+        roles: { shopping_agent: 'ты', trusted_surface: 'страница человека в шлюзе', credential_provider: 'шлюз', merchant_verification: 'шлюз (по поручению продавца)', payment: 'эскроу в сети Accord' },
+        flows: { human_present: 'действие сферы → ap2_checkout → человек подтверждает → событие ap2.mandates', human_not_present: 'ap2_request_mandates → человек подтверждает → для каждой оплаты: ap2_checkout, закрыть оба мандата своим ключом, ap2_pay' } } as unknown as Json;
+    },
+  }, {
+    name: 'ap2_checkout', title: 'AP2: Checkout JWT оплаты',
+    description: 'Для оплаты, которая ждёт подтверждения (номер confirmation из инструмента сферы): Checkout JWT, подписанный шлюзом, его хеш (checkout_hash = transaction_id) и nonce, а также готовое содержимое закрытых мандатов. Человек может подтвердить сам — или оплати по открытым мандатам (ap2_pay).',
+    input: z.object({ confirmation: z.string() }),
+    async run(x) {
+      return run(async () => {
+        const p = await gw.ap2.checkout(String(x.confirmation));
+        return { checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash, checkout: p.checkout, aud: gw.did, nonce: p.nonce,
+          closed_checkout_mandate: { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash },
+          closed_payment_mandate: { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: INSTRUMENT } } as unknown as Json;
+      });
+    },
+  }, {
+    name: 'ap2_request_mandates', title: 'AP2: попросить открытые мандаты',
+    description: 'Человек заранее разрешает платить без его подтверждения — в рамках ограничений: Open Checkout Mandate (checkout.allowed_merchants: [{ id: did, name }], checkout.line_items) и Open Payment Mandate (обязательно payment.amount_range { currency, max } в минимальных единицах; payment.budget { currency, max } — в основных единицах, как в AP2; payment.allowed_payees; payment.agent_recurrence — для повторных платежей). agent_key — открытый ключ P-256 твоего агента (JWK): только им закрываются мандаты. Подтверждает человек на своей странице; мандаты придут в action.done.',
+    input: z.object({
+      agent_key: jwkSchema.describe('открытый ключ агента, JWK EC P-256'),
+      checkout_constraints: z.array(z.record(z.string(), z.any())).optional(),
+      payment_constraints: z.array(z.record(z.string(), z.any())).min(1),
+      ttl_hours: z.number().positive().max(MAX_OPEN_HOURS).optional().describe('срок, часов (по умолчанию 24; AP2 советует как можно короче)'),
+      title: z.string().optional().describe('для человека: зачем, например «продукты на неделю»'),
+    }),
+    async run(x) { return run(() => gw.ap2.requestOpen(x as never)); },
+  }, {
+    name: 'ap2_pay', title: 'AP2: оплатить по мандатам',
+    description: 'Оплатить без человека: цепочки «открытый мандат шлюза ~~ закрытый мандат агента» для заказа и для оплаты (KB-SD-JWT, typ kb+sd-jwt, подпись ключом из cnf, sd_hash открытого звена, aud и nonce из ap2_checkout). Шлюз проверяет подписи, привязку к заказу и ограничения. Ответ — квитанция о заказе (или квитанции с ошибкой); квитанция об оплате — событием ap2.payment_receipt.',
+    input: z.object({ confirmation: z.string(), checkout_mandate: z.string(), payment_mandate: z.string() }),
+    async run(x) { return run(() => gw.ap2.pay(String(x.confirmation), String(x.checkout_mandate), String(x.payment_mandate))); },
+  }];
+}

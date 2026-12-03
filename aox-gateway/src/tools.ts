@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { Json, Did, MessageHandler } from 'aox-core';
 import { describeHit, type Hit, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
+import { ap2Tools } from './ap2/ap2.ts';
+import type { PaymentRequest } from './ap2/mandates.ts';
 
 export interface Tool {
   name: string;
@@ -184,6 +186,7 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       input: z.object({ after: z.number().int().min(0).optional().describe('номер последнего полученного события; 0 — с начала') }),
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
+    ...ap2Tools(gw),
     ...(spheres ? sphereTools(spheres) : []),
   ];
 }
@@ -214,14 +217,21 @@ function sphereTools(sp: SphereControl): Tool[] {
   }];
 }
 
+/** Получатель оплаты для AP2: did автора находки и его имя из паспорта. */
+export function payeeOf(h: Hit): { id: string; name: string } {
+  const c = (h.claims ?? {}) as Record<string, unknown>;
+  return { id: h.author, name: String(c.legal_name ?? c.name ?? h.author) };
+}
+
 /**
  * Действие, которое двигает деньги или говорит от имени человека, — только после его подтверждения
  * в шлюзе. ИИ получает номер подтверждения; результат придёт событием action.done.
  */
-export function askHuman(gw: Gateway, title: string, details: Json, action: () => Promise<Json>): Json {
-  const c = gw.requestConfirmation(title, details, action);
+export function askHuman(gw: Gateway, title: string, details: Json, action: () => Promise<Json>, payment?: PaymentRequest): Json {
+  const c = gw.requestConfirmation(title, details, action, undefined, payment);
   return { confirmation: c.id, status: 'ждёт подтверждения человека', summary: details,
-    next: 'Попроси человека подтвердить в шлюзе. Затем aox_next_event: придёт confirmation.confirmed или declined, затем action.done с результатом.' } as unknown as Json;
+    next: 'Попроси человека подтвердить в шлюзе. Затем aox_next_event: придёт confirmation.confirmed или declined, затем action.done с результатом.'
+      + (payment ? ' Это оплата: если человек выдал открытые мандаты AP2 — можно оплатить без него (ap2_checkout, затем ap2_pay).' : '') } as unknown as Json;
 }
 
 export type { Did };

@@ -54,7 +54,7 @@ export function taxiTools(o: TaxiOptions) {
           const t = trackCar(gw.agent, id, g => gw.push('taxi.car_position', { agreement: id, to_pickup_m: Math.round(distanceM(g, b.pickup)) }));
           const off = gw.agent.party!.on(e => { if (e.escrow === id && e.kind === 'closed') { t.close(); off(); } });
           return { agreement: id, next: 'Машина едет. Факт «arrived» придёт событием escrow.fact — скажи человеку выйти и показать водителю код со своей страницы шлюза.' } as unknown as Json;
-        });
+        }, { payee: { id: b.bid.car, name: String(checked.vehicle.plate) }, amount: b.bid.price, items: [{ id: b.bid.request, title: 'поездка', quantity: 1 }] });
       },
     }, {
       name: 'taxi_report', title: 'Сообщить о поездке',

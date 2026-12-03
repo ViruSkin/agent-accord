@@ -2,11 +2,11 @@
 // rental), бронирует, показывает человеку акты выдачи и возврата и проверяет суммы. Платит и подписывает акты только
 // человек: подписанный акт шлюз подтверждает на встрече по ближнему каналу (ADR 0026), с согласия человека на месте.
 import { z } from 'zod';
-import { request, createEnvelope, HttpChannel, unseal, type Json, type HashId, type Quote } from 'aox-core';
+import { request, createEnvelope, HttpChannel, unseal, type Json, type HashId, type Quote, recordId } from 'aox-core';
 import { quoteRental, bookRental, checkHandover, checkReturn, disputeRental, type CheckedRental, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/rental/rent.ts';
 import { actHash, type Act, type OwnerQuoteTerms, type PricePart } from '../../../aox-agent/examples/rental/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface RentalOptions { chain: ChainRef; arbiters: ArbiterChoice }
 export const RENTAL_PROFILES = ['rental/v0'];
@@ -27,7 +27,7 @@ export function rentalTools(o: RentalOptions) {
         const id = await bookRental(gw.agent, r, { chain: o.chain });
         rentals.set(id, r);
         return { agreement: id, next: 'Оплата и залог заблокированы. При выдаче арендодатель составит акт — вызови rental_act, покажи человеку фото, пробег, топливо.' } as unknown as Json;
-      });
+      }, { payee: payeeOf(hit), amount: { amount: r.price.total.amount + r.price.deposit.amount, currency: r.price.total.currency }, items: [{ id: recordId(hit.record), title: `${String(r.unit.model)} ${r.terms.plate}, сутки`, quantity: r.terms.days }] });
     },
   }, {
     name: 'rental_act', title: 'Акт выдачи или возврата',

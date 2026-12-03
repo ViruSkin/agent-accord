@@ -4,6 +4,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toB64u, type Did, type Json, type TrustedChain, type MeetingToken, type ProximityLink } from 'aox-core';
 import { Agent } from '../../aox-agent/src/index.ts';
+import { Ap2 } from './ap2/ap2.ts';
+import type { PaymentRequest } from './ap2/mandates.ts';
 
 /** Что человек разрешил и что о нём известно шлюзу. Не уходит к ИИ целиком. */
 export interface Owner {
@@ -23,6 +25,8 @@ export interface PendingConfirmation {
   details: Json;
   created_at: string;
   status: 'pending' | 'confirmed' | 'declined';
+  /** Оплата: кому, сколько, за что. Есть — по ней можно платить по мандатам AP2 (ap2_checkout, ap2_pay). */
+  payment?: PaymentRequest;
 }
 
 /** Подключение ИИ-агента: имя для человека и хеш ключа. */
@@ -41,6 +45,8 @@ export class Gateway {
   url: string | null = null;
   /** Сети, чьим справкам о закрытии доверяем при подсчёте репутации (did сети и её валидаторы). */
   trustedChains: TrustedChain[] = [];
+  /** AP2: мандаты, квитанции, оплата без человека в рамках открытых мандатов (ADR 0033). */
+  readonly ap2: Ap2 = new Ap2(this);
 
   private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
 
@@ -160,24 +166,32 @@ export class Gateway {
    * Попросить человека подтвердить действие (например, оплату). ИИ не может подтвердить сам:
    * подтверждение — только со страницы шлюза по личной ссылке человека.
    */
-  requestConfirmation(title: string, details: Json, action: () => Promise<Json>, declined?: () => void): PendingConfirmation {
+  requestConfirmation(title: string, details: Json, action: () => Promise<Json>, declined?: () => void, payment?: PaymentRequest): PendingConfirmation {
     const id = toB64u(crypto.getRandomValues(new Uint8Array(9)));
-    const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action, ...(declined ? { declined } : {}) };
+    const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action, ...(declined ? { declined } : {}), ...(payment ? { payment } : {}) };
     this.pending.set(id, p);
-    this.push('confirmation.requested', { id, title, details });
-    return { id, title, details, created_at: p.created_at, status: 'pending' };
+    this.push('confirmation.requested', { id, title, details, ...(payment ? { payment: payment as unknown as Json } : {}) });
+    return { id, title, details, created_at: p.created_at, status: 'pending', ...(payment ? { payment } : {}) };
   }
 
-  confirmations(): PendingConfirmation[] { return [...this.pending.values()].map(({ action: _a, ...x }) => x); }
+  /** Подтверждение по номеру (без действия). */
+  confirmation(id: string): PendingConfirmation | null { const p = this.pending.get(id); if (!p) return null; const { action: _a, declined: _d, ...x } = p; return x; }
 
-  async decide(id: string, confirm: boolean): Promise<void> {
+  confirmations(): PendingConfirmation[] { return [...this.pending.values()].map(({ action: _a, declined: _d, ...x }) => x); }
+
+  /**
+   * Решение по подтверждению. by: 'human' — человек на своей странице; 'mandate' — шлюз сам, по открытым мандатам AP2,
+   * которые человек подписал заранее (ap2_pay уже проверил их ограничения).
+   */
+  async decide(id: string, confirm: boolean, by: 'human' | 'mandate' = 'human'): Promise<void> {
     const p = this.pending.get(id);
     if (!p || p.status !== 'pending') throw new Error('нет такого ожидающего подтверждения');
     p.status = confirm ? 'confirmed' : 'declined';
-    this.push(confirm ? 'confirmation.confirmed' : 'confirmation.declined', { id, title: p.title });
+    this.push(confirm ? 'confirmation.confirmed' : 'confirmation.declined', { id, title: p.title, by });
     if (!confirm) { p.declined?.(); return; }
-    try { this.push('action.done', { id, result: await p.action() }); }
-    catch (e) { this.push('action.failed', { id, error: (e as Error).message }); }
+    if (by === 'human' && p.payment) await this.ap2.humanConfirmed(id).catch(() => {});
+    try { const result = await p.action(); this.push('action.done', { id, result }); if (p.payment) await this.ap2.settled(id, true); }
+    catch (e) { this.push('action.failed', { id, error: (e as Error).message }); if (p.payment) await this.ap2.settled(id, false, (e as Error).message); }
   }
 
   // ---------- встреча по ближнему каналу ----------

@@ -1,3 +1,4 @@
+import { recordId } from 'aox-core';
 // Пример: доска объявлений (board/v0, ADR 0018) для ИИ-агентов через шлюз. Человек размещает объявление (залог
 // площадке вернётся сам), ищет — одинаковые объекты от разных продавцов склеены в одну карточку, покупает безопасно
 // (оплата в эскроу до встречи) или напрямую. Когда человек продаёт, шлюз сам ведёт котировки и соглашения.
@@ -9,7 +10,7 @@ import { SCHEMA, LISTING, type Listing, type DealMode } from '../../../aox-agent
 import type { Quote } from 'aox-core';
 import type { SaleQuoteTerms } from '../../../aox-agent/examples/board/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 const money = (m: { amount: number; currency: string }) => `${m.amount / 100} ${m.currency}`;
 
@@ -129,7 +130,9 @@ export function boardTools(o: { chain: ChainRef }) {
         bargains.delete(String(x.hit));
         return askHuman(gw, `Купить «${q.terms.what.title}» за ${money(q.terms.what.price)} — ${q.terms.deal === 'safe' ? 'безопасная сделка (оплата до встречи в эскроу)' : 'напрямую (расчёт сами)'}`,
           { what: q.terms.what, deal: q.terms.deal, meet_within_hours: q.terms.times.meet_ms / 3_600_000, ...(q.terms.deal === 'safe' ? { arbiter_fee_cap_if_dispute: q.terms.arbiter_fee_max ?? null } : {}) } as unknown as Json,
-          async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal, arbiter: r.arbiter, arbiter_fee_if_dispute: r.arbiter_fee } as unknown as Json; });
+          async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal, arbiter: r.arbiter, arbiter_fee_if_dispute: r.arbiter_fee } as unknown as Json; },
+          // по AP2 платится только безопасная сделка: при прямой деньги идут мимо шлюза
+          q.terms.deal === 'safe' ? { payee: payeeOf(h), amount: q.terms.what.price, items: [{ id: recordId(h.record), title: q.terms.what.title, quantity: 1 }] } : undefined);
       },
     }, {
       name: 'board_dispute', title: 'Спор по покупке',

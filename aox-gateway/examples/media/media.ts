@@ -41,7 +41,7 @@ export function mediaTools(o: { chain: ChainRef }) {
         return askHuman(gw, `Подписка «${plan.title}» в «${rec.name}»: ${price(plan.price)} за ${plan.period_days} дн.; продлевать до отмены, не дороже ${max / 100}`, { service: rec.name, plan: plan.id, price: plan.price, period_days: plan.period_days, renew_up_to: max } as unknown as Json, async () => {
           const r = await subscribe(gw.agent, svc, plan.id, { chain: o.chain, maxPrice: max });
           return { agreement: r.id, until: fieldsOf(r.access).until } as unknown as Json;
-        });
+        }, { payee: { id: svc.did, name: rec.name }, amount: plan.price, items: [{ id: plan.id, title: plan.title, quantity: 1 }] });
       },
     }, {
       name: 'media_buy', title: 'Купить или взять напрокат',
@@ -54,7 +54,7 @@ export function mediaTools(o: { chain: ChainRef }) {
         return askHuman(gw, `${rec.rental_hours ? `Напрокат на ${rec.rental_hours} ч` : 'Купить навсегда'}: «${rec.title}» — ${price(rec.price)}`, { item: rec.code, title: rec.title, price: rec.price, rental_hours: rec.rental_hours ?? null } as unknown as Json, async () => {
           const r = await purchase(gw.agent, svc, { item: rec.code }, { chain: o.chain });
           return { agreement: r.id, until: fieldsOf(r.access).until } as unknown as Json;
-        });
+        }, { payee: { id: svc.did, name: String((h.claims as Record<string, unknown> | undefined)?.legal_name ?? svc.did) }, amount: rec.price, items: [{ id: rec.code, title: rec.title, quantity: 1 }] });
       },
     }, {
       name: 'media_play', title: 'Смотреть или слушать',

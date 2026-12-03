@@ -4,7 +4,7 @@ import { openDispute, HttpChannel, type Json, type Did, type HashId, type Docume
 import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../aox-agent/examples/commerce/buy.ts';
 import type { PlanPolicy } from '../../../aox-agent/examples/commerce/plan.ts';
 import type { Gateway } from '../../src/gateway.ts';
-import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface CommerceOptions {
   /** Сеть AOX: did сети, узел, имя. */
@@ -51,9 +51,10 @@ export function commerceTools(o: CommerceOptions) {
       const c = gw.requestConfirmation(`Оплатить: ${s.title} × ${s.quantity}, до ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
         const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}) });
         return r as unknown as Json;
-      });
+      // AP2: получатель — продавец (эскроу само разделит сумму между магазином и доставкой)
+      }, undefined, { payee: payeeOf(hit), amount: s.total_max, items: [{ id: s.sku, title: s.title, quantity: s.quantity }] });
       return { confirmation: c.id, status: 'ждёт подтверждения человека', summary: details,
-        next: 'Сообщи человеку сумму и попроси подтвердить в шлюзе. Затем вызывай aox_next_event: придут confirmation.confirmed/declined, затем action.done с id соглашения, затем события оплаты и доставки.' } as unknown as Json;
+        next: 'Сообщи человеку сумму и попроси подтвердить в шлюзе. Затем вызывай aox_next_event: придут confirmation.confirmed/declined, затем action.done с id соглашения, затем события оплаты и доставки. Если человек выдал открытые мандаты AP2 — можно оплатить без него: ap2_checkout, затем ap2_pay.' } as unknown as Json;
     },
   }, {
     name: 'commerce_dispute', title: 'Открыть спор по сделке',
