@@ -26,6 +26,22 @@ function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim'; list: string
   } catch { return null; }
 }
 
+/** Нужна ли операции проверка доказательства: закрытая операция или анонимная (с доказательством лимита). */
+export const needsProof = (tx: Tx): boolean => SHIELDED.has(tx.type) || !!(tx.body as { rl?: unknown } | null)?.rl;
+
+/**
+ * Проверить доказательства операции (spec 12 §Закрытые кошельки, §Анонимный отправитель). Проверка асинхронная, поэтому
+ * узел делает её до исполнения блока; исполнение получает только итог (proofOk).
+ */
+export async function txProofOk(tx: Tx): Promise<boolean> {
+  const rl = (tx.body as { rl?: { proof?: unknown; inputs?: RateInputs } } | null)?.rl;
+  const hexOk = (l: string[]) => l.every(x => typeof x === 'string' && /^0x[0-9a-f]{64}$/.test(x));
+  const checks: Promise<boolean>[] = [];
+  if (SHIELDED.has(tx.type)) { const p = proofOf(tx); checks.push(p && hexOk(p.list) ? verifyWith(p.circuit, p.proof, p.list) : Promise.resolve(false)); }
+  if (rl) { let l: string[] = []; try { l = ratePublic(rl.inputs as RateInputs); } catch { l = []; } checks.push(typeof rl.proof === 'string' && l.length && hexOk(l) ? verifyWith('ratelimit', rl.proof, l) : Promise.resolve(false)); }
+  return checks.length > 0 && (await Promise.all(checks)).every(Boolean);
+}
+
 export interface Peer { did: Did; url: string }
 type P2P = ConsensusMsg
   | { t: 'hello'; did: Did; height: number }
@@ -140,15 +156,9 @@ export class ChainNode {
   /** Проверить доказательства закрытых операций (один раз на операцию). */
   private async checkProofs(txs: Tx[]): Promise<void> {
     await Promise.all(txs.map(async tx => {
-      const rl = (tx.body as { rl?: { proof?: unknown; inputs?: RateInputs } } | null)?.rl;
-      if (!SHIELDED.has(tx.type) && !rl) return;
       const id = txId(tx);
-      if (this.verified.has(id)) return;
-      const hexOk = (l: string[]) => l.every(x => typeof x === 'string' && /^0x[0-9a-f]{64}$/.test(x));
-      const checks: Promise<boolean>[] = [];
-      if (SHIELDED.has(tx.type)) { const p = proofOf(tx); checks.push(p && hexOk(p.list) ? verifyWith(p.circuit, p.proof, p.list) : Promise.resolve(false)); }
-      if (rl) { let l: string[] = []; try { l = ratePublic(rl.inputs as RateInputs); } catch { l = []; } checks.push(typeof rl.proof === 'string' && l.length && hexOk(l) ? verifyWith('ratelimit', rl.proof, l) : Promise.resolve(false)); }
-      if ((await Promise.all(checks)).every(Boolean)) this.verified.add(id);
+      if (this.verified.has(id) || !needsProof(tx)) return;
+      if (await txProofOk(tx)) this.verified.add(id);
     }));
   }
 

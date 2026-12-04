@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { keyPairFromSeed, fromHex, utf8, toHex as toHexU } from 'aox-core';
 import { verifyStateProof, stateLeaves, leafHash, keyPath, genesisState, verifyBlock, stateHash, blockId, txErrors, txId, hash, hex, unhex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
-  fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier } from '../src/index.ts';
+  fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, txProofOk, needsProof, shutdownZk } from '../src/index.ts';
 
 const path = process.env.AOX_CHAIN_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/chain.json', import.meta.url));
 const v = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
@@ -64,5 +64,52 @@ describe.skipIf(!v)('эталонные примеры сети Accord', () => {
     expect(hex(secretHashOf(unhex(m.secret)))).toBe(m.secret_hash);
     expect(hex(memberLeaf(unhex(m.secret_hash), m.quota))).toBe(m.leaf);
     expect(hex(rateNullifier(unhex(m.secret), 29, 3))).toBe(m.rate_nf_epoch_29_k_3);
+  });
+});
+
+const runPath = process.env.AOX_CHAIN_RUN_VECTORS ?? fileURLToPath(new URL('../../aox-protocol/test-vectors/v0/chain-run.json', import.meta.url));
+const run = existsSync(runPath) ? JSON.parse(readFileSync(runPath, 'utf8')) : null;
+
+describe.skipIf(!run)('эталонные примеры сети Accord: живая сеть (закрытые кошельки, эскроу, двойной голос)', () => {
+  test('блоки исполняются от генезиса с проверкой доказательств: итоги и корни совпадают', async () => {
+    for (const k of run.keys) expect(keyPairFromSeed(fromHex(k.seed_hex)).did).toBe(k.did);
+    let s = genesisState(run.genesis);
+    for (const b of run.blocks) {
+      expect(blockId(b.block)).toBe(b.block_id);
+      const proven = new Set<string>();
+      for (const t of b.block.txs) if (needsProof(t)) { if (await txProofOk(t)) proven.add(txId(t)); }
+      const r = verifyBlock(s, b.block, b.block.time, id => proven.has(id));
+      expect([b.height, r.ok]).toEqual([b.height, true]);
+      if (!r.ok) return;
+      expect(r.exec.results.map(x => ({ id: x.id, ok: x.ok, code: x.code }))).toEqual(b.results.map((x: { id: string; ok: boolean; code: string | null }) => ({ id: x.id, ok: x.ok, code: x.code })));
+      expect(b.block.state).toBe(b.state_root);
+      s = r.exec.state;
+    }
+    // испорченное доказательство: блок с той же операцией не сходится по корню
+    const sh = run.blocks.find((b: { results: { type: string }[] }) => b.results.some(x => x.type === 'shield.transfer'));
+    const t = sh.block.txs.find((x: { type: string }) => x.type === 'shield.transfer');
+    expect(await txProofOk({ ...t, body: { ...t.body, proof: t.body.proof.slice(0, -4) + (t.body.proof.endsWith('AAAA') ? 'BBBB' : 'AAAA') } })).toBe(false);
+    await shutdownZk();
+  }, 600_000);
+
+  test('в закрытых и анонимных операциях нет did людей', () => {
+    const who = run.keys.filter((k: { name: string }) => ['alice', 'bob'].includes(k.name)).map((k: { did: string }) => k.did);
+    const txs = run.blocks.flatMap((b: { block: { txs: { type: string; body: { rl?: unknown } }[] } }) => b.block.txs).filter((t: { type: string; body: { rl?: unknown } }) => t.type.startsWith('shield.') || t.body?.rl);
+    expect(txs.length).toBeGreaterThan(5);
+    // Алиса в списке анонимного лимита — её закрытые операции без её did; переводы и закрытое эскроу — ни одного did людей
+    // (Боб не в списке: его вывод, внесение и гашение подписаны его did, это открытая сторона операции)
+    for (const t of txs) { const text = JSON.stringify(t); for (const d of who) if (d === who[0] || t.type === 'shield.transfer' || t.type.startsWith('shield.escrow.')) expect([t.type, text.includes(d)]).toEqual([t.type, false]); }
+  });
+
+  test('корень состояния: листья всех видов, доказательства присутствия и отсутствия', () => {
+    const r = run.state_root;
+    expect(r.root).toBe(run.blocks.at(-1).state_root);
+    for (const l of r.leaves) { expect(toHexU(keyPath(l.k))).toBe(l.path_hex); expect(toHexU(leafHash({ k: l.k, v: l.v }))).toBe(l.hash_hex); }
+    for (const p of r.proofs) expect([p.name, verifyStateProof(r.root, p.proof)]).toEqual([p.name, true]);
+    expect(r.proofs.at(-1).proof.value).toBeNull();
+    // вместе с chain.json примеры покрывают все виды листьев таблицы spec 12 §Корень состояния
+    const all = new Set([...r.kinds, ...v.state_root.leaves.map((l: { k: unknown[] }) => String(l.k[0])), 'escrow']);
+    for (const k of ['config', 'head', 'accreditation', 'passport', 'revoked', 'bucket', 'seen', 'balance', 'issuer', 'reserve', 'redemption', 'stake',
+      'equivocation', 'pescrow', 'audit_copy', 'member', 'members', 'enrolled', 'rate', 'use', 'holding', 'pool', 'pool_root', 'nullifier']) expect([k, all.has(k)]).toEqual([k, true]);
   });
 });
