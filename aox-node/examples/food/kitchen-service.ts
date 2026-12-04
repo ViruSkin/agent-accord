@@ -127,8 +127,8 @@ export class Kitchen {
   }
 }
 
-/** Опубликовать карточку кухни и меню в каталоге индексатора еды (схема food). */
+/** Опубликовать карточку кухни и меню в каталоге индексатора еды (схема meals). */
 export async function publishMenu(k: Kitchen, indexer: Did, card: { name: string; cuisine: Cuisine; description?: string }) {
-  await k.node.publish(indexer, 'food', 'food.kitchen', { ...card, location: k.opts.location } as unknown as Json);
-  for (const d of k.opts.menu) await k.node.publish(indexer, 'food', 'food.dish', { ...d, location: k.opts.location } as unknown as Json);
+  await k.node.publish(indexer, 'meals', 'meals.kitchen', { ...card, location: k.opts.location } as unknown as Json);
+  for (const d of k.opts.menu) await k.node.publish(indexer, 'meals', 'meals.dish', { ...d, location: k.opts.location } as unknown as Json);
 }

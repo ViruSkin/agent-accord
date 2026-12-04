@@ -110,5 +110,5 @@ export class Courier {
 
 /** Опубликовать курьера в каталоге: где работает. */
 export async function publishCourier(c: Courier, indexer: Did, name: string) {
-  await c.node.publish(indexer, 'food', 'food.courier', { name, location: c.opts.location, radius_m: c.opts.radius_m, base: c.opts.base } as unknown as Json);
+  await c.node.publish(indexer, 'meals', 'meals.courier', { name, location: c.opts.location, radius_m: c.opts.radius_m, base: c.opts.base } as unknown as Json);
 }
