@@ -13,7 +13,9 @@ export interface Geo { lat_e6: number; lon_e6: number }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 
 /** Сроки плана (от блокировки оплаты): выдать не позже, вернуть не позже (срок + сутки льготы), претензия после возврата. */
-export interface PlanParams { handover_ms: number; return_ms: number; claim_ms: number; day_ms: number }
+export interface PlanParams { handover_ms: number; return_ms: number; claim_ms: number; day_ms: number;
+  /** Продление на ходу (ADR 0043): на сколько дольше можно держать транспорт по общему факту `extended`. Нет — без продления. */
+  extend_ms?: number }
 export const DAY_MS = 86_400_000;
 
 export function rentalPlan(p: PlanParams): PlanPublic {
@@ -21,8 +23,13 @@ export function rentalPlan(p: PlanParams): PlanPublic {
   const returned = { cosigned: { fact: 'returned', by: 'owner', with: 'renter', near: true } };
   const disputed = { any: [{ fact: 'disputed', by: 'renter' }, { fact: 'disputed', by: 'owner' }] };
   // невозврат — только того, что выдали: без подтверждённой выдачи действует «не выдали» (всё назад)
-  const noReturn = { all: [{ deadline: { ms: p.return_ms } }, handed, { not: returned }, { not: disputed }] };
-  const calm = { all: [returned, { after: { fact: 'returned', by: 'owner', ms: p.claim_ms } }, { not: { fact: 'damage', by: 'owner' } }, { not: disputed }] };
+  // продлили (обе стороны подписали одно и то же `extended`) — невозврат наступает не раньше return_ms + extend_ms
+  const extended = { agree: { fact: 'extended', by: ['renter', 'owner'] } };
+  const lost = (ms: number) => ({ all: [{ deadline: { ms } }, handed, { not: returned }, { not: disputed }] });
+  const noReturn = p.extend_ms ? { any: [{ all: [lost(p.return_ms), { not: extended }] }, lost(p.return_ms + p.extend_ms)] } : lost(p.return_ms);
+  // штраф после возврата (ADR 0043): претензия `fine` с документом органа; арендатор признаёт — `fine_settled` со скрытой суммой
+  const fined = { fact: 'fine', by: 'owner' }, settled = { all: [returned, { fact: 'fine_settled', by: 'renter' }, { not: disputed }] };
+  const calm = { all: [returned, { after: { fact: 'returned', by: 'owner', ms: p.claim_ms } }, { not: { fact: 'damage', by: 'owner' } }, { not: fined }, { not: disputed }] };
   const ruling = { fact: 'ruling', by: 'arbiter' };
   return {
     payer: 'renter',
@@ -30,8 +37,8 @@ export function rentalPlan(p: PlanParams): PlanPublic {
       // плата за фактические дни — по акту возврата (не больше заблокированного, остаток арендатору)
       { to: 'owner', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'rent' }, { fact: 'returned', by: 'owner', field: 'rent' }], release: { any: [returned, noReturn, ruling] } },
       // из залога: доплата за опоздание по акту возврата (обычно 0); невозврат — весь; ущерб — по решению арбитра
-      { to: 'owner', from_deposit: 'renter', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'deposit' }, { fact: 'returned', by: 'owner', field: 'overtime' }], release: { any: [calm, noReturn, ruling] } },
-      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { any: [calm, noReturn] } },
+      { to: 'owner', from_deposit: 'renter', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'deposit' }, { fact: 'fine_settled', by: 'renter', field: 'deposit' }, { fact: 'returned', by: 'owner', field: 'overtime' }], release: { any: [calm, settled, noReturn, ruling] } },
+      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { any: [calm, settled, noReturn] } },
     ],
     refund_all: { any: [{ all: [{ deadline: { ms: p.handover_ms } }, { not: handed }] }, { all: [{ fact: 'cancel', by: 'renter' }, { not: handed }] }] },
     dispute_event: 'disputed',

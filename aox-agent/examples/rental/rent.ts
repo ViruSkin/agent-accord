@@ -107,3 +107,46 @@ export async function disputeRental(agent: Agent, id: HashId, reason: string) {
   if (!d.ok) throw new Error(`залог не внесён: ${d.error}`);
   return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
 }
+
+// ---------- продление на ходу и штрафы после возврата (ADR 0043) ----------
+
+/**
+ * Продлить на extraDays суток: факт `extended { until }`, и арендодатель подписывает тот же факт, если транспорт свободен
+ * и лишние сутки покрываются залогом. Плата за лишние сутки — из залога по акту возврата (по цене из брони).
+ */
+export async function extendRental(agent: Agent, id: HashId, r: CheckedRental, extraDays: number): Promise<string> {
+  if (!r.terms.plan.extend_ms) throw new Error('в брони продление не предусмотрено');
+  const end = Date.parse(r.terms.from) + r.terms.days * r.terms.plan.day_ms, until = end + extraDays * r.terms.plan.day_ms;
+  if (until - end > r.terms.plan.extend_ms) throw new Error('дольше, чем позволяет бронь');
+  if (extraDays * r.price.per_day.amount > r.price.deposit.amount) throw new Error('лишние сутки не покрываются залогом — нужна новая бронь');
+  const at = new Date(until).toISOString();
+  const f = await agent.deals.fact(id, 'extended', { until: at });
+  if (!f.ok) throw new Error(f.error ?? 'сеть не приняла');
+  const { request, createEnvelope } = await import('aox-core');
+  const res = await request(new HttpChannel(r.url), agent.keys, createEnvelope(agent.keys, { to: r.owner, type: 'rental.extend', body: { agreement: id } }), 'rental.extend');
+  return String((res.body as { until?: unknown }).until);
+}
+
+/**
+ * Штраф после возврата: забрать документ органа у арендодателя и проверить — подпись органа с правом выписывать штрафы,
+ * тот же номер, нарушение — между выдачей и возвратом, отпечаток — тот, что в сети. Признать: из залога уходит доплата
+ * по акту плюс штраф (скрыто, открытия — обеим сторонам). Иначе — ошибка, дальше спор.
+ */
+export async function settleFine(agent: Agent, id: HashId, r: CheckedRental, acts: { handover: Act; ret: Act }) {
+  const { request, createEnvelope, verifyDocumentPresentation, documentDigest } = await import('aox-core');
+  const res = await request(new HttpChannel(r.url), agent.keys, createEnvelope(agent.keys, { to: r.owner, type: 'rental.fine', body: { agreement: id } }), 'rental.fine');
+  const v = verifyDocumentPresentation((res.body as { presentation?: unknown }).presentation, r.owner, (await agent.trust()).view);
+  if (!v.ok) throw new Error(`документ штрафа: ${v.errors.join('; ')}`);
+  if (!v.signers.some(s => s.kind === 'organization' && s.claims.traffic_authority === true)) throw new Error('штраф выписал не орган с таким правом');
+  const claimed = (agent.party?.deal(id)?.facts ?? []).find(f => f.event === 'fine' && f.role === 'owner');
+  if (!claimed || (claimed.data as { about?: unknown }).about !== documentDigest(v.document)) throw new Error('документ не тот, что заявлен в сети');
+  const at = Date.parse(String(v.fields.at));
+  if (v.fields.plate !== r.terms.plate) throw new Error('штраф — на другой номер');
+  if (!(at >= Date.parse(acts.handover.at) && at <= Date.parse(acts.ret.at))) throw new Error('нарушение — не в период аренды');
+  const amount = (v.fields.amount as unknown as Money);
+  if (amount?.currency !== r.price.deposit.currency || !Number.isSafeInteger(amount.amount) || amount.amount <= 0) throw new Error('сумма штрафа не в валюте залога');
+  const both = [agent.did, r.owner];
+  const f = await agent.deals.fact(id, 'fine_settled', { about: documentDigest(v.document) }, 'renter', { deposit: { value: (acts.ret.overtime ?? 0) + amount.amount, to: both } });
+  if (!f.ok) throw new Error(f.error ?? 'сеть не приняла');
+  return { offense: v.fields.offense, amount };
+}
