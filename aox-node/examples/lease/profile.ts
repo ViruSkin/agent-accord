@@ -55,6 +55,8 @@ export function monthPlan(): PlanPublic {
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 /** Когда платить месяц k (с нуля; 0-й оплачен при заключении). */
 export const dueAt = (from: string, t: LeaseTiming, k: number) => Date.parse(from) + k * t.period_ms;
+/** Предупреждение о выезде — факт жильца `notice` в сети; время — из подписанного факта. */
+export const noticeAt = (facts: { event: string; role: string; at: string }[]) => facts.find(f => f.event === 'notice' && f.role === 'tenant')?.at ?? null;
 
 // ---------- акты ----------
 
@@ -64,9 +66,21 @@ export interface Act {
   months_due?: number; months_paid?: number; debt?: number; damage?: number; damage_note?: string;
 }
 export const actHash = (a: Act): string => hashId(a as unknown as Json);
-/** Долг при выезде: каждый начатый месяц срока — по цене; уже оплаченные вычитаются. */
-export function moveoutDebt(o: { from: string; at: string; months: number; period_ms: number; paid: number; rent: number }) {
-  const due = Math.min(o.months, Math.max(1, Math.ceil((Date.parse(o.at) - Date.parse(o.from)) / o.period_ms)));
+/**
+ * Досрочный выезд (ADR 0042) — правила хозяина в котировке: предупредить за notice_ms (факт жильца `notice` в сети);
+ * без предупреждения — неустойка penalty_months месяцев. Нет правил — платятся только начатые месяцы.
+ */
+export interface EarlyExit { notice_ms: number; penalty_months: number }
+/**
+ * Долг при выезде: каждый начатый месяц срока — по цене; при досрочном выезде по правилам хозяина — месяцы до конца
+ * предупреждения или неустойка; не больше срока договора. Уже оплаченные вычитаются.
+ */
+export function moveoutDebt(o: { from: string; at: string; months: number; period_ms: number; paid: number; rent: number; early?: EarlyExit; notice_at?: string | null }) {
+  const span = (t: number) => Math.ceil((t - Date.parse(o.from)) / o.period_ms);
+  const started = Math.min(o.months, Math.max(1, span(Date.parse(o.at))));
+  const due = !o.early || started >= o.months ? started
+    : o.notice_at ? Math.min(o.months, Math.max(started, span(Date.parse(o.notice_at) + o.early.notice_ms)))
+    : Math.min(o.months, started + o.early.penalty_months);
   return { months_due: due, months_paid: o.paid, debt: Math.max(0, due - o.paid) * o.rent };
 }
 
@@ -89,6 +103,10 @@ export interface LandlordQuoteTerms {
   unit: string; from: string; months: number; price: Json; timing: LeaseTiming; title: DocumentPresentation;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
+  /** Правила досрочного выезда — подписаны в котировке. */
+  early_exit?: EarlyExit;
+  /** Продление (ADR 0042): новый договор того же жильца на то же жильё, начало — конец прежнего. */
+  renew_of?: string;
 }
 /** Платёж за месяц k по договору lease. */
 export interface MonthQuoteTerms { lease: string; month: number; deal_key: Did; pay_to: ShieldedAddress }

@@ -9,7 +9,7 @@ import { seal, unseal, AoxError, verifyCredentialBundle, replyTo, presentDocumen
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, PAYOUT, MAX_MONTHS, DEFAULT_FEE_CAP, leasePlan, monthPlan, samePlan, checkLeaseArbiter, actHash, moveoutDebt,
+import { noticeAt, type EarlyExit, PROFILE, PAYOUT, MAX_MONTHS, DEFAULT_FEE_CAP, leasePlan, monthPlan, samePlan, checkLeaseArbiter, actHash, moveoutDebt,
   type Act, type BundleT, type Money, type Geo, type LandlordQuoteTerms, type MonthQuoteTerms, type PricePart, type LeasePayment, type LeaseTiming } from './profile.ts';
 
 /** Жильё: id из документа о собственности, сам документ, цена месяца и залог. */
@@ -21,6 +21,8 @@ export interface LandlordOptions {
   arbiters: Did[];
   arbiter_fee_cap?: ArbiterFeeCap;
   timing: LeaseTiming;
+  /** Правила досрочного выезда (в котировке). Нет — жилец платит только начатые месяцы. */
+  early_exit?: EarlyExit;
   log?: (s: string) => void;
 }
 
@@ -45,7 +47,7 @@ export class Landlord {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const b = (req.body ?? {}) as { unit?: unknown; months?: unknown; lease?: unknown; month?: unknown };
+        const b = (req.body ?? {}) as { unit?: unknown; months?: unknown; lease?: unknown; month?: unknown; renew_of?: unknown };
         if (typeof b.lease === 'string') {
           // платёж за месяц по договору: только жилец этого договора, только за месяц срока, ещё не оплаченный
           const d = this.dealFile(b.lease), k = Number(b.month);
@@ -55,14 +57,20 @@ export class Landlord {
           const terms: MonthQuoteTerms = { lease: b.lease, month: k, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
           return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
         }
-        const u = typeof b.unit === 'string' ? this.units.get(b.unit) : undefined;
+        // продление: только жилец действующего договора; начало — конец прежнего срока, цена — нынешняя
+        const old = typeof b.renew_of === 'string' ? this.dealFile(b.renew_of) : null;
+        if (b.renew_of !== undefined && (!old || old.tenant !== req.from || old.moveout)) throw new AoxError('forbidden', 'продлить можно только свой действующий договор');
+        const u = old ? this.units.get(old.unit) : typeof b.unit === 'string' ? this.units.get(b.unit) : undefined;
         if (!u) throw new AoxError('not_found', 'такого жилья нет');
         const months = Number(b.months);
         if (!Number.isSafeInteger(months) || months < 1 || months > MAX_MONTHS) throw new AoxError('bad_request', `{ unit, months 1..${MAX_MONTHS} }`);
-        if (!this.free(u.id)) throw new AoxError('conflict', 'жильё уже сдано');
+        if (!old && !this.free(u.id)) throw new AoxError('conflict', 'жильё уже сдано');
+        const from = old ? new Date(Date.parse(old.from) + old.months * this.opts.timing.period_ms) : new Date();
+        // заселение по новому договору — в день начала: акт выезда по прежнему и акт заселения по новому — одна встреча
+        const timing = old ? { ...this.opts.timing, checkin_ms: Math.max(0, from.getTime() - Date.now()) + this.opts.timing.checkin_ms } : this.opts.timing;
         const price: PricePart = { rent: u.rent, deposit: u.deposit };
-        const terms: LandlordQuoteTerms = { unit: u.id, from: new Date().toISOString(), months, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
-          timing: this.opts.timing, title: presentDocument(u.title, ['unit', 'address']),
+        const terms: LandlordQuoteTerms = { unit: u.id, from: from.toISOString(), months, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
+          timing, ...(this.opts.early_exit ? { early_exit: this.opts.early_exit } : {}), ...(old ? { renew_of: b.renew_of as string } : {}), title: presentDocument(u.title, ['unit', 'address']),
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
@@ -95,7 +103,8 @@ export class Landlord {
         const v = verifyCredentialBundle(cred, offer.roles.tenant!, this.opts.trust.view);
         if (!v.ok) throw new AoxError('forbidden', `паспорт жильца: ${v.errors.join('; ')}`);
         if (v.claims.human !== true || typeof v.claims.anchor !== 'string') throw new AoxError('forbidden', 'жилец — человек с якорем');
-        if (!this.free(qt.unit)) throw new AoxError('conflict', 'жильё уже сдано');
+        if (qt.renew_of) { const old = this.dealFile(qt.renew_of); if (!old || old.tenant !== offer.roles.tenant || old.moveout) throw new AoxError('forbidden', 'продление — только жильцу действующего договора'); }
+        else if (!this.free(qt.unit)) throw new AoxError('conflict', 'жильё уже сдано');
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
@@ -132,6 +141,12 @@ export class Landlord {
     };
   }
 
+  /** Правила досрочного выезда из нашей котировки и предупреждение жильца (из сети). */
+  private earlyOf(id: HashId): { early?: EarlyExit; notice_at?: string | null } {
+    const q = this.node.deals().deal(id)?.agreement.offer.quotes.find(x => x.issuer === this.did);
+    const early = (q?.terms as unknown as LandlordQuoteTerms | undefined)?.early_exit;
+    return early ? { early, notice_at: noticeAt((this.node.party?.deal(id)?.facts ?? []) as never) } : {};
+  }
   /** Акт заселения: фото, счётчики, ключи. Жилец смотрит его и подтверждает встречу под этот акт. */
   checkinAct(id: HashId, o: { photos: string[]; meters: Record<string, number>; keys: number }): Act {
     const d = this.dealFile(id);
@@ -153,7 +168,8 @@ export class Landlord {
     if (!d?.checkin) throw new Error('жилец не заселялся');
     const at = new Date().toISOString();
     const act: Act = { kind: 'moveout', unit: d.unit, photos: o.photos, meters: o.meters, keys: o.keys, at,
-      ...moveoutDebt({ from: d.from, at, months: d.months, period_ms: this.opts.timing.period_ms, paid: d.paid.length, rent: d.rent }),
+      ...moveoutDebt({ from: d.from, at, months: d.months, period_ms: this.opts.timing.period_ms, paid: d.paid.length, rent: d.rent,
+        ...this.earlyOf(id) }),
       damage: o.damage ?? 0, ...(o.damage_note ? { damage_note: o.damage_note } : {}) };
     this.saveDeal(id, { ...d, pending: act });
     return act;

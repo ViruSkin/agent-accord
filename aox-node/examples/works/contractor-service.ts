@@ -23,6 +23,8 @@ export interface ContractorOptions {
   arbiter_fee_cap?: ArbiterFeeCap;
   /** Длина дня (в тестах — секунды), запас к сроку этапа, срок проверки этапа заказчиком. */
   day_ms?: number; grace_ms?: number; accept_ms?: number;
+  /** Гарантия после сдачи (ADR 0042): дни гарантии, дни на исправление, удержание с последнего этапа в базисных пунктах. */
+  warranty?: { days: number; fix_days: number; bp: number };
   log?: (s: string) => void;
 }
 
@@ -46,17 +48,28 @@ export class Contractor {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown };
+        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown; change_of?: unknown };
+        // доп. смета: только заказчику начатой и не закрытой работы
+        if (b.change_of !== undefined) {
+          const pd = typeof b.change_of === 'string' ? this.node.deals().deal(b.change_of as HashId) : null;
+          if (!pd || pd.agreement.offer.profile !== PROFILE || pd.agreement.offer.roles.client !== req.from) throw new AoxError('forbidden', 'такой работы у нас с вами нет');
+          if (this.node.party?.deal(pd.id)?.closed !== false) throw new AoxError('forbidden', 'работа уже закрыта — нужен новый заказ');
+        }
         const trade = b.trade as Trade;
         if (!TRADES.includes(trade) || !this.opts.trades.includes(trade)) throw new AoxError('not_found', 'такие работы не делаем');
         if (typeof b.job !== 'string' || !b.job.trim() || b.job.length > 4000) throw new AoxError('bad_request', '{ trade, job: описание работы }');
         if (!this.permitted(trade)) throw new AoxError('forbidden', 'нет допуска к этим работам');
         const est = this.opts.estimate({ trade, job: b.job });
         if (!est?.length) throw new AoxError('not_found', 'по такому описанию смету не составить');
-        if (est.length > MAX_STAGES) throw new AoxError('internal', `смета больше ${MAX_STAGES} этапов`);
+        const wr = this.opts.warranty;
+        if (est.length > MAX_STAGES - (wr ? 1 : 0)) throw new AoxError('internal', `смета больше ${MAX_STAGES - (wr ? 1 : 0)} этапов`);
         let due = 0;
         const stages: Stage[] = est.map(s => { due += s.days * this.day; return { title: s.title, due_ms: due + (this.opts.grace_ms ?? this.day), accept_ms: this.opts.accept_ms ?? 3 * this.day }; });
-        const price: PricePart = { stages: est.map(s => s.price), total: { amount: est.reduce((s, x) => s + x.price.amount, 0), currency: est[0]!.price.currency } };
+        const total = est.reduce((s, x) => s + x.price.amount, 0), cur = est[0]!.price.currency;
+        // удержание на гарантию — из цены последнего этапа: итог для заказчика тот же
+        const keep = wr ? Math.floor(total * wr.bp / 10_000) : 0;
+        const prices = est.map((s, i) => i === est.length - 1 ? { ...s.price, amount: s.price.amount - keep } : s.price);
+        const price: PricePart = { stages: prices, total: { amount: total, currency: cur }, ...(keep ? { retention: { amount: keep, currency: cur } } : {}) };
         if (!pricesOk(price, stages)) throw new AoxError('internal', 'смета: цены в одной валюте и больше нуля');
         const c = this.node.credentialState();
         if (!c?.credential || !c.disclosures) throw new AoxError('internal', 'у исполнителя нет паспорта');
@@ -64,7 +77,9 @@ export class Contractor {
         const terms: ContractorQuoteTerms = { trade, job: b.job, stages, prices: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
           credential: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, show) },
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(),
+          ...(wr ? { warranty: { ms: wr.days * this.day, fix_ms: wr.fix_days * this.day } } : {}),
+          ...(b.change_of !== undefined ? { change_of: b.change_of as HashId } : {}) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -75,8 +90,10 @@ export class Contractor {
         const qt = q.terms as unknown as ContractorQuoteTerms;
         const p = (offer.terms as Record<string, Json>).payment as unknown as WorksPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть AOX');
-        try { checkWorksArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AoxError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, worksPlan(qt.stages))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        if (((offer.terms as Record<string, Json>).change_of ?? null) !== (qt.change_of ?? null)) throw new AoxError('forbidden', 'доп. смета — к той работе, что в нашей котировке');
+        const parentArb = qt.change_of ? this.node.deals().deal(qt.change_of)?.agreement.offer.roles.arbiter : undefined;
+        try { checkWorksArbiter(offer, q, this.opts.arbiters, parentArb); } catch (e) { throw new AoxError('forbidden', (e as Error).message); }
+        if (!samePlan(p.plan, worksPlan(qt.stages, qt.warranty))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
       },
       escrow: async (e: DealEvent) => {
@@ -88,15 +105,16 @@ export class Contractor {
         if (!q) return;
         const qt = q.terms as unknown as ContractorQuoteTerms;
         const k = e.line.payout;
-        if (k >= qt.stages.length) return;
         const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
+        if (k === qt.stages.length && price.retention) { if (e.line.opening.cap !== price.retention.amount) this.opts.log?.(`удержание на гарантию по ${e.escrow} не то`); return; }
+        if (k >= qt.stages.length) return;
         if (e.line.opening.cap !== price.stages[k]!.amount) { this.opts.log?.(`оплата этапа ${k + 1} по ${e.escrow} не та — не работаем`); return; }
         if (k !== 0) return;
         this.saveDeal(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {} });
         // гарантия платы арбитру: если неправы окажемся мы — платим мы
         const aq = ((offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [{ payout: qt.stages.length, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [{ payout: p.plan.payouts.length - 1, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
         this.opts.log?.(r.ok ? `работа по ${e.escrow} оплачена, гарантия арбитру внесена` : `гарантия не внесена: ${(r as { error?: string }).error}`);
       },
     };
@@ -123,6 +141,8 @@ export class Contractor {
     if (!act) throw new Error('сначала акт этапа');
     return this.node.fact(id, ev('done', stage), { about: actHash(act) });
   }
+  /** Устранить недостаток по претензии в гарантийный срок: факт `fixed`; дальше — принятие заказчика или его молчание. */
+  fixDefect(id: HashId, summary: string) { return this.node.fact(id, 'fixed', { summary }); }
   /** Подменить файл результата (только для проверки, что агент заказчика это заметит). */
   tamper(id: HashId, fileId: string, data: Uint8Array) { const d = this.dealFile(id)!; d.files[fileId] = toB64u(data); this.saveDeal(id, d); }
   /** Остановить работу: несданные этапы отменяются, деньги за них — заказчику. */

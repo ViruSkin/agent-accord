@@ -1,7 +1,7 @@
 // Профиль works/v0 (aox-protocol/spec/domains/works): работы этапами — мастер на дом, удалённая работа. План оплаты по
 // этапам (spec 05 §Этапы), акт этапа, допуски по видам работ, жребий арбитра. Одинаков у обеих сторон: копии в
 // aox-node/examples/works и aox-agent/examples/works. ADR 0036
-import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, blobId,
+import { type HashId, arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, blobId,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
@@ -24,6 +24,10 @@ export const actHash = (a: Act): string => hashId(a as unknown as Json);
 export const fileOk = (a: Act, name: string, data: Uint8Array) => a.files.some(f => f.name === name && f.id === blobId(data));
 
 /** Имя факта этапа k (с нуля): done_1, accepted_1, …; поле решения арбитра — stage_1, … */
+/** Гарантия после сдачи (ADR 0042): удержание с последнего этапа держится ms после его сдачи; недостаток исполнитель
+ * устраняет за fix_ms. Удержание — своя строка, поэтому с гарантией этапов не больше MAX_STAGES - 1. */
+export interface Warranty { ms: number; fix_ms: number }
+
 export const ev = (e: 'done' | 'accepted' | 'stage', k: number) => `${e}_${k + 1}`;
 
 /**
@@ -32,8 +36,9 @@ export const ev = (e: 'done' | 'accepted' | 'stage', k: number) => `${e}_${k + 1
  * либо прежний несданный этап просрочен; сданный этап остановкой не отменяется. Спор замораживает всё невыплаченное,
  * решение арбитра назначает сумму каждому невыплаченному этапу. Выплаченное окончательно.
  */
-export function worksPlan(stages: Stage[]): PlanPublic {
-  if (stages.length < 1 || stages.length > MAX_STAGES) throw new Error(`этапов от 1 до ${MAX_STAGES}`);
+export function worksPlan(stages: Stage[], warranty?: Warranty): PlanPublic {
+  const max = MAX_STAGES - (warranty ? 1 : 0);
+  if (stages.length < 1 || stages.length > max) throw new Error(`этапов от 1 до ${max}`);
   const disputed = { any: [{ fact: 'disputed', by: 'client' }, { fact: 'disputed', by: 'contractor' }] };
   const stopped = { any: [{ fact: 'stop', by: 'client' }, { fact: 'stop', by: 'contractor' }] };
   const done = (k: number) => ({ fact: ev('done', k), by: 'contractor' });
@@ -42,12 +47,27 @@ export function worksPlan(stages: Stage[]): PlanPublic {
   const overdue = (k: number) => ({ any: stages.slice(0, k + 1).map((s, i) => ({ all: [{ deadline: { ms: s.due_ms } }, { not: done(i) }] })) });
   const dropped = (k: number) => ({ all: [{ not: done(k) }, { not: disputed }, { any: [stopped, overdue(k)] }] });
   const ruling = { fact: 'ruling', by: 'arbiter' };
+  // удержание на гарантию: после принятия последнего этапа и срока гарантии без претензии; или претензия, исправлено и
+  // исправление принято (или молчание после исправления). Не исправил к сроку — заказчику. Последний этап не сдан
+  // и работа остановлена или просрочена — тоже заказчику.
+  const L = stages.length - 1;
+  const defect = { fact: 'defect', by: 'client' }, fixed = { fact: 'fixed', by: 'contractor' };
+  const keep = warranty ? {
+    release: { any: [
+      { all: [accepted(L), { after: { fact: ev('done', L), by: 'contractor', ms: warranty.ms } }, { not: defect }, { not: disputed }] },
+      { all: [defect, { any: [{ fact: 'fix_accepted', by: 'client' }, { all: [{ after: { fact: 'fixed', by: 'contractor', ms: stages[L]!.accept_ms } }, { not: disputed }] }] }] },
+    ] },
+    cancel: { any: [dropped(L), { all: [{ after: { fact: 'defect', by: 'client', ms: warranty.fix_ms } }, { not: fixed }, { not: disputed }] }] },
+  } : null;
+  const retention = keep ? [{ to: 'contractor', amount_from: { fact: 'ruling', by: 'arbiter', field: 'retention' }, release: { any: [keep.release, ruling] }, cancel: keep.cancel }] : [];
   return {
     payer: 'client',
     payouts: [
       ...stages.map((_, k) => ({ to: 'contractor', amount_from: { fact: 'ruling', by: 'arbiter', field: ev('stage', k) }, release: { any: [accepted(k), ruling] }, cancel: dropped(k) })),
-      // плата арбитру — из залогов: исполнитель вносит гарантию сразу, заказчик — открывая спор; без спора отменяется
-      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, ...stages.map((_, k) => ({ any: [accepted(k), dropped(k)] }))] } },
+      ...retention,
+      // плата арбитру — из залогов: исполнитель вносит гарантию сразу, заказчик — открывая спор; без спора отменяется,
+      // когда каждый этап (и удержание на гарантию) оплачен или отменён
+      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, ...stages.map((_, k) => ({ any: [accepted(k), dropped(k)] })), ...(keep ? [{ any: [keep.release, keep.cancel] }] : [])] } },
     ],
     refund_all: dropped(0),
     dispute_event: 'disputed',
@@ -61,16 +81,21 @@ export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as J
 /** Цены этапов запечатаны для заказчика и исполнителя (prices). Паспорт исполнителя — с допуском, если работа по допуску. */
 export interface ContractorQuoteTerms {
   trade: Trade; job: string; stages: Stage[]; prices: Json; credential: BundleT;
+  /** Гарантия после сдачи; удержание — в prices.retention. */
+  warranty?: Warranty;
+  /** Доп. смета к начатой работе (ADR 0042): та же пара сторон и тот же арбитр. */
+  change_of?: HashId;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
 }
-export interface PricePart { stages: Money[]; total: Money }
+export interface PricePart { stages: Money[]; total: Money; retention?: Money }
 export interface WorksPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
-/** Цены сходятся: по одной на этап, одна валюта, итог — сумма. */
+/** Цены сходятся: по одной на этап, одна валюта, итог — сумма (с удержанием на гарантию, если есть). */
 export function pricesOk(p: PricePart, stages: Stage[]): boolean {
+  if (p?.retention && !(Number.isSafeInteger(p.retention.amount) && p.retention.amount > 0 && p.retention.currency === p.total.currency)) return false;
   return Array.isArray(p?.stages) && p.stages.length === stages.length && p.stages.every(m => Number.isSafeInteger(m.amount) && m.amount > 0 && m.currency === p.total.currency)
-    && p.stages.reduce((s, m) => s + m.amount, 0) === p.total.amount;
+    && p.stages.reduce((s, m) => s + m.amount, 0) + (p.retention?.amount ?? 0) === p.total.amount;
 }
 
 // ---------- арбитр (обязателен) ----------
@@ -81,14 +106,18 @@ export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees
   const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
   return { pool, pick: pickArbiter(eligible, input.seed) };
 }
-/** Исполнитель проверяет арбитра: котировки всех общих приложены, выбран тот, кого даёт жребий. */
-export function checkWorksArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number {
+/** Исполнитель проверяет арбитра: котировки всех общих приложены, выбран тот, кого даёт жребий (в доп. смете — арбитр основной сделки). */
+export function checkWorksArbiter(offer: Offer, myQuote: Quote, mine: Did[], parentArbiter?: Did): number {
   const t = offer.terms as Record<string, Json>, qt = myQuote.terms as unknown as ContractorQuoteTerms;
   const fees = new Map<Did, number>();
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
     fees.set(q.issuer, arbiterQuoteFee(q));
+  }
+  if (parentArbiter) {
+    if (offer.roles.arbiter !== parentArbiter || !fees.has(parentArbiter)) throw new Error('в доп. смете арбитр — тот же, что в основной сделке, с его котировкой');
+    return fees.get(parentArbiter)!;
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
   if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
