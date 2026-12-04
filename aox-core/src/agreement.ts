@@ -115,6 +115,25 @@ export type AgreementResult =
   | { ok: false; errors: string[] };
 
 /** Проверка соглашения: complete — все стороны, кроме автора, подписали согласие. */
+/** Имя профиля без версии: `lease/v2` → `lease`. */
+export const profileName = (p: string) => p.replace(/\/v\d+$/, '');
+
+/**
+ * Переход заключённой сделки на новую версию профиля (spec 08 §Версии профиля): новое соглашение с
+ * `terms.supersedes` = id прежнего, профиль того же имени другой версии, и все стороны прежнего — стороны нового
+ * (значит, подписали его). Сама прежняя сделка закрывается по своему плану; без согласия всех она живёт по своей версии.
+ */
+export function supersedeErrors(next: Agreement, prev: Agreement): string[] {
+  const e: string[] = [];
+  const t = next.offer.terms as { supersedes?: unknown } | null;
+  if (!t || typeof t !== 'object' || t.supersedes !== offerId(prev.offer)) e.push('terms.supersedes — не id прежнего соглашения');
+  if (profileName(next.offer.profile) !== profileName(prev.offer.profile)) e.push('профиль другого имени: это не новая версия, а другая сделка');
+  else if (next.offer.profile === prev.offer.profile) e.push('та же версия профиля');
+  const now = new Set(partiesOf(next.offer));
+  for (const d of partiesOf(prev.offer)) if (!now.has(d)) e.push(`сторона прежнего соглашения ${d} не подписала новое`);
+  return e;
+}
+
 export function verifyAgreement(a: unknown): AgreementResult {
   const ag = a as Agreement;
   if (typeof a !== 'object' || a === null || !Array.isArray(ag.acceptances)) return { ok: false, errors: ['ожидается { offer, acceptances }'] };

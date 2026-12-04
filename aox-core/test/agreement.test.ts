@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair, seal, unseal, signQuote, verifyQuote, createOffer, acceptOffer, verifyOffer, verifyAgreement, partiesOf, rolesOf, offerId } from '../src/index.ts';
+import { supersedeErrors, type Agreement as Agr } from '../src/agreement.ts';
 
 const buyer = generateKeyPair(), seller = generateKeyPair(), carrier = generateKeyPair(), stranger = generateKeyPair();
 
@@ -68,5 +69,25 @@ describe('соглашение на троих', () => {
     const foreign = signQuote(seller, { to: stranger.did, profile: 'demo/v0', request: {}, terms: {}, ttlMs: 600_000 });
     expect(verifyOffer(createOffer(buyer, { profile: 'demo/v0', roles, terms: {}, quotes: [foreign], ttlMs: 1000 })).ok).toBe(false);
     expect(() => createOffer(stranger, { profile: 'demo/v0', roles, terms: {}, ttlMs: 1000 })).toThrow(/автор/);
+  });
+});
+
+describe('переход на новую версию профиля', () => {
+  const tenant = generateKeyPair(), owner = generateKeyPair(), other = generateKeyPair();
+  const agree = (profile: string, roles: Record<string, string>, terms: unknown, signers: ReturnType<typeof generateKeyPair>[]): Agr => {
+    const offer = createOffer(signers[0]!, { profile, roles: roles as never, terms: terms as never, ttlMs: 60_000 });
+    return { offer, acceptances: signers.slice(1).map(k => acceptOffer(k, offer)) };
+  };
+  const prev = agree('lease/v1', { tenant: tenant.did, owner: owner.did }, { months: 12 }, [tenant, owner]);
+  test('новое соглашение той же сферы, новой версии, со всеми прежними сторонами — переход', () => {
+    const next = agree('lease/v2', { tenant: tenant.did, landlord: owner.did }, { supersedes: offerId(prev.offer), months: 7 }, [owner, tenant]);
+    expect(supersedeErrors(next, prev)).toEqual([]);
+  });
+  test('без одной из сторон, другой сферой, той же версией или без ссылки — нет', () => {
+    const id = offerId(prev.offer);
+    expect(supersedeErrors(agree('lease/v2', { tenant: tenant.did, landlord: other.did }, { supersedes: id }, [other, tenant]), prev).join()).toMatch(/не подписала/);
+    expect(supersedeErrors(agree('rental/v2', { tenant: tenant.did, owner: owner.did }, { supersedes: id }, [owner, tenant]), prev).join()).toMatch(/другого имени/);
+    expect(supersedeErrors(agree('lease/v1', { tenant: tenant.did, owner: owner.did }, { supersedes: id }, [owner, tenant]), prev).join()).toMatch(/та же версия/);
+    expect(supersedeErrors(agree('lease/v2', { tenant: tenant.did, owner: owner.did }, {}, [owner, tenant]), prev).join()).toMatch(/supersedes/);
   });
 });
