@@ -12,6 +12,9 @@ import { buy, fundPurchase, disputeDeposit } from '../../aox-agent/examples/comm
 import { openPart } from '../../aox-node/examples/commerce.ts';
 import { handOut, acceptReturnAtCounter } from '../../aox-node/examples/shop/shop-service.ts';
 import { cancelOrder, askReturn, startReturn, handBack } from '../../aox-agent/examples/commerce/returns.ts';
+import { issueInvoice, shipAbroad } from '../../aox-node/examples/shop/export.ts';
+import { Customs } from '../../aox-node/examples/customs/customs-service.ts';
+import { fetchInvoice, clearCustoms, showRelease } from '../../aox-agent/examples/commerce/customs.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -785,6 +788,63 @@ describe('8б. отмена и возврат', () => {
 });
 
 // последним: отзыв аккредитации убирает арбитра из всех следующих сделок
+describe('8в. таможня', () => {
+  let th: Customs, thUrl: string, cn: Customs, cnUrl: string;
+  const tariff = { currency: CUR, de_minimis: 0, rates: { '3209': 1_000 }, default_bp: 2_000 };
+  beforeAll(async () => {
+    const o1 = await w.org('Thai Customs', { legal_name: 'Thai Customs Department', customs: 'TH' }, n => { th = new Customs(n, { country: 'TH', tariff, term_ms: 15_000, chains: [w.chain.did], view: () => w.trustView() }); return { behavior: th.behavior(), extra: th.handlers() }; });
+    const o2 = await w.org('China Customs', { legal_name: 'General Administration of Customs', customs: 'CN' }, n => { cn = new Customs(n, { country: 'CN', tariff: { ...tariff, de_minimis: 1_000_000_000 }, term_ms: 15_000, chains: [w.chain.did], view: () => w.trustView() }); return { behavior: cn.behavior(), extra: cn.handlers() }; });
+    thUrl = o1.url; cnUrl = o2.url;
+    w.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);           // паспорт таможни проверяется по журналу аккредитора
+    policy.handover_ms = 60_000;                                         // за границу срок передачи длиннее: в него входит растаможка
+  });
+  afterAll(() => { policy.handover_ms = 8_000; });
+  const shopAt = () => ({ did: w.shop.node.did, url: w.shop.url });
+  /** Покупка за границу: оплачено, магазин выписал счёт (коды HS и стоимость из своей учётной системы). */
+  async function abroad(qty: number) {
+    await quiet();
+    const r = await doBuy(q('paint-large'), qty);
+    const id = r.agreementId as HashId;
+    const goods = (r.summary.goods_max_total as Money).amount;
+    issueInvoice(w.shop.node, id, { origin: 'RU', currency: CUR, items: [{ code: 'paint-large', hs: '3209.10', qty, value: goods }] });
+    return { id, goods };
+  }
+
+  test('пошлина по тарифу: агент сам посчитал, уплатил таможне, показал выпуск — только тогда магазин отправил', async () => {
+    const { id, goods } = await abroad(2);
+    expect((await shipAbroad(w.shop.node, id)).ok).toBe(false);                 // без выпуска через границу не отправляют
+    const c0 = th.node.party!.wallet.balance(CUR), m0 = me().wallet.balance(CUR);
+    const inv = await fetchInvoice(w.agent, shopAt(), id);
+    const { release, duty } = await clearCustoms(w.agent, { did: th.did, url: thUrl }, inv, { country: 'TH', chain: w.chain });
+    expect(duty).toBe(Math.round(goods * 0.1));
+    expect(release.document.type).toBe('customs.release');
+    await balanceIs(th.node.party!, c0 + duty);
+    await balanceIs(me(), m0 - duty);
+    expect((await showRelease(w.agent, shopAt(), id, release)).ok).toBe(true);
+    const closed = closedEv(shop(), id);
+    expect((await shipAbroad(w.shop.node, id)).ok).toBe(true);
+    const buyerSees = when(me(), isFact(id, 'delivered'));
+    await w.carrier.node.fact(id, 'delivered');
+    await buyerSees;
+    await w.agent.deals.fact(id, 'received');
+    await closed;
+  });
+
+  test('посылка до беспошлинного порога — выпуск сразу, без оплаты; выпуск таможни страны, куда магазин не возит, — отказ', async () => {
+    const { id } = await abroad(1);
+    const inv = await fetchInvoice(w.agent, shopAt(), id);
+    const m0 = me().wallet.balance(CUR);
+    const { release, duty } = await clearCustoms(w.agent, { did: cn.did, url: cnUrl }, inv, { country: 'CN', chain: w.chain });
+    expect(duty).toBe(0);
+    expect(me().wallet.balance(CUR)).toBe(m0);
+    await expect(showRelease(w.agent, shopAt(), id, release)).rejects.toThrow('в CN мы не отправляем');
+    await expect(clearCustoms(w.agent, { did: th.did, url: thUrl }, inv, { country: 'CN', chain: w.chain })).rejects.toThrow('не таможня страны назначения');
+    const c = closedEv(me(), id);
+    await cancelOrder(w.agent, id);
+    await c;
+  });
+});
+
 describe('7. отзыв аккредитации арбитра', () => {
   test('за предвзятость: арбитр сразу выпадает у всех, депозит в сети изымается в пользу аккредитора', async () => {
     const arb = w.arbiters[0]!;

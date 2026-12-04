@@ -18,6 +18,7 @@ import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
 import { Auditor } from '../../aox-auditor/src/index.ts';
 import { publishCatalog, type ShopFile } from '../../aox-node/examples/shop/publish-catalog.ts';
 import { shopBehavior } from '../../aox-node/examples/shop/shop-service.ts';
+import { exportHandlers } from '../../aox-node/examples/shop/export.ts';
 import { carrierBehavior, publishCard, type CarrierFile } from '../../aox-node/examples/carrier/carrier-service.ts';
 import { followAccreditedArbiters, type PlanPolicy } from '../../aox-node/examples/commerce.ts';
 import type { ArbiterChoice } from '../../aox-agent/examples/commerce/buy.ts';
@@ -93,6 +94,8 @@ export interface World {
   org(name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<Org>;
   /** Органы аудита: суд (выдаёт ордера), налоговая, центральный банк. Пусто — сеть без аудита. */
   auditors: { a: Auditor; url: string }[];
+  /** Картина доверия с верификаторами (паспорта организаций, например таможни). */
+  trustView(): import('../../aox-core/src/index.ts').TrustView;
   stop(): void;
 }
 
@@ -212,7 +215,9 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
   // первый магазин отдаёт и доставкой, и самовывозом; правила арбитров — общие с прототипа (тесты переключают require_arbiter)
   const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 } });
-  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, shopOpts) }));
+  // продаёт и за границу (ADR 0048): отправляет в Таиланд и Казахстан только с выпуском таможни
+  const trustFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await trustFeed.start(); feeds.push(trustFeed);
+  const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, shopOpts), extra: exportHandlers(n, { origin: 'RU', ship_to: ['TH', 'KZ'], view: () => trustFeed.view }) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
   for (const x of indexers) { await shop.node.fetchSchemas(x.ix.did, x.url); await shop.node.register(x.ix.did, shopData.disclose); }
@@ -261,7 +266,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   return {
     dir: o.dir, auditors: auditors.map((a, i) => ({ a, url: auditUrls[i]! })), accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, trustedChains, issuer, mint, issue,
     openBal: (did: Did) => chainNode.state.balances[did]?.[CUR] ?? 0,
-    indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
+    trustView: () => trustFeed.view, indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
     insurer: { i: insurer, url: url(insS) },
     setShopInsurance: on => { (shopArbiterPolicy as { insurance?: InsuranceChoice | null }).insurance = on ? insuranceChoice : null; },
     onTrustChange: fn => { const offs = feeds.map(f => f.onChange(fn)); return () => offs.forEach(o => o()); },
