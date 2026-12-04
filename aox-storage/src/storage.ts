@@ -6,9 +6,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, serveParticipant, replyTo, AoxError, subscribeLog, verifyChain, toB64u, isDid,
-  blobId, signStorageReceipt, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH,
+  blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH,
   MT_STORAGE_PUT, MT_STORAGE_UPLOAD, BLOB_PATH, MAX_BLOB_BYTES,
-  type KeyPair, type Did, type Json, type HashId, type LogHead, type LogSubscription, type MessageHandler, type StreamHandler,
+  type KeyPair, type Did, type Json, type HashId, type LogHead, type LogSubscription, type MessageHandler, type StreamHandler, type SealedCopy,
 } from 'aox-core';
 
 export interface StorageConfig {
@@ -23,18 +23,18 @@ interface MirrorState { url: string; owner: Did; head: LogHead | null; until: st
 
 export class Storage {
   private subs = new Map<Did, LogSubscription>();
-  private readers = new Map<Did, Set<(entries: unknown[], head: LogHead | null) => void>>();
+  private readers = new Map<Did, Set<(entries: unknown[], head: LogHead | null, sealed?: SealedCopy[]) => void>>();
   private constructor(readonly dir: string, readonly keys: KeyPair, private cfg: StorageConfig) {}
   get did() { return this.keys.did; }
 
-  static paths(dir: string) { return { keys: join(dir, 'keys.json'), config: join(dir, 'config.json'), blobs: join(dir, 'blobs'), mirrors: join(dir, 'mirrors'), state: join(dir, 'mirrors.json'), usage: join(dir, 'usage.json') }; }
+  static paths(dir: string) { return { keys: join(dir, 'keys.json'), config: join(dir, 'config.json'), blobs: join(dir, 'blobs'), mirrors: join(dir, 'mirrors'), sealed: join(dir, 'sealed'), state: join(dir, 'mirrors.json'), usage: join(dir, 'usage.json') }; }
   static init(dir: string, cfg: Partial<StorageConfig> = {}): Storage {
     const p = Storage.paths(dir);
     mkdirSync(dir, { recursive: true });
     const keys = existsSync(p.keys) ? loadKeyFile(p.keys) : createKeyFile(p.keys);
     const full: StorageConfig = { owners: 'any', term_ms: 30 * 86_400_000, quota_bytes: 1 << 30, ...cfg };
     writeFileSync(p.config, JSON.stringify(full, null, 2) + '\n');
-    mkdirSync(p.blobs, { recursive: true }); mkdirSync(p.mirrors, { recursive: true });
+    mkdirSync(p.blobs, { recursive: true }); mkdirSync(p.mirrors, { recursive: true }); mkdirSync(p.sealed, { recursive: true });
     return new Storage(dir, keys, full);
   }
   static open(dir: string): Storage {
@@ -85,6 +85,42 @@ export class Storage {
   /** Цепочка журнала автора, как её получило зеркало: записи и заглушки закрытых записей. */
   entries(author: Did): unknown[] { const f = this.mirrorFile(author); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []; }
 
+  private sealedFile(author: Did) { mkdirSync(Storage.paths(this.dir).sealed, { recursive: true }); return join(Storage.paths(this.dir).sealed, author.replace(/[^A-Za-z0-9]/g, '_') + '.jsonl'); }
+  /** Запечатанные копии закрытых записей автора: содержимого и адресатов зеркало не знает. */
+  sealedCopies(author: Did, from = 0, to = Infinity): SealedCopy[] {
+    const f = this.sealedFile(author);
+    return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SealedCopy).filter(c => c.seq >= from && c.seq < to) : [];
+  }
+
+  /**
+   * Принять копии от автора: только к его зеркалу, одна на место цепочки; если заглушка уже есть — id должен совпасть.
+   * Квота — та же, что у файлов.
+   */
+  private storeSealed(author: Did, raw: unknown): number {
+    if (!Array.isArray(raw) || raw.length > MAX_SEALED_PER_MESSAGE) throw new AoxError('bad_request', `copies: до ${MAX_SEALED_PER_MESSAGE} копий { seq, id, sealed }`);
+    const have = new Set(this.sealedCopies(author).map(c => c.seq));
+    const stubs = new Map(this.entries(author).map(e => [(e as { seq: number }).seq, e] as const));
+    const fresh: SealedCopy[] = [];
+    for (const c of raw) {
+      if (!isSealedCopy(c)) throw new AoxError('bad_request', 'копия — { seq, id, sealed }');
+      const e = stubs.get(c.seq);
+      if (e && (!isRedacted(e) || e.id !== c.id)) throw new AoxError('bad_request', `на месте ${c.seq} другая запись`);
+      if (have.has(c.seq)) continue;
+      have.add(c.seq);
+      fresh.push({ seq: c.seq, id: c.id, sealed: c.sealed });
+    }
+    if (!fresh.length) return 0;
+    const lines = fresh.map(c => JSON.stringify(c)).join('\n') + '\n';
+    const used = this.usage();
+    if ((used[author] ?? 0) + lines.length > this.cfg.quota_bytes) throw new AoxError('forbidden', 'квота владельца исчерпана');
+    appendFileSync(this.sealedFile(author), lines);
+    used[author] = (used[author] ?? 0) + lines.length;
+    writeFileSync(Storage.paths(this.dir).usage, JSON.stringify(used));
+    const head = this.state()[author]?.head ?? null;
+    for (const fn of this.readers.get(author) ?? []) fn([], head, fresh);
+    return fresh.length;
+  }
+
   /** Подписаться на журнал автора по его адресу: история от известной головы, дальше — по событию. */
   private follow(author: Did, url: string) {
     this.subs.get(author)?.close();
@@ -131,6 +167,12 @@ export class Storage {
         const head = this.state()[env.from]?.head ?? null;
         return replyTo(this.keys, env, { type: MT_STORAGE_MIRRORING, body: signStorageReceipt(this.keys, { owner: env.from, author: env.from, head, until: s[env.from]!.until, at: new Date().toISOString() }) as unknown as Json });
       },
+      // автор: запечатанные копии своих закрытых записей — адресаты прочтут их, когда автор не на связи
+      [MT_STORAGE_SEALED]: async env => {
+        if (!this.state()[env.from]) throw new AoxError('forbidden', 'сначала storage.mirror: зеркала этого журнала здесь нет');
+        const stored = this.storeSealed(env.from, (env.body as { copies?: unknown } | null)?.copies);
+        return replyTo(this.keys, env, { type: MT_STORAGE_SEALED_STORED, body: { stored } });
+      },
       // читатель: страница журнала автора из зеркала
       [MT_STORAGE_LOG_GET]: async env => {
         const b = (env.body ?? {}) as { author?: unknown; from_seq?: unknown; limit?: unknown };
@@ -140,7 +182,8 @@ export class Storage {
         const from = Number.isSafeInteger(b.from_seq) && (b.from_seq as number) >= 0 ? b.from_seq as number : 0;
         const limit = Math.min(Number.isSafeInteger(b.limit) && (b.limit as number) > 0 ? b.limit as number : 100, 200);
         const page = all.filter(e => { const s = (e as { seq: number }).seq; return s >= from && s < from + limit; });
-        return replyTo(this.keys, env, { type: MT_STORAGE_LOG_RECORDS, body: { author: b.author, head: (this.state()[b.author]?.head ?? null) as unknown as Json, records: page as Json } });
+        return replyTo(this.keys, env, { type: MT_STORAGE_LOG_RECORDS, body: { author: b.author, head: (this.state()[b.author]?.head ?? null) as unknown as Json, records: page as Json,
+          sealed: this.sealedCopies(b.author, from, from + limit) as unknown as Json } });
       },
     };
   }
@@ -153,8 +196,9 @@ export class Storage {
         if (!isDid(b.author) || !this.state()[b.author]) { send('aox.error', { code: 'not_found', message: 'журнала этого автора здесь нет' }); return; }
         const author = b.author;
         const from = Number.isSafeInteger(b.from_seq) ? b.from_seq as number : 0;
-        send(MT_STORAGE_LOG_PUSH, { author, records: this.entries(author).filter(e => (e as { seq: number }).seq >= from) as Json, head: (this.state()[author]?.head ?? null) as unknown as Json });
-        const fn = (entries: unknown[], head: LogHead | null) => send(MT_STORAGE_LOG_PUSH, { author, records: entries as Json, head: head as unknown as Json });
+        send(MT_STORAGE_LOG_PUSH, { author, records: this.entries(author).filter(e => (e as { seq: number }).seq >= from) as Json, head: (this.state()[author]?.head ?? null) as unknown as Json,
+          sealed: this.sealedCopies(author, from) as unknown as Json });
+        const fn = (entries: unknown[], head: LogHead | null, sealed?: SealedCopy[]) => send(MT_STORAGE_LOG_PUSH, { author, records: entries as Json, head: head as unknown as Json, ...(sealed ? { sealed: sealed as unknown as Json } : {}) });
         let set = this.readers.get(author); if (!set) this.readers.set(author, set = new Set());
         set.add(fn);
         return () => { set!.delete(fn); };

@@ -3,7 +3,7 @@ import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateKeyPair, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
-  putBlob, getBlob, blobId, checkStorage, RT_STORAGE, mirrorsOf, type SignedRecord } from 'aox-core';
+  putBlob, getBlob, blobId, checkStorage, RT_STORAGE, mirrorsOf, mirrorClosedRecords, request, createEnvelope, seal, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, type SignedRecord } from 'aox-core';
 import { Storage } from '../src/index.ts';
 
 const dir = new URL('../.test-data/', import.meta.url).pathname;
@@ -70,6 +70,41 @@ describe('зеркало журнала', () => {
 
   test('без договора зеркало не заводится', async () => {
     await expect(askMirror(ch, stranger, st.did, authorUrl)).rejects.toThrow(/договора/);
+  });
+});
+
+describe('закрытые записи у зеркала', () => {
+  test('адресат читает закрытую запись из зеркала, пока автор не на связи; зеркало не знает ни содержимого, ни адресата', async () => {
+    // автор снова на связи (предыдущий тест): копии уже сделанных закрытых записей — сразу, новых — в момент записи
+    const sync = mirrorClosedRecords(log, author, () => [{ did: st.did, channel: ch }]);
+    await sync.ready;
+    // адресат подписан на зеркало: новая закрытая запись приходит ему открытой (заглушка, затем копия)
+    const got: SignedRecord[] = [];
+    let wake!: () => void; const arrived = new Promise<void>(res => { wake = res; });
+    const sub = subscribeMirroredLog(stUrl, stranger, st.did, author.did, { onRecords: rs => { got.push(...rs); if (got.some(x => (x.body as { text?: string }).text === 'вторая')) wake(); } });
+    await sub.ready;
+    await log.append({ type: 'demo.note', body: { text: 'вторая' }, visibility: { to: [stranger.did] } });
+    await arrived;
+    sub.close();
+    sync.stop();
+    expect(got.filter(x => x.type === 'demo.note').map(x => (x.body as { text: string }).text)).toEqual(['секретная заметка', 'вторая']);
+    // автор ушёл со связи: адресат — из зеркала, посторонний — только заглушки
+    authorSrv.stop(true);
+    const mine = await fetchLogAny(stranger, author.did, { author: new HttpChannel(authorUrl), mirrors: [{ did: st.did, channel: ch }] });
+    expect(mine.from).toBe(st.did);
+    expect(mine.records.filter(x => x.type === 'demo.note')).toHaveLength(2);
+    const other = await fetchMirroredLog(ch, reader, st.did, author.did);
+    expect(other.records.some(x => x.type === 'demo.note')).toBe(false);
+    const files = readdirSync(join(dir, 'st', 'sealed')).map(f => readFileSync(join(dir, 'st', 'sealed', f), 'utf8')).join('');
+    expect(files).not.toContain('секретная');
+    expect(files).not.toContain(stranger.did);                                   // адресаты скрыты
+  });
+
+  test('подсунуть запись под чужое место нельзя: зеркало не примет, читатель не поверит', async () => {
+    const pub = (await log.list()).find(x => x.visibility === 'public')!;
+    const fake = { seq: pub.seq, id: 'x'.repeat(10), sealed: await seal({ any: 1 }, [stranger.did], { hideRecipients: true }) };
+    await expect(request(ch, author, createEnvelope(author, { to: st.did, type: MT_STORAGE_SEALED, body: { copies: [fake] } }), MT_STORAGE_SEALED_STORED)).rejects.toThrow(/другая запись/);
+    await expect(request(ch, stranger, createEnvelope(stranger, { to: st.did, type: MT_STORAGE_SEALED, body: { copies: [] } }), MT_STORAGE_SEALED_STORED)).rejects.toThrow(/storage.mirror/);
   });
 });
 
