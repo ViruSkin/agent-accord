@@ -148,9 +148,9 @@ export class Agent {
     return holder === this.did ? this.keys : this.keyFor(holder);
   }
   /** Код владения для предъявления по сети (for — кому): свежая подпись нашего ключа, которым держим документ. */
-  holderCode(id: string, forDid?: Did): string {
+  holderCode(id: string, forDid?: Did, challenge?: string): string {
     const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
-    return holderProofToQr(signHolderProof(this.holdingKeys(id), h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document), new Date(), forDid));
+    return holderProofToQr(signHolderProof(this.holdingKeys(id), h.document.transfers > 0 ? holdingTag(h.document) : documentDigest(h.document), new Date(), forDid, challenge));
   }
   /** Документы, по которым устройство человека может пройти на входе по ближнему каналу (ADR 0027). */
   entryTickets(): EntryTicket[] {
