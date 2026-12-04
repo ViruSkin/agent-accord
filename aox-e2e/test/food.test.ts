@@ -8,7 +8,7 @@ import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Kitchen } from '../../aox-node/examples/food/kitchen-service.ts';
 import type { Courier } from '../../aox-node/examples/food/courier-service.ts';
-import { quoteKitchen, quoteCourier, orderFood, isCommitted, bags, signBag, type CheckedKitchen } from '../../aox-agent/examples/food/order.ts';
+import { quoteKitchen, quoteCourier, orderFood, isCommitted, bags, signBag, lateFeeLocked, tipCourier, type CheckedKitchen } from '../../aox-agent/examples/food/order.ts';
 import { startFoodWorld, CUR, type FoodWorld } from '../src/food-world.ts';
 
 const timing = { accept_ms: 6_000, ready_ms: 18_000, deliver_ms: 30_000 };
@@ -136,5 +136,65 @@ describe('3. после подтверждения', () => {
     await balanceIs(sushiBar.node.party!, s0);
     await balanceIs(niran.node.party!, c0 + 80_00);
     await balanceIs(me.party!, b0 - 240_00 - 80_00);
+  });
+});
+
+describe('4. скидка за опоздание и чаевые', () => {
+  let fast: Courier;
+  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+  const promised = { ...timing, promise_ms: 23_000 };
+  beforeAll(async () => {
+    fast = await w.addCourier('Kata Express', { location: here, base: { amount: 50_00, currency: CUR }, per_pickup: { amount: 20_00, currency: CUR }, ride_ms: 5_000, late_fee: { amount: 30_00, currency: CUR } });
+  });
+  /** Заказ у тайской кухни с обещанным сроком; курьер внёс залог скидки и подтвердил; пакет забран. */
+  async function promisedOrder() {
+    await quiet(); await fast.node.party!.idle();
+    const k = await quoteKitchen(me, hit(thai), padThai);
+    const c = await quoteCourier(me, hit(fast), 1);
+    expect(c.late_fee?.amount).toBe(30_00);
+    const id = await orderFood(me, [k], c, { chain: w.chain, timing: promised, drop });
+    await committedAt(id);
+    expect(lateFeeLocked(me, id, c)).toBe(true);                       // залог курьера внесён до его подтверждения
+    thai.ready(id);
+    expect((await fast.pickUp(id, 0)).ok).toBe(true);
+    return { id, price: k.price.total.amount + c.price.amount, courier: c.price.amount };
+  }
+  async function give(id: HashId) {
+    const bag = (await bags(me, id))[0]!;
+    const [door, phone] = proximityPair();
+    const [r, t] = await Promise.all([fast.deliver(id, 0, door), signBag(me, id, 0, bag, padThai, phone)]);
+    expect(t).not.toBeNull();
+    expect(r.ok).toBe(true);
+  }
+
+  test('курьер не довёз к обещанному сроку — покупателю скидка из залога курьера, еду всё равно довезли', async () => {
+    const b0 = bal(me.party!), c0 = bal(fast.node.party!);
+    const { id, price, courier } = await promisedOrder();
+    const late = when(me.party!, e => e.escrow === id && e.kind === 'released' && (e.change as { index?: number }).index === 2);
+    await late;                                                          // срок обещания — разовый триггер сети
+    const c = closed(me.party!, id);
+    await give(id);
+    await c;
+    await balanceIs(me.party!, b0 - price + 30_00);
+    await balanceIs(fast.node.party!, c0 + courier - 30_00);
+  });
+
+  test('вовремя — залог вернулся курьеру; покупатель оставил чаевые, курьер знает, за какой заказ', async () => {
+    const b0 = bal(me.party!), c0 = bal(fast.node.party!);
+    const { id, price, courier } = await promisedOrder();
+    const c = closed(me.party!, id);
+    await give(id);
+    await c;
+    await tipCourier(me, id, { amount: 25_00, currency: CUR });
+    expect(fast.tips(id)).toEqual([{ amount: 25_00, currency: CUR }]);
+    await balanceIs(me.party!, b0 - price - 25_00);
+    await balanceIs(fast.node.party!, c0 + courier + 25_00);
+    void sleep;
+  });
+
+  test('курьер без скидки за опоздание — агент не обещает срок от его имени', async () => {
+    const k = await quoteKitchen(me, hit(thai), padThai);
+    const c = await quoteCourier(me, hit(niran), 1);
+    await expect(orderFood(me, [k], c, { chain: w.chain, timing: promised, drop })).rejects.toThrow('скидки');
   });
 });

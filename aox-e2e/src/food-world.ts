@@ -28,7 +28,7 @@ export interface FoodWorld {
   indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addKitchen(name: string, o: { cuisine: Cuisine; license: boolean; location: Geo; menu: Dish[]; cook_ms: number }): Promise<Kitchen>;
-  addCourier(name: string, o: { location: Geo; base: Money; per_pickup: Money; ride_ms: number }): Promise<Courier>;
+  addCourier(name: string, o: { location: Geo; base: Money; per_pickup: Money; ride_ms: number; late_fee?: Money }): Promise<Courier>;
   addBuyer(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -90,12 +90,14 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number: `courier-${name}` } }, 'person');
       await node.awaitCredential();
-      const cr = new Courier(node, { chains: [chain.did], location: c.location, radius_m: 10_000, base: c.base, per_pickup: c.per_pickup, ride_ms: c.ride_ms });
+      const cr = new Courier(node, { chains: [chain.did], location: c.location, radius_m: 10_000, base: c.base, per_pickup: c.per_pickup, ride_ms: c.ride_ms, ...(c.late_fee ? { late_fee: c.late_fee } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: cr.behavior(), extra: cr.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
       await node.fetchSchemas(ix.did, url(is));
       await publishCourier(cr, ix.did, name);
+      // залог скидки за опоздание — из своих денег курьера
+      if (c.late_fee) { await mint(node.payTo(), 1_000_00); await node.party!.wallet.waitBalance(CUR, 1_000_00); }
       await node.register(ix.did, ['human']);
       return cr;
     },
