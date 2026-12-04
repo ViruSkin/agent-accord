@@ -10,6 +10,7 @@ import {
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { appendLeaf, merklePath, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
+import { equivocationOf, type Equivocation } from './equivocation.ts';
 
 export interface Limit { burst: number; per_min: number }
 
@@ -136,6 +137,8 @@ export interface State {
   redemptions: Record<string, { holder: Did | null; claim: string | null; issuer: Did; currency: string; amount: number; at: number; paid_at: number | null }>;
   escrows: Record<string, Escrow>;
   stakes: Record<string, Stake>;
+  /** Доказанные двойные голоса валидаторов: «валидатор:высота:раунд:шаг» → когда и кто доказал (spec 12 §Двойной голос). */
+  equivocations?: Record<string, { validator: Did; height: number; round: number; kind: string; at: number; by: Did; slashed: number }>;
   /** Закрытые кошельки: дерево записей (хранится только край), известные корни, метки траты. */
   pescrows: Record<string, PEscrow>;
   /** Список участников с паспортом для анонимного лимита: дерево листов H(H(secret), quota). */
@@ -177,7 +180,7 @@ export function genesisState(g: Genesis): State {
   const accreditations: State['accreditations'] = {};
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
   return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
-    accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, pescrows: {},
+    accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, equivocations: {}, pescrows: {},
     members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true } }, enrolled: {}, rate: {}, uses: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
 }
@@ -506,6 +509,8 @@ export class Machine {
       case 'stake.lock': {
         const c = cur(b.currency), amount = posInt(b.amount, 'amount');
         if (!isDid(b.beneficiary)) fail('bad_request', 'beneficiary: did');
+        // депозит валидатора — в пользу аккредитора сети: иначе изъятие вернуло бы деньги самому валидатору
+        if (b.purpose === 'validator' && !this.s.accreditors.includes(b.beneficiary as Did)) fail('bad_request', 'депозит валидатора — в пользу аккредитора сети');
         this.move(from, null, amount, c);
         this.s.stakes[id] = { id, party: from, beneficiary: b.beneficiary as Did, amount, currency: c, purpose: String(b.purpose ?? ''), at: this.time, state: 'locked' };
         this.emit({ kind: 'stake', id, state: 'locked', to: [from, b.beneficiary as Did] });
@@ -520,6 +525,30 @@ export class Machine {
         st!.state = b.action === 'release' ? 'released' : 'slashed';
         this.move(null, b.action === 'release' ? st!.party : st!.beneficiary, st!.amount, st!.currency);
         this.emit({ kind: 'stake', id: st!.id, state: st!.state, to: [st!.party, st!.beneficiary] });
+        return;
+      }
+      // ----- двойной голос валидатора -----
+      case 'validator.equivocation': {
+        const r = equivocationOf(b.votes, this.s.chain);
+        if (!r.ok) fail('bad_request', r.error);
+        const e = (r as { e: Equivocation }).e, v = e.validator as Did;
+        const book = this.s.equivocations ??= {};
+        if (book[e.key]) fail('conflict', 'этот двойной голос уже доказан');
+        let slashed = 0, role = false;
+        const acc = this.s.accreditations[v];
+        if (acc?.roles.includes('validator')) {
+          role = true;
+          acc.roles = acc.roles.filter(x => x !== 'validator');
+          if (!acc.roles.length) delete this.s.accreditations[v];
+        }
+        for (const st of Object.values(this.s.stakes)) {
+          if (st.party !== v || st.purpose !== 'validator' || st.state !== 'locked') continue;
+          st.state = 'slashed'; slashed += st.amount;
+          this.move(null, st.beneficiary, st.amount, st.currency);
+          this.emit({ kind: 'stake', id: st.id, state: 'slashed', to: [st.party, st.beneficiary] });
+        }
+        if (!role && !slashed) fail('not_found', 'не валидатор и без депозита валидатора');
+        book[e.key] = { validator: v, height: e.height, round: e.round, kind: e.kind, at: this.time, by: from, slashed };
         return;
       }
       case 'shield.escrow.open': return this.audited(tx, id, () => this.openP(tx, id));

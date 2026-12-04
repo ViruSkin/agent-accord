@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'aox-core';
-import { genesisState, Machine, nextDeadline, signTx, type State, type TxType } from '../src/index.ts';
+import { genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
 import { world, passport } from './helpers.ts';
 
 const T0 = Date.parse('2026-11-24T10:00:00Z');
@@ -125,5 +125,29 @@ describe('эскроу по часам сети', () => {
     expect(bal(shop)).toBe(1_500_00);
     expect(bal(courier)).toBe(80_00);
     expect(m2.events.filter(e => e.kind === 'escrow').map(e => (e as { change: { kind: string } }).change.kind)).toEqual(['payout', 'payout', 'closed']);
+  });
+});
+
+describe('двойной голос валидатора', () => {
+  test('доказательство от кого угодно: роль снята, депозит — аккредитору; подделка и повтор не проходят', () => {
+    const v = W.nodes[1]!, witness = generateKeyPair();
+    expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: now + 1e9 }).ok).toBe(true);
+    expect(run(W.issuerA, 'issue', { to: v.did, currency: 'THB', amount: 300_000_00 }).ok).toBe(true);
+    expect(run(v, 'stake.lock', { currency: 'THB', amount: 100_000_00, beneficiary: v.did, purpose: 'validator' }).code).toBe('bad_request');   // себе — нельзя
+    expect(run(v, 'stake.lock', { currency: 'THB', amount: 200_000_00, beneficiary: W.accreditor.did, purpose: 'validator' }, 60_000).ok).toBe(true);
+    const vote = (block: string | null, kind: 'prevote' | 'precommit' = 'precommit', chain = W.g.chain) => signVote(v, { chain, kind, height: 7, round: 0, block: block as never });
+    const A = 'sha256:' + 'aa'.repeat(32), B = 'sha256:' + 'bb'.repeat(32);
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(A)] }).code).toBe('bad_request');                    // один блок
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(B, 'prevote')] }, 60_000).code).toBe('bad_request');      // разные шаги
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A, 'precommit', 'другая'), vote(B, 'precommit', 'другая')] }, 60_000).code).toBe('bad_request');
+    const forged = { ...vote(B), block: 'sha256:' + 'cc'.repeat(32) };
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A), forged] }, 60_000).code).toBe('bad_request');               // подпись
+    expect(validatorsOf(s)).toContain(v.did);
+    const before = bal(W.accreditor);
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(null)] }, 60_000).ok).toBe(true);
+    expect(validatorsOf(s)).not.toContain(v.did);
+    expect(bal(W.accreditor)).toBe(before + 200_000_00);
+    expect(Object.values(s.stakes).find(x => x.party === v.did)!.state).toBe('slashed');
+    expect(run(witness, 'validator.equivocation', { votes: [vote(B), vote(A)] }, 60_000).code).toBe('conflict');
   });
 });

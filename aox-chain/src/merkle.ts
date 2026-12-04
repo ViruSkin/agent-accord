@@ -18,7 +18,7 @@ const bit = (p: Uint8Array, i: number) => (p[i >> 3]! >> (7 - (i & 7))) & 1;
 
 /** Поля состояния, которые раскладываются на листья. Новое поле без правила — ошибка: корень не должен его пропустить. */
 const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 'params', 'accreditors', 'accreditations', 'passports', 'revoked', 'buckets',
-  'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'pool'];
+  'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'equivocations', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'pool'];
 
 /** Листья состояния (spec 12 §Корень состояния, таблица). last в корень не входит: это id блока, который корень и содержит. */
 export function stateLeaves(s: State): StateLeaf[] {
@@ -40,6 +40,7 @@ export function stateLeaves(s: State): StateLeaf[] {
   map1('redemption', s.redemptions);
   map1('escrow', s.escrows);
   map1('stake', s.stakes);
+  map1('equivocation', s.equivocations);
   map1('pescrow', s.pescrows);
   map1('audit_copy', s.audits);
   s.members.leaves.forEach((leaf, i) => put(['member', i], leaf));

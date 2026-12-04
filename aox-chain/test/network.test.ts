@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, type EscrowPlan } from 'aox-core';
-import { ChainNode, ChainClient, stateHash, provenState, validatorsOf, type Peer } from '../src/index.ts';
+import { ChainNode, ChainClient, stateHash, provenState, validatorsOf, signVote, type Peer } from '../src/index.ts';
 import { world } from './helpers.ts';
 
 const dir = new URL('../.test-data/net/', import.meta.url).pathname;
@@ -124,4 +124,25 @@ describe('сеть из четырёх узлов', () => {
     const total = people.reduce((t, p) => t + (nodes[2]!.state.balances[p.did]?.THB ?? 0), 0);
     expect(total).toBe(6 * 1_000_00);
   }, 15_000);
+
+  test('валидатор проголосовал дважды — узлы сами шлют доказательство: роль снята, депозит изъят, сеть идёт дальше', async () => {
+    const bad = W.nodes[3]!;
+    const issuer = await connect(W.issuerA, 2), b = await connect(bad, 3);
+    await issuer.must('issue', { to: bad.did, currency: 'THB', amount: 50_000_00 });
+    await b.must('stake.lock', { currency: 'THB', amount: 50_000_00, beneficiary: W.accreditor.did, purpose: 'validator' });
+    await Promise.all(nodes.map(n => reach(n, nodes[3]!.height)));
+    // два голоса за разные блоки на текущей высоте — узлу 0 (как будто пришли по сети)
+    const h = nodes[0]!.height + 1;
+    const out = validatorsOf(nodes[0]!.state).includes(bad.did) ? new Promise<void>(r => { const off = nodes[0]!.onBlock(() => { if (!validatorsOf(nodes[0]!.state).includes(bad.did)) { off(); r(); } }); }) : Promise.resolve();
+    for (const block of ['sha256:' + '11'.repeat(32), 'sha256:' + '22'.repeat(32)])
+      (nodes[0] as unknown as { consensus: { receive(m: unknown): void } }).consensus.receive({ t: 'vote', v: signVote(bad, { chain: W.g.chain, kind: 'prevote', height: h, round: 0, block: block as never }) });
+    await out;
+    const st = nodes[0]!.state;
+    expect(Object.values(st.stakes).find(x => x.party === bad.did && x.purpose === 'validator')!.state).toBe('slashed');
+    expect(Object.values(st.equivocations ?? {}).map(e => e.validator)).toEqual([bad.did]);
+    // сеть из трёх оставшихся решает дальше
+    const r = await issuer.must('issue', { to: generateKeyPair().did, currency: 'THB', amount: 1_00 });
+    await Promise.all(nodes.slice(0, 3).map(n => reach(n, r.height)));
+    expect(new Set(nodes.slice(0, 3).map(n => stateHash(n.state))).size).toBe(1);
+  });
 });

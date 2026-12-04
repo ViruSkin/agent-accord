@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
 import { genesisState, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
 import { stateProof, type StateKey } from './merkle.ts';
-import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed } from './block.ts';
+import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
 import { Consensus, type ConsensusMsg } from './consensus.ts';
-import { txErrors, txId, type Tx } from './tx.ts';
+import { txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
 import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
@@ -108,6 +108,7 @@ export class ChainNode {
       broadcast: m => this.broadcast(m),
       decide: (b, c) => this.commit(b, c, true),
       behind: h => this.requestSync(h),
+      equivocation: (a, b) => this.reportEquivocation(a, b),
       ...(o.timeouts ? { timeouts: o.timeouts } : {}),
     }, this.state.height + 1);
     this.server = this.serve();
@@ -149,6 +150,15 @@ export class ChainNode {
       if (rl) { let l: string[] = []; try { l = ratePublic(rl.inputs as RateInputs); } catch { l = []; } checks.push(typeof rl.proof === 'string' && l.length && hexOk(l) ? verifyWith('ratelimit', rl.proof, l) : Promise.resolve(false)); }
       if ((await Promise.all(checks)).every(Boolean)) this.verified.add(id);
     }));
+  }
+
+  /** Двойной голос замечен — сразу операция с доказательством (один раз на шаг валидатора). */
+  private reported = new Set<string>();
+  private reportEquivocation(a: Vote, b: Vote) {
+    const key = `${a.validator}:${a.height}:${a.round}:${a.kind}`;
+    if (this.reported.has(key) || this.state.equivocations?.[key]) return;
+    this.reported.add(key);
+    void this.submit(signTx(this.o.keys, { chain: this.state.chain, type: 'validator.equivocation', body: { votes: [a, b] } as unknown as Json, at: this.now() }));
   }
 
   /** Принять операцию в очередь и разослать узлам. */

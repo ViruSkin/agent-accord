@@ -19,6 +19,8 @@ export interface ConsensusDeps {
   decide(b: Block, c: Commit): void;
   /** Пришло сообщение о высоте впереди нас — пора догонять. */
   behind(height: number): void;
+  /** Валидатор подписал два разных голоса на одном шаге — доказательство (spec 12 §Двойной голос). */
+  equivocation?(a: Vote, b: Vote): void;
   timeouts?: { propose: number; vote: number; step: number };
 }
 
@@ -114,7 +116,9 @@ export class Consensus {
     if (v.chain !== this.d.chain || !this.vals.includes(v.validator) || !voteOk(v)) return;
     const map = v.kind === 'prevote' ? this.prevotes : this.precommits;
     let m = map.get(v.round); if (!m) map.set(v.round, m = new Map());
-    if (!m.has(v.validator)) m.set(v.validator, v);
+    const prev = m.get(v.validator);
+    if (!prev) m.set(v.validator, v);
+    else if (prev.block !== v.block) this.d.equivocation?.(prev, v);   // учитываем первый, второй — доказательство
   }
 
   private count(map: Map<number, Map<Did, Vote>>, r: number, block?: HashId | null): number {

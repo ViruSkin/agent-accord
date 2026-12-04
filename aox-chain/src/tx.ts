@@ -14,6 +14,7 @@ export type TxType =
   | 'document.register' | 'document.transfer'         // передаваемый документ: выдача и передача (ADR 0016)
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
   | 'stake.lock' | 'stake.resolve'
+  | 'validator.equivocation'                          // кто угодно: доказательство двойного голоса валидатора
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'
   | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim';   // закрытые кошельки
 
