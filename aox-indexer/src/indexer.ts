@@ -472,7 +472,8 @@ export class Indexer {
         if (c.record.type !== q.type) continue;
         const m = matchRecord(schema, q, c.record);
         if (!m) continue;
-        const dist = q.near?.on === 'record' ? hitDistance(schema, q, c.record, all) : byAuthor;
+        // расстояние — по тем же записям, что увидит агент: сама запись и контекст автора (spec 03 §Проверка агентом)
+        const dist = q.near ? hitDistance(schema, q, c.record, [c.record, ...ctx]) : null;
         if (!inZone(q, dist)) continue;
         context.set(p.did, ctx);
         const rows = q.group === 'variant' && m.variants.length ? m.variants.map(v => [v]) : [m.variants];
