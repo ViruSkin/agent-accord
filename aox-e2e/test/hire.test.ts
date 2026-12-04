@@ -9,7 +9,7 @@ import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Issuer } from '../../aox-node/examples/hire/issuer-service.ts';
 import type { Employer } from '../../aox-node/examples/hire/employer-service.ts';
 import { DOC, type Vacancy } from '../../aox-node/examples/hire/profile.ts';
-import { collectCopies, freshKeys, applyTo, jobOffer, acceptJob } from '../../aox-agent/examples/hire/candidate.ts';
+import { collectCopies, freshKeys, applyTo, jobOffer, acceptJob, takeReference } from '../../aox-agent/examples/hire/candidate.ts';
 import { startHireWorld, CUR, type HireWorld } from '../src/hire-world.ts';
 
 const DAY = 86_400_000;
@@ -60,7 +60,7 @@ describe('1. каталог и документы', () => {
   });
 });
 
-let appA: Did, appB: Did;
+let appA: Did, appB: Did, contract: import('../../aox-core/src/index.ts').HashId;
 describe('2. несвязываемые отклики', () => {
   test('два работодателя: оба взяли в шорт-лист, а сложив всё полученное, не видят общего, кроме раскрытых полей и выдавших', async () => {
     appA = (await applyTo(ann, at(bangkokH), vac(bangkokH))).application;
@@ -97,7 +97,7 @@ describe('3. найм и отзыв', () => {
     const o = await jobOffer(ann, at(bangkokH), 'bhp-rn');
     expect(o.salary).toEqual(thb(42_000_00));
     expect(JSON.stringify(o.terms.salary)).not.toContain('4200000');
-    await acceptJob(ann, at(bangkokH), o);
+    contract = await acceptJob(ann, at(bangkokH), o);
     expect(bangkokH.applications().find(a => a.applicant === appA)!.status).toBe('hired');
     expect(vachira.applications()[0]!.status).toBe('shortlisted');   // другой так и не знает, кто это был
   });
@@ -108,5 +108,35 @@ describe('3. найм и отзыв', () => {
     const other = nurse('vph-rn2', 7_880_000);
     vachira.o.vacancies.push(other);
     await expect(applyTo(ann, at(vachira), other)).rejects.toThrow(/отозван|не выдавался/);
+  });
+});
+
+describe('4. записи о прежней работе', () => {
+  const senior: Vacancy = { code: 'mhp-senior', title: 'Senior nurse', field: 'nursing', salary_from: thb(50_000_00), location: { lat_e6: 7_900_000, lon_e6: 98_300_000 }, remote: false,
+    requires: [{ type: DOC.reference, fields: ['position', 'field', 'from', 'to'], match: { field: 'nursing' } }] };
+
+  test('в запись нельзя писать ничего сверх профиля: причину ухода, оценки — работодатель не может составить такой черновик', () => {
+    expect(() => bangkokH.endEmployment(ann.did, { to: '2027-11-30', extra: { reason: 'опаздывала', rating: '3/5' } })).toThrow('нельзя писать «reason»');
+  });
+
+  test('должность в черновике не как в договоре — работник не соглашается, записи нет', async () => {
+    bangkokH.endEmployment(ann.did, { to: '2027-11-30', position: 'Nurse assistant' });
+    await expect(takeReference(ann, at(bangkokH), contract)).rejects.toThrow('должность не та');
+    expect(ann.documents.list(DOC.reference).length).toBe(0);
+  });
+
+  test('верный черновик — копии записи на одноразовые ключи; новому работодателю — только поля вакансии, ни слова о лицензии', async () => {
+    bangkokH.endEmployment(ann.did, { to: '2027-11-30' });
+    const f = await takeReference(ann, at(bangkokH), contract);
+    expect(f).toEqual({ employer: 'Bangkok Hospital Phuket', position: 'Registered nurse', field: 'nursing', from: f.from, to: '2027-11-30' });
+    const refs = ann.documents.list(DOC.reference);
+    expect(refs.length).toBe(2);
+    expect(refs.map(h => h.document.holder)).not.toContain(ann.did);
+    mission.o.vacancies.push(senior);
+    expect((await applyTo(ann, at(mission), senior)).status).toBe('shortlisted');
+    const got = mission.applications().find(a => a.vacancy === 'mhp-senior')!;
+    expect(Object.keys(got.fields[DOC.reference]!).sort()).toEqual(['field', 'from', 'position', 'to']);
+    // кто подписал запись — виден всегда (иначе её не проверить); поле employer не раскрыто — вакансия его не просила
+    expect(JSON.stringify(got.raw)).not.toContain(ann.did);
   });
 });
