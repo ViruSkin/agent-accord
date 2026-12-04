@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  mirrorsOf, type StorageRef,
+  mirrorsOf, subscribeMirroredLog, type StorageRef,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, HttpChannel, fetchLog, TrustView,
   verifyCredentialBundle, schemaErrors, schemaId, validateBySchema, recordKey, signReceipt, recordId, isDid, RT, RT_SCHEMA, MT_LOG_GET,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, MT_INDEXER_RECEIPT, type StreamHandler,
@@ -321,26 +321,49 @@ export class Indexer {
    * сразу, индексатор принимает их и выдаёт квитанцию. Подмена истории — подписка
    * закрывается, участник помечается как расходящийся.
    */
-  async follow(did: Did): Promise<void> {
+  async follow(did: Did, skip?: string): Promise<void> {
     if (this.follows.has(did)) return;
     const p = this.participant(did);
     if (!p || p.credential?.revoked || p.diverged) return;
-    const sub = subscribeLog(p.url, this.keys, did, {
-      ...(p.head ? { anchor: p.head } : {}),
-      onRecords: recs => {
+    // источники по порядку: сам автор, затем его зеркала (spec 13): автор не на связи — журнал идёт из зеркала
+    const sources = [{ key: 'author', url: p.url, mirror: null as StorageRef | null }, ...(p.mirrors ?? []).map(m => ({ key: m.did, url: m.url, mirror: m }))];
+    for (const src of sources.filter(s => s.key !== skip)) {
+      // продолжить от самой свежей известной головы: своей подписки или принятой при регистрации (catchUp)
+      const h1 = this.heads.get(did) ?? null, h2 = this.participant(did)?.head ?? null;
+      const anchor = (h1 && (!h2 || h1.seq >= h2.seq) ? h1 : h2) ?? undefined;
+      let established = false;
+      const onRecords = (recs: SignedRecord[]) => {
+        this.heads.set(did, sub.head() ?? anchor ?? null);
         if (!recs.length) return;
         const head = { author: did, seq: recs.at(-1)!.seq, id: recordId(recs.at(-1)!) };
         const prev = this.ingestQueue.get(did) ?? Promise.resolve();
         this.ingestQueue.set(did, prev.then(() => this.ingest(did, recs, head)).catch(() => {}));
-      },
-      onError: e => { const cur = this.participant(did); if (cur) this.saveParticipant({ ...cur, diverged: e.message }); this.unfollow(did); },
-      onClose: () => this.follows.delete(did),
-    });
-    this.follows.set(did, sub);
-    await sub.ready.catch(() => {});
+      };
+      // соединение оборвалось после установки — сразу к следующему источнику (по событию обрыва, не по таймеру)
+      const lost = () => { if (this.follows.get(did) !== sub) return; this.follows.delete(did); if (established && !this.closing.has(sub)) void this.follow(did, src.key); };
+      const sub: LogSubscription = src.mirror
+        ? subscribeMirroredLog(src.url, this.keys, src.mirror.did, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
+          // зеркало отдало не то — виновато зеркало, а не автор: к следующему источнику
+          onError: () => { this.closing.add(sub); sub.close(); if (this.follows.get(did) === sub) { this.follows.delete(did); if (established) void this.follow(did, src.key); } } })
+        : subscribeLog(src.url, this.keys, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
+          onError: e => { const cur = this.participant(did); if (cur) this.saveParticipant({ ...cur, diverged: e.message }); this.unfollow(did); } });
+      this.follows.set(did, sub);
+      try { await sub.ready; established = true; this.followSource.set(did, src.key); for (const fn of this.sourceListeners) { try { fn(did, src.key); } catch { /* */ } } return; }
+      catch { if (this.follows.get(did) === sub) this.follows.delete(did); this.closing.add(sub); sub.close(); }
+    }
   }
+  /** Голова журнала у текущей подписки — с неё продолжает следующий источник. */
+  private heads = new Map<Did, LogHead | null>();
+  /** Подписки, закрытые нами (их обрыв не повод искать другой источник). */
+  private closing = new WeakSet<object>();
 
-  unfollow(did: Did): void { this.follows.get(did)?.close(); this.follows.delete(did); }
+  unfollow(did: Did): void { const s = this.follows.get(did); if (s) { this.closing.add(s); s.close(); } this.follows.delete(did); }
+  /** Откуда сейчас идёт журнал участника: 'author', did зеркала или null. */
+  followingFrom(did: Did): string | null { return this.followSource.get(did) ?? null; }
+  private followSource = new Map<Did, string>();
+  private sourceListeners = new Set<(did: Did, source: string) => void>();
+  /** Узнать, откуда пошёл журнал участника после (пере)подключения: 'author' или did зеркала. */
+  onSource(fn: (did: Did, source: string) => void): () => void { this.sourceListeners.add(fn); return () => this.sourceListeners.delete(fn); }
 
   /** Подписаться на всех действующих участников (например, при запуске службы). */
   async followAll(): Promise<void> { await Promise.all(this.participants().map(p => this.follow(p.did))); }
@@ -356,6 +379,7 @@ export class Indexer {
     const head = fetched.head;
     if (!head) throw new AoxError('bad_request', 'журнал участника пуст');
     const receipt = await this.ingest(did, fetched.records, head);
+    this.heads.set(did, head);
     await this.follow(did);
     return receipt;
   }
