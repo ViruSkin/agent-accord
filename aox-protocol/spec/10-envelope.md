@@ -133,6 +133,7 @@
 | `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
 | `storage.put` → `storage.upload`; `storage.mirror` → `storage.mirroring` | 13 | Загрузка файла; зеркало журнала |
 | `storage.log.get` → `storage.log.records`; `storage.log.subscribe` (подписка) | 13 | Журнал автора из зеркала |
+| `storage.sealed` → `storage.sealed.stored` | 13 | Запечатанные копии закрытых записей для адресатов |
 
 Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `audit.disclosed`, `aox.storage`, отклики
 `response.comment`, `response.reaction`, `response.check`. Сообщения `ledger.*` — прежнего симулятора сети
