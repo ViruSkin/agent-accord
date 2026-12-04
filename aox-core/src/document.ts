@@ -123,6 +123,8 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
 export const useTag = (d: UnsignedDocument, n: number): HashId => hashId({ document: documentDigest(d), use: n });
 
 /** Метка передаваемого документа в сети: под ней сеть держит текущего владельца (одноразовый ключ) и число передач. */
+/** Метка статуса документа (ADR 0039): по ней подписавший отзывает документ в сети; без документа её не связать с ним. */
+export const statusTag = (d: UnsignedDocument): HashId => hashId({ document: documentDigest(d), status: true });
 export const holdingTag = (d: UnsignedDocument): HashId => hashId({ document: documentDigest(d), holding: true });
 
 // ---------- доказательство владения (вход по билету и т. п.) ----------
