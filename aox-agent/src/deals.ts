@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   request, createEnvelope, verifyQuote, createOffer, verifyAcceptance, verifyAgreement, partiesOf, AoxError, rolesOf,
-  MT_QUOTE_REQUEST, MT_QUOTE, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
+  MT_QUOTE_REQUEST, MT_QUOTE, arbiterQuoteRequest, keySetOf, discover, type DealTotal, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED,
   type KeyPair, type Did, type Json, type Quote, type Offer, type Acceptance, type Agreement, type HashId, type Channel,
 } from 'aox-core';
 import type { Party, DealEvent, TxResult, ShieldedAddress, PlanPublic } from '../../aox-chain/src/index.ts';
@@ -34,6 +34,15 @@ export class AgentDeals {
   get aDir() { return join(this.dir, 'agreements'); }
 
   /** Котировка напрямую у узла. Проверяется подпись, что она от этого узла и выдана нам. */
+  /**
+   * Котировка арбитра: сумма сделки запечатана для нас и арбитра (spec 06). Ключи арбитра для запечатывания — из его
+   * карточки, если мы с ним ещё не говорили.
+   */
+  async requestArbiterQuote(arbiter: Did, url: string, profile: string, total: DealTotal): Promise<Quote> {
+    if (!keySetOf(arbiter)) { const info = await discover(url); if (info.did !== arbiter) throw new Error('по адресу арбитра — другой участник'); }
+    return this.requestQuote(arbiter, url, await arbiterQuoteRequest(profile, total, arbiter, this.keys.did));
+  }
+
   async requestQuote(node: Did, url: string, body: Json): Promise<Quote> {
     const res = await request(this.channel(url), this.keys, createEnvelope(this.keys, { to: node, type: MT_QUOTE_REQUEST, body }), MT_QUOTE);
     const v = verifyQuote((res.body as { quote?: unknown } | null)?.quote, { issuer: node, to: this.keys.did, now: new Date() });

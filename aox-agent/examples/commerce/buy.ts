@@ -97,7 +97,7 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   const arbiterQuotes: Quote[] = [];
   for (const d of pool) {
     const a = input.arbiters.trusted.find(x => x.did === d)!;
-    arbiterQuotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: { amount: total, currency: goodsMax.currency } }));
+    arbiterQuotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, { amount: total, currency: goodsMax.currency }));
   }
   const fee = (q: Quote) => arbiterQuoteFee(q, total);   // знаем сумму — сверяем плату с корзиной
   const caps = [st.arbiter_fee_cap ?? DEFAULT_FEE_CAP, ct.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap] as unknown as ArbiterFeeCap[];
@@ -158,7 +158,7 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
   const arbiterQuotes: Quote[] = [];
   for (const d of pool) {
     const a = input.arbiters.trusted.find(x => x.did === d)!;
-    arbiterQuotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: goodsMax as unknown as Json }));
+    arbiterQuotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, goodsMax));
   }
   const fee = (q: Quote) => arbiterQuoteFee(q, goodsMax.amount);   // знаем сумму — сверяем плату с корзиной
   const caps = [st.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap] as unknown as ArbiterFeeCap[];

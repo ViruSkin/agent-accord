@@ -39,7 +39,7 @@ export async function quoteVisit(agent: Agent, hit: Hit, o: { at: Date; arbiters
   const arbiter_quotes: Quote[] = [];
   for (const d of commonArbiters(t.arbiters, mine)) {
     const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: price.price as unknown as Json })); } catch { /* */ }
+    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, price.price)); } catch { /* */ }
   }
   const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: arbiterSeed(quote.id) });

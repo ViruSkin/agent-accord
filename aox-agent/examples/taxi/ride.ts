@@ -75,7 +75,7 @@ export async function quoteRide(agent: Agent, bid: RideBid, arbiters: ArbiterCho
   const arbiter_quotes: Quote[] = [];
   for (const d of pool) {
     const a = arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestQuote(a.did, a.url, { profile: PROFILE, total: fare.price as unknown as Json })); } catch { /* арбитр не ответил — без него */ }
+    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, fare.price)); } catch { /* арбитр не ответил — без него */ }
   }
   const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters ?? [], mine], caps: [t.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap], fees, seed: arbiterSeed(t.request, quote.id) });

@@ -24,7 +24,7 @@ export async function postBond(agent: Agent, host: Peer, what: Json, o: { chain:
   const mine = o.arbiters ?? (await agent.trust()).arbiters().map(a => ({ did: a.did, url: a.url }));
   const quotes: Quote[] = [];
   for (const d of commonArbiters(t.arbiters, mine.map(a => a.did))) {
-    try { quotes.push(await agent.deals.requestQuote(d, mine.find(a => a.did === d)!.url, { profile: BOND_PROFILE, total: t.deposit as unknown as Json })); } catch { /* недоступен — не в жребии */ }
+    try { quotes.push(await agent.deals.requestArbiterQuote(d, mine.find(a => a.did === d)!.url, BOND_PROFILE, t.deposit as { amount: number; currency: string })); } catch { /* недоступен — не в жребии */ }
   }
   const fee = (q: Quote) => ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
   const eligible = quotes.filter(q => fee(q) <= t.arbiter_fee_max).map(q => q.issuer);

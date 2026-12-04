@@ -189,7 +189,7 @@ export async function buyListing(agent: Agent, seller: Peer, q: { quote: Quote; 
     const mine = await myArbiters(agent);
     const aqs: Quote[] = [];
     for (const d of commonArbiters((t.arbiters ?? []) as Did[], mine.map(a => a.did))) {
-      try { aqs.push(await agent.deals.requestQuote(d, mine.find(a => a.did === d)!.url, { profile: PROFILE, total: t.what.price as unknown as Json })); } catch { /* недоступен — не в жребии */ }
+      try { aqs.push(await agent.deals.requestArbiterQuote(d, mine.find(a => a.did === d)!.url, PROFILE, t.what.price)); } catch { /* недоступен — не в жребии */ }
     }
     const cap = Math.min(t.arbiter_fee_max ?? 0, o.arbiterFeeMax ?? saleFeeMax(t.what.price.amount));
     const pick = pickArbiter(aqs.filter(x => arbiterQuoteFee(x) <= cap).map(x => x.issuer), saleSeed(q.quote.id));
