@@ -9,7 +9,7 @@ import { seal, unseal, AoxError, verifyCredentialBundle, verifyDocumentPresentat
 import { documentRevocation, documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, AGENCY_CLAIM, govPlan, samePlan, type GovService, type AgencyQuoteTerms, type GovPayment, type Application } from './profile.ts';
+import { PROFILE, AGENCY_CLAIM, COURT, govPlan, samePlan, type CourtQuoteTerms, type GovService, type AgencyQuoteTerms, type GovPayment, type Application } from './profile.ts';
 
 /** Поля документа по заявлению: что ведомство пишет в справку или разрешение (у каждого своё). */
 export type Compose = (s: GovService, a: { applicant: Did; claims: Record<string, Json>; documents: Record<string, Record<string, Json>> }) => Record<string, Json>;
@@ -23,6 +23,8 @@ export interface AgencyOptions {
   compose: Compose;
   /** Выдавать сразу после оплаты (справка из реестра) или после проверки человеком (issue вручную). */
   auto?: boolean;
+  /** Суд для обжалования отказов (ADR 0046). */
+  court?: { did: Did; url: string };
   log?: (s: string) => void;
 }
 /** Заявление: услуга, заявитель, поля, предъявленные документы (для отзыва следом). */
@@ -66,17 +68,22 @@ export class Agency {
         const s = this.opts.services.find(x => x.code === ((req.body ?? {}) as { service?: unknown }).service);
         if (!s) throw new AoxError('not_found', 'такой услуги нет');
         const terms: AgencyQuoteTerms = { service: s.code, title: s.title, doc_type: s.doc_type, fee: s.fee, term_ms: s.term_ms, requires: s.requires,
-          credential: this.passport(), deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          credential: this.passport(), deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), ...(this.opts.court ? { court: this.opts.court } : {}) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 30 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if (Object.keys(offer.roles).sort().join(',') !== 'agency,applicant' || offer.roles.agency !== this.did) throw new AoxError('forbidden', 'роли: applicant и agency');
+        const court = this.opts.court;
+        if (Object.keys(offer.roles).sort().join(',') !== (court ? 'agency,applicant,court' : 'agency,applicant') || offer.roles.agency !== this.did) throw new AoxError('forbidden', court ? 'роли: applicant, agency и court' : 'роли: applicant и agency');
+        if (court && offer.roles.court !== court.did) throw new AoxError('forbidden', 'обжалование — в нашем суде');
+        const cq = court ? offer.quotes.find(x => x.issuer === court.did) : undefined;
+        if (court && !cq) throw new AoxError('forbidden', 'нет котировки суда');
         const q = ctx.myQuotes[0];
         if (!q) throw new AoxError('forbidden', 'в заявлении нет нашей котировки');
         const qt = q.terms as unknown as AgencyQuoteTerms, s = this.opts.services.find(x => x.code === qt.service)!;
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as GovPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'пошлина — через доверенную сеть AOX');
-        if (!samePlan(p.plan, govPlan(s.term_ms))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        if (!samePlan(p.plan, govPlan(s.term_ms, cq ? (cq.terms as unknown as CourtQuoteTerms).rules : undefined))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        if (cq && p.keys?.court !== (cq.terms as unknown as CourtQuoteTerms).deal_key) throw new AoxError('forbidden', 'ключ суда — из его котировки');
         if (p.keys?.agency !== qt.deal_key || JSON.stringify(p.pay_to?.agency) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключи и адреса — из котировки');
         const app = await unseal(t.application as never, this.node.keys).catch(() => null) as unknown as Application | null;
         if (!app) throw new AoxError('forbidden', 'нет заявления');
@@ -96,6 +103,13 @@ export class Agency {
         this.saveCase(offer.id, { service: s.code, applicant, fields: this.opts.compose(s, { applicant, claims: v.claims, documents }), deps });
       },
       escrow: async (e: DealEvent) => {
+        // суд отменил наш отказ — решение исполняем: выдаём документ (ADR 0046)
+        const fact = e.kind === 'fact' ? e.change.fact as { event?: string; role?: string } | null : null;
+        if (fact?.event === 'annulled' && fact.role === COURT && this.case(e.escrow) && !this.case(e.escrow)!.issued) {
+          this.opts.log?.(`заявление ${e.escrow}: суд отменил отказ — выдаём`);
+          await this.issue(e.escrow as HashId).catch(err => this.opts.log?.(`выдача по решению суда: ${(err as Error).message}`));
+          return;
+        }
         if (!(e.kind === 'line' && e.line?.opening?.recipient.owner === this.node.payTo().owner)) return;
         const d = this.node.deals().deal(e.escrow as HashId);
         const c = this.case(d?.agreement.offer.id ?? '');
