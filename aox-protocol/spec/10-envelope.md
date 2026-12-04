@@ -122,6 +122,7 @@
 | `indexer.watch` (подписка) | 03 | Участник получает от индексатора события о своих записях (квитанции) |
 | `indexer.search` → `indexer.results` | 03 | Поиск, подписанный ответ |
 | `indexer.query.watch` → `indexer.query.watching`, `indexer.query.match` | 03 | Постоянный запрос: новое — сразу |
+| `indexer.fork` → `indexer.fork.accepted` | 02 | Доказательство развилки журнала автора (кто угодно) |
 | `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | Отзыв индексатору; отзывы об участнике |
 | `node.quote.request` → `node.quote` | 04 | Котировка |
 | `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Предложение, согласие, полное соглашение |
