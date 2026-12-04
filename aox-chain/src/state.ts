@@ -350,7 +350,8 @@ export class Machine {
     };
     if (errs.length) return done(false, 'bad_request', errs.join('; '));
     if (this.s.seen[id] !== undefined) return done(false, 'duplicate', 'операция уже принята');
-    if (tx.at > this.time + this.s.params.max_drift_ms || this.time - tx.at > this.s.params.tx_ttl_ms) return done(false, 'expired', 'операция вне срока действия');
+    // срок строгий: в момент at + ttl запись о принятой операции уже забыта (begin), значит, и сама операция уже не годна
+    if (tx.at > this.time + this.s.params.max_drift_ms || this.time - tx.at >= this.s.params.tx_ttl_ms) return done(false, 'expired', 'операция вне срока действия');
     if (anon) { const err = this.chargeAnon(tx, id); if (err) return done(false, err === 'rate_limited' ? 'rate_limited' : 'bad_request', err === 'rate_limited' ? 'превышен лимит операций паспорта' : err); }
     else if (!this.chargeDeal(tx) && !this.charge(tx.from)) return done(false, 'rate_limited', 'превышен лимит операций паспорта');
     this.s.seen[id] = tx.at + this.s.params.tx_ttl_ms;
@@ -580,7 +581,8 @@ export class Machine {
     if (!a) return;
     const p = b?.inputs ?? {};
     const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest]
-      : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? [])] : ((p.cm as unknown[]) ?? []);
+      // у блокировки — сдача и только настоящие строки (пустые места доказательства в копию не входят)
+      : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)] : ((p.cm as unknown[]) ?? []);
     (this.s.audits ??= {})[id] = { tx: id, type: tx.type, escrow: typeof b?.escrow === 'string' ? b.escrow : null, cms: cms.map(String), sealed: b!.audit as AuditSealed, at: tx.at };
   }
 
@@ -643,6 +645,7 @@ export class Machine {
         assetIs(c);
         if (unhex(p.binding) !== bindField(`redeem:${b.issuer as string}:${b.claim as string}`)) fail('bad_request', 'доказательство привязано к другому гашению');
         if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+        if ((pool.supply[c] ?? 0) - amount < 0) fail('internal', 'в пуле меньше нуля');   // до записи: неудача ничего не меняет
         const pos = this.s.issuers[c]?.[b.issuer as string] ?? { position: 0, issued: 0, redeemed: 0 };
         (this.s.issuers[c] ??= {})[b.issuer as string] = { position: pos.position - amount, issued: pos.issued, redeemed: pos.redeemed + amount };
         this.s.redemptions[id] = { holder: null, claim: b.claim as string, issuer: b.issuer as Did, currency: c, amount, at: this.time, paid_at: null };
@@ -695,7 +698,7 @@ export class Machine {
   }
 
   /** Проверить доказательство блокировки строк и принять их. Общая часть открытия и залога. */
-  private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[]): { lines: PLine[]; min: number } {
+  private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[], check?: (used: number[]) => void): { lines: PLine[]; min: number } {
     const b = tx.body as { proof?: unknown; inputs?: LockInputs; notes?: unknown[]; openings?: unknown[] };
     const p = b.inputs as LockInputs;
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 2 || !p.nf.every(isFieldHex) || !isFieldHex(p.cm_change)
@@ -713,6 +716,8 @@ export class Machine {
       if (f !== funder && f !== '*') fail('forbidden', `выплату ${i} обеспечивает другая роль`);
       if (already.some(l => l.payout === i && l.funder === funder)) fail('conflict', `выплата ${i} уже обеспечена этой ролью`);
     }
+    // проверки вызывающего — до траты: неудачная операция ничего не меняет (spec 12 §Операция)
+    check?.(used);
     this.poolSpend(p.nf, p.root);
     if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
     this.poolAppend(p.nf, [p.cm_change], b.notes as NoteCipher[]);
@@ -736,8 +741,9 @@ export class Machine {
     if (tx.from !== keys[plan.payer]) fail('forbidden', 'блокирует ключ плательщика сделки');
     // при открытии плательщик блокирует свои выплаты; выплаты из залогов (в том числе его собственного) вносятся залогом позже
     const mine = plan.payouts.map((_, i) => i).filter(i => !plan.payouts[i]!.from_deposit && !plan.payouts[i]!.from_deposits);
-    const { lines } = this.lockLines(tx, id, { id: b.escrow as string, plan }, plan.payer, []);
-    if (lines.length !== mine.length || !mine.every(i => lines.some(l => l.payout === i))) fail('bad_request', 'плательщик блокирует ровно свои выплаты');
+    const { lines } = this.lockLines(tx, id, { id: b.escrow as string, plan }, plan.payer, [], used => {
+      if (used.length !== mine.length || !mine.every(i => used.includes(i))) fail('bad_request', 'плательщик блокирует ровно свои выплаты');
+    });
     const e: PEscrow = { id: b.escrow as string, plan, keys, funded_at: this.time, facts: [], lines, deposits: [], done: {}, state: 'locked', closure: null, ops: 0 };
     this.s.pescrows[e.id] = e;
     this.changeP(e, { kind: 'opened', plan, keys, lines: this.linesView(e, 0) });
@@ -751,8 +757,7 @@ export class Machine {
     if (!e) fail('not_found', 'нет такого закрытого эскроу');
     if (e!.state !== 'locked') fail('conflict', 'сделка закрыта');
     if (typeof b.role !== 'string' || e!.keys[b.role] !== tx.from) fail('forbidden', 'залог вносит ключ своей роли');
-    const { lines, min } = this.lockLines(tx, id, e!, b.role as string, e!.lines);
-    if (!lines.length) fail('bad_request', 'залог без строк');
+    const { lines, min } = this.lockLines(tx, id, e!, b.role as string, e!.lines, used => { if (!used.length) fail('bad_request', 'залог без строк'); });
     const from = e!.lines.length;
     e!.lines.push(...lines);
     e!.deposits.push({ role: b.role as string, amount: min, at: this.time });
@@ -774,6 +779,7 @@ export class Machine {
     try { sig = fromB64u(f!.sig); } catch { fail('bad_request', 'sig'); }
     if (!verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'подпись факта не сходится');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
+    if (f!.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === f!.role)) fail('conflict', 'решение по делу уже вынесено: второе не допускается');
     // подтверждение встречи в факте (ADR 0012): подпись другой роли её ключом в этой сделке, свежая по часам сети
     const cosign = (f!.data as { cosign?: { role?: unknown } } | null)?.cosign;
     if (cosign !== undefined) {
@@ -889,7 +895,7 @@ export class Machine {
     if (pe.length) fail('bad_request', `план оплаты: ${pe.join('; ')}`);
     if (plan.ledger !== this.s.ledger) fail('bad_request', 'план оплаты указывает другую сеть');
     if (v.offer.roles[plan.payer] !== from) fail('forbidden', 'блокирует средства плательщик по соглашению');
-    if (this.s.escrows[v.id]) fail('conflict', 'по этому соглашению средства уже заблокированы');
+    if (this.s.escrows[v.id] || this.s.pescrows[v.id]) fail('conflict', 'по этому соглашению средства уже заблокированы');
     const total = planTotal(plan);
     this.move(from, null, total, plan.currency);
     const e: Escrow = { id: v.id, agreement: agreement as Agreement, plan, payer: from, locked: total, funded_at: this.time, facts: [], paid: {}, cancelled: {}, deposits: [], refunded: 0, state: 'locked', closure: null };
@@ -907,6 +913,7 @@ export class Machine {
     if (errs.length) fail('bad_request', errs.join('; '));
     const ff = fact as ReceivedFact['fact'];
     if (e!.facts.some(x => x.fact.sig === ff.sig)) return;
+    if (ff.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === ff.role)) fail('conflict', 'решение по делу уже вынесено: второе не допускается');
     e!.facts.push({ fact: ff, received_at: this.time });
     this.change(e!, { kind: 'fact', fact: ff });
     this.evaluate(e!);

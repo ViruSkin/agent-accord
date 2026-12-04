@@ -142,6 +142,8 @@ describe('закрытое эскроу: забирает тот, кому по�
     const e = nodes[0]!.state.pescrows[id]!;
     expect(e.lines.map(l => l.state)).toEqual(['released', 'released', 'released', 'released', 'released', 'refundable']);
     expect(JSON.stringify(e).includes('8000')).toBe(false);
+    // решение окончательно: второе сеть не принимает
+    await expect(ca.must('shield.escrow.fact', { fact: signFact(ka, { agreement: id as never, role: 'arbiter', event: 'ruling', data: { seller: full.cm, carrier: zero.cm, indemnity: none.cm, forfeit: ['carrier'] } }) as never })).rejects.toThrow(/второе/);
 
     // каждый забирает своё
     const [o0, o1] = lk.openings as [LineOpening, LineOpening];

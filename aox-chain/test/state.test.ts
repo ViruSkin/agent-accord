@@ -151,3 +151,14 @@ describe('двойной голос валидатора', () => {
     expect(run(witness, 'validator.equivocation', { votes: [vote(B), vote(A)] }, 60_000).code).toBe('conflict');
   });
 });
+
+describe('повтор операции', () => {
+  test('ровно на границе срока операция уже не годна: повторить её нельзя', () => {
+    const w2 = world(4, T0), s2 = genesisState(w2.g), at = T0 + 1000;
+    const tx = signTx(w2.verifier, { chain: w2.g.chain, type: 'reserve.attest', body: { issuer: w2.issuerA.did, currency: 'THB', amount: 1, until: T0 + 1e9 }, at });
+    const blk = (t: number) => { const m = new Machine(s2, t); m.begin(); const r = m.apply(tx); s2.time = t; return r; };
+    expect(blk(at).ok).toBe(true);
+    expect(blk(at + 1).code).toBe('duplicate');
+    expect(blk(at + s2.params.tx_ttl_ms).code).toBe('expired');      // запись о приёме забыта — и срок вышел
+  });
+});

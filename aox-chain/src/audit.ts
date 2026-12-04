@@ -22,13 +22,13 @@ export function auditPayloadErrors(copy: AuditCopy, p: AuditPayload): string[] {
   const note = (n: AuditNote) => hex(noteCommitment(BigInt(n.value), asset, unhex(n.owner), unhex(n.rho)));
   let cms: string[];
   if (p.kind === 'pool') cms = p.outs.map(note);
-  else if (p.kind === 'claim') cms = [note(p.pay), note(p.rest)];
+  else if (p.kind === 'claim') { if (p.escrow !== copy.escrow) return ['копия о другой сделке']; cms = [note(p.pay), note(p.rest)]; }
   else {
     if (p.escrow !== copy.escrow) return ['копия о другой сделке'];
     const esc = escrowField(p.escrow);
     cms = [hex(noteCommitment(BigInt(p.change.value), asset, unhex(p.owner), unhex(p.change.rho))),
       ...p.lines.map(l => hex(lineCommitment(BigInt(l.cap), asset, esc, l.index, unhex(l.owner), unhex(p.owner), unhex(l.blind))))];
   }
-  // строк в сети всегда 4 (пустые — нули); в копии только настоящие
-  return cms.every((c, i) => c === copy.cms[i]) ? [] : ['копия не сходится с операцией: обязательства другие'];
+  // все обязательства операции, ни одного лишнего и ни одного пропущенного: копия без выхода или строки — ложная
+  return cms.length === copy.cms.length && cms.every((c, i) => c === copy.cms[i]) ? [] : ['копия не сходится с операцией: обязательства другие'];
 }
