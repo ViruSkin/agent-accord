@@ -8,6 +8,7 @@ import {
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
+import { memberTreeOf, keepMemberTree } from './members.ts';
 import { appendLeaf, merklePath, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
@@ -147,7 +148,8 @@ export interface State {
    * Хранятся все листы: при отзыве или истечении паспорта лист обнуляется, корень пересчитывается,
    * и действительным остаётся только новый корень — старые доказательства больше не проходят.
    */
-  members: { leaves: string[]; root: string; roots: Record<string, true> };
+  /** roots: действующие корни → минута, когда корень последний раз был текущим (старше прошлой минуты — забываются). */
+  members: { leaves: string[]; root: string; roots: Record<string, number> };
   /** Паспорта, внесённые в список (один паспорт — один лист): номер листа и срок паспорта. */
   enrolled: Record<string, { index: number; expires: number }>;
   /** Метки операций по минутам: повтор — превышение лимита. */
@@ -186,7 +188,7 @@ export function genesisState(g: Genesis): State {
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
   return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
     accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, equivocations: {}, pescrows: {},
-    members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true } }, enrolled: {}, rate: {}, uses: {},
+    members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: 0 } }, enrolled: {}, rate: {}, uses: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
 }
 
@@ -217,7 +219,15 @@ export class Machine {
    */
   /** Состояние под учётом записей: корень потом пересчитывается только по задетым листьям (spec 12 §Корень состояния). */
   readonly s: State;
-  constructor(s: State, readonly time: number, private proofOk: (id: HashId) => boolean = () => false) { this.s = trackState(s); }
+  constructor(private readonly raw: State, readonly time: number, private proofOk: (id: HashId) => boolean = () => false) { this.s = trackState(raw); }
+  /** Записать лист списка анонимного лимита: пересчёт только его ветви (members.ts). */
+  private setMember(index: number, leaf: string) {
+    const m = this.s.members;
+    const t = memberTreeOf(this.raw, m).set(index, unhex(leaf));
+    if (index === m.leaves.length) m.leaves.push(leaf); else m.leaves[index] = leaf;
+    m.root = hex(t.root);
+    keepMemberTree(this.raw, t);
+  }
 
   private emit(e: ChainEvent) { this.events.push(e); }
 
@@ -284,7 +294,7 @@ export class Machine {
     if (typeof rl.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg) || !Number.isSafeInteger(p.epoch)) return 'rl: { proof, inputs }';
     const epoch = Math.floor(this.time / EPOCH_MS);
     if (p.epoch !== epoch && p.epoch !== epoch - 1) return 'rl: доказательство не этой минуты';
-    if (!this.s.members.roots[p.root]) return 'rl: неизвестный список участников';
+    if (!Object.hasOwn(this.s.members.roots, p.root)) return 'rl: неизвестный список участников';
     if (unhex(p.msg) !== fieldOf(rateMessage(tx))) return 'rl: доказательство от другой операции';
     if (!this.proofOk(id)) return 'rl: доказательство не проходит';
     const used = (this.s.rate[String(p.epoch)] ??= {});
@@ -298,9 +308,8 @@ export class Machine {
     const en = this.s.enrolled[key];
     const m = this.s.members;
     if (!en || m.leaves[en.index] === hex(0n)) return;
-    m.leaves[en.index] = hex(0n);
-    m.root = hex(merklePath(m.leaves.map(unhex), 0).root);
-    m.roots = { [m.root]: true };
+    this.setMember(en.index, hex(0n));
+    m.roots = { [m.root]: Math.floor(this.time / EPOCH_MS) };
     this.emit({ kind: 'member', index: en.index, leaf: hex(0n), to: [], all: true });
   }
 
@@ -334,6 +343,9 @@ export class Machine {
     for (const [id, exp] of Object.entries(this.s.seen)) if (exp <= this.time) delete this.s.seen[id];
     const epoch = Math.floor(this.time / EPOCH_MS);
     for (const k of Object.keys(this.s.rate)) if (Number(k) < epoch - 1) delete this.s.rate[k];
+    // корни списка, переставшие быть текущими раньше прошлой минуты, забываются: доказательства принимаются только этой и прошлой минуты
+    const mm = this.s.members;
+    for (const [r, e] of Object.entries(mm.roots)) if (r !== mm.root && e < epoch - 1) delete mm.roots[r];
     // истёкшие паспорта выходят из анонимного списка по времени блока
     for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time) this.dropMember(key);
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
@@ -450,8 +462,9 @@ export class Machine {
         const m = this.s.members, leaf = hex(memberLeaf(unhex(b.secret_hash as string), p.limit.per_min));
         this.s.enrolled[p.key] = { index: m.leaves.length, expires: p.expires };
         this.emit({ kind: 'member', index: m.leaves.length, leaf, to: [], all: true });
-        m.leaves.push(leaf);
-        m.root = hex(merklePath(m.leaves.map(unhex), 0).root); m.roots[m.root] = true;
+        const ep = Math.floor(this.time / EPOCH_MS);
+        m.roots[m.root] = ep;                // прежний корень был текущим до этой минуты
+        this.setMember(m.leaves.length, leaf); m.roots[m.root] = ep;
         return;
       }
       case 'passport.revoke': {

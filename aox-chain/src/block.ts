@@ -2,6 +2,7 @@
 import { canonicalBytes, hashId, signBytes, verifyBytes, concat, utf8, toB64u, fromB64u, type Did, type HashId, type KeyPair, type Json } from 'aox-core';
 import { Machine, stateHash, type ChainEvent, type State } from './state.ts';
 import { inheritTree, unwrapTracked } from './merkle.ts';
+import { inheritMembers } from './members.ts';
 import type { Tx } from './tx.ts';
 
 export interface Block {
@@ -65,6 +66,7 @@ export type ProofCheck = (id: HashId) => boolean;
 export function execute(s: State, txs: Tx[], time: number, proofOk?: ProofCheck): Executed {
   const next = structuredClone(s);
   inheritTree(next, s);                    // дерево родителя: пересчитаются только листья, задетые блоком
+  inheritMembers(next, s);                 // и дерево списка анонимного лимита
   const m = new Machine(next, time, proofOk);
   m.begin();
   // сбой в операции не роняет узел: операция записывается как неудачная (одинаково на всех узлах)

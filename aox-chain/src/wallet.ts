@@ -1,6 +1,7 @@
 // Закрытый кошелёк: записи, доказательства, переводы без раскрытия сумм и сторон. ADR 0009 п. 18
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
+import { MemberTree } from './members.ts';
 import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS } from './state.ts';
@@ -41,6 +42,8 @@ export class Wallet {
   readonly secret: bigint;
   private quota = 0;
   private memberLeaves: bigint[] = [];
+  /** Дерево списка анонимного лимита: путь своего листа — без пересчёта по всем листам. */
+  private members = MemberTree.empty();
   private used = new Map<number, number>();
   /** Органы аудита сети: каждой закрытой операции — копия для них (spec 11). */
   private audit: AuditConfig | null = null;
@@ -80,7 +83,7 @@ export class Wallet {
     if (k >= this.quota) throw new Error('лимит операций в эту минуту исчерпан');
     if (forceK === undefined) this.used.set(epoch, k + 1);
     const index = this.myLeaf();
-    const { path, root } = merklePath(this.memberLeaves, index);
+    const { path, root } = this.members.path(index);
     const msg = fieldOf(rateMessage({ v: 0, chain: this.client.chain, from: signer.did, type, body: body as Json, at }));
     const inputs: RateInputs = { root: hex(root), epoch, nf: hex(rateNullifier(this.secret, epoch, k)), msg: hex(msg) };
     const proof = await proveWith('ratelimit', { secret: hex(this.secret), quota: String(this.quota), k: String(k), index: String(index), path: path.map(hex),
@@ -96,9 +99,10 @@ export class Wallet {
     for (const m of this.audit?.members ?? []) rememberKeySet(m.keyset);
     const initial = client.pool;
     for (const m of client.members) this.memberLeaves[m.index] = unhex(m.leaf);
+    this.members = MemberTree.of(Array.from(this.memberLeaves));
     client.on(e => {
       if (e.kind === 'pool') this.enqueue(e.outputs as never, e.nullifiers as string[]);
-      if (e.kind === 'member') { this.memberLeaves[e.index as number] = unhex(e.leaf as string); for (const w of [...this.waiters]) w(); }
+      if (e.kind === 'member') { this.memberLeaves[e.index as number] = unhex(e.leaf as string); this.members = this.members.set(e.index as number, unhex(e.leaf as string)); for (const w of [...this.waiters]) w(); }
     });
     this.enqueue(initial.outputs as never, initial.nullifiers);
     await this.queue;

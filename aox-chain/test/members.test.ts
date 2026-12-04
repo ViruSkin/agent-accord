@@ -1,0 +1,66 @@
+// Дерево списка анонимного лимита с хранением узлов: те же корень и пути, что по всем листьям; пересчёт — одна ветвь.
+import { describe, expect, test } from 'bun:test';
+import { MemberTree } from '../src/members.ts';
+import { merklePath, hash, hex, TAG, EPOCH_MS } from '../src/zk.ts';
+import { generateKeyPair, type Json } from 'aox-core';
+import { genesisState, Machine, signTx } from '../src/index.ts';
+import { world, passport } from './helpers.ts';
+
+const leaf = (i: number) => hash([BigInt(i + 1), 7n], TAG.MEMBER);
+
+describe('дерево анонимного лимита', () => {
+  test('корень и пути совпадают с расчётом по всем листьям: дописывание, обнуление, построение заново', () => {
+    const leaves: bigint[] = [];
+    let t = MemberTree.empty();
+    expect(t.root).toBe(merklePath([], 0).root);
+    for (let i = 0; i < 37; i++) { leaves.push(leaf(i)); t = t.set(i, leaves[i]!); }
+    for (const i of [5, 0, 36]) { leaves[i] = 0n; t = t.set(i, 0n); }
+    for (const i of [0, 1, 5, 17, 36]) expect(t.path(i)).toEqual(merklePath(leaves, i));
+    expect(MemberTree.of(leaves).root).toBe(t.root);
+    expect(t.size).toBe(37);
+  });
+
+  test('узлы неизменяемы: изменение не трогает прежнее дерево (черновой блок не вредит родителю)', () => {
+    const a = MemberTree.of([leaf(0), leaf(1), leaf(2)]);
+    const r = a.root;
+    const b = a.set(1, 0n);
+    expect(a.root).toBe(r);
+    expect(b.root).not.toBe(r);
+    expect(b.root).toBe(merklePath([leaf(0), 0n, leaf(2)], 0).root);
+  });
+
+  test('изменение листа на большом списке — одна ветвь, а не все листы', () => {
+    const n = 4000;
+    const leaves = Array.from({ length: n }, (_, i) => leaf(i));
+    const t0 = performance.now();
+    let t = MemberTree.of(leaves);
+    const buildMs = performance.now() - t0;
+    const t1 = performance.now();
+    for (let i = 0; i < 100; i++) t = t.set(n + i, leaf(n + i));
+    const perSet = (performance.now() - t1) / 100;
+    expect(perSet * 50).toBeLessThan(buildMs);                       // ветвь в десятки раз дешевле пересчёта всего
+    expect(t.path(n + 50).root).toBe(t.root);
+  });
+});
+
+describe('корни списка в состоянии сети', () => {
+  test('вносы паспортов: корень — по хранимому дереву; прежние корни действуют до конца следующей минуты, потом забываются', () => {
+    const T0 = Date.parse('2026-11-24T10:00:00Z'), W = world(4, T0);
+    const s = genesisState(W.g);
+    let now = T0;
+    const enroll = (k: ReturnType<typeof generateKeyPair>, i: number) => {
+      now += 1000;
+      const m = new Machine(s, now); m.begin();
+      const r = m.apply(signTx(k, { chain: W.g.chain, type: 'passport.enroll', body: { ...passport(W.verifier, k.did, 'person', {}, new Date(now)), secret_hash: hex(BigInt(i + 1)) } as unknown as Json, at: now }));
+      s.time = now;
+      return r;
+    };
+    const ks = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
+    ks.forEach((k, i) => expect(enroll(k, i).ok).toBe(true));
+    expect(s.members.root).toBe(hex(merklePath(s.members.leaves.map(BigInt), 0).root));
+    expect(Object.keys(s.members.roots).length).toBe(4);                  // пустой и три после вносов
+    now += 2 * EPOCH_MS;
+    new Machine(s, now).begin();
+    expect(Object.keys(s.members.roots)).toEqual([s.members.root]);       // старые корни забыты, текущий — нет
+  });
+});
