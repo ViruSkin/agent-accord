@@ -61,7 +61,7 @@ body, at }). id операции — хеш (JCS) всей операции с �
 | `stake.lock` `{ currency, amount, beneficiary, purpose }`, `stake.resolve` `{ id, action }` | владелец / получатель | депозит-гарантия |
 | `validator.equivocation` `{ votes: [голос, голос] }` | любой | доказательство двойного голоса валидатора (§Двойной голос) |
 | `escrow.open` `{ agreement }`, `escrow.fact` `{ fact }`, `escrow.deposit` `{ agreement, amount, role? }` | стороны | открытое эскроу (раздел 05) |
-| `document.use` `{ tag, after? }`, `document.register` `{ tag, holder, transfers }`, `document.transfer` `{ tag, to }` | владелец / выдавший | документы (раздел 09) |
+| `document.use` `{ tag, after? }`, `document.register` `{ tag, holder, transfers }`, `document.transfer` `{ tag, to }`, `document.revoke` `{ tag }` | владелец / выдавший | документы (раздел 09) |
 | `shield.mint`, `shield.deposit`, `shield.transfer`, `shield.withdraw`, `shield.redeem` | эмитент / любой | закрытые кошельки |
 | `shield.escrow.open`, `shield.escrow.deposit`, `shield.escrow.fact`, `shield.escrow.claim` | ключи ролей | закрытое эскроу |
 
@@ -181,6 +181,9 @@ body, at }). id операции — хеш (JCS) всей операции с �
 - `document.register { tag, holder, transfers ≥ 1 }` — выдавший регистрирует передаваемый документ; первая
   регистрация метки побеждает.
 - `document.transfer { tag, to }` — только текущий владелец, не больше `transfers` раз, не себе.
+- `document.revoke { tag }` — отзыв по метке статуса (раздел 09, ADR 0039). Сеть запоминает, кто и когда отозвал;
+  повтор от того же — `conflict`. Сеть не проверяет, подписывал ли отзывающий документ: это делает проверяющий.
+  Событие `{ kind: "document", tag, state: "revoked", by }` — всем подписчикам.
 - Сеть не знает ни документа, ни владельца: только метки (их вычисляет тот, кто видел документ) и ключи владения.
 
 ## Закрытые кошельки
@@ -295,7 +298,8 @@ JSON — `0x` и 64 шестнадцатеричные цифры.
   итоги анонимных операций). `since` — досылка событий пропущенных блоков. Итог своей операции участник узнаёт
   здесь же, а не опросом.
 - Только для чтения: `/proof?key=` (лист состояния с доказательством, §Корень состояния), `/status` (высота, валидаторы), `/closure?id=` (справка о закрытии), `/uses?tags=` (погашения
-  документов), `/holding?tag=` (владелец передаваемого документа), `/audit` (органы и копии).
+  документов), `/holding?tag=` (владелец передаваемого документа), `/revocations?tags=` (отзывы документов: метка → кто → когда),
+  `/audit` (органы и копии).
 - `/p2p` (WebSocket) — между узлами: `hello { did, height }`, `tx`, `proposal`, `vote`, `decided { block, commit }`,
   `get_blocks { from }` → `blocks { items: [{ block, commit }] }`, `closure_sig`. Отставший узел догоняет по
   блокам соседей и проверяет каждое решение (подписи кворума). Повторных подключений по таймеру нет.
@@ -340,6 +344,7 @@ JSON — `0x` и 64 шестнадцатеричные цифры.
 | `["rate", минута, метка]` | `true` |
 | `["use", метка]` | `{ at, by }` — погашение документа |
 | `["holding", метка]` | `{ holder, hops, max, issuer, at }` |
+| `["doc_revoked", метка, кто]` | время отзыва документа (по часам сети) |
 | `["pool"]` | `{ size, frontier, root, supply }` — дерево закрытых записей |
 | `["pool_root", корень]` | `true` — корень, который был у дерева записей |
 | `["nullifier", метка траты]` | `true` |
