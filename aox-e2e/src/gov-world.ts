@@ -13,6 +13,8 @@ import { govRegistryPolicy } from '../../aox-verifier/examples/gov-registry/poli
 import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
 import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
 import { Agency, publishServices, type Compose } from '../../aox-node/examples/gov/agency-service.ts';
+import { Court } from '../../aox-node/examples/gov/court-service.ts';
+import type { AppealRules } from '../../aox-node/examples/gov/profile.ts';
 import type { GovService } from '../../aox-node/examples/gov/profile.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 
@@ -26,7 +28,9 @@ export interface GovWorld {
   registry: Verifier; registryUrl: string; accreditor: Accreditor; accreditorUrl: string;
   indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  addAgency(name: string, o: { kind: string; services: GovService[]; compose: Compose; auto?: boolean }): Promise<Agency>;
+  addAgency(name: string, o: { kind: string; services: GovService[]; compose: Compose; auto?: boolean; court?: Court }): Promise<Agency>;
+  /** Суд, где обжалуют отказы ведомств (ADR 0046). */
+  addCourt(name: string, rules: AppealRules): Promise<Court>;
   /** Гражданин (funds > 0) или проверяющий (банк, площадка — без денег, но с подпиской на сеть). */
   addPerson(name: string, funds: number): Promise<Agent>;
   stop(): void;
@@ -76,7 +80,8 @@ export async function startGovWorld(o: { dir: string }): Promise<GovWorld> {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, agency: c.kind }, 'organization');
       await node.awaitCredential();
-      const ag = new Agency(node, { chains: [chain.did], kind: c.kind, services: c.services, trust: feed, compose: c.compose, ...(c.auto ? { auto: true } : {}) });
+      const ag = new Agency(node, { chains: [chain.did], kind: c.kind, services: c.services, trust: feed, compose: c.compose, ...(c.auto ? { auto: true } : {}),
+        ...(c.court ? { court: { did: c.court.did, url: c.court.node.config().public_url as string } } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: ag.behavior(), extra: ag.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
@@ -85,6 +90,16 @@ export async function startGovWorld(o: { dir: string }): Promise<GovWorld> {
       await publishServices(ag, ix.did, { name, region: 'Phuket' });
       await node.register(ix.did, ['organization', 'legal_name']);
       return ag;
+    },
+    async addCourt(name, rules) {
+      const node = await Node.init(d(name));
+      await node.applyCredential(registry.did, url(rs), { legal_name: name, agency: 'court' }, 'organization');
+      await node.awaitCredential();
+      const court = new Court(node, { chains: [chain.did], rules });
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: court.behavior(), extra: court.handlers() }); stops.push(s);
+      node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
+      parties.push(await node.connectChain(chain));
+      return court;
     },
     async addPerson(name, funds) {
       const a = await Agent.init(d(name));

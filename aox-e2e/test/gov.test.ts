@@ -9,7 +9,7 @@ import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Agency } from '../../aox-node/examples/gov/agency-service.ts';
 import type { GovService } from '../../aox-node/examples/gov/profile.ts';
-import { quoteService, apply, collect, issuedDigest, onRevoked, checkPresented, type CheckedService } from '../../aox-agent/examples/gov/apply.ts';
+import { quoteService, apply, collect, issuedDigest, onRevoked, checkPresented, appealRefusal, type CheckedService } from '../../aox-agent/examples/gov/apply.ts';
 import { startGovWorld, CUR, type GovWorld } from '../src/gov-world.ts';
 
 const DAY = 86_400_000;
@@ -122,6 +122,65 @@ describe('4. сроки и отказ', () => {
     expect((await paid).escrow).toBe(id);
     expect((await fire.refuse(id, 'нет огнетушителей на кухне')).ok).toBe(true);
     await closed(me.party!, id);
+    await balanceIs(me.party!, m0);
+  });
+});
+
+describe('5. обжалование отказа', () => {
+  const taxCert: GovService = { code: 'tax-residence', title: 'Справка о налоговом резидентстве', doc_type: 'gov.cert.tax_residence', fee: thb(300_00), term_ms: 40_000, ttl_ms: 365 * DAY, requires: [] };
+  const rules = { appeal_ms: 4_000, court_ms: 20_000, redo_ms: 10_000 };
+  let tax: Agency, court: Awaited<ReturnType<GovWorld['addCourt']>>;
+  beforeAll(async () => {
+    court = await w.addCourt('Phuket Administrative Court', rules);
+    tax = await w.addAgency('Phuket Revenue Office', { kind: 'tax', court, services: [taxCert], compose: (_s, a) => ({ resident: true, year: 2026, anchor: a.claims.anchor! }) });
+  });
+  /** Заявление в налоговую (с судом в соглашении), пошлина заблокирована, ведомство отказало. */
+  async function refused(reason: string) {
+    await quiet(); await tax.node.party!.idle();
+    const c = await q(tax, taxCert);
+    expect(c.court?.terms.rules).toEqual(rules);
+    const paid = when(tax.node.party!, e => e.kind === 'line');
+    const id = await apply(me, c, { chain: w.chain });
+    expect((await paid).escrow).toBe(id);
+    const heard = when(me.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'refused');
+    expect((await tax.refuse(id, reason)).ok).toBe(true);
+    await heard;
+    return { c, id };
+  }
+
+  test('отказ не обжалован в срок — пошлина вернулась, когда срок жалобы прошёл', async () => {
+    const m0 = bal(me.party!);
+    const { id } = await refused('нет данных о въезде');
+    const t0 = Date.now();
+    await closed(me.party!, id);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(rules.appeal_ms - 1_000);
+    await balanceIs(me.party!, m0);
+  });
+
+  test('жалоба — суд отменил отказ — ведомство выдало справку по решению, пошлина ведомству', async () => {
+    const m0 = bal(me.party!), t0 = bal(tax.node.party!);
+    const { c, id } = await refused('нет данных о въезде');
+    const r = await appealRefusal(me, id, c, 'въезд подтверждён штампом и записью пограничной службы');
+    expect(r.accepted).toBe(true);
+    expect(court.case(id)?.refusal).toBe('нет данных о въезде');
+    await new Promise(res => setTimeout(res, rules.appeal_ms + 1_000));    // срок жалобы прошёл — но жалоба подана, пошлина ждёт
+    expect(me.party!.deal(id)!.closed).toBe(false);
+    expect((await court.annul(id, 'отказ без проверки данных пограничной службы')).ok).toBe(true);
+    await issued(id);
+    const doc = await collect(me, c, id);
+    expect(doc.document.type).toBe('gov.cert.tax_residence');
+    await balanceIs(tax.node.party!, t0 + 300_00);
+    await balanceIs(me.party!, m0 - 300_00);
+  });
+
+  test('жалоба — суд оставил отказ в силе — пошлина вернулась', async () => {
+    const m0 = bal(me.party!);
+    const { c, id } = await refused('заявитель — не резидент: меньше 180 дней');
+    await appealRefusal(me, id, c, 'считали не по тем датам');
+    const cl = closed(me.party!, id);
+    expect((await court.uphold(id, 'дни посчитаны верно')).ok).toBe(true);
+    await cl;
+    expect(issuedDigest(me, id)).toBeNull();
     await balanceIs(me.party!, m0);
   });
 });
