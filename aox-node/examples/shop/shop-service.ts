@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { AoxError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
-import { PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
+import { RETURN_PROFILE, returnPlan, type ReturnPolicy, PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
 import type { Did, ArbiterFeeCap } from 'aox-core';
 
 export interface ShopOptions {
@@ -27,6 +27,8 @@ export interface ShopOptions {
    * он принимает (например, аптека — врач с правом назначать и клиника). Возвращает причину отказа или null.
    */
   documents?: { view: TrustView; accept(d: Extract<PresentedDocument, { ok: true }>): string | null };
+  /** Возврат купленного (commerce/return/v1): правила открыты в котировке. Нет — магазин возвратов не принимает. */
+  returns?: ReturnPolicy;
   log?: (s: string) => void;
 }
 
@@ -74,6 +76,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
     reserved: reservedNow,
 
     async quote(req) {
+      if ((req.body as Body | null)?.return_of !== undefined) return returnQuote(node, opts, req.from, req.id, (req.body as Body).return_of);
       const b = req.body as { items?: { product_code: string; sku: string; quantity: number }[]; ship_from?: string; fulfillment?: Fulfillment; near?: { lat_e6: number; lon_e6: number }; documents?: DocumentPresentation[] };
       if (!Array.isArray(b?.items) || !b.items.length) throw new AoxError('bad_request', 'items: [{ product_code, sku, quantity }], fulfillment?: delivery | pickup, near?: geo');
       const how: Fulfillment = b.fulfillment ?? 'delivery';
@@ -131,6 +134,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const terms: Body = { goods: await sealFor(goods as unknown as Json, [req.from, node.did]), fulfillment: how,
         ...(pickup ? { pickup_at: place } : { ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, parcel: parcelOf(parcelLines) as unknown as Json }), reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
         deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json,
+        ...(opts.returns ? { returns: opts.returns as unknown as Json } : {}),
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json,
         ...(!pickup && opts.insurance && max >= (opts.insurance.min_goods ?? 0) ? { insurance: opts.insurance as unknown as Json } : {}) };
       // резерв держим до срока котировки, ключ — id запроса (он же попадает в условия как hold)
@@ -141,6 +145,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
     },
 
     async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
+      if (offer.profile === RETURN_PROFILE) return acceptReturn(node, opts, offer, ctx.myQuotes);
       if (!ctx.roles.includes('seller')) throw new AoxError('forbidden', 'в этом соглашении мы должны быть продавцом');
       const t = offer.terms as Body;
       const q = ctx.myQuotes.find(x => x.id === t.seller_quote);
@@ -168,6 +173,18 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
     },
 
     async escrow(e: DealEvent) {
+      const d0 = node.deals().deal(e.escrow as HashId);
+      // закрытие покупки — с него считаются дни возврата
+      if (e.kind === 'closed' && d0 && d0.agreement.offer.profile === PROFILE) markClosed(node, e.escrow as HashId);
+      // покупатель отменил заказ до передачи: деньги ему вернёт сеть, товар — снова в наличии; заказ не собираем
+      if (e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'cancel' && d0 && d0.agreement.offer.profile === PROFILE) {
+        const t = d0.agreement.offer.terms as Body;
+        const from = (fulfillmentOf(d0.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body : (t.delivery as Body).from as Body).code as string;
+        const goods = await openPart<GoodsPart>(t.goods, node.keys);
+        for (const it of (goods?.items ?? []) as unknown as { sku: string; quantity: number }[]) sold.set(`${it.sku}@${from}`, Math.max(0, (sold.get(`${it.sku}@${from}`) ?? 0) - it.quantity));
+        opts.log?.(`заказ ${e.escrow} отменён покупателем — не собираем`);
+        return;
+      }
       // пришло открытие строки: магазин сверяет, что для него заблокировано столько, сколько в котировке,
       // и только тогда вносит залоги (плата арбитру, страховой взнос) — сам, без запросов
       if (e.kind !== 'line' || !e.line?.opening || e.line.opening.recipient.owner !== node.payTo().owner) return;
@@ -185,6 +202,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
     },
 
     async concluded(a) {
+      if (a.offer.profile === RETURN_PROFILE) return lockReturn(node, a, opts.log);
       const t = a.offer.terms as Body;
       for (const q of a.offer.quotes) if (q.issuer === node.did) {
         const hold = (q.terms as Body).hold as string;
@@ -308,4 +326,67 @@ if (import.meta.main) {
     // страховка груза: --insurer <did>=<url>; взнос не больше 3% и не больше 500 ₽
     ...(o.insurer?.includes('=') ? { insurance: { insurer: o.insurer.slice(0, o.insurer.indexOf('=')) as Did, url: o.insurer.slice(o.insurer.indexOf('=') + 1), premium_cap: { bp: 300, max: 50_000 } } } : {}) }) });
   console.log(`магазин ${node.did} принимает котировки и предложения на http://${s.hostname}:${s.port}`);
+}
+
+// ---------- возврат купленного (commerce/return/v1) ----------
+interface ReturnQuoteTerms { return_of: HashId; refund: Json; at: Body; bring_ms: number; deal_key: Did }
+const closedFile = (node: Node) => join(node.dir, 'closed-deals.json');
+const closedAt = (node: Node): Record<string, number> => existsSync(closedFile(node)) ? JSON.parse(readFileSync(closedFile(node), 'utf8')) as Record<string, number> : {};
+function markClosed(node: Node, id: HashId) { const all = closedAt(node); if (!all[id]) { all[id] = Date.now(); writeFileSync(closedFile(node), JSON.stringify(all)); } }
+const returnedFile = (node: Node) => join(node.dir, 'returns.json');
+const returned = (node: Node): Record<string, HashId> => existsSync(returnedFile(node)) ? JSON.parse(readFileSync(returnedFile(node), 'utf8')) as Record<string, HashId> : {};
+
+/**
+ * Котировка возврата: только покупателю этой покупки, по правилам из нашей котировки, в срок после закрытия сделки,
+ * всё, кроме весового товара. Возвращаем то, что получили: сумму заказа. Сдать — в точку магазина (не склад).
+ */
+async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: string, id: unknown) {
+  const d = typeof id === 'string' ? node.deals().deal(id as HashId) : null;
+  if (!d || d.agreement.offer.profile !== PROFILE || d.agreement.offer.roles.buyer !== from) throw new AoxError('not_found', 'такой покупки у нас с вами нет');
+  const mine = d.agreement.offer.quotes.find(q => q.issuer === node.did);
+  const rules = (mine?.terms as Body | undefined)?.returns as unknown as ReturnPolicy | undefined;
+  if (!rules) throw new AoxError('not_offered', 'по этой покупке возврат не предусмотрен');
+  const closed = closedAt(node)[d.id], released = node.party?.deal(d.id)?.lines.some(l => l?.payout === PAYOUT.seller && (l.state === 'released' || l.state === 'claimed'));
+  if (!closed || !released) throw new AoxError('forbidden', 'покупка ещё не завершена — отмените заказ или откройте спор');
+  if (Date.now() - closed > rules.days * 86_400_000) throw new AoxError('expired', `срок возврата — ${rules.days} дн. после покупки — прошёл`);
+  if (returned(node)[d.id]) throw new AoxError('conflict', 'возврат по этой покупке уже оформлен');
+  const goods = await openPart<GoodsPart>((d.agreement.offer.terms as Body).goods, node.keys);
+  if (!goods) throw new AoxError('internal', 'не открыть состав покупки');
+  if ((goods.items as unknown as { sale_unit: string }[]).some(i => i.sale_unit === 'weight')) throw new AoxError('not_offered', 'весовой товар не возвращается');
+  const { locations } = await catalog(node);
+  const t = d.agreement.offer.terms as Body;
+  const at = fulfillmentOf(d.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body
+    : (() => { const l = [...locations.values()].find(servesPickup); if (!l) throw new AoxError('not_offered', 'нет точки, куда принести'); return { code: l.code, name: l.name, geo: l.geo, ...(l.address ? { address: l.address } : {}) } as Body; })();
+  const terms: ReturnQuoteTerms = { return_of: d.id, refund: await sealFor(goods.goods_total as unknown as Json, [from, node.did]), at, bring_ms: rules.bring_ms, deal_key: node.dealKey(`return:${reqId}`) };
+  return { profile: RETURN_PROFILE, terms: terms as unknown as Json, ttlMs: QUOTE_TTL_MS };
+}
+
+/** Согласие на возврат: наша котировка, план возврата по нашему сроку, ключи, доверенная сеть. */
+async function acceptReturn(node: Node, opts: ShopOptions, offer: Offer, myQuotes: Quote[]) {
+  const q = myQuotes[0];
+  if (!q || q.profile !== RETURN_PROFILE) throw new AoxError('forbidden', 'нет нашей котировки возврата');
+  const qt = q.terms as unknown as ReturnQuoteTerms, t = offer.terms as Body, p = t.payment as unknown as ChainPayment;
+  if (offer.roles.seller !== node.did || Object.keys(offer.roles).sort().join() !== 'buyer,seller') throw new AoxError('forbidden', 'роли: buyer и seller');
+  if (t.return_of !== qt.return_of || returned(node)[qt.return_of]) throw new AoxError('forbidden', 'возврат не по той покупке или уже оформлен');
+  if ((p as unknown as Body)?.mode !== 'chain-escrow' || !opts.chains.includes((p as unknown as Body).chain as Did)) throw new AoxError('forbidden', 'оплата — эскроу доверенной сети');
+  if (!same(p.plan, returnPlan(qt.bring_ms)) || p.keys.seller !== qt.deal_key || !p.pay_to.buyer) throw new AoxError('forbidden', 'план возврата не по нашим правилам');
+}
+
+/** Заключено — блокируем сумму возврата для покупателя; срок «принести» пошёл. */
+async function lockReturn(node: Node, a: { offer: Offer }, log?: (s: string) => void) {
+  const id = offerId(a.offer), t = a.offer.terms as Body, p = t.payment as unknown as ChainPayment;
+  const q = a.offer.quotes.find(x => x.issuer === node.did)!, qt = q.terms as unknown as ReturnQuoteTerms;
+  const refund = await openPart<Money>(qt.refund, node.keys);
+  if (!refund || !node.party) { log?.(`возврат ${id}: не заблокировать`); return; }
+  const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer! }] });
+  if (r.ok) { const all = returned(node); all[qt.return_of] = id; writeFileSync(returnedFile(node), JSON.stringify(all)); }
+  log?.(r.ok ? `возврат по ${qt.return_of}: ${refund.amount} заблокировано для покупателя` : `возврат не заблокирован: ${r.error}`);
+}
+
+/**
+ * Принять возврат у прилавка: товар осмотрен (inspect) — терминал подтверждает встречу, которую вызвал телефон
+ * покупателя. Подпись остаётся у покупателя: он сам кладёт её в сеть, и деньги уходят ему.
+ */
+export function acceptReturnAtCounter(node: Node, id: HashId, link: ProximityLink, inspect: () => boolean = () => true) {
+  return node.answerMeeting(link, r => r.escrow === id && r.peerRole === 'buyer' && inspect());
 }

@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  requestMeeting, type MeetingToken, type ProximityLink, askMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
+  requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
   writeReview, sendReview, type Closure,
@@ -329,6 +329,21 @@ export class Node {
     if (!peerKey) throw new Error(`в сделке нет ключа роли ${opts.with}`);
     const { token } = await requestMeeting(link, { key: this.chain().keyFor(agreementId), role, with: opts.with, escrow: agreementId, peerKey, ...(opts.about !== undefined ? { about: opts.about } : {}) });
     return token;
+  }
+
+  /**
+   * Ответить на вызов встречи по ближнему каналу (ADR 0026): терминал узла подтверждает, что сторона сделки рядом —
+   * например, покупатель принёс товар на возврат. confirm — решение узла (товар осмотрен). null — отказ.
+   */
+  answerMeeting(link: ProximityLink, confirm: (r: MeetingRequest) => boolean | Promise<boolean>): Promise<MeetingToken | null> {
+    const p = this.party;
+    const deals: MeetingDeal[] = !p ? [] : this.deals().deals().flatMap(d => {
+      if (d.status !== 'concluded') return [];
+      const s = p.deal(d.id), role = rolesOf(d.agreement.offer, this.did)[0];
+      const peers = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+      return s && !s.closed && role ? [{ escrow: d.id, role, key: p.keyFor(d.id), peers }] : [];
+    });
+    return answerMeetingCore(link, { deals, confirm });
   }
 
   /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, взнос, покрытие). */

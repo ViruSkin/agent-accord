@@ -72,7 +72,9 @@ bun run cli review <id> --role <роль> --rating 1..5 --text "…" --data data
 Запуск из кода: `startServer(node, port, host, { behavior, extra })`.
 
 ## Примеры
-- [examples/shop](examples/shop/README.md) — магазин товаров для дома: каталог, котировки с резервом.
+- [examples/shop](examples/shop/README.md) — магазин товаров для дома: каталог, котировки с резервом. Отмена до передачи, возврат купленного по правилам
+  магазина: сумму блокирует магазин, приём у прилавка — встречей с телефоном покупателя (`acceptReturnAtCounter`, ADR 0041).
+  Узел отвечает на встречу сам (`Node.answerMeeting`).
 - [examples/carrier](examples/carrier/README.md) — служба доставки: зона, тарифы, проверка адреса.
 - [examples/commerce.ts](examples/commerce.ts) — профиль `commerce/v1`: план оплаты, запечатанные части, проверки сторон.
 - [examples/rental](examples/rental/owner-service.ts) — арендодатель (прокат или частник, профиль `rental/v0`, ADR 0013):
