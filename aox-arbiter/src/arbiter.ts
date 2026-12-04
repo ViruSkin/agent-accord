@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   replyTo, AoxError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
-  tariffFee, tariffErrors, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
+  tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
   type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
 } from 'aox-core';
 import type { DealEvent, PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
@@ -196,13 +196,14 @@ export class Arbiter {
       // котировка арбитра — плата за дело для этой сделки по его тарифу (если спор случится)
       async quote(req) {
         const t = tariff();
-        const total = (req.body as { total?: { amount?: number; currency?: string } } | null)?.total;
-        if (!total || !Number.isSafeInteger(total.amount) || total.currency !== t.currency) throw new AoxError('bad_request', `нужна сумма сделки: { total: { amount, currency: "${t.currency}" } }`);
-        const fee = tariffFee(t, total.amount!);
+        let total: DealTotal;
+        try { total = await arbiterRequestTotal(req.body, self.node.keys); } catch (e) { throw new AoxError('bad_request', `сумма сделки: ${(e as Error).message}`); }
+        if (total.currency !== t.currency) throw new AoxError('bad_request', `сумма сделки — в валюте ${t.currency}`);
+        const fee = tariffFee(t, total.amount);
         if (fee === null) throw new AoxError('forbidden', 'сумма сделки выше нашего тарифа');
         // плата открыта (её сверяют все стороны) и одна на всю корзину — выдаёт только диапазон суммы;
         // сама сумма — только покупателю и нам
-        return { profile: 'arbiter/v0', terms: { fee: { amount: fee, currency: t.currency }, total: await seal(total as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
+        return { profile: 'arbiter/v0', terms: { fee: { amount: fee, currency: t.currency }, total: await seal(total as unknown as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
           deal_key: self.node.dealKey(`quote:${req.id}`), pay_to: self.node.payTo() as unknown as Json }, ttlMs: 10 * 60_000 };
       },
       async accept(offer, ctx) {

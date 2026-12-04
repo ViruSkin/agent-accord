@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, createOffer, HttpChannel, request, createEnvelope, unseal, MT_AGREEMENT_PROPOSE, MT_QUOTE_REQUEST, MT_QUOTE, type Quote, type Did } from 'aox-core';
+import { generateKeyPair, createOffer, HttpChannel, request, createEnvelope, unseal, arbiterQuoteRequest, MT_AGREEMENT_PROPOSE, MT_QUOTE_REQUEST, MT_QUOTE, type Quote, type Did } from 'aox-core';
 import { ChainNode, DEFAULT_PARAMS, shutdownZk, type PlanPublic } from '../../aox-chain/src/index.ts';
 import { Arbiter, startServer } from '../src/index.ts';
 
@@ -33,7 +33,10 @@ const propose = (o: { withRuling?: boolean; currency?: string; key?: Did } = {})
 
 describe('арбитр', () => {
   test('котировка арбитра — его плата за дело (открыта), сумма сделки — только тому, кто спросил', async () => {
-    quote = ((await request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: { total: { amount: 10000, currency: 'XTS' } } }), MT_QUOTE)).body as unknown as { quote: Quote }).quote;
+    // открытую сумму арбитр не берёт: котировка повторяет запрос, а её увидят все стороны
+    await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: { total: { amount: 10000, currency: 'XTS' } } }), MT_QUOTE)).rejects.toThrow(/запечатанная/);
+    quote = ((await request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: await arbiterQuoteRequest('watch-demo/v0', { amount: 10000, currency: 'XTS' }, arb.did, client.did) }), MT_QUOTE)).body as unknown as { quote: Quote }).quote;
+    expect(JSON.stringify(quote.request)).not.toContain('10000');
     const t = quote.terms as { fee: unknown; total: never; deal_key: string; pay_to: unknown };
     expect(t.fee).toEqual({ amount: 500, currency: 'XTS' });   // корзина «до 50 000»: одна плата на всю корзину
     expect(await unseal(t.total, client)).toEqual({ amount: 10000, currency: 'XTS' });
