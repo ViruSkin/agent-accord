@@ -4,18 +4,44 @@
 // Лицензию работника отозвали — узнаём по событию сети в ту же секунду.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, AoxError, replyTo, verifyDocumentPresentation, verifyCredentialBundle, holderProofErrors, holderProofFromQr, documentDigest, statusTag, unseal,
+import { hashId, offerId, isDid, seal, AoxError, replyTo, verifyDocumentPresentation, verifyCredentialBundle, holderProofErrors, holderProofFromQr, documentDigest, statusTag, unseal,
   type Did, type Json, type MessageHandler, type TrustFeed, type Document } from 'aox-core';
 import { documentRevocation } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, ISSUER_CLAIM, applyChallenge, linkOk, type Vacancy, type Application, type JobOfferTerms, type Money, type BundleT } from './profile.ts';
+import { Issuer } from './issuer-service.ts';
+import { PROFILE, ISSUER_CLAIM, DOC, MT_REFERENCE, referenceErrors, applyChallenge, linkOk, type Vacancy, type Application, type JobOfferTerms, type Money, type BundleT } from './profile.ts';
 
 export const MT_APPLY = 'hire.apply';
 interface Received { vacancy: string; applicant: Did; fields: Record<string, Record<string, Json>>; documents: Document[]; status: 'shortlisted' | 'hired'; raw: Json }
 
 export class Employer {
-  constructor(readonly node: Node, readonly o: { vacancies: Vacancy[]; trust: TrustFeed; salary: (v: Vacancy) => Money; log?: (s: string) => void }) { mkdirSync(this.dir, { recursive: true }); }
+  /** Записи о работе выдаются как любой документ этой сферы: пачкой копий на одноразовые ключи работника. */
+  readonly issuer: Issuer;
+  constructor(readonly node: Node, readonly o: { vacancies: Vacancy[]; trust: TrustFeed; salary: (v: Vacancy) => Money; log?: (s: string) => void }) {
+    mkdirSync(this.dir, { recursive: true });
+    this.issuer = new Issuer(node, { claims: [], ...(o.log ? { log: o.log } : {}) });
+  }
+  private refsFile() { return join(this.dir, 'references.json'); }
+  /** Черновики записей о работе, ждущие согласия работника. */
+  private drafts(): Record<Did, Record<string, Json>> { return existsSync(this.refsFile()) ? JSON.parse(readFileSync(this.refsFile(), 'utf8')) : {}; }
+  /**
+   * Работа закончилась: черновик записи — из договора (должность, область, с какого числа) и даты окончания. Только поля
+   * профиля; лишнее (extra) — отказ. Работник заберёт черновик, сверит и согласится — тогда выдаём копии.
+   */
+  endEmployment(employee: Did, o: { to: string; position?: string; extra?: Record<string, Json> }) {
+    const d = this.node.deals().deals().find(x => x.status === 'concluded' && x.agreement.offer.profile === PROFILE && x.agreement.offer.roles.employee === employee);
+    if (!d) throw new Error('договора с этим работником нет');
+    const qt = d.agreement.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as JobOfferTerms;
+    const v = this.o.vacancies.find(x => x.code === qt.vacancy);
+    const name = String(this.node.credentialState()?.disclosures?.find(x => x.name === 'legal_name')?.value ?? '');
+    const fields: Record<string, Json> = { employer: name, position: o.position ?? qt.title, field: v?.field ?? '', from: qt.start, to: o.to, ...(o.extra ?? {}) };
+    const errs = referenceErrors(fields);
+    if (errs.length) throw new Error(errs.join('; '));
+    writeFileSync(this.refsFile(), JSON.stringify({ ...this.drafts(), [employee]: fields }, null, 2));
+    this.o.log?.(`запись о работе для ${offerId(d.agreement.offer)}: черновик готов`);
+    return fields;
+  }
   get did(): Did { return this.node.did; }
   private get dir() { return join(this.node.dir, 'hire'); }
   private get chainUrl() { return (this.node.config().chain as { url: string } | undefined)?.url ?? ''; }
@@ -62,6 +88,20 @@ export class Employer {
   }
   handlers(): Record<string, MessageHandler> {
     return {
+      ...this.issuer.handlers(),
+      // запись о работе: без confirm — черновик работнику; с confirm (хеш черновика) и ключами — выдать копии
+      [MT_REFERENCE]: async env => {
+        const b = (env.body ?? {}) as { confirm?: unknown; keys?: unknown };
+        const fields = this.drafts()[env.from];
+        if (!fields) throw new AoxError('not_found', 'записи о работе для вас нет');
+        if (b.confirm === undefined) return replyTo(this.node.keys, env, { type: MT_REFERENCE, body: { draft: fields } });
+        if (b.confirm !== hashId(fields)) throw new AoxError('conflict', 'черновик изменился — посмотрите снова');
+        if (!Array.isArray(b.keys) || !b.keys.length || b.keys.length > 10 || !b.keys.every(isDid)) throw new AoxError('bad_request', '{ confirm, keys: did[] ≤ 10 }');
+        const copies = this.issuer.issue(env.from, DOC.reference, fields, 50 * 365 * 86_400_000, b.keys as Did[]);
+        const { [env.from]: _done, ...rest } = this.drafts();
+        writeFileSync(this.refsFile(), JSON.stringify(rest, null, 2));
+        return replyTo(this.node.keys, env, { type: MT_REFERENCE, body: { sealed: await seal({ documents: copies as unknown as Json }, [env.from]) } as unknown as Json });
+      },
       [MT_APPLY]: async env => {
         const r = await this.check(env as never);
         this.save([...this.applications().filter(a => a.applicant !== r.applicant), r]);
