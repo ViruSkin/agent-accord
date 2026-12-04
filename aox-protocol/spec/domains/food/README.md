@@ -2,7 +2,7 @@
 
 Статус: набросок. Решение — `aox-project/decisions/0038-domain-food.md`. Реализация:
 `aox-node/examples/food/` (кухня, курьер), `aox-agent/examples/food/` (покупатель),
-`aox-indexer/examples/food-indexer/` (каталог), `aox-verifier/examples/food-registry/` (реестр кухонь и курьеров).
+`aox-indexer/examples/meals-indexer/` (каталог), `aox-verifier/examples/food-registry/` (реестр кухонь и курьеров).
 
 Новое для ядра — **составной заказ** с атомарностью подтверждением (раздел 04).
 
@@ -20,10 +20,10 @@
   проверить его по паспорту в котировке и не заказывать у кухни без допуска.
 - **Курьер** — паспорт человека или организации.
 
-## Каталог (схема индексатора `food`)
-- `food.kitchen` — название, кухня (`thai`, `japanese`, `italian`, `indian`, `burgers`, `vegan`, `desserts`, `coffee`), место.
-- `food.dish` (ключ — `code`): название, кухня, цена, вегетарианское, место кухни.
-- `food.courier` — место, радиус, цена за поездку.
+## Каталог (схема индексатора `meals`)
+- `meals.kitchen` — название, кухня (`thai`, `japanese`, `italian`, `indian`, `burgers`, `vegan`, `desserts`, `coffee`), место.
+- `meals.dish` (ключ — `code`): название, кухня, цена, вегетарианское, место кухни.
+- `meals.courier` — место, радиус, цена за поездку.
 
 ## Сценарий
 1. **Котировки**: у каждой кухни — `{ items: [{ code, qty }] }` (цены позиций и итог запечатаны для покупателя и
