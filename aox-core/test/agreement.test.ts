@@ -11,6 +11,11 @@ describe('запечатанные данные', () => {
     await expect(unseal(s, seller)).rejects.toThrow(/не для нас/);
   });
   test('несколько получателей; подмена ломает расшифровку', async () => {
+    const hidden = await seal({ note: 'тайна' }, [carrier.did, seller.did], { hideRecipients: true });
+    expect(JSON.stringify(hidden)).not.toContain(carrier.did);                  // получатели скрыты, открыть может каждый из них
+    expect(await unseal(hidden, carrier)).toEqual({ note: 'тайна' });
+    expect(await unseal(hidden, seller)).toEqual({ note: 'тайна' });
+    await expect(unseal(hidden, generateKeyPair())).rejects.toThrow();
     const s = await seal('секрет', [carrier.did, seller.did]);
     expect(await unseal(s, seller)).toBe('секрет');
     await expect(unseal({ ...s, ct: s.ct.slice(0, -4) + 'AAAA' }, carrier)).rejects.toThrow();

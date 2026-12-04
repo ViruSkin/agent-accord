@@ -11,7 +11,8 @@ const AAD = utf8('aox/sealed/v1');
 export interface Sealed {
   v: 1;
   alg: typeof SEALED_ALG;
-  recipients: { to: Did; epk: string; kct: string; nonce: string; key: string }[];
+  /** to нет — получатели скрыты: каждый пробует открыть все капсулы (spec 04 §Запечатанные данные). */
+  recipients: { to?: Did; epk: string; kct: string; nonce: string; key: string }[];
   nonce: string;
   ct: string;
 }
@@ -25,8 +26,11 @@ async function gcm(key: Uint8Array, nonce: Uint8Array, data: Uint8Array, decrypt
   return new Uint8Array(decrypt ? await crypto.subtle.decrypt(p, k, buf(data)) : await crypto.subtle.encrypt(p, k, buf(data)));
 }
 
-/** Зашифровать значение для списка получателей. Прочитать могут только они. */
-export async function seal(value: Json, recipients: Did[]): Promise<Sealed> {
+/**
+ * Зашифровать значение для списка получателей. Прочитать могут только они.
+ * hideRecipients — не писать did получателей (тот, кто хранит шифр, не узнает, кому он); порядок капсул перемешан.
+ */
+export async function seal(value: Json, recipients: Did[], opts: { hideRecipients?: boolean } = {}): Promise<Sealed> {
   if (!recipients.length || !recipients.every(isDid)) throw new TypeError('нужен хотя бы один получатель did');
   const cek = rand(32), nonce = rand(12);
   const ct = await gcm(cek, nonce, canonicalBytes(value));
@@ -34,19 +38,21 @@ export async function seal(value: Json, recipients: Did[]): Promise<Sealed> {
   for (const to of [...new Set(recipients)]) {
     const { capsule, key } = kemEncap(to, 'sealed');
     const n = rand(12);
-    out.push({ to, ...capsule, nonce: toB64u(n), key: toB64u(await gcm(key, n, cek)) });
+    out.push({ ...(opts.hideRecipients ? {} : { to }), ...capsule, nonce: toB64u(n), key: toB64u(await gcm(key, n, cek)) });
   }
+  if (opts.hideRecipients) for (let i = out.length - 1; i > 0; i--) { const j = crypto.getRandomValues(new Uint32Array(1))[0]! % (i + 1); [out[i], out[j]] = [out[j]!, out[i]!]; }
   return { v: 1, alg: SEALED_ALG, recipients: out, nonce: toB64u(nonce), ct: toB64u(ct) };
 }
 
 /** Открыть запечатанное своим ключом. Ошибка — если мы не получатель или данные подменены. */
 export async function unseal(s: Sealed, keys: KeyPair): Promise<Json> {
   if (s?.v !== 1 || s.alg !== SEALED_ALG) throw new Error('неизвестный формат запечатанных данных');
-  const r = s.recipients.find(x => x.to === keys.did);
-  if (!r) throw new Error('эти данные запечатаны не для нас');
+  // получатели названы — своя капсула; скрыты — пробуем все (чужая капсула не откроется: GCM не сойдётся)
+  const mine = s.recipients.some(x => x.to !== undefined) ? s.recipients.filter(x => x.to === keys.did) : s.recipients;
+  if (!mine.length) throw new Error('эти данные запечатаны не для нас');
   // запечатано могло быть для прежнего набора ключей (до смены) — пробуем каждый свой набор
   let cek: Uint8Array | null = null;
-  for (const k of kemDecapAll(keys, r, 'sealed')) { try { cek = await gcm(k, fromB64u(r.nonce), fromB64u(r.key), true); break; } catch { /* не этот набор */ } }
+  outer: for (const r of mine) for (const k of kemDecapAll(keys, r, 'sealed')) { try { cek = await gcm(k, fromB64u(r.nonce), fromB64u(r.key), true); break outer; } catch { /* не этот набор или не наша капсула */ } }
   if (!cek) throw new Error('не открывается ни одним нашим набором ключей');
   const pt = await gcm(cek, fromB64u(s.nonce), fromB64u(s.ct), true);
   return JSON.parse(new TextDecoder().decode(pt)) as Json;

@@ -7,7 +7,9 @@ import { signBytes, verifyBytes, isDid, type Did, type KeyPair } from './identit
 import { concat, fromB64u, toB64u, toHex, utf8 } from './bytes.ts';
 import { createEnvelope, type Envelope } from './envelope.ts';
 import { request, HttpChannel, type Requester } from './http.ts';
-import { verifyChain, isRedacted, type LogHead } from './log.ts';
+import { verifyChain, isRedacted, readableBy, type Log, type LogHead } from './log.ts';
+import { recordId, verifyRecord } from './record.ts';
+import { seal, unseal, isSealed, type Sealed } from './sealed.ts';
 import { fetchLog } from './logsync.ts';
 import { subscribeStream, type StreamSubscription } from './ws.ts';
 import type { SignedRecord } from './record.ts';
@@ -24,6 +26,8 @@ export const MT_STORAGE_LOG_GET = 'storage.log.get';      // читатель �
 export const MT_STORAGE_LOG_RECORDS = 'storage.log.records';
 export const MT_STORAGE_LOG_SUBSCRIBE = 'storage.log.subscribe';
 export const MT_STORAGE_LOG_PUSH = 'storage.log.push';
+export const MT_STORAGE_SEALED = 'storage.sealed';        // автор → хранилище: запечатанные для адресатов копии закрытых записей
+export const MT_STORAGE_SEALED_STORED = 'storage.sealed.stored';
 export const MT_STORAGE_PUT = 'storage.put';              // владелец → хранилище: хочу загрузить файл { blob, size, until }
 export const MT_STORAGE_UPLOAD = 'storage.upload';        // ответ: одноразовый токен для загрузки байтов
 export const BLOB_PATH = '/blob/';
@@ -80,6 +84,60 @@ export async function getBlob(url: string, id: HashId): Promise<Uint8Array> {
   return b;
 }
 
+// ---------- закрытые записи у зеркала ----------
+/**
+ * Запечатанная копия закрытой записи: сама запись, зашифрованная для её адресатов без их имён (spec 13 §Закрытые
+ * записи). Зеркало хранит её рядом с заглушкой того же места цепочки и не знает ни содержимого, ни адресатов.
+ */
+export interface SealedCopy { seq: number; id: string; sealed: Sealed }
+export const MAX_SEALED_PER_MESSAGE = 50;
+
+/** Запечатать закрытую запись для адресатов (visibility.to). Публичные и личные записи не копируются. */
+export async function sealCopy(r: SignedRecord): Promise<SealedCopy | null> {
+  if (typeof r.visibility !== 'object' || !r.visibility.to.length) return null;
+  return { seq: r.seq, id: recordId(r), sealed: await seal(r as unknown as Json, r.visibility.to, { hideRecipients: true }) };
+}
+
+export const isSealedCopy = (x: unknown): x is SealedCopy =>
+  !!x && Number.isSafeInteger((x as SealedCopy).seq) && (x as SealedCopy).seq >= 0 && typeof (x as SealedCopy).id === 'string' && isSealed((x as SealedCopy).sealed);
+
+/** Отправить хранилищу запечатанные копии закрытых записей (порциями). */
+export async function sendSealedCopies(ch: Requester, keys: KeyPair, storage: Did, records: SignedRecord[]): Promise<number> {
+  const copies = (await Promise.all(records.map(sealCopy))).filter((c): c is SealedCopy => c !== null);
+  for (let i = 0; i < copies.length; i += MAX_SEALED_PER_MESSAGE)
+    await request(ch, keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_SEALED, body: { copies: copies.slice(i, i + MAX_SEALED_PER_MESSAGE) as unknown as Json } }), MT_STORAGE_SEALED_STORED);
+  return copies.length;
+}
+
+/**
+ * Держать зеркала в курсе закрытых записей: сразу — копии уже сделанных, дальше — каждой новой в момент записи
+ * (по событию журнала, без опроса). Возвращает отписку.
+ */
+export function mirrorClosedRecords(log: Log, keys: KeyPair, mirrors: () => { did: Did; channel: Requester }[], onError?: (e: Error) => void): { ready: Promise<void>; stop(): void } {
+  const send = (recs: SignedRecord[]) => Promise.all(mirrors().map(m => sendSealedCopies(m.channel, keys, m.did, recs).catch(e => onError?.(e as Error)))).then(() => {});
+  const off = log.onAppend(r => { if (typeof r.visibility === 'object') void send([r]); });
+  return { ready: log.list().then(send), stop: off };
+}
+
+/**
+ * Открыть те запечатанные копии, что адресованы читателю, и поставить записи на место заглушек. Копия принимается,
+ * только если это подписанная автором запись с тем же seq и тем же id, что у заглушки в проверенной цепочке:
+ * зеркало не может подсунуть чужое.
+ */
+export async function openSealedCopies(keys: KeyPair, author: Did, stubs: Map<number, string>, copies: unknown): Promise<SignedRecord[]> {
+  if (!Array.isArray(copies)) return [];
+  const out: SignedRecord[] = [];
+  for (const c of copies) {
+    if (!isSealedCopy(c) || stubs.get(c.seq) !== c.id) continue;
+    let r: SignedRecord;
+    try { r = await unseal(c.sealed, keys) as unknown as SignedRecord; } catch { continue; }   // не нам
+    if (!verifyRecord(r).ok || r.author !== author || r.seq !== c.seq || recordId(r) !== c.id || !readableBy(r, keys.did)) continue;
+    out.push(r);
+    stubs.delete(c.seq);
+  }
+  return out;
+}
+
 // ---------- зеркало журнала ----------
 /** Последняя запись автора о его зеркалах. */
 export function mirrorsOf(records: SignedRecord[]): StorageRef[] {
@@ -98,19 +156,25 @@ export async function askMirror(ch: Requester, keys: KeyPair, storage: Did, url:
 
 /** Журнал автора из зеркала: цепочка проверяется (подписи автора), заглушки закрытых записей — на своих местах. */
 export async function fetchMirroredLog(ch: Requester, keys: KeyPair, storage: Did, author: Did, anchor?: LogHead): Promise<{ records: SignedRecord[]; head: LogHead | null }> {
-  const all: unknown[] = [];
+  const all: unknown[] = [], copies: unknown[] = [];
   let from = anchor ? anchor.seq + 1 : 0;
   for (;;) {
     const res: Envelope = await request(ch, keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_LOG_GET, body: { author, from_seq: from, limit: 200 } }), MT_STORAGE_LOG_RECORDS);
-    const page = (res.body as { records?: unknown[] } | null)?.records ?? [];
+    const b = res.body as { records?: unknown[]; sealed?: unknown[] } | null;
+    const page = b?.records ?? [];
     all.push(...page);
+    if (Array.isArray(b?.sealed)) copies.push(...b.sealed);
     if (page.length < 200) break;
     from += page.length;
   }
   const chk = verifyChain(all, anchor ?? undefined);
   if (!chk.ok) throw new Error(`зеркало ${storage}: журнал ${author} не прошёл проверку: ${chk.errors.map(e => e.error).join('; ')}`);
   if (chk.head && chk.head.author !== author) throw new Error('зеркало отдало чужой журнал');
-  return { records: all.filter(r => !isRedacted(r)) as SignedRecord[], head: chk.head };
+  // закрытые записи, адресованные нам, — из запечатанных копий на места заглушек
+  const stubs = new Map(all.filter(isRedacted).map(s => [s.seq, s.id] as const));
+  const opened = await openSealedCopies(keys, author, stubs, copies);
+  const records = [...all.filter(r => !isRedacted(r)) as SignedRecord[], ...opened].sort((a, b) => a.seq - b.seq);
+  return { records, head: chk.head };
 }
 
 /**
@@ -130,22 +194,36 @@ export async function fetchLogAny(keys: KeyPair, author: Did, sources: { author?
  * Подписка на журнал автора через зеркало: каждая порция проверяется как продолжение известной головы (подписи
  * автора), чужие и подменённые записи — ошибка. Так миллион читателей ходят к зеркалам, а не к узлу автора.
  */
-export function subscribeMirroredLog(url: string, keys: KeyPair, storage: Did, author: Did, opts: { anchor?: LogHead; onRecords: (r: SignedRecord[]) => void; onError?: (e: Error) => void }): StreamSubscription & { head(): LogHead | null } {
+export function subscribeMirroredLog(url: string, keys: KeyPair, storage: Did, author: Did, opts: { anchor?: LogHead; onRecords: (r: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void }): StreamSubscription & { head(): LogHead | null } {
   let head: LogHead | null = opts.anchor ?? null;
+  // заглушки, чьи запечатанные копии ещё не пришли: копия может прийти позже заглушки
+  const stubs = new Map<number, string>();
+  let chain = Promise.resolve();
   const sub = subscribeStream(url, keys, storage, MT_STORAGE_LOG_SUBSCRIBE, { author, from_seq: head ? head.seq + 1 : 0 }, {
     onEvent: env => {
       if (env.type !== MT_STORAGE_LOG_PUSH) return;
-      const b = env.body as { author?: unknown; records?: unknown[] } | null;
+      const b = env.body as { author?: unknown; records?: unknown[]; sealed?: unknown[] } | null;
       if (b?.author !== author) return;
       const all = (b.records ?? []).filter(e => (e as { seq?: number }).seq !== undefined && (e as { seq: number }).seq > (head?.seq ?? -1));
-      if (!all.length) return;
-      const chk = verifyChain(all, head ?? undefined);
-      if (!chk.ok) { opts.onError?.(new Error(`зеркало: журнал не продолжает известную историю: ${chk.errors.map(e => e.error).join('; ')}`)); sub.close(); return; }
-      if (chk.head && chk.head.author !== author) { opts.onError?.(new Error('зеркало отдало чужой журнал')); sub.close(); return; }
-      head = chk.head;
-      opts.onRecords(all.filter(e => !isRedacted(e)) as SignedRecord[]);
+      let plain: SignedRecord[] = [];
+      if (all.length) {
+        const chk = verifyChain(all, head ?? undefined);
+        if (!chk.ok) { opts.onError?.(new Error(`зеркало: журнал не продолжает известную историю: ${chk.errors.map(e => e.error).join('; ')}`)); sub.close(); return; }
+        if (chk.head && chk.head.author !== author) { opts.onError?.(new Error('зеркало отдало чужой журнал')); sub.close(); return; }
+        head = chk.head;
+        for (const s of all.filter(isRedacted)) stubs.set(s.seq, s.id);
+        plain = all.filter(e => !isRedacted(e)) as SignedRecord[];
+      }
+      const copies = b.sealed;
+      // по порядку: расшифровка асинхронна, а записи должны приходить в порядке журнала
+      chain = chain.then(async () => {
+        const opened = stubs.size ? await openSealedCopies(keys, author, stubs, copies) : [];
+        const out = [...plain, ...opened].sort((x, y) => x.seq - y.seq);
+        if (out.length) opts.onRecords(out);
+      }).catch(e => opts.onError?.(e as Error));
     },
     ...(opts.onError ? { onError: opts.onError } : {}),
+    ...(opts.onClose ? { onClose: opts.onClose } : {}),
   });
   return { ...sub, head: () => head };
 }
