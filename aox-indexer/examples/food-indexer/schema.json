@@ -2,114 +2,508 @@
   "v": 0,
   "name": "food",
   "version": "0.1",
-  "description": "Пример схемы индексатора еды с доставкой: кухни, блюда, курьеры",
+  "description": "Пример схемы продуктового индексатора: только продукты, атрибуты обязательны и строги — состав, аллергены, хранение, сроки, энергетическая ценность",
   "record_types": {
-    "food.kitchen": {
-      "description": "Карточка кухни: ресторан, кафе, тёмная кухня",
+    "commerce.shop": {
+      "description": "Карточка магазина",
       "fields": {
         "name": {
           "type": "string",
           "required": true,
           "search": true,
           "max": 200
-        },
-        "cuisine": {
-          "type": "enum",
-          "values": [
-            "thai",
-            "japanese",
-            "italian",
-            "indian",
-            "burgers",
-            "vegan",
-            "desserts",
-            "coffee"
-          ],
-          "required": true,
-          "filter": true
-        },
-        "location": {
-          "type": "geo",
-          "required": true,
-          "filter": true
         },
         "description": {
           "type": "text",
           "search": true,
           "max": 4000
+        },
+        "contacts": {
+          "type": "object",
+          "fields": {
+            "phone": {
+              "type": "string"
+            },
+            "email": {
+              "type": "string"
+            },
+            "site": {
+              "type": "url"
+            }
+          }
+        },
+        "delivery": {
+          "type": "object",
+          "fields": {
+            "own": {
+              "type": "boolean"
+            },
+            "partners": {
+              "type": "array",
+              "items": {
+                "type": "did"
+              }
+            }
+          }
         }
       }
     },
-    "food.dish": {
-      "description": "Блюдо в меню кухни",
+    "commerce.location": {
+      "description": "Точка: склад, магазин, пункт выдачи",
       "key": "code",
       "fields": {
         "code": {
           "type": "string",
-          "required": true,
-          "max": 64
+          "required": true
         },
-        "title": {
+        "name": {
           "type": "string",
           "required": true,
-          "search": true,
-          "max": 200
+          "search": true
         },
-        "cuisine": {
+        "kind": {
           "type": "enum",
           "values": [
-            "thai",
-            "japanese",
-            "italian",
-            "indian",
-            "burgers",
-            "vegan",
-            "desserts",
-            "coffee"
+            "store",
+            "warehouse",
+            "pickup"
           ],
           "required": true,
           "filter": true
         },
-        "price": {
-          "type": "money",
-          "required": true,
-          "filter": "range"
+        "address": {
+          "type": "text",
+          "search": true
         },
-        "veg": {
-          "type": "boolean",
-          "required": true,
-          "filter": true
-        },
-        "location": {
+        "geo": {
           "type": "geo",
           "required": true,
           "filter": true
+        },
+        "hours": {
+          "type": "string",
+          "description": "например: Mo-Fr 09:00-20:00; Sa 10:00-18:00"
         }
       }
     },
-    "food.courier": {
-      "description": "Курьер: где работает и от какой цены",
+    "commerce.listing": {
+      "description": "Позиция каталога: товар и его варианты",
+      "key": "product_code",
       "fields": {
-        "name": {
+        "product_code": {
+          "type": "string",
+          "required": true
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "max": 300
+        },
+        "brand": {
+          "type": "string",
+          "filter": true
+        },
+        "category": {
           "type": "string",
           "required": true,
-          "max": 200
+          "filter": true,
+          "description": "food.*"
         },
-        "location": {
-          "type": "geo",
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 8000
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "url"
+          },
+          "max": 20
+        },
+        "gtin": {
+          "type": "string",
+          "filter": true
+        },
+        "sale_unit": {
+          "type": "enum",
+          "values": [
+            "piece",
+            "packed",
+            "weight"
+          ],
           "required": true,
           "filter": true
         },
-        "radius_m": {
-          "type": "integer",
-          "min": 0
+        "measure": {
+          "type": "object",
+          "description": "для фасованных и весовых: в чём мерить",
+          "fields": {
+            "unit": {
+              "type": "enum",
+              "values": [
+                "g",
+                "ml",
+                "mm",
+                "piece"
+              ],
+              "required": true
+            },
+            "tolerance_pct": {
+              "type": "integer",
+              "min": 0,
+              "max": 50
+            }
+          }
         },
-        "base": {
-          "type": "money",
+        "delivery_constraints": {
+          "type": "object",
+          "fields": {
+            "max_hours": {
+              "type": "integer",
+              "min": 1,
+              "description": "довезти не дольше, ч (скоропортящееся)",
+              "required": true
+            }
+          },
+          "required": true
+        },
+        "variants": {
+          "type": "array",
           "required": true,
-          "filter": "range"
+          "min": 1,
+          "items": {
+            "type": "object",
+            "fields": {
+              "sku": {
+                "type": "string",
+                "required": true
+              },
+              "attributes": {
+                "type": "map",
+                "filter": true
+              },
+              "quantity": {
+                "type": "integer",
+                "min": 1,
+                "description": "количество в упаковке в единицах measure.unit (для фасованных)"
+              },
+              "price": {
+                "type": "money",
+                "required": true,
+                "filter": "range",
+                "description": "за штуку; для весовых — за 1000 единиц measure.unit"
+              },
+              "gtin": {
+                "type": "string",
+                "filter": true
+              },
+              "stock": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "fields": {
+                    "location": {
+                      "type": "string",
+                      "required": true
+                    },
+                    "quantity": {
+                      "type": "integer",
+                      "min": 0,
+                      "required": true
+                    }
+                  }
+                }
+              },
+              "package": {
+                "type": "object",
+                "required": true,
+                "description": "упаковка одной единицы продажи; для весовых — на 1000 единиц меры (1 кг)",
+                "fields": {
+                  "weight_g": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "г",
+                    "filter": "range"
+                  },
+                  "length_mm": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "мм"
+                  },
+                  "width_mm": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "мм"
+                  },
+                  "height_mm": {
+                    "type": "integer",
+                    "required": true,
+                    "min": 1,
+                    "unit": "мм"
+                  },
+                  "fragile": {
+                    "type": "boolean",
+                    "filter": true
+                  },
+                  "storage": {
+                    "type": "enum",
+                    "values": [
+                      "ambient",
+                      "cold",
+                      "frozen"
+                    ],
+                    "filter": true,
+                    "description": "режим хранения при перевозке; нет — обычный"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "specs": {
+          "type": "map",
+          "filter": true,
+          "description": "атрибуты позиции по её категории (см. attribute_sets)"
+        }
+      },
+      "variants": {
+        "field": "variants",
+        "attributes": "attributes",
+        "axes": [
+          "net_weight_g",
+          "volume"
+        ]
+      },
+      "attribute_sets": {
+        "by": "category",
+        "listing_field": "specs",
+        "sets": {
+          "food": {
+            "description": "Продукты: всё, что нужно покупателю с ограничениями по питанию",
+            "strict": true,
+            "listing": {
+              "composition": {
+                "type": "string",
+                "max": 2000,
+                "description": "состав",
+                "required": true
+              },
+              "allergens": {
+                "type": "set",
+                "values": [
+                  "gluten",
+                  "milk",
+                  "eggs",
+                  "nuts",
+                  "peanuts",
+                  "soy",
+                  "fish",
+                  "shellfish",
+                  "sesame",
+                  "celery",
+                  "mustard",
+                  "sulphites",
+                  "lupin",
+                  "molluscs"
+                ],
+                "filter": true,
+                "description": "аллергены; фильтр none — «без …»",
+                "required": true
+              },
+              "storage": {
+                "type": "enum",
+                "values": [
+                  "ambient",
+                  "cold",
+                  "frozen"
+                ],
+                "filter": true,
+                "required": true
+              },
+              "shelf_life_days": {
+                "type": "integer",
+                "min": 1,
+                "unit": "сут",
+                "filter": "range",
+                "required": true
+              },
+              "origin_country": {
+                "type": "string",
+                "filter": true
+              },
+              "energy_kcal": {
+                "type": "integer",
+                "min": 0,
+                "unit": "ккал/100 г",
+                "filter": "range",
+                "required": true
+              },
+              "protein_mg": {
+                "type": "integer",
+                "min": 0,
+                "unit": "мг/100 г",
+                "required": true
+              },
+              "fat_mg": {
+                "type": "integer",
+                "min": 0,
+                "unit": "мг/100 г",
+                "required": true
+              },
+              "carbs_mg": {
+                "type": "integer",
+                "min": 0,
+                "unit": "мг/100 г",
+                "required": true
+              }
+            },
+            "variant": {
+              "net_weight_g": {
+                "type": "integer",
+                "min": 1,
+                "unit": "г",
+                "axis": true,
+                "filter": "range"
+              },
+              "volume": {
+                "type": "integer",
+                "min": 1,
+                "unit": "мл",
+                "axis": true,
+                "filter": "range"
+              },
+              "best_before": {
+                "type": "date",
+                "filter": "range",
+                "description": "годен до",
+                "required": true
+              }
+            }
+          },
+          "food.dairy": {
+            "listing": {
+              "fat_pct10": {
+                "type": "integer",
+                "min": 0,
+                "max": 1000,
+                "unit": "% × 10",
+                "filter": "range",
+                "required": true
+              }
+            }
+          },
+          "food.produce": {
+            "description": "Овощи и фрукты",
+            "listing": {
+              "origin_country": {
+                "type": "string",
+                "filter": true,
+                "required": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "commerce.carrier": {
+      "description": "Карточка службы доставки",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true
+        },
+        "services": {
+          "type": "array",
+          "required": true,
+          "items": {
+            "type": "enum",
+            "values": [
+              "standard",
+              "express"
+            ],
+            "filter": true
+          }
+        },
+        "storage": {
+          "type": "array",
+          "items": {
+            "type": "enum",
+            "values": [
+              "ambient",
+              "cold",
+              "frozen"
+            ],
+            "filter": true
+          }
+        },
+        "zone": {
+          "type": "object",
+          "required": true,
+          "fields": {
+            "center": {
+              "type": "geo",
+              "required": true,
+              "filter": true
+            },
+            "radius_m": {
+              "type": "integer",
+              "required": true,
+              "min": 1
+            }
+          }
+        },
+        "base_price": {
+          "type": "money",
+          "required": true
+        },
+        "per_km": {
+          "type": "money",
+          "required": true
+        },
+        "speed_kmh": {
+          "type": "integer",
+          "min": 1
+        },
+        "per_kg": {
+          "type": "money",
+          "description": "надбавка за каждый начатый килограмм"
+        },
+        "max_weight_g": {
+          "type": "integer",
+          "min": 1,
+          "unit": "г",
+          "filter": "range",
+          "required": true
+        },
+        "max_side_mm": {
+          "type": "integer",
+          "min": 1,
+          "unit": "мм",
+          "filter": "range",
+          "required": true,
+          "description": "наибольшая сторона посылки"
+        },
+        "fragile": {
+          "type": "boolean",
+          "filter": true,
+          "description": "берёт хрупкое"
         }
       }
     }
+  },
+  "terms": {
+    "max_listings": 100000,
+    "note": "Пример условий индексатора"
   }
 }
