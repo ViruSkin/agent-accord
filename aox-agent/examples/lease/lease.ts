@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'aox-core';
 import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, leasePlan, monthPlan, drawArbiter, checkTitle, actHash, moveoutDebt, dueAt,
+import { noticeAt, PROFILE, PAYOUT, DEFAULT_FEE_CAP, leasePlan, monthPlan, drawArbiter, checkTitle, actHash, moveoutDebt, dueAt,
   type Act, type LandlordQuoteTerms, type MonthQuoteTerms, type PricePart, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -22,13 +22,18 @@ export async function quoteLease(agent: Agent, hit: Hit, o: { months: number; ar
   if (!hit.url) throw new Error('у хозяина неизвестен адрес');
   const unit = (hit.record.body as { unit: string }).unit;
   const quote = await agent.deals.requestQuote(hit.author, hit.url, { unit, months: o.months });
+  return checkQuote(agent, hit.author, hit.url, quote, unit, o, (hit.record.body as unknown as { rent: Money }).rent);
+}
+
+/** Проверить котировку договора (новой аренды или продления): право сдавать, цена, арбитр жребием. */
+async function checkQuote(agent: Agent, landlord: Did, url: string, quote: Quote, unit: string, o: { months: number; arbiters: ArbiterChoice }, listed: Money | null): Promise<CheckedLease> {
+  const hit = { author: landlord, url };
   const t = quote.terms as unknown as LandlordQuoteTerms;
   if (t.unit !== unit || t.months !== o.months) throw new Error('котировка — не на это жильё или срок');
-  const title = checkTitle(t.title, { landlord: hit.author, unit, view: (await agent.trust()).view });
+  const title = checkTitle(t.title, { landlord, unit, view: (await agent.trust()).view });
   if (!title.ok) throw new Error(`право сдавать не подтверждено: ${title.errors.join('; ')}`);
   const price = await unseal(t.price as never, agent.keys) as unknown as PricePart;
-  const listed = (hit.record.body as unknown as { rent: Money }).rent;
-  if (price.rent.amount > listed.amount || price.rent.currency !== listed.currency) throw new Error('цена месяца выше, чем в объявлении');
+  if (listed && (price.rent.amount > listed.amount || price.rent.currency !== listed.currency)) throw new Error('цена месяца выше, чем в объявлении');
   const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
   const arbiter_quotes: Quote[] = [];
   for (const d of commonArbiters(t.arbiters, mine)) {
@@ -174,7 +179,9 @@ export async function signCheckin(agent: Agent, id: HashId, act: Act, unit: stri
 export function checkMoveout(agent: Agent, id: HashId, act: Act, unit: string, acceptDamage = 0) {
   const l = lease(agent, id)!;
   if (act.kind !== 'moveout' || act.unit !== unit) throw new Error('это не акт выезда этого жилья');
-  const want = moveoutDebt({ from: l.from, at: act.at, months: l.months, period_ms: l.period_ms, paid: l.paid.length, rent: l.rent.amount });
+  const early = (agent.deals.agreement(id)!.offer.quotes.find(q => q.issuer === l.landlord)?.terms as unknown as LandlordQuoteTerms | undefined)?.early_exit;
+  const want = moveoutDebt({ from: l.from, at: act.at, months: l.months, period_ms: l.period_ms, paid: l.paid.length, rent: l.rent.amount,
+    ...(early ? { early, notice_at: noticeAt((agent.party?.deal(id)?.facts ?? []) as never) } : {}) });
   if (act.months_due !== want.months_due || act.months_paid !== want.months_paid || act.debt !== want.debt)
     throw new Error(`в акте неверный долг: месяцев ${act.months_due}, оплачено ${act.months_paid}, долг ${act.debt}; должно быть ${want.months_due}, ${want.months_paid}, ${want.debt}`);
   if ((act.damage ?? 0) > acceptDamage) throw new Error(`ущерб ${act.damage} в акте — человек с ним не согласен`);
@@ -202,4 +209,27 @@ export async function disputeLease(agent: Agent, id: HashId, reason: string) {
   if (!d.ok) throw new Error(`залог не внесён: ${d.error}`);
   update(agent, id, l => ({ ...l, autopay: false })); arm(agent, id);
   return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+}
+
+// ---------- досрочный выезд и продление (ADR 0042) ----------
+
+/** Предупредить о выезде: факт `notice` в сети, время — в подписанном факте. Дальше — по правилам из котировки. */
+export async function giveNotice(agent: Agent, id: HashId, reason = '') {
+  const r = await agent.deals.fact(id, 'notice', reason ? { reason } : {});
+  if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
+}
+/**
+ * Продлить: котировка хозяина на новый договор с начала следующего за прежним срока; цена — нынешняя (её решает
+ * человек: newPrice в ответе). Дальше — как обычный договор (signLease); акт выезда по прежнему и акт заселения по
+ * новому — одна встреча в день смены.
+ */
+export async function quoteRenewal(agent: Agent, id: HashId, o: { months: number; arbiters: ArbiterChoice }): Promise<CheckedLease> {
+  const l = lease(agent, id);
+  if (!l || l.ended) throw new Error('нет такого действующего договора');
+  const quote = await agent.deals.requestQuote(l.landlord, l.url, { renew_of: id, months: o.months });
+  const t = quote.terms as unknown as LandlordQuoteTerms;
+  if (t.renew_of !== id) throw new Error('котировка — не продление этого договора');
+  if (Date.parse(t.from) !== Date.parse(l.from) + l.months * l.period_ms) throw new Error('новый срок должен начаться сразу после прежнего');
+  const unit = (agent.deals.agreement(id)!.offer.terms as { unit: string }).unit;
+  return checkQuote(agent, l.landlord, l.url, quote, unit, o, null);
 }
