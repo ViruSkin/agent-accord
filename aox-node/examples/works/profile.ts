@@ -1,0 +1,99 @@
+// Профиль works/v0 (aox-protocol/spec/domains/works): работы этапами — мастер на дом, удалённая работа. План оплаты по
+// этапам (spec 05 §Этапы), акт этапа, допуски по видам работ, жребий арбитра. Одинаков у обеих сторон: копии в
+// aox-node/examples/works и aox-agent/examples/works. ADR 0036
+import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, blobId,
+  type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure } from 'aox-core';
+import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
+
+export const PROFILE = 'works/v0';
+/** Плательщик блокирует свои выплаты одной операцией — до 4 строк (spec 12 §Закрытое эскроу): до 4 этапов. */
+export const MAX_STAGES = 4;
+export const TRADES = ['plumbing', 'electric', 'gas', 'tiling', 'painting', 'design', 'code', 'text', 'translation'] as const;
+export type Trade = typeof TRADES[number];
+/** Работы по допуску: в паспорте исполнителя должно быть это утверждение, агент заказчика его проверяет. */
+export const PERMIT: Partial<Record<Trade, string>> = { electric: 'permit_electric', gas: 'permit_gas' };
+
+export interface Money { amount: number; currency: string }
+export type BundleT = { credential: Credential; disclosures: Disclosure[] };
+/** Этап: название, срок сдачи (от блокировки оплаты, накопительно) и срок проверки (молчание заказчика — принято). */
+export interface Stage { title: string; due_ms: number; accept_ms: number }
+/** Акт этапа: что сделано, фото и файлы результата (хеши). Хеш акта — в фактах done_k и accepted_k. */
+export interface Act { stage: number; title: string; summary: string; photos: string[]; files: { name: string; id: string }[]; at: string }
+export const actHash = (a: Act): string => hashId(a as unknown as Json);
+/** Файл результата сходится с актом: тот же отпечаток содержимого (как у файла в хранилище, spec 13 — файл МОЖЕТ лежать там). */
+export const fileOk = (a: Act, name: string, data: Uint8Array) => a.files.some(f => f.name === name && f.id === blobId(data));
+
+/** Имя факта этапа k (с нуля): done_1, accepted_1, …; поле решения арбитра — stage_1, … */
+export const ev = (e: 'done' | 'accepted' | 'stage', k: number) => `${e}_${k + 1}`;
+
+/**
+ * План оплаты по этапам (spec 05 §Этапы). Каждый этап — своя выплата исполнителю: освобождается принятием заказчика
+ * или молчанием после сдачи (accept_ms), если нет спора. Несданный этап отменяется, если работу остановили или этот
+ * либо прежний несданный этап просрочен; сданный этап остановкой не отменяется. Спор замораживает всё невыплаченное,
+ * решение арбитра назначает сумму каждому невыплаченному этапу. Выплаченное окончательно.
+ */
+export function worksPlan(stages: Stage[]): PlanPublic {
+  if (stages.length < 1 || stages.length > MAX_STAGES) throw new Error(`этапов от 1 до ${MAX_STAGES}`);
+  const disputed = { any: [{ fact: 'disputed', by: 'client' }, { fact: 'disputed', by: 'contractor' }] };
+  const stopped = { any: [{ fact: 'stop', by: 'client' }, { fact: 'stop', by: 'contractor' }] };
+  const done = (k: number) => ({ fact: ev('done', k), by: 'contractor' });
+  const accepted = (k: number) => ({ any: [{ fact: ev('accepted', k), by: 'client' },
+    { all: [{ after: { fact: ev('done', k), by: 'contractor', ms: stages[k]!.accept_ms } }, { not: disputed }] }] });
+  const overdue = (k: number) => ({ any: stages.slice(0, k + 1).map((s, i) => ({ all: [{ deadline: { ms: s.due_ms } }, { not: done(i) }] })) });
+  const dropped = (k: number) => ({ all: [{ not: done(k) }, { not: disputed }, { any: [stopped, overdue(k)] }] });
+  const ruling = { fact: 'ruling', by: 'arbiter' };
+  return {
+    payer: 'client',
+    payouts: [
+      ...stages.map((_, k) => ({ to: 'contractor', amount_from: { fact: 'ruling', by: 'arbiter', field: ev('stage', k) }, release: { any: [accepted(k), ruling] }, cancel: dropped(k) })),
+      // плата арбитру — из залогов: исполнитель вносит гарантию сразу, заказчик — открывая спор; без спора отменяется
+      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, ...stages.map((_, k) => ({ any: [accepted(k), dropped(k)] }))] } },
+    ],
+    refund_all: dropped(0),
+    dispute_event: 'disputed',
+    forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' },
+  } as PlanPublic;
+}
+export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
+
+// ---------- котировка исполнителя ----------
+
+/** Цены этапов запечатаны для заказчика и исполнителя (prices). Паспорт исполнителя — с допуском, если работа по допуску. */
+export interface ContractorQuoteTerms {
+  trade: Trade; job: string; stages: Stage[]; prices: Json; credential: BundleT;
+  arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
+  deal_key: Did; pay_to: ShieldedAddress;
+}
+export interface PricePart { stages: Money[]; total: Money }
+export interface WorksPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
+
+/** Цены сходятся: по одной на этап, одна валюта, итог — сумма. */
+export function pricesOk(p: PricePart, stages: Stage[]): boolean {
+  return Array.isArray(p?.stages) && p.stages.length === stages.length && p.stages.every(m => Number.isSafeInteger(m.amount) && m.amount > 0 && m.currency === p.total.currency)
+    && p.stages.reduce((s, m) => s + m.amount, 0) === p.total.amount;
+}
+
+// ---------- арбитр (обязателен) ----------
+
+export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
+export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
+  const pool = commonArbiters(...input.lists);
+  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
+  return { pool, pick: pickArbiter(eligible, input.seed) };
+}
+/** Исполнитель проверяет арбитра: котировки всех общих приложены, выбран тот, кого даёт жребий. */
+export function checkWorksArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number {
+  const t = offer.terms as Record<string, Json>, qt = myQuote.terms as unknown as ContractorQuoteTerms;
+  const fees = new Map<Did, number>();
+  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
+    const v = verifyQuote(q, { to: offer.author });
+    if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
+    fees.set(q.issuer, arbiterQuoteFee(q));
+  }
+  const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
+  if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
+  if (!pick) throw new Error('без арбитра не работаем, а подходящего общего нет');
+  if (offer.roles.arbiter !== pick) throw new Error('арбитр должен быть выбран жребием среди общих');
+  if (!mine.includes(pick)) throw new Error('арбитр не из нашего списка');
+  return fees.get(pick)!;
+}
