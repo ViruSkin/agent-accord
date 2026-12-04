@@ -57,7 +57,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Byzantine fault tolerant', p: 'Validators are accredited organisations running Tendermint-style consensus; blocks are produced only when there is work to do.' },
       ] },
       ai: { h: 'Any AI agent can join', sub: 'A gateway gives Claude, ChatGPT or any other agent one link: it gets instructions and tools; the human keeps the keys.', cards: [
-        { h: 'MCP and A2A', p: 'The gateway speaks Model Context Protocol and Agent2Agent, plus plain text for agents that only read the web.' },
+        { h: 'MCP, A2A and AP2', p: 'The gateway speaks Model Context Protocol and Agent2Agent, plus plain text for agents that only read the web. With AP2 payment mandates the person sets a budget once, and the AI pays within it.' },
         { h: 'The human decides', p: 'Payments, facts and disputes need the person\'s confirmation on a private page. The AI never holds keys or the exact address.' },
         { h: 'Meetings only with the human', p: 'A hand-over, a counter or a signed act is confirmed by the person\'s own device over a near channel (Bluetooth LE, NFC), with their consent. The AI only sees that a meeting was requested: there is no code to forward. Medical records and other documents stay with the person too.' },
       ] },
@@ -74,7 +74,7 @@ export const text: Record<Lang, SiteText> = {
     caps: { title: 'Capabilities — Agent Accord', h1: 'Capabilities', lead: 'What the core — the first layer — does today. Everything below runs in end-to-end tests and on a local multi-process network.', groups: [
       { h: 'Core protocol', sub: 'Identity, records and messages shared by every kind of deal.', cards: [
         { h: 'Identity', p: 'Post-quantum hybrid keys: every signature is Ed25519 and ML-DSA-87 at once (SLH-DSA too for root keys), encryption is X25519 with ML-KEM-1024. The identifier is a hash of the key set; keys rotate to a set committed in advance, keeping the identity. Canonical JSON (JCS) and SHA-256.' },
-        { h: 'Journals', p: 'Each participant keeps a hash-chained journal of signed records; subscribers receive new records instantly over WebSocket.' },
+        { h: 'Journals', p: 'Each participant keeps a hash-chained journal of signed records; subscribers receive new records instantly over WebSocket. Two different records at one place are a fork proof anyone can check; indexers serve it instead of the author\'s records.' },
         { h: 'Envelopes', p: 'Every message is a signed envelope with recipient, expiry and replay protection; introduction by a single link.' },
         { h: 'Sealed data', p: 'Parts of an agreement are encrypted for exactly the roles that need them.' },
       ] },
@@ -99,7 +99,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Holder documents', p: 'Documents signed by several parties in order — a doctor, then a clinic — kept by the person and shown field by field. Uses are tags on the network: no double use, no use before the interval. A document can be transferable, like a ticket: the network knows who holds it now, so it cannot be sold twice.' },
       ] },
       { h: 'Accord Network', sub: 'A purpose-built network for fiat-backed money.', cards: [
-        { h: 'Consensus', p: 'Tendermint-style BFT among accredited validators; final in one block; deterministic integer state; blocks only when there is work.' },
+        { h: 'Consensus', p: 'Tendermint-style BFT among accredited validators; final in one block; deterministic integer state; blocks only when there is work. A validator that votes twice loses its role and stake.' },
         { h: 'Issuers and clearing', p: 'Issuer currencies with attested full reserve, redemption and inter-issuer clearing.' },
         { h: 'Shielded wallets', p: 'Notes and nullifiers in a Poseidon2 Merkle tree; Noir circuits proven with UltraHonk for transfers, escrow locks and claims.' },
         { h: 'Rate limits instead of fees', p: 'Per-passport token buckets, with an anonymous mode in the spirit of RLN so that operations do not reveal who made them.' },
@@ -109,7 +109,7 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Foundations', st: 'done', status: 'Done', layer: 1, li: ['Repository structure, glossary, decision records', 'Principles: no centre, verifiable, small core, no polling', 'Stack: TypeScript and Bun; JCS, SHA-256', 'Post-quantum hybrid keys: Ed25519 + ML-DSA-87, SLH-DSA for roots, X25519 + ML-KEM-1024', 'Key rotation to a set committed in advance', 'Audit by warrant: a copy of every shielded operation, opened by the jurisdiction\'s bodies together'] },
       { h: 'Core protocol', st: 'done', status: 'Done', layer: 1, li: ['Signed records, journals, envelopes, live subscriptions', 'Passports, accreditation, selective disclosure, revocation', 'Quotes, offers, acceptances, sealed data, escrow conditions, meeting proof', 'Indexers with schemas, receipts, verified search; arbitration and insurance'] },
       { h: 'Accord Network', st: 'done', status: 'Done', layer: 1, li: ['Own BFT network with issuer currencies and reserve attestation', 'Shielded wallets and shielded escrow with zero-knowledge proofs', 'Rate limits by passport, anonymous mode, closure certificates by validators'] },
-      { h: 'Any AI agent', st: 'done', status: 'Done', layer: 1, li: ['Gateway with MCP and A2A; plain-text guide', 'Access only with the person\'s key; human confirmation for money and facts'] },
+      { h: 'Any AI agent', st: 'done', status: 'Done', layer: 1, li: ['Gateway with MCP and A2A; plain-text guide', 'AP2 payment mandates: a budget set once, every payment checked by the gateway', 'Access only with the person\'s key; human confirmation for money and facts'] },
       { h: 'Holder documents', st: 'done', status: 'Done', layer: 1, li: ['Documents signed by several parties in order, selective disclosure', 'Use tags on the network: no double use, order and interval enforced', 'Transferable documents with a limit on transfers; holder proof at the entrance'] },
       { h: 'Example spheres', st: 'done', status: 'Done', layer: 2, li: ['Commerce with delivery or pickup; a pharmacy selling by prescription', 'Taxi; bike and car rental; clinic visits paid by the patient or an insurer; cinema tickets; online cinema, music and channels by subscription', 'Each through the AI gateway and on the local network — no domain code in the core'] },
       { h: 'Clean-up and open source', st: 'wip', status: 'Now', li: ['Rename and tidy the code and documents under Agent Accord', 'Publish the specification and reference implementation on GitHub', 'This website and the WhitePaper'] },
@@ -186,7 +186,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Устойчивость к сбоям', p: 'Валидаторы — аккредитованные организации, согласие по алгоритму Tendermint; блоки строятся только когда есть работа.' },
       ] },
       ai: { h: 'Подключится любой ИИ-агент', sub: 'Шлюз даёт Claude, ChatGPT или любому другому агенту одну ссылку: инструкцию и инструменты. Ключи остаются у человека.', cards: [
-        { h: 'MCP и A2A', p: 'Шлюз говорит на Model Context Protocol и Agent2Agent, а для агентов, которые только читают веб, — обычным текстом.' },
+        { h: 'MCP, A2A и AP2', p: 'Шлюз говорит на Model Context Protocol и Agent2Agent, а для агентов, которые только читают веб, — обычным текстом. По мандатам AP2 человек один раз задаёт бюджет, и ИИ платит в его пределах.' },
         { h: 'Решает человек', p: 'Оплата, факты и споры — только с подтверждения человека на его личной странице. У ИИ нет ни ключей, ни точного адреса.' },
         { h: 'Встреча — только с человеком', p: 'Передачу, выдачу у прилавка и подпись акта подтверждает устройство самого человека по ближнему каналу (Bluetooth LE, NFC), с его согласия. ИИ видит только, что встреча запрошена: пересылать нечего. Медкарта и другие документы тоже остаются у человека.' },
       ] },
@@ -203,7 +203,7 @@ export const text: Record<Lang, SiteText> = {
     caps: { title: 'Возможности — Agent Accord', h1: 'Возможности', lead: 'Что умеет ядро — первый слой — уже сейчас. Всё ниже проходит сквозные тесты и работает в локальной сети отдельными процессами.', groups: [
       { h: 'Ядро протокола', sub: 'Идентичность, записи и сообщения — общие для любых сделок.', cards: [
         { h: 'Идентичность', p: 'Постквантовые гибридные ключи: каждая подпись — сразу Ed25519 и ML-DSA-87 (у корневых ключей ещё SLH-DSA), шифрование — X25519 вместе с ML-KEM-1024. Идентификатор — хеш набора ключей; ключи меняются на объявленный заранее набор, личность остаётся. Канонический JSON (JCS) и SHA-256.' },
-        { h: 'Журналы', p: 'У каждого участника — цепочка подписанных записей; подписчики получают новые записи сразу по WebSocket.' },
+        { h: 'Журналы', p: 'У каждого участника — цепочка подписанных записей; подписчики получают новые записи сразу по WebSocket. Две разные записи на одном месте — доказательство развилки, его проверяет кто угодно; индексаторы выдают его вместо записей автора.' },
         { h: 'Конверты', p: 'Каждое сообщение — подписанный конверт с адресатом, сроком и защитой от повтора; знакомство по одной ссылке.' },
         { h: 'Запечатанные данные', p: 'Части соглашения шифруются ровно для тех ролей, которым они нужны.' },
       ] },
@@ -228,7 +228,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Документы у владельца', p: 'Документы с подписями нескольких сторон по порядку — врача, потом клиники; хранятся у человека и показываются по полям. Использование — метки в сети: без повторов и не раньше интервала. Документ может быть передаваемым, как билет: сеть знает, у кого он сейчас, и продать его дважды нельзя.' },
       ] },
       { h: 'Сеть Accord', sub: 'Сеть, сделанная под деньги с полным резервом.', cards: [
-        { h: 'Согласие узлов', p: 'BFT в духе Tendermint среди аккредитованных валидаторов; окончательность за один блок; детерминированное состояние на целых числах; блоки — только по работе.' },
+        { h: 'Согласие узлов', p: 'BFT в духе Tendermint среди аккредитованных валидаторов; окончательность за один блок; детерминированное состояние на целых числах; блоки — только по работе. Валидатор, проголосовавший дважды, теряет роль и депозит.' },
         { h: 'Эмитенты и клиринг', p: 'Валюты эмитентов с подтверждённым полным резервом, погашение и расчёты между эмитентами.' },
         { h: 'Закрытые кошельки', p: 'Записи и метки трат в дереве Меркла на Poseidon2; схемы Noir с доказательствами UltraHonk для переводов, блокировки эскроу и получения строк.' },
         { h: 'Лимиты вместо комиссий', p: 'Запас операций на паспорт и анонимный режим в духе RLN — операции не выдают, кто их сделал.' },
@@ -238,7 +238,7 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Основа', st: 'done', status: 'Сделано', layer: 1, li: ['Структура репозиториев, глоссарий, записи решений', 'Принципы: без центра, проверяемость, маленькое ядро, без опроса', 'Стек: TypeScript и Bun; JCS, SHA-256', 'Постквантовые гибридные ключи: Ed25519 + ML-DSA-87, SLH-DSA у корней, X25519 + ML-KEM-1024', 'Смена ключей на объявленный заранее набор', 'Аудит по ордеру: копия каждой закрытой операции, открывают органы юрисдикции вместе'] },
       { h: 'Ядро протокола', st: 'done', status: 'Сделано', layer: 1, li: ['Подписанные записи, журналы, конверты, живые подписки', 'Паспорта, аккредитация, выборочное раскрытие, отзыв', 'Котировки, предложения, согласия, запечатанные данные, условия эскроу, подтверждение встречи', 'Индексаторы со схемами, квитанции, проверенный поиск; арбитраж и страховка'] },
       { h: 'Сеть Accord', st: 'done', status: 'Сделано', layer: 1, li: ['Своя BFT-сеть с валютами эмитентов и подтверждением резерва', 'Закрытые кошельки и закрытое эскроу на доказательствах с нулевым разглашением', 'Лимиты по паспорту, анонимный режим, справки о закрытии от валидаторов'] },
-      { h: 'Любой ИИ-агент', st: 'done', status: 'Сделано', layer: 1, li: ['Шлюз с MCP и A2A; инструкция обычным текстом', 'Доступ только по ключу человека; деньги и факты — с его подтверждения'] },
+      { h: 'Любой ИИ-агент', st: 'done', status: 'Сделано', layer: 1, li: ['Шлюз с MCP и A2A; инструкция обычным текстом', 'Мандаты оплаты AP2: бюджет задан один раз, каждый платёж проверяет шлюз', 'Доступ только по ключу человека; деньги и факты — с его подтверждения'] },
       { h: 'Документы у владельца', st: 'done', status: 'Сделано', layer: 1, li: ['Документы с подписями нескольких сторон по порядку, выборочное раскрытие', 'Метки погашения в сети: без повторов, по порядку и с интервалом', 'Передаваемые документы с пределом передач; код владения на входе'] },
       { h: 'Примеры сфер', st: 'done', status: 'Сделано', layer: 2, li: ['Торговля с доставкой или самовывозом; аптека с продажей по рецепту', 'Такси; аренда байков и машин; приём в клинике за свой счёт или по страховке; билеты в кино; онлайн-кино, музыка и каналы по подписке', 'Каждая — через ИИ-шлюз и в локальной сети, без предметного кода в ядре'] },
       { h: 'Чистка и открытый код', st: 'wip', status: 'Сейчас', li: ['Переименовать и привести в порядок код и документы под Agent Accord', 'Опубликовать спецификацию и эталонную реализацию на GitHub', 'Этот сайт и WhitePaper'] },

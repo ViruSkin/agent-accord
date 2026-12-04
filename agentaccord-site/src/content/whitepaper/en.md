@@ -84,7 +84,7 @@ Formats that belong to a domain — product categories, a medical record, a pres
 ## 4. Identity, records and messages
 
 - **Identity.** A participant is a key set, and its `did:aox` identifier is the hash of that set. Signatures are hybrid: Ed25519 and the post-quantum ML-DSA-87 sign the same bytes, and a signature is valid only if both verify. Root participants (accreditors, issuers) add the hash-based SLH-DSA. Encryption combines X25519 with ML-KEM-1024. Every key names its algorithm, so an algorithm can be replaced without a fork; the next key set is committed in advance by its hash. A participant rotates to that set with a record signed by the new keys, so a stolen current key cannot be used to take over the identity; the identifier, passports, journal and wallet stay the same, and signatures made with the old set after the rotation are rejected. Objects are serialised as canonical JSON (RFC 8785, integers only) and hashed with SHA-256.
-- **Journal.** Each participant keeps an append-only, hash-chained journal of signed records: a catalogue entry, a car's card, a review. The journal lives with its owner. Others fetch it or subscribe to it over WebSocket and receive new records instantly. A subscriber checks that each batch continues the known history, so a rewritten history is detected.
+- **Journal.** Each participant keeps an append-only, hash-chained journal of signed records: a catalogue entry, a car's card, a review. The journal lives with its owner. Others fetch it or subscribe to it over WebSocket and receive new records instantly. A subscriber checks that each batch continues the known history, so a rewritten history is detected. Two different signed records at the same place in a journal are a **fork proof** that anyone can check, and indexers serve the proof instead of that author's records. When the owner is offline, mirrors in storage serve the journal, and closed records are served as copies sealed for their addressees: the storage knows neither the content nor who it is for.
 - **Envelopes.** Every message is a signed envelope with sender, recipient, expiry and a replay guard. Participants introduce themselves by a single link that serves a signed card.
 - **Sealed data.** Any part of a document can be encrypted for a chosen set of recipients. This is how "each party sees only its part" is enforced:
   - the courier gets the address;
@@ -146,7 +146,7 @@ Agent Accord needs money that behaves like money: stable, fiat-denominated, priv
 - **Full reserve.** An issuer can always pay.
 
 ### Consensus
-- **Validators** are accredited organisations. They run a Tendermint-style Byzantine fault tolerant protocol: a block is final once more than two thirds precommit it.
+- **Validators** are accredited organisations. They run a Tendermint-style Byzantine fault tolerant protocol: a block is final once more than two thirds precommit it. A validator that signs two different blocks at the same step loses its role and its stake: the proof is a pair of its own signatures, and anyone can submit it.
 - **Blocks only when there is work.** A block is produced only when there is an operation or a deadline is due; there are no empty blocks on a schedule.
 - **Determinism.** The state is deterministic: integers only, time is block time.
 
@@ -231,7 +231,8 @@ A person need not run any software of their own. A **gateway** holds the person'
 
 - **Model Context Protocol** (Streamable HTTP): tools, instructions and an event resource with subscriptions;
 - **Agent2Agent** v1.0: an agent card, skills and streamed tasks;
-- **a plain-text guide** for agents that only read the web.
+- **a plain-text guide** for agents that only read the web;
+- **AP2** (Agent Payments Protocol): payment mandates. The person signs an open mandate once on their page — a budget, payees, an expiry — and the AI pays within it without asking each time. The gateway checks every payment against the mandate and issues an AP2 receipt; the money still moves as an ordinary Accord deal. The person can revoke the mandate at any time.
 
 An AI connects only with a key the person issued, and the person can revoke it. Anything that moves money or speaks for the person needs the person's confirmation on a private page:
 
@@ -332,4 +333,4 @@ AI agents are the natural users of such a protocol. They can check every signatu
 - L. Grassi et al. *Poseidon2: A Faster Version of the Poseidon Hash Function*, 2023.
 - Noir language and the UltraHonk proving system (Aztec).
 - RFC 8785 *JSON Canonicalization Scheme*; RFC 8032 *Ed25519*; FIPS 203 *ML-KEM*; FIPS 204 *ML-DSA*; FIPS 205 *SLH-DSA*.
-- *Model Context Protocol* specification; *Agent2Agent (A2A) Protocol* v1.0.
+- *Model Context Protocol* specification; *Agent2Agent (A2A) Protocol* v1.0; *Agent Payments Protocol (AP2)* v0.2; RFC 9901 *Selective Disclosure for JWTs*.
