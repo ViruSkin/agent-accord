@@ -5,7 +5,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(120_000);
 import { signWarrant, proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import { buildTurnoverReport, verifyTurnoverReport, signTurnover } from '../../aox-chain/src/index.ts';
-import { disclose } from '../../aox-auditor/src/index.ts';
+import { disclose, searchPerson } from '../../aox-auditor/src/index.ts';
 import { postListing, quoteListing, buyListing, handOver } from '../../aox-agent/examples/board/board.ts';
 import { startBoardWorld, type BoardWorld } from '../src/board-world.ts';
 
@@ -101,5 +101,46 @@ describe('отчёт об оборотах', () => {
     expect((await verifyTurnoverReport(stolen, { chainUrl: w.chain.url, trust })).ok).toBe(false);
     const late = await buildTurnoverReport(party, { currency: 'RUB', from: Date.now() + 1, to: Date.now() + 60_000, trust });
     expect(late.total).toBe(0);
+  });
+});
+
+describe('поиск операций человека по ордеру', () => {
+  test('по ордеру на поиск налоговая с ключами двух органов находит операции человека по меткам, не открывая копий; чужих нет; один орган — ничего', async () => {
+    const ann = await w.person('Анна', 'A-500', 300_000), ben = await w.person('Борис', 'A-600', 300_000);
+    const t0 = Date.now();
+    const pa = ann.gw.agent.party!, pb = ben.gw.agent.party!;
+    const annTxs: HashId[] = [];
+    for (const [from, to, sum] of [[pa, pb, 10_000], [pb, pa, 20_000], [pa, pb, 30_000]] as const) {
+      const r = await from.wallet.send(to.wallet.address, sum, 'RUB');
+      expect(r).toMatchObject({ ok: true });
+      if (from === pa) annTxs.push(r.id);
+    }
+    const [court, tax, cbank] = w.auditors;
+    const members = w.auditors.map(x => ({ did: x.a.did, url: x.url }));
+    const warrant = signWarrant(court!.a.keys, { to: tax!.a.did, scope: { person: ann.gw.agent.did }, reason: 'дело № 12: операции Анны', ttlMs: 3_600_000 });
+
+    // один орган: ключа набора не собрать — ничего
+    const alone = await searchPerson(tax!.a.keys, [members[1]!], warrant, { chainUrl: w.chain.url, from: t0 });
+    expect(alone.txs).toEqual([]);
+    // два органа (суд и банк дали ключи): найдены ровно операции Анны — две её отправки; копии не открывались
+    const found = await searchPerson(tax!.a.keys, [members[0]!, members[2]!], warrant, { chainUrl: w.chain.url, from: t0 });
+    expect(found.refused).toEqual([]);
+    expect([...found.txs].sort()).toEqual(annTxs.sort());
+    expect(found.scanned).toBeGreaterThanOrEqual(3);
+
+    // открыть найденное — отдельный ордер на эти операции
+    const open = signWarrant(court!.a.keys, { to: tax!.a.did, scope: { txs: found.txs }, reason: 'дело № 12: открыть найденное', ttlMs: 3_600_000 });
+    const r = await disclose(tax!.a.keys, members, open, { chainUrl: w.chain.url });
+    expect(r.items.map(i => i.payload.by)).toEqual([ann.gw.agent.did, ann.gw.agent.did]);
+    expect(r.items.every(i => i.errors.length === 0)).toBe(true);
+
+    // в журналах органов — что был поиск по ордеру, но не кого искали
+    for (const a of [court!, cbank!]) {
+      const d = (await a.a.disclosures()).find(x => x.to === tax!.a.did && (x as { search?: boolean }).search);
+      expect(d).toBeDefined();
+      expect(JSON.stringify(d)).not.toContain(ann.gw.agent.did);
+    }
+    // ключ метки орган отдаёт только самому человеку: ордер на поиск — только тому, кого назвал ордер
+    await expect(searchPerson(ben.gw.agent.keys, members, warrant, { chainUrl: w.chain.url })).resolves.toMatchObject({ txs: [] });
   });
 });

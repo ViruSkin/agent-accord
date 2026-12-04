@@ -125,10 +125,12 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   // органы аудита юрисдикции: каждая закрытая операция несёт копию, открыть её могут два из трёх вместе, по ордеру суда
   const auditors = o.audit === false ? [] : await Promise.all([['court', 'Суд'], ['tax', 'Налоговая'], ['cbank', 'Центральный банк']].map(([k, name]) => Auditor.init(d(`audit-${k}`), { name: name! })));
   const auditUrls: string[] = [];
+  // органы поднимаются до генезиса: их адреса — в генезисе, по ним кошельки получают ключи метки
+  for (const a of auditors) { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrls.push(url(s)); }
   const genesis: Genesis = { v: 0, chain: 'aox-e2e', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS,
-    ...(auditors.length ? { audit: { members: auditors.map(a => ({ did: a.did, name: a.node.config().name ?? 'орган', keyset: a.keys.keyset })), k: 2 } } : {}) };
+    ...(auditors.length ? { audit: { members: auditors.map((a, i) => ({ did: a.did, name: a.node.config().name ?? 'орган', keyset: a.keys.keyset, url: auditUrls[i]! })), k: 2 } } : {}) };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: P.chain ?? 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   /** Кому доверяем справки о закрытии: сеть мира и её валидатор. */
@@ -136,7 +138,6 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   for (const a of auditors) {
     a.setCourts([auditors[0]!.did]);             // ордера выдаёт суд
     a.useChain(chain.url);
-    const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrls.push(url(s));
   }
   const rv = await ChainClient.connect(chain.url, reserveVerifier, chain.chain);
   await rv.must('reserve.attest', { issuer: issuerKeys.did, currency: CUR, amount: 1_000_000_000_00, until: t0 + YEAR });
