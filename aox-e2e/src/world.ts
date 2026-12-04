@@ -211,7 +211,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   followAccreditedArbiters(await feedFor(tmpKeys), carrierArbiterPolicy.arbiters);
   const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
   // первый магазин отдаёт и доставкой, и самовывозом; правила арбитров — общие с прототипа (тесты переключают require_arbiter)
-  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'] });
+  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 } });
   const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, shopOpts) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);

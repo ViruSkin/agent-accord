@@ -10,7 +10,8 @@ import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy, fundPurchase, disputeDeposit } from '../../aox-agent/examples/commerce/buy.ts';
 import { openPart } from '../../aox-node/examples/commerce.ts';
-import { handOut } from '../../aox-node/examples/shop/shop-service.ts';
+import { handOut, acceptReturnAtCounter } from '../../aox-node/examples/shop/shop-service.ts';
+import { cancelOrder, askReturn, startReturn, handBack } from '../../aox-agent/examples/commerce/returns.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -683,6 +684,104 @@ describe('8. самовывоз', () => {
     await balanceIs(shop(), s0 + part);                         // гарантия магазина ушла арбитру
     await balanceIs(me(), b0 + goods - part);                   // остаток стоимости; свой залог (внесён после замера) вернулся
   }, 120_000);
+});
+
+describe('8б. отмена и возврат', () => {
+  const pick = () => doBuy(q('warm-bulbs-near'), 2, { fulfillment: 'pickup' });
+  const shopAt = () => ({ did: w.shop.node.did, url: w.shop.url });
+  /** Строки сделки появились у покупателя (их вносит другая сторона). */
+  const lockedFor = (id: string) => new Promise<void>(res => { const ok = () => (me().deal(id)?.lines.length ?? 0) > 0; if (ok()) return res(); const off = me().on(e => { if (e.escrow === id && ok()) { off(); res(); } }); });
+
+  test('доставка: отмена до передачи — деньги назад сразу, а не по сроку; «передал» после отмены сеть не принимает', async () => {
+    await quiet();
+    const b0 = w.bal(me());
+    const r = await doBuy(q('text-hose'), 1);
+    const id = r.agreementId as HashId;
+    const at = Date.now(), closed = closedEv(me(), id);
+    expect((await cancelOrder(w.agent, id)).ok).toBe(true);
+    await closed;
+    expect(Date.now() - at).toBeLessThan(policy.handover_ms);
+    await balanceIs(me(), b0);
+    expect((await w.shop.node.fact(id, 'handed_over')).ok).toBe(false);
+  }, 60_000);
+
+  test('отмена после передачи не действует: заказ в пути, деньги ждут исполнения', async () => {
+    const r = await doBuy(q('text-hose'), 1);
+    const id = r.agreementId as HashId;
+    expect((await w.shop.node.fact(id, 'handed_over')).ok).toBe(true);
+    expect((await cancelOrder(w.agent, id)).ok).toBe(true);
+    expect(me().deal(id)!.closed).toBe(false);
+    const closed = closedEv(me(), id);
+    await w.agent.deals.fact(id, 'received');
+    await closed;
+    expect(me().deal(id)!.lines.some(l => l?.payout === 0 && (l.state === 'released' || l.state === 'claimed'))).toBe(true);
+  }, 60_000);
+
+  test('самовывоз: заказ готов, но ещё не выдан — отмена возвращает деньги', async () => {
+    await quiet();
+    const b0 = w.bal(me());
+    const r = await pick();
+    const id = r.agreementId as HashId;
+    await linesOf(id, 1, 1);
+    await w.shop.node.fact(id, 'ready');
+    const closed = closedEv(me(), id);
+    await cancelOrder(w.agent, id);
+    await closed;
+    await balanceIs(me(), b0);
+  }, 60_000);
+
+  let bought: HashId;
+  test('возврат: магазин блокирует сумму, покупатель приносит товар, терминал подтверждает приём — деньги покупателю; итог как до покупки', async () => {
+    await quiet();
+    const b0 = w.bal(me()), s0 = w.bal(shop());
+    const r = await pick();
+    bought = r.agreementId as HashId;
+    await linesOf(bought, 1, 1);
+    await w.shop.node.fact(bought, 'ready');
+    await handOutNear(bought);
+    const closed = closedEv(shop(), bought);
+    await w.agent.deals.fact(bought, 'received');
+    await closed;
+    await expect(askReturn(w.agent, shopAt(), 'sha256:' + '0'.repeat(64) as HashId)).rejects.toThrow('нет');
+    const o = await askReturn(w.agent, shopAt(), bought);
+    expect(o.refund.amount).toBe((r.summary.goods_max_total as Money).amount);
+    expect(JSON.stringify(o.quote.terms)).not.toContain(String(o.refund.amount));   // сумма запечатана для двоих
+    const rid = await startReturn(w.agent, shopAt(), bought, o, w.chain);
+    await lockedFor(rid);                                          // магазин сам заблокировал сумму возврата
+    await expect(askReturn(w.agent, shopAt(), bought)).rejects.toThrow('уже оформлен');
+    const [phone, counter] = proximityPair();
+    const done = closedEv(me(), rid);
+    const [ok, token] = await Promise.all([handBack(w.agent, rid, phone), acceptReturnAtCounter(w.shop.node, rid, counter)]);
+    expect(token).not.toBeNull();
+    expect(ok.ok).toBe(true);
+    await done;
+    await quiet();
+    await balanceIs(me(), b0);
+    await balanceIs(shop(), s0);
+  }, 120_000);
+
+  test('без подписи терминала «сдал» ничего не даёт; не принёс к сроку — сумма возврата снова у магазина', async () => {
+    await quiet();
+    const r = await pick();
+    const id = r.agreementId as HashId;
+    await linesOf(id, 1, 1);
+    await w.shop.node.fact(id, 'ready');
+    await handOutNear(id);
+    const closed = closedEv(shop(), id);
+    await w.agent.deals.fact(id, 'received');
+    await closed;
+    await quiet();
+    const b0 = w.bal(me()), s0 = w.bal(shop());
+    const o = await askReturn(w.agent, shopAt(), id);
+    const rid = await startReturn(w.agent, shopAt(), id, o, w.chain);
+    await lockedFor(rid);
+    const done = closedEv(shop(), rid);
+    await w.agent.deals.fact(rid, 'handed_back', {}, 'buyer');    // «сдал» без встречи с терминалом
+    await done;                                                    // срок «принести» — разовый триггер сети
+    await quiet();
+    await balanceIs(me(), b0);
+    await balanceIs(shop(), s0);
+  }, 60_000);
 });
 
 // последним: отзыв аккредитации убирает арбитра из всех следующих сделок
