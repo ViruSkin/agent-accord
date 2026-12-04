@@ -47,7 +47,11 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
   }
   return {
     payer: 'buyer', payouts, dispute_event: 'disputed', settlement_event: 'settlement',
-    refund_all: { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'handed_over', by: 'seller' } }] },
+    // полный возврат: магазин не передал заказ к сроку или покупатель отменил заказ до передачи (кто первый в сети)
+    refund_all: { any: [
+      { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'handed_over', by: 'seller' } }] },
+      { all: [{ fact: 'cancel', by: 'buyer' }, { not: { fact: 'handed_over', by: 'seller' } }] },
+    ] },
     ...(p.arbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
   };
 }
@@ -74,8 +78,27 @@ function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
     refund_all: { any: [
       { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'ready', by: 'seller' } }, ...notTaken] },
       { all: [{ deadline: { ms: pol.pickup_ms ?? DEFAULT_PICKUP_MS } }, ...notTaken] },
+      // покупатель отменил заказ, пока его не выдали
+      { all: [{ fact: 'cancel', by: 'buyer' }, ...notTaken] },
     ] },
     ...(arbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
   };
 }
 export type { Did };
+
+// ---------- возврат купленного (commerce/return/v1) ----------
+export const RETURN_PROFILE = 'commerce/return/v1';
+/** Правила возврата магазина — открыто в его котировке и потому в соглашении покупки: сколько дней после закрытия
+ * сделки можно вернуть и сколько ждать, пока покупатель принесёт товар. Весовой товар не возвращается. */
+export interface ReturnPolicy { days: number; bring_ms: number }
+/** Номер выплаты возврата покупателю. */
+export const PAYOUT_RETURN = { buyer: 0 } as const;
+/**
+ * План возврата: платит магазин. Деньги уходят покупателю, когда он отдал товар у прилавка: факт `handed_back`
+ * покупателя с подтверждением встречи магазина (терминал подписал приём по ближнему каналу). Подпись магазина остаётся
+ * у покупателя, поэтому магазин не может забрать товар и не вернуть деньги. Не принёс к сроку — деньги магазину назад.
+ */
+export function returnPlan(bring_ms: number): PlanPublic {
+  const back: Cond = { cosigned: { fact: 'handed_back', by: 'buyer', with: 'seller', near: true } };
+  return { payer: 'seller', payouts: [{ to: 'buyer', release: back }], refund_all: { all: [{ deadline: { ms: bring_ms } }, { not: back }] } } as PlanPublic;
+}
