@@ -139,11 +139,28 @@ export function checkCheckout(open: OpenCheckoutMandate, checkout: Checkout): st
   return v;
 }
 
-/** Сколько уже списано по открытому Payment Mandate (учёт шлюза). */
-export interface MandateUsage { total_amount: number; total_uses: number }
+/** Сколько уже списано по открытому Payment Mandate (учёт шлюза); last_at — когда был последний платёж (для частоты). */
+export interface MandateUsage { total_amount: number; total_uses: number; last_at?: string | null; prev_at?: string | null }
+
+/** Период повтора AP2 в днях или месяцах; ON_DEMAND — без ограничения частоты. */
+const PERIOD: Record<string, { days?: number; months?: number }> = { DAILY: { days: 1 }, WEEKLY: { days: 7 }, BIWEEKLY: { days: 14 }, MONTHLY: { months: 1 }, QUARTERLY: { months: 3 }, ANNUALLY: { months: 12 } };
+/**
+ * Самая ранняя календарная дата (UTC, YYYY-MM-DD) следующего платежа после платежа в last. По датам, а не по
+ * миллисекундам: аренду за месяц можно платить в тот же день следующего месяца в любое время суток. 31 января + месяц —
+ * последний день февраля.
+ */
+export function nextAllowedDate(last: string, frequency: string): string | null {
+  const p = PERIOD[frequency];
+  if (!p) return null;
+  const d = new Date(last);
+  if (p.days) return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + p.days)).toISOString().slice(0, 10);
+  const y = d.getUTCFullYear(), m = d.getUTCMonth() + p.months!;
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), lastDay))).toISOString().slice(0, 10);
+}
 
 /** Нарушения: заданные заранее поля открытого Payment Mandate неизменны в закрытом, ограничения выполнены. */
-export function checkPayment(open: OpenPaymentMandate, closed: ClosedPaymentMandate, usage: MandateUsage, openCheckoutRef: string | null): string[] {
+export function checkPayment(open: OpenPaymentMandate, closed: ClosedPaymentMandate, usage: MandateUsage, openCheckoutRef: string | null, now: Date = new Date()): string[] {
   const v: string[] = [];
   if (open.payee && !sameMerchant(open.payee, closed.payee)) v.push('получатель не тот, что задан в мандате');
   if (open.payment_amount && !sameAmount(open.payment_amount, closed.payment_amount)) v.push('сумма не та, что задана в мандате');
@@ -165,7 +182,12 @@ export function checkPayment(open: OpenPaymentMandate, closed: ClosedPaymentMand
       }
       case 'payment.allowed_payees': if (!(c.allowed as Merchant[]).some(m => sameMerchant(m, closed.payee))) v.push(`получатель ${closed.payee.name} не в списке мандата`); break;
       case 'payment.allowed_payment_instruments': if (!(c.allowed as PaymentInstrument[]).some(i => i.id === closed.payment_instrument.id)) v.push('способ оплаты не разрешён мандатом'); break;
-      case 'payment.agent_recurrence': if (c.max_occurrences !== undefined && usage.total_uses >= (c.max_occurrences as number)) v.push(`мандат уже использован ${usage.total_uses} раз из ${String(c.max_occurrences)}`); break;
+      case 'payment.agent_recurrence': {
+        if (c.max_occurrences !== undefined && usage.total_uses >= (c.max_occurrences as number)) v.push(`мандат уже использован ${usage.total_uses} раз из ${String(c.max_occurrences)}`);
+        const next = usage.last_at ? nextAllowedDate(usage.last_at, String(c.frequency)) : null;
+        if (next && now.toISOString().slice(0, 10) < next) v.push(`частота ${String(c.frequency)}: следующий платёж не раньше ${next}`);
+        break;
+      }
       case 'payment.execution_date': {
         const d = closed.execution_date;
         if (d && c.not_before && d < (c.not_before as string)) v.push('дата исполнения раньше разрешённой');

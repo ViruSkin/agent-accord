@@ -1,7 +1,7 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import type { Json } from 'aox-core';
-import { Gateway, generateEcKey, closeMandate, signJws, verifyJws, issueSd, chainString, parseChain, sha256b64u, VCT, type EcKeyPair, type PaymentRequest } from '../src/index.ts';
+import { Gateway, generateEcKey, closeMandate, signJws, verifyJws, issueSd, chainString, parseChain, sha256b64u, VCT, nextAllowedDate, checkPayment, type EcKeyPair, type PaymentRequest } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ap2/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
@@ -97,12 +97,34 @@ test('отзыв человеком действует сразу', async () => 
 test('повторяющиеся платежи: в пределах бюджета и числа раз', async () => {
   const agent = await generateEcKey();
   const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 30_000 }, { type: 'payment.budget', currency: 'THB', max: 500 },
-    { type: 'payment.agent_recurrence', frequency: 'WEEKLY', max_occurrences: 3 }]);
+    { type: 'payment.agent_recurrence', frequency: 'ON_DEMAND', max_occurrences: 3 }]);
   for (const n of [20_000, 20_000]) { const a = await attempt(agent, m, n); expect(a.out.status).toBe('accepted'); await receipt(a.c.id, a.from); }
   const third = await attempt(agent, m, 20_000);   // 600 > 500
   expect(third.out.error_description).toContain('бюджет');
   const small = await attempt(agent, m, 5_000);
   expect(small.out.status).toBe('accepted');
+});
+
+test('частота повторов: раз в месяц — второй платёж в том же месяце отклонён', async () => {
+  const agent = await generateEcKey();
+  const m = await openMandates(agent, [{ type: 'payment.amount_range', currency: 'THB', max: 30_000 }, { type: 'payment.budget', currency: 'THB', max: 3000 },
+    { type: 'payment.agent_recurrence', frequency: 'MONTHLY', max_occurrences: 12 }]);
+  const a = await attempt(agent, m, 20_000); expect(a.out.status).toBe('accepted'); await receipt(a.c.id, a.from);
+  const again = await attempt(agent, m, 20_000);
+  expect(again.out.error_description).toContain('частота MONTHLY');
+});
+
+test('частота повторов: календарные даты', () => {
+  expect(nextAllowedDate('2026-01-31T23:00:00Z', 'MONTHLY')).toBe('2026-02-28');
+  expect(nextAllowedDate('2026-03-15T08:00:00Z', 'MONTHLY')).toBe('2026-04-15');
+  expect(nextAllowedDate('2026-12-30T08:00:00Z', 'WEEKLY')).toBe('2027-01-06');
+  expect(nextAllowedDate('2026-11-30T08:00:00Z', 'QUARTERLY')).toBe('2027-02-28');
+  expect(nextAllowedDate('2026-05-01T00:00:00Z', 'ON_DEMAND')).toBe(null);
+  const open = { vct: 'x', cnf: { jwk: {} }, constraints: [{ type: 'payment.agent_recurrence', frequency: 'MONTHLY' }] } as never;
+  const closed = { payment_amount: { amount: 1, currency: 'THB' }, payee: { id: 'p', name: 'p' }, payment_instrument: { id: 'i', type: 't' } } as never;
+  const usage = { total_amount: 1, total_uses: 1, last_at: '2026-03-15T20:00:00Z' };
+  expect(checkPayment(open, closed, usage, null, new Date('2026-04-14T23:59:00Z'))[0]).toContain('не раньше 2026-04-15');
+  expect(checkPayment(open, closed, usage, null, new Date('2026-04-15T00:01:00Z'))).toEqual([]);
 });
 
 test('оплата не удалась — мандат снова можно использовать, квитанция с ошибкой', async () => {

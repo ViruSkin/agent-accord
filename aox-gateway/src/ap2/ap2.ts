@@ -189,7 +189,7 @@ export class Ap2 {
     const s = this.state();
     const pr = s.issued[pp.ref]!, cr = s.issued[cc.ref]!;
     const once = !reusable(pp.open as unknown as OpenPaymentMandate);
-    pr.usage = { total_amount: pr.usage.total_amount + p.payment.amount.amount, total_uses: pr.usage.total_uses + 1 };
+    pr.usage = { total_amount: pr.usage.total_amount + p.payment.amount.amount, total_uses: pr.usage.total_uses + 1, last_at: new Date().toISOString(), prev_at: pr.usage.last_at ?? null };
     if (once) { pr.consumed = true; cr.consumed = true; }
     this.save(s);
     this.reserved.set(id, { payment: pp.ref, checkout: cc.ref, amount: p.payment.amount.amount, consumed: once, checkoutTokens: cc.tokens, paymentTokens: pp.tokens });
@@ -221,7 +221,7 @@ export class Ap2 {
     this.reserved.delete(id);
     if (!ok && r.payment) {
       const s = this.state(), pr = s.issued[r.payment], cr = s.issued[r.checkout];
-      if (pr) { pr.usage = { total_amount: pr.usage.total_amount - r.amount, total_uses: pr.usage.total_uses - 1 }; if (r.consumed) pr.consumed = false; }
+      if (pr) { pr.usage = { total_amount: pr.usage.total_amount - r.amount, total_uses: pr.usage.total_uses - 1, last_at: pr.usage.prev_at ?? null, prev_at: null }; if (r.consumed) pr.consumed = false; }
       if (cr && r.consumed) cr.consumed = false;
       this.save(s);
     }

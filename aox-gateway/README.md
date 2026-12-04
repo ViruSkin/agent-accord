@@ -50,7 +50,8 @@
   (KB-SD-JWT: `sd_hash`, `aud` — did шлюза, `nonce` из `ap2_checkout`) и вызывает `ap2_pay`. Шлюз проверяет цепочку,
   привязку к заказу и ограничения, ведёт учёт бюджета и числа платежей и платит сам. Отказ — квитанция с ошибкой.
 - **Ограничения:** `checkout.allowed_merchants`, `checkout.line_items`, `payment.amount_range` (обязательно),
-  `payment.budget`, `payment.allowed_payees`, `payment.allowed_payment_instruments`, `payment.agent_recurrence`,
+  `payment.budget`, `payment.allowed_payees`, `payment.allowed_payment_instruments`, `payment.agent_recurrence`
+  (число раз и частота `frequency` — по календарным датам: `MONTHLY` — не раньше того же числа следующего месяца),
   `payment.execution_date`; `payment.reference` шлюз ставит сам. Неизвестное ограничение — отказ.
 - **Мандат без повторов — одноразовый.** Неудачная оплата его не расходует. Действующие мандаты — на странице человека,
   там же «Отозвать» (сразу).
