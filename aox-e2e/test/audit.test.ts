@@ -3,9 +3,10 @@
 // записано в журналах органов.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { signWarrant } from '../../aox-core/src/index.ts';
+import { signWarrant, proximityPair, type HashId } from '../../aox-core/src/index.ts';
+import { buildTurnoverReport, verifyTurnoverReport, signTurnover } from '../../aox-chain/src/index.ts';
 import { disclose } from '../../aox-auditor/src/index.ts';
-import { postListing, quoteListing, buyListing } from '../../aox-agent/examples/board/board.ts';
+import { postListing, quoteListing, buyListing, handOver } from '../../aox-agent/examples/board/board.ts';
 import { startBoardWorld, type BoardWorld } from '../src/board-world.ts';
 
 let w: BoardWorld;
@@ -61,5 +62,44 @@ describe('аудит по ордеру', () => {
     wallet.audit = saved;
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/копия для аудита/);
+  });
+});
+
+describe('отчёт об оборотах', () => {
+  test('продавец отчитался о выручке за период: налоговая сверила каждую выплату с сетью, покупателей в отчёте нет; подлог виден', async () => {
+    const seller = await w.person('Лиза', 'A-400', 100_000);
+    const peer = { did: seller.gw.agent.did, url: seller.url };
+    const t0 = Date.now();
+    for (const [i, title] of ['Лодка надувная', 'Палатка'].entries()) {
+      const buyer = await w.person(`Покупатель ${i}`, `A-41${i}`, 500_000);
+      const l = await postListing(seller.gw.agent, w.boardRef, { title, price: { amount: 150_000 + i * 10_000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: seller.url });
+      const deal = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code, 'safe'), { chain: w.chain });
+      const s0 = w.bal(seller.gw.agent.party);
+      const [a, b] = proximityPair();
+      await Promise.all([handOver(seller.gw.agent, deal.id as HashId, a), buyer.gw.agent.answerMeeting(b, q => q.escrow === deal.id)]);
+      expect((await buyer.gw.agent.deals.fact(deal.id as HashId, 'received')).ok).toBe(true);
+      await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s0 + 150_000 + i * 10_000);
+    }
+    const status = await (await fetch(new URL('/status', w.chain.url))).json() as { chain: string; validators: string[] };
+    const trust = { chain: status.chain, validators: status.validators as never };
+    const party = seller.gw.agent.party!;
+    const report = await buildTurnoverReport(party, { currency: 'RUB', from: t0, to: Date.now() + 1, trust });
+    expect(report.total).toBe(310_000);
+    expect(report.items).toHaveLength(2);
+    // в отчёте только сделки, суммы и случайное записей выплаты — ни did покупателей, ни их кошельков
+    expect(JSON.stringify(report.items)).not.toContain('did:');
+    expect(await verifyTurnoverReport(report, { chainUrl: w.chain.url, trust })).toEqual({ ok: true, errors: [] });
+
+    // завысить или занизить строку, повторить выплату, присвоить чужую — не проходит
+    const { sig: _s, v: _v, org: _o, at: _a, ...base } = report;
+    const lie = signTurnover(party.keys, { ...base, items: report.items.map((x, k) => k ? x : { ...x, value: x.value - 50_000 }), total: report.total - 50_000 });
+    expect((await verifyTurnoverReport(lie, { chainUrl: w.chain.url, trust })).errors.join()).toMatch(/не сходится/);
+    const dup = signTurnover(party.keys, { ...base, items: [...report.items, report.items[0]!], total: report.total + report.items[0]!.value });
+    expect((await verifyTurnoverReport(dup, { chainUrl: w.chain.url, trust })).errors.join()).toMatch(/дважды/);
+    const other = await w.person('Чужой', 'A-499', 0);
+    const stolen = signTurnover(other.gw.agent.party!.keys, { ...base, owner: other.gw.agent.party!.wallet.address.owner });
+    expect((await verifyTurnoverReport(stolen, { chainUrl: w.chain.url, trust })).ok).toBe(false);
+    const late = await buildTurnoverReport(party, { currency: 'RUB', from: Date.now() + 1, to: Date.now() + 60_000, trust });
+    expect(late.total).toBe(0);
   });
 });
