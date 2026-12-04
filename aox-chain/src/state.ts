@@ -84,7 +84,8 @@ export interface PlanPublic {
 }
 export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
 /** opening — открытие строки, зашифрованное для получателя (без его имени); его везёт операция блокировки или залога. */
-export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null }
+/** pay — запись выплаты получателю, когда строку забрали по выплате (mode 0): по ней получатель доказывает свой оборот (spec 11 §Отчёт об оборотах). */
+export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null }
 /** Закрытое эскроу: сеть видит условия, одноразовые ключи ролей, хеши строк и факты; не видит сумм и людей. */
 export interface PEscrow {
   id: string;
@@ -753,7 +754,7 @@ export class Machine {
     this.poolAppend(p.nf, [p.cm_change], b.notes as NoteCipher[]);
     const zero = hex(0n);
     let n = 0;
-    const lines = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null, opening: (openings[n++] as NoteCipher | null | undefined) ?? null }]);
+    const lines = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null, opening: (openings[n++] as NoteCipher | null | undefined) ?? null, pay: null }]);
     return { lines, min: p.total_min };
   }
 
@@ -839,8 +840,8 @@ export class Machine {
     else fail('conflict', line!.state === 'claimed' ? 'строку уже забрали' : 'условия строки ещё не выполнены');
     if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
     this.poolAppend([], [p.cm_pay, p.cm_rest], b.notes as NoteCipher[]);
-    line!.state = 'claimed'; line!.at = this.time;
-    this.changeP(e!, { kind: 'claimed', index: b.line as number, cm: line!.cm });
+    line!.state = 'claimed'; line!.at = this.time; line!.pay = p.mode === 0 ? p.cm_pay : null;
+    this.changeP(e!, { kind: 'claimed', index: b.line as number, cm: line!.cm, pay: line!.pay });
     this.closeIfDone(e!);
   }
 

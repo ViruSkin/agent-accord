@@ -141,6 +141,8 @@ export class Wallet {
     for (const n of this.notes.values()) if (!n.spent) b[n.currency] = (b[n.currency] ?? 0) + n.value;
     return b;
   }
+  /** Своя запись по обязательству (hex): сумма и случайное — для отчёта об оборотах. */
+  noteOf(cm: string): OwnNote | null { return [...this.notes.values()].find(n => hex(n.cm) === cm) ?? null; }
   unspent(currency: string): OwnNote[] { return [...this.notes.values()].filter(n => !n.spent && !this.reserved.has(n.nf) && n.currency === currency).sort((a, b) => b.value - a.value); }
   /** Занять записи на время операции; освободить — после её итога (потраченные уйдут сами). */
   private async withReserved<T>(notes: OwnNote[], fn: () => Promise<T>): Promise<T> {

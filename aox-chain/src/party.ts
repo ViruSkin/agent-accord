@@ -23,6 +23,8 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>; op
 export class Party {
   private saved: Saved = { keys: {}, bind: {}, openings: {}, amounts: {} };
   private deals = new Map<string, DealView>();
+  /** Сделки стороны (id эскроу): открытые и закрытые с подключения. */
+  dealIds(): string[] { return [...this.deals.keys()]; }
   private listeners = new Set<(e: DealEvent) => void>();
   private claiming = new Set<string>();
   /** Доказательства одной стороны строятся по очереди. */
