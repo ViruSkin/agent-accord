@@ -2,7 +2,7 @@
 // арендодатели (прокат и частник) с парком, арендаторы.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, TrustFeed, type Did, type Json, type KeyPair } from '../../aox-core/src/index.ts';
+import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, TrustFeed, draftDocument, signDocument, type Did, type Json, type KeyPair, type HeldDocument } from '../../aox-core/src/index.ts';
 import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
@@ -29,7 +29,9 @@ export interface RentalWorld {
   indexer: { ix: Indexer; url: string };
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  addOwner(name: string, o: { kind: 'company' | 'private'; units: Omit<Unit, 'keys' | 'bundle'>[] }): Promise<RentalOwner>;
+  addOwner(name: string, o: { kind: 'company' | 'private'; units: Omit<Unit, 'keys' | 'bundle'>[]; extend_max_days?: number }): Promise<RentalOwner>;
+  /** Орган, выписывающий штрафы (authority: право из реестра), или самозванец без права. Выдаёт документ штрафа владельцу транспорта. */
+  addPolice(name: string, authority: boolean): Promise<{ did: Did; fine(holder: Did, f: { plate: string; at: string; amount: { amount: number; currency: string }; offense: string }): HeldDocument }>;
   addRenter(name: string, licenses: ('A' | 'B')[], funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -97,7 +99,7 @@ export async function startRentalWorld(o: { dir: string; timing: RentalTiming })
       const arbiters: Did[] = [];
       const sync = () => arbiters.splice(0, arbiters.length, ...feed.arbiters().map(a => a.did));
       sync(); feed.onChange(sync);
-      const owner = new RentalOwner(node, { chains: [chain.did], trust: feed, arbiters, ...o.timing });
+      const owner = new RentalOwner(node, { chains: [chain.did], trust: feed, arbiters, ...o.timing, ...(c.extend_max_days ? { extend_max_days: c.extend_max_days } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: owner.behavior(), extra: owner.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
@@ -115,6 +117,15 @@ export async function startRentalWorld(o: { dir: string; timing: RentalTiming })
       await mint(node.payTo(), 200_000);
       await node.party!.wallet.waitBalance(CUR, 200_000);
       return owner;
+    },
+    async addPolice(name, authority) {
+      const keys = generateKeyPair();
+      const r = await passport(keys, 'organization', { legal_name: name, ...(authority ? { traffic_authority: true } : {}) });
+      const signer = { credential: r.credential!, disclosures: selectDisclosures(r.disclosures!, ['legal_name', 'organization', 'traffic_authority']) };
+      return { did: keys.did, fine: (holder, f) => {
+        const c = draftDocument({ type: 'traffic.fine', fields: f as unknown as Record<string, Json>, ttlMs: 365 * 86_400_000, holder });
+        return { document: signDocument(keys, c.document), disclosures: c.disclosures, signers: [signer] };
+      } };
     },
     async addRenter(name, licenses, funds) {
       const a = await Agent.init(d(name));

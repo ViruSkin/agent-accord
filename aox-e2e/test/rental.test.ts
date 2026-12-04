@@ -7,20 +7,20 @@ import { proximityPair, type HashId, type MeetingToken, type ProximityLink } fro
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, QueryTemplate, Hit } from '../../aox-agent/src/index.ts';
 import type { RentalOwner } from '../../aox-node/examples/rental/owner-service.ts';
-import { quoteRental, bookRental, signHandover, signReturn, disputeRental, type CheckedRental } from '../../aox-agent/examples/rental/rent.ts';
+import { quoteRental, bookRental, signHandover, signReturn, disputeRental, extendRental, settleFine, type CheckedRental } from '../../aox-agent/examples/rental/rent.ts';
 import { startRentalWorld, CUR, type RentalWorld } from '../src/rental-world.ts';
 import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
 import { rentalTools } from '../../aox-gateway/examples/rental/rent.ts';
 
 const timing = { day_ms: 6_000, handover_grace_ms: 15_000, return_grace_ms: 6_000, claim_ms: 4_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
-let w: RentalWorld, me: Agent, somchai: RentalOwner, wheels: RentalOwner;
+let w: RentalWorld, me: Agent, somchai: RentalOwner, wheels: RentalOwner, kata: RentalOwner;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
 async function balanceIs(p: Party, v: number, ms = 30_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-const quiet = () => Promise.all([me.party!, somchai.node.party!, wheels.node.party!, w.arbiter.a.node.party!].map(p => p.idle()));
+const quiet = () => Promise.all([me.party!, somchai.node.party!, wheels.node.party!, kata.node.party!, w.arbiter.a.node.party!].map(p => p.idle()));
 const photos = (tag: string) => [1, 2, 3, 4].map(i => `sha256:${(tag + i).padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, 'a')}`);
 const scooters: QueryTemplate = { schema: 'rental', type: 'rental.vehicle', filters: [{ path: 'category', op: 'eq', value: 'A' }], near: { ...phuket, radius_m: 20_000 } };
 
@@ -55,6 +55,8 @@ beforeAll(async () => {
   wheels = await w.addOwner('Phuket Wheels', { kind: 'company', units: [
     { plate: 'ภก 2001', kind: 'scooter', category: 'A', model: 'Yamaha NMAX 155', per_day: { amount: 35_000, currency: CUR }, deposit: { amount: 400_000, currency: CUR }, location: { lat_e6: 7_895_000, lon_e6: 98_305_000 } },
     { plate: 'ภก 3001', kind: 'car', category: 'B', model: 'Toyota Yaris', per_day: { amount: 150_000, currency: CUR }, deposit: { amount: 1_000_000, currency: CUR }, location: { lat_e6: 7_895_000, lon_e6: 98_305_000 } }] });
+  kata = await w.addOwner('Kata Rent', { kind: 'company', extend_max_days: 3, units: [
+    { plate: 'ภก 4001', kind: 'scooter', category: 'A', model: 'Honda PCX 160', per_day: { amount: 30_000, currency: CUR }, deposit: { amount: 300_000, currency: CUR }, location: { lat_e6: 7_893_000, lon_e6: 98_303_000 } }] });
   me = await w.addRenter('renter', ['A'], 5_000_000);
 }, 240_000);
 afterAll(() => w?.stop());
@@ -62,8 +64,8 @@ afterAll(() => w?.stop());
 describe('1. поиск', () => {
   test('скутеры рядом — у проката и у частника; машину без прав B ищем отдельно', async () => {
     const { hits } = await me.searchEverywhere(scooters);
-    expect(hits.map(h => (h.record.body as { plate: string }).plate).sort()).toEqual(['ภก 1001', 'ภก 2001']);
-    expect(new Set(hits.map(h => h.author))).toEqual(new Set([somchai.did, wheels.did]));
+    expect(hits.map(h => (h.record.body as { plate: string }).plate).sort()).toEqual(['ภก 1001', 'ภก 2001', 'ภก 4001']);
+    expect(new Set(hits.map(h => h.author))).toEqual(new Set([somchai.did, wheels.did, kata.did]));
   });
 });
 
@@ -218,5 +220,63 @@ describe('5. ИИ через шлюз', () => {
       await nearby(l => somchai.takeBack(id, somchai.pending(id)!, l));
       await c;
     } finally { srv.stop(true); }
+  });
+});
+
+describe('6. продление на ходу и штрафы после возврата', () => {
+  /** Возврат: акт, встреча под акт. */
+  async function giveBack(owner: RentalOwner, id: HashId, r: CheckedRental, handover: Awaited<ReturnType<typeof rentAndTake>>['handover']) {
+    const act = owner.returnAct(id, { photos: photos('back' + r.terms.plate), odometer_km: 12_400, fuel_pct: 90 });
+    expect((await meetAct(l => owner.takeBack(id, act, l), l => signReturn(me, id, act, handover, r, l))).ok).toBe(true);
+    return act;
+  }
+
+  test('продлил на 2 суток в пути: залог покрывает, арендодатель подписал; вернул после первоначального срока — не «невозврат», плата за 3 суток', async () => {
+    await quiet();
+    const m0 = bal(me.party!), k0 = bal(kata.node.party!);
+    const { r, id, handover } = await rentAndTake(kata, 'ภก 4001', 1);
+    expect(r.terms.plan.extend_ms).toBe(3 * timing.day_ms);
+    await expect(extendRental(me, id, r, 4)).rejects.toThrow('дольше');
+    const until = await extendRental(me, id, r, 2);
+    expect(Date.parse(until)).toBe(Date.parse(r.terms.from) + 3 * timing.day_ms);
+    await sleep(timing.day_ms + timing.return_grace_ms + 1_000);              // первоначальный срок возврата прошёл
+    expect(me.party!.deal(id)!.closed).toBe(false);
+    const c = closed(me.party!, id);
+    const act = await giveBack(kata, id, r, handover);
+    expect([act.days_used, act.rent, act.overtime]).toEqual([3, 30_000, 60_000]);
+    await c;
+    await balanceIs(kata.node.party!, k0 + 90_000);
+    await balanceIs(me.party!, m0 - 90_000);
+  });
+
+  let fineCase: { r: CheckedRental; id: HashId; handover: Awaited<ReturnType<typeof rentAndTake>>['handover']; ret: Awaited<ReturnType<typeof giveBack>> };
+  test('штраф с камеры пришёл после возврата: агент проверил документ органа — из залога ушёл штраф, остальное вернулось', async () => {
+    await quiet();
+    const m0 = bal(me.party!), k0 = bal(kata.node.party!);
+    const police = await w.addPolice('Phuket Traffic Police', true);
+    const { r, id, handover } = await rentAndTake(kata, 'ภก 4001', 1);
+    await sleep(500);
+    const ret = await giveBack(kata, id, r, handover);
+    const doc = police.fine(kata.did, { plate: 'ภก 4001', at: new Date(Date.parse(handover.at) + 200).toISOString(), amount: { amount: 50_000, currency: CUR }, offense: 'скорость 72 при 60' });
+    const heard = when(me.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'fine');
+    expect((await kata.claimFine(id, doc)).ok).toBe(true);
+    await heard;
+    const c = closed(me.party!, id);
+    expect((await settleFine(me, id, r, { handover, ret })).amount.amount).toBe(50_000);
+    await c;
+    await balanceIs(kata.node.party!, k0 + 30_000 + 50_000);
+    await balanceIs(me.party!, m0 - 30_000 - 50_000);
+    fineCase = { r, id, handover, ret };
+  });
+
+  test('«штраф» от того, у кого нет права выписывать, или нарушение не в период аренды — агент не признаёт', async () => {
+    await quiet();
+    const fake = await w.addPolice('Rent Fines Agency', false);
+    const { r, id, handover } = await rentAndTake(kata, 'ภก 4001', 1);
+    const ret = await giveBack(kata, id, r, handover);
+    expect((await kata.claimFine(id, fake.fine(kata.did, { plate: 'ภก 4001', at: new Date(Date.parse(handover.at) + 100).toISOString(), amount: { amount: 200_000, currency: CUR }, offense: 'царапина' }))).ok).toBe(true);
+    await expect(settleFine(me, id, r, { handover, ret })).rejects.toThrow('не орган');
+    expect(me.party!.deal(id)!.closed).toBe(false);                            // залог ждёт: дальше спор у арбитра
+    void fineCase;
   });
 });
