@@ -6,6 +6,7 @@ import { rmSync } from 'node:fs';
 import { putBlob, getBlob, recordId } from '../../aox-core/src/index.ts';
 import { Storage } from '../../aox-storage/src/index.ts';
 import { startWorld, type World } from '../src/world.ts';
+import { startServer as nodeServe } from '../../aox-node/src/index.ts';
 
 const dir = new URL('../.test-data/storage/', import.meta.url).pathname;
 let w: World, st: Storage, srv: ReturnType<Storage['serve']>, stUrl: string;
@@ -34,6 +35,28 @@ describe('хранилище', () => {
     expect(r.from).toBe(st.did);
     expect(r.records.some(x => recordId(x) === hit.id)).toBe(true);
     expect(r.head?.seq).toBe((await shop.log.head())!.seq);
+  });
+
+  test('магазин не на связи — индексатор продолжает его журнал через зеркало; вернулся — снова у магазина', async () => {
+    const shop = w.shop.node, ix = w.indexers[0]!.ix;
+    expect(ix.followingFrom(shop.did)).toBe('author');
+    // магазин выключился: обрыв подписки — индексатор сразу переходит на зеркало (по событию обрыва)
+    const switched = new Promise<string>(res => { const off = ix.onSource((d, s) => { if (d === shop.did) { off(); res(s); } }); });
+    w.shop.server.stop(true);
+    expect(await switched).toBe(st.did);
+    // пока магазин выключен, его витрина в поиске есть: индексатор держит журнал через зеркало
+    const { hits } = await w.agent.searchEverywhere({ schema: 'goods', type: 'commerce.listing', filters: [] });
+    expect(hits.some(h => h.author === shop.did)).toBe(true);
+    // магазин вернулся: при запуске он снова представляется индексаторам — те переподписываются на него самого
+    const back = new Promise<string>(res => { const off = ix.onSource((d, s) => { if (d === shop.did) { off(); res(s); } }); });
+    const again = nodeServe(shop, Number(new URL(w.shop.url).port), '127.0.0.1', {});
+    try {
+      expect(await back).toBe('author');
+      await shop.useStorage(st.did, stUrl);                           // и снова просит зеркало забрать новое
+      const last = (await shop.log.list()).filter(r => r.type === 'commerce.listing').at(-1)!;
+      const rec = await shop.log.append({ type: last.type, schema: last.schema, body: last.body });
+      await shop.indexedBy(ix.did, rec);
+    } finally { again.stop(true); }
   });
 
   test('фото товара: загрузка с квитанцией, раздача по отпечатку у любого хранилища', async () => {
