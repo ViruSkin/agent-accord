@@ -156,6 +156,8 @@ export interface State {
   uses: Record<string, { at: number; by: Did }>;
   /** Передаваемые документы (ADR 0016): метка → текущий владелец (одноразовый ключ), сколько передач было и можно. */
   holdings?: Record<string, { holder: Did; hops: number; max: number; issuer: Did; at: number }>;
+  /** Отзывы документов (ADR 0039): метка статуса → кто отозвал → когда. Действует отзыв подписавшего документ — это проверяет тот, у кого документ. */
+  doc_revoked?: Record<string, Record<string, number>>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
     /** Сколько денег в закрытых кошельках по валютам: вход и выход открыты, поэтому сумма известна (как «турникет»). */
     supply: Record<string, number> };
@@ -172,7 +174,9 @@ export type ChainEvent =
   /** Новые закрытые записи и метки траты — всем подписчикам: кошелёк сам узнаёт свои записи. */
   /** События закрытых сделок — всем подписчикам: в них только одноразовые ключи и хеши, без сумм и людей. */
   | { kind: 'pescrow'; id: string; change: Record<string, Json>; to: Did[]; all: true }
-  | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher }[]; nullifiers: string[]; to: Did[]; all: true };
+  | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher }[]; nullifiers: string[]; to: Did[]; all: true }
+  /** Отзыв документа — всем подписчикам: в событии только метка (по ней узнаёт лишь тот, у кого документ) и кто отозвал. */
+  | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true };
 
 export class TxError extends Error { constructor(readonly code: string, msg: string) { super(msg); } }
 const fail = (code: string, msg: string): never => { throw new TxError(code, msg); };
@@ -417,6 +421,19 @@ export class Machine {
         if (h!.hops >= h!.max) fail('forbidden', 'передавать дальше нельзя');
         if (to === from) fail('bad_request', 'передача самому себе');
         this.s.holdings![tag as string] = { ...h!, holder: to as Did, hops: h!.hops + 1, at: this.time };
+        return;
+      }
+      // ----- отзыв документа (ADR 0039) -----
+      case 'document.revoke': {
+        // сеть не знает документа: запоминает, кто отозвал по метке. Чужой отзыв ничего не значит — проверяющий
+        // считает отзывом только отзыв одного из подписавших документ. Повтор от того же — отказ.
+        const tag = b.tag;
+        if (typeof tag !== 'string' || !HASH_ID_RE.test(tag)) fail('bad_request', '{ tag }');
+        this.s.doc_revoked ??= {};
+        const m = (this.s.doc_revoked[tag as string] ??= {});
+        if (m[from] !== undefined) fail('conflict', 'уже отозван');
+        m[from] = this.time;
+        this.emit({ kind: 'document', tag: tag as string, state: 'revoked', by: from, to: [], all: true });
         return;
       }
       // ----- паспорт и лимит -----

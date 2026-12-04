@@ -3,6 +3,8 @@ import { rmSync } from 'node:fs';
 import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, type EscrowPlan } from 'aox-core';
 import { ChainNode, ChainClient, stateHash, provenState, validatorsOf, signVote, type Peer } from '../src/index.ts';
 import { world } from './helpers.ts';
+import { draftDocument, signDocument, statusTag } from 'aox-core';
+import { documentRevocation, documentRevokeBody } from '../src/client.ts';
 
 const dir = new URL('../.test-data/net/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
@@ -66,6 +68,20 @@ describe('сеть из четырёх узлов', () => {
     expect((await c1.send('document.transfer', { tag, to: k2.did })).error).toContain('дальше нельзя');
     const h = await (await fetch(new URL('/holding?tag=' + encodeURIComponent(tag), nodes[0]!.url))).json() as { holder: string; hops: number };
     expect(h.holder).toBe(k1.did);
+  });
+
+  test('отзыв документа: событие всем сразу, а в счёт идёт только отзыв подписавшего', async () => {
+    const [agency, holder, stranger, relying] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
+    const doc = signDocument(agency, draftDocument({ type: 'permit', holder: holder.did, fields: { kind: 'kitchen' }, ttlMs: 86_400_000 }).document);
+    const [ca, cs, cr] = [await connect(agency), await connect(stranger), await connect(relying, 1)];
+    // чужой «отзыв» по той же метке не считается: незнакомец документ не подписывал
+    expect((await cs.send('document.revoke', documentRevokeBody(doc))).ok).toBe(true);
+    expect(await documentRevocation(nodes[0]!.url, doc)).toBeNull();
+    const heard = new Promise<{ by: string }>(r => cr.on(e => { if (e.kind === 'document' && e.tag === statusTag(doc) && e.by === agency.did) r(e as never); }));
+    expect((await ca.send('document.revoke', documentRevokeBody(doc))).ok).toBe(true);
+    expect((await heard).by).toBe(agency.did);                       // проверяющий узнал в момент отзыва
+    expect((await documentRevocation(nodes[2]!.url, doc))?.by).toBe(agency.did);
+    expect((await ca.send('document.revoke', documentRevokeBody(doc))).error).toContain('уже');
   });
 
   test('один узел из четырёх выключен — сеть работает; включился — догнал', async () => {

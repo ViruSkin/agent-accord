@@ -12,6 +12,7 @@ export type TxType =
   | 'transfer'
   | 'document.use'                                    // погашение документа у владельца по метке (ADR 0014)
   | 'document.register' | 'document.transfer'         // передаваемый документ: выдача и передача (ADR 0016)
+  | 'document.revoke'                                 // отзыв документа подписавшим его (ADR 0039)
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
   | 'stake.lock' | 'stake.resolve'
   | 'validator.equivocation'                          // кто угодно: доказательство двойного голоса валидатора

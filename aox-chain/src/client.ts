@@ -1,5 +1,5 @@
 // Клиент сети: подписывает операции, отправляет узлу и узнаёт итог по подписке — без опроса.
-import { useTag, holdingTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'aox-core';
+import { useTag, holdingTag, statusTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'aox-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
 import { blockId, commitOk, type Block, type Commit } from './block.ts';
@@ -40,6 +40,22 @@ export async function documentHolding(url: string, doc: UnsignedDocument): Promi
   if (!r.ok) throw new Error(`узел сети: HTTP ${r.status}`);
   return await r.json() as { holder: Did; hops: number; max: number; issuer: Did; at: number } | null;
 }
+
+/**
+ * Отозван ли документ (ADR 0039): кто и когда отзывал по его метке статуса. Отзывом считается только отзыв одного из
+ * подписавших (signers) — чужая запись по той же метке ничего не значит. Разовый запрос к узлу в момент проверки;
+ * дальше — событие document в подписке, без опроса.
+ */
+export async function documentRevocation(url: string, doc: UnsignedDocument & { sigs: { by: Did }[] }): Promise<{ by: Did; at: number } | null> {
+  const u = new URL('/revocations', url); u.searchParams.set('tags', statusTag(doc));
+  const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+  if (!r.ok) throw new Error(`узел сети: HTTP ${r.status}`);
+  const m = ((await r.json()) as Record<string, Record<string, number> | null>)[statusTag(doc)] ?? {};
+  const s = doc.sigs.map(x => x.by).find(by => m[by] !== undefined);
+  return s ? { by: s, at: m[s]! } : null;
+}
+/** Тело операции document.revoke. */
+export const documentRevokeBody = (doc: UnsignedDocument): Json => ({ tag: statusTag(doc) });
 
 /** Тело операции document.use для n-го погашения: метка и, начиная со второго, ссылка на предыдущее с интервалом. */
 export const documentUseBody = (doc: UnsignedDocument, n: number): Json =>
