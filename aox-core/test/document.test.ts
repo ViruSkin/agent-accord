@@ -31,3 +31,21 @@ describe('документы у владельца (ADR 0014)', () => {
     expect(verifyDocument(signDocument(doctor, document)).ok).toBe(false);
   });
 });
+
+test('пачка копий: у двух копий общего только раскрытые поля — ни id, ни солей, ни владельца, ни подписи', async () => {
+  const { draftDocumentBatch, signDocument: sign, presentDocument: present, verifyDocumentPresentation: vp, generateKeyPair: gen } = await import('../src/index.ts');
+  const issuer = gen(), [h1, h2] = [gen(), gen()];
+  const copies = draftDocumentBatch({ type: 'diploma', fields: { degree: 'BSc', field: 'nursing', grade: 'A' }, ttlMs: 10 * 86_400_000 + 5, holders: [h1.did, h2.did], now: new Date('2026-06-15T13:45:12Z') })
+    .map(c => ({ document: sign(issuer, c.document), disclosures: c.disclosures, signers: [] }));
+  expect(copies[0]!.document.issued_at).toBe('2026-06-15T00:00:00.000Z');
+  expect(copies[0]!.document.expires_at).toBe(copies[1]!.document.expires_at);
+  expect(Date.parse(copies[0]!.document.expires_at) - Date.parse(copies[0]!.document.issued_at)).toBe(11 * 86_400_000);
+  const shown = copies.map(c => present(c, ['field']));
+  const tokens = (x: unknown) => new Set(JSON.stringify(x).match(/"[^"]{8,}"/g) ?? []);
+  const [a, b] = shown.map(tokens);
+  // общими могут быть только имена полей, раскрытое значение, вид и выдавший (он публичен)
+  const common = [...a!].filter(t => b!.has(t) && !/issued_at|expires_at|^"\d{4}-|nursing|diploma|digests|disclosures|document|signers|transfers/.test(t) && t !== JSON.stringify(issuer.did));
+  expect(common).toEqual([]);
+  expect(() => draftDocumentBatch({ type: 'x', fields: {}, ttlMs: 1, holders: [h1.did, h1.did] })).toThrow('разные');
+  void vp;
+});

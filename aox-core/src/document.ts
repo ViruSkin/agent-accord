@@ -77,6 +77,19 @@ export function draftDocument(input: NewDocument): { document: Document; disclos
   return { document, disclosures };
 }
 
+/**
+ * Пачка копий одного документа для несвязываемых предъявлений (spec 09 §Несвязываемость, ADR 0040): каждая копия —
+ * на свой одноразовый ключ владельца, со своим id и солью полей; время выдачи округлено до начала суток (UTC), срок —
+ * до целых суток, пустышек поровну. Тогда у двух проверяющих, получивших разные копии, общего — только раскрытые поля
+ * и подпись выдавшего под каждой копией (у каждой своя).
+ */
+export function draftDocumentBatch(input: Omit<NewDocument, 'holder'> & { holders: Did[] }): { document: Document; disclosures: Disclosure[] }[] {
+  if (!input.holders.length || new Set(input.holders).size !== input.holders.length) throw new Error('holders: разные одноразовые ключи');
+  const DAY = 86_400_000, t = (input.now ?? new Date()).getTime();
+  const now = new Date(t - (t % DAY)), ttlMs = Math.ceil(input.ttlMs / DAY) * DAY;
+  return input.holders.map(holder => draftDocument({ ...input, holder, now, ttlMs, decoys: input.decoys ?? 2 }));
+}
+
 /** Подписать документ поверх уже стоящих подписей (врач, затем клиника). */
 export function signDocument(keys: KeyPair, d: Document): Document {
   if (d.sigs.some(s => s.by === keys.did)) throw new Error('эта сторона уже подписала документ');
