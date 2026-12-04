@@ -19,7 +19,9 @@ export const MT_OK = 'taxi.ok';
 export interface CarPresence { did: Did; url: string; cell: string; status: 'free' | 'busy'; class: string; seats: number; anchor: string; send: (type: string, body: Json) => void }
 export interface RideRequest {
   pickup: Geo; dropoff: Geo; route: { distance_m: number; duration_s: number };
-  mode: 'tariff' | 'bid'; offer?: { amount: number; currency: string }; class: string; seats: number; expires_at: string;
+  mode: 'tariff' | 'bid' | 'meter'; offer?: { amount: number; currency: string }; class: string; seats: number; expires_at: string;
+  /** Предзаказ: время подачи (ADR 0044). */
+  at?: string;
 }
 interface OpenRequest { id: string; passenger: Did; body: RideRequest; cell: string; send: (type: string, body: Json) => void; sent: Set<Did> }
 
@@ -91,7 +93,8 @@ export class TaxiIndexer {
       // пассажир: заказ открыт, пока открыто соединение (или до срока); ответы машин приходят по нему
       [MT_REQUEST]: (env, send) => {
         const b = env.body as unknown as RideRequest;
-        if (!b || typeof b !== 'object' || !b.pickup || !b.dropoff || !b.route || !Number.isSafeInteger(b.route.distance_m) || (b.mode !== 'tariff' && b.mode !== 'bid') || typeof b.class !== 'string' || !Number.isSafeInteger(b.seats) || typeof b.expires_at !== 'string') throw new Error('{ pickup, dropoff, route, mode, class, seats, expires_at }');
+        if (!b || typeof b !== 'object' || !b.pickup || !b.dropoff || !b.route || !Number.isSafeInteger(b.route.distance_m) || (b.mode !== 'tariff' && b.mode !== 'bid' && b.mode !== 'meter') || typeof b.class !== 'string' || !Number.isSafeInteger(b.seats) || typeof b.expires_at !== 'string') throw new Error('{ pickup, dropoff, route, mode, class, seats, expires_at }');
+        if (b.at !== undefined && (typeof b.at !== 'string' || !(Date.parse(b.at) > Date.now()))) throw new Error('предзаказ: at — время подачи в будущем');
         if (b.mode === 'bid' && (!b.offer || !Number.isSafeInteger(b.offer.amount))) throw new Error('при торге нужна цена пассажира: offer');
         const r: OpenRequest = { id: env.id, passenger: env.from, body: b, cell: cellOf(b.pickup), send, sent: new Set() };
         this.requests.set(r.id, r);
