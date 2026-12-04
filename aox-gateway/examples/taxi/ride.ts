@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { distanceM, type Json, type Did, type HashId } from 'aox-core';
 import { orderRide, quoteRide, bookRide, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type ChainRef, type ArbiterChoice } from '../../../aox-agent/examples/taxi/ride.ts';
-import type { TaxiPolicy, Geo } from '../../../aox-agent/examples/taxi/profile.ts';
+import { fareCap, type TaxiPolicy, type Geo } from '../../../aox-agent/examples/taxi/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
@@ -21,13 +21,13 @@ export function taxiTools(o: TaxiOptions) {
     return [{
       name: 'taxi_order', title: 'Заказать такси',
       description: 'Заказ такси: откуда и куда. Индексатор такси разошлёт заказ свободным машинам рядом (ему уходят только грубые точки). Ответы машин придут событиями taxi.bid (номер b1, b2…, цена, время подачи). mode: tariff — каждая машина называет цену по своему тарифу; bid — человек называет свою цену (offer), машины соглашаются или называют свою.',
-      input: z.object({ pickup: geo, dropoff: geo, mode: z.enum(['tariff', 'bid']).default('tariff'), offer: z.number().int().positive().optional().describe('при торге: цена человека в минимальных единицах'), class: z.string().optional(), seats: z.number().int().positive().optional() }),
+      input: z.object({ pickup: geo, dropoff: geo, mode: z.enum(['tariff', 'bid', 'meter']).default('tariff'), at: z.string().datetime().optional().describe('предзаказ: подать к этому времени (ISO)'), offer: z.number().int().positive().optional().describe('при торге: цена человека в минимальных единицах'), class: z.string().optional(), seats: z.number().int().positive().optional() }),
       async run(x) {
         const pickup = x.pickup as Geo, dropoff = x.dropoff as Geo;
         // маршрут в v0 — оценка по прямой с поправкой на дороги; его же видят машины
         const distance_m = Math.round(distanceM(pickup, dropoff) * 1.3), route = { distance_m, duration_s: Math.round(distance_m / 8) };
         open?.close();
-        const ord = orderRide(gw.agent, { indexer: o.indexer, pickup, dropoff, route, mode: x.mode as 'tariff' | 'bid', ...(x.offer ? { offer: { amount: Number(x.offer), currency: 'RUB' } } : {}), ...(x.class ? { class: String(x.class) } : {}), ...(x.seats ? { seats: Number(x.seats) } : {}) },
+        const ord = orderRide(gw.agent, { indexer: o.indexer, pickup, dropoff, route, mode: x.mode as 'tariff' | 'bid' | 'meter', ...(x.at ? { at: new Date(String(x.at)) } : {}), ...(x.offer ? { offer: { amount: Number(x.offer), currency: 'RUB' } } : {}), ...(x.class ? { class: String(x.class) } : {}), ...(x.seats ? { seats: Number(x.seats) } : {}) },
           b => { const id = `b${++n}`; bids.set(id, { bid: b, pickup, dropoff, route }); gw.push('taxi.bid', { order: b.request, bid: id, price: b.price as unknown as Json, eta_min: Math.ceil(b.eta_s / 60), car: b.car }); });
         open = ord;
         const r = await ord.ready;
@@ -46,7 +46,9 @@ export function taxiTools(o: TaxiOptions) {
         const details = { price: b.bid.price, eta_min: Math.ceil(b.bid.eta_s / 60), plate: checked.vehicle.plate!, model: checked.vehicle.model ?? null, color: checked.vehicle.color ?? null,
           autonomous: checked.vehicle.autonomous === true, car_reviews: rep ? { deals: rep.reviewed_deals, rating: rep.rating } : null,
           driver_reviews: drv ? { deals: drv.reviewed_deals, rating: drv.rating } : null,
-          arbiter: checked.arbiter?.did ?? null, arbiter_fee_if_dispute: checked.arbiter?.fee ?? null } as unknown as Json;
+          arbiter: checked.arbiter?.did ?? null, arbiter_fee_if_dispute: checked.arbiter?.fee ?? null,
+          // по счётчику и с платным ожиданием блокируется потолок, остаток вернётся (ADR 0044)
+          locked: fareCap(checked.fare), meter: checked.terms.meter === true, paid_wait: checked.fare.wait ?? null, preorder_at: checked.terms.at ?? null } as unknown as Json;
         return askHuman(gw, `Поехать: ${String(checked.vehicle.plate)} за ${b.bid.price.amount / 100} ${b.bid.price.currency}, подача ~${Math.ceil(b.bid.eta_s / 60)} мин`, details, async () => {
           open?.close(); open = null;
           const id = await bookRide(gw.agent, checked, { chain: o.chain, pickup: b.pickup, dropoff: b.dropoff, route: b.route, ...(o.policy ? { policy: o.policy } : {}) });
@@ -54,7 +56,7 @@ export function taxiTools(o: TaxiOptions) {
           const t = trackCar(gw.agent, id, g => gw.push('taxi.car_position', { agreement: id, to_pickup_m: Math.round(distanceM(g, b.pickup)) }));
           const off = gw.agent.party!.on(e => { if (e.escrow === id && e.kind === 'closed') { t.close(); off(); } });
           return { agreement: id, next: 'Машина едет. Факт «arrived» придёт событием escrow.fact — скажи человеку выйти и показать водителю код со своей страницы шлюза.' } as unknown as Json;
-        }, { payee: { id: b.bid.car, name: String(checked.vehicle.plate) }, amount: b.bid.price, items: [{ id: b.bid.request, title: 'поездка', quantity: 1 }] });
+        }, { payee: { id: b.bid.car, name: String(checked.vehicle.plate) }, amount: { amount: fareCap(checked.fare), currency: b.bid.price.currency }, items: [{ id: b.bid.request, title: 'поездка', quantity: 1 }] });
       },
     }, {
       name: 'taxi_report', title: 'Сообщить о поездке',
