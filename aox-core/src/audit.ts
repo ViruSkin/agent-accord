@@ -5,6 +5,8 @@
 import { canonicalBytes, hashId, type HashId, type Json } from './canonical.ts';
 import { isDid, kemEncap, kemDecapAll, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 
 export const AUDIT_ALG = 'shamir-gf256+x25519-mlkem1024+aes256gcm';
 const AAD = utf8('aox/audit/v1');
@@ -104,7 +106,8 @@ export async function openAudit(s: AuditSealed, shares: { x: number; y: string }
  * Ордер — подписанное решение того, кому орган доверяет выдавать ордера (суд): что открыть (scope), зачем, кому отдать
  * доли (to) и до какого срока. Органы раскрывают свои доли только по ордеру и записывают каждое раскрытие в свой журнал.
  */
-export interface WarrantScope { escrow?: string; txs?: HashId[] }
+/** Что открыть: операции сделки, операции по id или найти операции человека (person — только поиск, без открытия). */
+export interface WarrantScope { escrow?: string; txs?: HashId[]; person?: Did }
 export interface UnsignedWarrant { v: 0; id: string; issuer: Did; to: Did; scope: WarrantScope; reason: string; issued_at: string; expires_at: string }
 export interface Warrant extends UnsignedWarrant { sig: string }
 
@@ -132,8 +135,9 @@ function warrantErrors(w: UnsignedWarrant): string[] {
   if (w.v !== 0 || typeof w.id !== 'string' || !isDid(w.issuer) || !isDid(w.to)) e.push('ордер: v, id, issuer, to');
   const sc = w.scope as WarrantScope | undefined;
   const txs = sc?.txs;
-  if (!sc || typeof sc !== 'object' || (sc.escrow === undefined && txs === undefined) || (sc.escrow !== undefined && typeof sc.escrow !== 'string')
-    || (txs !== undefined && (!Array.isArray(txs) || !txs.length || txs.length > 100 || !txs.every(t => typeof t === 'string')))) e.push('ордер: scope — escrow или txs (до 100)');
+  const kinds = sc && typeof sc === 'object' ? [sc.escrow, txs, sc.person].filter(x => x !== undefined).length : 0;
+  if (!sc || typeof sc !== 'object' || kinds !== 1 || (sc.escrow !== undefined && typeof sc.escrow !== 'string') || (sc.person !== undefined && !isDid(sc.person))
+    || (txs !== undefined && (!Array.isArray(txs) || !txs.length || txs.length > 100 || !txs.every(t => typeof t === 'string')))) e.push('ордер: scope — одно из escrow, txs (до 100), person');
   if (typeof w.reason !== 'string' || !w.reason.trim()) e.push('ордер: reason — основание');
   if (Number.isNaN(Date.parse(w.issued_at)) || Number.isNaN(Date.parse(w.expires_at)) || Date.parse(w.expires_at) <= Date.parse(w.issued_at)) e.push('ордер: сроки');
   return e;
@@ -152,4 +156,52 @@ export function verifyWarrant(raw: unknown, opts: { now?: Date } = {}): { ok: tr
   if (Date.parse(w.expires_at) < now) return { ok: false, errors: ['ордер просрочен'] };
   if (Date.parse(w.issued_at) > now + 60_000) return { ok: false, errors: ['ордер из будущего'] };
   return { ok: true, warrant: w, id: warrantId(w) };
+}
+
+// ---------- метка операции: поиск операций человека по ордеру (spec 11 §Поиск по человеку, ADR 0051) ----------
+// Каждый орган i выдаёт человеку его ключ метки h_i = HMAC(секрет органа, did). Для каждого набора S из k органов ключ
+// набора T_S = H(h_i, i ∈ S). Кошелёк ставит на операцию метку { r, t_S = HMAC(T_S, r) } — случайную: посторонний не
+// свяжет две операции одного человека, а один орган не знает чужих h_j. По ордеру на человека k органов отдают свои h_i
+// тому, кого назвал ордер: он собирает T_S и находит метки человека, не открывая ни одной копии.
+export const MT_AUDIT_TAGKEY = 'audit.tagkey';
+const TAG_SECRET = utf8('aox/audit-tag-secret/v0\n'), TAG_KEY = utf8('aox/audit-tag/v0\n'), TAG_SET = utf8('aox/audit-tag-set/v0\n');
+const TAG_LEN = 16;
+
+/** Ключ метки человека у органа: от первого набора ключей органа (смена ключей его не меняет). */
+export function auditTagKey(authority: KeyPair, did: Did): string {
+  const secret = sha256(concat(TAG_SECRET, authority.origin ?? authority.secretKey));
+  return toB64u(hmac(sha256, secret, concat(TAG_KEY, utf8(did))));
+}
+/** Наборы из k органов среди n, по возрастанию номеров (номер — порядок органа в генезисе). */
+export function tagSubsets(n: number, k: number): number[][] {
+  const out: number[][] = [];
+  const go = (start: number, cur: number[]) => { if (cur.length === k) { out.push(cur); return; } for (let i = start; i < n; i++) go(i + 1, [...cur, i]); };
+  go(0, []);
+  return out;
+}
+const setKey = (hs: string[]) => sha256(concat(TAG_SET, ...hs.map(fromB64u)));
+export interface AuditTag { r: string; t: string[] }
+
+/** Метка операции: ключи метки человека у всех n органов (по порядку), порог k. */
+export function makeAuditTag(keys: string[], k: number): AuditTag {
+  const r = rand(TAG_LEN);
+  return { r: toB64u(r), t: tagSubsets(keys.length, k).map(S => toB64u(hmac(sha256, setKey(S.map(i => keys[i]!)), r).slice(0, TAG_LEN))) };
+}
+/** Строение метки: случайное и по метке на каждый набор из k органов. Верна ли метка — сеть проверить не может. */
+export function auditTagErrors(raw: unknown, n: number, k: number): string[] {
+  const t = raw as AuditTag;
+  const b = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]{22}$/.test(v);
+  if (!t || typeof t !== 'object' || !b(t.r) || !Array.isArray(t.t) || t.t.length !== tagSubsets(n, k).length || !t.t.every(b)) return ['метка операции: { r, t[] } — по метке на каждый набор органов'];
+  return [];
+}
+/**
+ * Найти метки человека: given — ключи метки, полученные по ордеру, { номер органа → h_i } (нужно k). Возвращает,
+ * какие из меток — его.
+ */
+export function tagFinder(given: Record<number, string>, n: number, k: number): ((tag: AuditTag) => boolean) | null {
+  const subsets = tagSubsets(n, k);
+  const s = subsets.findIndex(S => S.every(i => given[i] !== undefined));
+  if (s < 0) return null;
+  const T = setKey(subsets[s]!.map(i => given[i]!));
+  return tag => { try { return toB64u(hmac(sha256, T, fromB64u(tag.r)).slice(0, TAG_LEN)) === tag.t[s]; } catch { return false; } };
 }
