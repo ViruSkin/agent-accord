@@ -3,7 +3,7 @@
 // акт выдачи и акт возврата с подтверждением встречи арендатора, претензия о повреждении.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AoxError, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'aox-core';
+import { presentDocument, documentDigest, type HeldDocument, seal, unseal, AoxError, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -23,11 +23,13 @@ export interface OwnerOptions {
   arbiter_fee_cap?: ArbiterFeeCap;
   /** Длина суток (в тестах — секунды), льгота на выдачу, льгота на возврат (по профилю — сутки), срок претензии. */
   day_ms?: number; handover_grace_ms?: number; return_grace_ms?: number; claim_ms?: number;
+  /** Продление на ходу: не больше стольких суток сверх брони (ADR 0043). */
+  extend_max_days?: number;
   log?: (s: string) => void;
 }
 
 /** Что арендодатель хранит о сделке: даты, цена, акты. */
-interface DealFile { plate: string; days: number; per_day: number; handover?: Act; ret?: Act; pending?: Act }
+interface DealFile { plate: string; days: number; per_day: number; handover?: Act; ret?: Act; pending?: Act; deposit_seen?: number; deposit?: number; extended?: string; fine?: HeldDocument }
 
 export class RentalOwner {
   readonly units = new Map<string, Unit>();
@@ -58,7 +60,7 @@ export class RentalOwner {
         if (!this.free(u.plate, from, to)) throw new AoxError('conflict', 'на эти даты занят');
         const start = Math.max(0, from - Date.now());
         const plan: PlanParams = { handover_ms: start + (this.opts.handover_grace_ms ?? 3_600_000), return_ms: start + days * this.day + (this.opts.return_grace_ms ?? this.day),
-          claim_ms: this.opts.claim_ms ?? this.day, day_ms: this.day };
+          claim_ms: this.opts.claim_ms ?? this.day, day_ms: this.day, ...(this.opts.extend_max_days ? { extend_ms: this.opts.extend_max_days * this.day } : {}) };
         const price: PricePart = { per_day: u.per_day, total: { amount: u.per_day.amount * days, currency: u.per_day.currency }, deposit: u.deposit };
         const terms: OwnerQuoteTerms = { plate: u.plate, from: new Date(from).toISOString(), days, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
           unit: u.bundle, plan, arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
@@ -97,13 +99,18 @@ export class RentalOwner {
         if (!d) return;
         const offer = d.agreement.offer, p = (offer.terms as unknown as { payment: RentalPayment }).payment;
         const myQuote = offer.quotes.find(x => x.issuer === this.did);
+        // залог арендатора, который пришёл нам (в том числе доплата при продлении)
+        if (e.kind === 'line' && e.line?.payout === PAYOUT.deposit && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+          const f = this.dealFile(e.escrow) ?? ({} as DealFile);
+          this.saveDeal(e.escrow, { ...f, deposit_seen: (f.deposit_seen ?? 0) + e.line.opening.cap });
+        }
         if (myQuote && (e.kind === 'closed' || (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'returned'))) this.release(myQuote.id);
         if (e.kind === 'line' && e.line?.payout === PAYOUT.rent && e.line.opening?.recipient.owner === this.node.payTo().owner) {
           const q = offer.quotes.find(x => x.issuer === this.did)!;
           const qt = q.terms as unknown as OwnerQuoteTerms;
           const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
           if (e.line.opening.cap !== price.total.amount) { this.opts.log?.(`плата по ${e.escrow} не та — не выдаём`); return; }
-          this.saveDeal(e.escrow, { plate: qt.plate, days: qt.days, per_day: price.per_day.amount });
+          this.saveDeal(e.escrow, { ...(this.dealFile(e.escrow) ?? {}), plate: qt.plate, days: qt.days, per_day: price.per_day.amount, deposit: price.deposit.amount });
           // гарантия платы арбитру: если неправы окажемся мы — платим мы
           const aq = ((offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
           const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
@@ -148,6 +155,33 @@ export class RentalOwner {
    */
   handlers(): Record<string, MessageHandler> {
     return {
+      // продление на ходу: арендатор уже подписал `extended { until }`; лишние сутки должны покрываться его залогом
+      'rental.extend': async env => {
+        const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
+        const d = this.node.deals().deal(id), f = this.dealFile(id);
+        if (!d || d.agreement.offer.roles.renter !== env.from || !f?.handover || f.ret) throw new AoxError('forbidden', 'продлить можно только свою текущую аренду');
+        const qt = d.agreement.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as OwnerQuoteTerms;
+        if (!qt.plan.extend_ms) throw new AoxError('not_offered', 'продление не предусмотрено');
+        const mine = (this.node.party?.deal(id)?.facts ?? []).filter(x => x.event === 'extended' && x.role === 'renter').pop();
+        const until = Date.parse(String((mine?.data as { until?: unknown } | null)?.until ?? ''));
+        const end = Date.parse(qt.from) + qt.days * this.day;
+        if (!Number.isFinite(until) || until <= end || until > end + qt.plan.extend_ms) throw new AoxError('bad_request', 'нет вашего факта extended { until } в пределах продления');
+        const extra = Math.ceil((until - end) / this.day) * f.per_day;
+        if ((f.deposit_seen ?? 0) < extra) throw new AoxError('forbidden', 'лишние сутки не покрываются залогом — нужна новая бронь');
+        if (!this.bookings().filter(b => b.quote !== d.agreement.offer.quotes.find(x => x.issuer === this.did)!.id).every(b => b.plate !== f.plate || b.to <= end || b.from >= until)) throw new AoxError('conflict', 'на эти дни транспорт уже забронирован');
+        const r = await this.node.fact(id, 'extended', mine!.data as Record<string, Json>, 'owner');
+        if (!r.ok) throw new AoxError('internal', r.error ?? 'сеть не приняла');
+        this.saveDeal(id, { ...f, extended: new Date(until).toISOString() });
+        writeFileSync(this.bookingsFile(), JSON.stringify(this.bookings().map(b => b.quote === d.agreement.offer.quotes.find(x => x.issuer === this.did)!.id ? { ...b, to: until } : b), null, 2) + '\n');
+        return replyTo(this.node.keys, env, { type: 'rental.extend', body: { until: new Date(until).toISOString() } });
+      },
+      // штраф: арендатор забирает документ органа, чтобы проверить его сам
+      'rental.fine': async env => {
+        const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
+        const d = this.node.deals().deal(id), f = this.dealFile(id);
+        if (!d || d.agreement.offer.roles.renter !== env.from || !f?.fine) throw new AoxError('not_found', 'штрафа по этой аренде нет');
+        return replyTo(this.node.keys, env, { type: 'rental.fine', body: { presentation: presentDocument(f.fine, ['plate', 'at', 'amount', 'offense']) as unknown as Json } });
+      },
       'rental.act': async env => {
         const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
         const d = this.node.deals().deal(id);
@@ -166,6 +200,16 @@ export class RentalOwner {
       { rent: { value: act.rent!, to: both }, overtime: { value: act.overtime!, to: both } });
     if (r.ok) { const { pending: _p, ...rest } = this.dealFile(id)!; this.saveDeal(id, { ...rest, ret: act }); }
     return r;
+  }
+  /**
+   * Штраф после возврата — в срок претензии: документ органа (номер, время нарушения, сумма) у нас, в сеть — его отпечаток.
+   * Арендатор проверяет документ сам и признаёт (fine_settled) или спорит.
+   */
+  async claimFine(id: HashId, fine: HeldDocument) {
+    const f = this.dealFile(id);
+    if (!f?.ret) throw new Error('транспорт ещё не возвращён');
+    this.saveDeal(id, { ...f, fine });
+    return this.node.fact(id, 'fine', { about: documentDigest(fine.document) });
   }
   /** Претензия о повреждении — в срок после возврата; дальше решает арбитр. */
   claimDamage(id: HashId, text: string, photos: string[]) { return this.node.fact(id, 'damage', { text, photos }); }
