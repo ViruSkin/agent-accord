@@ -4,13 +4,13 @@
 // Вручение каждого пакета покупатель подтверждает встречей по ближнему каналу — только под пакет своей кухни и своих позиций.
 import { unseal, seal, verifyCredentialBundle, request, createEnvelope, HttpChannel, type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, MAX_KITCHENS, FOOD_LICENSE, foodPlan, kitchenRole, bagHash, committed,
+import { PROFILE, MAX_KITCHENS, FOOD_LICENSE, latePayout, foodPlan, kitchenRole, bagHash, committed,
   type Bag, type Item, type Geo, type FoodTiming, type KitchenQuoteTerms, type KitchenPrice, type CourierQuoteTerms, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface Provider { author: Did; url?: string | null }
 export interface CheckedKitchen { did: Did; url: string; quote: Quote; terms: KitchenQuoteTerms; price: KitchenPrice; name: string }
-export interface CheckedCourier { did: Did; url: string; quote: Quote; terms: CourierQuoteTerms; price: Money }
+export interface CheckedCourier { did: Did; url: string; quote: Quote; terms: CourierQuoteTerms; price: Money; late_fee: Money | null }
 
 /** Котировка кухни: позиции те, что просили; итог — сумма позиций; санитарный допуск — в паспорте кухни. */
 export async function quoteKitchen(agent: Agent, k: Provider, items: Item[]): Promise<CheckedKitchen> {
@@ -30,7 +30,8 @@ export async function quoteCourier(agent: Agent, c: Provider, pickups: number): 
   const quote = await agent.deals.requestQuote(c.author, c.url, { pickups });
   const t = quote.terms as unknown as CourierQuoteTerms;
   if (t.pickups !== pickups) throw new Error('котировка курьера — не на столько кухонь');
-  return { did: c.author, url: c.url, quote, terms: t, price: await unseal(t.price as never, agent.keys) as unknown as Money };
+  const late_fee = t.late_fee ? await unseal(t.late_fee as never, agent.keys) as unknown as Money : null;
+  return { did: c.author, url: c.url, quote, terms: t, price: await unseal(t.price as never, agent.keys) as unknown as Money, late_fee };
 }
 
 /**
@@ -39,6 +40,7 @@ export async function quoteCourier(agent: Agent, c: Provider, pickups: number): 
  */
 export async function orderFood(agent: Agent, kitchens: CheckedKitchen[], courier: CheckedCourier, o: { chain: ChainRef; timing: FoodTiming; drop: Geo & { note?: string } }): Promise<HashId> {
   if (!kitchens.length || kitchens.length > MAX_KITCHENS) throw new Error(`кухонь — от 1 до ${MAX_KITCHENS}`);
+  if (o.timing.promise_ms !== undefined && !courier.late_fee) throw new Error('курьер не даёт скидки за опоздание — обещанный срок не к кому применить');
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `food:${kitchens.map(k => k.quote.id).join('+')}`;
   const me = agent.dealKey(ref);
@@ -92,4 +94,24 @@ export async function signBag(agent: Agent, id: HashId, k: number, bag: Bag, ord
   if (JSON.stringify(bag.items) !== JSON.stringify(ordered.map(x => ({ code: x.code, qty: x.qty })))) throw new Error('в пакете не то, что заказано');
   const h = bagHash(bag);
   return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'courier' && q.about === h);
+}
+
+// ---------- скидка за опоздание и чаевые (ADR 0045) ----------
+
+/** Внёс ли курьер залог скидки за опоздание (видно по строке сделки, открытие — нам как получателю). */
+export function lateFeeLocked(agent: Agent, id: HashId, c: CheckedCourier): boolean {
+  const d = agent.party?.deal(id), a = agent.deals.agreement(id);
+  if (!d || !a || !c.late_fee) return false;
+  const k = Object.keys(a.offer.roles).filter(r => r.startsWith('kitchen_')).length;
+  return d.lines.some(l => l?.payout === latePayout(k) && l.opening?.cap === c.late_fee!.amount && l.opening.recipient.owner === agent.payTo().owner);
+}
+
+/** Чаевые курьеру: перевод на его адрес из заказа и сообщение, за какой заказ. Добровольно, после вручения. */
+export async function tipCourier(agent: Agent, id: HashId, amount: Money) {
+  const a = agent.deals.agreement(id);
+  if (!a) throw new Error('нет такого заказа');
+  const t = a.offer.terms as unknown as { courier_url: string; payment: { pay_to: Record<string, CourierQuoteTerms['pay_to']> } };
+  const r = await agent.party!.wallet.send(t.payment.pay_to.courier!, amount.amount, amount.currency);
+  if (!r.ok) throw new Error(`перевод не прошёл: ${r.error}`);
+  await request(new HttpChannel(t.courier_url), agent.keys, createEnvelope(agent.keys, { to: a.offer.roles.courier!, type: 'food.tip', body: { agreement: id, amount: amount as unknown as Json } }), 'food.tip');
 }
