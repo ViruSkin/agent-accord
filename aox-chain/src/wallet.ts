@@ -141,7 +141,7 @@ export class Wallet {
   /** Занять записи на время операции; освободить — после её итога (потраченные уйдут сами). */
   private async withReserved<T>(notes: OwnNote[], fn: () => Promise<T>): Promise<T> {
     for (const n of notes) this.reserved.add(n.nf);
-    try { return await fn(); } finally { for (const n of notes) this.reserved.delete(n.nf); }
+    try { return await fn(); } finally { for (const n of notes) this.reserved.delete(n.nf); for (const w of [...this.waiters]) w(); }
   }
   balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
 
@@ -197,7 +197,13 @@ export class Wallet {
       // сдача от прошлой траты могла прийти в том же блоке и ещё разбираться — дождаться разбора уже пришедшего
       await this.queue;
       const u = this.unspent(currency);
-      if (u.reduce((s, n) => s + n.value, 0) < amount) throw new Error(`в закрытом кошельке недостаточно ${currency}`);
+      if (u.reduce((s, n) => s + n.value, 0) < amount) {
+        // часть денег в записях, занятых идущими операциями: их итог вернёт сдачу или освободит записи — ждём его (по событию)
+        const all = [...this.notes.values()].filter(n => !n.spent && n.currency === currency).reduce((s, n) => s + n.value, 0);
+        if (all < amount) throw new Error(`в закрытом кошельке недостаточно ${currency}`);
+        await new Promise<void>(r => { const w = () => { this.waiters.delete(w); r(); }; this.waiters.add(w); });
+        continue;
+      }
       // занять сразу, в том же такте: параллельная операция не возьмёт те же записи
       if (u[0]!.value >= amount) { this.reserved.add(u[0]!.nf); return [u[0]!]; }
       if (u[0]!.value + u[1]!.value >= amount) { this.reserved.add(u[0]!.nf); this.reserved.add(u[1]!.nf); return [u[0]!, u[1]!]; }

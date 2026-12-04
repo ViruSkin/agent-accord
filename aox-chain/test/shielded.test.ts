@@ -87,4 +87,12 @@ describe('закрытые кошельки', () => {
     await Promise.all(nodes.map(n => new Promise<void>(r => { if (n.height >= nodes[1]!.height) r(); else n.onBlock(() => { if (n.height >= nodes[1]!.height) r(); }); })));
     expect(new Set(nodes.map(n => stateHash(n.state))).size).toBe(1);
   }, 90_000);
+
+  test('две траты сразу, а запись одна: вторая ждёт сдачу от первой (по событию), а не падает с «недостаточно»', async () => {
+    expect(B.w.unspent('THB').length).toBe(1);                 // у Боба одна запись: 1 000 бат
+    const [x, y] = await Promise.all([B.w.send(A.w.address, 600_00, 'THB'), B.w.send(A.w.address, 300_00, 'THB')]);
+    expect(x.ok && y.ok).toBe(true);
+    await B.w.waitUntil(() => B.w.balance('THB') === 100_00);
+    await expect(B.w.send(A.w.address, 200_00, 'THB')).rejects.toThrow(/недостаточно/);   // денег правда нет — ошибка сразу
+  }, 120_000);
 });
