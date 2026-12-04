@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { Log, MemoryLogStorage, verifyChain, detectFork, isForkProof, generateKeyPair, signRecord, recordId } from '../src/index.ts';
+import { Log, MemoryLogStorage, verifyChain, detectFork, isForkProof, findFork, asForkProof, generateKeyPair, signRecord, recordId } from '../src/index.ts';
 
 const note = (text: string) => ({ type: 'example.note', body: { text } });
 
@@ -78,5 +78,19 @@ describe('detectFork', () => {
     expect(isForkProof(proof!)).toBe(true);
     expect(detectFork(a, a)).toBeNull();
     expect(detectFork(a, signRecord(generateKeyPair(), { seq: 0, prev: null, ...note('x') }))).toBeNull();
+  });
+
+  test('findFork: известная запись против журнала сейчас; asForkProof не верит подписи «на слово»', () => {
+    const k = generateKeyPair();
+    const a0 = signRecord(k, { seq: 0, prev: null, ...note('a') });
+    const a1 = signRecord(k, { seq: 1, prev: recordId(a0), ...note('b') });
+    const b1 = signRecord(k, { seq: 1, prev: recordId(a0), ...note('b другая') });
+    expect(findFork([a0, a1], [a0, a1])).toBeNull();
+    const f = findFork([a0, a1], [a0, b1])!;
+    expect(f.seq).toBe(1);
+    expect(asForkProof(f)).not.toBeNull();
+    expect(asForkProof({ ...f, seq: 0 })).toBeNull();
+    expect(asForkProof({ ...f, records: [a1, { ...b1, body: { text: 'подмена' } }] })).toBeNull();
+    expect(asForkProof('x')).toBeNull();
   });
 });

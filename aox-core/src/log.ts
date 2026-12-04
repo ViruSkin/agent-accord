@@ -161,3 +161,23 @@ export function detectFork(a: unknown, b: unknown): ForkProof | null {
 
 /** Проверяет, является ли пара доказательством развилки (например, если её прислал кто-то другой). */
 export const isForkProof = (p: ForkProof): boolean => detectFork(p.records[0], p.records[1]) !== null;
+
+/** Разбор присланного доказательства развилки: null — если это не доказательство. */
+export function asForkProof(x: unknown): ForkProof | null {
+  const p = x as Partial<ForkProof> | null;
+  if (!p || typeof p !== 'object' || !Array.isArray(p.records) || p.records.length !== 2) return null;
+  const f = detectFork(p.records[0], p.records[1]);
+  return f && f.author === p.author && f.seq === p.seq ? f : null;
+}
+
+/** Найти развилку: подписанная запись, известная раньше, и запись автора с тем же seq, но другая. */
+export function findFork(known: readonly unknown[], fetched: readonly unknown[]): ForkProof | null {
+  const bySeq = new Map<number, unknown>();
+  for (const r of fetched) if (r && typeof r === 'object' && Number.isSafeInteger((r as SignedRecord).seq)) bySeq.set((r as SignedRecord).seq, r);
+  for (const k of known) {
+    const other = k && typeof k === 'object' ? bySeq.get((k as SignedRecord).seq) : undefined;
+    const f = other === undefined ? null : detectFork(k, other);
+    if (f) return f;
+  }
+  return null;
+}

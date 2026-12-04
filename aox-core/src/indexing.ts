@@ -10,6 +10,9 @@ export const MT_INDEXER_REGISTER = 'indexer.register';
 /** Поток: участник получает свои квитанции в момент выдачи (WebSocket). */
 export const MT_INDEXER_WATCH = 'indexer.watch';
 export const MT_INDEXER_RECEIPT = 'indexer.receipt';
+/** Доказательство развилки журнала автора (02 §Развилка): прислать может кто угодно. */
+export const MT_INDEXER_FORK = 'indexer.fork';
+export const MT_INDEXER_FORK_ACCEPTED = 'indexer.fork.accepted';
 
 export const RECEIPT_SIG_DOMAIN = 'aox/receipt/v0\n';
 
@@ -99,4 +102,9 @@ export async function fetchParticipantSchemas(channel: Channel, keys: KeyPair, p
     if (!out.some(s => s.id === id)) out.push({ id, name: body.name, version: body.version, body });
   }
   return out;
+}
+
+/** Сообщить индексатору о развилке журнала автора (02 §Развилка). Индексатор сам проверит доказательство. */
+export async function reportFork(channel: Channel, keys: KeyPair, indexer: Did, proof: import('./log.ts').ForkProof): Promise<void> {
+  await request(channel, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_FORK, body: proof as never }), MT_INDEXER_FORK_ACCEPTED);
 }

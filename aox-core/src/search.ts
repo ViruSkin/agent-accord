@@ -4,6 +4,7 @@ import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identit
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { recordId, verifyRecord, type RecordId, type SignedRecord } from './record.ts';
 import type { FieldSpec, SchemaBody } from './schema.ts';
+import { asForkProof, type ForkProof } from './log.ts';
 
 export const MT_INDEXER_SEARCH = 'indexer.search';
 export const MT_INDEXER_RESULTS = 'indexer.results';
@@ -337,7 +338,11 @@ export function signSearchResponse(keys: KeyPair, r: Omit<UnsignedSearchResponse
 }
 
 /** Тело ответа indexer.results: подписанный ответ плюс сами записи (результаты и контекст авторов). */
-export interface SearchResultsBody { response: SearchResponse; records: SignedRecord[] }
+export interface SearchResultsBody {
+  response: SearchResponse; records: SignedRecord[];
+  /** Авторы, чьи записи подошли бы под запрос, но их журнал раздвоен: вместо записей — доказательство (02 §Развилка). */
+  forks?: ForkProof[];
+}
 
 export interface VerifiedHit {
   author: Did;
@@ -358,7 +363,7 @@ export interface VerifiedHit {
  * Проверка ответа агентом: подпись индексатора, тот ли запрос, подписи записей,
  * и что каждая запись действительно подходит под запрос (индексатор не подсунул лишнего).
  */
-export function verifySearchResults(body: unknown, expected: { indexer: Did; query: SearchQuery; schema: SchemaBody }): { ok: true; response: SearchResponse; hits: VerifiedHit[] } | { ok: false; errors: string[] } {
+export function verifySearchResults(body: unknown, expected: { indexer: Did; query: SearchQuery; schema: SchemaBody }): { ok: true; response: SearchResponse; hits: VerifiedHit[]; forks: ForkProof[] } | { ok: false; errors: string[] } {
   const b = body as Partial<SearchResultsBody>;
   if (!isObj(b) || !isObj(b.response) || !Array.isArray(b.records)) return { ok: false, errors: ['ожидается { response, records }'] };
   const r = b.response as SearchResponse;
@@ -397,7 +402,10 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
   }
   if (r.offset !== (expected.query.offset ?? 0)) errors.push('offset ответа — не из запроса');
   for (let i = 1; i < r.items.length; i++) if (compareHits(expected.query, r.items[i - 1]!, r.items[i]!) >= 0) { errors.push(`строки ${i - 1} и ${i} не по порядку запроса`); break; }
-  return errors.length ? { ok: false, errors } : { ok: true, response: r, hits };
+  // доказательства развилки проверяются сами по себе; не доказательство — ошибка ответа
+  const forks: ForkProof[] = [];
+  for (const x of Array.isArray(b.forks) ? b.forks : []) { const f = asForkProof(x); if (f) forks.push(f); else errors.push('forks: не доказательство развилки'); }
+  return errors.length ? { ok: false, errors } : { ok: true, response: r, hits, forks };
 }
 
 /**
