@@ -33,6 +33,25 @@ export const sendEvidence = async (ch: Channel, keys: KeyPair, arbiter: Did, agr
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8 } from './bytes.ts';
+import { seal, unseal, type Sealed } from './sealed.ts';
+
+export interface DealTotal { amount: number; currency: string }
+
+/**
+ * Тело запроса котировки у арбитра. Сумма сделки запечатана для запросившего и арбитра: котировка повторяет запрос
+ * (поле request), а котировки арбитров кладутся в предложение и видны всем сторонам (spec 06 §Арбитр в соглашении).
+ */
+export const arbiterQuoteRequest = async (profile: string, total: DealTotal, arbiter: Did, me: Did): Promise<Json> =>
+  ({ profile, total: await seal(total as unknown as Json, [me, arbiter]) }) as unknown as Json;
+
+/** Сумма сделки из запроса котировки — только запечатанная; открытая сумма — отказ: её увидели бы все стороны. */
+export async function arbiterRequestTotal(body: unknown, keys: KeyPair): Promise<DealTotal> {
+  const s = (body as { total?: unknown } | null)?.total as Sealed | undefined;
+  if (!s || (s as { v?: unknown }).v !== 1) throw new Error('нужна сумма сделки, запечатанная для нас: { total: Sealed }');
+  const t = await unseal(s, keys) as unknown as DealTotal;
+  if (!t || !Number.isSafeInteger(t.amount) || t.amount <= 0 || typeof t.currency !== 'string') throw new Error('сумма сделки: { amount, currency }');
+  return t;
+}
 
 /**
  * Выбор арбитра из общего списка «жребием», который может проверить любая сторона:
@@ -57,7 +76,7 @@ export const commonArbiters = (...lists: Did[][]): Did[] => lists.reduce((acc, l
  */
 export interface FeeBracket { upto: number | null; fee: number }
 /**
- * Тариф арбитра — корзины по сумме сделки (spec: 06 §Плата арбитру, ADR 0024). Плата одна на всю корзину, поэтому
+ * Тариф арбитра — корзины по сумме сделки (spec: 06 §Арбитр в соглашении, ADR 0024). Плата одна на всю корзину, поэтому
  * открытая плата выдаёт только диапазон суммы, а не её саму.
  */
 export interface ArbiterTariff { currency: string; brackets: FeeBracket[] }
@@ -100,7 +119,7 @@ export function tariffBracket(t: ArbiterTariff, total: number): { from: number; 
 export const tariffFee = (t: ArbiterTariff, total: number): number | null => tariffBracket(t, total)?.fee ?? null;
 
 /**
- * Плата из котировки арбитра для отсева по потолкам (spec: 06 §Плата арбитру). Тариф с корзинами уже ×2, плата не из
+ * Плата из котировки арбитра для отсева по потолкам (spec: 06 §Арбитр в соглашении). Тариф с корзинами уже ×2, плата не из
  * его корзин или — если сторона знает сумму (total) — не по корзине этой суммы: арбитр не годится, плата Infinity,
  * и его отсеет любой потолок.
  */

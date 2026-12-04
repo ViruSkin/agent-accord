@@ -1,7 +1,7 @@
 // Журнал участника. spec: 02 §Журнал
 import { tap } from './tap.ts';
 import { recordId, signRecord, verifyRecord, type NewRecord, type RecordId, type SignedRecord } from './record.ts';
-import { sigGen, verifyRotation, type Did, type KeyPair } from './identity.ts';
+import { knownGen, sigGen, verifyRotation, type Did, type KeyPair } from './identity.ts';
 import { fromB64u } from './bytes.ts';
 
 /** Голова журнала: последняя запись. */
@@ -111,7 +111,8 @@ export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
   let expectedPrev: RecordId | null = anchor ? anchor.id : null;
   const author: Did | undefined = anchor?.author;
   let head: LogHead | null = anchor ?? null;
-  let minGen = 0;
+  // смены, уже известные проверяющему, действуют и на продолжение: прежний набор отвергается при любом created_at (spec 01)
+  let minGen = anchor ? knownGen(anchor.author) : 0;
 
   records.forEach((raw, index) => {
     if (isRedacted(raw)) {

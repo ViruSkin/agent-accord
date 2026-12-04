@@ -87,6 +87,9 @@ describe('смена ключей', () => {
     const forged = signRecord(stolen, { type: 'note', body: { n: 3 } as Json, seq: head.seq + 1, prev: recordId(head), created_at: '2020-01-01T00:00:00Z' });
     const r = verifyChain([...recs, forged]);
     expect(r.ok).toBe(false);
+    // и в продолжении от известной головы: смена уже известна проверяющему, задним числом прежний набор не проходит
+    expect(knownGen(k.did) >= 1).toBe(true);
+    expect(verifyChain([forged], { author: head.author, seq: head.seq, id: recordId(head) }).ok).toBe(false);
   });
 
   test('файл ключей: запасной секрет отдельно, смена, загрузка после смены', () => {
