@@ -73,15 +73,16 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   ];
   const { hits: carriers } = await agent.searchEverywhere({ schema: input.schema, type: 'commerce.carrier', filters, near: { ...(from.geo as unknown as Geo), radius_m: input.carrierRadiusM ?? 50_000 } });
   const quotes: { c: Hit; q: Quote; price: Money }[] = [];
+  const refused: string[] = [];
   for (const c of carriers) {
     const z = (c.record.body as Body).zone as unknown as { center: Geo; radius_m: number };
     if (!c.url || distanceM(z.center, input.zone) > z.radius_m) continue;
     try {
       const q = await agent.deals.requestQuote(c.author, c.url, { from: from.geo as Json, to: input.zone as unknown as Json, service: input.service ?? 'standard', parcel: st.parcel! });
       quotes.push({ c, q, price: (await open<{ price: Money }>((q.terms as Body).price, agent.keys)).price });
-    } catch (e) { log(`перевозчик ${c.author.slice(0, 20)}… отказал: ${(e as Error).message}`); }
+    } catch (e) { refused.push((e as Error).message); log(`перевозчик ${c.author.slice(0, 20)}… отказал: ${(e as Error).message}`); }
   }
-  if (!quotes.length) throw new Error(`нет доставки из «${from.name}» до зоны покупателя для такой посылки (${parcel.weight_g / 1000} кг${parcel.storage !== 'ambient' ? ', ' + parcel.storage : ''}${parcel.fragile ? ', хрупкое' : ''})`);
+  if (!quotes.length) throw new Error(`нет доставки из «${from.name}» до зоны покупателя для такой посылки (${parcel.weight_g / 1000} кг${parcel.storage !== 'ambient' ? ', ' + parcel.storage : ''}${parcel.fragile ? ', хрупкое' : ''})${refused.length ? `: перевозчики отказали — ${refused.join('; ')}` : carriers.length ? '' : ': перевозчиков рядом не найдено'}`);
   quotes.sort((a, b) => a.price.amount - b.price.amount);
   const { c, q: cq, price: delivery } = quotes[0]!;
   const ct = cq.terms as Body;
@@ -317,15 +318,16 @@ export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
   options.sort((a, b) => variantPrice(a, a.variants[0]!) - variantPrice(b, b.variants[0]!));
   log(`найдено вариантов: ${options.length}`);
   let pq: PurchaseQuote | null = null;
+  const reasons: string[] = [];
   for (const hit of options) {
     const title = (hit.record.body as Body).title;
     try { pq = await quotePurchase(agent, { hit, variant: hit.variants[0]!, quantity: input.quantity, zone: input.zone, schema: input.query.schema, arbiters: input.arbiters,
       ...(input.service ? { service: input.service } : {}), ...(input.carrierRadiusM ? { carrierRadiusM: input.carrierRadiusM } : {}),
       ...(input.fulfillment ? { fulfillment: input.fulfillment } : {}), ...(input.pickupRadiusM ? { pickupRadiusM: input.pickupRadiusM } : {}),
       ...(input.documents ? { documents: input.documents } : {}), log }); break; }
-    catch (e) { log(`${title} у ${hit.author.slice(0, 20)}…: ${(e as Error).message} — пробую следующий`); }
+    catch (e) { reasons.push(`${title}: ${(e as Error).message}`); log(`${title} у ${hit.author.slice(0, 20)}…: ${(e as Error).message} — пробую следующий`); }
   }
-  if (!pq) throw new Error(input.fulfillment === 'pickup' ? 'нет варианта с самовывозом рядом с вами' : 'нет варианта с доставкой до вашей зоны');
+  if (!pq) throw new Error(`${input.fulfillment === 'pickup' ? 'нет варианта с самовывозом рядом с вами' : 'нет варианта с доставкой до вашей зоны'} (${reasons.join('; ')})`);
   const s = pq.summary;
   log(s.fulfillment === 'pickup' ? `выбрано: ${s.title} (${s.sku}); товар до ${s.goods_max.amount / 100}, самовывоз из «${s.ship_from}», резерв до ${s.reserved_until}`
     : `выбрано: ${s.title} (${s.sku}); товар до ${s.goods_max.amount / 100} из «${s.ship_from}», резерв до ${s.reserved_until}; доставка ${s.delivery.amount / 100}, около ${s.eta_hours} ч`);
