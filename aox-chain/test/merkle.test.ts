@@ -1,7 +1,7 @@
 // Корень состояния — разреженное дерево Меркла (spec 12 §Корень состояния).
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair } from 'aox-core';
-import { genesisState, buildBlock, signTx, stateRoot, stateLeaves, stateProof, verifyStateProof, type State } from '../src/index.ts';
+import { genesisState, buildBlock, signTx, stateRoot, stateLeaves, stateProof, verifyStateProof, trackState, type State } from '../src/index.ts';
 import { world } from './helpers.ts';
 
 function rich(): State {
@@ -47,5 +47,37 @@ describe('корень состояния', () => {
   test('новое поле состояния без правила — ошибка, а не тихий пропуск', () => {
     const s = rich(); delete (s as unknown as { _a?: string })._a;
     expect(() => stateRoot({ ...s, extra: 1 } as unknown as State)).toThrow(/не входит в корень/);
+  });
+
+  test('хранимое дерево: после случайных правок корень и доказательства — как при пересчёте всех листьев', () => {
+    const W2 = world(4, 1_800_000_000_000);
+    const s = genesisState(W2.g);
+    stateRoot(s);                                             // дерево построено и хранится
+    let seed = 7; const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    const full = (x: State) => stateRoot(structuredClone(x));  // копия без хранимого дерева — пересчёт с нуля
+    const dids = Array.from({ length: 40 }, (_, i) => 'did:aox:z' + 'k'.repeat(30) + i);
+    for (let round = 0; round < 60; round++) {
+      const p = trackState(s);
+      for (let j = 0; j < 8; j++) {
+        const d = dids[rnd(dids.length)]!;
+        switch (rnd(9)) {
+          case 0: (p.balances[d] ??= {})[['THB', 'RUB', 'USD'][rnd(3)]!] = 1 + rnd(1000); break;
+          case 1: if (p.balances[d]) delete p.balances[d]![Object.keys(p.balances[d]!)[0] ?? 'THB']; break;
+          case 2: delete p.balances[d]; break;
+          case 3: p.seen['sha256:' + rnd(50)] = rnd(1e6); break;
+          case 4: p.seen = Object.fromEntries(Object.entries(p.seen).filter(() => rnd(2) === 0)); break;   // поле заменили целиком
+          case 5: p.members.leaves.push('0x' + rnd(1e6).toString(16)); break;
+          case 6: p.members.leaves.length = Math.max(0, p.members.leaves.length - 1 - rnd(3)); break;
+          case 7: p.pool.nullifiers['n' + rnd(30)] = true; if (rnd(3) === 0) p.pool.size++; break;
+          case 8: { const st = Object.values(p.stakes)[0]; if (st) st.amount++; else p.stakes['x' + rnd(5)] = { id: 'x', party: d as never, beneficiary: d as never, amount: 1, currency: 'THB', purpose: 'p', at: 0, state: 'locked' }; } break;
+        }
+      }
+      s.time += 1;                                            // одиночные листья — без учёта, пересчитываются всегда
+      const r = stateRoot(s);
+      expect(r).toBe(full(s));
+      const k = stateLeaves(s)[rnd(stateLeaves(s).length)]!.k;
+      expect(verifyStateProof(r, stateProof(s, k))).toBe(true);
+      expect(verifyStateProof(r, stateProof(s, ['balance', 'did:aox:нет', 'THB']))).toBe(true);
+    }
   });
 });

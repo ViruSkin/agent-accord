@@ -11,6 +11,7 @@ import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { appendLeaf, merklePath, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
+import { trackState } from './merkle.ts';
 
 export interface Limit { burst: number; per_min: number }
 
@@ -210,7 +211,9 @@ export class Machine {
    * proofOk — проверено ли доказательство операции (проверка асинхронная, узел делает её заранее,
    * до исполнения блока). Без проверяющего закрытые операции отвергаются.
    */
-  constructor(readonly s: State, readonly time: number, private proofOk: (id: HashId) => boolean = () => false) {}
+  /** Состояние под учётом записей: корень потом пересчитывается только по задетым листьям (spec 12 §Корень состояния). */
+  readonly s: State;
+  constructor(s: State, readonly time: number, private proofOk: (id: HashId) => boolean = () => false) { this.s = trackState(s); }
 
   private emit(e: ChainEvent) { this.events.push(e); }
 
