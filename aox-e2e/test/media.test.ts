@@ -14,9 +14,10 @@ import { stopRenewals } from '../../aox-agent/examples/media/media.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 let w: MediaWorld;
-// сутки мира — 2 с: подписка на 3 дня — 6 с; ключ канала меняется каждые 2 дня — 4 с; прокат 48 ч — 4 с
+// сутки мира — 5 с: подписка на 3 дня — 15 с; ключ канала меняется каждые 2 дня — 10 с; прокат 48 ч — 10 с.
+// Короче нельзя: под нагрузкой покупка (доказательства закрытых денег) идёт секунды, и период кончался бы раньше выдачи.
 beforeAll(async () => {
-  w = await startMediaWorld({ dir: new URL('../.test-data/media/', import.meta.url).pathname, tune: (k, f) => {
+  w = await startMediaWorld({ dir: new URL('../.test-data/media/', import.meta.url).pathname, day_ms: 5000, tune: (k, f) => {
     if (k === 'video') f.plans[0]!.period_days = 3;
     if (k === 'channel') { f.plans[0]!.period_days = 3; f.key_epoch_days = 2; }
   } });

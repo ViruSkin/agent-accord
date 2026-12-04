@@ -108,6 +108,7 @@ describe('3. покупка', () => {
     await buyerSees;
     const closed = closedEv(shop(), id);
     await w.agent.deals.fact(id, 'received');
+    console.error('DBG received');
     await closed;
   }, 60_000);
 
@@ -629,15 +630,21 @@ describe('8. самовывоз', () => {
 
   test('покупатель проверил у прилавка и сам подтвердил «получил» — выплата сразу', async () => {
     const r = await pickup();
+    expect(r.ok).toBe(true);
     const id = r.agreementId as HashId;
     await linesOf(id, 1, 1);
     await w.shop.node.fact(id, 'ready');
     await handOutNear(id);
+    // «сразу» — по сети, не по часам теста: выплата магазину в том же блоке, что и «получил», а не по сроку
+    const sameBlock = new Promise<boolean>(res => { const off = w.chainNode.onBlock((_b, ev) => {
+      const mine = ev.filter(e => e.kind === 'pescrow' && e.id === id).map(e => (e as { change: { kind: string; fact?: { event?: string } } }).change);
+      const got = mine.some(c => c.kind === 'fact' && c.fact?.event === 'received');
+      if (got) { off(); res(mine.some(c => c.kind === 'released')); }
+    }); });
     const closed = closedEv(shop(), id);
-    const at = Date.now();
     await w.agent.deals.fact(id, 'received');
+    expect(await sameBlock).toBe(true);
     await closed;
-    expect(Date.now() - at).toBeLessThan(policy.confirm_ms);
   }, 60_000);
 
   test('не забрал к сроку — полный возврат; «выдано» без встречи с покупателем возврату не мешает', async () => {
