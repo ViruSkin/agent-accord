@@ -7,7 +7,7 @@ import type { Json } from 'aox-core';
 type Doc = { country: string; number: string };
 const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'string' && typeof (d as Doc).number === 'string';
 /** Ведомства, которые реестр подтверждает (пример). */
-const AGENCIES = ['business', 'fire', 'health', 'land', 'police', 'tax'];
+const AGENCIES = ['business', 'fire', 'health', 'land', 'police', 'tax', 'court'];
 
 export function govRegistryPolicy(): VerifierPolicy {
   return {
