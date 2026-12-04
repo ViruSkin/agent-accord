@@ -5,7 +5,7 @@ import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
-  type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
+  type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
@@ -34,6 +34,8 @@ export interface SearchOutcome {
   errors: string[];
   /** Подписанный ответ последней страницы (у своего списка узлов — нет). */
   response?: SearchResponse;
+  /** Доказательства развилки журналов авторов, чьи записи подошли бы (02 §Развилка): таким авторам не верить. */
+  forks?: ForkProof[];
   /** Выдача своего списка узлов (не индексатора). */
   own?: boolean;
 }
@@ -442,7 +444,7 @@ export class Agent {
     const v = verifySearchResults(res.body, { indexer, query, schema: schema.body });
     if (!v.ok) return { indexer, query, total: 0, hits: [], errors: v.errors };
     this.saveEvidence(v.response, query);
-    return { indexer, query, total: v.response.total, hits: v.hits.map(h => ({ ...h, indexer, schema })), errors: [], response: v.response };
+    return { indexer, query, total: v.response.total, hits: v.hits.map(h => ({ ...h, indexer, schema })), errors: [], response: v.response, ...(v.forks.length ? { forks: v.forks } : {}) };
   }
 
   /** Все страницы выдачи; страницы проверяются на стык: каждая следующая — ровно с конца прежней и строго после неё. */
@@ -454,6 +456,7 @@ export class Agent {
       if (out.response && page.response) page.errors.push(...pageOrderErrors(query, out.response, page.response));
       if (page.response) out.response = page.response;
       out.total = page.total; out.hits.push(...page.hits); out.errors.push(...page.errors);
+      if (page.forks?.length) out.forks = [...(out.forks ?? []), ...page.forks.filter(f => !out.forks?.some(x => x.author === f.author))];
       if (page.errors.length || out.hits.length >= page.total || page.hits.length === 0) break;
       offset += page.hits.length;
     }
@@ -461,7 +464,7 @@ export class Agent {
   }
 
   /** Поиск по шаблону в своём списке узлов и у всех добавленных индексаторов, где есть такая схема. Совпадающие записи объединяются. */
-  async searchEverywhere(t: QueryTemplate): Promise<{ outcomes: SearchOutcome[]; hits: Hit[] }> {
+  async searchEverywhere(t: QueryTemplate): Promise<{ outcomes: SearchOutcome[]; hits: Hit[]; forks?: ForkProof[] }> {
     const outcomes: SearchOutcome[] = [];
     const own = this.nodes.search(t, this.did);
     if (own) outcomes.push(own);
@@ -474,10 +477,17 @@ export class Agent {
     const seen = new Map<string, Hit>();
     const keyed = new Map<Hit, SortValue[]>();
     for (const o of outcomes) for (const h of o.hits) { const k = `${h.id} ${h.variants.join(',')}`; if (!seen.has(k)) { seen.set(k, h); keyed.set(h, hitSortKey(h.schema.body, o.query, h.record, h.variants, h.distance_m)); } }
-    const hits = [...seen.values()];
+    // развилка, доказанная хоть одним индексатором, — записям автора не верим ни у кого; доказательство — тем, кто ещё его выдаёт
+    const forks = new Map<Did, ForkProof>();
+    for (const o of outcomes) for (const f of o.forks ?? []) forks.set(f.author, f);
+    for (const o of outcomes) for (const a of new Set(o.hits.map(h => h.author))) {
+      const f = forks.get(a), ix = o.own ? null : this.indexers().find(x => x.did === o.indexer);
+      if (f && ix) void reportFork(this.channel(ix.url), this.keys, ix.did, f).catch(() => {});
+    }
+    const hits = [...seen.values()].filter(h => !forks.has(h.author));
     // свой порядок — общий для всех источников: тот же ключ, что проверялся у каждого индексатора
     if (t.sort) { const o0 = outcomes[0]!.query; hits.sort((a, b) => compareHits(o0, { ...a, key: keyed.get(a)! }, { ...b, key: keyed.get(b)! })); }
-    return { outcomes, hits };
+    return { outcomes, hits, ...(forks.size ? { forks: [...forks.values()] } : {}) };
   }
 
   /**
