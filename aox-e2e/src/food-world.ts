@@ -66,7 +66,7 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
   const feed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true });
   await feed.start(); feeds.push(feed);
 
-  const schema = JSON.parse(readFileSync(join(REPO('aox-indexer'), 'examples/food-indexer/schema.json'), 'utf8')) as Json;
+  const schema = JSON.parse(readFileSync(join(REPO('aox-indexer'), 'examples/meals-indexer/schema.json'), 'utf8')) as Json;
   const ix = await Indexer.init(d('indexer'), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], require_credential: ['organization', 'person'], chains: trustedChains });
   const is = await ixServe(ix, 0); stops.push(is);
 

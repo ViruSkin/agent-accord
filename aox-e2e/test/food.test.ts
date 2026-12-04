@@ -60,7 +60,7 @@ afterAll(() => w?.stop());
 
 describe('1. поиск и допуск', () => {
   test('тайская кухня рядом; кухня без санитарного допуска — агент не заказывает', async () => {
-    const { hits } = await me.searchEverywhere({ schema: 'food', type: 'food.dish', filters: [{ path: 'cuisine', op: 'eq', value: 'thai' }], near: { ...here, radius_m: 5_000 } });
+    const { hits } = await me.searchEverywhere({ schema: 'meals', type: 'meals.dish', filters: [{ path: 'cuisine', op: 'eq', value: 'thai' }], near: { ...here, radius_m: 5_000 } });
     expect(hits.map((h: Hit) => (h.record.body as { code: string }).code).sort()).toEqual(['fried-rice', 'pad-thai', 'som-tam']);
     await expect(quoteKitchen(me, hit(noLicense), [{ code: 'fried-rice', qty: 1 }])).rejects.toThrow('санитарного допуска');
   });
