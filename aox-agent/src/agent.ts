@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
@@ -313,7 +313,17 @@ export class Agent {
     const r = await askMirror(new HttpChannel(url), this.keys, storage, publicUrl);
     const known = mirrorsOf(await this.log.list());
     if (!known.some(m => m.did === storage && m.url === url)) await this.log.append({ type: RT_STORAGE, body: { mirrors: [...known.filter(m => m.did !== storage), { did: storage, url }] } as unknown as Json });
+    await this.syncClosed(storage, new HttpChannel(url));
     return r;
+  }
+
+  /** Зеркала, которым уходят запечатанные копии закрытых записей человека: адресаты прочтут их, пока шлюз выключен. spec 13 */
+  private storageMirrors: { did: Did; channel: Requester }[] = [];
+  private closedSync: { stop(): void } | null = null;
+  private async syncClosed(storage: Did, channel: Requester) {
+    this.storageMirrors = [...this.storageMirrors.filter(m => m.did !== storage), { did: storage, channel }];
+    if (!this.closedSync) { const s = mirrorClosedRecords(this.log, this.keys, () => this.storageMirrors); this.closedSync = s; await s.ready; }
+    else await sendSealedCopies(channel, this.keys, storage, await this.log.list());
   }
   /**
    * Прочитать журнал участника: у него самого и у его зеркал, берётся самая длинная проверенная цепочка. Так
@@ -323,7 +333,7 @@ export class Agent {
     return fetchLogAny(this.keys, author, { ...(where.url ? { author: new HttpChannel(where.url) } : {}), mirrors: (where.mirrors ?? []).map(m => ({ did: m.did, channel: new HttpChannel(m.url) })) });
   }
   /** Закрыть все подписки агента: сеть, свой список узлов. */
-  close() { this.disconnectChain(); this.own?.stop(); }
+  close() { this.disconnectChain(); this.own?.stop(); this.closedSync?.stop(); this.closedSync = null; }
 
   // ---------- отзывы и репутация ----------
 
