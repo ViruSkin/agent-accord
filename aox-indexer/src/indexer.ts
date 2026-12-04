@@ -11,6 +11,7 @@ import {
   queryErrors, matchRecord, authorDistance, hitDistance, inZone, hitSortKey, compareHits, queryHash as qHash, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCHING, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
   verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
+  asForkProof, findFork, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED, type ForkProof,
 } from 'aox-core';
 
 export interface IndexerConfig {
@@ -42,6 +43,8 @@ export interface Participant {
   mirrors?: StorageRef[];
   /** История участника разошлась с известной индексатору — он исключён до разбирательства. */
   diverged?: string;
+  /** Последняя полная подписанная запись участника — чтобы при расхождении было с чем сравнить (развилка). */
+  last_record?: SignedRecord;
 }
 
 export interface StoredCopy { record: SignedRecord; id: RecordId; schema: RecordId; key: string | null }
@@ -67,7 +70,7 @@ export class Indexer {
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), config: join(dir, 'config.json'),
-      participants: join(dir, 'participants'), copies: join(dir, 'copies'), reviews: join(dir, 'reviews') };
+      participants: join(dir, 'participants'), copies: join(dir, 'copies'), reviews: join(dir, 'reviews'), forks: join(dir, 'forks') };
   }
 
   /** Создать индексатор и опубликовать его схемы. */
@@ -85,7 +88,7 @@ export class Indexer {
     const p = Indexer.paths(dir);
     const keys = loadKeyFile(p.keys);
     const config = existsSync(p.config) ? { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(p.config, 'utf8')) } : DEFAULT_CONFIG;
-    for (const d of [p.participants, p.copies, p.reviews]) mkdirSync(d, { recursive: true });
+    for (const d of [p.participants, p.copies, p.reviews, p.forks]) mkdirSync(d, { recursive: true });
     return new Indexer(dir, keys, await Log.open(keys, new FileLogStorage(p.log)), config, channel);
   }
 
@@ -247,6 +250,7 @@ export class Indexer {
       credential = { id: r.credential.id, issuer: r.credential.issuer, kind: r.credential.kind, issued_at: r.credential.issued_at, expires_at: r.credential.expires_at };
     }
     const prev = this.participant(from);
+    if (this.fork(from)) throw new AoxError('chain_mismatch', 'развилка журнала участника доказана (02 §Развилка)');
     if (prev?.diverged) throw new AoxError('chain_mismatch', `история журнала участника разошлась: ${prev.diverged}`);
     this.saveParticipant({ did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null, last_receipt: prev?.last_receipt ?? null });
     return this.catchUp(from);
@@ -310,7 +314,8 @@ export class Indexer {
     }
     const receipt = signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
     const m = mirrorsOf(records);
-    this.saveParticipant({ ...p, head, synced_at: new Date().toISOString(), last_receipt: receipt, ...(m.length ? { mirrors: m } : {}) });
+    const last = records.at(-1);
+    this.saveParticipant({ ...p, ...(last ? { last_record: last } : {}), head, synced_at: new Date().toISOString(), last_receipt: receipt, ...(m.length ? { mirrors: m } : {}) });
     for (const fn of this.receiptListeners) { try { fn(receipt); } catch { /* */ } }
     if (fresh.length) for (const fn of this.copyListeners) { try { fn(this.participant(did)!, fresh); } catch { /* */ } }
     return receipt;
@@ -346,7 +351,7 @@ export class Indexer {
           // зеркало отдало не то — виновато зеркало, а не автор: к следующему источнику
           onError: () => { this.closing.add(sub); sub.close(); if (this.follows.get(did) === sub) { this.follows.delete(did); if (established) void this.follow(did, src.key); } } })
         : subscribeLog(src.url, this.keys, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
-          onError: e => { const cur = this.participant(did); if (cur) this.saveParticipant({ ...cur, diverged: e.message }); this.unfollow(did); } });
+          onError: e => { const cur = this.participant(did); if (cur) this.saveParticipant({ ...cur, diverged: e.message }); this.unfollow(did); void this.proveFork(did).catch(() => {}); } });
       this.follows.set(did, sub);
       try { await sub.ready; established = true; this.followSource.set(did, src.key); for (const fn of this.sourceListeners) { try { fn(did, src.key); } catch { /* */ } } return; }
       catch { if (this.follows.get(did) === sub) this.follows.delete(did); this.closing.add(sub); sub.close(); }
@@ -375,13 +380,47 @@ export class Indexer {
     this.unfollow(did);
     let fetched: { records: SignedRecord[]; head: LogHead | null };
     try { fetched = await fetchLog(this.channel(p.url), this.keys, did, p.head ?? undefined); }
-    catch (e) { this.saveParticipant({ ...p, diverged: (e as Error).message }); throw new AoxError('chain_mismatch', (e as Error).message); }
+    catch (e) {
+      this.saveParticipant({ ...p, diverged: (e as Error).message });
+      await this.proveFork(did).catch(() => null);
+      throw new AoxError('chain_mismatch', (e as Error).message);
+    }
     const head = fetched.head;
     if (!head) throw new AoxError('bad_request', 'журнал участника пуст');
     const receipt = await this.ingest(did, fetched.records, head);
     this.heads.set(did, head);
     await this.follow(did);
     return receipt;
+  }
+
+  // ---------- развилка (02 §Развилка) ----------
+
+  private forkPath(did: Did) { return join(Indexer.paths(this.dir).forks, `${fileOf(did)}.json`); }
+  /** Доказательство развилки журнала автора, если оно есть. */
+  fork(did: Did): ForkProof | null { const p = this.forkPath(did); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ForkProof : null; }
+
+  /**
+   * Принять доказательство развилки (своё или присланное кем угодно): автор больше не выдаётся,
+   * вместо его записей в поиске — доказательство; повторная регистрация — отказ.
+   */
+  acceptFork(x: unknown): ForkProof {
+    const f = asForkProof(x);
+    if (!f) throw new AoxError('bad_request', 'это не доказательство развилки: нужны две разные подписанные записи автора с одним seq');
+    if (!this.fork(f.author)) writeFileSync(this.forkPath(f.author), JSON.stringify(f) + '\n');
+    const p = this.participant(f.author);
+    if (p) { this.saveParticipant({ ...p, diverged: `развилка журнала на seq ${f.seq}` }); this.unfollow(f.author); }
+    return f;
+  }
+
+  /** История разошлась — найти доказательство: записи, что индексатор уже видел, против полного журнала автора сейчас. */
+  private async proveFork(did: Did): Promise<ForkProof | null> {
+    const p = this.participant(did);
+    if (!p || this.fork(did)) return this.fork(did);
+    const known = [...this.copies(did).map(c => c.record), ...(p.last_record ? [p.last_record] : [])];
+    if (!known.length) return null;
+    const now = await fetchLog(this.channel(p.url), this.keys, did);
+    const f = findFork(known, now.records);
+    return f ? this.acceptFork(f) : null;
   }
 
   // ---------- отзывы ----------
@@ -418,7 +457,11 @@ export class Indexer {
 
     const found: SearchItem[] = [];
     const context = new Map<Did, SignedRecord[]>();
+    const forks: ForkProof[] = [];
     for (const p of this.participants()) {
+      // раздвоенный журнал: если записи автора подошли бы — вместо них доказательство развилки
+      const forked = this.fork(p.did);
+      if (forked) { if (this.current(p.did).some(c => c.schema === q.schema && c.record.type === q.type && matchRecord(schema, q, c.record))) forks.push(forked); continue; }
       if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) continue;   // отозванный или просроченный паспорт, разошедшаяся история — не показываем
       const cur = this.current(p.did).filter(c => c.schema === q.schema && (!this.policy.visible || this.policy.visible(p, c)));
       const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
@@ -452,7 +495,7 @@ export class Indexer {
       query_hash: queryHash(q), at: new Date().toISOString(), total: found.length, offset,
       items: page, next_offset: offset + limit < found.length ? offset + limit : null, authors,
     });
-    return { response, records: [...records.values()] };
+    return { response, records: [...records.values()], ...(forks.length ? { forks } : {}) };
   }
 
   // ---------- сообщения ----------
@@ -483,6 +526,7 @@ export class Indexer {
       [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
       [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
       [MT_INDEXER_REVIEWS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews(String((env.body as { subject?: unknown } | null)?.subject) as Did) as unknown as Json } }),
+      [MT_INDEXER_FORK]: async env => { const f = this.acceptFork(env.body); return replyTo(this.keys, env, { type: MT_INDEXER_FORK_ACCEPTED, body: { author: f.author, seq: f.seq } }); },
       [MT_INDEXER_SEARCH]: async env => replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }),
     };
   }

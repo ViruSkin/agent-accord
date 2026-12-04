@@ -4,6 +4,7 @@ import {
   generateKeyPair, Log, MemoryLogStorage, createMessageServer, HttpChannel, request, createEnvelope, handleLogGet, issueCredential,
   selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, type SchemaBody, type Receipt, type KeyPair, type SignedRecord,
+  reportFork, isForkProof, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED,
 } from 'aox-core';
 import { serveParticipant, verifySearchResults, pageOrderErrors, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
 import { Indexer, startServer } from '../src/index.ts';
@@ -122,6 +123,32 @@ describe('индексатор', () => {
     servers.push(srv2);
     await expect(register(n)).rejects.toThrow(/chain_mismatch/);
     expect((await ix.search({ v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 9, max: 9 }] })).response.items.length).toBe(0);
+    // индексатор сам нашёл доказательство: его копия записи seq 0 и новая запись seq 0 — обе подписаны автором
+    const f = ix.fork(n.k.did)!;
+    expect(f.seq).toBe(0);
+    expect(isForkProof(f)).toBe(true);
+    // в поиске вместо записей автора — доказательство; повторная регистрация — отказ
+    const r = await ix.search({ v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 1, max: 1 }] });
+    expect(r.response.items.some(x => x.author === n.k.did)).toBe(false);
+    expect(r.forks?.map(x => x.author)).toEqual([n.k.did]);
+    await expect(register(n)).rejects.toThrow(/развилка/);
+  });
+
+  test('развилку присылает кто угодно: индексатор проверяет сам; подделку не принимает', async () => {
+    const n = await makeNode();
+    const a = await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'Q', size: 3 } });
+    await register(n);
+    // автор показал кому-то другую запись на том же месте; тот, кто её видел, шлёт пару индексатору
+    const other = await (await Log.open(n.k, new MemoryLogStorage())).append({ type: 'demo.item', schema: schemaId, body: { code: 'Q', size: 4 } });
+    const witness = generateKeyPair();
+    const bad = { author: n.k.did, seq: 0, records: [a, { ...other, body: { code: 'Q', size: 5 } }] };
+    await expect(request(ixCh, witness, createEnvelope(witness, { to: ix.did, type: MT_INDEXER_FORK, body: bad as never }), MT_INDEXER_FORK_ACCEPTED)).rejects.toThrow(/не доказательство/);
+    expect(ix.fork(n.k.did)).toBeNull();
+    await reportFork(ixCh, witness, ix.did, { author: n.k.did, seq: 0, records: [a, other] });
+    expect(ix.fork(n.k.did)?.seq).toBe(0);
+    const r = await ix.search({ v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 3, max: 3 }] });
+    expect(r.response.items.some(x => x.author === n.k.did)).toBe(false);
+    expect(r.forks?.map(x => x.author)).toContain(n.k.did);
   });
 });
 
