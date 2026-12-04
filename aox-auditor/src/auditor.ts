@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  replyTo, AoxError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED,
+  replyTo, AoxError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_TAGKEY, auditTagKey, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED,
   type Did, type Json, type MessageHandler, type Warrant,
 } from 'aox-core';
 import { auditCopies } from '../../aox-chain/src/index.ts';
@@ -41,12 +41,18 @@ export class Auditor {
    * Раскрыть свою долю по ордеру: ордер верен и не просрочен, выдал суд, которому мы доверяем, просит тот, кого ордер
    * назвал. Доли — по каждой копии из ордера, запечатаны для него. Раскрытие — запись в журнале органа.
    */
-  async disclose(from: Did, raw: unknown): Promise<{ shares: { tx: string; share: Json }[]; record: string }> {
+  async disclose(from: Did, raw: unknown): Promise<{ shares: { tx: string; share: Json }[]; record: string; tagkey?: Json }> {
     const v = verifyWarrant(raw);
     if (!v.ok) throw new AoxError('forbidden', v.errors.join('; '));
     const w: Warrant = v.warrant;
     if (!this.config().courts.includes(w.issuer)) throw new AoxError('forbidden', 'ордер выдал не тот, чьим ордерам мы доверяем');
     if (from !== w.to) throw new AoxError('forbidden', 'доли отдаются только тому, кого назвал ордер');
+    // поиск по человеку: только ключ метки этого человека; кого ищут, в журнал не пишется (журнал виден всем) — только ордер
+    if (w.scope.person) {
+      const tagkey = await seal({ key: auditTagKey(this.keys, w.scope.person) }, [w.to]) as unknown as Json;
+      const record = await this.node.log.append({ type: RT_AUDIT_DISCLOSED, body: { warrant: v.id, issuer: w.issuer, to: w.to, txs: [], search: true, at: new Date().toISOString() } as unknown as Json });
+      return { shares: [], record: recordId(record), tagkey };
+    }
     if (!this.chainUrl) throw new AoxError('unavailable', 'орган не подключён к сети');
     const copies = await auditCopies(this.chainUrl, { ...(w.scope.escrow ? { escrow: w.scope.escrow } : {}), ...(w.scope.txs ? { txs: w.scope.txs } : {}) });
     if (!copies.length) throw new AoxError('not_found', 'по ордеру нет ни одной операции');
@@ -60,6 +66,11 @@ export class Auditor {
 
   handlers(): Record<string, MessageHandler> {
     return {
+      // ключ метки — только самому человеку (did из подписи конверта), запечатан для него
+      [MT_AUDIT_TAGKEY]: async env => {
+        if (!verifyEnvelope(env).ok) throw new AoxError('forbidden', 'конверт не проверен');
+        return replyTo(this.keys, env, { type: MT_AUDIT_TAGKEY, body: { sealed: await seal({ key: auditTagKey(this.keys, env.from) }, [env.from]) } as unknown as Json });
+      },
       [MT_AUDIT_DISCLOSE]: async env => {
         // набор ключей запросившего нужен, чтобы запечатать доли для него: он — в подписи конверта
         if (!verifyEnvelope(env).ok) throw new AoxError('forbidden', 'конверт не проверен');

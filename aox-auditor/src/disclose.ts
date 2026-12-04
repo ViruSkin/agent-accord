@@ -1,6 +1,6 @@
 // Тот, кого назвал ордер (например, налоговая): собирает доли органов и открывает копии операций (spec 11).
-import { HttpChannel, request, createEnvelope, unseal, openAudit, isSealed, MT_AUDIT_DISCLOSE, MT_AUDIT_SHARES, type KeyPair, type Did, type Warrant } from 'aox-core';
-import { auditCopies, auditPayloadErrors, type AuditCopy, type AuditPayload } from '../../aox-chain/src/index.ts';
+import { HttpChannel, request, createEnvelope, unseal, openAudit, isSealed, tagFinder, MT_AUDIT_DISCLOSE, MT_AUDIT_SHARES, type KeyPair, type Did, type Warrant, type HashId } from 'aox-core';
+import { auditCopies, auditTags, auditConfig, auditPayloadErrors, type AuditCopy, type AuditPayload } from '../../aox-chain/src/index.ts';
 
 export interface Disclosed { copy: AuditCopy; payload: AuditPayload; /** копия не сходится с операцией в сети — почему */ errors: string[] }
 
@@ -29,4 +29,27 @@ export async function disclose(keys: KeyPair, members: { did: Did; url: string }
     items.push({ copy, payload, errors: auditPayloadErrors(copy, payload) });
   }
   return { items, refused };
+}
+
+/**
+ * Найти операции человека по ордеру на поиск (scope.person): у органов — ключи метки этого человека (нужно k), у сети —
+ * метки копий за период. Ни одна копия не открывается: результат — id операций; открыть их — отдельный ордер (txs).
+ */
+export async function searchPerson(keys: KeyPair, members: { did: Did; url: string }[], warrant: Warrant, o: { chainUrl: string; from?: number; to?: number }): Promise<{ txs: HashId[]; scanned: number; refused: { did: Did; error: string }[] }> {
+  if (!warrant.scope.person) throw new Error('ордер не на поиск по человеку');
+  const cfg = await auditConfig(o.chainUrl);
+  if (!cfg) throw new Error('в сети нет органов аудита');
+  const given: Record<number, string> = {}, refused: { did: Did; error: string }[] = [];
+  await Promise.all(members.map(async m => {
+    try {
+      const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_DISCLOSE, body: { warrant } as never }), MT_AUDIT_SHARES);
+      const s = (res.body as { tagkey?: unknown }).tagkey;
+      const i = cfg.members.findIndex(x => x.did === m.did);
+      if (i >= 0 && isSealed(s)) given[i] = ((await unseal(s, keys)) as { key: string }).key;
+    } catch (e) { refused.push({ did: m.did, error: (e as Error).message }); }
+  }));
+  const find = tagFinder(given, cfg.members.length, cfg.k);
+  if (!find) return { txs: [], scanned: 0, refused };
+  const tags = await auditTags(o.chainUrl, { from: o.from, to: o.to });
+  return { txs: tags.filter(t => t.tag && find(t.tag)).map(t => t.tx), scanned: tags.length, refused };
 }
