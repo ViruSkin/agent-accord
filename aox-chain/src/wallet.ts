@@ -1,6 +1,6 @@
 // Закрытый кошелёк: записи, доказательства, переводы без раскрытия сумм и сторон. ADR 0009 п. 18
 import { sha256 } from '@noble/hashes/sha2.js';
-import { concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
+import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { MemberTree } from './members.ts';
 import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
@@ -152,9 +152,16 @@ export class Wallet {
   balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
 
   /** Копия операции для органов аудита (если они есть у сети): открыть её могут только k из них вместе, по ордеру. */
-  private async auditOf(p: AuditPayload): Promise<{ audit?: AuditSealed }> {
+  private tagKeys: string[] | null = null;
+  /** Откуда брать ключи метки у органов; по умолчанию — запрос к каждому органу по его url (spec 11 §Поиск по человеку). */
+  tagKeySource: ((members: AuditConfig['members']) => Promise<string[]>) | null = null;
+  private async tagOf(a: AuditConfig): Promise<AuditTag> {
+    this.tagKeys ??= await (this.tagKeySource ?? fetchTagKeys(this.keys))(a.members);
+    return makeAuditTag(this.tagKeys, a.k);
+  }
+  private async auditOf(p: AuditPayload): Promise<{ audit?: AuditSealed; audit_tag?: AuditTag }> {
     const a = this.audit;
-    return a ? { audit: await sealForAudit(p as unknown as Json, a.members.map(m => m.did), a.k) } : {};
+    return a ? { audit: await sealForAudit(p as unknown as Json, a.members.map(m => m.did), a.k), audit_tag: await this.tagOf(a) } : {};
   }
 
   // ---------- построение операции ----------
@@ -375,3 +382,14 @@ export class Wallet {
 }
 
 export type { HashId };
+
+/** Ключи метки у органов: каждый орган отдаёт ключ только самому человеку (did — подпись конверта), запечатанным для него. */
+export function fetchTagKeys(keys: KeyPair) {
+  return (members: AuditConfig['members']) => Promise.all(members.map(async m => {
+    if (!m.url) throw new Error(`у органа ${m.name} нет адреса: ключ метки не получить`);
+    const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_TAGKEY, body: {} }), MT_AUDIT_TAGKEY);
+    const s = (res.body as { sealed?: unknown } | null)?.sealed;
+    if (!isSealed(s)) throw new Error('ключ метки должен быть запечатан');
+    return ((await unseal(s, keys)) as { key: string }).key;
+  }));
+}

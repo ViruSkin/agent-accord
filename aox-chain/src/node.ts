@@ -373,6 +373,11 @@ export class ChainNode {
         }
         // кто держит передаваемый документ сейчас (одноразовый ключ) и сколько передач было
         // органы аудита и копии операций (spec 11): копии зашифрованы долями органов, читать их может любой — открыть нет
+        // метки копий за период — для поиска по человеку: кто искомый, видно только тому, у кого ключи k органов
+        if (url.pathname === '/audit/tags') {
+          const from = Number(url.searchParams.get('from') ?? 0), to = Number(url.searchParams.get('to') ?? Number.MAX_SAFE_INTEGER);
+          return Response.json(Object.values(node.state.audits ?? {}).filter(c => c.at >= from && c.at < to).map(c => ({ tx: c.tx, at: c.at, tag: c.tag })));
+        }
         if (url.pathname === '/audit') {
           const s = node.state, q = url.searchParams;
           if (!q.has('escrow') && !q.has('tx')) return Response.json(s.audit ?? null);

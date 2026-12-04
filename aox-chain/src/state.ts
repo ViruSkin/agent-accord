@@ -4,7 +4,7 @@
 import {
   verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, rolesOf, isDid, hashId,
-  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors, auditSealedErrors, type AuditSealed, type KeySet,
+  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
@@ -20,9 +20,10 @@ export interface Limit { burst: number; per_min: number }
  * Органы аудита юрисдикции (spec 11, ADR 0023): каждая закрытая операция несёт копию, которую открывают только k из
  * них вместе и только по ордеру. Ключи органов — здесь же: кошелёк шифрует их долями без лишних запросов.
  */
-export interface AuditConfig { members: { did: Did; name: string; keyset: KeySet }[]; k: number }
+/** url органа — где человек получает ключ метки (spec 11 §Поиск по человеку). */
+export interface AuditConfig { members: { did: Did; name: string; keyset: KeySet; url?: string }[]; k: number }
 /** Копия операции для аудита: что за операция, по какой сделке, её открытые обязательства (cm) и запечатанное содержимое. */
-export interface AuditCopy { tx: HashId; type: string; escrow: string | null; cms: string[]; sealed: AuditSealed; at: number }
+export interface AuditCopy { tx: HashId; type: string; escrow: string | null; cms: string[]; sealed: AuditSealed; at: number; tag: AuditTag }
 
 export interface Genesis {
   v: 0;
@@ -603,10 +604,12 @@ export class Machine {
    */
   private audited(tx: Tx, id: HashId, fn: () => void) {
     const a = this.s.audit;
-    const b = tx.body as { audit?: unknown; escrow?: unknown; inputs?: Record<string, unknown> } | null;
+    const b = tx.body as { audit?: unknown; audit_tag?: unknown; escrow?: unknown; inputs?: Record<string, unknown> } | null;
     if (a) {
       const e = auditSealedErrors(b?.audit, a.members.map(m => m.did), a.k);
       if (e.length) fail('bad_request', `нужна копия для аудита: ${e.join('; ')}`);
+      const t = auditTagErrors(b?.audit_tag, a.members.length, a.k);
+      if (t.length) fail('bad_request', `нужна метка операции: ${t.join('; ')}`);
     }
     fn();
     if (!a) return;
@@ -614,7 +617,7 @@ export class Machine {
     const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest]
       // у блокировки — сдача и только настоящие строки (пустые места доказательства в копию не входят)
       : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)] : ((p.cm as unknown[]) ?? []);
-    (this.s.audits ??= {})[id] = { tx: id, type: tx.type, escrow: typeof b?.escrow === 'string' ? b.escrow : null, cms: cms.map(String), sealed: b!.audit as AuditSealed, at: tx.at };
+    (this.s.audits ??= {})[id] = { tx: id, type: tx.type, escrow: typeof b?.escrow === 'string' ? b.escrow : null, cms: cms.map(String), sealed: b!.audit as AuditSealed, at: tx.at, tag: b!.audit_tag as AuditTag };
   }
 
   // ---------- закрытые кошельки (ADR 0009 п. 18) ----------

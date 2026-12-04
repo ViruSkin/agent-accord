@@ -6,7 +6,7 @@ import { rmSync, readFileSync } from 'node:fs';
 import { keyPairFromSeed, fromHex, toHex, hashId, signFact, type KeyPair, type Json, type HashId } from 'aox-core';
 import { ChainNode, ChainClient, Wallet, DEFAULT_PARAMS, genesisState, verifyBlock, blockId, txId, stateLeaves, leafHash, keyPath, stateProof, signVote,
   commitAmount, shutdownZk, txProofOk, needsProof, type Genesis, type Peer, type PlanPublic, type LineOpening, type Block, type State } from '../src/index.ts';
-import { issueCredential } from 'aox-core';
+import { issueCredential, auditTagKey } from 'aox-core';
 
 const out = new URL('../../aox-protocol/test-vectors/v0/chain-run.json', import.meta.url);
 const dir = new URL('../.test-data/vectors-run/', import.meta.url).pathname;
@@ -29,7 +29,8 @@ const nodes: ChainNode[] = [], peers: Peer[] = [];
 for (let i = 0; i < 4; i++) { const n = new ChainNode({ dir: dir + 'n' + i, genesis: g, keys: [v1, v2, v3, v4][i]!, port: 0, peers: [...peers], timeouts: { propose: 1500, vote: 800, step: 200 } }); nodes.push(n); peers.push({ did: n.did, url: n.url }); }
 const clients: ChainClient[] = [];
 const connect = async (k: KeyPair, i = 0) => { const c = await ChainClient.connect(nodes[i % 4]!.url, k, g.chain); clients.push(c); return c; };
-const wallet = async (k: KeyPair, i = 0) => { const c = await connect(k, i); const w = new Wallet(k); await w.attach(c); return { c, w }; };
+// ключи метки операций (spec 11 §Поиск по человеку) — прямо от органов примера, без их серверов
+const wallet = async (k: KeyPair, i = 0) => { const c = await connect(k, i); const w = new Wallet(k); w.tagKeySource = async () => [au1, au2, au3].map(a => auditTagKey(a!, k.did)); await w.attach(c); return { c, w }; };
 const ok = <T extends { ok: boolean; error?: string | null }>(what: string, r: T): T => { if (!r.ok) throw new Error(what + ': ' + r.error); console.log('✓', what); return r; };
 const passport = (subject: string, kind: 'person' | 'organization', claims: Record<string, unknown> = {}) =>
   issueCredential(verifier!, { subject: subject as never, kind, claims: { human: true, ...claims } as never, ttlMs: YEAR });
