@@ -109,7 +109,7 @@
 
 | Тип | Автор | Тело |
 |---|---|---|
-| `aox.accreditation` | аккредитор | `{ verifier, kinds: ["person" \| "organization", …], valid_from, valid_until, deposit }` |
+| `aox.accreditation` | аккредитор | `{ verifier, kinds: ["person" \| "organization" \| "vehicle" \| "device", …], valid_from, valid_until, deposit, name?, url? }`; `url` — адрес верификатора: по нему подписываются на его журнал (§Отзыв паспорта — как узнают) |
 | `aox.accreditation.revoke` | аккредитор | `{ accreditation: <id записи>, since, reason }` |
 | `aox.credential.revoke` | верификатор | `{ credential: <id паспорта>, reason }` |
 
@@ -135,7 +135,7 @@ ADR 0014. Документ — запись о владельце, котору�
 Ядро не знает вида документа: вид и поля задаёт выдавший своей схемой (раздел 03).
 
 ```
-{ v: 0, id, type, schema, holder, issued_at, expires_at, digests, uses, sigs: [{ by, sig }] }
+{ v: 0, id, type, schema, holder, issued_at, expires_at, digests, uses, transfers, sigs: [{ by, sig }] }
 ```
 
 - `type` — вид документа из схемы выдавшего; `schema` — id схемы или null.

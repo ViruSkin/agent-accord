@@ -93,7 +93,10 @@
 
 ## Ошибки
 Ошибка — подписанный ответ типа `aox.error`, тело `{ code, message }`. Коды v0:
-`unknown_type`, `bad_request`, `not_found`, `forbidden`, `internal`. Если конверт не
+`unknown_type`, `bad_request`, `not_found`, `forbidden`, `conflict` (уже сделано или противоречит состоянию),
+`expired` (срок котировки или предложения вышел), `chain_mismatch` (журнал не продолжает известную голову, 02 §Развилка),
+`internal`. Сферы МОГУТ добавлять свои коды с префиксом сферы или из своего профиля; незнакомый код получатель
+читает как `bad_request`. Если конверт не
 прошёл проверку, подписанный ответ невозможен. Тогда HTTP отвечает `400` (`409` —
 повтор, `413` — слишком большой) с телом `{ errors }`.
 
@@ -103,7 +106,7 @@
 Подпись: `"aox/info/v0\n"` ‖ JCS(без `sig`).
 - По ссылке на участника этого достаточно, чтобы узнать его did и начать общение.
 - Подменить участника карточкой нельзя: всё дальнейшее общение — подписанные сообщения от этого did.
-- Роли v0: `accreditor`, `verifier`, `indexer`, `node`, `ledger`, `gateway`.
+- Роли v0: `accreditor`, `verifier`, `indexer`, `node`, `arbiter`, `insurer`, `storage`, `ledger`, `gateway`.
 
 ## Эталонные примеры
 [../test-vectors/v0/envelopes.json](../test-vectors/v0/envelopes.json)
@@ -127,13 +130,14 @@
 | `node.quote.request` → `node.quote` | 04 | Котировка |
 | `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Предложение, согласие, полное соглашение |
 | `verifier.apply` → `verifier.application`; `verifier.watch` (подписка) | 09 | Заявка на паспорт и решение по ней |
+| `accreditor.apply` → `accreditor.application`; `accreditor.watch` (подписка) | 09, 06 | Заявка на аккредитацию (верификатор, арбитр) и решение по ней |
 | `aox.credential.request` → `aox.credential.present` | 09 | Запрос и предъявление паспорта |
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу |
 | `aox.document.fetch` → `aox.documents` | 09 | Владелец забирает свои документы |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (подписка) | 06 | Дело у арбитра и его ход |
 | `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
 | `storage.put` → `storage.upload`; `storage.mirror` → `storage.mirroring` | 13 | Загрузка файла; зеркало журнала |
-| `storage.log.get` → `storage.log.records`; `storage.log.subscribe` (подписка) | 13 | Журнал автора из зеркала |
+| `storage.log.get` → `storage.log.records`; `storage.log.subscribe` → `storage.log.push` (подписка) | 13 | Журнал автора из зеркала |
 | `storage.sealed` → `storage.sealed.stored` | 13 | Запечатанные копии закрытых записей для адресатов |
 
 Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `audit.disclosed`, `aox.storage`, отклики
