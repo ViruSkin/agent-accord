@@ -23,7 +23,8 @@ export function rentalRegistryPolicy(): VerifierPolicy {
       return { reject: 'реестр проверяет людей, прокаты и транспорт' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
-      if (kind === 'organization') return { legal_name: c.legal_name! };
+      // орган, выписывающий штрафы (ADR 0043): только его подпись арендатор примет под штрафом
+      if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.traffic_authority === true ? { traffic_authority: true } : {}) };
       if (kind === 'person') {
         const d = c.document as Doc;
         const cats = Array.isArray(c.licenses) ? (c.licenses as Json[]).filter((x): x is string => typeof x === 'string') : [];
