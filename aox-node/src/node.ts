@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  requestMeeting, type MeetingToken, type ProximityLink, askMirror, mirrorsOf, RT_STORAGE, type StorageReceipt,
+  requestMeeting, type MeetingToken, type ProximityLink, askMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
   writeReview, sendReview, type Closure,
@@ -183,7 +183,17 @@ export class Node {
     const r = await askMirror(this.channel(url), this.keys, storage, pub);
     const known = mirrorsOf(await this.log.list());
     if (!known.some(m => m.did === storage && m.url === url)) await this.log.append({ type: RT_STORAGE, body: { mirrors: [...known.filter(m => m.did !== storage), { did: storage, url }] } as unknown as Json });
+    await this.syncClosed(storage, this.channel(url));
     return r;
+  }
+
+  /** Зеркала, которым уходят запечатанные копии закрытых записей (адресаты прочтут их, пока узел не на связи). spec 13 */
+  private storageMirrors: { did: Did; channel: Requester }[] = [];
+  private closedSync: { stop(): void } | null = null;
+  private async syncClosed(storage: Did, channel: Requester) {
+    this.storageMirrors = [...this.storageMirrors.filter(m => m.did !== storage), { did: storage, channel }];
+    if (!this.closedSync) { const s = mirrorClosedRecords(this.log, this.keys, () => this.storageMirrors); this.closedSync = s; await s.ready; }
+    else await sendSealedCopies(channel, this.keys, storage, await this.log.list());
   }
 
   /** Подписаны ли мы сейчас на квитанции этого индексатора. */
