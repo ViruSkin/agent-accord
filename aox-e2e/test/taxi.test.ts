@@ -8,7 +8,7 @@ import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 import type { Car } from '../../aox-node/examples/taxi/car-service.ts';
 import { feesOf } from '../../aox-node/examples/taxi/profile.ts';
-import { orderRide, quoteRide, bookRide, carReputation, driverReputation, disputeRide, trackCar, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
+import { orderRide, quoteRide, bookRide, carReputation, driverReputation, disputeRide, trackCar, checkFare, type RideBid, type RideOrder } from '../../aox-agent/examples/taxi/ride.ts';
 import { startTaxiWorld, CUR, TAXI_ARBITER_TARIFF, type TaxiWorld } from '../src/taxi-world.ts';
 import { Gateway, startGateway, HitBook } from '../../aox-gateway/src/index.ts';
 import { taxiTools } from '../../aox-gateway/examples/taxi/ride.ts';
@@ -359,5 +359,112 @@ describe('9. репутация водителя', () => {
     expect(rep.reviewed_deals).toBe(1);                                                   // а водитель — нет
     expect(rep.rating).toBe(2);
     moved.goOffline();
+  });
+});
+
+describe('10. платное ожидание, счётчик, предзаказ', () => {
+  const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+  const tariff = { base: 5_000, per_km: 1_500, min: 10_000, currency: CUR };
+  const near = (n: number) => ({ lat_e6: 55_751_000 + n * 300, lon_e6: 37_611_000 + n * 300 });
+  const dropped = (id: HashId) => when(me.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'dropped');
+  /** Высадка, проверка счёта, «ok» и закрытие; возвращает итог проверки. */
+  async function finish(car: Car, id: HashId, checked: Awaited<ReturnType<typeof quoteRide>>, track?: { lat_e6: number; lon_e6: number }[]) {
+    const d = dropped(id);
+    expect((await car.dropped(id)).ok).toBe(true);
+    await d; await me.party!.idle();
+    return checkFare(me, id, checked, { policy, ...(track ? { track } : {}) });
+  }
+
+  test('пассажир вышел позже бесплатного ожидания: заблокирован потолок, машине — цена плюс ожидание, остаток вернулся', async () => {
+    const waiter = await w.addCar('waiter', { at: near(1), vin: 'XTA00000000000007', plate: 'Т007ТТ77', driver: { document: '7700000007' },
+      opts: { tariff, class: 'comfort', seats: 4, ...fast, paid_wait: { step_ms: 1_000, per_step: 1_000, max_ms: 6_000 } } });
+    await quiet();
+    const p0 = bal(me.party!), c0 = bal(waiter.node.party!);
+    const r = await bids({ class: 'comfort' }, 1);
+    r.close();
+    const checked = await quoteRide(me, r.list[0]!);
+    const price = checked.fare.price.amount;
+    expect(checked.fare.cap).toBe(price + 6_000);
+    const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
+    expect((await waiter.arrived(id)).ok).toBe(true);
+    await sleep(3_500);                                               // бесплатно — 1,5 с, дальше платно; неявки ещё нет
+    expect((await boardNear(waiter, me, id)).ok).toBe(true);
+    const c = await finish(waiter, id, checked);
+    expect(c.ok).toBe(true);
+    expect(c.expected).toBeGreaterThanOrEqual(price + 2_000);
+    const cl = closed(me.party!, id);
+    await me.deals.fact(id, 'ok');
+    await cl;
+    await balanceIs(waiter.node.party!, c0 + c.expected);
+    await balanceIs(me.party!, p0 - c.expected);
+  });
+
+  const meterRide = async (car: Car, cls: string) => {
+    await quiet();
+    const r = await bids({ class: cls, mode: 'meter' }, 1);
+    r.close();
+    const checked = await quoteRide(me, r.list[0]!);
+    expect(checked.terms.meter).toBe(true);
+    expect(checked.fare.cap).toBe(Math.ceil(12_500 * 1.5));             // оценка по маршруту 5 км, блокируется с запасом
+    const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
+    await car.moveTo(home);
+    expect((await car.arrived(id)).ok).toBe(true);
+    expect((await boardNear(car, me, id)).ok).toBe(true);
+    const via = { lat_e6: 55_790_000, lon_e6: 37_610_000 };            // объезд: длиннее, чем думали
+    await car.moveTo(via); await car.moveTo(office);
+    return { id, checked, track: [home, via, office] };               // трек телефона пассажира
+  };
+
+  test('по счётчику: объезд длиннее оценки — машине тариф за фактический пробег, сверка по треку телефона', async () => {
+    const meter = await w.addCar('meter', { at: near(2), vin: 'XTA00000000000008', plate: 'С008СС77', driver: { document: '7700000008' }, opts: { tariff, class: 'business', seats: 4, ...fast } });
+    const p0 = bal(me.party!), c0 = bal(meter.node.party!);
+    const { id, checked, track } = await meterRide(meter, 'business');
+    const c = await finish(meter, id, checked, track);
+    expect(c.ok).toBe(true);
+    expect(c.fare).toBe(c.expected);
+    expect(c.expected).toBeGreaterThan(12_500);
+    const cl = closed(me.party!, id);
+    await me.deals.fact(id, 'ok');
+    await cl;
+    await balanceIs(meter.node.party!, c0 + c.expected);
+    await balanceIs(me.party!, p0 - c.expected);
+  });
+
+  test('счётчик накручен на 30% — агент не подтверждает: счёт больше его пробега', async () => {
+    const greedy = await w.addCar('greedy', { at: near(3), vin: 'XTA00000000000009', plate: 'У009УУ77', driver: { document: '7700000009' }, opts: { tariff, class: 'premium', seats: 4, ...fast, meter_bias_bp: 13_000 } });
+    const { id, checked, track } = await meterRide(greedy, 'premium');
+    const c = await finish(greedy, id, checked, track);
+    expect(c.ok).toBe(false);
+    expect(c.fare!).toBeGreaterThan(c.expected);
+  });
+
+  test('предзаказ: машина свободна до «пора ехать» (разовый триггер), не берёт заказ, который помешает, подаёт к сроку', async () => {
+    const pre = await w.addCar('pre', { at: near(4), vin: 'XTA00000000000010', plate: 'Х010ХХ77', driver: { document: '7700000010' }, opts: { tariff, class: 'minivan', seats: 6, ...fast, preorder_lead_ms: 3_000 } });
+    await quiet();
+    const p0 = bal(me.party!), c0 = bal(pre.node.party!);
+    const at = new Date(Date.now() + 9_000);
+    const r = await bids({ class: 'minivan', at }, 1);
+    r.close();
+    expect(r.list[0]!.eta_s).toBeGreaterThanOrEqual(7);
+    const checked = await quoteRide(me, r.list[0]!);
+    expect(checked.terms.at).toBe(at.toISOString());
+    const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
+    expect(pre.status).toBe('free');
+    const now = await bids({ class: 'minivan' }, 0);                  // сейчас поездка на 15 минут — не успеет к предзаказу
+    await sleep(500);
+    now.close();
+    expect(now.cars).toBeGreaterThanOrEqual(1);
+    expect(now.list.length).toBe(0);
+    await sleep(at.getTime() - 3_000 - Date.now() + 300);
+    expect(pre.status).toBe('busy');
+    await sleep(at.getTime() - Date.now());
+    expect((await pre.arrived(id)).ok).toBe(true);
+    expect((await boardNear(pre, me, id)).ok).toBe(true);
+    const cl = closed(me.party!, id);
+    expect((await pre.dropped(id)).ok).toBe(true);
+    await me.deals.fact(id, 'ok');
+    await cl;
+    await balanceIs(pre.node.party!, c0 + checked.fare.price.amount);
+    await balanceIs(me.party!, p0 - checked.fare.price.amount);
   });
 });
