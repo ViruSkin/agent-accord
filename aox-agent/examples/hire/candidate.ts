@@ -4,9 +4,9 @@
 // показывает паспорт; до этого работодатель не знает, кто он.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { request, createEnvelope, HttpChannel, unseal, seal, isSealed, selectDisclosures, type Did, type Json, type HeldDocument, type HashId, type Quote } from 'aox-core';
+import { hashId, request, createEnvelope, HttpChannel, unseal, seal, isSealed, selectDisclosures, type Did, type Json, type HeldDocument, type HashId, type Quote } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, applyChallenge, signLink, type Vacancy, type Application, type JobOfferTerms, type Money } from './profile.ts';
+import { PROFILE, DOC, MT_REFERENCE, referenceErrors, applyChallenge, signLink, type Vacancy, type Application, type JobOfferTerms, type Money } from './profile.ts';
 
 const MT_COPIES = 'hire.copies', MT_APPLY = 'hire.apply';
 export interface Place { did: Did; url: string }
@@ -78,4 +78,29 @@ export async function acceptJob(agent: Agent, employer: Place, o: { quote: Quote
       credential: await seal({ credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['human', 'anchor']) } as unknown as Json, [employer.did]) } as unknown as Json });
   if (!res.ok) throw new Error(`работодатель не принял: ${res.refusals.map(x => x.reason).join('; ')}`);
   return res.id;
+}
+
+/**
+ * Запись о прежней работе (ADR 0047): черновик работодателя сверяется с договором — только поля профиля, должность,
+ * область и начало — как в договоре, работодатель — тот, с кем договор. Согласен — копии на свои одноразовые ключи.
+ * Не согласен — ошибка, записи нет (дальше спор).
+ */
+export async function takeReference(agent: Agent, employer: Place, contract: HashId, n = 2) {
+  const ask = (body: Record<string, Json>) => request(new HttpChannel(employer.url), agent.keys, createEnvelope(agent.keys, { to: employer.did, type: MT_REFERENCE, body }), MT_REFERENCE);
+  const draft = ((await ask({})).body as { draft?: Record<string, Json> }).draft ?? {};
+  const errs = referenceErrors(draft);
+  if (errs.length) throw new Error(errs.join('; '));
+  const a = agent.deals.agreement(contract);
+  if (!a || a.offer.roles.employer !== employer.did || a.offer.roles.employee !== agent.did) throw new Error('договора с этим работодателем нет');
+  const qt = a.offer.quotes.find(x => x.issuer === employer.did)!.terms as unknown as JobOfferTerms;
+  if (draft.position !== qt.title) throw new Error(`должность не та: «${String(draft.position)}», в договоре «${qt.title}»`);
+  if (draft.from !== qt.start) throw new Error('начало работы не как в договоре');
+  if (!(Date.parse(String(draft.to)) >= Date.parse(qt.start))) throw new Error('окончание раньше начала');
+  const res = await ask({ confirm: hashId(draft), keys: freshKeys(agent, n) });
+  const s = (res.body as { sealed?: unknown }).sealed;
+  if (!isSealed(s)) throw new Error('копии должны быть запечатаны для нас');
+  const docs = ((await unseal(s, agent.keys)) as unknown as { documents: HeldDocument[] }).documents;
+  agent.documents.add(docs);
+  writeFileSync(sourcesFile(agent), JSON.stringify({ ...sources(agent), [DOC.reference]: employer }));
+  return draft;
 }

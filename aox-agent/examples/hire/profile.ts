@@ -28,5 +28,17 @@ const linkBytes = (application: Did, person: Did, employer: Did) => concat(utf8(
 export const signLink = (appKeys: KeyPair, person: Did, employer: Did) => toB64u(signBytes(appKeys, linkBytes(appKeys.did, person, employer)));
 export const linkOk = (application: Did, person: Did, employer: Did, sig: string) => { try { return verifyBytes(application, fromB64u(sig), linkBytes(application, person, employer)); } catch { return false; } };
 
+/**
+ * Запись о работе (ADR 0047): только эти поля. Ни причины увольнения, ни оценок, ни здоровья, ни зарплаты — их
+ * в записи быть не может. Выдаётся с согласия работника: он видит черновик и сверяет его со своим договором.
+ */
+export const REFERENCE_FIELDS = ['employer', 'position', 'field', 'from', 'to'] as const;
+export const MT_REFERENCE = 'hire.reference';
+export function referenceErrors(fields: Record<string, Json>): string[] {
+  const extra = Object.keys(fields).filter(k => !(REFERENCE_FIELDS as readonly string[]).includes(k));
+  const missing = REFERENCE_FIELDS.filter(k => typeof fields[k] !== 'string');
+  return [...extra.map(k => `в записи о работе нельзя писать «${k}»`), ...missing.map(k => `нет поля ${k}`)];
+}
+
 /** Котировка предложения о работе — только по отклику из шорт-листа: зарплата запечатана для двоих. */
 export interface JobOfferTerms { vacancy: string; application: Did; title: string; salary: Json; start: string; trial_days: number }
