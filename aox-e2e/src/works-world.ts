@@ -31,7 +31,7 @@ export interface WorksWorld {
   indexer: { ix: Indexer; url: string };
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  addContractor(name: string, o: { kind: 'company' | 'private'; permits?: string[]; services: ServiceSpec[]; estimate: Estimate; trades?: Trade[] }): Promise<Contractor>;
+  addContractor(name: string, o: { kind: 'company' | 'private'; permits?: string[]; services: ServiceSpec[]; estimate: Estimate; trades?: Trade[]; warranty?: { days: number; fix_days: number; bp: number } }): Promise<Contractor>;
   addClient(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -94,7 +94,7 @@ export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): 
       sync(); feed.onChange(sync);
       await node.applyCredential(registry.did, url(rs), c.kind === 'company' ? { legal_name: name, permits: c.permits ?? [] } : { name, document: { country: 'TH', number: `master-${name}` }, permits: c.permits ?? [] }, c.kind === 'company' ? 'organization' : 'person');
       await node.awaitCredential();
-      const ct = new Contractor(node, { chains: [chain.did], trust: feed, arbiters, trades: c.trades ?? c.services.map(s => s.trade), estimate: c.estimate, ...o.timing });
+      const ct = new Contractor(node, { chains: [chain.did], trust: feed, arbiters, trades: c.trades ?? c.services.map(s => s.trade), estimate: c.estimate, ...o.timing, ...(c.warranty ? { warranty: c.warranty } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: ct.behavior(), extra: ct.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));

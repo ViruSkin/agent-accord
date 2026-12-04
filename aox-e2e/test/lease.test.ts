@@ -7,18 +7,18 @@ import { proximityPair, type HashId, type MeetingToken, type ProximityLink } fro
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Landlord } from '../../aox-node/examples/lease/landlord-service.ts';
-import { quoteLease, signLease, signCheckin, signMoveout, checkMoveout, stopAutopay, payMonth, disputeLease, lease, stopTimers } from '../../aox-agent/examples/lease/lease.ts';
+import { quoteLease, signLease, signCheckin, signMoveout, checkMoveout, stopAutopay, payMonth, disputeLease, lease, stopTimers, giveNotice, quoteRenewal } from '../../aox-agent/examples/lease/lease.ts';
 import { startLeaseWorld, CUR, type LeaseWorld } from '../src/lease-world.ts';
 
 const timing = { checkin_ms: 15_000, period_ms: 8_000, claim_ms: 4_000, end_grace_ms: 6_000 };
 const near = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
 const RENT = 1_500_000, DEPOSIT = 1_500_000;
-let w: LeaseWorld, me: Agent, somchai: Landlord, homes: Landlord, crook: Landlord;
+let w: LeaseWorld, me: Agent, somchai: Landlord, homes: Landlord, crook: Landlord, patong: Landlord;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
 async function balanceIs(p: Party, v: number, ms = 40_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
-const quiet = () => Promise.all([me.party!, somchai.node.party!, homes.node.party!, w.arbiter.a.node.party!].map(p => p.idle()));
+const quiet = () => Promise.all([me.party!, somchai.node.party!, homes.node.party!, patong.node.party!, w.arbiter.a.node.party!].map(p => p.idle()));
 const photos = (tag: string) => [1, 2, 3].map(i => `sha256:${(tag + i).padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, 'a')}`);
 const meters = { power_kwh: 10_250, water_m3: 341 };
 
@@ -54,14 +54,18 @@ beforeAll(async () => {
   // сдаёт чужую квартиру: показывает документ о собственности Сомчая
   crook = await w.addLandlord('Ловкач', { kind: 'private', titleFrom: somchai, units: [
     { id: 'PKT-KATA-12B', kind: 'apartment', rooms: 1, area_m2: 38, rent: { amount: 900_000, currency: CUR }, deposit: { amount: 300_000, currency: CUR }, location: { lat_e6: 7_891_000, lon_e6: 98_301_000 }, furnished: true }] });
-  me = await w.addTenant('tenant', 30_000_000);
+  // досрочный выезд: предупредить за два месяца, без предупреждения — неустойка три месяца
+  patong = await w.addLandlord('Patong Suites', { kind: 'company', early_exit: { notice_ms: 2 * timing.period_ms, penalty_months: 3 }, units: [
+    { id: 'PKT-PATONG-5', kind: 'apartment', rooms: 1, area_m2: 40, rent: { amount: RENT, currency: CUR }, deposit: { amount: 6_000_000, currency: CUR }, location: { lat_e6: 7_893_000, lon_e6: 98_302_000 }, furnished: true },
+    { id: 'PKT-PATONG-6', kind: 'apartment', rooms: 1, area_m2: 40, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_893_500, lon_e6: 98_302_500 }, furnished: true }] });
+  me = await w.addTenant('tenant', 60_000_000);
 }, 240_000);
 afterAll(() => { if (me) stopTimers(me); w?.stop(); });
 
 describe('1. поиск и право сдавать', () => {
   test('жильё рядом — у частника и у агентства', async () => {
     const { hits } = await me.searchEverywhere({ schema: 'lease', type: 'lease.unit', filters: [{ path: 'furnished', op: 'eq', value: true }], near: { ...near, radius_m: 20_000 } });
-    expect(hits.map(h => (h.record.body as { unit: string }).unit).sort()).toEqual(['PKT-CHALONG-R2', 'PKT-KATA-12A', 'PKT-KATA-12B']);
+    expect(hits.map(h => (h.record.body as { unit: string }).unit).sort()).toEqual(['PKT-CHALONG-R2', 'PKT-KATA-12A', 'PKT-KATA-12B', 'PKT-PATONG-5', 'PKT-PATONG-6']);
   });
   test('чужой документ о собственности — агент договор не заключает', async () => {
     await expect(quoteLease(me, await find('PKT-KATA-12B'), { months: 3, arbiters: w.arbiters })).rejects.toThrow('право сдавать не подтверждено');
@@ -129,5 +133,69 @@ describe('3. сроки и спор', () => {
     await balanceIs(w.arbiter.a.node.party!, a0 + q.arbiter.fee);
     await balanceIs(homes.node.party!, l0 + RENT - q.arbiter.fee);
     await balanceIs(me.party!, p0 - RENT);
+  });
+});
+
+describe('4. досрочный выезд и продление', () => {
+  /** Выезд сразу после заселения: акт по правилам из котировки, агент сам пересчитывает долг. */
+  async function moveOutNow(id: HashId, unit: string) {
+    const act = patong.moveoutAct(id, { photos: photos('out' + unit), meters, keys: 2 });
+    const c = closed(me.party!, id);
+    expect((await meetAct(x => patong.checkOut(id, act, x), x => signMoveout(me, id, act, unit, x))).ok).toBe(true);
+    await c;
+    return act;
+  }
+
+  test('съехал без предупреждения в первый месяц договора на 4: неустойка 3 месяца из залога', async () => {
+    await quiet();
+    const p0 = bal(me.party!), l0 = bal(patong.node.party!);
+    const { q, id } = await leaseAndMoveIn(patong, 'PKT-PATONG-5', 4, false);
+    expect(q.terms.early_exit).toEqual({ notice_ms: 2 * timing.period_ms, penalty_months: 3 });
+    const act = await moveOutNow(id, 'PKT-PATONG-5');
+    expect([act.months_due, act.months_paid, act.debt]).toEqual([4, 1, 3 * RENT]);
+    await balanceIs(patong.node.party!, l0 + 4 * RENT);
+    await balanceIs(me.party!, p0 - 4 * RENT);
+  });
+
+  test('предупредил заранее: платит только до конца срока предупреждения — меньше неустойки', async () => {
+    await quiet();
+    const p0 = bal(me.party!), l0 = bal(patong.node.party!);
+    const { id } = await leaseAndMoveIn(patong, 'PKT-PATONG-5', 4, false);
+    const heard = when(patong.node.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'notice');
+    await giveNotice(me, id, 'переезжаю в Бангкок');
+    await heard;                                                 // хозяин узнал о предупреждении сразу
+    const act = await moveOutNow(id, 'PKT-PATONG-5');
+    expect(act.months_due).toBeGreaterThanOrEqual(2);
+    expect(act.months_due).toBeLessThan(4);
+    await balanceIs(patong.node.party!, l0 + act.months_due! * RENT);
+    await balanceIs(me.party!, p0 - act.months_due! * RENT);
+  });
+
+  test('продление по новой цене: новый договор с конца прежнего, смена — одна встреча (выезд по старому, заселение по новому)', async () => {
+    await quiet();
+    const p0 = bal(me.party!), l0 = bal(patong.node.party!);
+    const { id } = await leaseAndMoveIn(patong, 'PKT-PATONG-6', 1, false);
+    patong.units.get('PKT-PATONG-6')!.rent = { amount: 1_600_000, currency: CUR };   // хозяин поднял цену
+    const r = await quoteRenewal(me, id, { months: 1, arbiters: w.arbiters });
+    expect(r.price.rent.amount).toBe(1_600_000);
+    expect(Date.parse(r.terms.from)).toBe(Date.parse(lease(me, id)!.from) + timing.period_ms);
+    const g = when(patong.node.party!, e => e.kind === 'deposit' && e.change.role === 'landlord' && e.escrow !== id);
+    const nid = await signLease(me, r, { chain: w.chain, autopay: false });
+    await g;
+    // в день смены: акт выезда по прежнему договору (долга нет) и акт заселения по новому
+    const out = patong.moveoutAct(id, { photos: photos('renew-out'), meters, keys: 2 });
+    expect(out.debt).toBe(0);
+    const c = closed(me.party!, id);
+    expect((await meetAct(x => patong.checkOut(id, out, x), x => signMoveout(me, id, out, 'PKT-PATONG-6', x))).ok).toBe(true);
+    const inn = patong.checkinAct(nid, { photos: photos('renew-in'), meters, keys: 2 });
+    expect((await meetAct(x => patong.checkIn(nid, inn, x), x => signCheckin(me, nid, inn, 'PKT-PATONG-6', x))).ok).toBe(true);
+    await c;                                                     // прежний залог вернулся по сроку претензии
+    await expect(quoteRenewal(me, id, { months: 1, arbiters: w.arbiters })).rejects.toThrow();
+    const out2 = patong.moveoutAct(nid, { photos: photos('renew-out2'), meters, keys: 2 });
+    const c2 = closed(me.party!, nid);
+    expect((await meetAct(x => patong.checkOut(nid, out2, x), x => signMoveout(me, nid, out2, 'PKT-PATONG-6', x))).ok).toBe(true);
+    await c2;
+    await balanceIs(patong.node.party!, l0 + RENT + 1_600_000);
+    await balanceIs(me.party!, p0 - RENT - 1_600_000);
   });
 });

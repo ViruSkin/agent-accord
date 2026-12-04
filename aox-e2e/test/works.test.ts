@@ -7,12 +7,12 @@ import { utf8, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Contractor, Estimate } from '../../aox-node/examples/works/contractor-service.ts';
-import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported } from '../../aox-agent/examples/works/order.ts';
+import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix } from '../../aox-agent/examples/works/order.ts';
 import { startWorksWorld, CUR, type WorksWorld } from '../src/works-world.ts';
 
 const timing = { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
-let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor;
+let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
@@ -27,6 +27,8 @@ const bathroom: Estimate = ({ trade }) => trade === 'tiling' ? [
   { title: 'Разводка труб', price: rub(12_000_00), days: 1 },
   { title: 'Укладка плитки', price: rub(9_000_00), days: 1 }] : null;
 const wiring: Estimate = ({ trade }) => trade === 'electric' ? [{ title: 'Проводка', price: rub(15_000_00), days: 1 }, { title: 'Щиток', price: rub(5_000_00), days: 1 }] : null;
+const painting: Estimate = ({ trade, job }) => trade === 'painting' ? (job.startsWith('Ещё') ? [{ title: 'Покраска потолка', price: rub(5_000_00), days: 1 }]
+  : [{ title: 'Подготовка стен', price: rub(6_000_00), days: 1 }, { title: 'Покраска', price: rub(14_000_00), days: 1 }]) : null;
 const design: Estimate = ({ trade }) => trade === 'design' ? [{ title: 'Три варианта логотипа', price: rub(20_000_00), days: 1 }, { title: 'Логотип и фирменный стиль', price: rub(30_000_00), days: 1 }] : null;
 
 async function find(q: QueryTemplate, who: Contractor): Promise<Hit> {
@@ -44,6 +46,7 @@ async function orderBathroom() {
   const q = await quoteWorks(me, await find(tilers, somsak), { trade: 'tiling', job: 'Ванная 4 м²: снять плитку, переложить трубы, новая плитка', arbiters: w.arbiters });
   const id = await orderWorks(me, q, { chain: w.chain });
   await when(somsak.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+  await somsak.node.party!.idle();                                         // свой залог исполнитель уже провёл — можно мерить балансы
   return { q, id };
 }
 async function doStage(c: Contractor, id: HashId, k: number, o: Parameters<Contractor['stageAct']>[2] = { summary: 'сделано', photos: photos('s' + k) }) {
@@ -63,6 +66,9 @@ beforeAll(async () => {
     { trade: 'electric', title: 'Электрика недорого', price_from: rub(500_00), location: { lat_e6: 7_891_000, lon_e6: 98_301_000 }, radius_m: 5_000, remote: false }] });
   pixel = await w.addContractor('Pixel Studio', { kind: 'company', estimate: design, services: [
     { trade: 'design', title: 'Логотипы и фирменный стиль', price_from: rub(10_000_00), remote: true }] });
+  // маляр с гарантией: 2 «дня», на исправление — 1, удержание 10% с последнего этапа
+  paint = await w.addContractor('Kittisak Painting', { kind: 'private', estimate: painting, warranty: { days: 2, fix_days: 1, bp: 1_000 }, services: [
+    { trade: 'painting', title: 'Покраска стен', price_from: rub(2_000_00), location: { lat_e6: 7_893_000, lon_e6: 98_303_000 }, radius_m: 15_000, remote: false }] });
   me = await w.addClient('client', 50_000_000);
 }, 300_000);
 afterAll(() => w?.stop());
@@ -161,5 +167,79 @@ describe('4. арбитр', () => {
     await balanceIs(w.arbiter.a.node.party!, a0 + fee);
     await balanceIs(somsak.node.party!, s0 + 4_000_00 + 6_000_00 - fee);
     await balanceIs(me.party!, m0 - 4_000_00 - 6_000_00);                       // залог спора вернулся
+  });
+});
+
+describe('5. гарантия и доп. смета', () => {
+  const painters: QueryTemplate = { schema: 'works', type: 'works.service', filters: [{ path: 'trade', op: 'eq', value: 'painting' }], near: { ...phuket, radius_m: 20_000 } };
+  const quietP = () => Promise.all([me.party!, paint.node.party!, w.arbiter.a.node.party!].map(p => p.idle()));
+  /** Покраска с гарантией: оба этапа сданы и приняты; удержание — ещё не выплачено. */
+  async function paintedRoom() {
+    await quietP();
+    const m0 = bal(me.party!), p0 = bal(paint.node.party!);
+    const q = await quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Покрасить комнату 15 м²', arbiters: w.arbiters });
+    const id = await orderWorks(me, q, { chain: w.chain });
+    await when(paint.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+    const p1 = bal(paint.node.party!);
+    await doStage(paint, id, 0); await acceptStage(me, id, 0);
+    await doStage(paint, id, 1); await acceptStage(me, id, 1);
+    await balanceIs(paint.node.party!, p1 + 18_000_00);                       // этапы оплачены, 10% удержано на гарантию
+    return { q, id, m0, p0 };
+  }
+
+  test('смета с гарантией: удержание 10% из последнего этапа, итог для заказчика тот же', async () => {
+    const q = await quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Покрасить комнату 15 м²', arbiters: w.arbiters });
+    expect(q.price.total.amount).toBe(20_000_00);
+    expect(q.price.retention?.amount).toBe(2_000_00);
+    expect(q.price.stages.map(s => s.amount)).toEqual([6_000_00, 12_000_00]);
+    expect(q.terms.warranty).toEqual({ ms: 2 * timing.day_ms, fix_ms: timing.day_ms });
+  });
+
+  test('гарантия прошла без претензий — удержание исполнителю ровно по сроку', async () => {
+    const { q, id, m0, p0 } = await paintedRoom();
+    const c = closed(me.party!, id);
+    await c;
+    await balanceIs(paint.node.party!, p0 + 20_000_00);
+    await balanceIs(me.party!, m0 - 20_000_00);
+    void q;
+  });
+
+  test('претензия в гарантию: исполнитель исправил, заказчик принял — удержание исполнителю', async () => {
+    const { id, m0, p0 } = await paintedRoom();
+    await claimDefect(me, id, 'краска отслоилась у окна');
+    const c = closed(me.party!, id);
+    expect((await paint.fixDefect(id, 'перекрасил откос')).ok).toBe(true);
+    await acceptFix(me, id);
+    await c;
+    await balanceIs(paint.node.party!, p0 + 20_000_00);
+    await balanceIs(me.party!, m0 - 20_000_00);
+  });
+
+  test('претензия, а исполнитель не исправил к сроку — удержание заказчику', async () => {
+    const { id, m0, p0 } = await paintedRoom();
+    const c = closed(me.party!, id);
+    await claimDefect(me, id, 'пятна на стене');
+    await c;                                                                  // разовый триггер: срок на исправление
+    await balanceIs(paint.node.party!, p0 + 18_000_00);
+    await balanceIs(me.party!, m0 - 18_000_00);
+  });
+
+  test('доп. смета к начатой работе: тот же арбитр, своя оплата; к закрытой работе — нельзя', async () => {
+    await quietP();
+    const q = await quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Покрасить комнату 15 м²', arbiters: w.arbiters });
+    const id = await orderWorks(me, q, { chain: w.chain });
+    await when(paint.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+    const extra = await quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Ещё потолок', arbiters: w.arbiters, change_of: id });
+    expect(extra.arbiter.did).toBe(q.arbiter.did);
+    expect(extra.terms.change_of).toBe(id);
+    const xid = await orderWorks(me, extra, { chain: w.chain });
+    expect(me.deals.agreement(xid)!.offer.roles.arbiter).toBe(q.arbiter.did);
+    await when(paint.node.party!, e => e.escrow === xid && e.kind === 'deposit' && e.change.role === 'contractor');
+    const c = closed(me.party!, id);
+    await stopWorks(me, id, 'основную работу отменили');
+    await c;
+    await expect(quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Ещё стены', arbiters: w.arbiters, change_of: id })).rejects.toThrow(/закрыта/);
+    expect(me.party!.deal(xid)!.closed).toBe(false);                         // доп. смета живёт своей сделкой
+    await stopWorks(me, xid, 'и потолок тоже');
   });
 });

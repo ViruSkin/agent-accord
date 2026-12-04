@@ -33,7 +33,7 @@ export interface LeaseWorld {
   /** Реестр недвижимости: выдать документ о собственности на жильё (владелец — holder). */
   issueTitle(holder: Did, unit: string, address: string): HeldDocument;
   /** Хозяин с жильём; titleFrom — жильё, на которое документ у другого хозяина (мошенник сдаёт чужое). */
-  addLandlord(name: string, o: { kind: 'company' | 'private'; units: UnitSpec[]; titleFrom?: Landlord }): Promise<Landlord>;
+  addLandlord(name: string, o: { kind: 'company' | 'private'; units: UnitSpec[]; titleFrom?: Landlord; early_exit?: { notice_ms: number; penalty_months: number } }): Promise<Landlord>;
   addTenant(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -106,7 +106,7 @@ export async function startLeaseWorld(o: { dir: string; timing: LeaseTiming }): 
       sync(); feed.onChange(sync);
       await node.applyCredential(registry.did, url(rs), c.kind === 'company' ? { legal_name: name } : { name, document: { country: 'TH', number: `landlord-${name}` } }, c.kind === 'company' ? 'organization' : 'person');
       await node.awaitCredential();
-      const l = new Landlord(node, { chains: [chain.did], trust: feed, arbiters, timing: o.timing });
+      const l = new Landlord(node, { chains: [chain.did], trust: feed, arbiters, timing: o.timing, ...(c.early_exit ? { early_exit: c.early_exit } : {}) });
       for (const u of c.units) l.addUnit({ ...u, title: c.titleFrom ? c.titleFrom.units.values().next().value!.title : issueTitle(node.did, u.id, `Phuket, ${u.id}`) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: l.behavior(), extra: l.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
