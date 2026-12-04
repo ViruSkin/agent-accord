@@ -1,6 +1,6 @@
 // Профиль taxi/v0 (aox-protocol/spec/domains/taxi): план оплаты, смена водителя, паспорт машины, клетки, сборы.
 // Одинаков у всех сторон сферы: копии в aox-node/examples/taxi, aox-agent/examples/taxi, aox-indexer/examples/taxi-indexer. ADR 0012
-import { arbiterQuoteFee, canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote,
+import { arbiterQuoteFee, distanceM, canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote,
   type Did, type KeyPair, type TrustView, type Credential, type Disclosure, type Json, type Offer, type Quote, type ArbiterFeeCap } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
@@ -18,6 +18,30 @@ export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 /** Сборы считаются из цены одинаково у обеих сторон: неустойка 20% цены, плата за неявку 20%, не больше 300 ₽. */
 export const feesOf = (fare: number) => ({ late_fee: Math.max(1, Math.round(fare / 5)), no_show_fee: Math.max(1, Math.min(30_000, Math.round(fare / 5))) });
 
+// ---------- счётчик и платное ожидание (ADR 0044) ----------
+
+export interface Tariff { base: number; per_km: number; min: number; currency: string }
+/** Цена по тарифу за расстояние — и для оценки, и для счётчика. */
+export const tariffPrice = (t: Tariff, distance_m: number) => Math.max(t.min, t.base + Math.round(t.per_km * distance_m / 1000));
+/** По счётчику блокируется оценка с запасом (150%), пассажир принимает счёт до 110% своего пробега. */
+export const METER_CAP_BP = 15_000, METER_TOLERANCE_BP = 11_000;
+/** Платное ожидание: после бесплатного — шагами по per_step, не дольше max_ms. */
+export interface PaidWait { step_ms: number; per_step: number; max_ms: number }
+export const waitCap = (w: PaidWait) => Math.ceil(w.max_ms / w.step_ms) * w.per_step;
+/** Плата за ожидание — по времени фактов «подал» и «посадка» (оба в сети), одинаково у обеих сторон. */
+export function waitCharge(w: PaidWait, free_wait_ms: number, arrived_at: string, met_at: string): number {
+  const over = Math.min(w.max_ms, Math.max(0, Date.parse(met_at) - Date.parse(arrived_at) - free_wait_ms));
+  return Math.ceil(over / w.step_ms) * w.per_step;
+}
+/** Пробег по точкам (телефон пассажира или машина). */
+export const odometer = (points: Geo[]) => points.slice(1).reduce((s, g, i) => s + distanceM(points[i]!, g), 0);
+/**
+ * Запечатанная часть котировки: цена (при счётчике — оценка), сколько блокировать (cap), платное ожидание, тариф счётчика.
+ * Без cap блокируется ровно цена.
+ */
+export interface FareT { price: Money; cap?: number; wait?: PaidWait; tariff?: Tariff }
+export const fareCap = (f: FareT) => f.cap ?? f.price.amount;
+
 /** Клетка сетки 0,01° (около километра): так машина сообщает, где она, а пассажир — откуда едет. */
 export const cellOf = (g: Geo) => `${Math.floor(g.lat_e6 / 10_000)}:${Math.floor(g.lon_e6 / 10_000)}`;
 export const nearCells = (a: string, b: string) => { const [a1, a2] = a.split(':').map(Number), [b1, b2] = b.split(':').map(Number); return Math.abs(a1! - b1!) <= 1 && Math.abs(a2! - b2!) <= 1; };
@@ -29,12 +53,13 @@ export const roughOf = (g: Geo): Geo => ({ lat_e6: Math.floor(g.lat_e6 / 10_000)
  * С арбитром его решение (ruling) освобождает любую выплату: суммы — из полей решения car, late_fee, no_show_fee;
  * плату арбитру вносит залогом каждая сторона, платит проигравший (forfeit). Без спора плата отменяется.
  */
-export function taxiPlan(o: { eta_s: number; policy?: TaxiPolicy; arbiter?: boolean }): PlanPublic {
+export function taxiPlan(o: { eta_s: number; policy?: TaxiPolicy; arbiter?: boolean; paid_wait_ms?: number; meter?: boolean }): PlanPublic {
   const p = o.policy ?? DEFAULT_POLICY;
   const met = { cosigned: { fact: 'met', by: 'car', with: 'passenger', near: true } };   // посадка — по ближнему каналу (ADR 0026)
   const arrived = { fact: 'arrived', by: 'car' }, notHere = { fact: 'not_here', by: 'passenger' };
   const late = { all: [{ deadline: { ms: o.eta_s * 1000 + p.grace_ms } }, { not: met }, { not: arrived }] };
-  const noShow = { all: [{ after: { fact: 'arrived', by: 'car', ms: p.free_wait_ms } }, { not: met }, { not: notHere }] };
+  // с платным ожиданием неявка наступает после бесплатного и платного (ADR 0044)
+  const noShow = { all: [{ after: { fact: 'arrived', by: 'car', ms: p.free_wait_ms + (o.paid_wait_ms ?? 0) } }, { not: met }, { not: notHere }] };
   const contest = { all: [notHere, { not: met }] };
   const cancel = { all: [{ fact: 'cancel', by: 'passenger' }, { not: arrived }] };
   const ok = { all: [met, { fact: 'ok', by: 'passenger' }] };
@@ -43,7 +68,9 @@ export function taxiPlan(o: { eta_s: number; policy?: TaxiPolicy; arbiter?: bool
   const arb = !!o.arbiter;
   const by = (field: string) => arb ? { amount_from: { fact: 'ruling', by: 'arbiter', field } } : {};
   const payouts: PlanPublic['payouts'] = [
-    { to: 'car', ...by('car'), release: { any: [ok, quietly, ...(arb ? [ruling] : [])] }, cancel: { any: [late, noShow] } },
+    // счётчик или платное ожидание: заблокирован потолок, машине — сумма из «высадил» (fare), остаток пассажиру
+    { to: 'car', ...(o.meter || o.paid_wait_ms ? { amount_from: [...(arb ? [{ fact: 'ruling', by: 'arbiter', field: 'car' }] : []), { fact: 'dropped', by: 'car', field: 'fare' }] } : by('car')),
+      release: { any: [ok, quietly, ...(arb ? [ruling] : [])] }, cancel: { any: [late, noShow] } },
     { to: 'passenger', from_deposit: 'car', ...by('late_fee'), release: arb ? { any: [late, ruling] } : late, cancel: { any: [met, noShow] } },
     { to: 'car', from_deposit: 'passenger', ...by('no_show_fee'), release: arb ? { any: [noShow, ruling] } : noShow, cancel: { any: [met, late] } },
   ] as PlanPublic['payouts'];
@@ -109,6 +136,8 @@ export function checkVehicle(bundle: unknown, o: { car: Did; view: TrustView; no
 /** Открытая часть котировки машины. Цена — запечатана для пассажира и машины (fare). arbiters — каких арбитров машина принимает. */
 export interface CarQuoteTerms {
   request: string; eta_s: number; distance_m: number; fare: Json;
+  /** Платное ожидание (его предел, мс), счётчик, предзаказ — время подачи (ADR 0044). */
+  paid_wait_ms?: number; meter?: boolean; at?: string;
   vehicle: BundleT; shift: Shift | null;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: boolean;
   deal_key: Did; pay_to: ShieldedAddress;
