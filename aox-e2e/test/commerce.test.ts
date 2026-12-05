@@ -902,3 +902,38 @@ describe('7. отзыв аккредитации арбитра', () => {
     } finally { w.setShopInsurance(false); }
   }, 60_000);
 });
+
+describe('голос человека (spec 07 §Голос человека, ADR 0057)', () => {
+  test('метка человека: две сделки одного человека с магазином — один голос; метку не переложить в другой отзыв и о другом участнике', async () => {
+    const { issueCredential } = await import('../../aox-core/src/index.ts');
+    const { verifyReviewPerson } = await import('../../aox-chain/src/index.ts');
+    // паспорт человека от верификатора, аккредитованного в сети; внесён в список анонимного лимита
+    const vk = generateKeyPair();
+    await w.accreditChain(vk.did, ['verifier']);
+    const pp = issueCredential(vk, { subject: w.agent.party!.keys.did, kind: 'person', claims: { human: true } as never, ttlMs: 86_400_000 });
+    expect((await w.agent.party!.wallet.enroll(pp)).ok).toBe(true);
+    const deal = async () => {
+      const r = await doBuy(q('paint-large'), 1);
+      const id = r.agreementId as HashId;
+      await w.shop.node.fact(id, 'handed_over');
+      const closed = closedEv(me(), id);
+      await w.agent.deals.fact(id, 'received');
+      await closed;
+      return id;
+    };
+    const [a, b] = [await deal(), await deal()];
+    const ra = await w.agent.review({ agreement: a, role: 'seller', rating: 1, text: 'плохо', person: true });
+    const rb = await w.agent.review({ agreement: b, role: 'seller', rating: 5, text: 'отлично', anonymous: true, person: true });
+    const vals = w.trustedChains[0]!.validators;
+    const na = await verifyReviewPerson(ra.record.body as never, vals), nb = await verifyReviewPerson(rb.record.body as never, vals);
+    expect('nf' in na && 'nf' in nb && na.nf === nb.nf).toBe(true);          // именной и анонимный — одна метка человека
+    const rep = await w.agent.reputation(w.shop.node.did, w.trustedChains);
+    expect(rep.reviewed_deals).toBeGreaterThanOrEqual(2);
+    expect(rep.people).toBe(1);
+    expect(rep.people_rating).toBe(5);                                       // действует последний отзыв этого человека
+    // метку не переложить: в отзыв о другой сделке или о другом участнике
+    const body = ra.record.body as Record<string, unknown>;
+    expect(await verifyReviewPerson({ ...body, agreement: b } as never, vals)).toEqual({ error: 'метка от другого отзыва' });
+    expect(await verifyReviewPerson({ ...body, subject: w.carrier.node.did } as never, vals)).toEqual({ error: 'метка не о этом участнике' });
+  });
+});
