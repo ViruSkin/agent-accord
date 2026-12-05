@@ -225,6 +225,9 @@ export class Storage {
   private beacon: ((at: number) => Promise<Beacon>) | null = null;
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private proofReaders = new Map<string, Set<(p: PossessionProof[]) => void>>();
+  private proofListeners = new Set<(p: PossessionProof) => void>();
+  /** Доказательство сделано (например, сообщить фактом held в договор хранения). */
+  onProof(fn: (p: PossessionProof) => void): () => void { this.proofListeners.add(fn); return () => this.proofListeners.delete(fn); }
   private schedule(): Record<string, { owner: Did; root: HashId; size: number; checks: string[] }> { const f = join(this.dir, 'possession.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
   private saveSchedule(s: Record<string, unknown>) { writeFileSync(join(this.dir, 'possession.json'), JSON.stringify(s)); }
   private proofsFile() { return join(this.dir, 'possession-proofs.jsonl'); }
@@ -249,13 +252,14 @@ export class Storage {
     const p = provePossession(this.keys, { owner: e.owner, blob: blob as HashId, bytes: new Uint8Array(readFileSync(f)), check, beacon });
     appendFileSync(this.proofsFile(), JSON.stringify(p) + '\n');
     for (const fn of this.proofReaders.get(blob) ?? []) fn([p]);
+    for (const fn of this.proofListeners) { try { fn(p); } catch { /* */ } }
   }
 
   /** Проверка своей копии: цепочка каждого зеркала сходится. */
   verifyMirrors(): Record<string, boolean> { return Object.fromEntries(Object.keys(this.state()).map(a => [a, verifyChain(this.entries(a as Did)).ok])); }
 
-  serve(o: { port: number; hostname?: string }) {
-    const srv = serveParticipant({ keys: this.keys, handlers: this.handlers(), streams: this.streams(), port: o.port, ...(o.hostname ? { hostname: o.hostname } : {}),
+  serve(o: { port: number; hostname?: string; extra?: Record<string, MessageHandler> }) {
+    const srv = serveParticipant({ keys: this.keys, handlers: { ...this.handlers(), ...(o.extra ?? {}) }, streams: this.streams(), port: o.port, ...(o.hostname ? { hostname: o.hostname } : {}),
       info: { role: 'storage', name: 'Хранилище AOX' },
       routes: { [BLOB_PATH + '*']: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
     return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); srv.stop(force); } };
