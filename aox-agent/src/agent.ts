@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, sendReview, fetchReviews, computeReputation, rolesOf,
+  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -386,6 +386,28 @@ export class Agent {
     const sent: Did[] = [];
     for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), sender, ix.did, record); sent.push(ix.did); } catch { /* индексатор не принял */ } }
     return { record, sent };
+  }
+
+  /**
+   * Следить за репутацией участника: подписка на отзывы у всех своих индексаторов; репутация пересчитывается в момент,
+   * когда индексатор принял новый отзыв (не опросом). Вернёт функцию отписки.
+   */
+  watchReputation(subject: Did, trustedChains: TrustedChain[], onChange: (r: Reputation) => void): () => void {
+    const all = new Map<string, SignedRecord>(), persons: Record<string, string> = {};
+    let chain = Promise.resolve(), told = false;
+    const update = (recs: SignedRecord[]) => { chain = chain.then(async () => {
+      let fresh = false;
+      for (const r of recs) {
+        if (all.has(r.sig)) continue;
+        all.set(r.sig, r); fresh = true;
+        const v = verifyReview(r, trustedChains);
+        if (v.ok && v.body.person) { const t = trustedChains.find(c => c.chain === v.closure.chain); const p = t ? await verifyReviewPerson(v.body, t.validators) : null; if (p && 'nf' in p) persons[r.sig] = p.nf; }
+      }
+      // первый снимок сообщаем всегда (даже пустой), дальше — только когда пришло новое
+      if (fresh || !told) { told = true; onChange(computeReputation(subject, [...all.values()], { trustedChains, persons })); }
+    }).catch(() => {}); };
+    const subs = this.indexers().map(ix => watchReviews(ix.url, this.keys, ix.did, subject, update));
+    return () => subs.forEach(s => s.close());
   }
 
   /** Репутация участника — считает сам агент по отзывам со всех индексаторов (дубли убираются). */
