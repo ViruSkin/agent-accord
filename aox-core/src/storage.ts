@@ -12,6 +12,7 @@ import { recordId, verifyRecord } from './record.ts';
 import { seal, unseal, isSealed, type Sealed } from './sealed.ts';
 import { fetchLog } from './logsync.ts';
 import { subscribeStream, type StreamSubscription } from './ws.ts';
+import { chunkRoot, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH, type PossessionProof } from './possession.ts';
 import type { SignedRecord } from './record.ts';
 import type { EscrowPlan, Cond } from './fulfillment.ts';
 
@@ -39,7 +40,7 @@ export const blobId = (bytes: Uint8Array): HashId => `sha256:${toHex(sha256(byte
 // ---------- квитанция хранилища ----------
 export const STORAGE_RECEIPT_DOMAIN = 'aox/storage-receipt/v0\n';
 /** Хранилище обязуется держать и отдавать: файл (blob) или зеркало журнала (author). until — до какого времени. */
-export interface StorageReceipt { v: 0; storage: Did; owner: Did; blob?: HashId; size?: number; author?: Did; head?: LogHead | null; until: string; at: string; sig: string }
+export interface StorageReceipt { v: 0; storage: Did; owner: Did; blob?: HashId; size?: number; root?: HashId; checks?: string[]; author?: Did; head?: LogHead | null; until: string; at: string; sig: string }
 const receiptBytes = (r: Omit<StorageReceipt, 'sig'>) => concat(utf8(STORAGE_RECEIPT_DOMAIN), canonicalBytes(Object.fromEntries(Object.entries(r).filter(([k, v]) => k !== 'sig' && v !== undefined)) as Json));
 export function signStorageReceipt(keys: KeyPair, r: Omit<StorageReceipt, 'sig' | 'storage' | 'v'>): StorageReceipt {
   const u = { v: 0 as const, storage: keys.did, ...r };
@@ -62,9 +63,10 @@ export function storageReceiptErrors(raw: unknown, expect: { storage?: Did; owne
  * { blob, size, until } → одноразовый токен; затем байты POST /blob/<отпечаток>?token=… (без подписи в заголовке:
  * постквантовая подпись в него не помещается).
  */
-export async function putBlob(url: string, keys: KeyPair, storage: Did, bytes: Uint8Array, until: Date): Promise<StorageReceipt> {
+export async function putBlob(url: string, keys: KeyPair, storage: Did, bytes: Uint8Array, until: Date, o: { checks?: Date[] } = {}): Promise<StorageReceipt> {
   const id = blobId(bytes);
-  const up = await request(new HttpChannel(url), keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_PUT, body: { blob: id, size: bytes.length, until: until.toISOString() } }), MT_STORAGE_UPLOAD);
+  const checks = o.checks?.map(d => d.toISOString());
+  const up = await request(new HttpChannel(url), keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_PUT, body: { blob: id, size: bytes.length, until: until.toISOString(), ...(checks ? { checks } : {}) } }), MT_STORAGE_UPLOAD);
   const token = (up.body as { token?: unknown } | null)?.token;
   if (typeof token !== 'string') throw new Error('хранилище не дало токена загрузки');
   const r = await fetch(new URL(BLOB_PATH + id + '?token=' + encodeURIComponent(token), url), { method: 'POST', body: bytes as Uint8Array<ArrayBuffer> });
@@ -72,6 +74,9 @@ export async function putBlob(url: string, keys: KeyPair, storage: Did, bytes: U
   if (!r.ok) throw new Error(`хранилище не приняло файл: ${(j as { error?: string }).error ?? r.status}`);
   const e = storageReceiptErrors(j, { storage, owner: keys.did, blob: blobId(bytes) });
   if (e.length) throw new Error(e.join('; '));
+  // корень кусков — для проверки доказательств хранения без самого файла (spec 13 §Доказательство хранения)
+  if ((j as StorageReceipt).root !== chunkRoot(bytes)) throw new Error('корень кусков в квитанции не тот');
+  if (JSON.stringify((j as StorageReceipt).checks ?? null) !== JSON.stringify(checks ?? null)) throw new Error('сроки проверок в квитанции не те');
   return j as StorageReceipt;
 }
 
@@ -258,4 +263,12 @@ export async function checkStorage(o: { url: string; keys: KeyPair; storage: Did
     }
     return { ok: true };
   } catch (e) { return { ok: false, error: (e as Error).message }; }
+}
+
+/** Доказательства хранения файла: прошлые сразу, новые — в момент, когда хранилище их сделало (по событию). */
+export function subscribePossession(url: string, keys: KeyPair, storage: Did, blob: HashId, onProofs: (p: PossessionProof[]) => void, o: { onClose?: () => void } = {}): StreamSubscription {
+  return subscribeStream(url, keys, storage, MT_STORAGE_POSSESSION_SUBSCRIBE, { blob }, {
+    onEvent: env => { if (env.type === MT_STORAGE_POSSESSION_PUSH) onProofs(((env.body as { proofs?: PossessionProof[] } | null)?.proofs ?? [])); },
+    ...(o.onClose ? { onClose: o.onClose } : {}),
+  });
 }
