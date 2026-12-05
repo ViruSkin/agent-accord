@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, serveParticipant, replyTo, AoxError, subscribeLog, verifyChain, toB64u, isDid,
   blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH,
-  MT_STORAGE_PUT, MT_STORAGE_UPLOAD, BLOB_PATH, MAX_BLOB_BYTES,
+  MT_STORAGE_PUT, MT_STORAGE_UPLOAD, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
+  type Beacon, type PossessionProof,
   type KeyPair, type Did, type Json, type HashId, type LogHead, type LogSubscription, type MessageHandler, type StreamHandler, type SealedCopy,
 } from 'aox-core';
 
@@ -49,7 +50,7 @@ export class Storage {
   // ---------- файлы ----------
   private blobFile(id: string) { return join(Storage.paths(this.dir).blobs, id.replace('sha256:', '')); }
   /** Ждущие загрузки: токен → владелец и подписанный им отпечаток (живут минуту). */
-  private uploads = new Map<string, { owner: Did; blob: string; size: number; expires: number }>();
+  private uploads = new Map<string, { owner: Did; blob: string; size: number; expires: number; checks?: string[] }>();
   /** POST /blob/<отпечаток>?token=… — байты по токену из storage.upload; отпечаток и размер — те, что подписал владелец. */
   async put(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -67,7 +68,9 @@ export class Storage {
       used[u.owner] = (used[u.owner] ?? 0) + bytes.length;
       writeFileSync(Storage.paths(this.dir).usage, JSON.stringify(used));
     }
-    return Response.json(signStorageReceipt(this.keys, { owner: u.owner, blob: id as HashId, size: bytes.length, until: this.until(), at: new Date().toISOString() }));
+    const root = chunkRoot(bytes);
+    if (u.checks?.length) { const s = this.schedule(); s[id] = { owner: u.owner, root, size: bytes.length, checks: u.checks }; this.saveSchedule(s); this.arm(id); }
+    return Response.json(signStorageReceipt(this.keys, { owner: u.owner, blob: id as HashId, size: bytes.length, root, ...(u.checks?.length ? { checks: u.checks } : {}), until: this.until(), at: new Date().toISOString() }));
   }
   /** GET /blob/<отпечаток>: файл с вечным кэшем — содержимое по этому адресу не меняется никогда. */
   get(req: Request): Response {
@@ -149,10 +152,12 @@ export class Storage {
       // владелец: «хочу загрузить файл с таким отпечатком» — токен на одну загрузку
       [MT_STORAGE_PUT]: async env => {
         if (!this.allowed(env.from)) throw new AoxError('forbidden', 'нет договора хранения');
-        const b = (env.body ?? {}) as { blob?: unknown; size?: unknown };
+        const b = (env.body ?? {}) as { blob?: unknown; size?: unknown; checks?: unknown };
+        const checks = b.checks === undefined ? undefined : Array.isArray(b.checks) && b.checks.length <= 1000 && b.checks.every(c => typeof c === 'string' && !Number.isNaN(Date.parse(c))) ? b.checks as string[] : null;
+        if (checks === null) throw new AoxError('bad_request', 'checks: сроки доказательств хранения (до 1000 дат)');
         if (typeof b.blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(b.blob) || !Number.isSafeInteger(b.size) || (b.size as number) < 0 || (b.size as number) > MAX_BLOB_BYTES) throw new AoxError('bad_request', '{ blob, size ≤ 64 МБ, until }');
         const token = toB64u(crypto.getRandomValues(new Uint8Array(18)));
-        this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, expires: Date.now() + 60_000 });
+        this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, expires: Date.now() + 60_000, ...(checks ? { checks } : {}) });
         return replyTo(this.keys, env, { type: MT_STORAGE_UPLOAD, body: { token, path: BLOB_PATH + b.blob } });
       },
       // автор: «держи зеркало моего журнала, забирай по этому адресу»
@@ -190,6 +195,16 @@ export class Storage {
 
   streams(): Record<string, StreamHandler> {
     return {
+      // доказательства хранения файла: прошлые сразу, новые — в момент, когда сделаны
+      [MT_STORAGE_POSSESSION_SUBSCRIBE]: (env, send) => {
+        const blob = (env.body as { blob?: unknown } | null)?.blob;
+        if (typeof blob !== 'string' || !this.schedule()[blob]) { send('aox.error', { code: 'not_found', message: 'сроков доказательств для этого файла нет' }); return; }
+        send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: this.proofs(blob) as unknown as Json });
+        const fn = (p: PossessionProof[]) => send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: p as unknown as Json });
+        let set = this.proofReaders.get(blob); if (!set) this.proofReaders.set(blob, set = new Set());
+        set.add(fn);
+        return () => { set!.delete(fn); };
+      },
       // читатель: подписка на журнал автора через зеркало — новое приходит сразу, как его получило зеркало
       [MT_STORAGE_LOG_SUBSCRIBE]: (env, send) => {
         const b = (env.body ?? {}) as { author?: unknown; from_seq?: unknown };
@@ -206,6 +221,36 @@ export class Storage {
     };
   }
 
+  // ---------- доказательства хранения (spec 13 §Доказательство хранения) ----------
+  private beacon: ((at: number) => Promise<Beacon>) | null = null;
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private proofReaders = new Map<string, Set<(p: PossessionProof[]) => void>>();
+  private schedule(): Record<string, { owner: Did; root: HashId; size: number; checks: string[] }> { const f = join(this.dir, 'possession.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+  private saveSchedule(s: Record<string, unknown>) { writeFileSync(join(this.dir, 'possession.json'), JSON.stringify(s)); }
+  private proofsFile() { return join(this.dir, 'possession-proofs.jsonl'); }
+  proofs(blob: string): PossessionProof[] { return existsSync(this.proofsFile()) ? readFileSync(this.proofsFile(), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as PossessionProof).filter(p => p.blob === blob) : []; }
+  /** Откуда брать маяк сети: id первого блока не раньше срока (ждёт такого блока). Подключить — и сроки встанут. */
+  useBeacon(fn: (at: number) => Promise<Beacon>) { this.beacon = fn; for (const id of Object.keys(this.schedule())) this.arm(id); }
+  /** Разовый триггер на ближайший срок из договора (не опрос): к сроку — доказательство, затем следующий срок. */
+  private arm(blob: string) {
+    const e = this.schedule()[blob];
+    if (!e || !this.beacon) return;
+    const done = new Set(this.proofs(blob).map(p => p.check));
+    const next = e.checks.filter(c => !done.has(c)).sort()[0];
+    if (!next) return;
+    clearTimeout(this.timers.get(blob));
+    const left = Date.parse(next) - Date.now();
+    this.timers.set(blob, setTimeout(() => { this.timers.delete(blob); if (left > 2 ** 31 - 1) this.arm(blob); else void this.prove(blob, next).finally(() => this.arm(blob)); }, Math.max(0, Math.min(left, 2 ** 31 - 1))));
+  }
+  private async prove(blob: string, check: string) {
+    const e = this.schedule()[blob], f = this.blobFile(blob);
+    if (!e || !this.beacon || !existsSync(f)) return;           // файла нет — доказательства не будет: это и есть нарушение
+    const beacon = await this.beacon(Date.parse(check));
+    const p = provePossession(this.keys, { owner: e.owner, blob: blob as HashId, bytes: new Uint8Array(readFileSync(f)), check, beacon });
+    appendFileSync(this.proofsFile(), JSON.stringify(p) + '\n');
+    for (const fn of this.proofReaders.get(blob) ?? []) fn([p]);
+  }
+
   /** Проверка своей копии: цепочка каждого зеркала сходится. */
   verifyMirrors(): Record<string, boolean> { return Object.fromEntries(Object.keys(this.state()).map(a => [a, verifyChain(this.entries(a as Did)).ok])); }
 
@@ -213,7 +258,7 @@ export class Storage {
     const srv = serveParticipant({ keys: this.keys, handlers: this.handlers(), streams: this.streams(), port: o.port, ...(o.hostname ? { hostname: o.hostname } : {}),
       info: { role: 'storage', name: 'Хранилище AOX' },
       routes: { [BLOB_PATH + '*']: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
-    return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); srv.stop(force); } };
+    return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); srv.stop(force); } };
   }
 }
 
