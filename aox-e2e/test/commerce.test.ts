@@ -937,3 +937,27 @@ describe('голос человека (spec 07 §Голос человека, AD
     expect(await verifyReviewPerson({ ...body, subject: w.carrier.node.did } as never, vals)).toEqual({ error: 'метка не о этом участнике' });
   });
 });
+
+describe('подписка на отзывы (spec 07)', () => {
+  test('репутация магазина пересчитывается в момент, когда индексатор принял новый отзыв', async () => {
+    const updates: { reviewed_deals: number; rating: number | null }[] = [];
+    let first!: () => void, next!: (n: number) => void;
+    const ready = new Promise<void>(r => { first = r; });
+    const changed = new Promise<number>(r => { next = r; });
+    const stop = w.agent.watchReputation(w.shop.node.did, w.trustedChains, rep => {
+      updates.push(rep);
+      if (updates.length === 1) first(); else next(rep.reviewed_deals);
+    });
+    await ready;                                                             // прошлые отзывы пришли сразу
+    const before = updates[0]!.reviewed_deals;
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    await w.shop.node.fact(id, 'handed_over');
+    const closed = closedEv(me(), id);
+    await w.agent.deals.fact(id, 'received');
+    await closed;
+    await w.agent.review({ agreement: id, role: 'seller', rating: 4, text: 'пришло вовремя' });
+    expect(await changed).toBe(before + 1);                                  // новый отзыв — новая репутация, без запроса
+    stop();
+  });
+});
