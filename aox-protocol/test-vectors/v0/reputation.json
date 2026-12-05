@@ -380,6 +380,8 @@
   "subject": "did:aox:zFMQLZtb4kZ4WKt4TXh1xskDNPshUB7U9UtCZD8oEU4Gc",
   "expected_reputation": {
     "subject": "did:aox:zFMQLZtb4kZ4WKt4TXh1xskDNPshUB7U9UtCZD8oEU4Gc",
+    "people": null,
+    "people_rating": null,
     "reviewed_deals": 3,
     "rating": 3,
     "disputed": 0,
