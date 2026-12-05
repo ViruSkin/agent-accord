@@ -56,8 +56,11 @@ export class Auditor {
     if (!this.chainUrl) throw new AoxError('unavailable', 'орган не подключён к сети');
     const copies = await auditCopies(this.chainUrl, { ...(w.scope.escrow ? { escrow: w.scope.escrow } : {}), ...(w.scope.txs ? { txs: w.scope.txs } : {}) });
     if (!copies.length) throw new AoxError('not_found', 'по ордеру нет ни одной операции');
-    const shares = await Promise.all(copies.map(async c => ({ tx: c.tx, share: await seal((await openAuditShare(c.sealed, this.keys)) as unknown as Json, [w.to]) as unknown as Json })));
-    const record = await this.node.log.append({ type: RT_AUDIT_DISCLOSED, body: { warrant: v.id, issuer: w.issuer, to: w.to, txs: copies.map(c => c.tx), at: new Date().toISOString() } as unknown as Json });
+    // доля — в копии той юрисдикции, где мы орган; копии других юрисдикций нам не открыть
+    const mine = copies.flatMap(c => { const s = Object.values(c.sealed).find(x => x.shares.some(sh => sh.to === this.did)); return s ? [{ tx: c.tx, s }] : []; });
+    if (!mine.length) throw new AoxError('not_found', 'по ордеру нет ни одной операции нашей юрисдикции');
+    const shares = await Promise.all(mine.map(async c => ({ tx: c.tx, share: await seal((await openAuditShare(c.s, this.keys)) as unknown as Json, [w.to]) as unknown as Json })));
+    const record = await this.node.log.append({ type: RT_AUDIT_DISCLOSED, body: { warrant: v.id, issuer: w.issuer, to: w.to, txs: mine.map(c => c.tx), at: new Date().toISOString() } as unknown as Json });
     return { shares, record: recordId(record) };
   }
 
