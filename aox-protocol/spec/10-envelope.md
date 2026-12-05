@@ -121,6 +121,7 @@
 | `aox.log.subscribe` → `aox.log.push` | 02, 10 | Подписка на журнал по WebSocket |
 | `aox.schemas.get` → `aox.schemas` | 03 | Схемы участника |
 | `indexer.schemas` → `indexer.schema_list` | 03 | Схемы индексатора |
+| `indexer.admission` → `indexer.admission_rules` | 03 | Правила приёма записей |
 | `indexer.register` → `indexer.receipt` | 03 | Регистрация у индексатора, подписанная квитанция |
 | `indexer.watch` (подписка) | 03 | Участник получает от индексатора события о своих записях (квитанции) |
 | `indexer.search` → `indexer.results` | 03 | Поиск, подписанный ответ |
