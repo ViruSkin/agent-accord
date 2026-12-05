@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, sendReview, fetchReviews, computeReputation, rolesOf,
+  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -350,7 +350,8 @@ export class Agent {
    * с ключом её роли (её котировка или предложение) и наша подпись ключом своей роли. Запись — в свой
    * журнал, копия — всем подключённым индексаторам.
    */
-  async review(input: { agreement: string; role: string; rating: number; text: string }): Promise<{ record: SignedRecord; sent: Did[] }> {
+  /** anonymous — подписать одноразовым ключом своей роли, не своим did, и не писать в свой журнал (spec 07 §Анонимный отзыв). */
+  async review(input: { agreement: string; role: string; rating: number; text: string; anonymous?: boolean }): Promise<{ record: SignedRecord; sent: Did[] }> {
     if (!this.party) throw new Error('агент не подключён к сети AOX');
     const a = this.deals.agreement(input.agreement as HashId);
     if (!a) throw new Error('нет такой сделки');
@@ -361,9 +362,14 @@ export class Agent {
     if (!link) throw new Error('нечем связать сторону с ключом её роли');
     const mine = rolesOf(a.offer, this.did).filter(r => r !== input.role);
     if (!mine.length) throw new Error('мы не сторона этой сделки');
-    const record = await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author: { role: mine[0]!, key: this.party.keyFor(input.agreement) } });
+    const roleKey = this.party.keyFor(input.agreement);
+    const author = { role: mine[0]!, key: roleKey };
+    const record = input.anonymous ? signAnonReview({ cert, role: input.role, subject, rating: input.rating, text: input.text, link, author })
+      : await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author });
+    // анонимный отзыв индексатору присылает тот же одноразовый ключ: наш did индексатор не видит
+    const sender = input.anonymous ? roleKey : this.keys;
     const sent: Did[] = [];
-    for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), this.keys, ix.did, record); sent.push(ix.did); } catch { /* индексатор не принял */ } }
+    for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), sender, ix.did, record); sent.push(ix.did); } catch { /* индексатор не принял */ } }
     return { record, sent };
   }
 
