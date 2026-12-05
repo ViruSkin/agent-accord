@@ -42,7 +42,7 @@ export async function startBoardWorld(o: { dir: string; tune?: (f: BoardFile) =>
   const party = await Party.open({ dir: d('board/chain'), keys: ix.keys, url: w.chain.url, chain: w.chain.chain });
   const board = new Board(ix, party, file.rules, { chains: [w.chain.did] });
   await w.mint(party.address, 100_000); await party.wallet.waitBalance(CUR, 100_000);   // площадке — на плату арбитру, если откроет спор
-  ix.usePolicy(board.policy());
+  await board.use();
   const is = await ixServe(ix, 0, '127.0.0.1', { extra: board.handlers() }); stops.push(is);
   const stop = w.stop;
   return Object.assign(w, {

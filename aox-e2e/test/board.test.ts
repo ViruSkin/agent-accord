@@ -63,7 +63,7 @@ describe('доска объявлений', () => {
     const eva = await w.person('Ева', 'D-500', 100_000), fil = await w.person('Филипп', 'D-600', 100_000), buyer = await w.person('Гоша', 'D-700', 0);
     expect((await post(eva, 'Ноутбук', { object: 'serial:NB-778' })).accepted).toBe(true);
     const again = await post(eva, 'Ноутбук почти новый', { object: 'serial:NB-778' });
-    expect(again.errors.join(' ')).toMatch(/том же объекте/);
+    expect(again.errors.join(' ')).toMatch(/тем же object/);
     expect((await post(fil, 'Продаю ноутбук', { object: 'serial:NB-778' })).accepted).toBe(true);
     const tools = boardTools({ chain: w.chain })(buyer.gw, new HitBook());
     const found = await tools.find(t => t.name === 'board_search')!.run({ text: 'ноутбук' }) as { items: { object: string | null; offers: unknown[] }[] };
