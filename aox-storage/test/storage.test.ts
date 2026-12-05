@@ -3,7 +3,7 @@ import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateKeyPair, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
-  putBlob, getBlob, blobId, checkStorage, RT_STORAGE, mirrorsOf, mirrorClosedRecords, request, createEnvelope, seal, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, type SignedRecord } from 'aox-core';
+  putBlob, getBlob, blobId, checkStorage, RT_STORAGE, mirrorsOf, mirrorClosedRecords, request, createEnvelope, seal, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, type SignedRecord, type Json } from 'aox-core';
 import { Storage } from '../src/index.ts';
 
 const dir = new URL('../.test-data/', import.meta.url).pathname;
@@ -103,7 +103,7 @@ describe('закрытые записи у зеркала', () => {
   test('подсунуть запись под чужое место нельзя: зеркало не примет, читатель не поверит', async () => {
     const pub = (await log.list()).find(x => x.visibility === 'public')!;
     const fake = { seq: pub.seq, id: 'x'.repeat(10), sealed: await seal({ any: 1 }, [stranger.did], { hideRecipients: true }) };
-    await expect(request(ch, author, createEnvelope(author, { to: st.did, type: MT_STORAGE_SEALED, body: { copies: [fake] } }), MT_STORAGE_SEALED_STORED)).rejects.toThrow(/другая запись/);
+    await expect(request(ch, author, createEnvelope(author, { to: st.did, type: MT_STORAGE_SEALED, body: { copies: [fake] } as unknown as Json }), MT_STORAGE_SEALED_STORED)).rejects.toThrow(/другая запись/);
     await expect(request(ch, stranger, createEnvelope(stranger, { to: st.did, type: MT_STORAGE_SEALED, body: { copies: [] } }), MT_STORAGE_SEALED_STORED)).rejects.toThrow(/storage.mirror/);
   });
 });
