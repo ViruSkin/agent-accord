@@ -3,7 +3,9 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { rmSync } from 'node:fs';
-import { putBlob, getBlob, recordId } from '../../aox-core/src/index.ts';
+import { putBlob, getBlob, recordId, subscribePossession, possessionErrors, type PossessionProof, type HashId } from '../../aox-core/src/index.ts';
+import { beaconAt } from '../../aox-chain/src/index.ts';
+import { join } from 'node:path';
 import { Storage } from '../../aox-storage/src/index.ts';
 import { startWorld, type World } from '../src/world.ts';
 import { startServer as nodeServe } from '../../aox-node/src/index.ts';
@@ -63,5 +65,41 @@ describe('хранилище', () => {
     const photo = new TextEncoder().encode('JPEG…'.repeat(5000));
     const rc = await putBlob(stUrl, w.shop.node.keys, st.did, photo, new Date(Date.now() + 30 * 86_400_000));
     expect(await getBlob(stUrl, rc.blob!)).toEqual(photo);
+  });
+});
+
+describe('доказательство хранения без запроса (spec 13, ADR 0056)', () => {
+  test('в сроки из договора хранилище само показывает куски, выбранные маяком сети; потерявшее файл — молчит', async () => {
+    const chain = { chain: w.chain.chain, validators: w.trustedChains[0]!.validators };
+    const beacon = (at: number, wait = true) => beaconAt(w.chain.url, at, { ...chain, wait }).then(b => b!);
+    st.useBeacon(at => beacon(at));
+    rmSync(dir + 'bad', { recursive: true, force: true });
+    const bad = Storage.init(dir + 'bad', { owners: [w.agent.did] });
+    const badSrv = bad.serve({ port: 0 }), badUrl = `http://127.0.0.1:${badSrv.port}`;
+    bad.useBeacon(at => beacon(at));
+    try {
+      const bytes = crypto.getRandomValues(new Uint8Array(300_000));
+      const checks = [new Date(Date.now() + 1500), new Date(Date.now() + 3000)];
+      const until = new Date(Date.now() + 86_400_000);
+      const receipt = await putBlob(stUrl, w.agent.keys, st.did, bytes, until, { checks });
+      const r2 = await putBlob(badUrl, w.agent.keys, bad.did, bytes, until, { checks });
+      expect(receipt.root).toBe(r2.root);
+      rmSync(join(dir + 'bad', 'blobs', receipt.blob!.replace('sha256:', '')));     // недобросовестное хранилище выбросило файл
+      // владелец подписан на доказательства — приходят сами, когда сделаны
+      const got: PossessionProof[] = [], fromBad: PossessionProof[] = [];
+      const all = new Promise<void>(res => { const sub = subscribePossession(stUrl, w.agent.keys, st.did, receipt.blob!, p => { got.push(...p); if (got.length >= 2) { sub.close(); res(); } }); });
+      const subBad = subscribePossession(badUrl, w.agent.keys, bad.did, receipt.blob!, p => fromBad.push(...p));
+      // после сроков в сети идут блоки (обычные операции): маяк срока — первый блок не раньше него
+      for (const c of checks) { await Bun.sleep(Math.max(0, c.getTime() - Date.now()) + 50); await w.mint(w.agent.payTo(), 1); }
+      await all;
+      subBad.close();
+      for (const [i, p] of got.entries()) {
+        const b = await beacon(checks[i]!.getTime(), false);
+        expect(possessionErrors(p, { storage: st.did, blob: receipt.blob as HashId, root: receipt.root!, size: receipt.size!, check: checks[i]!.toISOString(), beacon: b })).toEqual([]);
+        expect(b.time).toBeGreaterThanOrEqual(checks[i]!.getTime());
+      }
+      expect(got[0]!.chunks.map(c => c.i)).not.toEqual(got[1]!.chunks.map(c => c.i));
+      expect(fromBad).toEqual([]);
+    } finally { badSrv.stop(true); }
   });
 });
