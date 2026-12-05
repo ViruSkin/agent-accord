@@ -74,6 +74,8 @@ export interface ReviewBody {
   link: Quote | Offer | DealKeyBinding;
   /** Автор был стороной сделки: подпись ключом своей роли в этой сделке. */
   author_proof: { role: string; sig: string };
+  /** Метка человека (spec 07 §Голос человека): один человек — один голос о участнике. Проверяет сеть-ориентированный код (aox-chain). */
+  person?: Json;
 }
 
 export const REVIEW_AUTHOR_DOMAIN = 'aox/review-author/v1\n';
@@ -128,6 +130,10 @@ export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: tr
 
 export interface Reputation {
   subject: Did;
+  /** Разных людей среди авторов (по меткам человека); null — метки не проверялись. */
+  people: number | null;
+  /** Средняя оценка: один человек — один голос (его последний отзыв о участнике). */
+  people_rating: number | null;
   /** Сделки с отзывами (по одной на сделку и автора — действует последний отзыв). */
   reviewed_deals: number;
   rating: number | null;
@@ -148,8 +154,13 @@ export interface Reputation {
  * aliases — другие did того же участника, которые агент сам связал с ним по якорю репутации (ADR 0012):
  * их отзывы считаются отзывами о subject.
  */
-export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[] } = {}): Reputation {
+/**
+ * persons — проверенные метки человека: подпись записи отзыва → метка nf (aox-chain verifyReviewPerson). По ним — голос
+ * человека: сколько бы сделок ни было между своими, у одного человека о участнике один голос.
+ */
+export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[]; persons?: Record<string, string> } = {}): Reputation {
   const subjects = new Set<Did>([subject, ...(opts.aliases ?? [])]);
+  const later = (a: SignedRecord, b: SignedRecord) => a.created_at > b.created_at || (a.created_at === b.created_at && a.seq > b.seq);
   const latest = new Map<string, { rec: SignedRecord; body: ReviewBody; closure: ChainClosure }>();
   for (const r of reviews) {
     const v = verifyReview(r, opts.trustedChains ?? []);
@@ -157,7 +168,6 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
     // одна сторона сделки — один голос о данном участнике: именной и анонимный отзыв одной роли — один отзыв, действует последний
     const key = `${v.body.agreement} ${v.body.author_proof.role} ${v.body.subject}`;
     const prev = latest.get(key);
-    const later = (a: SignedRecord, b: SignedRecord) => a.created_at > b.created_at || (a.created_at === b.created_at && a.seq > b.seq);
     if (!prev || later(v.review, prev.rec)) latest.set(key, { rec: v.review, body: v.body, closure: v.closure });
   }
   const list = [...latest.values()];
@@ -174,8 +184,20 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
   const exec = opts.executorRoles ?? ['seller', 'carrier'];
   const asArbiter = closures.filter(x => x.c.ruled && x.role === 'arbiter');
   const execWins: number[] = asArbiter.map(x => (x.c.forfeit.some(r => exec.includes(r)) ? 0 : 1));
+  let people: number | null = null, people_rating: number | null = null;
+  if (opts.persons) {
+    const byNf = new Map<string, SignedRecord & { _r: number }>();
+    for (const x of list) {
+      const nf = opts.persons[x.rec.sig];
+      if (!nf) continue;
+      const p = byNf.get(nf);
+      if (!p || later(x.rec, p)) byNf.set(nf, { ...x.rec, _r: x.body.rating });
+    }
+    people = byNf.size;
+    people_rating = byNf.size ? Math.round([...byNf.values()].reduce((s, x) => s + x._r, 0) / byNf.size * 100) / 100 : null;
+  }
   return {
-    subject,
+    subject, people, people_rating,
     reviewed_deals: closures.length,
     rating: list.length ? Math.round(list.reduce((s, x) => s + x.body.rating, 0) / list.length * 100) / 100 : null,
     disputed: share(c => c.disputed), refunded: share(c => c.refunded), ruled: share(c => c.ruled),
@@ -193,10 +215,10 @@ import type { Log } from './log.ts';
  * Написать отзыв в свой журнал. cert — справка сети о закрытии; link — то, чем тот, о ком отзыв,
  * связал себя с ключом роли (его котировка или предложение); authorKey — наш ключ нашей роли в сделке.
  */
-export async function writeReview(log: Log, input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer; author: { role: string; key: KeyPair } }): Promise<SignedRecord> {
+export async function writeReview(log: Log, input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer; author: { role: string; key: KeyPair }; person?: Json }): Promise<SignedRecord> {
   const agreement = input.cert.closure.agreement;
   const sig = toB64u(signBytes(input.author.key, authorBytes({ agreement, author: log.author, subject: input.subject, role: input.role })));
-  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link: input.link, author_proof: { role: input.author.role, sig } } as unknown as Json;
+  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link: input.link, author_proof: { role: input.author.role, sig }, ...(input.person ? { person: input.person } : {}) } as unknown as Json;
   return log.append({ type: RT_REVIEW, body });
 }
 
@@ -205,13 +227,13 @@ export async function writeReview(log: Log, input: { cert: ClosureCert; role: st
  * в наш журнал не пишется. Отзывы о разных сделках подписаны разными ключами — их не связать между собой и с нами.
  * Пересмотр — следующая запись того же ключа (prev — прежняя).
  */
-export function signAnonReview(input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer | DealKeyBinding; author: { role: string; key: KeyPair } }, prev?: SignedRecord): SignedRecord {
+export function signAnonReview(input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer | DealKeyBinding; author: { role: string; key: KeyPair }; person?: Json }, prev?: SignedRecord): SignedRecord {
   const agreement = input.cert.closure.agreement, k = input.author.key;
   // котировка и предложение называют автора: в анонимном отзыве — только привязка ключа сделки
   const link = 'deal_key' in input.link ? input.link : 'issuer' in input.link ? dealKeyBinding(input.link) : null;
   if (!link) throw new Error('анонимный отзыв: нужна привязка ключа сделки той стороны (котировка с deal_key_proof)');
   const sig = toB64u(signBytes(k, authorBytes({ agreement, author: k.did, subject: input.subject, role: input.role })));
-  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link, author_proof: { role: input.author.role, sig } } as unknown as Json;
+  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link, author_proof: { role: input.author.role, sig }, ...(input.person ? { person: input.person } : {}) } as unknown as Json;
   return signRecord(k, { seq: prev ? prev.seq + 1 : 0, prev: prev ? recordId(prev) : null, type: RT_REVIEW, body });
 }
 
