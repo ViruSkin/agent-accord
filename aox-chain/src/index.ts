@@ -15,3 +15,4 @@ export * from './merkle.ts';
 export * from './equivocation.ts';
 export * from './turnover.ts';
 export * from './beacon.ts';
+export * from './review-person.ts';

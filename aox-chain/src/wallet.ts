@@ -1,5 +1,6 @@
 // Закрытый кошелёк: записи, доказательства, переводы без раскрытия сумм и сторон. ADR 0009 п. 18
 import { sha256 } from '@noble/hashes/sha2.js';
+import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { MemberTree } from './members.ts';
 import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
@@ -89,6 +90,22 @@ export class Wallet {
     const proof = await proveWith('ratelimit', { secret: hex(this.secret), quota: String(this.quota), k: String(k), index: String(index), path: path.map(hex),
       root: inputs.root, epoch: String(epoch), nf: inputs.nf, msg: inputs.msg }, ratePublic(inputs));
     return signTx(signer, { chain: this.client.chain, type, body: { ...body, rl: { proof, inputs } } as unknown as Json, at });
+  }
+  /**
+   * Метка человека для отзыва (spec 07 §Голос человека): доказательство «мой паспорт в списке», nf — от участника,
+   * k = 0. Корень списка подтверждается доказательством листа состояния у узла сети.
+   */
+  async personProof(o: { subject: Did; agreement: string; role: string }): Promise<ReviewPerson> {
+    if (!this.client || !this.anonymous) throw new Error('паспорт не внесён в список сети (enroll)');
+    const epoch = reviewEpoch(o.subject), index = this.myLeaf();
+    const { path, root } = this.members.path(index);
+    const inputs: RateInputs = { root: hex(root), epoch, nf: hex(rateNullifier(this.secret, epoch, 0)), msg: reviewPersonMessage(o) };
+    const proof = await proveWith('ratelimit', { secret: hex(this.secret), quota: String(this.quota), k: '0', index: String(index), path: path.map(hex),
+      root: inputs.root, epoch: String(epoch), nf: inputs.nf, msg: inputs.msg }, ratePublic(inputs));
+    const u = new URL('/proof', this.client.url); u.searchParams.set('key', JSON.stringify(['members']));
+    const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(`узел не дал доказательства списка: ${r.status}`);
+    return { proof, inputs, members: await r.json() as ReviewPerson['members'] };
   }
   get address(): ShieldedAddress { return { did: this.keys.did, owner: hex(this.owner) }; }
 
