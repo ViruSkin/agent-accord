@@ -10,7 +10,7 @@ import {
   type LogHead, type Receipt, type CredentialKind, type Channel,
   queryErrors, matchRecord, authorDistance, hitDistance, inZone, hitSortKey, compareHits, queryHash as qHash, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, MT_INDEXER_QUERY_WATCHING, signSearchResponse, queryHash, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, SEARCH_LIMIT_DEFAULT,
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
-  verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
+  verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEWS_WATCH, MT_INDEXER_REVIEWS_PUSH, MT_INDEXER_REVIEW_LIST,
   asForkProof, findFork, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED, type ForkProof,
 } from 'aox-core';
 
@@ -429,6 +429,7 @@ export class Indexer {
   // ---------- отзывы ----------
 
   /** Принять копию отзыва: подпись автора, справка доверенного леджера, автор — сторона сделки. */
+  private reviewListeners = new Map<Did, Set<(r: SignedRecord) => void>>();
   acceptReview(from: Did, record: unknown): { accepted: true } {
     const v = verifyReview(record, this.config.chains ?? []);
     if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
@@ -436,6 +437,7 @@ export class Indexer {
     const p = join(Indexer.paths(this.dir).reviews, `${fileOf(v.body.subject)}.jsonl`);
     if (existsSync(p) && readFileSync(p, 'utf8').includes(v.review.sig)) return { accepted: true };
     appendFileSync(p, JSON.stringify(v.review) + '\n');
+    for (const fn of this.reviewListeners.get(v.body.subject) ?? []) { try { fn(v.review); } catch { /* */ } }
     return { accepted: true };
   }
 
@@ -512,6 +514,16 @@ export class Indexer {
         this.watchQuery(env.body as unknown as SearchQuery, b => send(MT_INDEXER_QUERY_MATCH, b))
           .then(f => { if (closed) f(); else { off = f; send(MT_INDEXER_QUERY_WATCHING, { query_hash: qHash(env.body as unknown as SearchQuery) }); } }, e => send('aox.error', { code: 'bad_request', message: (e as Error).message }));
         return () => { closed = true; off?.(); };
+      },
+      // отзывы об участнике: прошлые сразу, новые — в момент приёма (spec 07)
+      [MT_INDEXER_REVIEWS_WATCH]: (env, send) => {
+        const subject = (env.body as { subject?: unknown } | null)?.subject;
+        if (!isDid(subject)) { send('aox.error', { code: 'bad_request', message: '{ subject }' }); return; }
+        send(MT_INDEXER_REVIEWS_PUSH, { subject, reviews: this.reviews(subject) as unknown as Json });
+        const fn = (r: SignedRecord) => send(MT_INDEXER_REVIEWS_PUSH, { subject, reviews: [r] as unknown as Json });
+        let set = this.reviewListeners.get(subject); if (!set) this.reviewListeners.set(subject, set = new Set());
+        set.add(fn);
+        return () => { set!.delete(fn); };
       },
       [MT_INDEXER_WATCH]: (env, send) => {
         const p = this.participant(env.from);
