@@ -1,10 +1,10 @@
 // Отзывы и репутация. Отзыв — запись в журнале автора, привязанная к закрытой сделке справкой сети AOX:
 // закрытие подписано больше чем 2/3 валидаторов. Репутацию каждый считает сам. spec: 07
-import { verifyRecord, type SignedRecord } from './record.ts';
+import { verifyRecord, signRecord, recordId, type SignedRecord } from './record.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { canonicalBytes, type HashId, type Json } from './canonical.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
-import { verifyQuote, type Quote } from './quote.ts';
+import { verifyQuote, verifyDealKeyBinding, dealKeyBinding, type Quote, type DealKeyBinding } from './quote.ts';
 import { verifyOffer, offerId, type Offer } from './agreement.ts';
 
 export const RT_REVIEW = 'aox.review';
@@ -71,7 +71,7 @@ export interface ReviewBody {
    * Чем тот, о ком отзыв, сам связал себя с ключом своей роли: его котировка с ключом сделки
    * (deal_key) или его предложение (payment.keys). Подписано им самим.
    */
-  link: Quote | Offer;
+  link: Quote | Offer | DealKeyBinding;
   /** Автор был стороной сделки: подпись ключом своей роли в этой сделке. */
   author_proof: { role: string; sig: string };
 }
@@ -83,6 +83,8 @@ const authorBytes = (o: { agreement: string; author: Did; subject: Did; role: st
 function linkedKey(link: unknown, subject: Did, role: string, agreement: string): Did | null {
   const l = link as Record<string, unknown> | null;
   if (!l || typeof l !== 'object') return null;
+  // привязка ключа сделки (анонимный отзыв): без адресата котировки
+  if ('deal_key' in l) { const b = verifyDealKeyBinding(l); return b && b.issuer === subject ? b.deal_key : null; }
   if ('issuer' in l) {
     const v = verifyQuote(l);
     if (!v.ok || v.quote.issuer !== subject) return null;
@@ -100,7 +102,7 @@ function linkedKey(link: unknown, subject: Did, role: string, agreement: string)
  * тот, о ком отзыв, сам связал себя с ключом этой роли; автор — сторона этой сделки (подпись ключом
  * своей роли) и не сам о себе.
  */
-export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: true; review: SignedRecord; body: ReviewBody; closure: ChainClosure } | { ok: false; errors: string[] } {
+export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: true; review: SignedRecord; body: ReviewBody; closure: ChainClosure; anonymous: boolean } | { ok: false; errors: string[] } {
   const v = verifyRecord(r);
   if (!v.ok) return v;
   const rec = r as SignedRecord;
@@ -120,7 +122,8 @@ export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: tr
   try { sig = fromB64u(b.author_proof.sig); } catch { return { ok: false, errors: ['автор: подпись'] }; }
   if (!ak || ak === key || !verifyBytes(ak, sig, authorBytes({ agreement: b.agreement, author: rec.author, subject: b.subject, role: b.role })))
     return { ok: false, errors: ['автор отзыва не был стороной сделки'] };
-  return { ok: true, review: rec, body: b, closure: cl };
+  // анонимный отзыв (spec 07 §Анонимный отзыв): автор записи — сам одноразовый ключ его роли в этой сделке
+  return { ok: true, review: rec, body: b, closure: cl, anonymous: rec.author === ak };
 }
 
 export interface Reputation {
@@ -151,9 +154,11 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
   for (const r of reviews) {
     const v = verifyReview(r, opts.trustedChains ?? []);
     if (!v.ok || !subjects.has(v.body.subject)) continue;
-    const key = `${v.review.author} ${v.body.agreement}`;
+    // одна сторона сделки — один голос о данном участнике: именной и анонимный отзыв одной роли — один отзыв, действует последний
+    const key = `${v.body.agreement} ${v.body.author_proof.role} ${v.body.subject}`;
     const prev = latest.get(key);
-    if (!prev || prev.rec.seq < v.review.seq) latest.set(key, { rec: v.review, body: v.body, closure: v.closure });
+    const later = (a: SignedRecord, b: SignedRecord) => a.created_at > b.created_at || (a.created_at === b.created_at && a.seq > b.seq);
+    if (!prev || later(v.review, prev.rec)) latest.set(key, { rec: v.review, body: v.body, closure: v.closure });
   }
   const list = [...latest.values()];
   const deals = new Map<string, { c: ChainClosure; role: string }>();
@@ -193,6 +198,21 @@ export async function writeReview(log: Log, input: { cert: ClosureCert; role: st
   const sig = toB64u(signBytes(input.author.key, authorBytes({ agreement, author: log.author, subject: input.subject, role: input.role })));
   const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link: input.link, author_proof: { role: input.author.role, sig } } as unknown as Json;
   return log.append({ type: RT_REVIEW, body });
+}
+
+/**
+ * Анонимный отзыв (spec 07 §Анонимный отзыв): запись подписана одноразовым ключом нашей роли в сделке, а не нашим did, и
+ * в наш журнал не пишется. Отзывы о разных сделках подписаны разными ключами — их не связать между собой и с нами.
+ * Пересмотр — следующая запись того же ключа (prev — прежняя).
+ */
+export function signAnonReview(input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer | DealKeyBinding; author: { role: string; key: KeyPair } }, prev?: SignedRecord): SignedRecord {
+  const agreement = input.cert.closure.agreement, k = input.author.key;
+  // котировка и предложение называют автора: в анонимном отзыве — только привязка ключа сделки
+  const link = 'deal_key' in input.link ? input.link : 'issuer' in input.link ? dealKeyBinding(input.link) : null;
+  if (!link) throw new Error('анонимный отзыв: нужна привязка ключа сделки той стороны (котировка с deal_key_proof)');
+  const sig = toB64u(signBytes(k, authorBytes({ agreement, author: k.did, subject: input.subject, role: input.role })));
+  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link, author_proof: { role: input.author.role, sig } } as unknown as Json;
+  return signRecord(k, { seq: prev ? prev.seq + 1 : 0, prev: prev ? recordId(prev) : null, type: RT_REVIEW, body });
 }
 
 /** Отправить копию отзыва индексатору (оригинал — в журнале автора). */

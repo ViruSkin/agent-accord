@@ -28,9 +28,31 @@ export function quoteSigningBytes(q: UnsignedQuote): Uint8Array {
   return concat(utf8(QUOTE_SIG_DOMAIN), canonicalBytes(u));
 }
 
+/**
+ * Привязка ключа сделки (spec 07 §Анонимный отзыв): «ключ сделки deal_key — мой», подпись выдавшего котировку без
+ * адресата и условий. По ней сторону связывают с ключом её роли, не раскрывая, кому была котировка.
+ */
+export interface DealKeyBinding { issuer: Did; deal_key: Did; sig: string }
+export const DEAL_KEY_DOMAIN = 'aox/deal-key/v1\n';
+const bindingBytes = (issuer: Did, key: Did) => concat(utf8(DEAL_KEY_DOMAIN), canonicalBytes({ deal_key: key, issuer }));
+export function verifyDealKeyBinding(raw: unknown): DealKeyBinding | null {
+  const b = raw as DealKeyBinding;
+  if (!b || typeof b !== 'object' || !isDid(b.issuer) || !isDid(b.deal_key) || typeof b.sig !== 'string') return null;
+  try { return verifyBytes(b.issuer, fromB64u(b.sig), bindingBytes(b.issuer, b.deal_key)) ? { issuer: b.issuer, deal_key: b.deal_key, sig: b.sig } : null; } catch { return null; }
+}
+/** Привязка ключа сделки из котировки (если котировка его несёт). */
+export function dealKeyBinding(q: Quote): DealKeyBinding | null {
+  const t = q.terms as { deal_key?: unknown; deal_key_proof?: unknown } | null;
+  return t && isDid(t.deal_key) && typeof t.deal_key_proof === 'string' ? verifyDealKeyBinding({ issuer: q.issuer, deal_key: t.deal_key, sig: t.deal_key_proof }) : null;
+}
+
 export function signQuote(keys: KeyPair, input: { to: Did; profile: string; request: Json; terms: Json; ttlMs: number; now?: Date; id?: string }): Quote {
   assertAoxJson(input.request); assertAoxJson(input.terms);
   const now = input.now ?? new Date();
+  // ключ сделки в условиях — с привязкой: подпись «ключ мой» без адресата (для анонимных отзывов о нас)
+  const t = input.terms as Record<string, Json> | null;
+  if (t && typeof t === 'object' && !Array.isArray(t) && isDid(t.deal_key) && t.deal_key_proof === undefined)
+    input = { ...input, terms: { ...t, deal_key_proof: toB64u(signBytes(keys, bindingBytes(keys.did, t.deal_key as Did))) } };
   const u: UnsignedQuote = { v: 0, id: input.id ?? toB64u(crypto.getRandomValues(new Uint8Array(16))), issuer: keys.did, to: input.to, profile: input.profile,
     request: input.request, terms: input.terms, issued_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString() };
   return { ...u, sig: toB64u(signBytes(keys, quoteSigningBytes(u))) };
