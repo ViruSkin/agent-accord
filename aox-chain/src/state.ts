@@ -799,7 +799,7 @@ export class Machine {
     });
     const e: PEscrow = { id: b.escrow as string, plan, keys, funded_at: this.time, facts: [], lines, deposits: [], done: {}, state: 'locked', closure: null, ops: 0 };
     this.s.pescrows[e.id] = e;
-    this.changeP(e, { kind: 'opened', plan, keys, lines: this.linesView(e, 0) });
+    this.changeP(e, { kind: 'opened', plan, keys, funded_at: e.funded_at, lines: this.linesView(e, 0) });
     this.evaluateP(e);
   }
 

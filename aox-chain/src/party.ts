@@ -13,7 +13,7 @@ import { hex } from './zk.ts';
 import type { LineState, PlanPublic } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null }
-export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null }
+export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null; /** Время блокировки (от него считаются сроки плана). */ funded_at?: number }
 /** Событие сделки для приложения стороны: изменение в сети и, если оно про строку, сама строка. */
 export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine }
 
@@ -149,7 +149,7 @@ export class Party {
     };
     if (kind === 'opened') {
       if (d) return;
-      d = { id: escrow, plan: ch.plan as unknown as PlanPublic, keys: ch.keys as Record<string, Did>, lines: [], facts: [], closed: false, closure: null };
+      d = { id: escrow, plan: ch.plan as unknown as PlanPublic, keys: ch.keys as Record<string, Did>, lines: [], facts: [], closed: false, closure: null, ...(typeof ch.funded_at === 'number' ? { funded_at: ch.funded_at } : {}) };
       this.deals.set(escrow, d);
       await addLines(ch.lines as never);
     } else if (!d) return;
