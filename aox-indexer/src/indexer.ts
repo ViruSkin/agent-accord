@@ -95,6 +95,9 @@ export class Indexer {
   get did(): Did { return this.keys.did; }
 
   private policy: IndexerPolicy = {};
+  private searchGate?: (from: Did) => string | null;
+  /** Кто может искать (подписка на поиск, spec 03): null — можно, строка — отказ с причиной. */
+  useSearchGate(fn: (from: Did) => string | null) { this.searchGate = fn; }
   /** Задать правила индексатора поверх схем. */
   usePolicy(p: IndexerPolicy): void { this.policy = p; }
 
@@ -528,7 +531,7 @@ export class Indexer {
       [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
       [MT_INDEXER_REVIEWS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews(String((env.body as { subject?: unknown } | null)?.subject) as Did) as unknown as Json } }),
       [MT_INDEXER_FORK]: async env => { const f = this.acceptFork(env.body); return replyTo(this.keys, env, { type: MT_INDEXER_FORK_ACCEPTED, body: { author: f.author, seq: f.seq } }); },
-      [MT_INDEXER_SEARCH]: async env => replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }),
+      [MT_INDEXER_SEARCH]: async env => { const g = this.searchGate?.(env.from); if (g) throw new AoxError('payment_required', g); return replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }); },
     };
   }
 }
