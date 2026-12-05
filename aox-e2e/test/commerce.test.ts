@@ -431,6 +431,43 @@ describe('3г. отзывы и репутация', () => {
   });
 });
 
+
+describe('3д. анонимный отзыв', () => {
+  test('отзыв подписан одноразовым ключом роли: did покупателя нет ни в отзыве, ни у индексатора; два отзыва не связать; именной и анонимный по одной сделке — один голос', async () => {
+    const { RT_REVIEW, computeReputation, fetchReviews } = await import('../../aox-core/src/index.ts');
+    const deal = async () => {
+      const r = await doBuy(q('paint-large'), 1);
+      const id = r.agreementId as HashId;
+      await w.shop.node.fact(id, 'handed_over');
+      const closed = closedEv(me(), id);
+      await w.agent.deals.fact(id, 'received');
+      await closed;
+      return id;
+    };
+    const [a, b] = [await deal(), await deal()];
+    const before = (await w.agent.log.list()).length;
+    const ra = await w.agent.review({ agreement: a, role: 'seller', rating: 2, text: 'краска густовата', anonymous: true });
+    const rb = await w.agent.review({ agreement: b, role: 'seller', rating: 4, text: 'нормально', anonymous: true });
+    expect(ra.sent.length).toBe(2);
+    expect((await w.agent.log.list()).length).toBe(before);                 // в свой журнал не пишется
+    for (const x of [ra, rb]) {
+      expect(x.record.author).not.toBe(w.agent.did);
+      expect(JSON.stringify(x.record)).not.toContain(w.agent.did);
+    }
+    expect(ra.record.author).not.toBe(rb.record.author);                   // разные сделки — разные ключи
+    // у индексатора — отзывы с одноразовыми авторами; репутация считается так же
+    const got = await fetchReviews(new HttpChannel(w.indexers[0]!.url), w.agent.keys, w.indexers[0]!.ix.did, w.shop.node.did);
+    expect(got.some(x => x.sig === ra.record.sig && x.type === RT_REVIEW)).toBe(true);
+    const only = (recs: unknown[]) => computeReputation(w.shop.node.did, recs, { trustedChains: w.trustedChains });
+    expect(only([ra.record, rb.record]).reviewed_deals).toBe(2);
+    // по сделке a написал ещё и именной отзыв — голос один, действует последний
+    const named = await w.agent.review({ agreement: a, role: 'seller', rating: 5, text: 'передумал: всё хорошо' });
+    const rep = only([ra.record, rb.record, named.record]);
+    expect(rep.reviewed_deals).toBe(2);
+    expect(rep.by_role.seller!.rating).toBe(4.5);
+  });
+});
+
 describe('3д. аккредитация арбитров', () => {
   test('арбитры — из журнала аккредитора: у всех сторон одинаковый список', () => {
     const accredited = w.arbiters.map(x => x.a.did).sort();
