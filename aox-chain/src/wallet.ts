@@ -9,7 +9,7 @@ import type { PlanPublic } from './state.ts';
 import { decryptNote, encryptNote, encryptFor, type NoteCipher } from './notes.ts';
 import type { TxType } from './tx.ts';
 import { auditConfig, type ChainClient, type TxResult } from './client.ts';
-import type { AuditConfig } from './state.ts';
+import type { AuditConfig, Jurisdiction } from './state.ts';
 import type { AuditPayload } from './audit.ts';
 
 /** Закрытый адрес: did (для шифрования записи) и владелец записи (поле). Передаётся плательщику напрямую. */
@@ -96,7 +96,7 @@ export class Wallet {
   async attach(client: ChainClient) {
     this.client = client;
     this.audit = await auditConfig(client.url).catch(() => null);
-    for (const m of this.audit?.members ?? []) rememberKeySet(m.keyset);
+    for (const j of this.audit?.jurisdictions ?? []) for (const m of j.members) rememberKeySet(m.keyset);
     const initial = client.pool;
     for (const m of client.members) this.memberLeaves[m.index] = unhex(m.leaf);
     this.members = MemberTree.of(Array.from(this.memberLeaves));
@@ -152,16 +152,24 @@ export class Wallet {
   balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
 
   /** Копия операции для органов аудита (если они есть у сети): открыть её могут только k из них вместе, по ордеру. */
-  private tagKeys: string[] | null = null;
-  /** Откуда брать ключи метки у органов; по умолчанию — запрос к каждому органу по его url (spec 11 §Поиск по человеку). */
-  tagKeySource: ((members: AuditConfig['members']) => Promise<string[]>) | null = null;
-  private async tagOf(a: AuditConfig): Promise<AuditTag> {
-    this.tagKeys ??= await (this.tagKeySource ?? fetchTagKeys(this.keys))(a.members);
-    return makeAuditTag(this.tagKeys, a.k);
+  private tagKeys = new Map<string, string[]>();
+  /** Откуда брать ключи метки у органов юрисдикции; по умолчанию — запрос к каждому органу по его url (spec 11 §Поиск по человеку). */
+  tagKeySource: ((j: Jurisdiction) => Promise<string[]>) | null = null;
+  /** Своя юрисдикция владельца кошелька (по паспорту): копия каждой операции — и для неё (spec 11 §Юрисдикции). */
+  jurisdiction: string | null = null;
+  private async tagOf(j: Jurisdiction): Promise<AuditTag> {
+    if (!this.tagKeys.has(j.code)) this.tagKeys.set(j.code, await (this.tagKeySource ?? fetchTagKeys(this.keys))(j));
+    return makeAuditTag(this.tagKeys.get(j.code)!, j.k);
   }
-  private async auditOf(p: AuditPayload): Promise<{ audit?: AuditSealed; audit_tag?: AuditTag }> {
+  /** Копии для аудита: юрисдикции валюты операции и своей; каждая — для своих органов. */
+  private async auditOf(p: AuditPayload): Promise<{ audit?: Record<string, AuditSealed>; audit_tag?: Record<string, AuditTag> }> {
     const a = this.audit;
-    return a ? { audit: await sealForAudit(p as unknown as Json, a.members.map(m => m.did), a.k), audit_tag: await this.tagOf(a) } : {};
+    if (!a) return {};
+    const js = a.jurisdictions.filter(j => j.currencies.includes(p.currency) || j.code === this.jurisdiction);
+    if (!js.length) throw new Error(`нет юрисдикции для валюты ${p.currency}: копию для аудита не для кого делать`);
+    const audit: Record<string, AuditSealed> = {}, audit_tag: Record<string, AuditTag> = {};
+    for (const j of js) { audit[j.code] = await sealForAudit(p as unknown as Json, j.members.map(m => m.did), j.k); audit_tag[j.code] = await this.tagOf(j); }
+    return { audit, audit_tag };
   }
 
   // ---------- построение операции ----------
@@ -385,7 +393,7 @@ export type { HashId };
 
 /** Ключи метки у органов: каждый орган отдаёт ключ только самому человеку (did — подпись конверта), запечатанным для него. */
 export function fetchTagKeys(keys: KeyPair) {
-  return (members: AuditConfig['members']) => Promise.all(members.map(async m => {
+  return (j: Jurisdiction) => Promise.all(j.members.map(async m => {
     if (!m.url) throw new Error(`у органа ${m.name} нет адреса: ключ метки не получить`);
     const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_TAGKEY, body: {} }), MT_AUDIT_TAGKEY);
     const s = (res.body as { sealed?: unknown } | null)?.sealed;

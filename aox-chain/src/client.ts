@@ -68,13 +68,13 @@ export async function auditConfig(url: string): Promise<AuditConfig | null> {
   return await r.json() as AuditConfig | null;
 }
 /** Метки копий за период [from, to): по ним ищут операции человека (spec 11 §Поиск по человеку). */
-export async function auditTags(url: string, o: { from?: number; to?: number } = {}): Promise<{ tx: HashId; at: number; tag: AuditTag }[]> {
+export async function auditTags(url: string, o: { from?: number; to?: number } = {}): Promise<{ tx: HashId; at: number; tag: Record<string, AuditTag> }[]> {
   const u = new URL('/audit/tags', url);
   if (o.from !== undefined) u.searchParams.set('from', String(o.from));
   if (o.to !== undefined) u.searchParams.set('to', String(o.to));
   const r = await fetch(u);
   if (!r.ok) throw new Error(`узел: HTTP ${r.status}`);
-  return await r.json() as { tx: HashId; at: number; tag: AuditTag }[];
+  return await r.json() as { tx: HashId; at: number; tag: Record<string, AuditTag> }[];
 }
 /** Копии операций для аудита: по сделке или по id операций. Открыть их могут только органы вместе. */
 export async function auditCopies(url: string, scope: { escrow?: string; txs?: string[] }): Promise<AuditCopy[]> {

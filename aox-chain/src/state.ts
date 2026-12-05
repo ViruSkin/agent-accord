@@ -20,10 +20,14 @@ export interface Limit { burst: number; per_min: number }
  * Органы аудита юрисдикции (spec 11, ADR 0023): каждая закрытая операция несёт копию, которую открывают только k из
  * них вместе и только по ордеру. Ключи органов — здесь же: кошелёк шифрует их долями без лишних запросов.
  */
-/** url органа — где человек получает ключ метки (spec 11 §Поиск по человеку). */
-export interface AuditConfig { members: { did: Did; name: string; keyset: KeySet; url?: string }[]; k: number }
+/** Орган аудита; url — где человек получает ключ метки (spec 11 §Поиск по человеку). */
+export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: string }
+/** Юрисдикция (spec 11 §Юрисдикции): её органы, порог и валюты, чьи эмитенты под ней. */
+export interface Jurisdiction { code: string; members: AuditMember[]; k: number; currencies: string[] }
+export interface AuditConfig { jurisdictions: Jurisdiction[] }
 /** Копия операции для аудита: что за операция, по какой сделке, её открытые обязательства (cm) и запечатанное содержимое. */
-export interface AuditCopy { tx: HashId; type: string; escrow: string | null; cms: string[]; sealed: AuditSealed; at: number; tag: AuditTag }
+/** sealed и tag — по юрисдикциям: копию каждой юрисдикции открывают только её органы. */
+export interface AuditCopy { tx: HashId; type: string; escrow: string | null; cms: string[]; sealed: Record<string, AuditSealed>; at: number; tag: Record<string, AuditTag> }
 
 export interface Genesis {
   v: 0;
@@ -605,11 +609,26 @@ export class Machine {
   private audited(tx: Tx, id: HashId, fn: () => void) {
     const a = this.s.audit;
     const b = tx.body as { audit?: unknown; audit_tag?: unknown; escrow?: unknown; inputs?: Record<string, unknown> } | null;
+    const sealed = (b?.audit ?? null) as Record<string, unknown> | null, tags = (b?.audit_tag ?? null) as Record<string, unknown> | null;
     if (a) {
-      const e = auditSealedErrors(b?.audit, a.members.map(m => m.did), a.k);
-      if (e.length) fail('bad_request', `нужна копия для аудита: ${e.join('; ')}`);
-      const t = auditTagErrors(b?.audit_tag, a.members.length, a.k);
-      if (t.length) fail('bad_request', `нужна метка операции: ${t.join('; ')}`);
+      if (!sealed || typeof sealed !== 'object' || !tags || typeof tags !== 'object') fail('bad_request', 'нужна копия для аудита: { юрисдикция: копия } и метки');
+      const codes = Object.keys(sealed!).sort();
+      if (!codes.length) fail('bad_request', 'нужна копия для аудита хотя бы одной юрисдикции');
+      if (codes.join() !== Object.keys(tags!).sort().join()) fail('bad_request', 'метки операции — по тем же юрисдикциям, что копии');
+      for (const c of codes) {
+        const j = a.jurisdictions.find(x => x.code === c);
+        if (!j) fail('bad_request', `нужна копия для аудита: неизвестная юрисдикция ${c}`);
+        const e = auditSealedErrors(sealed![c], j!.members.map(m => m.did), j!.k);
+        if (e.length) fail('bad_request', `нужна копия для аудита (${c}): ${e.join('; ')}`);
+        const t = auditTagErrors(tags![c], j!.members.length, j!.k);
+        if (t.length) fail('bad_request', `нужна метка операции (${c}): ${t.join('; ')}`);
+      }
+      // у операций кошелька валюта открыта (asset): копия юрисдикции этой валюты обязательна
+      const asset = (b?.inputs as { asset?: unknown } | undefined)?.asset;
+      if (tx.type.startsWith('shield.') && !tx.type.startsWith('shield.escrow.') && isFieldHex(asset)) {
+        const home = a.jurisdictions.find(j => j.currencies.some(cur => assetField(cur) === unhex(asset as string)));
+        if (home && !codes.includes(home.code)) fail('bad_request', `нужна копия для аудита юрисдикции валюты: ${home.code}`);
+      }
     }
     fn();
     if (!a) return;
@@ -617,7 +636,7 @@ export class Machine {
     const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest]
       // у блокировки — сдача и только настоящие строки (пустые места доказательства в копию не входят)
       : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)] : ((p.cm as unknown[]) ?? []);
-    (this.s.audits ??= {})[id] = { tx: id, type: tx.type, escrow: typeof b?.escrow === 'string' ? b.escrow : null, cms: cms.map(String), sealed: b!.audit as AuditSealed, at: tx.at, tag: b!.audit_tag as AuditTag };
+    (this.s.audits ??= {})[id] = { tx: id, type: tx.type, escrow: typeof b?.escrow === 'string' ? b.escrow : null, cms: cms.map(String), sealed: sealed as Record<string, AuditSealed>, at: tx.at, tag: tags as Record<string, AuditTag> };
   }
 
   // ---------- закрытые кошельки (ADR 0009 п. 18) ----------

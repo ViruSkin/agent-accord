@@ -22,7 +22,7 @@ const [accreditor, ledger, v1, v2, v3, v4, issuer, verifier, alice, bob, strange
 const g: Genesis = { v: 0, chain: 'accord-vectors-run', ledger: ledger!.did, time: T0, accreditors: [accreditor!.did],
   accreditations: [...[v1, v2, v3, v4].map(k => ({ subject: k!.did, roles: ['validator'], until: T0 + YEAR })),
     { subject: issuer!.did, roles: ['issuer'], until: T0 + YEAR }, { subject: verifier!.did, roles: ['verifier'], until: T0 + YEAR }],
-  audit: { members: [au1, au2, au3].map((k, i) => ({ did: k!.did, name: 'орган ' + (i + 1), keyset: k!.keyset })), k: 2 },
+  audit: { jurisdictions: [{ code: 'XX', members: [au1, au2, au3].map((k, i) => ({ did: k!.did, name: 'орган ' + (i + 1), keyset: k!.keyset })), k: 2, currencies: ['THB'] }] },
   params: DEFAULT_PARAMS };
 
 const nodes: ChainNode[] = [], peers: Peer[] = [];
