@@ -11,6 +11,9 @@ export const RT_REVIEW = 'aox.review';
 export const MT_INDEXER_REVIEW = 'indexer.review';
 export const MT_INDEXER_REVIEWS = 'indexer.reviews';
 export const MT_INDEXER_REVIEW_LIST = 'indexer.review_list';
+/** Подписка на отзывы об участнике (spec 07): прошлые сразу, новые — в момент, когда индексатор их принял. */
+export const MT_INDEXER_REVIEWS_WATCH = 'indexer.reviews.watch';
+export const MT_INDEXER_REVIEWS_PUSH = 'indexer.reviews.push';
 
 // ---------- справка о закрытии сделки в сети AOX ----------
 
@@ -244,3 +247,12 @@ export const sendReview = async (ch: Channel, keys: KeyPair, indexer: Did, recor
 /** Отзывы о участнике, собранные индексатором. Проверять их — дело того, кто запросил. */
 export const fetchReviews = async (ch: Channel, keys: KeyPair, indexer: Did, subject: Did): Promise<SignedRecord[]> =>
   ((await request(ch, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_REVIEWS, body: { subject } }), MT_INDEXER_REVIEW_LIST)).body as unknown as { reviews: SignedRecord[] }).reviews ?? [];
+
+import { subscribeStream, type StreamSubscription } from './ws.ts';
+/** Подписаться на отзывы об участнике у индексатора: прошлые сразу, новые — по событию. Проверять — дело подписчика. */
+export function watchReviews(url: string, keys: KeyPair, indexer: Did, subject: Did, onReviews: (r: SignedRecord[]) => void, o: { onClose?: () => void; onError?: (e: Error) => void } = {}): StreamSubscription {
+  return subscribeStream(url, keys, indexer, MT_INDEXER_REVIEWS_WATCH, { subject }, {
+    onEvent: env => { if (env.type === MT_INDEXER_REVIEWS_PUSH) onReviews(((env.body as { reviews?: SignedRecord[] } | null)?.reviews ?? [])); },
+    ...(o.onClose ? { onClose: o.onClose } : {}), ...(o.onError ? { onError: o.onError } : {}),
+  });
+}
