@@ -144,3 +144,39 @@ describe('поиск операций человека по ордеру', () =>
     await expect(searchPerson(ben.gw.agent.keys, members, warrant, { chainUrl: w.chain.url })).resolves.toMatchObject({ txs: [] });
   });
 });
+
+describe('несколько юрисдикций в одной сети', () => {
+  test('гость из Таиланда платит рублями: копия — органам России (валюта) и Таиланда (его юрисдикция); каждая страна открывает только свою; без копии страны валюты сеть не примет', async () => {
+    const guest = await w.person('Somchai', 'A-700', 200_000), host = await w.person('Олег', 'A-800', 100_000);
+    const gw = guest.gw.agent.party!.wallet, hw = host.gw.agent.party!.wallet;
+    gw.jurisdiction = 'TH';
+    const paid = await gw.send(hw.address, 25_000, 'RUB');
+    expect(paid).toMatchObject({ ok: true });
+    const local = await hw.send(gw.address, 5_000, 'RUB');           // у Олега своей юрисдикции нет: копия — только России
+    expect(local).toMatchObject({ ok: true });
+
+    const [ruCourt, ruTax] = w.auditors, [thCourt, thRev] = w.auditorsTH;
+    const ru = w.auditors.map(x => ({ did: x.a.did, url: x.url })), th = w.auditorsTH.map(x => ({ did: x.a.did, url: x.url }));
+    // Таиланд по своему ордеру открывает операцию своего гражданина
+    const thW = signWarrant(thCourt!.a.keys, { to: thRev!.a.did, scope: { txs: [paid.id, local.id] }, reason: 'Thai case 5', ttlMs: 3_600_000 });
+    const thR = await disclose(thRev!.a.keys, th, thW, { chainUrl: w.chain.url });
+    expect(thR.items.map(i => [i.copy.tx, i.payload.by, i.errors.length])).toEqual([[paid.id, guest.gw.agent.did, 0]]);   // операции Олега Таиланду не открыть
+    // Россия — по своему: обе операции в рублях
+    const ruW = signWarrant(ruCourt!.a.keys, { to: ruTax!.a.did, scope: { txs: [paid.id, local.id] }, reason: 'дело № 30', ttlMs: 3_600_000 });
+    const ruR = await disclose(ruTax!.a.keys, ru, ruW, { chainUrl: w.chain.url });
+    expect(ruR.items.map(i => i.copy.tx).sort()).toEqual([paid.id, local.id].sort());
+    // ордер чужого суда органы России не исполняют
+    const foreign = signWarrant(thCourt!.a.keys, { to: thRev!.a.did, scope: { txs: [local.id] }, reason: 'Thai case 6', ttlMs: 3_600_000 });
+    expect((await disclose(thRev!.a.keys, ru, foreign, { chainUrl: w.chain.url })).items).toEqual([]);
+
+    // кошелёк «забыл» копию для страны валюты (только Таиланд) — сеть отказывает
+    const cfg = (gw as unknown as { audit: { jurisdictions: { code: string; currencies: string[] }[] } }).audit;
+    const saved = cfg.jurisdictions.map(j => j.currencies);
+    cfg.jurisdictions.forEach(j => { j.currencies = []; });
+    // вывод на открытый счёт: сумма и валюта открыты — сеть видит, чья это валюта
+    const r = await gw.withdraw(guest.gw.agent.did, 1_000, 'RUB');
+    cfg.jurisdictions.forEach((j, i) => { j.currencies = saved[i]!; });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/юрисдикции валюты: RU/);
+  });
+});

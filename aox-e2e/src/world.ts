@@ -94,6 +94,8 @@ export interface World {
   org(name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<Org>;
   /** Органы аудита: суд (выдаёт ордера), налоговая, центральный банк. Пусто — сеть без аудита. */
   auditors: { a: Auditor; url: string }[];
+  /** Органы второй юрисдикции (TH): суд и налоговая, валюта ¤THB. */
+  auditorsTH: { a: Auditor; url: string }[];
   /** Картина доверия с верификаторами (паспорта организаций, например таможни). */
   trustView(): import('../../aox-core/src/index.ts').TrustView;
   stop(): void;
@@ -124,13 +126,20 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const YEAR = 365 * 86_400_000, t0 = Date.now();
   // органы аудита юрисдикции: каждая закрытая операция несёт копию, открыть её могут два из трёх вместе, по ордеру суда
   const auditors = o.audit === false ? [] : await Promise.all([['court', 'Суд'], ['tax', 'Налоговая'], ['cbank', 'Центральный банк']].map(([k, name]) => Auditor.init(d(`audit-${k}`), { name: name! })));
-  const auditUrls: string[] = [];
+  // вторая юрисдикция в той же сети (spec 11 §Юрисдикции): её суд и налоговая, её валюта — ¤THB
+  const auditorsTH = o.audit === false ? [] : await Promise.all([['th-court', 'Thai Court'], ['th-revenue', 'Thai Revenue Department']].map(([k, name]) => Auditor.init(d(`audit-${k}`), { name: name! })));
+  const auditUrls: string[] = [], auditUrlsTH: string[] = [];
   // органы поднимаются до генезиса: их адреса — в генезисе, по ним кошельки получают ключи метки
   for (const a of auditors) { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrls.push(url(s)); }
+  for (const a of auditorsTH) { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrlsTH.push(url(s)); }
+  const member = (a: Auditor, u: string) => ({ did: a.did, name: a.node.config().name ?? 'орган', keyset: a.keys.keyset, url: u });
   const genesis: Genesis = { v: 0, chain: 'aox-e2e', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS,
-    ...(auditors.length ? { audit: { members: auditors.map((a, i) => ({ did: a.did, name: a.node.config().name ?? 'орган', keyset: a.keys.keyset, url: auditUrls[i]! })), k: 2 } } : {}) };
+    ...(auditors.length ? { audit: { jurisdictions: [
+      { code: 'RU', members: auditors.map((a, i) => member(a, auditUrls[i]!)), k: 2, currencies: [CUR] },
+      { code: 'TH', members: auditorsTH.map((a, i) => member(a, auditUrlsTH[i]!)), k: 2, currencies: ['THB'] },
+    ] } } : {}) };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: P.chain ?? 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   /** Кому доверяем справки о закрытии: сеть мира и её валидатор. */
@@ -139,6 +148,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     a.setCourts([auditors[0]!.did]);             // ордера выдаёт суд
     a.useChain(chain.url);
   }
+  for (const a of auditorsTH) { a.setCourts([auditorsTH[0]!.did]); a.useChain(chain.url); }
   const rv = await ChainClient.connect(chain.url, reserveVerifier, chain.chain);
   await rv.must('reserve.attest', { issuer: issuerKeys.did, currency: CUR, amount: 1_000_000_000_00, until: t0 + YEAR });
   rv.close();
@@ -265,7 +275,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const buyerArbiters: ArbiterChoice = { get trusted() { return buyerFeed.arbiters(); } };
 
   return {
-    dir: o.dir, auditors: auditors.map((a, i) => ({ a, url: auditUrls[i]! })), accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, trustedChains, issuer, mint, issue,
+    dir: o.dir, auditors: auditors.map((a, i) => ({ a, url: auditUrls[i]! })), auditorsTH: auditorsTH.map((a, i) => ({ a, url: auditUrlsTH[i]! })), accreditor, accreditorUrl: url(as), verifier, verifierUrl: url(vs), chain, chainNode, trustedChains, issuer, mint, issue,
     openBal: (did: Did) => chainNode.state.balances[did]?.[CUR] ?? 0,
     trustView: () => trustFeed.view, indexers, shop, shop2, carrier, agent, policy, shopData, carrierData, approveLast, arbiters: arbitersList, arbiterTariffs, shopArbiterPolicy, carrierArbiterPolicy, buyerArbiters, arbiterStake,
     insurer: { i: insurer, url: url(insS) },
