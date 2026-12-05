@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
@@ -93,6 +93,18 @@ export class Agent {
     const did = this.party.dealKey(ref).did;
     const all = this.docKeys(); if (!all[did]) { all[did] = ref; writeFileSync(this.docKeysFile(), JSON.stringify(all)); }
     return did;
+  }
+  /** Ключ владельца (одноразовый): подписать им запрос — например, поиск по пропуску. */
+  holderKeys(holder: Did): KeyPair { return this.keyFor(holder); }
+  private passesFile() { return join(this.dir, 'search-passes.json'); }
+  /** Пропуски на поиск по индексаторам (spec 03 §Подписка на поиск). */
+  searchPasses(): Record<string, SearchPass> { return existsSync(this.passesFile()) ? JSON.parse(readFileSync(this.passesFile(), 'utf8')) as Record<string, SearchPass> : {}; }
+  /** Искать у индексатора по этому пропуску (подписывать поиск его ключом). */
+  useSearchPass(p: SearchPass) { writeFileSync(this.passesFile(), JSON.stringify({ ...this.searchPasses(), [p.issuer]: p })); }
+  /** Каким ключом подписывать поиск: действующий пропуск — его ключом, иначе своим did. */
+  private searchKeys(indexer: Did): KeyPair {
+    const p = this.searchPasses()[indexer];
+    return p && Date.now() >= Date.parse(p.from) && Date.now() < Date.parse(p.until) ? this.keyFor(p.holder) : this.keys;
   }
   private keyFor(holder: string): KeyPair {
     const ref = this.docKeys()[holder];
@@ -446,7 +458,8 @@ export class Agent {
   /** Поиск у одного индексатора. Ответ проверяется целиком; подписанный ответ сохраняется как доказательство. */
   async search(indexer: Did, query: SearchQuery, schema: IndexerSchema): Promise<SearchOutcome> {
     const ix = this.indexer(indexer);
-    const res = await request(this.channel(ix.url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_SEARCH, body: query as unknown as Json }), MT_INDEXER_RESULTS);
+    const k = this.searchKeys(indexer);
+    const res = await request(this.channel(ix.url), k, createEnvelope(k, { to: indexer, type: MT_INDEXER_SEARCH, body: query as unknown as Json }), MT_INDEXER_RESULTS);
     const v = verifySearchResults(res.body, { indexer, query, schema: schema.body });
     if (!v.ok) return { indexer, query, total: 0, hits: [], errors: v.errors };
     this.saveEvidence(v.response, query);
