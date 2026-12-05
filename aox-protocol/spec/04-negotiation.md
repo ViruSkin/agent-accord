@@ -19,6 +19,9 @@
 - `quote = { v: 0, id, issuer, to, profile, request, terms, issued_at, expires_at, sig }`.
   Подпись: `"aox/quote/v0\n"` ‖ JCS(без `sig`). `to` — кому выдана: передать котировку
   другому нельзя.
+- Если в условиях есть ключ сделки `deal_key`, узел ДОЛЖЕН добавить в условия `deal_key_proof` — подпись
+  `"aox/deal-key/v1\n"` ‖ JCS(`{ deal_key, issuer }`): «этот ключ — мой», без адресата и условий. По ней сторону
+  связывают с ключом её роли, не раскрывая, кому была котировка (раздел 07 §Анонимный отзыв).
 
 ## Предложение (v0)
 `offer = { v: 0, id, author, profile, roles: { роль: did }, terms, quotes: [котировки], created_at, expires_at, sig }`.
