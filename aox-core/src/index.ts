@@ -31,3 +31,4 @@ export * from './response.ts';
 export * from './capture.ts';
 export * from './audit.ts';
 export * from './storage.ts';
+export * from './search-pass.ts';
