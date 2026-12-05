@@ -122,6 +122,8 @@
 | `aox.schemas.get` → `aox.schemas` | 03 | Схемы участника |
 | `indexer.schemas` → `indexer.schema_list` | 03 | Схемы индексатора |
 | `indexer.admission` → `indexer.admission_rules` | 03 | Правила приёма записей |
+| `indexer.pricing` → `indexer.pricing.list` | 03 | Тарифы подписки на поиск |
+| `indexer.pass` → `indexer.pass.issued` | 03 | Пропуск на поиск владельцу (подписан ключом `holder`) |
 | `indexer.register` → `indexer.receipt` | 03 | Регистрация у индексатора, подписанная квитанция |
 | `indexer.watch` (подписка) | 03 | Участник получает от индексатора события о своих записях (квитанции) |
 | `indexer.search` → `indexer.results` | 03 | Поиск, подписанный ответ |
