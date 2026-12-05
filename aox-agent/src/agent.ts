@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, sendReview, fetchReviews, computeReputation, rolesOf,
+  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -12,7 +12,7 @@ import {
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
-import { Party, ChainClient, documentHolding, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, ChainClient, documentHolding, verifyReviewPerson, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -363,7 +363,8 @@ export class Agent {
    * журнал, копия — всем подключённым индексаторам.
    */
   /** anonymous — подписать одноразовым ключом своей роли, не своим did, и не писать в свой журнал (spec 07 §Анонимный отзыв). */
-  async review(input: { agreement: string; role: string; rating: number; text: string; anonymous?: boolean }): Promise<{ record: SignedRecord; sent: Did[] }> {
+  /** person — приложить метку человека (spec 07 §Голос человека): нужен паспорт, внесённый в список сети. */
+  async review(input: { agreement: string; role: string; rating: number; text: string; anonymous?: boolean; person?: boolean }): Promise<{ record: SignedRecord; sent: Did[] }> {
     if (!this.party) throw new Error('агент не подключён к сети AOX');
     const a = this.deals.agreement(input.agreement as HashId);
     if (!a) throw new Error('нет такой сделки');
@@ -376,8 +377,10 @@ export class Agent {
     if (!mine.length) throw new Error('мы не сторона этой сделки');
     const roleKey = this.party.keyFor(input.agreement);
     const author = { role: mine[0]!, key: roleKey };
-    const record = input.anonymous ? signAnonReview({ cert, role: input.role, subject, rating: input.rating, text: input.text, link, author })
-      : await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author });
+    const person = input.person ? await this.party.wallet.personProof({ subject, agreement: input.agreement, role: input.role }) as unknown as Json : undefined;
+    const extra = person ? { person } : {};
+    const record = input.anonymous ? signAnonReview({ cert, role: input.role, subject, rating: input.rating, text: input.text, link, author, ...extra })
+      : await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author, ...extra });
     // анонимный отзыв индексатору присылает тот же одноразовый ключ: наш did индексатор не видит
     const sender = input.anonymous ? roleKey : this.keys;
     const sent: Did[] = [];
@@ -389,7 +392,16 @@ export class Agent {
   async reputation(subject: Did, trustedChains: TrustedChain[]): Promise<Reputation> {
     const all = new Map<string, SignedRecord>();
     for (const ix of this.indexers()) { try { for (const r of await fetchReviews(this.channel(ix.url), this.keys, ix.did, subject)) all.set(r.sig, r); } catch { /* */ } }
-    return computeReputation(subject, [...all.values()], { trustedChains });
+    // метки человека проверяются по сети (доказательство и список участников): один человек — один голос
+    const persons: Record<string, string> = {};
+    for (const r of all.values()) {
+      const v = verifyReview(r, trustedChains);
+      if (!v.ok || !v.body.person) continue;
+      const t = trustedChains.find(c => c.chain === v.closure.chain);
+      const p = t ? await verifyReviewPerson(v.body, t.validators) : null;
+      if (p && 'nf' in p) persons[r.sig] = p.nf;
+    }
+    return computeReputation(subject, [...all.values()], { trustedChains, persons });
   }
 
   // ---------- паспорт человека ----------
