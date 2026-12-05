@@ -7,7 +7,10 @@ import { putBlob, getBlob, recordId, subscribePossession, possessionErrors, type
 import { beaconAt } from '../../aox-chain/src/index.ts';
 import { join } from 'node:path';
 import { Storage } from '../../aox-storage/src/index.ts';
-import { startWorld, type World } from '../src/world.ts';
+import { startWorld, CUR, type World } from '../src/world.ts';
+import { Party } from '../../aox-chain/src/index.ts';
+import { StorageDesk } from '../../aox-storage/examples/contract/storage-desk.ts';
+import { hireStorage } from '../../aox-agent/examples/storage/contract.ts';
 import { startServer as nodeServe } from '../../aox-node/src/index.ts';
 
 const dir = new URL('../.test-data/storage/', import.meta.url).pathname;
@@ -101,5 +104,47 @@ describe('доказательство хранения без запроса (s
       expect(got[0]!.chunks.map(c => c.i)).not.toEqual(got[1]!.chunks.map(c => c.i));
       expect(fromBad).toEqual([]);
     } finally { badSrv.stop(true); }
+  });
+});
+
+describe('договор хранения (storage/v0, ADR 0058)', () => {
+  test('оплата за каждый срок — по доказательству к сроку; хранилище без файла денег не получает, владельцу всё возвращается', async () => {
+    const vals = w.trustedChains[0]!.validators;
+    const beacon = (at: number) => beaconAt(w.chain.url, at, { chain: w.chain.chain, validators: vals, wait: true }).then(b => b!);
+    const arbiters = w.arbiters.map(x => ({ did: x.a.did, url: x.url }));
+    const mk = async (name: string) => {
+      rmSync(dir + name, { recursive: true, force: true });
+      const s = Storage.init(dir + name, { owners: [w.agent.did] });
+      const party = await Party.open({ dir: join(dir + name, 'chain'), keys: s.keys, url: w.chain.url, chain: w.chain.chain });
+      await w.mint(party.address, 50_000); await party.wallet.waitBalance(CUR, 50_000);       // на залог
+      const desk = new StorageDesk(s, party, { chains: [w.chain.did], price_per_check: { amount: 5_000, currency: CUR }, stake: { amount: 20_000, currency: CUR }, arbiters: arbiters.map(a => a.did), arbiter_fee_max: 5_000 });
+      s.useBeacon(beacon);
+      const srv = s.serve({ port: 0, extra: desk.handlers() });
+      return { s, party, desk, srv, ref: { did: s.did, url: `http://127.0.0.1:${srv.port}` } };
+    };
+    const good = await mk('st-good'), bad = await mk('st-bad');
+    try {
+      const times = { checks_ms: [4_000, 8_000], window_ms: 4_000, review_ms: 60_000 };
+      const accepted: number[] = [];
+      let done!: () => void;
+      const allAccepted = new Promise<void>(r => { done = r; });
+      const g = await hireStorage(w.agent, good.ref, crypto.getRandomValues(new Uint8Array(50_000)), { ...times, chain: w.chain, validators: vals, maxPerCheck: 10_000, arbiters,
+        onAccepted: k => { accepted.push(k); if (accepted.length === 2) done(); } });
+      const before = good.party.wallet.balance(CUR);
+      // недобросовестное: получило файл и выбросило его
+      const b = await hireStorage(w.agent, bad.ref, crypto.getRandomValues(new Uint8Array(50_000)), { ...times, chain: w.chain, validators: vals, maxPerCheck: 10_000, arbiters });
+      rmSync(join(dir + 'st-bad', 'blobs', b.receipt.blob!.replace('sha256:', '')));
+      const badClosed = new Promise<void>(r => { const off = w.agent.party!.on(e => { if (e.escrow === b.id && w.agent.party!.deal(b.id)?.closed) { off(); r(); } }); });
+      await allAccepted;
+      expect(accepted.sort()).toEqual([0, 1]);
+      await good.party.wallet.waitBalance(CUR, before + 10_000);            // оба срока оплачены (залог тоже вернулся)
+      await badClosed;                                                      // сроки прошли без доказательств — сделка закрыта возвратом
+      // залог вернулся, оплаты нет: у хранилища ровно то, что было (сроки отменены, деньги — владельцу)
+      await bad.party.wallet.waitBalance(CUR, 50_000);
+      expect(bad.party.wallet.balance(CUR)).toBe(50_000);
+      expect(w.agent.party!.deal(b.id)!.facts.some(f => f.event.startsWith('held_'))).toBe(false);
+      expect(bad.s.proofs(b.receipt.blob!)).toEqual([]);
+      g.stop(); b.stop();
+    } finally { good.srv.stop(true); bad.srv.stop(true); good.party.close(); bad.party.close(); }
   });
 });

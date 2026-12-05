@@ -112,7 +112,6 @@ describe('3. покупка', () => {
     await buyerSees;
     const closed = closedEv(shop(), id);
     await w.agent.deals.fact(id, 'received');
-    console.error('DBG received');
     await closed;
   }, 60_000);
 
