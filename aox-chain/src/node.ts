@@ -82,6 +82,9 @@ export class ChainNode {
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private server: ReturnType<typeof Bun.serve>;
   private blocksPath: string;
+  /** Решённые блоки по порядку (для маяка: первый блок с временем не раньше T). */
+  private decidedLog: { block: Block; commit: Commit }[] = [];
+  private beaconWaiters = new Set<() => void>();
   /** Последний решённый блок и решение по нему: для доказательств листьев состояния (/proof). */
   private lastDecided: { block: Block; commit: Commit } | null = null;
   private now: () => number;
@@ -110,6 +113,7 @@ export class ChainNode {
       if (!line.trim()) continue;
       const { block, commit } = JSON.parse(line) as { block: Block; commit: Commit };
       this.lastDecided = { block, commit };
+      this.decidedLog.push({ block, commit });
       // свои блоки уже проверены при решении
       const v = verifyBlock(this.state, block, block.time, () => true);
       if (!v.ok) throw new Error(`блок ${block.height}: ${v.error}`);
@@ -214,6 +218,8 @@ export class ChainNode {
     appendFileSync(this.blocksPath, JSON.stringify({ block: b, commit: c }) + '\n');
     this.state = v.exec.state;
     this.lastDecided = { block: b, commit: c };
+    this.decidedLog.push({ block: b, commit: c });
+    for (const fn of [...this.beaconWaiters]) fn();
     this.notePool(v.exec.events);
     for (const tx of b.txs) { const id = txId(tx); this.mempool.delete(id); this.verified.delete(id); }
     for (const [id, tx] of this.mempool) if (this.state.seen[id] !== undefined || this.state.time - tx.at > this.state.params.tx_ttl_ms) this.mempool.delete(id);
@@ -394,6 +400,16 @@ export class ChainNode {
         }
         if (url.pathname === '/revocations') return Response.json(Object.fromEntries((url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100).map(t => [t, node.state.doc_revoked?.[t] ?? null])));
         if (url.pathname === '/holding') return Response.json(node.state.holdings?.[url.searchParams.get('tag') ?? ''] ?? null);
+        // маяк (spec 12 §Маяк): первый решённый блок со временем не раньше at и блок перед ним — случайность, которую
+        // никто не знал до срока; wait=1 — дождаться такого блока (по событию решения, не опросом)
+        if (url.pathname === '/beacon') {
+          const at = Number(url.searchParams.get('at'));
+          if (!Number.isSafeInteger(at)) return Response.json({ error: 'at: мс' }, { status: 400 });
+          const find = () => { const i = node.decidedLog.findIndex(x => x.block.time >= at); return i < 0 ? null : { prev: i > 0 ? node.decidedLog[i - 1]!.block : null, ...node.decidedLog[i]! }; };
+          let r = find();
+          if (!r && url.searchParams.get('wait') === '1') r = await new Promise(res => { const fn = () => { const x = find(); if (x) { node.beaconWaiters.delete(fn); res(x); } }; node.beaconWaiters.add(fn); req.signal.addEventListener('abort', () => node.beaconWaiters.delete(fn)); });
+          return r ? Response.json(r) : Response.json({ error: 'такого блока ещё нет' }, { status: 404 });
+        }
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });
       },
