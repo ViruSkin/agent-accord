@@ -1,15 +1,15 @@
 // Командная строка хранилища:
-//   bun src/cli.ts init  --data <папка> [--owners did1,did2] [--term-days 30] [--quota-mb 1024]
+//   bun src/cli.ts init  --data <папка> [--owners did1,did2] [--term-days 30] [--quota-mb 1024] [--courts did1,did2]
 //   bun src/cli.ts serve --data <папка> --port 7800 [--host 127.0.0.1]
 import { parseArgs } from 'node:util';
 import type { Did } from 'aox-core';
 import { Storage } from './storage.ts';
 
-const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, owners: { type: 'string' }, 'term-days': { type: 'string' }, 'quota-mb': { type: 'string' }, port: { type: 'string' }, host: { type: 'string' } } });
+const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, owners: { type: 'string' }, 'term-days': { type: 'string' }, 'quota-mb': { type: 'string' }, courts: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' } } });
 const dir = o.data ?? 'data/storage';
 switch (cmd) {
   case 'init': {
-    const s = Storage.init(dir, { ...(o.owners ? { owners: o.owners.split(',') as Did[] } : {}), ...(o['term-days'] ? { term_ms: Number(o['term-days']) * 86_400_000 } : {}), ...(o['quota-mb'] ? { quota_bytes: Number(o['quota-mb']) << 20 } : {}) });
+    const s = Storage.init(dir, { ...(o.owners ? { owners: o.owners.split(',') as Did[] } : {}), ...(o['term-days'] ? { term_ms: Number(o['term-days']) * 86_400_000 } : {}), ...(o['quota-mb'] ? { quota_bytes: Number(o['quota-mb']) << 20 } : {}), ...(o.courts ? { courts: o.courts.split(',') as Did[] } : {}) });
     console.log(`хранилище ${s.did}`); break;
   }
   case 'serve': {
