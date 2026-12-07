@@ -131,6 +131,7 @@
 | `indexer.reviews.watch` → `indexer.reviews.push` (подписка) | 07 | Отзывы об участнике: прошлые сразу, новые — в момент приёма |
 | `indexer.fork` → `indexer.fork.accepted` | 02 | Доказательство развилки журнала автора (кто угодно) |
 | `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | Отзыв индексатору; отзывы об участнике |
+| `indexer.remove` → `indexer.removed` | 03 | Ордер суда на удаление записей у индексатора (кто угодно) |
 | `node.quote.request` → `node.quote` | 04 | Котировка |
 | `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Предложение, согласие, полное соглашение |
 | `verifier.apply` → `verifier.application`; `verifier.watch` (подписка) | 09 | Заявка на паспорт и решение по ней |
@@ -143,8 +144,9 @@
 | `storage.put` → `storage.upload`; `storage.mirror` → `storage.mirroring` | 13 | Загрузка файла; зеркало журнала |
 | `storage.log.get` → `storage.log.records`; `storage.log.subscribe` → `storage.log.push` (подписка) | 13 | Журнал автора из зеркала |
 | `storage.sealed` → `storage.sealed.stored` | 13 | Запечатанные копии закрытых записей для адресатов |
+| `storage.remove` → `storage.removed` | 13 | Ордер суда на удаление файлов и записей зеркала (кто угодно) |
 
-Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `aox.review.claim` (закрытая, 07 §Круг доверия), `audit.disclosed`, `aox.storage`, `storage.removed` (13 §Удаление по решению суда), отклики
+Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `aox.review.claim` (закрытая, 07 §Круг доверия), `audit.disclosed`, `aox.storage`, `storage.removed` (13 §Удаление по решению суда), `indexer.removed` (03 §Удаление по решению суда), отклики
 `response.comment`, `response.reaction`, `response.check`. Сообщения `ledger.*` — прежнего симулятора сети
 (`aox-ledger`); у сети Accord — свои операции (раздел 05, `aox-chain`).
 
