@@ -14,6 +14,7 @@ import { fetchLog } from './logsync.ts';
 import { subscribeStream, type StreamSubscription } from './ws.ts';
 import { chunkRoot, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH, type PossessionProof } from './possession.ts';
 import type { SignedRecord } from './record.ts';
+import type { Warrant } from './audit.ts';
 import type { EscrowPlan, Cond } from './fulfillment.ts';
 
 /** Запись в журнале автора: где лежат его зеркала (публичная, последняя действует). */
@@ -31,6 +32,13 @@ export const MT_STORAGE_SEALED = 'storage.sealed';        // автор → хр
 export const MT_STORAGE_SEALED_STORED = 'storage.sealed.stored';
 export const MT_STORAGE_PUT = 'storage.put';              // владелец → хранилище: хочу загрузить файл { blob, size, until }
 export const MT_STORAGE_UPLOAD = 'storage.upload';        // ответ: одноразовый токен для загрузки байтов
+/** Удаление по решению суда (spec 13 §Удаление по решению суда): ордер с scope.remove → запись об исполнении. */
+export const MT_STORAGE_REMOVE = 'storage.remove';
+export const MT_STORAGE_REMOVED = 'storage.removed';
+/** Запись хранилища в его журнале: что удалено, по какому ордеру. Видна всем — сколько и по чьим ордерам удаляли. */
+export const RT_STORAGE_REMOVED = 'storage.removed';
+/** HTTP-статус удалённого по решению суда файла (RFC 7725). */
+export const REMOVED_STATUS = 451;
 export const BLOB_PATH = '/blob/';
 export const MAX_BLOB_BYTES = 64 << 20;
 
@@ -271,4 +279,16 @@ export function subscribePossession(url: string, keys: KeyPair, storage: Did, bl
     onEvent: env => { if (env.type === MT_STORAGE_POSSESSION_PUSH) onProofs(((env.body as { proofs?: PossessionProof[] } | null)?.proofs ?? [])); },
     ...(o.onClose ? { onClose: o.onClose } : {}),
   });
+}
+
+/**
+ * Передать хранилищу ордер суда на удаление (доставить может кто угодно: ордер подписан судом). Ответ — запись
+ * хранилища об исполнении в его журнале: проверяется подпись хранилища и что запись — про этот ордер.
+ */
+export async function removeByWarrant(url: string, keys: KeyPair, storage: Did, warrant: Warrant): Promise<SignedRecord> {
+  const r = await request(new HttpChannel(url), keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_REMOVE, body: { warrant } as unknown as Json }), MT_STORAGE_REMOVED);
+  const rec = (r.body as { record?: unknown } | null)?.record as SignedRecord | undefined;
+  if (!rec || !verifyRecord(rec).ok || rec.author !== storage || rec.type !== RT_STORAGE_REMOVED || (rec.body as { warrant?: { sig?: string } } | null)?.warrant?.sig !== warrant.sig)
+    throw new Error('хранилище не подтвердило удаление своей записью');
+  return rec;
 }
