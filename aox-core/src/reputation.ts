@@ -14,6 +14,9 @@ export const MT_INDEXER_REVIEW_LIST = 'indexer.review_list';
 /** Подписка на отзывы об участнике (spec 07): прошлые сразу, новые — в момент, когда индексатор их принял. */
 export const MT_INDEXER_REVIEWS_WATCH = 'indexer.reviews.watch';
 export const MT_INDEXER_REVIEWS_PUSH = 'indexer.reviews.push';
+/** Отметка для круга доверия (spec 07 §Круг доверия): «этот анонимный отзыв — мой»; закрытая запись в журнале автора. */
+export const RT_REVIEW_CLAIM = 'aox.review.claim';
+export const REVIEW_CLAIM_DOMAIN = 'aox/review-claim/v1\n';
 
 // ---------- справка о закрытии сделки в сети AOX ----------
 
@@ -147,6 +150,8 @@ export interface Reputation {
   /** Для арбитра: доля дел с решением, где не проиграл ни один исполнитель (продавец/перевозчик). 1 — всегда за исполнителя, 0 — всегда против. */
   arbiter_executor_share: number | null;
   by_role: Record<string, { deals: number; rating: number }>;
+  /** Круг доверия агента (если передан): отзывы его людей и оценка, где их голос весит weight. */
+  circle?: { reviews: number; rating: number | null; weighted_rating: number | null; weight: number };
 }
 
 /**
@@ -161,7 +166,7 @@ export interface Reputation {
  * persons — проверенные метки человека: подпись записи отзыва → метка nf (aox-chain verifyReviewPerson). По ним — голос
  * человека: сколько бы сделок ни было между своими, у одного человека о участнике один голос.
  */
-export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[]; persons?: Record<string, string> } = {}): Reputation {
+export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[]; persons?: Record<string, string>; circle?: CircleInput } = {}): Reputation {
   const subjects = new Set<Did>([subject, ...(opts.aliases ?? [])]);
   const later = (a: SignedRecord, b: SignedRecord) => a.created_at > b.created_at || (a.created_at === b.created_at && a.seq > b.seq);
   const latest = new Map<string, { rec: SignedRecord; body: ReviewBody; closure: ChainClosure }>();
@@ -206,7 +211,44 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
     disputed: share(c => c.disputed), refunded: share(c => c.refunded), ruled: share(c => c.ruled),
     arbiter_executor_share: execWins.length ? Math.round(execWins.reduce((s, x) => s + x, 0) / execWins.length * 100) / 100 : null,
     by_role,
+    ...(opts.circle ? { circle: circleOf(list.map(x => ({ rec: x.rec, rating: x.body.rating })), opts.circle) } : {}),
   };
+}
+
+// ---------- круг доверия (spec 07 §Круг доверия) ----------
+
+/**
+ * Круг доверия агента: люди, которых выбрал сам человек (members — их did). claims — отметки «анонимный отзыв мой» из
+ * их журналов: подпись отзыва → did. Именной отзыв человека из круга узнаётся по автору записи. weight — во сколько раз
+ * его голос весомее голоса незнакомого (по умолчанию 5). Протокол формулу не задаёт — это расчёт по умолчанию.
+ */
+export interface CircleInput { members: Did[]; claims?: Record<string, Did>; weight?: number }
+function circleOf(list: { rec: SignedRecord; rating: number }[], c: CircleInput): NonNullable<Reputation['circle']> {
+  const members = new Set(c.members), weight = c.weight ?? 5;
+  const inCircle = (r: SignedRecord) => members.has(r.author) || (c.claims?.[r.sig] !== undefined && members.has(c.claims[r.sig]!));
+  const mine = list.filter(x => inCircle(x.rec));
+  const round = (x: number) => Math.round(x * 100) / 100;
+  let w = 0, s = 0;
+  for (const x of list) { const k = inCircle(x.rec) ? weight : 1; w += k; s += k * x.rating; }
+  return { reviews: mine.length, rating: mine.length ? round(mine.reduce((a, x) => a + x.rating, 0) / mine.length) : null, weighted_rating: w ? round(s / w) : null, weight };
+}
+
+const claimBytes = (review: string, by: Did) => concat(utf8(REVIEW_CLAIM_DOMAIN), canonicalBytes({ review, by }));
+/** Тело отметки: подпись отзыва, о ком он и подпись одноразового ключа роли (автора отзыва), связывающая отзыв с by. */
+export interface ReviewClaimBody { review: string; subject: Did; proof: string }
+/** Отметка «этот анонимный отзыв — мой» для круга: подписывает тот же одноразовый ключ роли, что подписал отзыв. */
+export function reviewClaim(review: SignedRecord, roleKey: KeyPair, by: Did): ReviewClaimBody {
+  if (review.author !== roleKey.did) throw new Error('отзыв подписан другим ключом');
+  return { review: review.sig, subject: (review.body as { subject: Did }).subject, proof: toB64u(signBytes(roleKey, claimBytes(review.sig, by))) };
+}
+/**
+ * Проверить отметку из журнала by против самого отзыва: тот же ключ роли подписал и отзыв, и связь с by. Чужой отзыв
+ * своим не назовёшь — ключа его роли нет.
+ */
+export function verifyReviewClaim(claim: unknown, by: Did, review: SignedRecord): boolean {
+  const c = claim as Partial<ReviewClaimBody> | null;
+  if (!c || c.review !== review.sig || typeof c.proof !== 'string') return false;
+  try { return verifyBytes(review.author, fromB64u(c.proof), claimBytes(review.sig, by)); } catch { return false; }
 }
 
 // ---------- публикация и получение отзывов ----------

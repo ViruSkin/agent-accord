@@ -65,6 +65,15 @@ describe('отзывы и репутация', () => {
     expect(rep.refunded).toBeCloseTo(1 / 3);
   });
 
+  test('круг доверия: голос своего весомее, остальные считаются как прежде', () => {
+    const [p1, p2] = [generateKeyPair(), generateKeyPair()];
+    const rs = [review(buyer, deal(20), seller.did, 'seller', 1), review(p1, deal(21), seller.did, 'seller', 5, { authorRole: 'buyer' }), review(p2, deal(22), seller.did, 'seller', 5, { authorRole: 'buyer' })];
+    const rep = computeReputation(seller.did, rs, { trustedChains: trusted, circle: { members: [buyer.did] } });
+    expect(rep.rating).toBe(3.67);
+    expect(rep.circle).toEqual({ reviews: 1, rating: 1, weighted_rating: 2.14, weight: 5 });   // (5·1 + 5 + 5) / 7
+    expect(computeReputation(seller.did, rs, { trustedChains: trusted }).circle).toBeUndefined();
+  });
+
   test('арбитр: насколько его решения в пользу исполнителя', () => {
     const rs = [10, 11, 12].map((n, i) => review(i === 1 ? seller : buyer, deal(n, { disputed: true, ruled: true, forfeit: ['buyer'] }), arbiter.did, 'arbiter', 3));
     const rep = computeReputation(arbiter.did, rs, { trustedChains: trusted });
