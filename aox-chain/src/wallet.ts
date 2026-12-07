@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { MemberTree } from './members.ts';
-import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
+import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS } from './state.ts';
 import type { PlanPublic } from './state.ts';
@@ -92,16 +92,16 @@ export class Wallet {
     return signTx(signer, { chain: this.client.chain, type, body: { ...body, rl: { proof, inputs } } as unknown as Json, at });
   }
   /**
-   * Метка человека для отзыва (spec 07 §Голос человека): доказательство «мой паспорт в списке», nf — от участника,
-   * k = 0. Корень списка подтверждается доказательством листа состояния у узла сети.
+   * Метка человека для отзыва (spec 07 §Голос человека, ADR 0060): схема person — «мой паспорт в списке», nf от
+   * области участника, без номера: одна метка на паспорт. Корень списка подтверждается доказательством листа состояния.
    */
   async personProof(o: { subject: Did; agreement: string; role: string }): Promise<ReviewPerson> {
     if (!this.client || !this.anonymous) throw new Error('паспорт не внесён в список сети (enroll)');
-    const epoch = reviewEpoch(o.subject), index = this.myLeaf();
+    const scope = reviewEpoch(o.subject), index = this.myLeaf();
     const { path, root } = this.members.path(index);
-    const inputs: RateInputs = { root: hex(root), epoch, nf: hex(rateNullifier(this.secret, epoch, 0)), msg: reviewPersonMessage(o) };
-    const proof = await proveWith('ratelimit', { secret: hex(this.secret), quota: String(this.quota), k: '0', index: String(index), path: path.map(hex),
-      root: inputs.root, epoch: String(epoch), nf: inputs.nf, msg: inputs.msg }, ratePublic(inputs));
+    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: reviewPersonMessage(o) };
+    const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
+      root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
     const u = new URL('/proof', this.client.url); u.searchParams.set('key', JSON.stringify(['members']));
     const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error(`узел не дал доказательства списка: ${r.status}`);
