@@ -960,3 +960,45 @@ describe('подписка на отзывы (spec 07)', () => {
     stop();
   });
 });
+
+describe('круг доверия (spec 07 §Круг доверия, ADR 0059)', () => {
+  test('анонимный отзыв друг видит как отзыв своего круга и считает весомее; посторонний — только заглушку; чужой отзыв своим не назвать', async () => {
+    const { rmSync } = await import('node:fs');
+    const { serveParticipant, RT_REVIEW_CLAIM, verifyReviewClaim, reviewClaim } = await import('../../aox-core/src/index.ts');
+    const mk = async (name: string) => { const d = new URL(`../.test-data/commerce/${name}/`, import.meta.url).pathname; rmSync(d, { recursive: true, force: true }); const a = await Agent.init(d); for (const x of w.indexers) await a.addIndexer(x.ix.did, x.url); return a; };
+    const friend = await mk('circle-friend'), stranger = await mk('circle-stranger');
+    // журнал покупателя раздаёт его шлюз (здесь — сервер участника)
+    const srv = serveParticipant({ keys: w.agent.keys, handlers: w.agent.handlers(), log: w.agent.log, port: 0 });
+    const meUrl = `http://127.0.0.1:${srv.port}`;
+    try {
+      w.agent.addToCircle({ did: friend.did, url: 'http://127.0.0.1:1', name: 'друг' });
+      friend.addToCircle({ did: w.agent.did, url: meUrl, name: 'покупатель' });
+      const before = (await friend.reputation(w.shop.node.did, w.trustedChains)).circle!;
+      expect(before.weight).toBe(5);
+      const seen: number[] = [];
+      let hit!: () => void;
+      const counted = new Promise<void>(r => { hit = r; });
+      const stop = friend.watchReputation(w.shop.node.did, w.trustedChains, rep => { seen.push(rep.circle!.reviews); if (rep.circle!.reviews === before.reviews + 1) hit(); });
+      const r = await doBuy(q('paint-large'), 1);
+      const id = r.agreementId as HashId;
+      await w.shop.node.fact(id, 'handed_over');
+      const closed = closedEv(me(), id);
+      await w.agent.deals.fact(id, 'received');
+      await closed;
+      const anon = await w.agent.review({ agreement: id, role: 'seller', rating: 1, text: 'краска расслоилась', anonymous: true });
+      await counted;                                                          // отметка пришла по подписке на журнал — пересчёт сразу
+      stop();
+      const rep = await friend.reputation(w.shop.node.did, w.trustedChains);
+      expect(rep.circle!.reviews).toBe(before.reviews + 1);
+      expect(rep.circle!.weighted_rating!).toBeLessThanOrEqual(rep.rating!);  // плохой отзыв своего весит больше (равны, если все отзывы — от круга)
+      // у постороннего — только заглушка: отметки он не видит, отзыв для него ничей
+      const forStranger = (await stranger.readLog(w.agent.did, { url: meUrl })).records;
+      expect(forStranger.some(x => x.type === RT_REVIEW_CLAIM)).toBe(false);
+      const mine = (await friend.readLog(w.agent.did, { url: meUrl })).records.filter(x => x.type === RT_REVIEW_CLAIM).at(-1)!;
+      expect(verifyReviewClaim(mine.body, w.agent.did, anon.record)).toBe(true);
+      // назвать своим чужой отзыв нельзя: связь подписывает ключ роли из той сделки
+      expect(verifyReviewClaim(mine.body, stranger.did, anon.record)).toBe(false);
+      expect(() => reviewClaim(anon.record, stranger.keys, stranger.did)).toThrow();
+    } finally { srv.stop(true); friend.close(); stranger.close(); }
+  });
+});
