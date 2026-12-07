@@ -3,7 +3,7 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { rmSync } from 'node:fs';
-import { putBlob, getBlob, recordId, subscribePossession, possessionErrors, type PossessionProof, type HashId } from '../../aox-core/src/index.ts';
+import { putBlob, getBlob, recordId, subscribePossession, possessionErrors, signWarrant, removeByWarrant, generateKeyPair, fetchLog, HttpChannel, RT_STORAGE_REMOVED, type PossessionProof, type HashId } from '../../aox-core/src/index.ts';
 import { beaconAt } from '../../aox-chain/src/index.ts';
 import { join } from 'node:path';
 import { Storage } from '../../aox-storage/src/index.ts';
@@ -146,5 +146,44 @@ describe('договор хранения (storage/v0, ADR 0058)', () => {
       expect(bad.s.proofs(b.receipt.blob!)).toEqual([]);
       g.stop(); b.stop();
     } finally { good.srv.stop(true); bad.srv.stop(true); good.party.close(); bad.party.close(); }
+  });
+});
+
+describe('удаление по решению суда (spec 13, ADR 0061)', () => {
+  test('ордер доверенного суда: файл больше не отдаётся (451), запись журнала в зеркале — заглушкой; исполнение видно в журнале хранилища', async () => {
+    const court = generateKeyPair(), fake = generateKeyPair();
+    rmSync(dir + 'st-court', { recursive: true, force: true });
+    const s = Storage.init(dir + 'st-court', { owners: [w.shop.node.did, w.agent.did], courts: [court.did] });
+    const sv = s.serve({ port: 0 }), url = `http://127.0.0.1:${sv.port}`;
+    // магазин на связи (прошлый тест его выключал): зеркало забирает журнал у него
+    const shopSrv = nodeServe(w.shop.node, Number(new URL(w.shop.url).port), '127.0.0.1', {});
+    try {
+      const shop = w.shop.node;
+      const photo = new TextEncoder().encode('чужое фото без согласия'.repeat(200));
+      const rc = await putBlob(url, w.agent.keys, s.did, photo, new Date(Date.now() + 86_400_000));
+      await shop.useStorage(s.did, url);
+      const target = (await shop.log.list()).find(r => r.type === 'commerce.listing')!;
+      const id = recordId(target);
+      const scope = { remove: { blobs: [rc.blob!], records: [id], author: shop.did } };
+      // не суд хранилища и не этому хранилищу — не исполняется
+      await expect(removeByWarrant(url, w.agent.keys, s.did, signWarrant(fake, { to: s.did, scope, reason: 'просьба', ttlMs: 60_000 }))).rejects.toThrow(/суд/);
+      await expect(removeByWarrant(url, w.agent.keys, s.did, signWarrant(court, { to: st.did, scope, reason: 'решение', ttlMs: 60_000 }))).rejects.toThrow(/не на удаление/);
+      // ордер суда доставляет кто угодно (здесь — сам человек, чьё фото): подпись суда решает
+      const warrant = signWarrant(court, { to: s.did, scope, reason: 'решение суда: фото без согласия, карточка с ним', ttlMs: 60_000 });
+      const rec = await removeByWarrant(url, w.agent.keys, s.did, warrant);
+      expect(rec.type).toBe(RT_STORAGE_REMOVED);
+      const r = await fetch(`${url}/blob/${rc.blob}`);
+      expect(r.status).toBe(451);
+      await expect(putBlob(url, w.agent.keys, s.did, photo, new Date(Date.now() + 86_400_000))).rejects.toThrow(/суд/);
+      // зеркало: на месте записи — заглушка, цепочка сходится, содержимого нет
+      const got = await w.agent.readLog(shop.did, { url: 'http://127.0.0.1:1', mirrors: [{ did: s.did, url }] });
+      expect(got.from).toBe(s.did);
+      expect(got.head?.seq).toBe((await shop.log.head())!.seq);              // вся цепочка — из зеркала
+      expect(got.records.some(x => recordId(x) === id)).toBe(false);
+      expect(s.entries(shop.did).some(e => (e as { id?: string; redacted?: boolean }).redacted && (e as { id: string }).id === id)).toBe(true);
+      // журнал хранилища: кто угодно видит, по какому ордеру и что удалено
+      const { records } = await fetchLog(new HttpChannel(url), w.agent.keys, s.did);
+      expect(records.filter(x => x.type === RT_STORAGE_REMOVED).map(x => (x.body as { warrant: { sig: string } }).warrant.sig)).toEqual([warrant.sig]);
+    } finally { sv.stop(true); shopSrv.stop(true); }
   });
 });
