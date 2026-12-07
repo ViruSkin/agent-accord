@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
+  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -48,13 +48,16 @@ export interface PersonCredentialState {
 export type ChannelFactory = (url: string) => Channel;
 const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
+/** Человек из круга доверия: did и адрес, где читать его журнал (шлюз или зеркало). */
+export interface CircleMember { did: Did; url: string; name?: string }
+
 export class Agent {
   /** Сторона в сети AOX: закрытый кошелёк, ключи сделок, свои строки эскроу. */
   party: Party | null = null;
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures') };
+    return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures'), circle: join(dir, 'circle.json') };
   }
   /** Новый агент. Запасной секрет (следующий набор ключей) — отдельным файлом next-key.json: его СЛЕДУЕТ унести с машины. */
   static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys, { nextPath: Agent.paths(dir).next }); return Agent.open(dir); }
@@ -351,6 +354,20 @@ export class Agent {
 
   // ---------- отзывы и репутация ----------
 
+  /** Круг доверия (spec 07 §Круг доверия): люди, которых выбрал сам человек. Хранится только у агента. */
+  circle(): CircleMember[] { const p = Agent.paths(this.dir).circle; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as CircleMember[] : []; }
+  addToCircle(m: CircleMember) { writeFileSync(Agent.paths(this.dir).circle, JSON.stringify([...this.circle().filter(x => x.did !== m.did), m], null, 2) + '\n', { mode: 0o600 }); }
+  removeFromCircle(did: Did) { writeFileSync(Agent.paths(this.dir).circle, JSON.stringify(this.circle().filter(x => x.did !== did), null, 2) + '\n', { mode: 0o600 }); }
+  /** Отметки «анонимный отзыв мой» из журналов круга, проверенные против самих отзывов: подпись отзыва → did. */
+  private circleClaims(claims: { by: Did; body: unknown }[], reviews: Map<string, SignedRecord>): Record<string, Did> {
+    const out: Record<string, Did> = {};
+    for (const c of claims) { const r = reviews.get((c.body as { review?: string } | null)?.review ?? ''); if (r && verifyReviewClaim(c.body, c.by, r)) out[r.sig] = c.by; }
+    return out;
+  }
+  private static claimsOf(by: Did, subject: Did, recs: SignedRecord[]) {
+    return recs.filter(r => r.type === RT_REVIEW_CLAIM && (r.body as { subject?: unknown } | null)?.subject === subject).map(r => ({ by, body: r.body }));
+  }
+
   saveClosure(c: Closure) { writeFileSync(join(Agent.paths(this.dir).closures, `${c.agreement.replace(':', '-')}.json`), JSON.stringify(c, null, 2) + '\n'); }
   closure(agreement: string): Closure | null {
     const p = join(Agent.paths(this.dir).closures, `${agreement.replace(':', '-')}.json`);
@@ -364,7 +381,8 @@ export class Agent {
    */
   /** anonymous — подписать одноразовым ключом своей роли, не своим did, и не писать в свой журнал (spec 07 §Анонимный отзыв). */
   /** person — приложить метку человека (spec 07 §Голос человека): нужен паспорт, внесённый в список сети. */
-  async review(input: { agreement: string; role: string; rating: number; text: string; anonymous?: boolean; person?: boolean }): Promise<{ record: SignedRecord; sent: Did[] }> {
+  /** tellCircle — анонимный отзыв отметить для круга доверия закрытой записью в своём журнале (по умолчанию да). */
+  async review(input: { agreement: string; role: string; rating: number; text: string; anonymous?: boolean; person?: boolean; tellCircle?: boolean }): Promise<{ record: SignedRecord; sent: Did[] }> {
     if (!this.party) throw new Error('агент не подключён к сети AOX');
     const a = this.deals.agreement(input.agreement as HashId);
     if (!a) throw new Error('нет такой сделки');
@@ -385,6 +403,10 @@ export class Agent {
     const sender = input.anonymous ? roleKey : this.keys;
     const sent: Did[] = [];
     for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), sender, ix.did, record); sent.push(ix.did); } catch { /* индексатор не принял */ } }
+    // круг доверия узнаёт, что анонимный отзыв наш: закрытая запись только для них; остальные видят лишь заглушку
+    const circle = this.circle().map(m => m.did);
+    if (input.anonymous && input.tellCircle !== false && circle.length)
+      await this.log.append({ type: RT_REVIEW_CLAIM, body: reviewClaim(record, roleKey, this.did) as unknown as Json, visibility: { to: circle } });
     return { record, sent };
   }
 
@@ -393,8 +415,9 @@ export class Agent {
    * когда индексатор принял новый отзыв (не опросом). Вернёт функцию отписки.
    */
   watchReputation(subject: Did, trustedChains: TrustedChain[], onChange: (r: Reputation) => void): () => void {
-    const all = new Map<string, SignedRecord>(), persons: Record<string, string> = {};
+    const all = new Map<string, SignedRecord>(), persons: Record<string, string> = {}, circle = this.circle(), claims: { by: Did; body: unknown }[] = [];
     let chain = Promise.resolve(), told = false;
+    const report = () => onChange(computeReputation(subject, [...all.values()], { trustedChains, persons, ...(circle.length ? { circle: { members: circle.map(m => m.did), claims: this.circleClaims(claims, all) } } : {}) }));
     const update = (recs: SignedRecord[]) => { chain = chain.then(async () => {
       let fresh = false;
       for (const r of recs) {
@@ -404,10 +427,15 @@ export class Agent {
         if (v.ok && v.body.person) { const t = trustedChains.find(c => c.chain === v.closure.chain); const p = t ? await verifyReviewPerson(v.body, t.validators) : null; if (p && 'nf' in p) persons[r.sig] = p.nf; }
       }
       // первый снимок сообщаем всегда (даже пустой), дальше — только когда пришло новое
-      if (fresh || !told) { told = true; onChange(computeReputation(subject, [...all.values()], { trustedChains, persons })); }
+      if (fresh || !told) { told = true; report(); }
     }).catch(() => {}); };
     const subs = this.indexers().map(ix => watchReviews(ix.url, this.keys, ix.did, subject, update));
-    return () => subs.forEach(s => s.close());
+    // журналы круга — подпиской: отметка пришла — пересчёт в тот же момент
+    const logs = circle.map(m => subscribeLog(m.url, this.keys, m.did, { onRecords: recs => {
+      const got = Agent.claimsOf(m.did, subject, recs);
+      if (got.length) chain = chain.then(() => { claims.push(...got); if (told) report(); }).catch(() => {});
+    } }));
+    return () => { subs.forEach(s => s.close()); logs.forEach(s => s.close()); };
   }
 
   /** Репутация участника — считает сам агент по отзывам со всех индексаторов (дубли убираются). */
@@ -423,7 +451,10 @@ export class Agent {
       const p = t ? await verifyReviewPerson(v.body, t.validators) : null;
       if (p && 'nf' in p) persons[r.sig] = p.nf;
     }
-    return computeReputation(subject, [...all.values()], { trustedChains, persons });
+    // круг доверия: именные отзывы — по автору, анонимные — по отметкам из журналов круга (закрытые записи для нас)
+    const circle = this.circle(), claims: { by: Did; body: unknown }[] = [];
+    for (const m of circle) { try { claims.push(...Agent.claimsOf(m.did, subject, (await this.readLog(m.did, { url: m.url })).records)); } catch { /* не на связи и без зеркал */ } }
+    return computeReputation(subject, [...all.values()], { trustedChains, persons, ...(circle.length ? { circle: { members: circle.map(m => m.did), claims: this.circleClaims(claims, all) } } : {}) });
   }
 
   // ---------- паспорт человека ----------
