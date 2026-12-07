@@ -144,7 +144,7 @@
 | `storage.log.get` → `storage.log.records`; `storage.log.subscribe` → `storage.log.push` (подписка) | 13 | Журнал автора из зеркала |
 | `storage.sealed` → `storage.sealed.stored` | 13 | Запечатанные копии закрытых записей для адресатов |
 
-Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `audit.disclosed`, `aox.storage`, отклики
+Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `aox.review.claim` (закрытая, 07 §Круг доверия), `audit.disclosed`, `aox.storage`, отклики
 `response.comment`, `response.reaction`, `response.check`. Сообщения `ledger.*` — прежнего симулятора сети
 (`aox-ledger`); у сети Accord — свои операции (раздел 05, `aox-chain`).
 
