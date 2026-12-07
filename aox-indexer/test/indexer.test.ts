@@ -1,10 +1,11 @@
 import { describe, expect, test, afterAll } from 'bun:test';
-import { rmSync, readFileSync } from 'node:fs';
+import { rmSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   generateKeyPair, Log, MemoryLogStorage, createMessageServer, HttpChannel, request, createEnvelope, handleLogGet, issueCredential,
   selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, type SchemaBody, type Receipt, type KeyPair, type SignedRecord,
   reportFork, isForkProof, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED,
+  signWarrant, removeByWarrant, fetchLog, RT_INDEXER_REMOVED,
 } from 'aox-core';
 import { serveParticipant, verifySearchResults, pageOrderErrors, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
 import { Indexer, startServer } from '../src/index.ts';
@@ -203,5 +204,44 @@ describe('отзыв паспорта приходит по WebSocket', () => {
     expect(await revoked).toBe('паспорт отозван');
     expect(await found()).toBe(0);
     await expect(register(n)).rejects.toThrow(/отозван/);
+  });
+});
+
+describe('удаление по решению суда (spec 03, ADR 0062)', () => {
+  test('ордер доверенного суда: запись пропадает из поиска и больше не принимается; исполнение видно в журнале индексатора', async () => {
+    const court = generateKeyPair(), fake = generateKeyPair(), victim = generateKeyPair();
+    const cdir = dir + 'court/';
+    const cix = await Indexer.init(cdir, [schema], { accreditors: { [state.did]: url(stateSrv) }, required_claims: ['organization', 'legal_name'], courts: [court.did] });
+    const csrv = await startServer(cix, 0); servers.push(csrv);
+    const cu = url(csrv), cch = new HttpChannel(cu);
+    const n = await makeNode();
+    const bad = await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'Q', size: 9 } });
+    await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'K', size: 9 } });
+    await request(cch, n.k, createEnvelope(n.k, { to: cix.did, type: MT_INDEXER_REGISTER,
+      body: { url: url(n.srv), credential: n.credential, disclosures: selectDisclosures(n.disclosures, ['organization', 'legal_name']) } as never }), MT_INDEXER_RECEIPT);
+    const q: SearchQuery = { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 9, max: 9 }] };
+    const codes = async () => (await cix.search(q)).records.filter(r => r.author === n.k.did).map(r => (r.body as { code: string }).code).sort();
+    expect(await codes()).toEqual(['K', 'Q']);
+    const id = recordId(bad);
+    const scope = { remove: { records: [id], author: n.k.did } };
+    // не суд индексатора, не этому индексатору, без записей — не исполняется
+    await expect(removeByWarrant(cu, victim, cix.did, signWarrant(fake, { to: cix.did, scope, reason: 'просьба', ttlMs: 60_000 }), 'indexer')).rejects.toThrow(/суд/);
+    await expect(removeByWarrant(cu, victim, cix.did, signWarrant(court, { to: ix.did, scope, reason: 'решение', ttlMs: 60_000 }), 'indexer')).rejects.toThrow(/не на удаление/);
+    // ордер доставляет пострадавший: решает подпись суда
+    const warrant = signWarrant(court, { to: cix.did, scope, reason: 'решение суда: клевета в карточке', ttlMs: 60_000 });
+    const rec = await removeByWarrant(cu, victim, cix.did, warrant, 'indexer');
+    expect(rec.type).toBe(RT_INDEXER_REMOVED);
+    expect(await codes()).toEqual(['K']);
+    expect(cix.copies(n.k.did).some(c => c.id === id)).toBe(false);
+    // заново та же запись не принимается (повторная регистрация с начала журнала)
+    const p = cix.participant(n.k.did)!;
+    writeFileSync(cdir + 'participants/' + n.k.did.slice(n.k.did.lastIndexOf(':') + 1) + '.json', JSON.stringify({ ...p, head: null }));
+    const again = await request(cch, n.k, createEnvelope(n.k, { to: cix.did, type: MT_INDEXER_REGISTER,
+      body: { url: url(n.srv), credential: n.credential, disclosures: selectDisclosures(n.disclosures, ['organization', 'legal_name']) } as never }), MT_INDEXER_RECEIPT);
+    expect((again.body as unknown as Receipt).rejected.find(x => x.id === id)?.errors.join()).toMatch(/суд/);
+    expect(cix.copies(n.k.did).filter(c => c.id === id).length).toBe(0);
+    // журнал индексатора: кто угодно видит, по какому ордеру и что удалено
+    const { records } = await fetchLog(cch, victim, cix.did);
+    expect(records.filter(x => x.type === RT_INDEXER_REMOVED).map(x => (x.body as { warrant: { sig: string } }).warrant.sig)).toEqual([warrant.sig]);
   });
 });

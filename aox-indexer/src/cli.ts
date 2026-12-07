@@ -11,6 +11,7 @@ const HELP = `aox-indexer — индексатор AOX
 
   init --schema <файл.json> [--schema …] --accreditor <did>=<url> [--accreditor …]
        [--require organization|person|none] [--claims organization,legal_name] [--chain <did сети>=<did валидатора>,<did валидатора>… …]
+       [--courts <did суда>,<did суда>…]  суды, чьи ордеры на удаление исполнять
                                 создать индексатор и опубликовать схемы
   info                          did, схемы, участники
   serve [--port 7300] [--host 127.0.0.1]
@@ -23,7 +24,7 @@ const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
     data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, schema: { type: 'string', multiple: true },
-    accreditor: { type: 'string', multiple: true }, chain: { type: 'string', multiple: true }, require: { type: 'string' }, claims: { type: 'string' }, all: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    accreditor: { type: 'string', multiple: true }, chain: { type: 'string', multiple: true }, require: { type: 'string' }, claims: { type: 'string' }, courts: { type: 'string' }, all: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
@@ -36,7 +37,7 @@ try {
       const accreditors = Object.fromEntries((o.accreditor ?? []).map(a => { const i = a.indexOf('='); if (i < 0) throw new Error('--accreditor <did>=<url>'); return [a.slice(0, i), a.slice(i + 1)]; }));
       const req = o.require ?? 'organization';
       const require = req === 'none' ? null : req.includes(',') ? req.split(',') as CredentialKind[] : req as CredentialKind;
-      const ix = await Indexer.init(dir, o.schema.map(readSchema), { accreditors, chains: (o.chain ?? []).map(c => ({ chain: c.slice(0, c.indexOf('=')) as Did, validators: c.slice(c.indexOf('=') + 1).split(',') as Did[] })), require_credential: require, required_claims: o.claims ? o.claims.split(',') : require === 'organization' ? ['organization'] : [] });
+      const ix = await Indexer.init(dir, o.schema.map(readSchema), { accreditors, chains: (o.chain ?? []).map(c => ({ chain: c.slice(0, c.indexOf('=')) as Did, validators: c.slice(c.indexOf('=') + 1).split(',') as Did[] })), require_credential: require, required_claims: o.claims ? o.claims.split(',') : require === 'organization' ? ['organization'] : [], ...(o.courts ? { courts: o.courts.split(',') as Did[] } : {}) });
       console.log(`создан индексатор ${ix.did}`);
       for (const s of await ix.schemas()) console.log(`схема ${s.body.name} v${s.body.version}: ${s.id}`);
       break;

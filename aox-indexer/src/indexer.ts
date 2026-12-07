@@ -12,6 +12,7 @@ import {
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
   verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEWS_WATCH, MT_INDEXER_REVIEWS_PUSH, MT_INDEXER_REVIEW_LIST,
   asForkProof, findFork, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED, type ForkProof,
+  verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED,
 } from 'aox-core';
 
 export interface IndexerConfig {
@@ -25,6 +26,8 @@ export interface IndexerConfig {
   /** Леджеры, чьим справкам о закрытии индексатор доверяет при приёме отзывов. */
   /** Сети AOX, чьим справкам о закрытии доверяем (для отзывов): did сети и её валидаторы. */
   chains?: TrustedChain[];
+  /** Суды, чьи ордеры на удаление индексатор исполняет (spec 03 §Удаление по решению суда, ADR 0062). */
+  courts?: Did[];
 }
 
 export const DEFAULT_CONFIG: IndexerConfig = { accreditors: {}, require_credential: 'organization', required_claims: ['organization'] };
@@ -70,7 +73,8 @@ export class Indexer {
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), config: join(dir, 'config.json'),
-      participants: join(dir, 'participants'), copies: join(dir, 'copies'), reviews: join(dir, 'reviews'), forks: join(dir, 'forks') };
+      participants: join(dir, 'participants'), copies: join(dir, 'copies'), reviews: join(dir, 'reviews'), forks: join(dir, 'forks'),
+      removed: join(dir, 'removed.json') };
   }
 
   /** Создать индексатор и опубликовать его схемы. */
@@ -301,9 +305,11 @@ export class Indexer {
     const accepted: RecordId[] = [];
     const rejected: { id: RecordId; errors: string[] }[] = [];
     const fresh: StoredCopy[] = [];
+    const removed = this.removed();
     for (const r of records) {
       if (r.visibility !== 'public' || r.schema === null) continue;   // не для индексатора
       const id = recordId(r);
+      if (removed[id]) { rejected.push({ id, errors: [`удалено по решению суда: ордер ${removed[id]}`] }); continue; }
       const schema = schemas.get(r.schema as RecordId);
       if (!schema) { rejected.push({ id, errors: ['схема не этого индексатора'] }); continue; }
       const errors = validateBySchema(schema, r.type, r.body);
@@ -434,6 +440,7 @@ export class Indexer {
     const v = verifyReview(record, this.config.chains ?? []);
     if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
     if (v.review.author !== from) throw new AoxError('forbidden', 'копию отзыва присылает его автор');
+    if (this.removed()[recordId(v.review)]) throw new AoxError('forbidden', 'отзыв удалён по решению суда');
     const p = join(Indexer.paths(this.dir).reviews, `${fileOf(v.body.subject)}.jsonl`);
     if (existsSync(p) && readFileSync(p, 'utf8').includes(v.review.sig)) return { accepted: true };
     appendFileSync(p, JSON.stringify(v.review) + '\n');
@@ -444,6 +451,40 @@ export class Indexer {
   reviews(subject: Did): SignedRecord[] {
     const p = join(Indexer.paths(this.dir).reviews, `${fileOf(subject)}.jsonl`);
     return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord) : [];
+  }
+
+  // ---------- удаление по решению суда (spec 03, ADR 0062) ----------
+
+  /** Удалённые записи: id записи → id ордера. */
+  removed(): Record<RecordId, string> { const f = Indexer.paths(this.dir).removed; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+
+  /**
+   * Исполнить ордер суда: ордер подписан доверенным судом, назначен этому индексатору, не истёк, называет записи автора.
+   * Копии записей стираются и больше не принимаются: их нет ни в поиске, ни в подписках на запрос, ни среди отзывов.
+   * Исполнение — запись в своём журнале: по какому ордеру и что удалено.
+   */
+  async remove(raw: unknown): Promise<SignedRecord> {
+    const v = verifyWarrant(raw);
+    if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
+    const w = v.warrant, sc = w.scope.remove;
+    if (!(this.config.courts ?? []).includes(w.issuer)) throw new AoxError('forbidden', 'ордер выдал не суд, которому доверяет индексатор');
+    if (w.to !== this.did || !sc) throw new AoxError('forbidden', 'ордер не на удаление у этого индексатора');
+    if (!sc.records?.length || !sc.author) throw new AoxError('bad_request', 'индексатор держит только записи: нужны records и author');
+    const rm = this.removed();
+    for (const id of sc.records) rm[id as RecordId] = v.id;
+    writeFileSync(Indexer.paths(this.dir).removed, JSON.stringify(rm, null, 2) + '\n');
+    const f = this.cPath(sc.author);
+    if (existsSync(f)) { const keep = this.copies(sc.author).filter(c => !rm[c.id]); writeFileSync(f, keep.map(c => JSON.stringify(c)).join('\n') + (keep.length ? '\n' : '')); }
+    const p = this.participant(sc.author);
+    if (p?.last_record && rm[recordId(p.last_record)]) { const { last_record: _, ...rest } = p; this.saveParticipant(rest); }
+    // отзыв подписан ключом роли: автор в ордере — этот ключ
+    const rd = Indexer.paths(this.dir).reviews;
+    for (const name of readdirSync(rd).filter(n => n.endsWith('.jsonl'))) {
+      const all = readFileSync(join(rd, name), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord);
+      const keep = all.filter(r => !(r.author === sc.author && rm[recordId(r)]));
+      if (keep.length !== all.length) writeFileSync(join(rd, name), keep.map(r => JSON.stringify(r)).join('\n') + (keep.length ? '\n' : ''));
+    }
+    return this.log.append({ type: RT_INDEXER_REMOVED, body: { warrant: w, records: sc.records, author: sc.author, at: new Date().toISOString() } as unknown as Json });
   }
 
   // ---------- поиск ----------
@@ -542,6 +583,7 @@ export class Indexer {
       [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
       [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
       [MT_INDEXER_REVIEWS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews(String((env.body as { subject?: unknown } | null)?.subject) as Did) as unknown as Json } }),
+      [MT_INDEXER_REMOVE]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REMOVED, body: { record: await this.remove((env.body as { warrant?: unknown } | null)?.warrant) as unknown as Json } }),
       [MT_INDEXER_FORK]: async env => { const f = this.acceptFork(env.body); return replyTo(this.keys, env, { type: MT_INDEXER_FORK_ACCEPTED, body: { author: f.author, seq: f.seq } }); },
       [MT_INDEXER_SEARCH]: async env => { const g = this.searchGate?.(env.from); if (g) throw new AoxError('payment_required', g); return replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }); },
     };
