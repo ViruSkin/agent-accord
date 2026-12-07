@@ -13,6 +13,11 @@ export const MT_INDEXER_RECEIPT = 'indexer.receipt';
 /** Доказательство развилки журнала автора (02 §Развилка): прислать может кто угодно. */
 export const MT_INDEXER_FORK = 'indexer.fork';
 export const MT_INDEXER_FORK_ACCEPTED = 'indexer.fork.accepted';
+/** Удаление по решению суда (spec 03 §Удаление по решению суда): ордер с scope.remove → запись об исполнении. */
+export const MT_INDEXER_REMOVE = 'indexer.remove';
+export const MT_INDEXER_REMOVED = 'indexer.removed';
+/** Запись в журнале индексатора: по какому ордеру какие записи автора больше не выдаются. */
+export const RT_INDEXER_REMOVED = 'indexer.removed';
 
 export const RECEIPT_SIG_DOMAIN = 'aox/receipt/v0\n';
 

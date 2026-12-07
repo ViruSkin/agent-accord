@@ -15,6 +15,7 @@ import { subscribeStream, type StreamSubscription } from './ws.ts';
 import { chunkRoot, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH, type PossessionProof } from './possession.ts';
 import type { SignedRecord } from './record.ts';
 import type { Warrant } from './audit.ts';
+import { MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED } from './indexing.ts';
 import type { EscrowPlan, Cond } from './fulfillment.ts';
 
 /** Запись в журнале автора: где лежат его зеркала (публичная, последняя действует). */
@@ -281,14 +282,20 @@ export function subscribePossession(url: string, keys: KeyPair, storage: Did, bl
   });
 }
 
+const REMOVE_MT = {
+  storage: { ask: MT_STORAGE_REMOVE, reply: MT_STORAGE_REMOVED, record: RT_STORAGE_REMOVED, who: 'хранилище не подтвердило' },
+  indexer: { ask: MT_INDEXER_REMOVE, reply: MT_INDEXER_REMOVED, record: RT_INDEXER_REMOVED, who: 'индексатор не подтвердил' },
+} as const;
+
 /**
- * Передать хранилищу ордер суда на удаление (доставить может кто угодно: ордер подписан судом). Ответ — запись
- * хранилища об исполнении в его журнале: проверяется подпись хранилища и что запись — про этот ордер.
+ * Передать ордер суда на удаление хранилищу или индексатору (доставить может кто угодно: ордер подписан судом). Ответ —
+ * запись адресата об исполнении в его журнале: проверяется подпись адресата и что запись — про этот ордер.
  */
-export async function removeByWarrant(url: string, keys: KeyPair, storage: Did, warrant: Warrant): Promise<SignedRecord> {
-  const r = await request(new HttpChannel(url), keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_REMOVE, body: { warrant } as unknown as Json }), MT_STORAGE_REMOVED);
+export async function removeByWarrant(url: string, keys: KeyPair, to: Did, warrant: Warrant, role: 'storage' | 'indexer' = 'storage'): Promise<SignedRecord> {
+  const m = REMOVE_MT[role];
+  const r = await request(new HttpChannel(url), keys, createEnvelope(keys, { to, type: m.ask, body: { warrant } as unknown as Json }), m.reply);
   const rec = (r.body as { record?: unknown } | null)?.record as SignedRecord | undefined;
-  if (!rec || !verifyRecord(rec).ok || rec.author !== storage || rec.type !== RT_STORAGE_REMOVED || (rec.body as { warrant?: { sig?: string } } | null)?.warrant?.sig !== warrant.sig)
-    throw new Error('хранилище не подтвердило удаление своей записью');
+  if (!rec || !verifyRecord(rec).ok || rec.author !== to || rec.type !== m.record || (rec.body as { warrant?: { sig?: string } } | null)?.warrant?.sig !== warrant.sig)
+    throw new Error(`${m.who} удаление своей записью`);
   return rec;
 }
