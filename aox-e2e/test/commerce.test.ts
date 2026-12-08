@@ -7,6 +7,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RT, proximityPair, meetingFromQr, unseal, verifyAgreement, generateKeyPair, tariffFee, openDispute, sendEvidence, HttpChannel, createOffer, type HashId, type Did, type Json, type Envelope } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
+import { ChainClient, sendFact } from '../../aox-chain/src/index.ts';
+import { watchStaffTasks, requestMeeting, type StaffTask } from '../../aox-core/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy, fundPurchase, disputeDeposit } from '../../aox-agent/examples/commerce/buy.ts';
 import { openPart } from '../../aox-node/examples/commerce.ts';
@@ -1005,4 +1007,52 @@ describe('круг доверия (spec 07 §Круг доверия, ADR 0059)'
       expect(() => reviewClaim(anon.record, stranger.keys, stranger.did)).toThrow();
     } finally { srv.stop(true); friend.close(); stranger.close(); }
   });
+});
+
+describe('сотрудник организации (spec 01 §Сотрудники организации, ADR 0063)', () => {
+  test('курьер получает ключ роли одной сделки: встреча и «доставлено» с его устройства; по закрытию ключ снят', async () => {
+    const courier = generateKeyPair(), stranger = generateKeyPair();
+    const node = w.carrier.node;
+    node.addStaff(courier.did, 'курьер смены');
+    // чужое устройство поручений не получает
+    const bad = watchStaffTasks(w.carrier.url, stranger, node.did);
+    await expect(bad.ready).rejects.toThrow(/не наш сотрудник/);
+    const r = await doBuy(q('paint-large'), 1);
+    const id = r.agreementId as HashId;
+    let onAssign!: (t: StaffTask) => void, onRelease!: (e: string) => void;
+    const got = new Promise<StaffTask>(res => { onAssign = t => { if (t.escrow === id) res(t); }; });
+    const released = new Promise<string>(res => { onRelease = res; });
+    const phoneOfCourier = watchStaffTasks(w.carrier.url, courier, node.did, { onAssign: t => onAssign(t), onRelease: e => onRelease(e) });
+    await phoneOfCourier.ready;
+    await w.shop.node.fact(id, 'handed_over');
+    await node.assign(id, courier.did, { task: { note: 'подъезд 2' } });
+    const t = await got;
+    expect(t.role).toBe('carrier');
+    expect(t.key.did).not.toBe(node.did);                                  // ключ сделки, не ключ организации
+    expect(t.task).toEqual({ note: 'подъезд 2' });
+    // второе устройство того же сотрудника (или переподключение) сразу получает действующие поручения
+    const again = watchStaffTasks(w.carrier.url, courier, node.did);
+    await again.ready;
+    expect(again.task(id)?.key.did).toBe(t.key.did);
+    again.close();
+    const dev = [phoneOfCourier];
+    // у двери: устройство курьера вызывает телефон покупателя, затем подаёт факт в сеть своим подключением
+    const [door, phone] = proximityPair();
+    const [{ token }] = await Promise.all([
+      requestMeeting(door, { key: t.key, role: t.role, with: 'buyer', escrow: id, peerKey: t.peers.buyer! }),
+      w.agent.answerMeeting(phone, x => x.escrow === id),
+    ]);
+    const closed = closedEv(carrier(), id);
+    const client = await ChainClient.connect(w.chain.url, courier, w.chain.chain);
+    try {
+      const res = await sendFact(client, t.key, { escrow: id, role: t.role, event: 'delivered', data: { cosign: token as unknown as Json } });
+      expect(res.ok).toBe(true);
+    } finally { client.close(); }
+    await closed;                                                           // покупатель молчит — выплата по сроку
+    expect(await released).toBe(id);                                        // сделка закрыта — поручение снято
+    expect(dev[0]!.task(id)).toBeUndefined();
+    expect(node.duties()[id]).toBeUndefined();
+    node.removeStaff(courier.did);
+    for (const s of dev) s.close();
+  }, 90_000);
 });
