@@ -16,6 +16,11 @@ export const MT_INDEXER_REVIEWS_WATCH = 'indexer.reviews.watch';
 export const MT_INDEXER_REVIEWS_PUSH = 'indexer.reviews.push';
 /** Отметка для круга доверия (spec 07 §Круг доверия): «этот анонимный отзыв — мой»; закрытая запись в журнале автора. */
 export const RT_REVIEW_CLAIM = 'aox.review.claim';
+/**
+ * Скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064): автор доказывает билет в дереве того, о ком отзыв, не называя
+ * сделку. Подписан одноразовым ключом; проверка доказательства — в aox-chain (verifyHiddenReview).
+ */
+export const RT_REVIEW_HIDDEN = 'aox.review.hidden';
 export const REVIEW_CLAIM_DOMAIN = 'aox/review-claim/v1\n';
 
 // ---------- справка о закрытии сделки в сети AOX ----------
@@ -88,7 +93,7 @@ export const REVIEW_AUTHOR_DOMAIN = 'aox/review-author/v1\n';
 const authorBytes = (o: { agreement: string; author: Did; subject: Did; role: string }) => concat(utf8(REVIEW_AUTHOR_DOMAIN), canonicalBytes({ agreement: o.agreement, author: o.author, subject: o.subject, role: o.role }));
 
 /** Ключ роли из связи: котировка (deal_key) или предложение (payment.keys[роль]). null — связь не годится. */
-function linkedKey(link: unknown, subject: Did, role: string, agreement: string): Did | null {
+export function linkedRoleKey(link: unknown, subject: Did, role: string, agreement: string): Did | null {
   const l = link as Record<string, unknown> | null;
   if (!l || typeof l !== 'object') return null;
   // привязка ключа сделки (анонимный отзыв): без адресата котировки
@@ -122,7 +127,7 @@ export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: tr
   if (!c.ok) return c;
   const cl = c.closure;
   if (cl.agreement !== b.agreement) return { ok: false, errors: ['справка о другой сделке'] };
-  const key = linkedKey(b.link, b.subject, b.role, b.agreement);
+  const key = linkedRoleKey(b.link, b.subject, b.role, b.agreement);
   if (!key || cl.keys[b.role] !== key) return { ok: false, errors: ['в этой сделке он был не в этой роли'] };
   if (rec.author === b.subject) return { ok: false, errors: ['отзыв о себе'] };
   const ak = cl.keys[b.author_proof.role];
@@ -152,6 +157,8 @@ export interface Reputation {
   by_role: Record<string, { deals: number; rating: number }>;
   /** Круг доверия агента (если передан): отзывы его людей и оценка, где их голос весит weight. */
   circle?: { reviews: number; rating: number | null; weighted_rating: number | null; weight: number };
+  /** Скрытые отзывы (если агент передал проверенные): один билет — один голос, действует последний. Сделка не названа. */
+  hidden?: { reviews: number; rating: number | null };
 }
 
 /**
@@ -166,7 +173,7 @@ export interface Reputation {
  * persons — проверенные метки человека: подпись записи отзыва → метка nf (aox-chain verifyReviewPerson). По ним — голос
  * человека: сколько бы сделок ни было между своими, у одного человека о участнике один голос.
  */
-export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[]; persons?: Record<string, string>; circle?: CircleInput } = {}): Reputation {
+export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[]; persons?: Record<string, string>; circle?: CircleInput; hidden?: Record<string, string> } = {}): Reputation {
   const subjects = new Set<Did>([subject, ...(opts.aliases ?? [])]);
   const later = (a: SignedRecord, b: SignedRecord) => a.created_at > b.created_at || (a.created_at === b.created_at && a.seq > b.seq);
   const latest = new Map<string, { rec: SignedRecord; body: ReviewBody; closure: ChainClosure }>();
@@ -212,7 +219,23 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
     arbiter_executor_share: execWins.length ? Math.round(execWins.reduce((s, x) => s + x, 0) / execWins.length * 100) / 100 : null,
     by_role,
     ...(opts.circle ? { circle: circleOf(list.map(x => ({ rec: x.rec, rating: x.body.rating })), opts.circle) } : {}),
+    ...(opts.hidden ? { hidden: hiddenOf(reviews, subjects, opts.hidden, later) } : {}),
   };
+}
+
+/** Скрытые отзывы: проверенные (подпись → метка билета nf), о данном участнике; по метке действует последний. */
+function hiddenOf(reviews: unknown[], subjects: Set<Did>, nfs: Record<string, string>, later: (a: SignedRecord, b: SignedRecord) => boolean): { reviews: number; rating: number | null } {
+  const byNf = new Map<string, SignedRecord>();
+  for (const r of reviews) {
+    const rec = r as SignedRecord;
+    if (!rec || rec.type !== RT_REVIEW_HIDDEN || !nfs[rec.sig] || !verifyRecord(rec).ok) continue;
+    const b = rec.body as { subject?: unknown; rating?: unknown };
+    if (!subjects.has(b.subject as Did) || !Number.isSafeInteger(b.rating)) continue;
+    const prev = byNf.get(nfs[rec.sig]!);
+    if (!prev || later(rec, prev)) byNf.set(nfs[rec.sig]!, rec);
+  }
+  const rs = [...byNf.values()].map(x => (x.body as { rating: number }).rating);
+  return { reviews: rs.length, rating: rs.length ? Math.round(rs.reduce((s, x) => s + x, 0) / rs.length * 100) / 100 : null };
 }
 
 // ---------- круг доверия (spec 07 §Круг доверия) ----------
