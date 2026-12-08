@@ -1,5 +1,5 @@
-// Подписка на поиск (spec 03 §Подписка на поиск, ADR 0055): индексатор публикует тарифы, агент платит за период через
-// эскроу сети, получает пропуск на одноразовый ключ и ищет этим ключом; выдача та же, что без подписки.
+// Подписка на поиск (spec 03 §Подписка на поиск, ADR 0055, 0066): индексатор публикует тарифы, агент платит за период через
+// эскроу сети из одноразового кошелька, получает пропуск на одноразовый ключ и ищет этим ключом; выдача та же, что без подписки.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,8 +49,16 @@ describe('подписка на поиск', () => {
   test('оплата через эскроу: пропуск на одноразовый ключ, поиск подписан им, выдача та же; поиски по пропуску считаются', async () => {
     const before = (await search().catch(() => null));
     expect(before).toBeNull();
-    const { pass } = await buySearchPass(w.agent, { did: paid.ix.did, url: paid.url }, 'month', { chain: w.chain, maxPrice: 10_000 });
+    const bal = w.agent.party!.wallet.balance(CUR);
+    const { id, pass } = await buySearchPass(w.agent, { did: paid.ix.did, url: paid.url }, 'month', { chain: w.chain, maxPrice: 10_000 });
     expect(pass.holder).not.toBe(w.agent.did);
+    // оплата не связана с человеком (ADR 0066): в сделке, в строке эскроу и в адресе оплаты — только одноразовая личность
+    const seen = JSON.stringify({ deal: paid.desk.deals.deal(id), lines: paid.party.deal(id)?.lines });
+    expect(seen).toContain(pass.holder);
+    expect(seen).not.toContain(w.agent.did);
+    expect(seen).not.toContain(w.agent.payTo().owner);
+    expect(paid.party.deal(id)!.lines.find(l => l?.opening)!.opening!.payer.did).toBe(pass.holder);
+    expect(w.agent.party!.wallet.balance(CUR)).toBe(bal - 9_900);
     expect(pass.searches).toBe(3);
     await paid.party.wallet.waitBalance(CUR, 9_900);                      // выдал пропуск — выплата индексатору
     const a = await search(), b = await search(), c = await search();
