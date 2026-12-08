@@ -50,6 +50,7 @@
 | `passport.bind` / `passport.revoke` | владелец / верификатор | привязать паспорт / отозвать |
 | `reserve.attest` | верификатор | резерв эмитента: сумма, срок |
 | `issue`, `redeem.paid`, `clearing.settle` | эмитент | выпуск, выплата по гашению, клиринг |
+| `issuer.succession` / `issuer.assume` | аккредитор сети / правопреемник | позиция ушедшего эмитента с резервом — правопреемнику (ADR 0068) |
 | `redeem`, `transfer` | любой | гашение у эмитента, перевод |
 | `escrow.open`, `escrow.fact`, `escrow.deposit` | стороны соглашения | эскроу (spec 05) |
 | `stake.lock`, `stake.resolve` | владелец / получатель | депозит-гарантия |

@@ -333,7 +333,7 @@ export class ChainNode {
       const mine = exec.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
       if (!mine.length) continue;
       // счёт заново — если двигались деньги или депозиты-гарантии, где мы сторона или получатель
-      const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption');
+      const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption' || e.kind === 'succession');
       try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
     }
   }
@@ -344,7 +344,7 @@ export class ChainNode {
       if (r.height <= since) continue;
       const mine = r.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
       if (!mine.length) continue;
-      const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption');
+      const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption' || e.kind === 'succession');
       try { sock.send(JSON.stringify({ t: 'events', height: r.height, time: r.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
     }
   }

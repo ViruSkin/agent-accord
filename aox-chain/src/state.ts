@@ -166,6 +166,11 @@ export interface State {
   ticket_leaves?: Record<string, Record<string, string>>;
   ticket_roots?: Record<string, Record<string, number>>;
   ticketed?: Record<string, number>;
+  /**
+   * Передача позиции эмитента правопреемнику (spec 12 §Деньги эмитентов, ADR 0068): решение аккредитора сети,
+   * исполняется согласием правопреемника. id операции решения → решение.
+   */
+  successions?: Record<string, { issuer: Did; successor: Did; currency: string; amount: number; by: Did; at: number; done_at: number | null }>;
   /** Паспорта, внесённые в список (один паспорт — один лист): номер листа и срок паспорта. */
   enrolled: Record<string, { index: number; expires: number }>;
   /** Метки операций по минутам: повтор — превышение лимита. */
@@ -188,6 +193,7 @@ export type ChainEvent =
   | { kind: 'account'; to: Did[] }
   | { kind: 'escrow'; id: HashId; change: EscrowChange; to: Did[] }
   | { kind: 'redemption'; id: string; state: 'pending' | 'paid'; to: Did[] }
+  | { kind: 'succession'; id: string; state: 'proposed' | 'done'; to: Did[] }
   | { kind: 'stake'; id: string; state: Stake['state']; to: Did[] }
   /** Новые закрытые записи и метки траты — всем подписчикам: кошелёк сам узнаёт свои записи. */
   /** События закрытых сделок — всем подписчикам: в них только одноразовые ключи и хеши, без сумм и людей. */
@@ -564,6 +570,36 @@ export class Machine {
         if (!me || me.position + amount > 0) fail('conflict', 'у получателя нет такого требования');
         if (!other || other.position - amount < 0) fail('conflict', 'у плательщика нет такой позиции');
         me!.position += amount; other!.position -= amount;
+        return;
+      }
+      case 'issuer.succession': {
+        // Аккредитор сети решает: обязательства эмитента (часть позиции) переходят к правопреемнику вместе с резервом.
+        if (!this.s.accreditors.includes(from)) fail('forbidden', 'правопреемника назначает аккредитор сети');
+        const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!isDid(b.issuer) || !isDid(b.successor) || b.issuer === b.successor) fail('bad_request', '{ issuer, successor, currency, amount }: два разных эмитента');
+        if (!hasRole(this.s, b.successor as string, 'issuer', this.time)) fail('bad_request', 'successor: аккредитованный эмитент');
+        const p = this.s.issuers[c]?.[b.issuer as string];
+        if (!p || p.position < amount) fail('conflict', 'у эмитента нет такой позиции');
+        (this.s.successions ??= {})[id] = { issuer: b.issuer as Did, successor: b.successor as Did, currency: c, amount, by: from, at: this.time, done_at: null };
+        this.emit({ kind: 'succession', id, state: 'proposed', to: [b.issuer as Did, b.successor as Did] });
+        return;
+      }
+      case 'issuer.assume': {
+        // Правопреемник принял резерв вне сети и подтверждает: позиция переходит к нему, если его резерв её покрывает.
+        const x = typeof b.id === 'string' ? this.s.successions?.[b.id] : undefined;
+        if (!x) fail('not_found', 'нет такого решения о правопреемнике');
+        if (x!.successor !== from) fail('forbidden', 'принимает назначенный правопреемник');
+        if (x!.done_at !== null) fail('conflict', 'уже принято');
+        if (!hasRole(this.s, from, 'issuer', this.time)) fail('forbidden', 'правопреемник — аккредитованный эмитент');
+        const c = x!.currency, old = this.s.issuers[c]?.[x!.issuer], r = this.s.reserves[c]?.[from];
+        if (!old || old.position < x!.amount) fail('conflict', 'у эмитента уже нет такой позиции');
+        const me = this.s.issuers[c]?.[from] ?? { position: 0, issued: 0, redeemed: 0 };
+        if (!r || r.until <= this.time) fail('no_reserve', 'нет действующего подтверждения резерва');
+        if (me.position + x!.amount > r!.amount) fail('over_reserve', `резерв не покрывает позицию: позиция ${me.position} + ${x!.amount}, резерв ${r!.amount}`);
+        old!.position -= x!.amount;
+        (this.s.issuers[c] ??= {})[from] = { ...me, position: me.position + x!.amount };
+        x!.done_at = this.time;
+        this.emit({ kind: 'succession', id: b.id as string, state: 'done', to: [x!.issuer, from] });
         return;
       }
       // ----- переводы -----

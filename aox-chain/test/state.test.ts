@@ -56,6 +56,33 @@ describe('эмитенты и резерв', () => {
   });
 });
 
+describe('правопреемник эмитента (ADR 0068)', () => {
+  test('аккредитор назначает, правопреемник принимает в пределах своего резерва; сумма позиций не меняется', () => {
+    const sum = () => Object.values(s.issuers.THB!).reduce((t, p) => t + p.position, 0);
+    const before = sum(), posB = s.issuers.THB![W.issuerB.did]!.position, posA = s.issuers.THB![W.issuerA.did]!.position;
+    expect(posB).toBeGreaterThan(0);
+    // эмитента B лишили аккредитации: выпуск и гашение у него — нет, его деньги в обращении остаются
+    expect(run(W.accreditor, 'unaccredit', { subject: W.issuerB.did }).ok).toBe(true);
+    expect(run(W.issuerB, 'issue', { to: bob.did, currency: 'THB', amount: 1 }).code).toBe('forbidden');
+    expect(s.issuers.THB![W.issuerB.did]!.position).toBe(posB);
+    expect(run(W.issuerA, 'issuer.succession', { issuer: W.issuerB.did, successor: W.issuerA.did, currency: 'THB', amount: posB }).code).toBe('forbidden');
+    expect(run(W.accreditor, 'issuer.succession', { issuer: W.issuerB.did, successor: W.issuerA.did, currency: 'THB', amount: posB + 1 }).code).toBe('conflict');
+    const r = run(W.accreditor, 'issuer.succession', { issuer: W.issuerB.did, successor: W.issuerA.did, currency: 'THB', amount: posB });
+    expect(r.ok).toBe(true);
+    const id = Object.keys(s.successions!)[0]!;
+    expect(run(W.issuerB, 'issuer.assume', { id }).code).toBe('forbidden');
+    // резерв A не покрывает позицию с чужой — сначала верификатор подтверждает принятый резерв
+    expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: posA + posB - 1, until: now + 1e9 }).ok).toBe(true);
+    expect(run(W.issuerA, 'issuer.assume', { id }).code).toBe('over_reserve');
+    expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: posA + posB, until: now + 1e9 }).ok).toBe(true);
+    expect(run(W.issuerA, 'issuer.assume', { id }).ok).toBe(true);
+    expect(run(W.issuerA, 'issuer.assume', { id }).code).toBe('conflict');
+    expect(s.issuers.THB![W.issuerB.did]!.position).toBe(0);
+    expect(s.issuers.THB![W.issuerA.did]!.position).toBe(posA + posB);
+    expect(sum()).toBe(before);
+  });
+});
+
 describe('лимит операций — по паспорту', () => {
   test('без паспорта — минимальный, с паспортом человека — 10 подряд и 10 в минуту', () => {
     run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 10_000_00 });

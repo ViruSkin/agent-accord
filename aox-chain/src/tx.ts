@@ -9,6 +9,7 @@ export type TxType =
   | 'passport.bind' | 'passport.revoke' | 'passport.enroll'               // владелец привязывает паспорт; верификатор отзывает
   | 'reserve.attest'                                  // верификатор подтверждает резерв эмитента
   | 'issue' | 'redeem' | 'redeem.paid' | 'clearing.settle'
+  | 'issuer.succession' | 'issuer.assume'             // аккредитор назначает правопреемника эмитента; тот принимает (ADR 0068)
   | 'transfer'
   | 'document.use'                                    // погашение документа у владельца по метке (ADR 0014)
   | 'document.register' | 'document.transfer'         // передаваемый документ: выдача и передача (ADR 0016)
