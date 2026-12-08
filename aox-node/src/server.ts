@@ -7,7 +7,7 @@ import type { DealBehavior } from './deals.ts';
  * Если узел подключён к сети AOX (node.connectChain), события его сделок приходят в behavior.escrow сразу.
  */
 export function startServer(node: Node, port: number, hostname = '127.0.0.1', opts: { behavior?: DealBehavior; extra?: Record<string, MessageHandler>; streams?: Record<string, StreamHandler> } = {}) {
-  const srv = serveParticipant({ keys: node.keys, handlers: { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }, ...(opts.streams ? { streams: opts.streams } : {}), info: { role: 'node', name: node.config().name ?? 'Узел AOX' }, log: node.log, logFile: Node.paths(node.dir).log, port, hostname });
+  const srv = serveParticipant({ keys: node.keys, handlers: { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }, streams: { ...node.streams(), ...(opts.streams ?? {}) }, info: { role: 'node', name: node.config().name ?? 'Узел AOX' }, log: node.log, logFile: Node.paths(node.dir).log, port, hostname });
   const off = opts.behavior?.escrow ? node.onEscrow(u => { void opts.behavior!.escrow!(u); }) : () => {};
   // после перезапуска узла — снова представиться индексаторам, они переподпишутся на журнал
   void node.reconnectIndexers();

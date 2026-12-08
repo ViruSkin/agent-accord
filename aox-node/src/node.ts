@@ -10,6 +10,7 @@ import {
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
   type Credential, type Disclosure, type Channel, type Visibility, type UnsignedDocument, holdingTag,
   MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AoxError,
+  MT_STAFF_WATCH, MT_STAFF_ASSIGN, MT_STAFF_RELEASE, staffAssignment, type StreamHandler,
 } from 'aox-core';
 
 import { Party, documentUseState, documentUseBody, documentHolding, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
@@ -24,7 +25,14 @@ export interface NodeConfig {
   /** Сеть AOX: узел сети и имя сети. */ chain?: { url: string; chain: string };
   /** Какие утверждения паспорта узел показывает любому, кто спросит (агенту без индексатора). По умолчанию — organization, legal_name. */
   present_claims?: string[];
+  /** Сотрудники: их устройства получают ключи ролей порученных сделок (spec 01 §Сотрудники организации, ADR 0063). */
+  staff?: StaffMember[];
 }
+
+/** Сотрудник организации — did его устройства; имя — для самой организации, наружу не уходит. */
+export interface StaffMember { did: Did; name?: string }
+/** Кому поручена сделка: сотрудник, роль, когда, что сделать (задание — для устройства сотрудника). */
+export interface StaffDuty { staff: Did; role: string; at: string; task?: Json }
 
 export const DEFAULT_PRESENT_CLAIMS = ['organization', 'legal_name'];
 
@@ -53,7 +61,7 @@ export class Node {
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), config: join(dir, 'config.json'),
-      credential: join(dir, 'credential.json'), indexers: join(dir, 'indexers') };
+      credential: join(dir, 'credential.json'), indexers: join(dir, 'indexers'), duties: join(dir, 'staff-duties.json') };
   }
 
   static async init(dir: string, config: Partial<NodeConfig> = {}): Promise<Node> {
@@ -279,6 +287,7 @@ export class Node {
     this.party = p;
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
+      if (e.kind === 'closed') this.release(e.escrow);
       for (const fn of this.escrowListeners) { try { fn(e); } catch { /* */ } }
     });
     return p;
@@ -364,6 +373,79 @@ export class Node {
     const r = role ?? (my.length === 1 ? my[0]! : undefined);
     if (!r || !my.includes(r)) throw new Error(`укажите роль: ${my.join(', ')}`);
     return this.chain().fact(agreementId, r, event, data, amounts);
+  }
+
+  // ---------- сотрудники (spec 01 §Сотрудники организации, ADR 0063) ----------
+
+  staff(): StaffMember[] { return this.config().staff ?? []; }
+  addStaff(did: Did, name?: string): void {
+    if (this.staff().some(s => s.did === did)) return;
+    this.setConfig({ staff: [...this.staff(), { did, ...(name ? { name } : {}) }] });
+  }
+  /** Исключить сотрудника: все его поручения сняты, поток закрыт. Выданные ключи открытых сделок остаются у устройства —
+   *  поэтому узел видит каждый факт своих сделок в сети сразу и может открыть спор. */
+  removeStaff(did: Did): void {
+    for (const [escrow, d] of Object.entries(this.duties())) if (d.staff === did) this.release(escrow);
+    this.setConfig({ staff: this.staff().filter(s => s.did !== did) });
+    for (const s of this.staffSinks.get(did) ?? []) s('aox.error', { code: 'forbidden', message: 'сотрудник исключён' });
+    this.staffSinks.delete(did);
+  }
+  /** Поручения: id сделки → кому. */
+  duties(): Record<string, StaffDuty> { const f = Node.paths(this.dir).duties; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+  private saveDuties(d: Record<string, StaffDuty>) { writeFileSync(Node.paths(this.dir).duties, JSON.stringify(d, null, 2) + '\n', { mode: 0o600 }); }
+  private staffSinks = new Map<Did, Set<(type: string, body: Json) => void>>();
+
+  private async assignmentOf(escrow: string, d: StaffDuty) {
+    const deal = this.deals().deal(escrow as HashId)!;
+    const peers = ((deal.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+    return staffAssignment(d.staff, { escrow, role: d.role, seed: this.chain().dealSeed(escrow), peers, ...(d.task !== undefined ? { task: d.task } : {}) });
+  }
+
+  /**
+   * Поручить сделку сотруднику: его устройство сразу получает ключ нашей роли в этой сделке (запечатан для него) и
+   * подписывает им встречу и факты. Ключа организации у сотрудника нет; ключ сделки годится только для неё и
+   * снимается по её закрытию. Передать другому — снять с прежнего (выданный ключ у прежнего остаётся до закрытия).
+   */
+  async assign(agreementId: HashId, staff: Did, o: { role?: string; task?: Json } = {}): Promise<void> {
+    if (!this.staff().some(s => s.did === staff)) throw new Error('это не наш сотрудник');
+    const d = this.deals().deal(agreementId);
+    if (!d || d.status !== 'concluded') throw new Error('нет заключённого соглашения с таким id');
+    if (this.chain().deal(agreementId)?.closed) throw new Error('сделка закрыта');
+    const my = rolesOf(d.agreement.offer, this.did);
+    const role = o.role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!role || !my.includes(role)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    const all = this.duties(), prev = all[agreementId];
+    if (prev && prev.staff !== staff) this.release(agreementId);
+    const duty: StaffDuty = { staff, role, at: new Date().toISOString(), ...(o.task !== undefined ? { task: o.task } : {}) };
+    this.saveDuties({ ...this.duties(), [agreementId]: duty });
+    const a = await this.assignmentOf(agreementId, duty);
+    for (const s of this.staffSinks.get(staff) ?? []) s(MT_STAFF_ASSIGN, { tasks: [a] } as unknown as Json);
+  }
+
+  /** Снять поручение (сделка закрыта или передана): устройство сотрудника стирает ключ. */
+  release(escrow: string): void {
+    const all = this.duties(), d = all[escrow];
+    if (!d) return;
+    delete all[escrow];
+    this.saveDuties(all);
+    for (const s of this.staffSinks.get(d.staff) ?? []) s(MT_STAFF_RELEASE, { escrow });
+  }
+
+  /** Потоки узла: устройство сотрудника получает поручения в момент выдачи. */
+  streams(): Record<string, StreamHandler> {
+    return {
+      [MT_STAFF_WATCH]: (env, send) => {
+        if (!this.staff().some(s => s.did === env.from)) { send('aox.error', { code: 'forbidden', message: 'это не наш сотрудник' }); return; }
+        let set = this.staffSinks.get(env.from); if (!set) this.staffSinks.set(env.from, set = new Set());
+        set.add(send);
+        void (async () => {
+          const tasks = [];
+          for (const [escrow, d] of Object.entries(this.duties())) if (d.staff === env.from) { try { tasks.push(await this.assignmentOf(escrow, d)); } catch { /* */ } }
+          send(MT_STAFF_ASSIGN, { tasks } as unknown as Json);
+        })();
+        return () => { set!.delete(send); };
+      },
+    };
   }
 
   /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
