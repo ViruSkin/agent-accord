@@ -1107,3 +1107,38 @@ describe('скрытый отзыв (spec 07 §Скрытый отзыв, ADR 00
     expect(await verifyHiddenReview(other, w.trustedChains)).toEqual({ ok: false, errors: ['билет не о этом участнике'] });
   });
 });
+
+describe('пачка копий паспорта (spec 09 §Пачка копий паспорта, ADR 0065)', () => {
+  test('каждому проверяющему — своя копия на свой ключ: предъявления не связать; отзыв паспорта отзывает и копии', async () => {
+    const { TrustFeed, verifyPresentation, requestCredentialCopies } = await import('../../aox-core/src/index.ts');
+    const feed = new TrustFeed(generateKeyPair(), { [w.accreditor.did]: w.accreditorUrl }, { verifiers: true });
+    await feed.start();
+    try {
+      const a = await newBuyer('copies', 1000);
+      const base = a.credentialState()!.credential!;
+      expect(await a.requestCredentialCopies(3)).toBe(3);
+      const r1 = generateKeyPair(), r2 = generateKeyPair();
+      const e1 = a.presentCopy(r1.did, ['human']), e2 = a.presentCopy(r2.did, ['human']);
+      const v1 = verifyPresentation(e1, feed.view, { self: r1.did }), v2 = verifyPresentation(e2, feed.view, { self: r2.did });
+      if (!v1.ok || !v2.ok) throw new Error(JSON.stringify([v1, v2].map(v => v.ok || v.errors)));
+      expect(v1.claims).toEqual({ human: true });
+      // общего у двух предъявлений — только раскрытое и верификатор
+      expect(new Set([v1.holder, v2.holder, a.did]).size).toBe(3);
+      expect(v1.credential.id).not.toBe(v2.credential.id);
+      expect(v1.credential.digests.some(d => v2.credential.digests.includes(d))).toBe(false);
+      expect(v1.credential.issued_at).toBe(v2.credential.issued_at);                       // сутки, а не миг выдачи
+      expect(v1.credential.issued_at <= base.issued_at || v1.credential.issued_at.endsWith('T00:00:00.000Z')).toBe(true);
+      expect(Date.parse(v1.credential.expires_at)).toBeLessThanOrEqual(Date.parse(base.expires_at));
+      expect(a.presentCopy(r1.did, ['human']).from).toBe(e1.from);                         // тому же — та же копия
+      // копии просит только владелец паспорта
+      const thief = generateKeyPair();
+      await expect(requestCredentialCopies(new HttpChannel(w.verifierUrl), thief, w.verifier.did, { credential: base, disclosures: [], keys: [generateKeyPair().did] })).rejects.toThrow(/владелец/);
+      // отзыв паспорта: копии отзываются той же записью
+      const revoked = new Promise<void>(res => { const off = feed.onChange(() => { if (feed.view.isCredentialRevoked(w.verifier.did, v1.credential.id)) { off(); res(); } }); });
+      await w.verifier.revoke(base.id, 'утерян');
+      await revoked;
+      expect(verifyPresentation(a.presentCopy(r2.did, ['human']), feed.view, { self: r2.did }).ok).toBe(false);
+      await expect(a.requestCredentialCopies(1)).rejects.toThrow(/отозван/);
+    } finally { feed.stop(); }
+  });
+});
