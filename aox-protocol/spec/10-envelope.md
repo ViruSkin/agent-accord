@@ -147,7 +147,7 @@
 | `storage.sealed` → `storage.sealed.stored` | 13 | Запечатанные копии закрытых записей для адресатов |
 | `storage.remove` → `storage.removed` | 13 | Ордер суда на удаление файлов и записей зеркала (кто угодно) |
 
-Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `aox.review.claim` (закрытая, 07 §Круг доверия), `audit.disclosed`, `aox.storage`, `storage.removed` (13 §Удаление по решению суда), `indexer.removed` (03 §Удаление по решению суда), отклики
+Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `aox.review.claim` (закрытая, 07 §Круг доверия), `aox.review.hidden` (07 §Скрытый отзыв), `audit.disclosed`, `aox.storage`, `storage.removed` (13 §Удаление по решению суда), `indexer.removed` (03 §Удаление по решению суда), отклики
 `response.comment`, `response.reaction`, `response.check`. Сообщения `ledger.*` — прежнего симулятора сети
 (`aox-ledger`); у сети Accord — свои операции (раздел 05, `aox-chain`).
 
