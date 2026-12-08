@@ -77,6 +77,13 @@ export class Party {
     for (const ref of Object.keys(this.saved.keys)) if (this.dealKey(ref).did === did) { this.bind(ref, escrow); return true; }
     return false;
   }
+  /** Секрет ключа роли сделки — чтобы выдать его устройству сотрудника (spec 01 §Сотрудники организации). */
+  dealSeed(escrow: string): string {
+    const ref = this.saved.bind[escrow];
+    if (!ref) throw new Error('у нас нет ключа этой сделки');
+    this.dealKey(ref);
+    return this.saved.keys[ref]!;
+  }
   keyFor(escrow: string): KeyPair {
     const ref = this.saved.bind[escrow];
     if (!ref) throw new Error('у нас нет ключа этой сделки');
@@ -236,4 +243,13 @@ export class Party {
   private inFlight = 0;
 
   close() { this.client.close(); }
+}
+
+/**
+ * Факт ключом роли, без скрытых сумм: так подаёт факт устройство сотрудника, получившее ключ роли от узла
+ * организации (spec 01 §Сотрудники организации, ADR 0063). client — подключение к сети с ключом самого устройства.
+ */
+export function sendFact(client: ChainClient, key: KeyPair, f: { escrow: string; role: string; event: string; data?: Record<string, Json> }): Promise<TxResult> {
+  const fact = signFact(key, { agreement: f.escrow as never, role: f.role, event: f.event, data: (f.data ?? {}) as Json });
+  return client.sendTx(signTx(key, { chain: client.chain, type: 'shield.escrow.fact', body: { fact, openings: {} } as unknown as Json }));
 }
