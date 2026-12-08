@@ -2,7 +2,8 @@
 import { request } from './http.ts';
 import { createEnvelope, type Channel } from './envelope.ts';
 import { verifyBytes, type Did, type KeyPair } from './identity.ts';
-import { fromB64u } from './bytes.ts';
+import { fromB64u, toB64u, toHex } from './bytes.ts';
+import { ristretto255_oprf } from '@noble/curves/ed25519.js';
 import type { Json } from './canonical.ts';
 import { MT_PRESENT, verifyCredentialBundle, credentialSigningBytes, disclosureDigest, type Credential, type CredentialKind, type Disclosure, type PresentationResult, type TrustView } from './credential.ts';
 // Решение по заявке приходит только по подписке (awaitCredential).
@@ -60,16 +61,41 @@ export async function requestPresentation(channel: Channel, keys: KeyPair, holde
 
 // ---------- якорь репутации (ADR 0012) ----------
 
-/** Верификатор просит аккредитора вычислить якорь: тело { sphere, country, number }; ответ — { anchor }. */
+/**
+ * Якорь вычисляется вслепую (spec 09 §Якорь, ADR 0067): верификатор шлёт { sphere, blinded } — ослеплённый номер
+ * документа (OPRF, RFC 9497, ristretto255-SHA512), аккредитор отвечает { evaluated }. Номера и страны аккредитор не видит.
+ */
 export const MT_ANCHOR_REQUEST = 'accreditor.anchor';
 export const MT_ANCHOR = 'accreditor.anchor_value';
+export const ANCHOR_SPHERE_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 
-/** Якорь по документу, который выдают один раз в жизни: HMAC закрытым ключом сферы у аккредитора. */
+/** Вход функции якоря: «страна|номер», номер без пробелов, заглавными. */
+export function anchorInput(country: string, number: string): Uint8Array {
+  if (!/^[A-Z]{2}$/.test(country)) throw new Error('country: код страны ISO 3166, две буквы');
+  const n = number.replace(/\s+/g, '').toUpperCase();
+  if (!n || n.length > 64) throw new Error('number: номер документа');
+  return new TextEncoder().encode(`${country}|${n}`);
+}
+
+/** Ключ сферы у аккредитора: выводится из его закрытого зерна якорей и имени сферы. */
+export function anchorKey(seed: Uint8Array, sphere: string): Uint8Array {
+  return ristretto255_oprf.oprf.deriveKeyPair(seed, new TextEncoder().encode(`aox/anchor/v1/${sphere}`)).secretKey;
+}
+
+/** Сторона аккредитора: вычислить функцию над ослеплённым входом. Вход он не узнаёт. */
+export function evaluateAnchor(key: Uint8Array, blinded: string): string {
+  return toB64u(ristretto255_oprf.oprf.blindEvaluate(key, fromB64u(blinded)));
+}
+
+/** Якорь по документу, который выдают один раз в жизни: OPRF ключом сферы у аккредитора, вход ослеплён. */
 export async function requestAnchor(channel: Channel, keys: KeyPair, accreditor: Did, input: { sphere: string; country: string; number: string }): Promise<string> {
-  const res = await request(channel, keys, createEnvelope(keys, { to: accreditor, type: MT_ANCHOR_REQUEST, body: input }), MT_ANCHOR);
-  const a = (res.body as { anchor?: unknown } | null)?.anchor;
-  if (typeof a !== 'string') throw new Error('аккредитор не вернул якорь');
-  return a;
+  if (!ANCHOR_SPHERE_RE.test(input.sphere)) throw new Error('sphere: имя сферы');
+  const x = anchorInput(input.country, input.number);
+  const b = ristretto255_oprf.oprf.blind(x);
+  const res = await request(channel, keys, createEnvelope(keys, { to: accreditor, type: MT_ANCHOR_REQUEST, body: { sphere: input.sphere, blinded: toB64u(b.blinded) } }), MT_ANCHOR);
+  const e = (res.body as { evaluated?: unknown } | null)?.evaluated;
+  if (typeof e !== 'string') throw new Error('аккредитор не вернул ответ на якорь');
+  return `anchor:${input.sphere}:${toHex(ristretto255_oprf.oprf.finalize(x, b.blind, fromB64u(e)))}`;
 }
 
 // ---------- пачка копий паспорта (spec 09 §Пачка копий паспорта, ADR 0065) ----------
