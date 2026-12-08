@@ -139,7 +139,7 @@
 | `verifier.copies` → `verifier.copies.issued` | 09 | Пачка копий паспорта на одноразовые ключи владельца |
 | `accreditor.apply` → `accreditor.application`; `accreditor.watch` (подписка) | 09, 06 | Заявка на аккредитацию (верификатор, арбитр) и решение по ней |
 | `aox.credential.request` → `aox.credential.present` | 09 | Запрос и предъявление паспорта |
-| `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу |
+| `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу: `{ sphere, blinded }` → `{ evaluated }`, вслепую (OPRF) |
 | `aox.document.fetch` → `aox.documents` | 09 | Владелец забирает свои документы |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (подписка) | 06 | Дело у арбитра и его ход |
 | `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
