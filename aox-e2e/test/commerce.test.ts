@@ -1056,3 +1056,54 @@ describe('сотрудник организации (spec 01 §Сотрудни�
     for (const s of dev) s.close();
   }, 90_000);
 });
+
+describe('скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064)', () => {
+  test('билеты по закрытым сделкам; отзыв доказывает билет, не называя сделку; один билет — один голос; подделку не принять', async () => {
+    const { verifyHiddenReview } = await import('../../aox-chain/src/index.ts');
+    const deal = async () => {
+      const r = await doBuy(q('paint-large'), 1);
+      const id = r.agreementId as HashId;
+      await w.shop.node.fact(id, 'handed_over');
+      const closed = closedEv(me(), id);
+      await w.agent.deals.fact(id, 'received');
+      await closed;
+      return id;
+    };
+    const open = (await doBuy(q('paint-large'), 1)).agreementId as HashId;
+    await expect(w.agent.ticket(open, 'seller')).rejects.toThrow(/не закрыта/);   // билет — только по закрытой сделке
+    await w.shop.node.fact(open, 'handed_over');
+    const closedOpen = closedEv(me(), open);
+    await w.agent.deals.fact(open, 'received');
+    await closedOpen;
+    const ids = [open, await deal(), await deal()];
+    for (const id of ids) expect((await w.agent.ticket(id, 'seller')).ok).toBe(true);   // при закрытии каждой сделки
+    // второй билет по той же сделке сеть не примет
+    const { signTx } = await import('../../aox-chain/src/index.ts');
+    const dup = await me().client.sendTx(signTx(me().keyFor(ids[0]!), { chain: me().client.chain, type: 'review.ticket', body: { escrow: ids[0]!, role: 'buyer', subject_role: 'seller', subject: w.shop.node.did, link: null, secret_hash: '0x01' } as never }));
+    expect(dup.ok).toBe(false);
+    const ra = await w.agent.hiddenReview({ agreement: ids[1]!, rating: 2, text: 'долго собирали' });
+    expect(ra.sent.length).toBeGreaterThan(0);
+    const json = JSON.stringify(ra.record);
+    for (const id of ids) expect(json.includes(id)).toBe(false);              // сделка не названа
+    expect(ra.record.author).not.toBe(w.agent.did);
+    const v = await verifyHiddenReview(ra.record, w.trustedChains);
+    expect(v.ok).toBe(true);
+    // пересмотр тем же билетом — тот же голос, действует последний; другой билет — другой голос
+    await sleep(5);
+    const rb = await w.agent.hiddenReview({ agreement: ids[1]!, rating: 4, text: 'собрали, всё на месте' });
+    const rc = await w.agent.hiddenReview({ agreement: ids[2]!, rating: 5, text: 'отлично' });
+    const vb = await verifyHiddenReview(rb.record, w.trustedChains), vc = await verifyHiddenReview(rc.record, w.trustedChains);
+    expect(vb.ok && v.ok && vb.nf === v.nf).toBe(true);
+    expect(vc.ok && v.ok && vc.nf !== v.nf).toBe(true);
+    const rep = await w.agent.reputation(w.shop.node.did, w.trustedChains);
+    expect(rep.hidden).toEqual({ reviews: 2, rating: 4.5 });
+    // доказательство не переложить: другой текст, другой участник, недоверенная сеть
+    const { signRecord } = await import('../../aox-core/src/index.ts');
+    const k = generateKeyPair(), body = ra.record.body as Record<string, unknown>;
+    const forged = signRecord(k, { seq: 0, prev: null, type: 'aox.review.hidden', body: { ...body, text: 'ужасно' } as never });
+    expect(await verifyHiddenReview(forged, w.trustedChains)).toEqual({ ok: false, errors: ['доказательство от другого отзыва'] });
+    expect(await verifyHiddenReview(ra.record, [])).toEqual({ ok: false, errors: ['блок не подтверждён валидаторами доверенной сети'] });
+    const other = signRecord(k, { seq: 0, prev: null, type: 'aox.review.hidden', body: { ...body, subject: w.carrier.node.did } as never });
+    expect(await verifyHiddenReview(other, w.trustedChains)).toEqual({ ok: false, errors: ['билет не о этом участнике'] });
+  });
+});
