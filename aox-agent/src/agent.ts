@@ -2,7 +2,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
+  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
+  requestCredentialCopies, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -57,7 +58,7 @@ export class Agent {
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures'), circle: join(dir, 'circle.json') };
+    return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), copies: join(dir, 'credential-copies.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures'), circle: join(dir, 'circle.json') };
   }
   /** Новый агент. Запасной секрет (следующий набор ключей) — отдельным файлом next-key.json: его СЛЕДУЕТ унести с машины. */
   static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys, { nextPath: Agent.paths(dir).next }); return Agent.open(dir); }
@@ -528,6 +529,45 @@ export class Agent {
     const s: PersonCredentialState = { ...cur, status: a.status, credential: a.credential ?? null, disclosures: a.disclosures ?? null };
     this.saveCredential(s);
     return s;
+  }
+
+  // ---------- пачка копий паспорта (spec 09 §Пачка копий паспорта, ADR 0065) ----------
+
+  /** Копии паспорта: секрет одноразового ключа, копия, утверждения; used — кому уже показана (одна копия — один проверяющий). */
+  credentialCopies(): { seed: string; credential: Credential; disclosures: Disclosure[]; used: Did | null }[] {
+    const p = Agent.paths(this.dir).copies;
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : [];
+  }
+  private saveCopies(c: ReturnType<Agent['credentialCopies']>) { writeFileSync(Agent.paths(this.dir).copies, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); }
+
+  /**
+   * Взять у верификатора n копий своего паспорта на новые одноразовые ключи. claims — какие утверждения перенести в
+   * копии (по умолчанию все): чего нет в копии, того по ней не раскрыть.
+   */
+  async requestCredentialCopies(n = 5, claims?: string[]): Promise<number> {
+    const cur = this.credentialState();
+    if (!cur?.credential || !cur.disclosures) throw new Error('паспорта нет');
+    const seeds = Array.from({ length: n }, () => crypto.getRandomValues(new Uint8Array(32)));
+    const keys = seeds.map(s => keyPairFromSeed(s).did);
+    const disclosures = claims ? selectDisclosures(cur.disclosures, claims) : cur.disclosures;
+    const got = await requestCredentialCopies(this.channel(cur.verifier_url), this.keys, cur.verifier, { credential: cur.credential, disclosures, keys });
+    this.saveCopies([...this.credentialCopies(), ...got.map((c, i) => ({ seed: b64u(seeds[i]!), credential: c.credential, disclosures: c.disclosures, used: null }))]);
+    return got.length;
+  }
+
+  /**
+   * Предъявить паспорт проверяющему без связи с другими предъявлениями: своя копия на свой одноразовый ключ (тому же
+   * проверяющему — та же копия). Конверт подписан ключом копии; did агента в нём нет. Копии кончились — ошибка.
+   */
+  presentCopy(to: Did, claims: string[]): CopyEnvelope {
+    const all = this.credentialCopies(), now = Date.now();
+    const live = (c: (typeof all)[number]) => Date.parse(c.credential.expires_at) > now;
+    const i = all.findIndex(c => c.used === to && live(c));
+    const j = i >= 0 ? i : all.findIndex(c => c.used === null && live(c));
+    if (j < 0) throw new Error('копии паспорта кончились: requestCredentialCopies');
+    const c = all[j]!;
+    if (c.used !== to) { all[j] = { ...c, used: to }; this.saveCopies(all); }
+    return createPresentation(keyPairFromSeed(fromB64u(c.seed)), { to, credential: c.credential, disclosures: selectDisclosures(c.disclosures, claims) });
   }
 
   // ---------- индексаторы ----------
