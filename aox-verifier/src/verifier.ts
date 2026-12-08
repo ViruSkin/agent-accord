@@ -6,6 +6,7 @@ import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, createEnvelope, request, HttpChannel, AoxError,
   issueCredential, isDid, toB64u, RT, MT_LOG_GET, CREDENTIAL_KINDS, requestAnchor,
   subscribeStream, type StreamHandler,
+  issueCredentialCopies, credentialSigningBytes, disclosureDigest, verifyBytes, fromB64u, MT_VERIFIER_COPIES, MT_VERIFIER_COPIES_ISSUED,
   type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type Json, type Credential, type Disclosure, type Channel,
 } from 'aox-core';
 
@@ -44,6 +45,8 @@ export interface Application {
 export interface IssuedEntry {
   id: string; subject: Did; kind: CredentialKind; audience: Did | null; claim_names: string[];
   issued_at: string; expires_at: string; application: string; revoked: { at: string; reason: string } | null;
+  /** Копии этого паспорта на одноразовые ключи (ADR 0065): отзываются вместе с ним. */
+  copies?: string[];
 }
 
 export interface AccreditationState {
@@ -217,8 +220,40 @@ export class Verifier {
     if (!/^[A-Za-z0-9_-]{22}$/.test(credentialId) || !existsSync(p)) throw new Error(`паспорт ${credentialId} не выдавался этим верификатором`);
     const e = this.read<IssuedEntry>(p);
     if (e.revoked) throw new Error('паспорт уже отозван');
-    await this.log.append({ type: RT.credentialRevoke, created_at: now.toISOString(), body: { credential: credentialId, reason } });
+    await this.log.append({ type: RT.credentialRevoke, created_at: now.toISOString(), body: { credential: credentialId, reason, ...(e.copies?.length ? { copies: e.copies } : {}) } });
     this.writeJson(p, { ...e, revoked: { at: now.toISOString(), reason } });
+  }
+
+  /**
+   * Копии паспорта на одноразовые ключи владельца (spec 09 §Пачка копий паспорта, ADR 0065). Просит сам владелец (did в
+   * паспорте), прикладывает паспорт и раскрытые утверждения: значений верификатор не хранит, а подделать их нельзя —
+   * каждое сверяется с хешем в паспорте. Паспорт — наш, действующий, не адресный. id копий запоминаются при паспорте.
+   */
+  issueCopies(from: Did, body: unknown, now = new Date()): { credential: Credential; disclosures: Disclosure[] }[] {
+    const b = (body ?? {}) as { credential?: Credential; disclosures?: Disclosure[]; keys?: unknown };
+    const c = b.credential;
+    if (!c || c.issuer !== this.did || typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(c.id)) throw new AoxError('bad_request', 'нужен паспорт этого верификатора');
+    let sig: Uint8Array;
+    try { sig = fromB64u(c.sig); } catch { throw new AoxError('bad_request', 'подпись паспорта'); }
+    if (!verifyBytes(this.did, sig, credentialSigningBytes(c))) throw new AoxError('bad_request', 'подпись паспорта не сходится');
+    if (c.subject !== from) throw new AoxError('forbidden', 'копии просит только владелец паспорта');
+    const p = join(Verifier.paths(this.dir).issued, `${c.id}.json`);
+    if (!existsSync(p)) throw new AoxError('not_found', 'такой паспорт не выдавался');
+    const e = this.read<IssuedEntry>(p);
+    if (e.revoked) throw new AoxError('forbidden', 'паспорт отозван');
+    if (Date.parse(c.expires_at) <= now.getTime()) throw new AoxError('forbidden', 'паспорт просрочен');
+    const claims: Record<string, Json> = {};
+    for (const d of Array.isArray(b.disclosures) ? b.disclosures : []) {
+      if (!d || typeof d.name !== 'string' || !c.digests.includes(disclosureDigest(d))) throw new AoxError('bad_request', `утверждение ${String(d?.name)}: не из этого паспорта`);
+      claims[d.name] = d.value;
+    }
+    const keys = Array.isArray(b.keys) && b.keys.every(isDid) ? b.keys as Did[] : [];
+    let copies: { credential: Credential; disclosures: Disclosure[] }[];
+    // граница времени выдачи — первый выданный паспорт: общая для всех копий, не раньше аккредитации
+    const first = this.issued()[0];
+    try { copies = issueCredentialCopies(this.keys, { base: c, claims, keys, now, ...(first ? { notBefore: new Date(first.issued_at) } : {}) }); } catch (err) { throw new AoxError('bad_request', (err as Error).message); }
+    this.writeJson(p, { ...e, copies: [...(e.copies ?? []), ...copies.map(x => x.credential.id)] });
+    return copies;
   }
 
   // ---------- сообщения ----------
@@ -254,6 +289,7 @@ export class Verifier {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(this.apply(env.from, env.body))),
+      [MT_VERIFIER_COPIES]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_COPIES_ISSUED, body: { copies: this.issueCopies(env.from, env.body) } as unknown as Json }),
     };
   }
 }
