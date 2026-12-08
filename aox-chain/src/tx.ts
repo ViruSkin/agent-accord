@@ -16,6 +16,7 @@ export type TxType =
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
   | 'stake.lock' | 'stake.resolve'
   | 'validator.equivocation'                          // кто угодно: доказательство двойного голоса валидатора
+  | 'review.ticket'                                   // сторона закрытой сделки: билет скрытого отзыва (ADR 0064)
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'
   | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim';   // закрытые кошельки
 

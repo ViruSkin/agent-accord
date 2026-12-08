@@ -16,3 +16,4 @@ export * from './equivocation.ts';
 export * from './turnover.ts';
 export * from './beacon.ts';
 export * from './review-person.ts';
+export * from './review-hidden.ts';

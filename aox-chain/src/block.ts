@@ -17,7 +17,13 @@ export interface Block {
   /** Хеш состояния после блока: узлы исполняют блок сами и сверяют. */
   state: HashId;
 }
-export const blockId = (b: Block): HashId => hashId(b as unknown as Json);
+/**
+ * Заголовок блока: вместо операций — их хеш (spec 12 §Блок). id блока — хеш заголовка, поэтому доказательство листа
+ * состояния несёт только заголовок: чужие операции блока (и свои недавние) с доказательством не уходят.
+ */
+export interface BlockHeader extends Omit<Block, 'txs'> { txs: HashId }
+export const blockHeader = (b: Block | BlockHeader): BlockHeader => (typeof b.txs === 'string' ? b as BlockHeader : { ...(b as Block), txs: hashId((b as Block).txs as unknown as Json) });
+export const blockId = (b: Block | BlockHeader): HashId => hashId(blockHeader(b) as unknown as Json);
 
 export type VoteKind = 'prevote' | 'precommit';
 export interface Vote { v: 0; chain: string; kind: VoteKind; height: number; round: number; block: HashId | null; validator: Did; sig: string }

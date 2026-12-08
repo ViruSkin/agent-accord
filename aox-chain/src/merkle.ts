@@ -30,7 +30,8 @@ const items = (s: State): Item[] => stateLeaves(s).map(leaf => ({ path: keyPath(
 
 /** Поля состояния, которые раскладываются на листья. Новое поле без правила — ошибка: корень не должен его пропустить. */
 const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 'params', 'accreditors', 'accreditations', 'passports', 'revoked', 'buckets',
-  'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'equivocations', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'doc_revoked', 'pool'];
+  'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'equivocations', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'doc_revoked', 'pool',
+  'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed'];
 
 /**
  * Контейнеры листьев (spec 12 §Корень состояния, таблица): где в состоянии лежат значения и под каким видом ключа.
@@ -39,8 +40,8 @@ const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 
 interface Container { path: string[]; kind: string; depth: 1 | 2; array?: true; flag?: true }
 const MAP1: [string, string][] = [['accreditations', 'accreditation'], ['passports', 'passport'], ['revoked', 'revoked'], ['buckets', 'bucket'], ['seen', 'seen'],
   ['redemptions', 'redemption'], ['escrows', 'escrow'], ['stakes', 'stake'], ['equivocations', 'equivocation'], ['pescrows', 'pescrow'], ['audits', 'audit_copy'],
-  ['enrolled', 'enrolled'], ['uses', 'use'], ['holdings', 'holding']];
-const MAP2: [string, string][] = [['balances', 'balance'], ['issuers', 'issuer'], ['reserves', 'reserve'], ['rate', 'rate'], ['doc_revoked', 'doc_revoked']];
+  ['enrolled', 'enrolled'], ['uses', 'use'], ['holdings', 'holding'], ['ticket_trees', 'ticket_tree'], ['ticketed', 'ticketed']];
+const MAP2: [string, string][] = [['balances', 'balance'], ['issuers', 'issuer'], ['reserves', 'reserve'], ['rate', 'rate'], ['doc_revoked', 'doc_revoked'], ['ticket_leaves', 'ticket'], ['ticket_roots', 'ticket_root']];
 const CONTAINERS: Container[] = [
   ...MAP1.map(([f, kind]) => ({ path: [f], kind, depth: 1 as const })),
   ...MAP2.map(([f, kind]) => ({ path: [f], kind, depth: 2 as const })),

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
 import { genesisState, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
 import { stateProof, type StateKey } from './merkle.ts';
-import { blockId, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
+import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
@@ -396,9 +396,15 @@ export class ChainNode {
           try { key = JSON.parse(url.searchParams.get('key') ?? ''); if (!Array.isArray(key) || !key.every(x => typeof x === 'string' || Number.isSafeInteger(x))) throw 0; } catch { return Response.json({ error: 'key: JSON-массив строк и чисел' }, { status: 400 }); }
           const d = node.decided();
           if (!d) return Response.json({ error: 'блоков ещё нет' }, { status: 404 });
-          return Response.json({ block: d.block, commit: d.commit, proof: stateProof(node.state, key) });
+          return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key) });
         }
         if (url.pathname === '/revocations') return Response.json(Object.fromEntries((url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100).map(t => [t, node.state.doc_revoked?.[t] ?? null])));
+        // билеты скрытого отзыва об участнике (spec 07 §Скрытый отзыв): листы его дерева и корень
+        if (url.pathname === '/tickets') {
+          const s = node.state, subject = url.searchParams.get('subject') ?? '';
+          const t = s.ticket_trees?.[subject], m = s.ticket_leaves?.[subject] ?? {};
+          return Response.json({ size: t?.size ?? 0, root: t?.root ?? null, leaves: Array.from({ length: t?.size ?? 0 }, (_, i) => m[String(i)] ?? null) });
+        }
         if (url.pathname === '/holding') return Response.json(node.state.holdings?.[url.searchParams.get('tag') ?? ''] ?? null);
         // маяк (spec 12 §Маяк): первый решённый блок со временем не раньше at и блок перед ним — случайность, которую
         // никто не знал до срока; wait=1 — дождаться такого блока (по событию решения, не опросом)

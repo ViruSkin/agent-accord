@@ -4,7 +4,7 @@
 // участниках метки не связать между собой и с человеком. Корень списка подтверждён доказательством листа состояния.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { canonicalBytes, utf8, type Did, type Json } from 'aox-core';
-import { blockId, commitOk, type Block, type Commit } from './block.ts';
+import { blockId, commitOk, type BlockHeader as Block, type Commit } from './block.ts';
 import { verifyStateProof, type StateProof } from './merkle.ts';
 import { fieldOf, hex, personPublic, verifyWith, type PersonInputs } from './zk.ts';
 

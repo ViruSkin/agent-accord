@@ -4,11 +4,11 @@
 import {
   verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, rolesOf, isDid, hashId,
-  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
+  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
-import { memberTreeOf, keepMemberTree } from './members.ts';
+import { memberTreeOf, keepMemberTree, MemberTree } from './members.ts';
 import { appendLeaf, merklePath, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
@@ -156,6 +156,16 @@ export interface State {
    */
   /** roots: действующие корни → минута, когда корень последний раз был текущим (старше прошлой минуты — забываются). */
   members: { leaves: string[]; root: string; roots: Record<string, number> };
+  /**
+   * Билеты скрытого отзыва (spec 07 §Скрытый отзыв, ADR 0064): у каждого участника своё дерево листов H(H(secret), 0),
+   * лист вносит сторона закрытой сделки с ним. Поля появляются с первым билетом.
+   * ticket_trees: участник → { size, root }; ticket_leaves: участник → номер → лист;
+   * ticket_roots: участник → корень → время (все бывшие корни: дерево только растёт); ticketed: «сделка роль» → время.
+   */
+  ticket_trees?: Record<string, { size: number; root: string }>;
+  ticket_leaves?: Record<string, Record<string, string>>;
+  ticket_roots?: Record<string, Record<string, number>>;
+  ticketed?: Record<string, number>;
   /** Паспорта, внесённые в список (один паспорт — один лист): номер листа и срок паспорта. */
   enrolled: Record<string, { index: number; expires: number }>;
   /** Метки операций по минутам: повтор — превышение лимита. */
@@ -281,7 +291,7 @@ export class Machine {
    * паспорта, а сделке нужно несколько фактов и получений. true — операция оплачена запасом сделки.
    */
   private chargeDeal(tx: Tx): boolean {
-    if (tx.type !== 'shield.escrow.fact' && tx.type !== 'shield.escrow.claim' && tx.type !== 'shield.escrow.deposit') return false;
+    if (tx.type !== 'shield.escrow.fact' && tx.type !== 'shield.escrow.claim' && tx.type !== 'shield.escrow.deposit' && tx.type !== 'review.ticket') return false;
     const b = tx.body as { escrow?: unknown; fact?: { agreement?: unknown } } | null;
     const id = tx.type === 'shield.escrow.fact' ? b?.fact?.agreement : b?.escrow;
     const e = typeof id === 'string' ? this.s.pescrows[id] : undefined;
@@ -364,7 +374,7 @@ export class Machine {
     const errs = txErrors(tx, this.s.chain);
     // итог анонимной операции и операций закрытых сделок (их подписывают одноразовые ключи) — всем
     const anon = !!(tx.body as { rl?: unknown } | null)?.rl;
-    const broadcast = anon || (typeof tx.type === 'string' && tx.type.startsWith('shield.escrow.'));
+    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'review.ticket'));
     const done = (ok: boolean, code: string | null, error: string | null) => {
       // итог анонимной операции — всем: отправитель не назван, узнать свой итог он может только так
       this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from], ...(broadcast ? { all: true as const } : {}) });
@@ -457,6 +467,28 @@ export class Machine {
       // ----- паспорт и лимит -----
       case 'passport.bind': {
         this.s.passports[from] = this.passportOf(from, b);
+        return;
+      }
+      case 'review.ticket': {
+        // билет скрытого отзыва (spec 07 §Скрытый отзыв, ADR 0064): сторона закрытой сделки вносит лист в дерево того,
+        // о ком отзыв; кто из сторон — видно только по одноразовому ключу роли
+        const e = typeof b.escrow === 'string' ? this.s.pescrows[b.escrow] : undefined;
+        if (!e) fail('not_found', 'нет такого закрытого эскроу');
+        if (e!.state !== 'closed') fail('conflict', 'сделка ещё не закрыта');
+        const role = b.role, srole = b.subject_role, subject = b.subject;
+        if (typeof role !== 'string' || e!.keys[role] !== from) fail('forbidden', 'билет подписан не ключом этой роли');
+        if (typeof srole !== 'string' || srole === role || !e!.keys[srole]) fail('bad_request', 'subject_role: другая роль этой сделки');
+        if (!isDid(subject) || linkedRoleKey(b.link, subject, srole as string, e!.id) !== e!.keys[srole as string]) fail('forbidden', 'тот, о ком отзыв, не связан с ключом этой роли');
+        if (!isFieldHex(b.secret_hash)) fail('bad_request', 'secret_hash: поле');
+        const tk = `${e!.id} ${role}`;
+        if (this.s.ticketed?.[tk] !== undefined) fail('conflict', 'билет этой роли по сделке уже есть');
+        (this.s.ticketed ??= {})[tk] = this.time;
+        const s = subject as string, leaves = ((this.s.ticket_leaves ??= {})[s] ??= {});
+        const size = this.s.ticket_trees?.[s]?.size ?? 0, leaf = hex(memberLeaf(unhex(b.secret_hash as string), 0));
+        leaves[String(size)] = leaf;
+        const root = hex(MemberTree.of(Array.from({ length: size + 1 }, (_, i) => unhex(leaves[String(i)]!))).root);
+        (this.s.ticket_trees ??= {})[s] = { size: size + 1, root };
+        ((this.s.ticket_roots ??= {})[s] ??= {})[root] = this.time;
         return;
       }
       case 'passport.enroll': {

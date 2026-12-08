@@ -9,6 +9,7 @@ import { ChainClient, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
+import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
 import { hex } from './zk.ts';
 import type { LineState, PlanPublic } from './state.ts';
 
@@ -18,7 +19,9 @@ export interface DealView { id: string; plan: PlanPublic; keys: Record<string, D
 export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine }
 
 const ZERO = hex(0n);
-interface Saved { keys: Record<string, string>; bind: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }> }
+interface Saved { keys: Record<string, string>; bind: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }>;
+  /** Билеты скрытого отзыва: сделка → секрет и о ком (spec 07 §Скрытый отзыв). */
+  tickets?: Record<string, { secret: string; subject: Did; role: string }> }
 
 export class Party {
   private saved: Saved = { keys: {}, bind: {}, openings: {}, amounts: {} };
@@ -128,6 +131,28 @@ export class Party {
     this.persist();
     const fact = signFact(key, { agreement: escrow as never, role, event, data: d as Json });
     return this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'shield.escrow.fact', body: { fact, openings } as unknown as Json }));
+  }
+
+  // ---------- скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064) ----------
+
+  /**
+   * Внести билет по закрытой сделке: лист в дерево того, о ком будет отзыв. СЛЕДУЕТ делать при закрытии, а отзыв
+   * писать позже: чем больше билетов в дереве к моменту отзыва, тем меньше по нему видно автора.
+   * link — привязка ключа сделки той стороны (котировка с deal_key_proof или DealKeyBinding).
+   */
+  async ticket(escrow: string, o: { role: string; subjectRole: string; subject: Did; link: Json }): Promise<TxResult> {
+    if (this.saved.tickets?.[escrow]) return { id: '' as never, ok: true, error: null, height: 0 };
+    const key = this.keyFor(escrow), t = newTicketSecret();
+    const r = await this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'review.ticket', body: { escrow, role: o.role, subject_role: o.subjectRole, subject: o.subject, link: o.link, secret_hash: t.secret_hash } as unknown as Json }));
+    if (r.ok) { (this.saved.tickets ??= {})[escrow] = { secret: t.secret, subject: o.subject, role: o.subjectRole }; this.persist(); }
+    return r;
+  }
+  hasTicket(escrow: string): boolean { return !!this.saved.tickets?.[escrow]; }
+  /** Скрытый отзыв по билету сделки: подписан свежим ключом, доказательство не называет сделку. */
+  async hiddenReview(escrow: string, o: { rating: number; text: string; key: KeyPair; minSet?: number }) {
+    const t = this.saved.tickets?.[escrow];
+    if (!t) throw new Error('по этой сделке нет билета: сначала ticket()');
+    return signHiddenReview(this.client.url, { secret: t.secret, subject: t.subject, rating: o.rating, text: o.text, key: o.key, ...(o.minSet !== undefined ? { minSet: o.minSet } : {}) });
   }
 
   // ---------- события сети ----------
