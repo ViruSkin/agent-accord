@@ -12,8 +12,9 @@ import {
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
   verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEWS_WATCH, MT_INDEXER_REVIEWS_PUSH, MT_INDEXER_REVIEW_LIST,
   asForkProof, findFork, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED, type ForkProof,
-  verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED,
+  verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED, RT_REVIEW_HIDDEN,
 } from 'aox-core';
+import { verifyHiddenReview } from '../../aox-chain/src/review-hidden.ts';
 
 export interface IndexerConfig {
   /** Доверенные аккредиторы и их адреса. */
@@ -436,8 +437,9 @@ export class Indexer {
 
   /** Принять копию отзыва: подпись автора, справка доверенного леджера, автор — сторона сделки. */
   private reviewListeners = new Map<Did, Set<(r: SignedRecord) => void>>();
-  acceptReview(from: Did, record: unknown): { accepted: true } {
-    const v = verifyReview(record, this.config.chains ?? []);
+  async acceptReview(from: Did, record: unknown): Promise<{ accepted: true }> {
+    // скрытый отзыв (spec 07 §Скрытый отзыв): вместо справки о сделке — доказательство билета, проверка по сети
+    const v = (record as SignedRecord | null)?.type === RT_REVIEW_HIDDEN ? await verifyHiddenReview(record, this.config.chains ?? []) : verifyReview(record, this.config.chains ?? []);
     if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
     if (v.review.author !== from) throw new AoxError('forbidden', 'копию отзыва присылает его автор');
     if (this.removed()[recordId(v.review)]) throw new AoxError('forbidden', 'отзыв удалён по решению суда');
@@ -581,7 +583,7 @@ export class Indexer {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_INDEXER_SCHEMAS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: (await this.schemas()).map(s => s.record) as unknown as Json } }),
       [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
-      [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
+      [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: await this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
       [MT_INDEXER_REVIEWS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews(String((env.body as { subject?: unknown } | null)?.subject) as Did) as unknown as Json } }),
       [MT_INDEXER_REMOVE]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REMOVED, body: { record: await this.remove((env.body as { warrant?: unknown } | null)?.warrant) as unknown as Json } }),
       [MT_INDEXER_FORK]: async env => { const f = this.acceptFork(env.body); return replyTo(this.keys, env, { type: MT_INDEXER_FORK_ACCEPTED, body: { author: f.author, seq: f.seq } }); },
