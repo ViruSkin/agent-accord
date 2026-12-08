@@ -49,15 +49,19 @@ export class Wallet {
   /** Органы аудита сети: каждой закрытой операции — копия для них (spec 11). */
   private audit: AuditConfig | null = null;
 
-  constructor(readonly keys: KeyPair) {
+  /**
+   * of — кошелёк владельца, если этот кошелёк одноразовый (spec 12 §Закрытые кошельки, ADR 0066): свой ключ и адрес, а лимит
+   * операций по паспорту и копии для аудита — владельца (в копии by — его did).
+   */
+  constructor(readonly keys: KeyPair, private readonly of: Wallet | null = null) {
     // ключ трат выводится из ключа AOX: один ключ человека — и подписи, и закрытый кошелёк
     this.sk = fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('aox/shielded/sk/v0'))));
     this.owner = ownerOf(this.sk);
-    this.secret = fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('aox/member/v0'))));
+    this.secret = of ? of.secret : fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('aox/member/v0'))));
   }
 
   /** Внесён ли паспорт в список: тогда закрытые операции уходят без имени отправителя. */
-  get anonymous(): boolean { return this.quota > 0 && this.myLeaf() >= 0; }
+  get anonymous(): boolean { return this.of ? this.of.anonymous : this.quota > 0 && this.myLeaf() >= 0; }
   private myLeaf(): number { const l = memberLeaf(secretHashOf(this.secret), this.quota); return this.memberLeaves.findIndex(x => x === l); }
 
   /**
@@ -78,6 +82,7 @@ export class Wallet {
    * «мой паспорт в списке, это моя k-я операция в этой минуте». k можно задать (для проверок).
    */
   async rateLimited(type: TxType, body: Record<string, unknown>, signer: KeyPair = generateKeyPair(), forceK?: number): Promise<Tx> {
+    if (this.of) return this.of.rateLimited(type, body, signer, forceK);     // один лимит на человека, счётчик общий
     if (!this.client) throw new Error('кошелёк не подключён');
     const at = Date.now(), epoch = Math.floor(at / EPOCH_MS);
     const k = forceK ?? (this.used.get(epoch) ?? 0);
@@ -180,6 +185,8 @@ export class Wallet {
   }
   /** Копии для аудита: юрисдикции валюты операции и своей; каждая — для своих органов. */
   private async auditOf(p: AuditPayload): Promise<{ audit?: Record<string, AuditSealed>; audit_tag?: Record<string, AuditTag> }> {
+    // одноразовый кошелёк: для органов это операция владельца — его did и его метка поиска по человеку
+    if (this.of) return this.of.auditOf({ ...p, by: this.of.keys.did });
     const a = this.audit;
     if (!a) return {};
     const js = a.jurisdictions.filter(j => j.currencies.includes(p.currency) || j.code === this.jurisdiction);

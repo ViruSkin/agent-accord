@@ -37,10 +37,10 @@ export class Party {
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly client: ChainClient, readonly wallet: Wallet) {}
 
   /** Подключиться к узлу сети: снимок кошелька и открытых сделок, дальше — по подписке. */
-  static async open(o: { dir: string; keys: KeyPair; url: string; chain: string }): Promise<Party> {
+  static async open(o: { dir: string; keys: KeyPair; url: string; chain: string; of?: Party }): Promise<Party> {
     mkdirSync(o.dir, { recursive: true });
     const client = await ChainClient.connect(o.url, o.keys, o.chain);
-    const wallet = new Wallet(o.keys);
+    const wallet = new Wallet(o.keys, o.of?.wallet ?? null);
     const p = new Party(o.dir, o.keys, client, wallet);
     const f = join(o.dir, 'party.json');
     if (existsSync(f)) p.saved = JSON.parse(readFileSync(f, 'utf8')) as Saved;
@@ -268,6 +268,23 @@ export class Party {
   private inFlight = 0;
 
   close() { this.client.close(); }
+
+  // ---------- одноразовый кошелёк (spec 12 §Закрытые кошельки, ADR 0066) ----------
+  /**
+   * Одноразовый кошелёк на ключ keys: сделка с ним не называет ни did владельца, ни его адрес — в строках эскроу
+   * плательщик этот кошелёк. Лимит операций и копии для аудита — владельца. Деньги в него — закрытым переводом.
+   */
+  oneTime(keys: KeyPair, ref: string): Promise<Party> {
+    return Party.open({ dir: join(this.dir, 'one-time', ref.replace(/[^\w.-]/g, '_')), keys, url: this.client.url, chain: this.client.chain, of: this });
+  }
+  /** Перевести всё, что есть в этом кошельке, на адрес (например, остаток одноразового — владельцу). */
+  async sweep(to: ShieldedAddress): Promise<void> {
+    await this.idle();
+    for (const [cur, v] of Object.entries(this.wallet.balances())) if (v > 0) {
+      const r = await this.wallet.send(to, v, cur);
+      if (!r.ok) throw new Error(`перевод остатка: ${r.error}`);
+    }
+  }
 }
 
 /**
