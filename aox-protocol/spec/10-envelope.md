@@ -136,6 +136,7 @@
 | `node.quote.request` → `node.quote` | 04 | Котировка |
 | `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Предложение, согласие, полное соглашение |
 | `verifier.apply` → `verifier.application`; `verifier.watch` (подписка) | 09 | Заявка на паспорт и решение по ней |
+| `verifier.copies` → `verifier.copies.issued` | 09 | Пачка копий паспорта на одноразовые ключи владельца |
 | `accreditor.apply` → `accreditor.application`; `accreditor.watch` (подписка) | 09, 06 | Заявка на аккредитацию (верификатор, арбитр) и решение по ней |
 | `aox.credential.request` → `aox.credential.present` | 09 | Запрос и предъявление паспорта |
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу |
