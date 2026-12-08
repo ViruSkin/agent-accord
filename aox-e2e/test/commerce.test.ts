@@ -1142,3 +1142,27 @@ describe('пачка копий паспорта (spec 09 §Пачка копи�
     } finally { feed.stop(); }
   });
 });
+
+describe('якорь вслепую (spec 09 §Якорь, ADR 0067)', () => {
+  test('аккредитор не видит номера: тот же документ — тот же якорь, другой — другой; номер в открытую не принимается', async () => {
+    const { requestAnchor, request, createEnvelope, MT_ANCHOR_REQUEST, MT_ANCHOR } = await import('../../aox-core/src/index.ts');
+    const sent: Envelope[] = [];
+    const ch = { send: (e: Envelope) => { sent.push(e); return new HttpChannel(w.accreditorUrl).send(e); } };
+    const k = w.verifier.keys, acc = w.accreditor.did;
+    const a1 = await requestAnchor(ch, k, acc, { sphere: 'hire', country: 'TH', number: '1 2345 67890 12 3' });
+    const a2 = await requestAnchor(ch, k, acc, { sphere: 'hire', country: 'TH', number: '1234567890123' });
+    const b = await requestAnchor(ch, k, acc, { sphere: 'hire', country: 'TH', number: '1234567890124' });
+    const c = await requestAnchor(ch, k, acc, { sphere: 'board', country: 'TH', number: '1234567890123' });
+    expect(a1).toBe(a2);                                  // ослепление каждый раз новое, якорь тот же
+    expect(new Set([a1, b, c]).size).toBe(3);
+    expect(a1.startsWith('anchor:hire:')).toBe(true);
+    // в запросах — только сфера и случайная точка: ни номера, ни страны, и два запроса одного номера не похожи
+    const bodies = sent.map(e => JSON.stringify(e.body));
+    for (const e of sent) expect(Object.keys(e.body as object).sort()).toEqual(['blinded', 'sphere']);
+    for (const s of bodies) expect(s).not.toContain('1234567890');
+    expect(bodies[0]).not.toBe(bodies[1]);
+    // номер в открытую аккредитор не берёт; неаккредитованному — отказ
+    await expect(request(new HttpChannel(w.accreditorUrl), k, createEnvelope(k, { to: acc, type: MT_ANCHOR_REQUEST, body: { sphere: 'hire', country: 'TH', number: '1234567890123' } }), MT_ANCHOR)).rejects.toThrow(/blinded/);
+    await expect(requestAnchor(new HttpChannel(w.accreditorUrl), generateKeyPair(), acc, { sphere: 'hire', country: 'TH', number: '1234567890123' })).rejects.toThrow(/аккредитованному/);
+  });
+});
