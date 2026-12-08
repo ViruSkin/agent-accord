@@ -40,6 +40,7 @@
 |---|---|---|
 | `aox.log.get` | кто угодно | `aox.log.records` — публичный журнал |
 | `accreditor.apply` | верификатор | `accreditor.application` — `{ id, status }` |
+| `accreditor.anchor` | аккредитованный верификатор | `accreditor.anchor_value` — `{ evaluated }`. Тело: `{ sphere, blinded }` — номер документа ослеплён (OPRF, ADR 0067), аккредитор его не видит |
 | `accreditor.watch` (WebSocket) | тот же верификатор | текущее состояние, затем решение в момент решения |
 
 ## Запуск

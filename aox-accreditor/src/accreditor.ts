@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { ChainClient } from '../../aox-chain/src/index.ts';
 import {
-  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, toHex,
+  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, anchorKey, ANCHOR_SPHERE_RE,
   TrustView, CREDENTIAL_KINDS, MT_ANCHOR_REQUEST, MT_ANCHOR,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'aox-core';
@@ -231,29 +231,27 @@ export class Accreditor {
 
   // ---------- якорь репутации (ADR 0012) ----------
 
-  /** Закрытый ключ сферы для якорей: создаётся при первом запросе, хранится только у аккредитора. */
-  private anchorKey(sphere: string): Uint8Array {
-    const p = join(this.dir, 'anchor-keys.json');
-    const all = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Record<string, string> : {};
-    if (!all[sphere]) { all[sphere] = toB64u(crypto.getRandomValues(new Uint8Array(32))); writeFileSync(p, JSON.stringify(all, null, 2) + '\n', { mode: 0o600 }); }
-    return fromB64u(all[sphere]!);
+  /** Закрытое зерно якорей: создаётся при первом запросе, хранится только у аккредитора; ключ сферы выводится из него. */
+  private anchorSeed(): Uint8Array {
+    const p = join(this.dir, 'anchor-seed.json');
+    if (!existsSync(p)) writeFileSync(p, JSON.stringify({ seed: toB64u(crypto.getRandomValues(new Uint8Array(32))) }) + '\n', { mode: 0o600 });
+    return fromB64u((JSON.parse(readFileSync(p, 'utf8')) as { seed: string }).seed);
   }
 
   /**
-   * Якорь по документу, который выдают раз в жизни: HMAC-SHA256 ключом сферы от «страна|номер».
-   * Спрашивать может только верификатор, аккредитованный нами сейчас. Простой хеш не годится — номера можно перебрать.
+   * Якорь по документу, который выдают раз в жизни (spec 09 §Якорь, ADR 0067): OPRF ключом сферы над ослеплённым
+   * «страна|номер». Номера аккредитор не видит; без его ключа якорь не вычислить, поэтому номера не перебрать.
+   * Спрашивать может только верификатор, аккредитованный нами сейчас.
    */
   async anchor(from: Did, body: unknown, now = new Date()): Promise<string> {
-    const b = (body ?? {}) as { sphere?: unknown; country?: unknown; number?: unknown };
-    if (typeof b.sphere !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(b.sphere)) throw new AoxError('bad_request', 'sphere: имя сферы');
-    if (typeof b.country !== 'string' || !/^[A-Z]{2}$/.test(b.country)) throw new AoxError('bad_request', 'country: код страны ISO 3166, две буквы');
-    if (typeof b.number !== 'string' || !b.number.trim() || b.number.length > 64) throw new AoxError('bad_request', 'number: номер документа');
+    const b = (body ?? {}) as { sphere?: unknown; blinded?: unknown };
+    if (typeof b.sphere !== 'string' || !ANCHOR_SPHERE_RE.test(b.sphere)) throw new AoxError('bad_request', 'sphere: имя сферы');
+    if (typeof b.blinded !== 'string' || b.blinded.length > 64) throw new AoxError('bad_request', 'blinded: ослеплённый номер документа (OPRF), номер в открытую не принимается');
     const view = new TrustView([this.did]);
     view.ingest(await this.log.list());
     if (!KINDS.some(k => view.accreditationFor(from, k, now))) throw new AoxError('forbidden', 'якорь выдаётся только аккредитованному верификатору');
-    const key = await crypto.subtle.importKey('raw', new Uint8Array(this.anchorKey(b.sphere)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${b.country}|${b.number.replace(/\s+/g, '').toUpperCase()}`));
-    return `anchor:${b.sphere}:${toHex(new Uint8Array(mac))}`;
+    try { return evaluateAnchor(anchorKey(this.anchorSeed(), b.sphere), b.blinded); }
+    catch { throw new AoxError('bad_request', 'blinded: не точка группы'); }
   }
 
   private body(a: Application): Record<string, Json> { return { id: a.id, status: a.status, accreditation: a.accreditation, reason: a.reason }; }
@@ -275,7 +273,7 @@ export class Accreditor {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(await this.apply(env.from, env.body))),
-      [MT_ANCHOR_REQUEST]: async env => replyTo(this.keys, env, { type: MT_ANCHOR, body: { anchor: await this.anchor(env.from, env.body) } }),
+      [MT_ANCHOR_REQUEST]: async env => replyTo(this.keys, env, { type: MT_ANCHOR, body: { evaluated: await this.anchor(env.from, env.body) } }),
     };
   }
 }
