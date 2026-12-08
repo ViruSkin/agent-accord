@@ -94,6 +94,30 @@ export function issueCredential(issuer: KeyPair, input: IssueInput): { credentia
   return { credential: { ...u, sig: toB64u(signBytes(issuer, credentialSigningBytes(u))) }, disclosures };
 }
 
+// ---------- пачка копий паспорта (spec 09 §Пачка копий паспорта, ADR 0065) ----------
+
+export const MAX_CREDENTIAL_COPIES = 20;
+const DAY_MS = 86_400_000;
+
+/**
+ * Копии паспорта на одноразовые ключи владельца: у каждой свой id, соли, пустышки и подпись; время выдачи — начало
+ * суток, срок — до начала суток окончания исходного паспорта. Общего у копий — только раскрытые утверждения и
+ * верификатор, поэтому два проверяющих, получивших разные копии, не свяжут предъявления. Утверждения — те, что
+ * владелец раскрыл верификатору из исходного паспорта.
+ */
+/** notBefore — общая для всех копий верификатора граница (например, его первый выданный паспорт): начало суток не
+ *  может быть раньше его аккредитации. */
+export function issueCredentialCopies(issuer: KeyPair, input: { base: Credential; claims: Record<string, Json>; keys: Did[]; now?: Date; decoys?: number; notBefore?: Date }): { credential: Credential; disclosures: Disclosure[] }[] {
+  const { base, keys } = input;
+  if (!keys.length || keys.length > MAX_CREDENTIAL_COPIES || new Set(keys).size !== keys.length || !keys.every(isDid) || keys.includes(base.subject))
+    throw new Error(`keys: от 1 до ${MAX_CREDENTIAL_COPIES} разных одноразовых ключей, не did владельца`);
+  if (base.audience !== null) throw new Error('адресный паспорт копий не даёт');
+  const t = (input.now ?? new Date()).getTime(), issued = Math.max(t - (t % DAY_MS), input.notBefore?.getTime() ?? 0);
+  const e = Date.parse(base.expires_at), expires = e - (e % DAY_MS);
+  if (expires <= issued) throw new Error('исходный паспорт истекает в эти сутки: копий не выдать');
+  return keys.map(subject => issueCredential(issuer, { subject, kind: base.kind, claims: input.claims, ttlMs: expires - issued, now: new Date(issued), decoys: input.decoys ?? 4 }));
+}
+
 function credentialStructureErrors(c: unknown, signed: boolean): string[] {
   const e: string[] = [];
   if (typeof c !== 'object' || c === null || Array.isArray(c)) return ['паспорт должен быть объектом'];
@@ -132,7 +156,8 @@ export interface AccreditationBody {
   [k: string]: Json;
 }
 export interface AccreditationRevokeBody { accreditation: RecordId; since: string; reason: string; [k: string]: Json }
-export interface CredentialRevokeBody { credential: string; reason: string; [k: string]: Json }
+/** copies — id копий этого паспорта (spec 09 §Пачка копий паспорта): отзываются вместе с ним. */
+export interface CredentialRevokeBody { credential: string; reason: string; copies?: string[]; [k: string]: Json | undefined }
 
 export function accreditationBodyErrors(b: unknown): string[] {
   const e: string[] = [];
@@ -194,10 +219,11 @@ export class TrustView {
         else this.pendingRevokes.set(b.accreditation as RecordId, { accreditor: r.author, since });
       } else if (r.type === RT.credentialRevoke) {
         const b = r.body as Partial<CredentialRevokeBody>;
-        if (typeof b?.credential !== 'string') { skipped.push('отзыв паспорта: некорректное тело'); continue; }
+        if (typeof b?.credential !== 'string' || (b.copies !== undefined && (!Array.isArray(b.copies) || !b.copies.every(x => typeof x === 'string')))) { skipped.push('отзыв паспорта: некорректное тело'); continue; }
         let set = this.revoked.get(r.author);
         if (!set) this.revoked.set(r.author, set = new Set());
         set.add(b.credential);
+        for (const c of b.copies ?? []) set.add(c);
       }
     }
     return skipped;
