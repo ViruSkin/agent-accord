@@ -132,6 +132,7 @@
 | `indexer.fork` → `indexer.fork.accepted` | 02 | Доказательство развилки журнала автора (кто угодно) |
 | `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | Отзыв индексатору; отзывы об участнике |
 | `indexer.remove` → `indexer.removed` | 03 | Ордер суда на удаление записей у индексатора (кто угодно) |
+| `staff.watch` → `staff.assign`, `staff.release` (подписка) | 01 | Устройство сотрудника: ключи ролей порученных сделок и их снятие |
 | `node.quote.request` → `node.quote` | 04 | Котировка |
 | `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Предложение, согласие, полное соглашение |
 | `verifier.apply` → `verifier.application`; `verifier.watch` (подписка) | 09 | Заявка на паспорт и решение по ней |

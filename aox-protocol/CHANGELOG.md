@@ -1,6 +1,7 @@
 # Изменения спецификации
 
 ## [Unreleased]
+- 01: сотрудники организации — ключ роли одной сделки на устройство сотрудника, поток `staff.watch` → `staff.assign`, `staff.release`; факт с устройства сотрудника (ADR 0063). 10: строка в таблице сообщений.
 - 03: удаление по решению суда у индексатора — ордер `scope.remove { records, author }`, `indexer.remove` → `indexer.removed`, запись не выдаётся и не принимается снова, запись `indexer.removed` в журнале индексатора (ADR 0062). 10: `storage.remove` и `indexer.remove` в таблице сообщений.
 - 13: удаление по решению суда — ордер `scope.remove`, `storage.remove` → `storage.removed`, 451, заглушка в зеркале, запись `storage.removed` в журнале хранилища (ADR 0061); 11: вид ордера `remove`.
 - 12: схема `person` — метка человека без номера `k`; 07: метка человека в отзыве — по ней, `inputs.epoch` → `inputs.scope` (ADR 0060). Прежние метки по `ratelimit` не принимаются.
