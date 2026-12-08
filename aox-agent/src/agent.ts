@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
+  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -12,7 +12,7 @@ import {
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
-import { Party, ChainClient, documentHolding, verifyReviewPerson, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, ChainClient, documentHolding, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -410,14 +410,59 @@ export class Agent {
     return { record, sent };
   }
 
+  // ---------- скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064) ----------
+
+  /**
+   * Билет скрытого отзыва по закрытой сделке о стороне role: лист в дереве этого участника в сети. Вносить при
+   * закрытии сделки, а отзыв писать позже — тогда тот, о ком отзыв, не угадает автора по времени.
+   */
+  async ticket(agreement: string, role: string) {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const a = this.deals.agreement(agreement as HashId);
+    if (!a) throw new Error('нет такой сделки');
+    const subject = a.offer.roles[role];
+    if (!subject) throw new Error(`в сделке нет роли ${role}`);
+    const q = a.offer.quotes.find(x => x.issuer === subject && (x.terms as { deal_key?: unknown } | null)?.deal_key);
+    // в сеть — только привязка ключа сделки: котировка называет нас
+    const link = q ? dealKeyBinding(q) : null;
+    if (!link) throw new Error('нет привязки ключа сделки той стороны (котировка с deal_key_proof)');
+    const mine = rolesOf(a.offer, this.did).filter(r => r !== role);
+    if (!mine.length) throw new Error('мы не сторона этой сделки');
+    const r = await this.party.ticket(agreement, { role: mine[0]!, subjectRole: role, subject, link: link as unknown as Json });
+    if (!r.ok) throw new Error(`билет не принят: ${r.error}`);
+    return r;
+  }
+
+  /**
+   * Скрытый отзыв: подписан свежим ключом, доказывает билет в дереве участника и не называет сделку — автора не знает
+   * и тот, о ком отзыв. Индексатору его присылает тот же свежий ключ. minSet — сколько билетов должно быть в дереве.
+   */
+  async hiddenReview(input: { agreement: string; rating: number; text: string; minSet?: number }): Promise<{ record: SignedRecord; sent: Did[] }> {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const key = generateKeyPair();
+    const record = await this.party.hiddenReview(input.agreement, { rating: input.rating, text: input.text, key, ...(input.minSet !== undefined ? { minSet: input.minSet } : {}) });
+    const sent: Did[] = [];
+    for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), key, ix.did, record); sent.push(ix.did); } catch { /* индексатор не принял */ } }
+    return { record, sent };
+  }
+
+  /** Проверенные скрытые отзывы: подпись записи → метка билета. */
+  private static async hiddenNfs(recs: Iterable<SignedRecord>, trustedChains: TrustedChain[], into: Record<string, string>) {
+    for (const r of recs) {
+      if (r.type !== RT_REVIEW_HIDDEN || into[r.sig]) continue;
+      const v = await verifyHiddenReview(r, trustedChains);
+      if (v.ok) into[r.sig] = v.nf;
+    }
+  }
+
   /**
    * Следить за репутацией участника: подписка на отзывы у всех своих индексаторов; репутация пересчитывается в момент,
    * когда индексатор принял новый отзыв (не опросом). Вернёт функцию отписки.
    */
   watchReputation(subject: Did, trustedChains: TrustedChain[], onChange: (r: Reputation) => void): () => void {
-    const all = new Map<string, SignedRecord>(), persons: Record<string, string> = {}, circle = this.circle(), claims: { by: Did; body: unknown }[] = [];
+    const all = new Map<string, SignedRecord>(), persons: Record<string, string> = {}, hidden: Record<string, string> = {}, circle = this.circle(), claims: { by: Did; body: unknown }[] = [];
     let chain = Promise.resolve(), told = false;
-    const report = () => onChange(computeReputation(subject, [...all.values()], { trustedChains, persons, ...(circle.length ? { circle: { members: circle.map(m => m.did), claims: this.circleClaims(claims, all) } } : {}) }));
+    const report = () => onChange(computeReputation(subject, [...all.values()], { trustedChains, persons, hidden, ...(circle.length ? { circle: { members: circle.map(m => m.did), claims: this.circleClaims(claims, all) } } : {}) }));
     const update = (recs: SignedRecord[]) => { chain = chain.then(async () => {
       let fresh = false;
       for (const r of recs) {
@@ -426,6 +471,7 @@ export class Agent {
         const v = verifyReview(r, trustedChains);
         if (v.ok && v.body.person) { const t = trustedChains.find(c => c.chain === v.closure.chain); const p = t ? await verifyReviewPerson(v.body, t.validators) : null; if (p && 'nf' in p) persons[r.sig] = p.nf; }
       }
+      await Agent.hiddenNfs(recs, trustedChains, hidden);
       // первый снимок сообщаем всегда (даже пустой), дальше — только когда пришло новое
       if (fresh || !told) { told = true; report(); }
     }).catch(() => {}); };
@@ -451,10 +497,13 @@ export class Agent {
       const p = t ? await verifyReviewPerson(v.body, t.validators) : null;
       if (p && 'nf' in p) persons[r.sig] = p.nf;
     }
+    // скрытые отзывы: доказательство билета проверяется по сети
+    const hidden: Record<string, string> = {};
+    await Agent.hiddenNfs(all.values(), trustedChains, hidden);
     // круг доверия: именные отзывы — по автору, анонимные — по отметкам из журналов круга (закрытые записи для нас)
     const circle = this.circle(), claims: { by: Did; body: unknown }[] = [];
     for (const m of circle) { try { claims.push(...Agent.claimsOf(m.did, subject, (await this.readLog(m.did, { url: m.url })).records)); } catch { /* не на связи и без зеркал */ } }
-    return computeReputation(subject, [...all.values()], { trustedChains, persons, ...(circle.length ? { circle: { members: circle.map(m => m.did), claims: this.circleClaims(claims, all) } } : {}) });
+    return computeReputation(subject, [...all.values()], { trustedChains, persons, hidden, ...(circle.length ? { circle: { members: circle.map(m => m.did), claims: this.circleClaims(claims, all) } } : {}) });
   }
 
   // ---------- паспорт человека ----------
