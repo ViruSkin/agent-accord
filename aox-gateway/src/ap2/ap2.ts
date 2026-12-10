@@ -345,10 +345,11 @@ export class Ap2 {
   private lock: Promise<void> = Promise.resolve();
 
   private async payNow(id: string, checkoutChain: string, paymentChain: string): Promise<Json> {
-    const p = this.prepared.get(id);
-    if (!p) throw new Ap2Error('invalid_mandate', 'сначала ap2_checkout: у оплаты нет Checkout JWT и nonce');
+    const p = this.prepared.get(id)!;
     let cc: Awaited<ReturnType<Ap2['verifyChain']>>, pp: typeof cc;
     try {
+      // отказ — всегда квитанциями (14, правило 6), в том числе когда оплату не готовили
+      if (!p) throw new Ap2Error('invalid_mandate', 'сначала ap2_checkout: у оплаты нет Checkout JWT и nonce');
       cc = await this.verifyChain(checkoutChain, 'checkout', p);
       pp = await this.verifyChain(paymentChain, 'payment', p);
       if (cc.rec.pair !== pp.ref) throw new Ap2Error('invalid_mandate', 'мандаты заказа и оплаты выданы не вместе');

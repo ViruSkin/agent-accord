@@ -216,6 +216,7 @@ export function describeOpen(co: OpenCheckoutMandate, po: OpenPaymentMandate): s
     if (c.type === 'payment.amount_range') out.push(`за раз не больше ${money(c.max as number, String(c.currency))}${c.min ? `, не меньше ${money(c.min as number, String(c.currency))}` : ''}`);
     if (c.type === 'payment.budget') out.push(`всего не больше ${String(c.max)} ${String(c.currency)}`);
     if (c.type === 'payment.allowed_payees') out.push(`платить только: ${(c.allowed as Merchant[]).map(m => m.name).join(', ')}`);
+    if (c.type === 'payment.allowed_payment_instruments') out.push(`способ оплаты только: ${((c.allowed ?? []) as { type?: string; description?: string; id?: string }[]).map(i => i.description ?? i.type ?? i.id).join(', ')}`);
     if (c.type === 'payment.agent_recurrence') out.push(`повторять: ${String(c.frequency)}${c.max_occurrences ? `, не больше ${String(c.max_occurrences)} раз` : ''}`);
     if (c.type === 'payment.execution_date') out.push(`платить ${c.not_before ? `с ${String(c.not_before)} ` : ''}${c.not_after ? `до ${String(c.not_after)}` : ''}`);
   }
