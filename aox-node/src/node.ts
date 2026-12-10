@@ -1,7 +1,7 @@
 // Фреймворк узла организации: журнал, паспорт организации, схемы индексаторов, регистрация. spec: 02, 03, 09
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
+import { rotateParticipantKeys,
   requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
@@ -293,6 +293,12 @@ export class Node {
     return p;
   }
   private chain(): Party { if (!this.party) throw new Error('узел не подключён к сети AOX'); return this.party; }
+
+  /** Сменить ключи (spec 01 §Смена ключей): did тот же; запись о смене — в журнал, подключённому к сети — объявление сети. */
+  rotateKeys(o: { nextPath?: string; afterPath?: string } = {}) {
+    const party = this.party;
+    return rotateParticipantKeys(Node.paths(this.dir).keys, this.keys, this.log, { ...o, ...(party ? { announce: () => party.client.send('keys.rotate', {}) } : {}) });
+  }
   /** Закрытый адрес узла для выплат (сообщается в котировках). */
   payTo(): ShieldedAddress { return this.chain().address; }
 
@@ -308,7 +314,7 @@ export class Node {
     return this.chain().client.send('document.register', { tag: holdingTag(doc), holder: doc.holder, transfers: doc.transfers });
   }
   /** Кто держит передаваемый документ сейчас. */
-  documentHolding(doc: UnsignedDocument) { return documentHolding(this.chain().client.url, doc); }
+  documentHolding(doc: UnsignedDocument) { const c = this.chain().client; return documentHolding(c.url, doc, c.keys.did); }
 
   /** Сколько раз документ владельца уже погашен в сети и когда можно следующий раз (ADR 0014). */
   documentUseState(doc: UnsignedDocument) { return documentUseState(this.chain().client.url, doc); }

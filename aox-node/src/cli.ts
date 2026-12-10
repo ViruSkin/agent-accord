@@ -21,6 +21,8 @@ const HELP = `aox-node — узел организации AOX
   register --indexer <did> [--disclose organization,legal_name]   зарегистрироваться у индексатора
                                                (дальше индексатор сам получает новые записи по подписке)
   log                                          журнал
+  keys rotate [--next <файл>] [--after <файл>]   сменить ключи (did тот же): запись о смене — в журнал;
+                                               подключённому к сети — объявление сети (keys.rotate)
 
   deals                                        соглашения узла
   review <id-соглашения> --role <роль> --rating 1..5 --text <текст>   отзыв о стороне закрытой сделки
@@ -34,7 +36,7 @@ const HELP = `aox-node — узел организации AOX
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   allowPositionals: true,
   options: {
-    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' },
+    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, 
     verifier: { type: 'string' }, claims: { type: 'string' }, kind: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
     type: { type: 'string' }, file: { type: 'string' }, url: { type: 'string' }, id: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, meeting: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
@@ -46,6 +48,14 @@ const json = (f: string) => JSON.parse(readFileSync(f, 'utf8')) as Json;
 
 try {
   switch (cmd) {
+    case 'keys': {
+      if (a1 !== 'rotate') throw new Error('keys rotate [--next <файл>] [--after <файл>]');
+      const n = await Node.open(dir), ch = n.config().chain;
+      if (ch) await n.connectChain(ch);
+      const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      console.log(`ключи сменены: набор ${r.rotation.n}, did тот же (${n.did}). Новый запасной секрет — унесите с машины.`);
+      process.exit(0);
+    }
     case 'init': { const n = await Node.init(dir, { public_url: o['public-url'] ?? null }); console.log(`создан узел ${n.did}`); break; }
     case 'info': {
       const n = await Node.open(dir); const c = n.credentialState(); const h = await n.log.head();
