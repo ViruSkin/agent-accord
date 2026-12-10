@@ -7,7 +7,7 @@ import {
   signSearchPass, pricingErrors, replyTo, AoxError, RT_PRICING, MT_INDEXER_PRICING, MT_INDEXER_PRICING_LIST, MT_INDEXER_PASS, MT_INDEXER_PASS_ISSUED,
   type Did, type Json, type MessageHandler, type Pricing, type SearchPass, type SearchPlan,
 } from 'aox-core';
-import type { Indexer } from './indexer.ts';
+import type { Indexer, SearchGrant } from './indexer.ts';
 
 interface Held { pass: SearchPass; used: number }
 
@@ -26,7 +26,7 @@ export class SearchAccess {
   async use(): Promise<void> {
     const last = (await this.ix.log.list()).filter(r => r.type === RT_PRICING).at(-1);
     if (JSON.stringify(last?.body) !== JSON.stringify(this.pricing)) await this.ix.log.append({ type: RT_PRICING, body: this.pricing as unknown as Json });
-    this.ix.useSearchGate(from => this.admit(from));
+    this.ix.useSearchGate(from => this.grant(from));
   }
   plan(id: string): SearchPlan | null { return this.pricing.plans.find(p => p.id === id) ?? null; }
 
@@ -45,16 +45,23 @@ export class SearchAccess {
   pass(holder: Did): (SearchPass & { used: number }) | null { const x = this.held()[holder]; return x ? { ...x.pass, used: x.used } : null; }
 
   /** Пустить к поиску: действующий пропуск этого ключа (с остатком поисков) или бесплатная квота. null — можно. */
-  admit(from: Did, now = Date.now()): string | null {
+  admit(from: Did, now = Date.now()): string | null { const g = this.grant(from, now); return typeof g === 'string' ? g : null; }
+
+  /**
+   * То же, со сроком: { until } — до какого момента действует допуск (конец пропуска; для бесплатной квоты — час).
+   * Проверка и учёт расхода — в одном синхронном шаге: разовый поиск (каждая страница) и открытие подписки на запрос
+   * списывают по одному поиску одинаково (spec 03 §Подписка на поиск).
+   */
+  grant(from: Did, now = Date.now()): SearchGrant {
     const h = this.held(), x = h[from];
     if (x) {
       const live = now >= Date.parse(x.pass.from) && now < Date.parse(x.pass.until);
-      if (live && (x.pass.searches === null || x.used < x.pass.searches)) { x.used++; this.save(h); return null; }
+      if (live && (x.pass.searches === null || x.used < x.pass.searches)) { x.used++; this.save(h); return { until: Date.parse(x.pass.until) }; }
     }
     const lim = this.pricing.free_per_hour;
     if (lim) {
       const recent = (this.free.get(from) ?? []).filter(t => t > now - 3_600_000);
-      if (recent.length < lim) { recent.push(now); this.free.set(from, recent); return null; }
+      if (recent.length < lim) { recent.push(now); this.free.set(from, recent); return { until: now + 3_600_000 }; }
       this.free.set(from, recent);
     }
     return x ? 'пропуск истёк или поиски по нему кончились — нужна подписка' : 'поиск по подписке: тарифы — indexer.pricing';

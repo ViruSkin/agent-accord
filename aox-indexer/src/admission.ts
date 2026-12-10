@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CredentialKind, Json, SignedRecord, MessageHandler, Did } from 'aox-core';
-import { replyTo } from 'aox-core';
+import { replyTo, recordId } from 'aox-core';
 import type { Indexer, IndexerPolicy, Participant, StoredCopy } from './indexer.ts';
 
 export const RT_ADMISSION = 'aox.admission';
@@ -59,7 +59,12 @@ export function admissionPolicy(ix: Indexer, rules: AdmissionRules[], hooks: Adm
     const since = Date.now() - 3_600_000;
     return readFileSync(logOf(type), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x) as { anchor: string; at: number }).filter(x => x.anchor === anchor && x.at > since).length;
   };
+  // Места под лимит, занятые записями, которые уже прошли проверку, но копия ещё не записана (между admit и записью
+  // в ingest есть await). Без них параллельные приёмы с разных аккаунтов одного человека обходили лимит. Проверка
+  // лимитов и резерв — в одном синхронном шаге (после всех await в admit); снимает резерв settle.
+  const pending = new Map<string, { anchor: string; author: Did; copy: StoredCopy }>();
   return {
+    settle: r => { pending.delete(recordId(r)); },
     admit: async (p, r) => {
       const rule = byType.get(r.type);
       if (!rule) return [];
@@ -71,6 +76,7 @@ export function admissionPolicy(ix: Indexer, rules: AdmissionRules[], hooks: Adm
         const id = String(field(r, rule.bond.field) ?? '');
         if (!id || !hooks.bonds || !(await hooks.bonds.wait(id, p.did))) return [`нет залога ${rule.bond.deposit.amount} ${rule.bond.deposit.currency} (bond/v0) по сделке с индексатором`];
       }
+      // ниже до return — без await: проверка лимитов и резерв места атомарны
       const k = rule.key ? field(r, rule.key) : undefined;
       const same = (c: StoredCopy) => c.record.author === p.did && rule.key !== undefined && field(c.record, rule.key) === k;
       const isNew = !ix.current(p.did).some(c => c.record.type === r.type && same(c));
@@ -80,10 +86,13 @@ export function admissionPolicy(ix: Indexer, rules: AdmissionRules[], hooks: Adm
         if ((rule.anchor ? anchorOf(q, rule.anchor) : q.did) !== anchor) continue;
         for (const c of ix.current(q.did)) if (c.record.type === r.type && !same(c) && live(rule, c)) mine.push(c);
       }
+      for (const x of pending.values()) if (x.anchor === anchor && x.copy.record.type === r.type && !same(x.copy) && !mine.some(c => c.id === x.copy.id)) mine.push(x.copy);
+      const myId = recordId(r);
       if (isNew && rule.active !== undefined && mine.length >= rule.active) return [`не больше ${rule.active} действующих записей ${r.type} на человека`];
       if (isNew && rule.per_hour !== undefined && recent(r.type, anchor) >= rule.per_hour) return [`не больше ${rule.per_hour} новых записей ${r.type} в час на человека`];
       if (rule.unique) { const v = field(r, rule.unique); if (v !== undefined && mine.some(c => field(c.record, rule.unique!) === v)) return [`у этого человека уже есть действующая запись с тем же ${rule.unique}`]; }
       if (isNew) appendFileSync(logOf(r.type), JSON.stringify({ anchor, at: Date.now() }) + '\n');
+      pending.set(myId, { anchor, author: p.did, copy: { record: r, id: myId, schema: r.schema as StoredCopy['schema'], key: k === undefined ? null : String(k) } });
       return [];
     },
     visible: (_p, c) => { const rule = byType.get(c.record.type); return !rule || live(rule, c); },

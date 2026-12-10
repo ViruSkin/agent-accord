@@ -15,6 +15,15 @@ import {
   verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED, RT_REVIEW_HIDDEN,
 } from 'aox-core';
 import { verifyHiddenReview } from '../../aox-chain/src/review-hidden.ts';
+import { isCursor, type PagedQuery } from './paging.ts';
+
+/** Поток подписки на запрос закрыт индексатором: последнее событие потока (spec 03 §Подписка на запрос). */
+export const MT_INDEXER_QUERY_CLOSED = 'indexer.query.closed';
+/**
+ * Решение о доступе к поиску (spec 03 §Подписка на поиск): строка — отказ с причиной; null — можно без срока;
+ * { until } — можно, а подписка на запрос живёт до until (мс), дальше закрывается.
+ */
+export type SearchGrant = string | null | { until: number };
 
 export interface IndexerConfig {
   /** Доверенные аккредиторы и их адреса. */
@@ -62,6 +71,11 @@ export interface IndexerPolicy {
   admit?(p: Participant, r: SignedRecord, ix: Indexer): string[] | Promise<string[]>;
   /** Показывать ли принятую запись в поиске сейчас (например, пока действует залог). */
   visible?(p: Participant, c: StoredCopy): boolean;
+  /**
+   * Чем кончился приём записи, которую admit пропустил: копия записана (true) или отклонена позже (false).
+   * Нужен правилам, которые резервируют место под лимит в момент проверки (spec 03 §Правила приёма).
+   */
+  settle?(r: SignedRecord, accepted: boolean): void;
 }
 
 /** Как индексатор ходит в сеть: по умолчанию HTTP; в тестах можно подменить. */
@@ -100,9 +114,18 @@ export class Indexer {
   get did(): Did { return this.keys.did; }
 
   private policy: IndexerPolicy = {};
-  private searchGate?: (from: Did) => string | null;
-  /** Кто может искать (подписка на поиск, spec 03): null — можно, строка — отказ с причиной. */
-  useSearchGate(fn: (from: Did) => string | null) { this.searchGate = fn; }
+  private searchGate?: (from: Did) => SearchGrant;
+  /**
+   * Кто может искать (подписка на поиск, spec 03): null или { until } — можно, строка — отказ с причиной.
+   * Один и тот же пропуск и расход — для разового поиска (каждая страница) и для открытия подписки на запрос.
+   */
+  useSearchGate(fn: (from: Did) => SearchGrant) { this.searchGate = fn; }
+  /** Пустить к поиску или отказать с payment_required; учёт расхода — внутри fn, в одном синхронном шаге с проверкой. */
+  private gate(from: Did): { until: number } | null {
+    const g = this.searchGate?.(from) ?? null;
+    if (typeof g === 'string') throw new AoxError('payment_required', g);
+    return g;
+  }
   /** Задать правила индексатора поверх схем. */
   usePolicy(p: IndexerPolicy): void { this.policy = p; }
 
@@ -159,7 +182,7 @@ export class Indexer {
 
   /** Картина доверия: журналы аккредиторов и верификаторов, которых они аккредитовали. */
   async trustView(): Promise<TrustView> {
-    if (!this.live) { try { await this.connectTrust(); } catch { /* недоступны — проверим по запросу ниже */ } }
+    if (!this.live || this.connecting) { try { await this.connectTrust(); } catch { /* недоступны — проверим по запросу ниже */ } }
     if (this.live) return this.live.view;
     const view = new TrustView(Object.keys(this.config.accreditors) as Did[]);
     const verifierUrls = new Map<Did, string>();
@@ -180,28 +203,68 @@ export class Indexer {
 
   // ---------- живое доверие: подписка на журналы аккредиторов и верификаторов ----------
 
-  private live: { view: TrustView; subs: Map<Did, LogSubscription> } | null = null;
+  private live: { view: TrustView; subs: Map<Did, LogSubscription>; heads: Map<Did, LogHead>; urls: Map<Did, string>; established: boolean } | null = null;
+  /**
+   * Связь с журналами доверия оборвалась: картина доверия устарела с момента at. Пока связь не восстановлена,
+   * индексатор не выдаёт поиск и не открывает подписки на запрос — отзыв паспорта мог прийти в разрыв.
+   * Подписка восстанавливается от известных голов журналов: продолжение проверяется по номерам записей (seq).
+   */
+  private trustGap: { view: TrustView; heads: Map<Did, LogHead>; urls: Map<Did, string>; reason: string; at: string } | null = null;
   private revokedListeners = new Set<(did: Did, reason: string) => void>();
+  private trustLostListeners = new Set<(reason: string) => void>();
+  private trustRestoredListeners = new Set<() => void>();
 
   /** Узнать, когда участник потерял паспорт (отзыв паспорта или аккредитации верификатора). */
   onRevoked(fn: (did: Did, reason: string) => void): () => void { this.revokedListeners.add(fn); return () => this.revokedListeners.delete(fn); }
+  /** Явное событие: подписка на журналы доверия оборвалась (не молча). */
+  onTrustLost(fn: (reason: string) => void): () => void { this.trustLostListeners.add(fn); return () => this.trustLostListeners.delete(fn); }
+  /** Подписка на журналы доверия восстановлена без пропусков (от известных голов). */
+  onTrustRestored(fn: () => void): () => void { this.trustRestoredListeners.add(fn); return () => this.trustRestoredListeners.delete(fn); }
+  /** Почему картина доверия сейчас не живая (null — живая или не подключалась). */
+  trustBroken(): string | null { return this.trustGap?.reason ?? null; }
 
   /**
    * Подключиться по WebSocket к журналам доверенных аккредиторов, а через записи
    * аккредитации — к журналам верификаторов. Отзывы приходят сразу, и участник
    * с отозванным паспортом в тот же момент пропадает из поиска. Никаких периодических проверок.
+   * После обрыва — продолжение от известных голов: подписка проверяет, что новые записи идут сразу за ними.
    */
   async connectTrust(): Promise<void> {
+    // уже подключаемся — дождаться того же подключения: иначе параллельный вызов получил бы ещё пустую картину доверия
+    if (this.connecting) return this.connecting;
     if (this.live) return;
-    const view = new TrustView(Object.keys(this.config.accreditors) as Did[]);
-    const live = { view, subs: new Map<Did, LogSubscription>() };
+    const c = this.connecting = this.openTrust().finally(() => { if (this.connecting === c) this.connecting = null; });
+    return c;
+  }
+  private connecting: Promise<void> | null = null;
+
+  private async openTrust(): Promise<void> {
+    const gap = this.trustGap;
+    const view = gap?.view ?? new TrustView(Object.keys(this.config.accreditors) as Did[]);
+    const heads = new Map(gap?.heads ?? []), urls = new Map(gap?.urls ?? []);
+    const live = { view, subs: new Map<Did, LogSubscription>(), heads, urls, established: false };
     this.live = live;
-    const lost = () => { if (this.live === live) { for (const s of live.subs.values()) s.close(); this.live = null; } };
+    const lost = (reason: string) => {
+      if (this.live !== live) return;
+      this.live = null;
+      for (const [d, s] of live.subs) { const h = s.head(); if (h) heads.set(d, h); s.close(); }
+      // первое подключение не удалось — это не разрыв: живой картины ещё не было (поведение как без подписки)
+      if (!live.established && !this.trustGap) return;
+      // разрыв — явное событие: и для своих слушателей, и для подписчиков на запрос (их данные больше не проверены доверием)
+      if (this.trustGap) return;                                     // разрыв уже объявлен, повторная попытка не удалась
+      this.trustGap = { view, heads, urls, reason, at: new Date().toISOString() };
+      for (const fn of this.trustLostListeners) { try { fn(reason); } catch { /* */ } }
+      for (const close of [...this.queryWatchClosers]) close(`картина доверия индексатора прервана: ${reason}`);
+    };
     const follow = async (did: Did, url: string): Promise<void> => {
       if (live.subs.has(did)) return;
+      urls.set(did, url);
       const pending: Promise<void>[] = [];
+      const anchor = heads.get(did);
       const sub = subscribeLog(url, this.keys, did, {
+        ...(anchor ? { anchor } : {}),
         onRecords: records => {
+          const h = sub.head(); if (h) heads.set(did, h);
           view.ingest(records);
           for (const r of records) {
             const b = r.body as { verifier?: Did; url?: string };
@@ -209,20 +272,32 @@ export class Indexer {
           }
           this.revalidate();
         },
-        onClose: lost,
-        onError: lost,
+        onClose: () => lost(`связь с журналом ${did} оборвалась`),
+        onError: e => lost(`журнал ${did}: ${e.message}`),
       });
       live.subs.set(did, sub);
       await sub.ready;
       await Promise.all(pending);
     };
     try {
-      await Promise.all((Object.entries(this.config.accreditors) as [Did, string][]).map(([d, u]) => follow(d, u)));
-    } catch (e) { lost(); throw e; }
+      // аккредиторы из настроек и уже известные верификаторы (их аккредитации после обрыва заново не придут)
+      const all = new Map<Did, string>([...urls, ...(Object.entries(this.config.accreditors) as [Did, string][])]);
+      await Promise.all([...all].map(([d, u]) => follow(d, u)));
+    } catch (e) { lost((e as Error).message); throw e; }
+    if (this.live !== live) throw new AoxError('unavailable', `журналы доверия: ${this.trustGap?.reason ?? 'связь оборвалась'}`);
+    live.established = true;
+    if (gap) { this.trustGap = null; this.revalidate(); for (const fn of this.trustRestoredListeners) { try { fn(); } catch { /* */ } } }
   }
 
-  /** Отключиться от журналов доверия. */
-  disconnectTrust(): void { if (this.live) { for (const s of this.live.subs.values()) s.close(); this.live = null; } }
+  /** Отключиться от журналов доверия (по своей воле: это не разрыв). */
+  disconnectTrust(): void { const l = this.live; if (l) { this.live = null; for (const s of l.subs.values()) s.close(); } }
+
+  /** Картина доверия прервана — сначала попробовать восстановить (по запросу, не по таймеру); не вышло — отказ. */
+  private async requireTrust(): Promise<void> {
+    if (!this.trustGap || !this.config.require_credential) return;
+    try { await this.connectTrust(); }
+    catch { throw new AoxError('unavailable', `картина доверия прервана с ${this.trustGap?.at}: ${this.trustGap?.reason}; выдача могла устареть`); }
+  }
 
   /** Сверить паспорта участников с текущей картиной доверия. Вызывается на каждое новое событие доверия. */
   private revalidate(): void {
@@ -278,6 +353,7 @@ export class Indexer {
    * правил показа (visible) и паспорта автора. Ни опроса, ни «новое с прошлого раза».
    */
   async watchQuery(q: SearchQuery, send: (body: Json) => void): Promise<() => void> {
+    await this.requireTrust();
     const schema = (await this.schemas()).find(s => s.id === q.schema)?.body;
     if (!schema) throw new AoxError('not_found', 'у индексатора нет такой схемы');
     const errs = queryErrors(schema, q);
@@ -317,8 +393,14 @@ export class Indexer {
       if (errors.length) { rejected.push({ id, errors }); continue; }
       const refused = this.policy.admit ? await this.policy.admit(p, r, this) : [];
       if (refused.length) { rejected.push({ id, errors: refused }); continue; }
+      // пока шла проверка (await), запись могли удалить по ордеру: проверка и запись копии — в одном синхронном шаге,
+      // без await между ними, иначе удалённая запись вернулась бы в выдачу (spec 03 §Удаление по решению суда)
+      const gone = this.removed()[id];
+      if (gone) { this.policy.settle?.(r, false); rejected.push({ id, errors: [`удалено по решению суда: ордер ${gone}`] }); continue; }
       const copy: StoredCopy = { record: r, id, schema: r.schema as RecordId, key: recordKey(schema, r.type, r.body) };
-      appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n');
+      try { appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n'); }
+      catch (e) { this.policy.settle?.(r, false); throw e; }
+      this.policy.settle?.(r, true);
       accepted.push(id);
       fresh.push(copy);
     }
@@ -496,7 +578,12 @@ export class Indexer {
    * записи-контекст авторов. Порядок — по sort запроса (без него — по расстоянию при near), затем по id и варианту;
    * ключ порядка каждой строки агент пересчитает сам (spec: 03 §Порядок выдачи).
    */
-  async search(q: SearchQuery): Promise<SearchResultsBody> {
+  async search(full: PagedQuery): Promise<SearchResultsBody> {
+    await this.requireTrust();
+    // after — курсор: последняя строка прежней страницы (spec 03 §Порядок выдачи). Он входит в запрос, а значит и в
+    // query_hash подписанного ответа: индексатор обязуется, что на странице — все строки строго после курсора.
+    const { after, ...q } = (full ?? {}) as PagedQuery;
+    if (after !== undefined && !isCursor(after)) throw new AoxError('bad_request', 'after: { key, id, variants } — последняя строка прежней страницы');
     const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
     const schema = schemas.get(q.schema);
     if (!schema) throw new AoxError('not_found', 'у индексатора нет такой схемы');
@@ -530,7 +617,8 @@ export class Indexer {
     }
     found.sort((a, b) => compareHits(q, a, b));
     const offset = q.offset ?? 0, limit = q.limit ?? SEARCH_LIMIT_DEFAULT;
-    const page = found.slice(offset, offset + limit);
+    const rest = after ? found.filter(x => compareHits(q, after, x) < 0) : found;
+    const page = rest.slice(offset, offset + limit);
     const authorsInPage = [...new Set(page.map(x => x.author))];
     const authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null }> = {};
     for (const d of authorsInPage) { const p = this.participant(d)!; authors[d] = { claims: p.claims, credential_expires_at: p.credential?.expires_at ?? null, url: p.url, ...(p.mirrors?.length ? { mirrors: p.mirrors } : {}) }; }
@@ -541,22 +629,41 @@ export class Indexer {
     }
     for (const d of authorsInPage) for (const r of context.get(d) ?? []) records.set(recordId(r), r);
     const response = signSearchResponse(this.keys, {
-      query_hash: queryHash(q), at: new Date().toISOString(), total: found.length, offset,
-      items: page, next_offset: offset + limit < found.length ? offset + limit : null, authors,
+      query_hash: queryHash(full), at: new Date().toISOString(), total: found.length, offset,
+      items: page, next_offset: offset + limit < rest.length ? offset + limit : null, authors,
     });
     return { response, records: [...records.values()], ...(forks.length ? { forks } : {}) };
   }
 
   // ---------- сообщения ----------
 
+  /** Открытые подписки на запрос: закрыть явным событием (например, при разрыве картины доверия). */
+  private queryWatchClosers = new Set<(reason: string) => void>();
+
   /** Поток indexer.watch: участник получает свои квитанции в момент выдачи. */
   streams(): Record<string, StreamHandler> {
     return {
+      // подписка на запрос — тот же доступ и тот же расход, что у разового поиска (spec 03 §Подписка на поиск):
+      // открытие — один поиск; живёт до конца пропуска; конец потока — явное событие indexer.query.closed с числом
+      // отправленных совпадений (sent), чтобы подписчик видел и обрыв, и пропуск событий (у каждого совпадения — n)
       [MT_INDEXER_QUERY_WATCH]: (env, send) => {
-        let off: (() => void) | null = null, closed = false;
-        this.watchQuery(env.body as unknown as SearchQuery, b => send(MT_INDEXER_QUERY_MATCH, b))
-          .then(f => { if (closed) f(); else { off = f; send(MT_INDEXER_QUERY_WATCHING, { query_hash: qHash(env.body as unknown as SearchQuery) }); } }, e => send('aox.error', { code: 'bad_request', message: (e as Error).message }));
-        return () => { closed = true; off?.(); };
+        let grant: { until: number } | null;
+        try { grant = this.gate(env.from); }
+        catch (e) { const x = e as AoxError; send('aox.error', { code: x.code ?? 'payment_required', message: x.detail ?? x.message }); return; }
+        const q = env.body as unknown as SearchQuery;
+        let off: (() => void) | null = null, closed = false, n = 0, timer: (() => void) | null = null;
+        const stop = () => { closed = true; off?.(); off = null; timer?.(); this.queryWatchClosers.delete(close); };
+        const close = (reason: string) => { if (closed) return; stop(); send(MT_INDEXER_QUERY_CLOSED, { query_hash: qHash(q), reason, sent: n }); };
+        this.watchQuery(q, b => { if (!closed) send(MT_INDEXER_QUERY_MATCH, { ...(b as Record<string, Json>), n: ++n }); })
+          .then(f => {
+            if (closed) { f(); return; }
+            off = f;
+            this.queryWatchClosers.add(close);
+            send(MT_INDEXER_QUERY_WATCHING, { query_hash: qHash(q), ...(grant ? { until: new Date(grant.until).toISOString() } : {}) });
+            // конец оплаченного срока — разовый триггер ровно в момент окончания, не опрос
+            if (grant) timer = atDeadline(grant.until, () => close('срок пропуска истёк — нужна новая подписка на поиск'));
+          }, e => { closed = true; const x = e as AoxError; send('aox.error', { code: x.code ?? 'bad_request', message: x.detail ?? x.message }); });
+        return stop;
       },
       // отзывы об участнике: прошлые сразу, новые — в момент приёма (spec 07)
       [MT_INDEXER_REVIEWS_WATCH]: (env, send) => {
@@ -587,9 +694,18 @@ export class Indexer {
       [MT_INDEXER_REVIEWS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews(String((env.body as { subject?: unknown } | null)?.subject) as Did) as unknown as Json } }),
       [MT_INDEXER_REMOVE]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REMOVED, body: { record: await this.remove((env.body as { warrant?: unknown } | null)?.warrant) as unknown as Json } }),
       [MT_INDEXER_FORK]: async env => { const f = this.acceptFork(env.body); return replyTo(this.keys, env, { type: MT_INDEXER_FORK_ACCEPTED, body: { author: f.author, seq: f.seq } }); },
-      [MT_INDEXER_SEARCH]: async env => { const g = this.searchGate?.(env.from); if (g) throw new AoxError('payment_required', g); return replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }); },
+      [MT_INDEXER_SEARCH]: async env => { this.gate(env.from); return replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }); },
     };
   }
+}
+
+/** Разовый триггер в момент deadline (мс). Длинный срок — по частям: setTimeout не держит больше ~24,8 сут. */
+function atDeadline(deadline: number, fn: () => void): () => void {
+  const MAX = 2_147_483_647;
+  let t: ReturnType<typeof setTimeout>;
+  const arm = () => { const d = deadline - Date.now(); t = d > MAX ? setTimeout(arm, MAX) : setTimeout(fn, Math.max(0, d)); };
+  arm();
+  return () => clearTimeout(t);
 }
 
 export { isDid };
