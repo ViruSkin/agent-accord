@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util';
 import { Accreditor } from './accreditor.ts';
 import { startServer } from './server.ts';
-import type { CredentialKind, Did } from 'aox-core';
+import { rotateParticipantKeys, type CredentialKind, type Did } from 'aox-core';
 
 const HELP = `aox-accreditor — аккредитор AOX (концепт: один, в роли государства)
 
@@ -18,12 +18,13 @@ const HELP = `aox-accreditor — аккредитор AOX (концепт: од�
                                     --slash — изъять депозит арбитра
   arbiters --chain <did сети>=<url узла> --chain-id <имя> --min-stake <сумма> [--currency THB]   принимать заявки арбитров с депозитом в сети AOX
   log                               показать журнал
+  keys rotate [--next <файл>] [--after <файл>]   сменить ключи (did тот же): запись о смене — в журнал
 `;
 
 const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
-    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' },
+    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, 
     days: { type: 'string' }, slash: { type: 'boolean' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, 'min-stake': { type: 'string' }, currency: { type: 'string' }, kinds: { type: 'string' }, reason: { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
@@ -65,6 +66,13 @@ try {
       const l = need(o.chain, '--chain <did сети>=<url узла>');
       (await Accreditor.open(dir)).setConfig({ chain: { did: l.slice(0, l.indexOf('=')) as Did, url: l.slice(l.indexOf('=') + 1), chain: need(o['chain-id'], '--chain-id') }, arbiter_min_stake: { amount: Number(need(o['min-stake'], '--min-stake')), currency: o.currency ?? 'THB' } });
       console.log('сохранено');
+      break;
+    }
+    case 'keys': {
+      if (arg !== 'rotate') throw new Error('keys rotate [--next <файл>] [--after <файл>]');
+      const a = await Accreditor.open(dir);
+      const r = await rotateParticipantKeys(Accreditor.paths(dir).keys, a.keys, a.log, { ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      console.log(`ключи сменены: набор ${r.rotation.n}, did тот же (${a.did}). Новый запасной секрет — унесите с машины.`);
       break;
     }
     case 'log': { for (const r of await (await Accreditor.open(dir)).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body)}`); break; }
