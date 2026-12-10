@@ -139,6 +139,8 @@
 | `verifier.copies` → `verifier.copies.issued` | 09 | Пачка копий паспорта на одноразовые ключи владельца |
 | `accreditor.apply` → `accreditor.application`; `accreditor.watch` (подписка) | 09, 06 | Заявка на аккредитацию (верификатор, арбитр) и решение по ней |
 | `aox.credential.request` → `aox.credential.present` | 09 | Запрос и предъявление паспорта |
+| `verifier.user_credential` → `verifier.user_credential.issued` | 14 | Удостоверение человека на ключ его устройства: `{ credential, device }` → `{ user_credential }` |
+| `ap2.surface.watch` (поток `ap2.surface.request`), `ap2.surface.answer` → `ap2.surface.answered` | 14 | Устройство человека у шлюза: запросы делегирования и подписанные мандаты |
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу: `{ sphere, blinded }` → `{ evaluated }`, вслепую (OPRF) |
 | `aox.document.fetch` → `aox.documents` | 09 | Владелец забирает свои документы |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (подписка) | 06 | Дело у арбитра и его ход |
