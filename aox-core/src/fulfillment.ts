@@ -237,7 +237,21 @@ export function payoutAmount(po: Payout, facts: ReceivedFact[]): number {
     const f = lastFact(facts, s.fact, s.by);
     if (!f) continue;
     const v = (f.fact.data as Record<string, unknown> | null)?.[s.field];
-    return Number.isSafeInteger(v) ? Math.max(0, Math.min(po.cap, v as number)) : po.cap;
+    // нет поля или не целое — 0 (spec 05 §Этапы); сеть такой факт и не примет (amountFieldErrors)
+    return Number.isSafeInteger(v) ? Math.max(0, Math.min(po.cap, v as number)) : 0;
   }
   return po.cap;
+}
+
+/**
+ * Факт, из которого план берёт сумму выплаты (amount_from), ДОЛЖЕН нести каждое такое поле: без него нельзя понять,
+ * ноль это или забытое поле (spec 05 §Этапы, 06 §Решение). valid — вид значения: целое в открытом эскроу, хеш суммы в
+ * закрытом.
+ */
+export function amountFieldErrors(plan: Pick<EscrowPlan, 'payouts'>, fact: { event: string; role: string; data: unknown }, valid: (v: unknown) => boolean): string[] {
+  const data = (fact.data && typeof fact.data === 'object' && !Array.isArray(fact.data) ? fact.data : {}) as Record<string, unknown>;
+  const out: string[] = [];
+  for (const po of plan.payouts) for (const s of po.amount_from ? (Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from]) : [])
+    if (s.fact === fact.event && s.by === fact.role && !valid(data[s.field])) out.push(`${s.field}: сумма для выплаты ${po.to} обязательна`);
+  return [...new Set(out)];
 }

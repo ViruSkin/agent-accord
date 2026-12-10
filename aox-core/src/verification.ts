@@ -115,7 +115,7 @@ export async function requestCredentialCopies(ch: Channel, keys: KeyPair, verifi
   copies.forEach((c, i) => {
     const sig = (() => { try { return fromB64u(c.credential.sig); } catch { return new Uint8Array(); } })();
     if (c.credential?.issuer !== verifier || c.credential.subject !== input.keys[i] || c.credential.kind !== input.credential.kind
-      || !verifyBytes(verifier, sig, credentialSigningBytes(c.credential)) || !c.disclosures.every(d => c.credential.digests.includes(disclosureDigest(d))))
+      || !verifyBytes(verifier, sig, credentialSigningBytes(c.credential), { at: c.credential.issued_at }) || !c.disclosures.every(d => c.credential.digests.includes(disclosureDigest(d))))
       throw new Error(`копия ${i + 1} не сходится`);
   });
   return copies;

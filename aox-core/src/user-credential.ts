@@ -36,7 +36,7 @@ export function signHybridJws(keys: KeyPair, header: Record<string, unknown>, pa
 }
 
 /** Проверить JWS ядра: alg, kid = ожидаемый подписавший (если задан), подпись. at — время подписи для сменённых ключей. */
-export function verifyHybridJws(jws: string, signer?: Did, at?: string): { header: Record<string, unknown>; payload: Record<string, unknown>; signer: Did } {
+export function verifyHybridJws(jws: string, signer?: Did, at?: string | ((payload: Record<string, unknown>) => string | undefined)): { header: Record<string, unknown>; payload: Record<string, unknown>; signer: Did } {
   const parts = typeof jws === 'string' ? jws.split('.') : [];
   if (parts.length !== 3) throw new Error('JWS — не из трёх частей');
   const [h, p, s] = parts as [string, string, string];
@@ -46,7 +46,8 @@ export function verifyHybridJws(jws: string, signer?: Did, at?: string): { heade
   if (signer !== undefined && header.kid !== signer) throw new Error('подписал не тот, кто ожидается');
   let sig: Uint8Array;
   try { sig = fromB64u(s); } catch { throw new Error('подпись — не base64url'); }
-  if (!verifyBytes(header.kid, sig, utf8(JOSE_DOMAIN + h + '.' + p), at !== undefined ? { at } : {})) throw new Error('подпись не сходится');
+  const when = typeof at === 'function' ? at(payload) : at;
+  if (!verifyBytes(header.kid, sig, utf8(JOSE_DOMAIN + h + '.' + p), when !== undefined ? { at: when } : {})) throw new Error('подпись не сходится');
   return { header, payload, signer: header.kid };
 }
 
@@ -93,7 +94,8 @@ export function splitSd(s: string): { jwt: string; disclosures: string[] } {
 export function verifyUserCredential(sd: string, view: TrustView, opts: { now?: Date } = {}): { ok: true; info: UserCredentialInfo } | { ok: false; errors: string[] } {
   try {
     const { jwt, disclosures } = splitSd(sd);
-    const { header, payload: p } = verifyHybridJws(jwt);
+    // подпись — набором ключей верификатора на момент выдачи (iat)
+    const { header, payload: p } = verifyHybridJws(jwt, undefined, x => Number.isSafeInteger(x.iat) ? new Date((x.iat as number) * 1000).toISOString() : undefined);
     const iss = p.iss, now = Math.floor((opts.now ?? new Date()).getTime() / 1000);
     const errors: string[] = [];
     if (header.typ !== 'dc+sd-jwt') errors.push('typ — не dc+sd-jwt');

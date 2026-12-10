@@ -105,6 +105,8 @@ function structuralErrors(r: unknown, signed: boolean): string[] {
       Array.isArray((vis as { to?: unknown }).to) && (vis as { to: unknown[] }).to.length > 0 &&
       (vis as { to: unknown[] }).to.every(isDid));
   if (!visOk) e.push('visibility: "public" | "private" | { to: [did, ...] }');
+  // смена ключей видна всем, иначе читатель не узнает о ней и примет подпись прежним набором (spec 02 §Закрытые записи)
+  if (o.type === 'aox.keys.rotated' && vis !== 'public') e.push('aox.keys.rotated: только public');
   if (signed && typeof o.sig !== 'string') e.push('sig: строка');
   return e;
 }

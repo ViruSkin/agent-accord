@@ -10,7 +10,11 @@ import type { Json, HashId } from './canonical.ts';
 import type { KeyPair, Did } from './identity.ts';
 
 /** Что нужно от стороны в сети: привязать выданный в котировке ключ сделки к заключённой сделке. */
-export interface DealKeys { bindKey(key: Did, escrow: string): boolean }
+export interface DealKeys {
+  bindKey(key: Did, escrow: string): boolean;
+  /** Условия оплаты из соглашения: сделку в сети, открытую с другим планом или ключами, сторона не признаёт (spec 05 §Сеть). */
+  expectTerms?(escrow: string, payment: { plan: Json; keys: Record<string, Did> }): void;
+}
 
 /** Поведение конкретного исполнителя (магазина, продавца-человека…). Отказ — бросить AoxError. */
 /** E — событие сделки в сети, как его видит сторона (у каждой сети своё). */
@@ -49,6 +53,10 @@ export class ProviderDeals {
   deals(): StoredDeal[] {
     return readdirSync(this.aDir).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.aDir, f), 'utf8')) as StoredDeal);
   }
+  /** Соглашение, в которое уже вошла котировка, или null. */
+  private usedBy(quoteId: string): string | null { const p = join(this.qDir, `${quoteId}.used`); return existsSync(p) ? readFileSync(p, 'utf8').trim() : null; }
+  /** Котировки, которые сейчас принимаются (между проверкой и записью есть ожидание). */
+  private claiming = new Map<string, string>();
   private save(d: StoredDeal) { writeFileSync(join(this.aDir, `${fname(d.id)}.json`), JSON.stringify(d, null, 2) + '\n', { mode: 0o600 }); }
 
   handlers(): Record<string, MessageHandler> {
@@ -60,17 +68,32 @@ export class ProviderDeals {
         if (env.from !== offer.author) throw new AoxError('forbidden', 'предложение присылает его автор');
         const roles = rolesOf(offer, this.keys.did);
         if (!roles.length) throw new AoxError('forbidden', 'мы не сторона этого предложения');
+        // то же предложение ещё раз (обрыв связи) — прежнее согласие; заключённая сделка не сбрасывается (spec 04 §Обмен)
+        const have = this.deal(v.id);
+        if (have) {
+          const acc = have.agreement.acceptances.find(a => a.party === this.keys.did);
+          if (acc) return replyTo(this.keys, env, { type: MT_AGREEMENT_ACCEPT, body: { acceptance: acc } as unknown as Json });
+        }
         const now = Date.now();
         const myQuotes = offer.quotes.filter(q => q.issuer === this.keys.did);
         for (const q of myQuotes) {
           const stored = this.quote(q.id);
           if (!stored || stored.sig !== q.sig) throw new AoxError('forbidden', `котировка ${q.id} не выдавалась нами`);
           if (Date.parse(q.expires_at) <= now) throw new AoxError('expired', `котировка ${q.id} истекла`);
+          // котировка входит в одно соглашение: под один резерв второй сделки нет (spec 04 §Котировка)
+          const used = this.usedBy(q.id);
+          if ((used && used !== v.id) || (this.claiming.has(q.id) && this.claiming.get(q.id) !== v.id)) throw new AoxError('conflict', `котировка ${q.id} уже вошла в другое соглашение`);
         }
-        if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes });
+        for (const q of myQuotes) this.claiming.set(q.id, v.id);
+        try {
+          if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes });
+        } finally { for (const q of myQuotes) if (this.claiming.get(q.id) === v.id) this.claiming.delete(q.id); }
+        for (const q of myQuotes) writeFileSync(join(this.qDir, `${q.id}.used`), v.id + '\n');
         // ключ сделки из нашей котировки теперь — ключ этой сделки в сети
         const keys = ((offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
         for (const r of roles) if (keys[r]) this.partyOf()?.bindKey(keys[r]!, v.id);
+        const pay = (offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did> } } | null)?.payment;
+        if (pay?.plan !== undefined && pay.keys) this.partyOf()?.expectTerms?.(v.id, { plan: pay.plan, keys: pay.keys });
         const acceptance = acceptOffer(this.keys, offer);
         this.save({ id: v.id, status: 'accepted', agreement: { offer, acceptances: [acceptance] }, updated_at: new Date().toISOString() });
         return replyTo(this.keys, env, { type: MT_AGREEMENT_ACCEPT, body: { acceptance } as unknown as Json });
