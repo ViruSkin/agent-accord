@@ -39,6 +39,16 @@ beforeAll(async () => {
 afterAll(() => { srv?.stop(true); w?.stop(); });
 
 describe('мандаты от удостоверения человека', () => {
+  let agent0: EcKeyPair, gwOpen: { checkout_mandate: string; payment_mandate: string };
+  test('до устройства: открытые мандаты подписывает шлюз', async () => {
+    agent0 = await generateEcKey();
+    const from = gw.lastSeq();
+    const r = gw.ap2.requestOpen({ agent_key: agent0.publicJwk, checkout_constraints: [], payment_constraints: [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }], title: 'до устройства' }) as { confirmation: string };
+    await gw.decide(r.confirmation, true);
+    gwOpen = (await waitFor('action.done', d => d.id === r.confirmation, from)).result as typeof gwOpen;
+    expect(peekJwt(parseChain(gwOpen.payment_mandate)[0]!.jwt).header.kid).not.toBe(device.did);
+  });
+
   test('подключение устройства: удостоверение от верификатора на ключ устройства, только по личной ссылке', async () => {
     const bad = await fetch(`${srv.url}/surface/enroll?token=x`, { method: 'POST', body: JSON.stringify({ device: device.did }) });
     expect(bad.status).toBe(403);
@@ -110,17 +120,23 @@ describe('мандаты от удостоверения человека', () =
     expect((await attempt(10_000, 'Ещё чай')).out.error_description).toContain('уже использован');   // одноразовый
   });
 
-  async function attempt(amount: number, title: string, chains = open) {
+  async function attempt(amount: number, title: string, chains = open, key = agent) {
     const c = gw.requestConfirmation(title, {}, async () => ({ ok: true }), undefined, pay(amount));
     const p = await gw.ap2.checkout(c.id);
-    const ck = await closeMandate(chains.checkout_mandate, agent, { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash }, gw.did, p.nonce);
-    const pm = await closeMandate(chains.payment_mandate, agent, { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: { id: 'accord', type: 'aox.accord', description: 'деньги эмитентов в сети Accord (эскроу)' } }, gw.did, p.nonce);
+    const ck = await closeMandate(chains.checkout_mandate, key, { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash }, gw.did, p.nonce);
+    const pm = await closeMandate(chains.payment_mandate, key, { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: { id: 'accord', type: 'aox.accord', description: 'деньги эмитентов в сети Accord (эскроу)' } }, gw.did, p.nonce);
     const from = gw.lastSeq();
     return { c, from, out: await gw.ap2.pay(c.id, ck, pm) as { status: string; error?: string; error_description?: string } };
   }
 
+  test('мандаты шлюза, выданные до подключения устройства, больше не действуют', async () => {
+    const res = await attempt(10_000, 'Чай по старому мандату', gwOpen, agent0);
+    expect(res.out.status).not.toBe('accepted');
+    expect(res.out.error_description).toContain('отозван');
+  });
+
   test('подделка: мандат, подписанный не подключённым устройством, или подменённый мандат — не принимаются', async () => {
-    const r = gw.ap2.requestOpen({ agent_key: agent.publicJwk, payment_constraints: [{ type: 'payment.amount_range', currency: 'THB', max: 900_000 }], title: 'много чая' }) as { confirmation: string };
+    const r = gw.ap2.requestOpen({ agent_key: agent.publicJwk, checkout_constraints: [], payment_constraints: [{ type: 'payment.amount_range', currency: 'THB', max: 900_000 }], title: 'много чая' }) as { confirmation: string };
     const req = await nextRequest(x => x.title === 'Разрешить ИИ: много чая');
     const thief = new TrustedSurface(generateKeyPair(), device.credential);
     // удостоверение настоящее, а подпись — чужим ключом
@@ -139,7 +155,7 @@ describe('мандаты от удостоверения человека', () =
   test('отзыв паспорта у верификатора — мандаты устройства перестают действовать сразу', async () => {
     agent = await generateEcKey();
     const from = gw.lastSeq();
-    const r = gw.ap2.requestOpen({ agent_key: agent.publicJwk, payment_constraints: [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }], title: 'до отзыва' }) as { confirmation: string };
+    const r = gw.ap2.requestOpen({ agent_key: agent.publicJwk, checkout_constraints: [], payment_constraints: [{ type: 'payment.amount_range', currency: 'THB', max: 50_000 }], title: 'до отзыва' }) as { confirmation: string };
     decide((await nextRequest(x => x.title === 'Разрешить ИИ: до отзыва')).id, 'yes');
     const m = (await waitFor('action.done', d => d.id === r.confirmation, from)).result as typeof open;
     const feed = await gw.agent.trust();

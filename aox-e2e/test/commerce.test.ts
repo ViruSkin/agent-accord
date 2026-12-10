@@ -936,6 +936,8 @@ describe('голос человека (spec 07 §Голос человека, AD
     const body = ra.record.body as Record<string, unknown>;
     expect(await verifyReviewPerson({ ...body, agreement: b } as never, vals)).toEqual({ error: 'метка от другого отзыва' });
     expect(await verifyReviewPerson({ ...body, subject: w.carrier.node.did } as never, vals)).toEqual({ error: 'метка не о этом участнике' });
+    // и в отзыв другой стороны той же сделки о том же участнике
+    expect(await verifyReviewPerson({ ...body, author_proof: { ...(body.author_proof as object), role: 'carrier' } } as never, vals)).toEqual({ error: 'метка от другого отзыва' });
     // вторую метку о том же участнике не сделать (ADR 0060): номера k в схеме нет, другая nf не сходится с доказательством
     const person = body.person as { inputs: Record<string, unknown> };
     const { rateNullifier, hex } = await import('../../aox-chain/src/zk.ts');

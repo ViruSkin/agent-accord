@@ -175,7 +175,9 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   }
   // страховщик груза: тариф 1% от покрытия, 10–1000 ₽; капитал для залогов покрытия
   const insurer = await Insurer.init(d('insurer'), { name: 'Страховщик грузов', tariff: { bp: 100, min: 1000, max: 100_000, currency: CUR }, max_coverage: 1_000_000 });
-  const insS = insurerServe(insurer, P.insurer ?? 0); stops.push(insS);
+  // доверенные арбитры страховщика — по журналу аккредитора (заполняется ниже, по подписке)
+  const insurerArbiters: Did[] = [];
+  const insS = insurerServe(insurer, P.insurer ?? 0, '127.0.0.1', { arbiters: insurerArbiters }); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS) });
   parties.push(await insurer.node.connectChain(chain));
   await mint(insurer.node.payTo(), 3_000_000);
@@ -223,6 +225,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const tmpKeys = (await import('../../aox-core/src/index.ts')).generateKeyPair();
   followAccreditedArbiters(await feedFor(tmpKeys), shopArbiterPolicy.arbiters);
   followAccreditedArbiters(await feedFor(tmpKeys), carrierArbiterPolicy.arbiters);
+  followAccreditedArbiters(await feedFor(tmpKeys), insurerArbiters);
   const shopData = json<ShopFile>(join(REPO('aox-node'), 'examples/shop/shop.json'));
   // первый магазин отдаёт и доставкой, и самовывозом; правила арбитров — общие с прототипа (тесты переключают require_arbiter)
   const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 } });
