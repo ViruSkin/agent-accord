@@ -7,4 +7,5 @@ export * from './a2a.ts';
 export * from './ap2/ap2.ts';
 export * from './ap2/mandates.ts';
 export * from './ap2/jose.ts';
+export * from './ap2/surface.ts';
 export * from './doc.ts';

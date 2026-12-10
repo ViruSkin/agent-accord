@@ -1,5 +1,6 @@
 // Служба шлюза: MCP для ИИ-агентов, страница подтверждений для человека, карточка участника.
-import { serveParticipant, MT_LOG_GET, handleLogGet, type Did } from 'aox-core';
+import { serveParticipant, MT_LOG_GET, handleLogGet, replyTo, isDid, type Did, type Json } from 'aox-core';
+import { MT_SURFACE_WATCH, MT_SURFACE_REQUEST, MT_SURFACE_ANSWER, MT_SURFACE_ANSWERED } from './ap2/surface.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
 import { coreTools, HitBook, type Tool, type Sphere, type SphereControl } from './tools.ts';
@@ -74,7 +75,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
       else await gw.decide(String(f.get('id')), f.get('decision') === 'yes').catch(() => {});
       return Response.redirect(`${url.origin}/confirm?token=${encodeURIComponent(gw.ownerToken)}`, 303);
     }
-    const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' ? `
+    const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' && p.device ? '<p>Подтвердите на своём устройстве.</p>' : ''}${p.status === 'pending' && !p.device ? `
       <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Подтвердить</button> <button name="decision" value="no">Отклонить</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>AOX — подтверждения</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
       <h1>Подтверждения</h1><p>Действия, которые ИИ-агент подготовил от вашего имени.</p><ul>${rows || '<li>нет</li>'}</ul>${mandatesSection(gw, gw.ownerToken)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
@@ -89,16 +90,43 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     return h(req, c.id);
   };
 
+  /**
+   * Подключить устройство человека (ADR 0069) — только по личной ссылке: POST { device: did } → удостоверение человека
+   * на ключ устройства от верификатора, выдавшего паспорт.
+   */
+  const enroll = async (req: Request): Promise<Response> => {
+    if (!tokenOk(req)) return new Response('нужна личная ссылка владельца', { status: 403 });
+    if (req.method !== 'POST') return new Response('POST { device }', { status: 405 });
+    const b = await req.json().catch(() => null) as { device?: unknown } | null;
+    if (!isDid(b?.device)) return Response.json({ error: 'device: did ключа устройства' }, { status: 400 });
+    try { return Response.json({ user_credential: await gw.ap2.enrollDevice(b.device), gateway: gw.did }); }
+    catch (e) { return Response.json({ error: (e as Error).message }, { status: 400 }); }
+  };
+
   let base = '';
   const a2a = a2aHandler(gw, () => tools(), () => base);
   const core = () => [...coreTools(gw, book, spheres.length ? control(null) : undefined), ...(o.extraTools?.(gw, book) ?? [])];
   const doc = async () => new Response(aoxDoc(base, core(), spheres.map(s => ({ name: s.name, title: s.title, about: s.about, tools: s.tools(gw, book) }))), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
     // свой журнал человека (его объявления и отзывы забирают индексаторы) и сообщения сфер (человек — исполнитель)
-    keys: gw.agent.keys, handlers: { [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})) },
+    keys: gw.agent.keys, handlers: { [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
+      // ответ устройства человека на запрос делегирования: подписанные мандаты или отказ
+      [MT_SURFACE_ANSWER]: async env => {
+        const b = (env.body ?? {}) as { id?: unknown; vp_token?: unknown; decline?: unknown };
+        await gw.ap2.answerDelegation(env.from, String(b.id ?? ''), b.decline === true ? null : String(b.vp_token ?? ''));
+        return replyTo(gw.agent.keys, env, { type: MT_SURFACE_ANSWERED, body: { id: String(b.id ?? ''), ok: true } });
+      } },
+    // устройство человека подписывается на запросы: сначала ждущие, затем новые — в момент появления
+    streams: { [MT_SURFACE_WATCH]: (env, send) => {
+      if (gw.ap2.device()?.did !== env.from) throw new Error('это не подключённое устройство человека');
+      const pending = gw.ap2.pendingDelegations();
+      send('ap2.surface.hello', { pending: pending.length });
+      for (const r of pending) send(MT_SURFACE_REQUEST, r as unknown as Json);
+      return gw.ap2.onDelegation(r => send(MT_SURFACE_REQUEST, r as unknown as Json));
+    } },
     log: gw.agent.log, logFile: Agent.paths(gw.dir).log, port: o.port, hostname: o.hostname ?? '127.0.0.1',
     info: { role: 'gateway', name: 'Шлюз AOX для ИИ-агентов', docs: '/aox.md' },
-    routes: { '/mcp': needKey(mcp.fetch), '/confirm': confirmPage, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: needKey(a2a.rpc), '/aox.md': doc, '/': doc },
+    routes: { '/mcp': needKey(mcp.fetch), '/confirm': confirmPage, '/surface/enroll': enroll, [AGENT_CARD_PATH]: a2a.card, [A2A_PATH]: needKey(a2a.rpc), '/aox.md': doc, '/': doc },
   });
   if (o.chain) await gw.connectChain(o.chain);
   base = `http://${srv.hostname}:${srv.port}`;

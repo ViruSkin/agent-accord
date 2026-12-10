@@ -27,6 +27,8 @@ export interface PendingConfirmation {
   status: 'pending' | 'confirmed' | 'declined';
   /** Оплата: кому, сколько, за что. Есть — по ней можно платить по мандатам AP2 (ap2_checkout, ap2_pay). */
   payment?: PaymentRequest;
+  /** Подтверждается только на устройстве человека — его подписью по удостоверению человека (ADR 0069), не на странице. */
+  device?: true;
 }
 
 /** Подключение ИИ-агента: имя для человека и хеш ключа. */
@@ -166,12 +168,15 @@ export class Gateway {
    * Попросить человека подтвердить действие (например, оплату). ИИ не может подтвердить сам:
    * подтверждение — только со страницы шлюза по личной ссылке человека.
    */
-  requestConfirmation(title: string, details: Json, action: () => Promise<Json>, declined?: () => void, payment?: PaymentRequest): PendingConfirmation {
+  requestConfirmation(title: string, details: Json, action: () => Promise<Json>, declined?: () => void, payment?: PaymentRequest, o: { device?: true } = {}): PendingConfirmation {
     const id = toB64u(crypto.getRandomValues(new Uint8Array(9)));
-    const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action, ...(declined ? { declined } : {}), ...(payment ? { payment } : {}) };
+    // устройство подключено — оплату подтверждает только оно (подпись закрытых мандатов), страница шлюза — нет
+    const device = o.device ?? (payment && this.ap2.device() ? true : undefined);
+    const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action, ...(declined ? { declined } : {}), ...(payment ? { payment } : {}), ...(device ? { device } : {}) };
     this.pending.set(id, p);
-    this.push('confirmation.requested', { id, title, details, ...(payment ? { payment: payment as unknown as Json } : {}) });
-    return { id, title, details, created_at: p.created_at, status: 'pending', ...(payment ? { payment } : {}) };
+    this.push('confirmation.requested', { id, title, details, ...(payment ? { payment: payment as unknown as Json } : {}), ...(device ? { sign_on: 'device' } : {}) });
+    if (payment && device && !o.device) void this.ap2.askDevice(id).catch(e => this.push('ap2.device_error', { id, error: (e as Error).message }));
+    return { id, title, details, created_at: p.created_at, status: 'pending', ...(payment ? { payment } : {}), ...(device ? { device } : {}) };
   }
 
   /** Подтверждение по номеру (без действия). */
@@ -181,11 +186,13 @@ export class Gateway {
 
   /**
    * Решение по подтверждению. by: 'human' — человек на своей странице; 'mandate' — шлюз сам, по открытым мандатам AP2,
-   * которые человек подписал заранее (ap2_pay уже проверил их ограничения).
+   * которые человек подписал заранее (ap2_pay уже проверил их ограничения); 'device' — подпись устройства человека по
+   * его удостоверению (ADR 0069).
    */
-  async decide(id: string, confirm: boolean, by: 'human' | 'mandate' = 'human'): Promise<void> {
+  async decide(id: string, confirm: boolean, by: 'human' | 'mandate' | 'device' = 'human'): Promise<void> {
     const p = this.pending.get(id);
     if (!p || p.status !== 'pending') throw new Error('нет такого ожидающего подтверждения');
+    if (by === 'human' && p.device) throw new Error('это подтверждается на устройстве человека');
     p.status = confirm ? 'confirmed' : 'declined';
     this.push(confirm ? 'confirmation.confirmed' : 'confirmation.declined', { id, title: p.title, by });
     if (!confirm) { p.declined?.(); return; }
