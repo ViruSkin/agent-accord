@@ -17,6 +17,7 @@ const HELP = `aox-arbiter — арбитр AOX
   accreditation-wait                       дождаться решения аккредитора (придёт само)
   serve [--port 7800] [--host 127.0.0.1]   согласие быть арбитром, приём заявлений и доказательств
   cases                                    дела
+  keys rotate [--next <файл>] [--after <файл>]   сменить ключи (did тот же): запись о смене — в журнал
   show <id-сделки>                         дело и сделка целиком: условия, факты, заявления, доказательства
   rule <id-сделки> --pay seller=<сумма>,carrier=<сумма> [--forfeit buyer|seller] --reason <текст>
                                            вынести решение: суммы в минимальных единицах (не указанным — 0);
@@ -24,7 +25,7 @@ const HELP = `aox-arbiter — арбитр AOX
                                            остальное вернётся. Леджер выплатит сразу.
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' },
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, 
   pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
 /** --bracket 100000:2000 → { upto: 100000, fee: 2000 }; --bracket :80000 → { upto: null, fee: 80000 }. */
 const bracket = (s: string) => { const [u, f] = s.split(':'); if (f === undefined || !/^\d+$/.test(f) || (u !== '' && !/^\d+$/.test(u!))) throw new Error(`--bracket <до суммы>:<плата>, получено «${s}»`); return { upto: u === '' ? null : Number(u), fee: Number(f) }; };
@@ -53,6 +54,14 @@ try {
       a.onCase(c => console.log(`${new Date().toISOString()}  дело ${c.agreement}: ${c.status}${c.statement ? ' — ' + c.statement : ''}`));
       console.log(`арбитр ${a.did} слушает http://${s.hostname}:${s.port}`);
       break;
+    }
+    case 'keys': {
+      if (arg !== 'rotate') throw new Error('keys rotate [--next <файл>] [--after <файл>]');
+      const n = (await Arbiter.open(dir)).node, ch = n.config().chain;
+      if (ch) await n.connectChain(ch);
+      const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      console.log(`ключи сменены: набор ${r.rotation.n}, did тот же (${n.did}). Новый запасной секрет — унесите с машины.`);
+      process.exit(0);
     }
     case 'cases': for (const c of (await Arbiter.open(dir)).cases()) console.log(`${c.agreement}  ${c.status}  ${c.statement ?? '(заявления нет)'}  доказательств: ${c.evidence.length}`); break;
     case 'show': {
