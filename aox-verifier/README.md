@@ -34,6 +34,7 @@
 |---|---|---|
 | `aox.log.get` | кто угодно | журнал отзывов |
 | `verifier.apply` | агент или узел | `verifier.application` — `{ id, status }`. Тело: `{ kind, claims, audience? }` |
+| `verifier.user_credential` | владелец паспорта | `verifier.user_credential.issued` — удостоверение человека на ключ его устройства для мандатов AP2 (ADR 0069). Тело: `{ credential, device }` |
 | `verifier.copies` | владелец паспорта | `verifier.copies.issued` — копии паспорта на одноразовые ключи (ADR 0065). Тело: `{ credential, disclosures, keys }` |
 | `verifier.watch` (WebSocket) | тот же заявитель | текущее состояние, затем решение — с `credential` и `disclosures` — в момент одобрения |
 

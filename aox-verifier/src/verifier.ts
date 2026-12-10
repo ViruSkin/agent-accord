@@ -6,7 +6,7 @@ import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, createEnvelope, request, HttpChannel, AoxError,
   issueCredential, isDid, toB64u, RT, MT_LOG_GET, CREDENTIAL_KINDS, requestAnchor,
   subscribeStream, type StreamHandler,
-  issueCredentialCopies, credentialSigningBytes, disclosureDigest, verifyBytes, fromB64u, MT_VERIFIER_COPIES, MT_VERIFIER_COPIES_ISSUED,
+  issueCredentialCopies, issueUserCredential, MT_VERIFIER_USER_CREDENTIAL, MT_VERIFIER_USER_CREDENTIAL_ISSUED, credentialSigningBytes, disclosureDigest, verifyBytes, fromB64u, MT_VERIFIER_COPIES, MT_VERIFIER_COPIES_ISSUED,
   type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type Json, type Credential, type Disclosure, type Channel,
 } from 'aox-core';
 
@@ -231,17 +231,7 @@ export class Verifier {
    */
   issueCopies(from: Did, body: unknown, now = new Date()): { credential: Credential; disclosures: Disclosure[] }[] {
     const b = (body ?? {}) as { credential?: Credential; disclosures?: Disclosure[]; keys?: unknown };
-    const c = b.credential;
-    if (!c || c.issuer !== this.did || typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(c.id)) throw new AoxError('bad_request', 'нужен паспорт этого верификатора');
-    let sig: Uint8Array;
-    try { sig = fromB64u(c.sig); } catch { throw new AoxError('bad_request', 'подпись паспорта'); }
-    if (!verifyBytes(this.did, sig, credentialSigningBytes(c))) throw new AoxError('bad_request', 'подпись паспорта не сходится');
-    if (c.subject !== from) throw new AoxError('forbidden', 'копии просит только владелец паспорта');
-    const p = join(Verifier.paths(this.dir).issued, `${c.id}.json`);
-    if (!existsSync(p)) throw new AoxError('not_found', 'такой паспорт не выдавался');
-    const e = this.read<IssuedEntry>(p);
-    if (e.revoked) throw new AoxError('forbidden', 'паспорт отозван');
-    if (Date.parse(c.expires_at) <= now.getTime()) throw new AoxError('forbidden', 'паспорт просрочен');
+    const { c, p, e } = this.ownedBase(from, b.credential, now);
     const claims: Record<string, Json> = {};
     for (const d of Array.isArray(b.disclosures) ? b.disclosures : []) {
       if (!d || typeof d.name !== 'string' || !c.digests.includes(disclosureDigest(d))) throw new AoxError('bad_request', `утверждение ${String(d?.name)}: не из этого паспорта`);
@@ -254,6 +244,36 @@ export class Verifier {
     try { copies = issueCredentialCopies(this.keys, { base: c, claims, keys, now, ...(first ? { notBefore: new Date(first.issued_at) } : {}) }); } catch (err) { throw new AoxError('bad_request', (err as Error).message); }
     this.writeJson(p, { ...e, copies: [...(e.copies ?? []), ...copies.map(x => x.credential.id)] });
     return copies;
+  }
+
+  /** Действующий паспорт этого верификатора, который предъявляет сам владелец: паспорт, путь записи о выдаче, запись. */
+  private ownedBase(from: Did, c: Credential | undefined, now: Date): { c: Credential; p: string; e: IssuedEntry } {
+    if (!c || c.issuer !== this.did || typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(c.id)) throw new AoxError('bad_request', 'нужен паспорт этого верификатора');
+    let sig: Uint8Array;
+    try { sig = fromB64u(c.sig); } catch { throw new AoxError('bad_request', 'подпись паспорта'); }
+    if (!verifyBytes(this.did, sig, credentialSigningBytes(c))) throw new AoxError('bad_request', 'подпись паспорта не сходится');
+    if (c.subject !== from) throw new AoxError('forbidden', 'просит только владелец паспорта');
+    const p = join(Verifier.paths(this.dir).issued, `${c.id}.json`);
+    if (!existsSync(p)) throw new AoxError('not_found', 'такой паспорт не выдавался');
+    const e = this.read<IssuedEntry>(p);
+    if (e.revoked) throw new AoxError('forbidden', 'паспорт отозван');
+    if (Date.parse(c.expires_at) <= now.getTime()) throw new AoxError('forbidden', 'паспорт просрочен');
+    return { c, p, e };
+  }
+
+  /**
+   * Удостоверение человека для мандатов AP2 на ключ его устройства (spec 14 §Мандаты от удостоверения человека,
+   * ADR 0069). Просит владелец паспорта; id удостоверения запоминается при паспорте, как у копий: отзыв паспорта
+   * отзывает и его.
+   */
+  issueUserCredentialFor(from: Did, body: unknown, now = new Date()): string {
+    const b = (body ?? {}) as { credential?: Credential; device?: unknown };
+    const { c, p, e } = this.ownedBase(from, b.credential, now);
+    if (!isDid(b.device)) throw new AoxError('bad_request', 'device: did ключа устройства');
+    let r: { sdjwt: string; id: string };
+    try { r = issueUserCredential(this.keys, { base: c, device: b.device, now }); } catch (err) { throw new AoxError('bad_request', (err as Error).message); }
+    this.writeJson(p, { ...e, copies: [...(e.copies ?? []), r.id] });
+    return r.sdjwt;
   }
 
   // ---------- сообщения ----------
@@ -289,6 +309,7 @@ export class Verifier {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(this.apply(env.from, env.body))),
+      [MT_VERIFIER_USER_CREDENTIAL]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_USER_CREDENTIAL_ISSUED, body: { user_credential: this.issueUserCredentialFor(env.from, env.body) } }),
       [MT_VERIFIER_COPIES]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_COPIES_ISSUED, body: { copies: this.issueCopies(env.from, env.body) } as unknown as Json }),
     };
   }
