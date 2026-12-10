@@ -220,8 +220,11 @@ export class Verifier {
     if (!/^[A-Za-z0-9_-]{22}$/.test(credentialId) || !existsSync(p)) throw new Error(`паспорт ${credentialId} не выдавался этим верификатором`);
     const e = this.read<IssuedEntry>(p);
     if (e.revoked) throw new Error('паспорт уже отозван');
-    await this.log.append({ type: RT.credentialRevoke, created_at: now.toISOString(), body: { credential: credentialId, reason, ...(e.copies?.length ? { copies: e.copies } : {}) } });
+    // отметка — до записи в журнал и без ожидания между чтением и записью: копии и удостоверения по отзываемому паспорту
+    // больше не выдаются, а выданные до неё все попадают в copies записи отзыва (spec 09 §Отзыв паспорта)
     this.writeJson(p, { ...e, revoked: { at: now.toISOString(), reason } });
+    try { await this.log.append({ type: RT.credentialRevoke, created_at: now.toISOString(), body: { credential: credentialId, reason, ...(e.copies?.length ? { copies: e.copies } : {}) } }); }
+    catch (err) { this.writeJson(p, e); throw err; }
   }
 
   /**
