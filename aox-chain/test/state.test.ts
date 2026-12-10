@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'aox-core';
+import { generateKeyPair, keyPairFromSeed, derivedNextSecret, rotateKeys, forgetKeySet, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'aox-core';
 import { genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
 import { world, passport } from './helpers.ts';
 
@@ -187,5 +187,22 @@ describe('повтор операции', () => {
     expect(blk(at).ok).toBe(true);
     expect(blk(at + 1).code).toBe('duplicate');
     expect(blk(at + s2.params.tx_ttl_ms).code).toBe('expired');      // запись о приёме забыта — и срок вышел
+  });
+});
+
+describe('смена ключей в состоянии сети (ревизия 1.0)', () => {
+  test('сеть узнаёт смену из подписи; дальше прежний набор не принимается у любого узла', () => {
+    const seed = crypto.getRandomValues(new Uint8Array(32));
+    const old = keyPairFromSeed(seed), cur = keyPairFromSeed(seed);
+    // узел, который о смене не слышал, — без памяти процесса: проверка только по состоянию сети
+    expect(run(old, 'keys.rotate', {}, 60_000).ok).toBe(true);
+    rotateKeys(cur, derivedNextSecret(seed), { now: new Date(now) });
+    forgetKeySet(old.did);
+    expect(run(cur, 'keys.rotate', {}, 60_000).ok).toBe(true);
+    expect(s.key_rotations?.[old.did]?.length).toBe(1);
+    forgetKeySet(old.did);
+    const r = run(old, 'keys.rotate', {}, 60_000);
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('bad_request');
   });
 });

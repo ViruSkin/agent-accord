@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
-import { genesisState, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
+import { genesisState, keyHistoryOf, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
 import { stateProof, type StateKey } from './merkle.ts';
 import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
 import { Consensus, type ConsensusMsg } from './consensus.ts';
@@ -130,6 +130,7 @@ export class ChainNode {
       decide: (b, c) => this.commit(b, c, true),
       behind: h => this.requestSync(h),
       equivocation: (a, b) => this.reportEquivocation(a, b),
+      keyHistory: did => keyHistoryOf(this.state, did),
       ...(o.timeouts ? { timeouts: o.timeouts } : {}),
     }, this.state.height + 1);
     this.server = this.serve();
@@ -178,7 +179,7 @@ export class ChainNode {
 
   /** Принять операцию в очередь и разослать узлам. */
   async submit(tx: Tx, gossip = true): Promise<{ ok: true; id: HashId } | { ok: false; error: string }> {
-    const errs = txErrors(tx, this.state.chain);
+    const errs = txErrors(tx, this.state.chain, keyHistoryOf(this.state, tx.from));
     if (errs.length) return { ok: false, error: errs.join('; ') };
     const id = txId(tx);
     if (this.state.seen[id] !== undefined) return { ok: false, error: 'операция уже принята' };
@@ -238,7 +239,7 @@ export class ChainNode {
   /** Блок с решением от другого узла (догоняем или пропустили решение). */
   private accept(b: Block, c: Commit): boolean {
     if (b.height !== this.state.height + 1 || c.block !== blockId(b) || c.height !== b.height) return false;
-    if (!commitOk(c, validatorsOf(this.state), this.state.chain)) return false;
+    if (!commitOk(c, validatorsOf(this.state), this.state.chain, did => keyHistoryOf(this.state, did))) return false;
     try { this.commit(b, c, false); return true; } catch { return false; }
   }
 
@@ -408,7 +409,7 @@ export class ChainNode {
           const t = s.ticket_trees?.[subject], m = s.ticket_leaves?.[subject] ?? {};
           return Response.json({ size: t?.size ?? 0, root: t?.root ?? null, leaves: Array.from({ length: t?.size ?? 0 }, (_, i) => m[String(i)] ?? null) });
         }
-        if (url.pathname === '/holding') return Response.json(node.state.holdings?.[url.searchParams.get('tag') ?? ''] ?? null);
+        if (url.pathname === '/holding') return Response.json(node.state.holdings?.[`${url.searchParams.get('issuer') ?? ''}#${url.searchParams.get('tag') ?? ''}`] ?? null);
         // маяк (spec 12 §Маяк): первый решённый блок со временем не раньше at и блок перед ним — случайность, которую
         // никто не знал до срока; wait=1 — дождаться такого блока (по событию решения, не опросом)
         if (url.pathname === '/beacon') {

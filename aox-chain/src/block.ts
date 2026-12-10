@@ -1,5 +1,5 @@
 // Блоки, голоса, решения. Согласие узлов по списку с мгновенной окончательностью (класс BFT). ADR 0009
-import { canonicalBytes, hashId, signBytes, verifyBytes, concat, utf8, toB64u, fromB64u, type Did, type HashId, type KeyPair, type Json } from 'aox-core';
+import { canonicalBytes, hashId, signBytes, verifyBytes, concat, utf8, toB64u, fromB64u, type VerifyBytesOptions, type Did, type HashId, type KeyPair, type Json } from 'aox-core';
 import { Machine, stateHash, type ChainEvent, type State } from './state.ts';
 import { inheritTree, unwrapTracked } from './merkle.ts';
 import { inheritMembers } from './members.ts';
@@ -35,19 +35,23 @@ const VOTE_DOMAIN = 'aox/vote/v0\n', PROPOSAL_DOMAIN = 'aox/proposal/v0\n';
 const voteBytes = (v: Omit<Vote, 'sig'>) => concat(utf8(VOTE_DOMAIN), canonicalBytes({ v: v.v, chain: v.chain, kind: v.kind, height: v.height, round: v.round, block: v.block, validator: v.validator }));
 const proposalBytes = (p: Omit<Proposal, 'sig'>) => concat(utf8(PROPOSAL_DOMAIN), canonicalBytes({ v: p.v, chain: p.chain, height: p.height, round: p.round, valid_round: p.valid_round, block: blockId(p.block), proposer: p.proposer }));
 
-const sigOk = (did: Did, sig: string, msg: Uint8Array) => { try { const s = fromB64u(sig); return verifyBytes(did, s, msg); } catch { return false; } };
+/** Смены ключей валидаторов по состоянию сети (keyHistoryOf): голос прежним набором после смены не принимается. */
+export type KeyHistory = (did: Did) => VerifyBytesOptions['history'];
+const sigOk = (did: Did, sig: string, msg: Uint8Array, kh?: KeyHistory) => {
+  try { const s = fromB64u(sig), h = kh?.(did); return verifyBytes(did, s, msg, h ? { history: h, live: true } : {}); } catch { return false; }
+};
 
 export function signVote(keys: KeyPair, v: Omit<Vote, 'sig' | 'validator' | 'v'>): Vote {
   const u = { v: 0 as const, ...v, validator: keys.did };
   return { ...u, sig: toB64u(signBytes(keys, voteBytes(u))) };
 }
-export const voteOk = (v: Vote): boolean => !!v && v.v === 0 && (v.kind === 'prevote' || v.kind === 'precommit') && sigOk(v.validator, v.sig, voteBytes(v));
+export const voteOk = (v: Vote, kh?: KeyHistory): boolean => !!v && v.v === 0 && (v.kind === 'prevote' || v.kind === 'precommit') && sigOk(v.validator, v.sig, voteBytes(v), kh);
 
 export function signProposal(keys: KeyPair, p: Omit<Proposal, 'sig' | 'proposer' | 'v'>): Proposal {
   const u = { v: 0 as const, ...p, proposer: keys.did };
   return { ...u, sig: toB64u(signBytes(keys, proposalBytes(u))) };
 }
-export const proposalOk = (p: Proposal): boolean => !!p && p.v === 0 && !!p.block && sigOk(p.proposer, p.sig, proposalBytes(p));
+export const proposalOk = (p: Proposal, kh?: KeyHistory): boolean => !!p && p.v === 0 && !!p.block && sigOk(p.proposer, p.sig, proposalBytes(p), kh);
 
 /** Сколько голосов нужно: больше 2/3 списка. */
 export const quorum = (n: number) => Math.floor(2 * n / 3) + 1;
@@ -55,10 +59,10 @@ export const quorum = (n: number) => Math.floor(2 * n / 3) + 1;
 export const oneHonest = (n: number) => Math.floor((n - 1) / 3) + 1;
 
 /** Проверка решения: больше 2/3 узлов списка подписали precommit за этот блок в одном раунде. */
-export function commitOk(c: Commit, validators: Did[], chain: string): boolean {
+export function commitOk(c: Commit, validators: Did[], chain: string, kh?: KeyHistory): boolean {
   const set = new Set(validators), seen = new Set<Did>();
   for (const v of c.precommits ?? []) {
-    if (v.kind !== 'precommit' || v.chain !== chain || v.height !== c.height || v.round !== c.round || v.block !== c.block || !set.has(v.validator) || seen.has(v.validator) || !voteOk(v)) continue;
+    if (v.kind !== 'precommit' || v.chain !== chain || v.height !== c.height || v.round !== c.round || v.block !== c.block || !set.has(v.validator) || seen.has(v.validator) || !voteOk(v, kh)) continue;
     seen.add(v.validator);
   }
   return seen.size >= quorum(validators.length);

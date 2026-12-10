@@ -1,10 +1,11 @@
 // Транзакции сети AOX: подписанные операции участников. ADR 0009
-import { canonicalBytes, hashId, signBytes, verifyBytes, isDid, concat, utf8, toB64u, fromB64u, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
+import { canonicalBytes, hashId, signBytes, verifyBytes, isDid, concat, utf8, toB64u, fromB64u, type VerifyBytesOptions, type Did, type HashId, type Json, type KeyPair } from 'aox-core';
 
 export const TX_SIG_DOMAIN = 'aox/tx/v0\n';
 
 /** Виды операций. Комиссий нет ни у одной. */
 export type TxType =
+  | 'keys.rotate'                                     // объявить сети смену своих ключей (подписана новым набором)
   | 'accredit' | 'unaccredit'                         // аккредитор: роли организаций (узел, эмитент, верификатор…)
   | 'passport.bind' | 'passport.revoke' | 'passport.enroll'               // владелец привязывает паспорт; верификатор отзывает
   | 'reserve.attest'                                  // верификатор подтверждает резерв эмитента
@@ -48,8 +49,11 @@ export function rateMessage(t: UnsignedTx): Uint8Array {
   return canonicalBytes({ chain: t.chain, from: t.from, type: t.type, at: t.at, body });
 }
 
-/** Проверка формы и подписи (без состояния сети). */
-export function txErrors(raw: unknown, chain: string): string[] {
+/**
+ * Проверка формы и подписи. history — смены ключей отправителя, записанные в состоянии сети (keyHistoryOf): с ним
+ * подпись набором, сменённым до этого, не принимается у всех узлов одинаково (spec 12 §Смена ключей).
+ */
+export function txErrors(raw: unknown, chain: string, history?: VerifyBytesOptions['history']): string[] {
   const t = raw as Tx;
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return ['tx: объект'];
   for (const k of Object.keys(t)) if (![...FIELDS, 'sig'].includes(k as never)) return [`tx: лишнее поле ${k}`];
@@ -60,6 +64,6 @@ export function txErrors(raw: unknown, chain: string): string[] {
   if (t.body === undefined) return ['tx.body'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['tx.sig']; }
-  try { if (!verifyBytes(t.from, sig, bytes(t), { at: new Date(t.at).toISOString() })) return ['tx: подпись не сходится']; } catch { return ['tx: подпись'] }
+  try { if (!verifyBytes(t.from, sig, bytes(t), { at: new Date(t.at).toISOString(), ...(history ? { history, live: true } : {}) })) return ['tx: подпись не сходится']; } catch { return ['tx: подпись'] }
   return [];
 }

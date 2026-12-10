@@ -100,7 +100,7 @@ export class Wallet {
    * Метка человека для отзыва (spec 07 §Голос человека, ADR 0060): схема person — «мой паспорт в списке», nf от
    * области участника, без номера: одна метка на паспорт. Корень списка подтверждается доказательством листа состояния.
    */
-  async personProof(o: { subject: Did; agreement: string; role: string }): Promise<ReviewPerson> {
+  async personProof(o: { subject: Did; agreement: string; role: string; by: string }): Promise<ReviewPerson> {
     if (!this.client || !this.anonymous) throw new Error('паспорт не внесён в список сети (enroll)');
     const scope = reviewEpoch(o.subject), index = this.myLeaf();
     const { path, root } = this.members.path(index);

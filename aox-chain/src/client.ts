@@ -34,8 +34,9 @@ export async function documentUseState(url: string, doc: UnsignedDocument): Prom
 }
 
 /** Кто держит передаваемый документ сейчас: одноразовый ключ владельца, число передач и предел. null — не зарегистрирован. */
-export async function documentHolding(url: string, doc: UnsignedDocument): Promise<{ holder: Did; hops: number; max: number; issuer: Did; at: number } | null> {
-  const u = new URL('/holding', url); u.searchParams.set('tag', holdingTag(doc));
+/** issuer — выдавший (подписант документа): регистрация действует только его; чужая по той же метке не в счёт. */
+export async function documentHolding(url: string, doc: UnsignedDocument, issuer: Did): Promise<{ holder: Did; hops: number; max: number; issuer: Did; at: number } | null> {
+  const u = new URL('/holding', url); u.searchParams.set('tag', holdingTag(doc)); u.searchParams.set('issuer', issuer);
   const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error(`узел сети: HTTP ${r.status}`);
   return await r.json() as { holder: Did; hops: number; max: number; issuer: Did; at: number } | null;

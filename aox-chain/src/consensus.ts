@@ -2,7 +2,7 @@
 // Блок окончателен в момент решения, отката нет. Высота начинается только когда есть работа:
 // новые операции или наступивший срок. Таймеры — только разовые таймауты раунда.
 import type { Did, HashId, KeyPair } from 'aox-core';
-import { blockId, oneHonest, proposalOk, quorum, signProposal, signVote, voteOk, type Block, type Commit, type Proposal, type Vote } from './block.ts';
+import { blockId, oneHonest, proposalOk, quorum, signProposal, signVote, voteOk, type KeyHistory, type Block, type Commit, type Proposal, type Vote } from './block.ts';
 
 export type ConsensusMsg = { t: 'proposal'; p: Proposal } | { t: 'vote'; v: Vote };
 
@@ -21,6 +21,8 @@ export interface ConsensusDeps {
   behind(height: number): void;
   /** Валидатор подписал два разных голоса на одном шаге — доказательство (spec 12 §Двойной голос). */
   equivocation?(a: Vote, b: Vote): void;
+  /** Смены ключей валидаторов по состоянию сети: голос прежним набором после смены не принимается. */
+  keyHistory?: KeyHistory;
   timeouts?: { propose: number; vote: number; step: number };
 }
 
@@ -108,12 +110,12 @@ export class Consensus {
   }
 
   private onProposal(p: Proposal) {
-    if (p.chain !== this.d.chain || !proposalOk(p) || p.block?.height !== this.height) return;
+    if (p.chain !== this.d.chain || !proposalOk(p, this.d.keyHistory) || p.block?.height !== this.height) return;
     if (this.proposer(p.height, p.round) !== p.proposer) return;
     if (!this.proposals.has(p.round)) this.proposals.set(p.round, p);
   }
   private onVote(v: Vote) {
-    if (v.chain !== this.d.chain || !this.vals.includes(v.validator) || !voteOk(v)) return;
+    if (v.chain !== this.d.chain || !this.vals.includes(v.validator) || !voteOk(v, this.d.keyHistory)) return;
     const map = v.kind === 'prevote' ? this.prevotes : this.precommits;
     let m = map.get(v.round); if (!m) map.set(v.round, m = new Map());
     const prev = m.get(v.validator);

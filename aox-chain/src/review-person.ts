@@ -15,20 +15,27 @@ export function reviewEpoch(subject: Did): number {
   const h = sha256(utf8(`aox/review-person/v1\n${subject}`));
   return 2 ** 40 + (h[0]! * 2 ** 32 + h[1]! * 2 ** 24 + h[2]! * 2 ** 16 + h[3]! * 2 ** 8 + h[4]!) % 2 ** 40;
 }
-/** Доказательство привязано к сделке и роли: чужое не переложить в другой отзыв. */
-export const reviewPersonMessage = (o: { agreement: string; subject: Did; role: string }) =>
-  hex(fieldOf(canonicalBytes({ v: 1, kind: 'review-person', agreement: o.agreement, subject: o.subject, role: o.role } as Json)));
+/**
+ * Доказательство привязано к сделке, роли того, о ком отзыв, и роли автора: чужое не переложить в другой отзыв, в том
+ * числе в отзыв другой стороны той же сделки о том же участнике.
+ */
+export const reviewPersonMessage = (o: { agreement: string; subject: Did; role: string; by: string }) =>
+  hex(fieldOf(canonicalBytes({ v: 2, kind: 'review-person', agreement: o.agreement, subject: o.subject, role: o.role, by: o.by } as Json)));
 
 /** Проверить метку человека в отзыве. Возвращает метку nf (один человек — одна метка о данном участнике) или ошибку. */
 /** validators — доверенные валидаторы той сети, где закрыта сделка отзыва (TrustedChain этой справки). */
-export async function verifyReviewPerson(body: { subject: Did; agreement: string; role: string; person?: unknown }, validators: Did[]): Promise<{ nf: string } | { error: string }> {
+export async function verifyReviewPerson(body: { subject: Did; agreement: string; role: string; person?: unknown; author_proof?: { role?: unknown }; closure?: { closure?: { closed_at?: unknown } } }, validators: Did[]): Promise<{ nf: string } | { error: string }> {
   const p = body.person as ReviewPerson | undefined;
   if (!p || typeof p.proof !== 'string' || !p.inputs || !p.members) return { error: 'метки человека нет' };
+  const by = body.author_proof?.role, closedAt = body.closure?.closure?.closed_at;
+  if (typeof by !== 'string' || typeof closedAt !== 'number') return { error: 'у отзыва нет роли автора или времени закрытия сделки' };
   if (p.inputs.scope !== reviewEpoch(body.subject)) return { error: 'метка не о этом участнике' };
-  if (p.inputs.msg !== reviewPersonMessage(body)) return { error: 'метка от другого отзыва' };
+  if (p.inputs.msg !== reviewPersonMessage({ ...body, by })) return { error: 'метка от другого отзыва' };
   const m = p.members;
   if (typeof m.block?.chain !== 'string' || blockId(m.block) !== m.commit?.block || m.commit.height !== m.block.height || !commitOk(m.commit, validators, m.block.chain))
     return { error: 'список участников не подтверждён валидаторами' };
+  // список — не старше закрытия сделки: паспорт, отозванный до неё, по прежнему корню голоса не даёт
+  if (!(m.block.time >= closedAt)) return { error: 'список участников старше закрытия сделки' };
   if (JSON.stringify(m.proof?.key) !== JSON.stringify(['members']) || !verifyStateProof(m.block.state, m.proof)) return { error: 'доказательство списка не сходится с корнем состояния' };
   const v = m.proof.value as { root?: string; roots?: string[] } | null;
   if (!v || !(v.root === p.inputs.root || v.roots?.includes(p.inputs.root))) return { error: 'корень не из списка участников сети' };

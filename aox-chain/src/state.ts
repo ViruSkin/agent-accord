@@ -4,7 +4,7 @@
 import {
   verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, amountFieldErrors, rolesOf, isDid, hashId,
-  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
+  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotationTimes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
@@ -120,6 +120,8 @@ export interface Stake { id: string; party: Did; beneficiary: Did; amount: numbe
 
 export interface State {
   chain: string;
+  /** Смены ключей участников, известные сети: did → время каждой смены по порядку (spec 12 §Смена ключей). */
+  key_rotations?: Record<Did, string[]>;
   audit?: AuditConfig | null;
   /** Копии закрытых операций для аудита: id операции → копия. */
   audits?: Record<string, AuditCopy>;
@@ -217,6 +219,12 @@ export function genesisState(g: Genesis): State {
 /** Корень состояния (spec 12 §Корень состояния): разреженное дерево Меркла по листьям состояния. */
 export { stateRoot as stateHash } from './merkle.ts';
 
+/** Смены ключей участника, записанные в состоянии сети, — для проверки подписей одинаково у всех узлов. */
+export function keyHistoryOf(s: Pick<State, 'key_rotations'>, did: Did): { gen: number; supersededAt(n: number): string | null } {
+  const t = s.key_rotations?.[did] ?? [];
+  return { gen: t.length, supersededAt: n => t[n] ?? null };
+}
+
 export const hasRole = (s: State, did: string, role: string, at = s.time): boolean => {
   const a = s.accreditations[did];
   return !!a && a.until > at && a.roles.includes(role);
@@ -273,7 +281,8 @@ export class Machine {
   limitOf(did: Did): { key: string; limit: Limit } | null {
     if (this.s.accreditors.includes(did)) return null;                 // аккредитор без лимита
     const p = this.s.passports[did];
-    if (p && p.expires > this.time && !this.s.revoked[p.key]) return { key: p.key, limit: p.limit };
+    // паспорт даёт лимит, пока его верификатор аккредитован: сняли аккредитацию — паспорта больше не в счёт
+    if (p && p.expires > this.time && !this.s.revoked[p.key] && hasRole(this.s, p.issuer, 'verifier', this.time)) return { key: p.key, limit: p.limit };
     // аккредитованная организация (узел, эмитент, верификатор) проверена аккредитором — лимит организации
     const a = this.s.accreditations[did];
     if (a && a.until > this.time) return { key: did, limit: this.s.params.limits.organization };
@@ -342,7 +351,7 @@ export class Machine {
     let sig: Uint8Array = new Uint8Array();
     try { sig = fromB64u(c.sig); } catch { fail('bad_request', 'паспорт: sig'); }
     // подпись — набором ключей верификатора, действовавшим на момент выдачи (spec 01 §Подписи прежним набором)
-    if (typeof c.issued_at !== 'string' || !verifyBytes(c.issuer, sig, credentialSigningBytes(c), { at: c.issued_at })) fail('bad_request', 'паспорт: подпись не сходится');
+    if (typeof c.issued_at !== 'string' || !verifyBytes(c.issuer, sig, credentialSigningBytes(c), { at: c.issued_at, history: keyHistoryOf(this.s, c.issuer) })) fail('bad_request', 'паспорт: подпись не сходится');
     if (c.subject !== from) fail('forbidden', 'паспорт предъявляет только его владелец');
     if (!hasRole(this.s, c.issuer, 'verifier', this.time)) fail('forbidden', 'паспорт выдал неаккредитованный верификатор');
     const exp = Date.parse(c.expires_at);
@@ -370,7 +379,8 @@ export class Machine {
     const mm = this.s.members;
     for (const [r, e] of Object.entries(mm.roots)) if (r !== mm.root && e < epoch - 1) delete mm.roots[r];
     // истёкшие паспорта выходят из анонимного списка по времени блока
-    for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time) this.dropMember(key);
+    // и паспорта верификатора, который больше не аккредитован (ключ — «верификатор#id»)
+    for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time || !hasRole(this.s, key.slice(0, key.indexOf('#')), 'verifier', this.time)) this.dropMember(key);
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
     for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') this.evaluateP(e);
   }
@@ -378,7 +388,9 @@ export class Machine {
   /** Применить операцию. Результат всегда записывается в блок: успех или причина отказа. */
   apply(tx: Tx): { ok: boolean; error: string | null; code: string | null } {
     const id = txId(tx);
-    const errs = txErrors(tx, this.s.chain);
+    const errs = txErrors(tx, this.s.chain, keyHistoryOf(this.s, tx.from));
+    // подпись новым набором — сеть узнаёт о смене ключей: дальше подписи прежним набором не принимаются
+    if (!errs.length) { const e = this.learnKeys(tx.from, tx.sig); if (e) errs.push(e); }
     // итог анонимной операции и операций закрытых сделок (их подписывают одноразовые ключи) — всем
     const anon = !!(tx.body as { rl?: unknown } | null)?.rl;
     const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'review.ticket'));
@@ -403,10 +415,23 @@ export class Machine {
     }
   }
 
+  /** Запомнить смены ключей из подписи; история не должна расходиться с уже известной сети. */
+  private learnKeys(did: Did, sig: string): string | null {
+    let times: string[] | null;
+    try { times = sigRotationTimes(fromB64u(sig)); } catch { times = null; }
+    if (!times) return 'tx: подпись';
+    const known = this.s.key_rotations?.[did] ?? [];
+    for (let i = 0; i < Math.min(times.length, known.length); i++) if (times[i] !== known[i]) return 'tx: история смен ключей расходится с известной сети';
+    if (times.length > known.length) (this.s.key_rotations ??= {})[did] = times;
+    return null;
+  }
+
   private handle(tx: Tx, id: HashId) {
     const b = (tx.body ?? {}) as Record<string, unknown>;
     const from = tx.from;
     switch (tx.type) {
+      // объявить сети смену ключей (spec 12 §Смена ключей): саму смену сеть узнала из подписи этой операции
+      case 'keys.rotate': return;
       // ----- аккредитация -----
       case 'accredit': {
         if (!this.s.accreditors.includes(from)) fail('forbidden', 'аккредитует только аккредитор сети');
@@ -442,20 +467,23 @@ export class Machine {
         const { tag, holder, transfers } = b as { tag?: unknown; holder?: unknown; transfers?: unknown };
         if (typeof tag !== 'string' || !HASH_ID_RE.test(tag) || !isDid(holder) || !Number.isSafeInteger(transfers) || (transfers as number) < 1) fail('bad_request', '{ tag, holder, transfers ≥ 1 }');
         this.s.holdings ??= {};
-        if (this.s.holdings[tag as string]) fail('conflict', 'документ уже зарегистрирован');
-        this.s.holdings[tag as string] = { holder: holder as Did, hops: 0, max: transfers as number, issuer: from, at: this.time };
+        // ключ — выдавший и метка: чужая запись по той же метке не занимает места выдавшего (читающий смотрит у подписанта)
+        const key = `${from}#${tag as string}`;
+        if (this.s.holdings[key]) fail('conflict', 'документ уже зарегистрирован');
+        this.s.holdings[key] = { holder: holder as Did, hops: 0, max: transfers as number, issuer: from, at: this.time };
         return;
       }
       case 'document.transfer': {
         // передать может только тот, кто держит документ сейчас, и не больше разрешённого числа раз
-        const { tag, to } = b as { tag?: unknown; to?: unknown };
-        if (typeof tag !== 'string' || !HASH_ID_RE.test(tag) || !isDid(to)) fail('bad_request', '{ tag, to }');
-        const h = this.s.holdings?.[tag as string];
+        const { tag, issuer, to } = b as { tag?: unknown; issuer?: unknown; to?: unknown };
+        if (typeof tag !== 'string' || !HASH_ID_RE.test(tag) || !isDid(issuer) || !isDid(to)) fail('bad_request', '{ tag, issuer, to }');
+        const key = `${issuer as string}#${tag as string}`;
+        const h = this.s.holdings?.[key];
         if (!h) fail('not_found', 'документ не зарегистрирован');
         if (h!.holder !== from) fail('forbidden', 'передать может только текущий владелец');
         if (h!.hops >= h!.max) fail('forbidden', 'передавать дальше нельзя');
         if (to === from) fail('bad_request', 'передача самому себе');
-        this.s.holdings![tag as string] = { ...h!, holder: to as Did, hops: h!.hops + 1, at: this.time };
+        this.s.holdings![key] = { ...h!, holder: to as Did, hops: h!.hops + 1, at: this.time };
         return;
       }
       // ----- отзыв документа (ADR 0039) -----
@@ -1079,10 +1107,13 @@ export class Machine {
   private fromDepositsPaid(e: Escrow) { return e.plan.payouts.reduce((s, po, i) => s + (po.from_deposits && e.paid[i] ? e.paid[i]!.amount : 0), 0); }
   /** Свободный остаток залогов: всё внесённое минус взятое выплатами from_deposit и from_deposits. */
   private depositsFree(e: Escrow) {
-    const total = e.deposits.reduce((s, d) => s + d.amount, 0);
-    const roles = [...new Set(e.deposits.map(d => d.role))];
+    const pool = e.deposits.filter(d => !this.dedicated(e, d.role));
+    const total = pool.reduce((s, d) => s + d.amount, 0);
+    const roles = [...new Set(pool.map(d => d.role))];
     return Math.max(0, total - roles.reduce((s, r) => s + Math.min(this.charged(e, r), e.deposits.filter(d => d.role === r).reduce((a, d) => a + d.amount, 0)), 0) - this.fromDepositsPaid(e));
   }
+  /** Роль, чей залог обеспечивает свою выплату (from_deposit: покрытие страховщика): он не идёт на from_deposits и не удерживается. */
+  private dedicated(e: Escrow, role: string) { return e.plan.payouts.some(po => po.from_deposit === role); }
   private charged(e: Escrow, role: string) { return e.plan.payouts.reduce((s, po, i) => s + (po.from_deposit === role && e.paid[i] ? e.paid[i]!.amount : 0), 0); }
   private depositLeft(e: Escrow, role: string) { return Math.max(0, e.deposits.filter(d => d.role === role).reduce((s, d) => s + d.amount, 0) - this.charged(e, role)); }
 
@@ -1091,17 +1122,18 @@ export class Machine {
     const taken: Record<string, number> = {};
     // выплаты from_deposits (плата арбитру и т. п.) — сначала из залогов проигравших, остаток — из залогов прочих по порядку
     let common = this.fromDepositsPaid(e);
-    for (const d of e.deposits) if (forfeit.includes(d.role)) {
+    for (const d of e.deposits) if (forfeit.includes(d.role) && !this.dedicated(e, d.role)) {
       taken[d.role] ??= this.charged(e, d.role);
       const own = Math.min(d.amount, taken[d.role]!); taken[d.role]! -= own;
       common -= Math.min(common, d.amount - own);
     }
     for (const r of Object.keys(taken)) delete taken[r];
     for (const d of e.deposits) {
-      if (forfeit.includes(d.role) || left <= 0) { d.returned = 0; continue; }
+      const ded = this.dedicated(e, d.role);
+      if ((forfeit.includes(d.role) && !ded) || left <= 0) { d.returned = 0; continue; }
       taken[d.role] ??= this.charged(e, d.role);
       const own = Math.min(d.amount, taken[d.role]!); taken[d.role]! -= own;
-      const share = Math.min(common, d.amount - own); common -= share;
+      const share = ded ? 0 : Math.min(common, d.amount - own); common -= share;
       const back = Math.min(d.amount - own - share, left);
       this.move(null, d.party, back, e.plan.currency);
       d.returned = back; left -= back;

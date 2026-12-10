@@ -3,7 +3,7 @@
 // двойной голос валидатора. Пишет aox-protocol/test-vectors/v0/chain-run.json. Запуск: bun run gen-vectors:run
 // Доказательства случайны: перезапуск даёт другой файл с теми же проверками. Выпущенный файл не перегенерируют.
 import { rmSync, readFileSync } from 'node:fs';
-import { keyPairFromSeed, fromHex, toHex, hashId, signFact, type KeyPair, type Json, type HashId } from 'aox-core';
+import { keyPairFromSeed, fromHex, toHex, hashId, signFact, rotateKeys, derivedNextSecret, type KeyPair, type Json, type HashId } from 'aox-core';
 import { ChainNode, ChainClient, Wallet, DEFAULT_PARAMS, genesisState, verifyBlock, blockId, txId, stateLeaves, leafHash, keyPath, stateProof, signVote,
   commitAmount, shutdownZk, txProofOk, needsProof, type Genesis, type Peer, type PlanPublic, type LineOpening, type Block, type State } from '../src/index.ts';
 import { issueCredential, auditTagKey } from 'aox-core';
@@ -85,8 +85,9 @@ await step('залог покупателя возвращается', A.w.claim
 // документы: выдача, передача, погашение
 const tag = hashId({ doc: 'vectors-run' }), use = hashId({ use: 'vectors-run' });
 await step('документ зарегистрирован при выдаче', I.c.send('document.register', { tag, holder: alice!.did, transfers: 1 }));
-await step('документ передан Бобу', A.c.send('document.transfer', { tag, to: bob!.did }));
+await step('документ передан Бобу', A.c.send('document.transfer', { tag, issuer: issuer!.did, to: bob!.did }));
 await step('документ погашен', B.c.send('document.use', { tag: use }));
+await step('выдавший отозвал документ по метке статуса', I.c.send('document.revoke', { tag: hashId({ status: 'vectors-run' }) }));
 
 await step('верификатор отозвал паспорт', V.send('passport.revoke', { id: passport(stranger!.did, 'person').credential.id }));
 
@@ -96,6 +97,10 @@ await step('открытый выпуск валидатору 4', I.c.send('iss
 await step('депозит валидатора 4 в пользу аккредитора', W4.send('stake.lock', { currency: 'THB', amount: 500_00, beneficiary: accreditor!.did, purpose: 'validator' }));
 const vote = (b: string) => signVote(v4!, { chain: g.chain, kind: 'precommit', height: 1_000_000, round: 0, block: hashId({ b }) });
 await step('двойной голос валидатора 4: роль снята, депозит изъят', St.send('validator.equivocation', { votes: [vote('a'), vote('b')] } as unknown as Json));
+
+// смена ключей: сеть узнаёт о ней из подписи новым набором и записывает в состояние (лист key_rotation)
+rotateKeys(stranger!, derivedNextSecret(seed(0xe0 + names.indexOf('stranger'))), { now: new Date() });
+await step('посторонний сменил ключи и объявил сети', St.send('keys.rotate', {}));
 
 // дождаться, пока узел 0 исполнит всё, и остановить сеть
 await new Promise(r => setTimeout(r, 4000));
@@ -132,7 +137,7 @@ await Bun.write(out, JSON.stringify({
     leaf_count: leaves.length,
     kinds,
     leaves: sample,
-    proofs: [...['pescrow', 'nullifier', 'member', 'equivocation', 'audit_copy', 'holding', 'use', 'redemption', 'stake', 'pool'].filter(k => kinds.includes(k)).map(k => ({ name: k, proof: stateProof(s, pick(k) as never) })),
+    proofs: [...['pescrow', 'nullifier', 'member', 'equivocation', 'audit_copy', 'holding', 'use', 'doc_revoked', 'key_rotation', 'redemption', 'stake', 'pool'].filter(k => kinds.includes(k)).map(k => ({ name: k, proof: stateProof(s, pick(k) as never) })),
       { name: 'нет такой метки траты (отсутствие)', proof: stateProof(s, ['nullifier', '0x' + '0'.repeat(63) + '1'] as never) }],
   },
 }, null, 1) + '\n');

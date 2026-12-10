@@ -60,13 +60,17 @@ describe('сеть из четырёх узлов', () => {
     const [issuer, k0, k1, k2] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const tag = 'sha256:' + 'ab'.repeat(32);
     const [ci, c0, c1] = [await connect(issuer), await connect(k0), await connect(k1)];
+    // чужой, узнавший метку, регистрирует первым на себя — места выдавшего это не занимает
+    const c2 = await connect(k2);
+    expect((await c2.send('document.register', { tag, holder: k2.did, transfers: 5 })).ok).toBe(true);
     expect((await ci.send('document.register', { tag, holder: k0.did, transfers: 1 })).ok).toBe(true);
     expect((await ci.send('document.register', { tag, holder: issuer.did, transfers: 5 })).error).toContain('уже');
-    expect((await c1.send('document.transfer', { tag, to: k1.did })).error).toContain('текущий владелец');
-    expect((await c0.send('document.transfer', { tag, to: k1.did })).ok).toBe(true);
-    expect((await c0.send('document.transfer', { tag, to: k2.did })).ok).toBe(false);      // второй раз тот же билет не продать
-    expect((await c1.send('document.transfer', { tag, to: k2.did })).error).toContain('дальше нельзя');
-    const h = await (await fetch(new URL('/holding?tag=' + encodeURIComponent(tag), nodes[0]!.url))).json() as { holder: string; hops: number };
+    const issuerDid = issuer.did;
+    expect((await c1.send('document.transfer', { tag, issuer: issuerDid, to: k1.did })).error).toContain('текущий владелец');
+    expect((await c0.send('document.transfer', { tag, issuer: issuerDid, to: k1.did })).ok).toBe(true);
+    expect((await c0.send('document.transfer', { tag, issuer: issuerDid, to: k2.did })).ok).toBe(false);      // второй раз тот же билет не продать
+    expect((await c1.send('document.transfer', { tag, issuer: issuerDid, to: k2.did })).error).toContain('дальше нельзя');
+    const h = await (await fetch(new URL(`/holding?issuer=${issuerDid}&tag=` + encodeURIComponent(tag), nodes[0]!.url))).json() as { holder: string; hops: number };
     expect(h.holder).toBe(k1.did);
   });
 
