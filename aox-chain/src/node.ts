@@ -111,11 +111,12 @@ export class ChainNode {
     // восстановить состояние по своим блокам
     if (existsSync(this.blocksPath)) for (const line of readFileSync(this.blocksPath, 'utf8').split('\n')) {
       if (!line.trim()) continue;
-      const { block, commit } = JSON.parse(line) as { block: Block; commit: Commit };
+      const { block, commit, bad } = JSON.parse(line) as { block: Block; commit: Commit; bad?: HashId[] };
       this.lastDecided = { block, commit };
       this.decidedLog.push({ block, commit });
-      // свои блоки уже проверены при решении
-      const v = verifyBlock(this.state, block, block.time, () => true);
+      // доказательства проверены при решении; не прошедшие записаны рядом с блоком — тот же итог исполнения
+      const failed = new Set(bad ?? []);
+      const v = verifyBlock(this.state, block, block.time, id => !failed.has(id));
       if (!v.ok) throw new Error(`блок ${block.height}: ${v.error}`);
       this.state = v.exec.state;
       this.notePool(v.exec.events);
@@ -215,14 +216,16 @@ export class ChainNode {
   private commit(b: Block, c: Commit, announce: boolean) {
     const v = verifyBlock(this.state, b, Math.max(this.now(), b.time), this.proofOk);
     if (!v.ok) throw new Error(`решённый блок не исполняется: ${v.error}`);
-    appendFileSync(this.blocksPath, JSON.stringify({ block: b, commit: c }) + '\n');
+    // итог проверки доказательств — вместе с блоком: при перезапуске блок исполняется с тем же итогом (spec 12 §Операция)
+    const bad = b.txs.map(txId).filter((id, i) => needsProof(b.txs[i]!) && !this.verified.has(id));
+    appendFileSync(this.blocksPath, JSON.stringify({ block: b, commit: c, ...(bad.length ? { bad } : {}) }) + '\n');
     this.state = v.exec.state;
     this.lastDecided = { block: b, commit: c };
     this.decidedLog.push({ block: b, commit: c });
     for (const fn of [...this.beaconWaiters]) fn();
     this.notePool(v.exec.events);
     for (const tx of b.txs) { const id = txId(tx); this.mempool.delete(id); this.verified.delete(id); }
-    for (const [id, tx] of this.mempool) if (this.state.seen[id] !== undefined || this.state.time - tx.at > this.state.params.tx_ttl_ms) this.mempool.delete(id);
+    for (const [id, tx] of this.mempool) if (this.state.seen[id] !== undefined || this.state.time - tx.at >= this.state.params.tx_ttl_ms) this.mempool.delete(id);
     if (announce) this.broadcast({ t: 'decided', block: b, commit: c });
     this.consensus.reset(this.state.height + 1);
     this.deliver(b, v.exec);

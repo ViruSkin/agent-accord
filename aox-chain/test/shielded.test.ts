@@ -22,6 +22,8 @@ describe('закрытые кошельки', () => {
   test('эмитент выпускает в закрытый кошелёк: сумма открыта, получатель — нет', async () => {
     const v = await connect(W.verifier, 1);
     await v.must('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+    // второй эмитент той же валюты: гасить можно у любого эмитента валюты, но только валюты, которую он выпускает
+    await v.must('reserve.attest', { issuer: W.issuerB.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
     I = await wallet(W.issuerA, 0); A = await wallet(alice, 1); B = await wallet(bob, 2);
     // у людей паспорта: лимит 10 операций в минуту
     await A.c.must('passport.bind', passport(W.verifier, alice.did, 'person') as never);

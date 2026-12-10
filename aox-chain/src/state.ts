@@ -3,7 +3,7 @@
 // время — только часы сети (время блока), никаких Date.now() и случайностей.
 import {
   verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
-   planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, rolesOf, isDid, hashId,
+   planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, amountFieldErrors, rolesOf, isDid, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
@@ -341,7 +341,8 @@ export class Machine {
     if (!c || typeof c !== 'object' || !Array.isArray(ds)) fail('bad_request', '{ credential, disclosures }');
     let sig: Uint8Array = new Uint8Array();
     try { sig = fromB64u(c.sig); } catch { fail('bad_request', 'паспорт: sig'); }
-    if (!verifyBytes(c.issuer, sig, credentialSigningBytes(c))) fail('bad_request', 'паспорт: подпись не сходится');
+    // подпись — набором ключей верификатора, действовавшим на момент выдачи (spec 01 §Подписи прежним набором)
+    if (typeof c.issued_at !== 'string' || !verifyBytes(c.issuer, sig, credentialSigningBytes(c), { at: c.issued_at })) fail('bad_request', 'паспорт: подпись не сходится');
     if (c.subject !== from) fail('forbidden', 'паспорт предъявляет только его владелец');
     if (!hasRole(this.s, c.issuer, 'verifier', this.time)) fail('forbidden', 'паспорт выдал неаккредитованный верификатор');
     const exp = Date.parse(c.expires_at);
@@ -544,6 +545,7 @@ export class Machine {
         // гасить можно у любого эмитента валюты — не только у выпустившего
         const c = cur(b.currency), amount = posInt(b.amount, 'amount');
         if (!isDid(b.issuer) || !hasRole(this.s, b.issuer as string, 'issuer', this.time)) fail('bad_request', 'issuer: аккредитованный эмитент');
+        if (!this.issuesCurrency(b.issuer as string, c)) fail('bad_request', 'issuer: не эмитент этой валюты');
         this.move(from, null, amount, c);
         const p = this.s.issuers[c]?.[b.issuer as string] ?? { position: 0, issued: 0, redeemed: 0 };
         (this.s.issuers[c] ??= {})[b.issuer as string] = { position: p.position - amount, issued: p.issued, redeemed: p.redeemed + amount };
@@ -617,6 +619,7 @@ export class Machine {
       case 'stake.lock': {
         const c = cur(b.currency), amount = posInt(b.amount, 'amount');
         if (!isDid(b.beneficiary)) fail('bad_request', 'beneficiary: did');
+        if (b.purpose !== undefined && (typeof b.purpose !== 'string' || b.purpose.length > 64)) fail('bad_request', 'purpose: строка до 64 символов');
         // депозит валидатора — в пользу аккредитора сети: иначе изъятие вернуло бы деньги самому валидатору
         if (b.purpose === 'validator' && !this.s.accreditors.includes(b.beneficiary as Did)) fail('bad_request', 'депозит валидатора — в пользу аккредитора сети');
         this.move(from, null, amount, c);
@@ -764,6 +767,7 @@ export class Machine {
         if (typeof b.claim !== 'string' || !/^[0-9a-f]{64}$/.test(b.claim)) fail('bad_request', 'claim: sha256 hex');
         if (p.pub_out !== amount || p.pub_in !== 0) fail('bad_request', 'сумма не совпала с доказательством');
         assetIs(c);
+        if (!this.issuesCurrency(b.issuer as string, c)) fail('bad_request', 'issuer: не эмитент этой валюты');
         if (unhex(p.binding) !== bindField(`redeem:${b.issuer as string}:${b.claim as string}`)) fail('bad_request', 'доказательство привязано к другому гашению');
         if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
         if ((pool.supply[c] ?? 0) - amount < 0) fail('internal', 'в пуле меньше нуля');   // до записи: неудача ничего не меняет
@@ -901,6 +905,8 @@ export class Machine {
     if (!verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'подпись факта не сходится');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
     if (f!.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === f!.role)) fail('conflict', 'решение по делу уже вынесено: второе не допускается');
+    const amt = amountFieldErrors(e!.plan as unknown as EscrowPlan, f!, isFieldHex);
+    if (amt.length) fail('bad_request', amt.join('; '));
     // подтверждение встречи в факте (ADR 0012): подпись другой роли её ключом в этой сделке, свежая по часам сети
     const cosign = (f!.data as { cosign?: { role?: unknown } } | null)?.cosign;
     if (cosign !== undefined) {
@@ -1002,6 +1008,9 @@ export class Machine {
     return hex(0n);
   }
 
+  /** Эмитент этой валюты: подтверждённый резерв или позиция в ней (гасить — у эмитента валюты, spec 12). */
+  private issuesCurrency(issuer: string, c: string): boolean { return this.s.reserves[c]?.[issuer] !== undefined || this.s.issuers[c]?.[issuer] !== undefined; }
+
   // ---------- эскроу (spec 05) ----------
   private parties(e: Escrow): Did[] { return [...new Set(Object.values(e.agreement.offer.roles))] as Did[]; }
   private change(e: Escrow, change: EscrowChange) { this.emit({ kind: 'escrow', id: e.id, change, to: this.parties(e) }); }
@@ -1034,7 +1043,18 @@ export class Machine {
     if (errs.length) fail('bad_request', errs.join('; '));
     const ff = fact as ReceivedFact['fact'];
     if (e!.facts.some(x => x.fact.sig === ff.sig)) return;
+    if (e!.state !== 'locked') fail('conflict', 'сделка закрыта');
     if (ff.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === ff.role)) fail('conflict', 'решение по делу уже вынесено: второе не допускается');
+    const amt = amountFieldErrors(e!.plan, ff, v => Number.isSafeInteger(v) && (v as number) >= 0);
+    if (amt.length) fail('bad_request', amt.join('; '));
+    // подтверждение встречи (spec 05 cosigned): подпись другой роли её did в этой сделке, свежая по часам сети — как в закрытом
+    const cosign = (ff.data as { cosign?: { role?: unknown } } | null)?.cosign;
+    if (cosign !== undefined) {
+      const role = typeof cosign?.role === 'string' ? cosign.role : '';
+      if (role === ff.role) fail('bad_request', 'встречу подтверждает другая сторона');
+      const errs = meetingErrors(cosign, { key: e!.agreement.offer.roles[role] as Did | undefined, escrow: e!.id, now: this.time, about: (ff.data as { about?: unknown } | null)?.about, peer: ff.party });
+      if (errs.length) fail('bad_request', errs.join('; '));
+    }
     e!.facts.push({ fact: ff, received_at: this.time });
     this.change(e!, { kind: 'fact', fact: ff });
     this.evaluate(e!);
@@ -1055,17 +1075,34 @@ export class Machine {
     this.evaluate(e!);
   }
 
+  /** Выплачено по from_deposits (из залогов любых сторон). */
+  private fromDepositsPaid(e: Escrow) { return e.plan.payouts.reduce((s, po, i) => s + (po.from_deposits && e.paid[i] ? e.paid[i]!.amount : 0), 0); }
+  /** Свободный остаток залогов: всё внесённое минус взятое выплатами from_deposit и from_deposits. */
+  private depositsFree(e: Escrow) {
+    const total = e.deposits.reduce((s, d) => s + d.amount, 0);
+    const roles = [...new Set(e.deposits.map(d => d.role))];
+    return Math.max(0, total - roles.reduce((s, r) => s + Math.min(this.charged(e, r), e.deposits.filter(d => d.role === r).reduce((a, d) => a + d.amount, 0)), 0) - this.fromDepositsPaid(e));
+  }
   private charged(e: Escrow, role: string) { return e.plan.payouts.reduce((s, po, i) => s + (po.from_deposit === role && e.paid[i] ? e.paid[i]!.amount : 0), 0); }
   private depositLeft(e: Escrow, role: string) { return Math.max(0, e.deposits.filter(d => d.role === role).reduce((s, d) => s + d.amount, 0) - this.charged(e, role)); }
 
   private closeOut(e: Escrow, pool: number, forfeit: string[]) {
     let left = pool;
     const taken: Record<string, number> = {};
+    // выплаты from_deposits (плата арбитру и т. п.) — сначала из залогов проигравших, остаток — из залогов прочих по порядку
+    let common = this.fromDepositsPaid(e);
+    for (const d of e.deposits) if (forfeit.includes(d.role)) {
+      taken[d.role] ??= this.charged(e, d.role);
+      const own = Math.min(d.amount, taken[d.role]!); taken[d.role]! -= own;
+      common -= Math.min(common, d.amount - own);
+    }
+    for (const r of Object.keys(taken)) delete taken[r];
     for (const d of e.deposits) {
       if (forfeit.includes(d.role) || left <= 0) { d.returned = 0; continue; }
       taken[d.role] ??= this.charged(e, d.role);
       const own = Math.min(d.amount, taken[d.role]!); taken[d.role]! -= own;
-      const back = Math.min(d.amount - own, left);
+      const share = Math.min(common, d.amount - own); common -= share;
+      const back = Math.min(d.amount - own - share, left);
       this.move(null, d.party, back, e.plan.currency);
       d.returned = back; left -= back;
       this.change(e, { kind: 'deposit_returned', role: d.role, amount: back });
@@ -1104,6 +1141,8 @@ export class Machine {
       }
       let amount = Math.min(payoutAmount(po, e.facts), e.locked + depositsTotal - paidSum());
       if (po.from_deposit !== undefined) amount = Math.min(amount, this.depositLeft(e, po.from_deposit));
+      // из залогов, а не из блокировки плательщика (spec 05 §План оплаты)
+      if (po.from_deposits) amount = Math.min(amount, this.depositsFree(e));
       this.move(null, roles[po.to]!, amount, c);
       e.paid[i] = { amount, at: now };
       this.change(e, { kind: 'payout', role: po.to, to: roles[po.to]!, amount });

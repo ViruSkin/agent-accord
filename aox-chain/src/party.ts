@@ -4,7 +4,7 @@
 // ADR 0009 п. 21, ADR 0010.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPairFromSeed, toB64u, fromB64u, signFact, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'aox-core';
+import { keyPairFromSeed, toB64u, fromB64u, signFact, canonicalString, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'aox-core';
 import { ChainClient, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
@@ -19,7 +19,9 @@ export interface DealView { id: string; plan: PlanPublic; keys: Record<string, D
 export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine }
 
 const ZERO = hex(0n);
-interface Saved { keys: Record<string, string>; bind: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }>;
+interface Saved { keys: Record<string, string>; bind: Record<string, string>;
+  /** Условия оплаты из соглашения (канонический { plan, keys }): по ним сверяется открытие сделки в сети. */
+  expect?: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }>;
   /** Билеты скрытого отзыва: сделка → секрет и о ком (spec 07 §Скрытый отзыв). */
   tickets?: Record<string, { secret: string; subject: Did; role: string }> }
 
@@ -79,6 +81,11 @@ export class Party {
   bindKey(did: Did, escrow: string): boolean {
     for (const ref of Object.keys(this.saved.keys)) if (this.dealKey(ref).did === did) { this.bind(ref, escrow); return true; }
     return false;
+  }
+  /** Условия оплаты из соглашения: сделку, открытую в сети с другим планом или ключами, сторона не признаёт (spec 05 §Сеть). */
+  expectTerms(escrow: string, payment: { plan: Json; keys: Record<string, Did> }) {
+    (this.saved.expect ??= {})[escrow] = canonicalString({ plan: payment.plan, keys: payment.keys });
+    this.persist();
   }
   /** Секрет ключа роли сделки — чтобы выдать его устройству сотрудника (spec 01 §Сотрудники организации). */
   dealSeed(escrow: string): string {
@@ -181,6 +188,9 @@ export class Party {
     };
     if (kind === 'opened') {
       if (d) return;
+      // открыто не по соглашению (свой ключ на роли арбитра, другой план) — это не наша сделка: не исполняем
+      const want = this.saved.expect?.[escrow];
+      if (want !== undefined && canonicalString({ plan: ch.plan, keys: ch.keys }) !== want) { this.emit({ escrow, kind: 'mismatch', change: ch }); return; }
       d = { id: escrow, plan: ch.plan as unknown as PlanPublic, keys: ch.keys as Record<string, Did>, lines: [], facts: [], closed: false, closure: null, ...(typeof ch.funded_at === 'number' ? { funded_at: ch.funded_at } : {}) };
       this.deals.set(escrow, d);
       await addLines(ch.lines as never);
