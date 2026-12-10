@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
-  requestCredentialCopies, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
+  requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
@@ -553,6 +553,16 @@ export class Agent {
     const got = await requestCredentialCopies(this.channel(cur.verifier_url), this.keys, cur.verifier, { credential: cur.credential, disclosures, keys });
     this.saveCopies([...this.credentialCopies(), ...got.map((c, i) => ({ seed: b64u(seeds[i]!), credential: c.credential, disclosures: c.disclosures, used: null }))]);
     return got.length;
+  }
+
+  /**
+   * Удостоверение человека на ключ его устройства (spec 14 §Мандаты от удостоверения человека, ADR 0069): по нему
+   * устройство подписывает мандаты AP2. Просит владелец паспорта у верификатора, который паспорт выдал.
+   */
+  async requestUserCredential(device: Did): Promise<string> {
+    const cur = this.credentialState();
+    if (!cur?.credential) throw new Error('паспорта нет');
+    return requestUserCredential(this.channel(cur.verifier_url), this.keys, cur.verifier, { credential: cur.credential, device }, Object.keys(this.accreditors()).length ? (await this.trust()).view : undefined);
   }
 
   /**
