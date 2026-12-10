@@ -80,7 +80,12 @@
     сразу отвечает `aox.log.push` `{ records, head }` с историей от `from_seq` (порция
     может быть пустой), а затем шлёт `aox.log.push` с **каждой новой записью** в момент её
     появления.
+  - Длинную историю участник ДОЛЖЕН слать несколькими порциями по порядку: каждый конверт — в пределе размера
+    (ниже); одна запись больше предела — отдельной порцией.
   - Подписчик ДОЛЖЕН проверять каждую порцию как продолжение известной головы (раздел 02).
+  - **События любой подписки** (`aox.log.push`, события `*.watch`) несут `reply_to` = `id` конверта подписки.
+    Подписчик ДОЛЖЕН отбрасывать событие с другим `reply_to` и закрывать такую подписку: иначе событие другой
+    подписки того же участника было бы принято за ответ на эту.
   - Если соединение оборвалось, подписчик не знает о событиях. Ему СЛЕДУЕТ считать картину
     устаревшей и переподключиться, продолжив от своей головы.
 - **Принцип: события доставляются, а не опрашиваются.** Участникам НЕ СЛЕДУЕТ
@@ -95,7 +100,8 @@
 Ошибка — подписанный ответ типа `aox.error`, тело `{ code, message }`. Коды v0:
 `unknown_type`, `bad_request`, `not_found`, `forbidden`, `conflict` (уже сделано или противоречит состоянию),
 `expired` (срок котировки или предложения вышел), `chain_mismatch` (журнал не продолжает известную голову, 02 §Развилка),
-`internal`. Сферы МОГУТ добавлять свои коды с префиксом сферы или из своего профиля; незнакомый код получатель
+`payment_required` (поиск или подписка на запрос без оплаты или пропуска, 03 §Оплата поиска), `unavailable` (участник
+сейчас не может выполнить запрос: нет связи с сетью или нужной ему службой; повторить позже), `internal`. Сферы МОГУТ добавлять свои коды с префиксом сферы или из своего профиля; незнакомый код получатель
 читает как `bad_request`. Если конверт не
 прошёл проверку, подписанный ответ невозможен. Тогда HTTP отвечает `400` (`409` —
 повтор, `413` — слишком большой) с телом `{ errors }`.
@@ -127,7 +133,7 @@
 | `indexer.register` → `indexer.receipt` | 03 | Регистрация у индексатора, подписанная квитанция |
 | `indexer.watch` (подписка) | 03 | Участник получает от индексатора события о своих записях (квитанции) |
 | `indexer.search` → `indexer.results` | 03 | Поиск, подписанный ответ |
-| `indexer.query.watch` → `indexer.query.watching`, `indexer.query.match` | 03 | Постоянный запрос: новое — сразу |
+| `indexer.query.watch` → `indexer.query.watching`, `indexer.query.match`, `indexer.query.closed` | 03 | Постоянный запрос: новое — сразу; закрытие подписки индексатором — явным событием |
 | `indexer.reviews.watch` → `indexer.reviews.push` (подписка) | 07 | Отзывы об участнике: прошлые сразу, новые — в момент приёма |
 | `indexer.fork` → `indexer.fork.accepted` | 02 | Доказательство развилки журнала автора (кто угодно) |
 | `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | Отзыв индексатору; отзывы об участнике |
@@ -140,15 +146,17 @@
 | `accreditor.apply` → `accreditor.application`; `accreditor.watch` (подписка) | 09, 06 | Заявка на аккредитацию (верификатор, арбитр) и решение по ней |
 | `aox.credential.request` → `aox.credential.present` | 09 | Запрос и предъявление паспорта |
 | `verifier.user_credential` → `verifier.user_credential.issued` | 14 | Удостоверение человека на ключ его устройства: `{ credential, device }` → `{ user_credential }` |
-| `ap2.surface.watch` (поток `ap2.surface.request`), `ap2.surface.answer` → `ap2.surface.answered` | 14 | Устройство человека у шлюза: запросы делегирования и подписанные мандаты |
+| `ap2.surface.watch` (поток: `ap2.surface.hello`, затем `ap2.surface.request`), `ap2.surface.answer` → `ap2.surface.answered` | 14 | Устройство человека у шлюза: запросы делегирования и подписанные мандаты |
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу: `{ sphere, blinded }` → `{ evaluated }`, вслепую (OPRF) |
 | `aox.document.fetch` → `aox.documents` | 09 | Владелец забирает свои документы |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (подписка) | 06 | Дело у арбитра и его ход |
 | `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
+| `audit.tagkey` → `audit.tagkey` | 11 | Ключ меток аудита для участника, запечатан ему (spec 11 §Метки) |
 | `storage.put` → `storage.upload`; `storage.mirror` → `storage.mirroring` | 13 | Загрузка файла; зеркало журнала |
 | `storage.log.get` → `storage.log.records`; `storage.log.subscribe` → `storage.log.push` (подписка) | 13 | Журнал автора из зеркала |
 | `storage.sealed` → `storage.sealed.stored` | 13 | Запечатанные копии закрытых записей для адресатов |
 | `storage.remove` → `storage.removed` | 13 | Ордер суда на удаление файлов и записей зеркала (кто угодно) |
+| `storage.possession.subscribe` → `storage.possession.push` (подписка) | 13 | Доказательства хранения файла: `{ blob, owner? }` — прошлые сразу, новые — в момент появления |
 
 Типы записей журнала ядра: `aox.schema`, `aox.keys.rotated`, `aox.review`, `aox.review.claim` (закрытая, 07 §Круг доверия), `aox.review.hidden` (07 §Скрытый отзыв), `audit.disclosed`, `aox.storage`, `storage.removed` (13 §Удаление по решению суда), `indexer.removed` (03 §Удаление по решению суда), отклики
 `response.comment`, `response.reaction`, `response.check`. Сообщения `ledger.*` — прежнего симулятора сети
