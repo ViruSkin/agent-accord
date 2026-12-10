@@ -5,6 +5,7 @@ import { verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { fromB64u, toB64u, toHex } from './bytes.ts';
 import { ristretto255_oprf } from '@noble/curves/ed25519.js';
 import type { Json } from './canonical.ts';
+import { verifyUserCredential } from './user-credential.ts';
 import { MT_PRESENT, verifyCredentialBundle, credentialSigningBytes, disclosureDigest, type Credential, type CredentialKind, type Disclosure, type PresentationResult, type TrustView } from './credential.ts';
 // Решение по заявке приходит только по подписке (awaitCredential).
 
@@ -118,4 +119,24 @@ export async function requestCredentialCopies(ch: Channel, keys: KeyPair, verifi
       throw new Error(`копия ${i + 1} не сходится`);
   });
   return copies;
+}
+
+// ---------- удостоверение человека для мандатов AP2 (spec 14 §Мандаты от удостоверения человека, ADR 0069) ----------
+export const MT_VERIFIER_USER_CREDENTIAL = 'verifier.user_credential';
+export const MT_VERIFIER_USER_CREDENTIAL_ISSUED = 'verifier.user_credential.issued';
+
+/**
+ * Попросить удостоверение человека на ключ своего устройства: конверт от владельца паспорта, с паспортом и did ключа
+ * устройства. Ответ проверяется: подпись верификатора, ключ устройства, раскрытый did — свой. view нужен, чтобы
+ * проверить аккредитацию верификатора; без него — только подпись и поля.
+ */
+export async function requestUserCredential(ch: Channel, keys: KeyPair, verifier: Did, input: { credential: Credential; device: Did }, view?: TrustView): Promise<string> {
+  const r = await request(ch, keys, createEnvelope(keys, { to: verifier, type: MT_VERIFIER_USER_CREDENTIAL, body: input as unknown as Json }), MT_VERIFIER_USER_CREDENTIAL_ISSUED);
+  const sd = (r.body as { user_credential?: unknown } | null)?.user_credential;
+  if (typeof sd !== 'string') throw new Error('верификатор не выдал удостоверения');
+  const anyView = { accreditationFor: () => ({}), isCredentialRevoked: () => false } as unknown as TrustView;
+  const v = verifyUserCredential(sd, view ?? anyView);
+  if (!v.ok) throw new Error(`удостоверение не сходится: ${v.errors.join('; ')}`);
+  if (v.info.issuer !== verifier || v.info.device !== input.device || v.info.subject !== keys.did) throw new Error('удостоверение не на тот ключ или не тому человеку');
+  return sd;
 }
