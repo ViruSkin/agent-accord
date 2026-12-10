@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, rotateKeyFile, RT_KEYS_ROTATED, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
+  createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
   requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
@@ -78,9 +78,10 @@ export class Agent {
    */
   async rotateKeys(o: { nextPath?: string; afterPath?: string } = {}): Promise<{ rotation: KeyRotation; record: SignedRecord }> {
     const p = Agent.paths(this.dir);
-    const rotation = rotateKeyFile(p.keys, this.keys, { nextPath: o.nextPath ?? p.next, ...(o.afterPath ? { afterPath: o.afterPath } : {}) });
-    const record = await this.log.append({ type: RT_KEYS_ROTATED, body: rotation as unknown as Json });
-    return { rotation, record };
+    const party = this.party;
+    return rotateParticipantKeys(p.keys, this.keys, this.log, { nextPath: o.nextPath ?? p.next, ...(o.afterPath ? { afterPath: o.afterPath } : {}),
+      // сеть узнаёт о смене из подписи новым набором: дальше операции прежним набором не принимаются (spec 12 §Смена ключей)
+      ...(party ? { announce: () => party.client.send('keys.rotate', {}) } : {}) });
   }
 
   // ---------- документы у владельца (ADR 0014) ----------
@@ -122,7 +123,7 @@ export class Agent {
   /** Кто держит документ сейчас (по сети). */
   async documentHolder(id: string): Promise<Did | null> {
     const h = this.documents.get(id); if (!h) throw new Error('нет такого документа');
-    return (await documentHolding((await this.chainOf()).url, h.document))?.holder ?? null;
+    return (await documentHolding((await this.chainOf()).url, h.document, h.document.sigs[0]!.by))?.holder ?? null;
   }
   /**
    * Передать документ (подарить билет): операцию подписывает наш одноразовый ключ, сеть проверит, что держим его мы и что
@@ -135,7 +136,7 @@ export class Agent {
     const c = await this.chainOf();
     const client = await ChainClient.connect(c.url, this.keyFor(holder), c.chain);
     try {
-      const r = await client.send('document.transfer', { tag: holdingTag(h.document), to });
+      const r = await client.send('document.transfer', { tag: holdingTag(h.document), issuer: h.document.sigs[0]!.by, to });
       if (!r.ok) throw new Error(`сеть не приняла передачу: ${r.error}`);
     } finally { client.close(); }
     this.documents.remove(id);
@@ -145,7 +146,7 @@ export class Agent {
   async acceptDocument(h: HeldDocument): Promise<void> {
     const v = verifyDocument(h.document);
     if (!v.ok) throw new Error(`документ: ${v.errors.join('; ')}`);
-    const holder = (await documentHolding((await this.chainOf()).url, h.document))?.holder;
+    const holder = (await documentHolding((await this.chainOf()).url, h.document, h.document.sigs[0]!.by))?.holder;
     if (!holder || !this.docKeys()[holder]) throw new Error('в сети этот документ держим не мы');
     this.documents.add([h], { transferred: true });
     const all = this.heldBy(); all[h.document.id] = holder; writeFileSync(join(this.dir, 'document-holders.json'), JSON.stringify(all));
@@ -396,7 +397,7 @@ export class Agent {
     if (!mine.length) throw new Error('мы не сторона этой сделки');
     const roleKey = this.party.keyFor(input.agreement);
     const author = { role: mine[0]!, key: roleKey };
-    const person = input.person ? await this.party.wallet.personProof({ subject, agreement: input.agreement, role: input.role }) as unknown as Json : undefined;
+    const person = input.person ? await this.party.wallet.personProof({ subject, agreement: input.agreement, role: input.role, by: author.role }) as unknown as Json : undefined;
     const extra = person ? { person } : {};
     const record = input.anonymous ? signAnonReview({ cert, role: input.role, subject, rating: input.rating, text: input.text, link, author, ...extra })
       : await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author, ...extra });
