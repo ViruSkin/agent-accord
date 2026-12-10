@@ -26,6 +26,17 @@ export interface StorageConfig {
 /** Удалённое по ордерам: отпечаток файла или id записи → id ордера. */
 interface Removed { blobs: Record<string, string>; records: Record<string, string> }
 interface MirrorState { url: string; owner: Did; head: LogHead | null; until: string }
+/**
+ * Хранение файла одним владельцем (spec 13 §Квитанция хранилища): срок, квота и сроки доказательств — у пары
+ * (владелец, файл), а не у файла. Один файл по отпечатку могут хранить несколько владельцев; байты лежат один раз
+ * и стираются, только когда не осталось ни одного действующего хранения.
+ */
+interface Holding { size: number; root: HashId; until: string; checks?: string[] }
+/** Отпечаток файла → владелец → его хранение. */
+type Holdings = Record<string, Record<string, Holding>>;
+const holdingKey = (owner: Did, blob: string) => `${owner}|${blob}`;
+/** setTimeout держит не больше ~24,8 суток: дальний срок — перевзвод в тот же момент, не опрос. */
+const MAX_DELAY = 2 ** 31 - 1;
 
 export class Storage {
   private subs = new Map<Did, LogSubscription>();
@@ -40,7 +51,7 @@ export class Storage {
   log(): Promise<Log> { return this.logP; }
   get did() { return this.keys.did; }
 
-  static paths(dir: string) { return { keys: join(dir, 'keys.json'), config: join(dir, 'config.json'), blobs: join(dir, 'blobs'), mirrors: join(dir, 'mirrors'), sealed: join(dir, 'sealed'), state: join(dir, 'mirrors.json'), usage: join(dir, 'usage.json'), removed: join(dir, 'removed.json') }; }
+  static paths(dir: string) { return { keys: join(dir, 'keys.json'), config: join(dir, 'config.json'), blobs: join(dir, 'blobs'), mirrors: join(dir, 'mirrors'), sealed: join(dir, 'sealed'), state: join(dir, 'mirrors.json'), usage: join(dir, 'usage.json'), removed: join(dir, 'removed.json'), holdings: join(dir, 'holdings.json') }; }
   static init(dir: string, cfg: Partial<StorageConfig> = {}): Storage {
     const p = Storage.paths(dir);
     mkdirSync(dir, { recursive: true });
@@ -58,6 +69,7 @@ export class Storage {
   private allowed(did: Did) { return this.cfg.owners === 'any' || this.cfg.owners.includes(did); }
   private until() { return new Date(Date.now() + this.cfg.term_ms).toISOString(); }
   private usage(): Record<string, number> { const f = Storage.paths(this.dir).usage; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+  private saveUsage(u: Record<string, number>) { writeFileSync(Storage.paths(this.dir).usage, JSON.stringify(u)); }
 
   // ---------- удаление по решению суда (spec 13) ----------
   removed(): Removed { const f = Storage.paths(this.dir).removed; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Removed : { blobs: {}, records: {} }; }
@@ -82,9 +94,10 @@ export class Storage {
     const rm = this.removed();
     for (const b of rmScope.blobs ?? []) {
       rm.blobs[b] = v.id;
+      // ордер — про файл, а не про владельца: кончаются хранения всех владельцев, квота им возвращается
+      for (const owner of Object.keys(this.holdings()[b] ?? {})) this.endHolding(owner as Did, b);
       const f = this.blobFile(b);
       if (existsSync(f)) rmSync(f);
-      const sch = this.schedule(); if (sch[b]) { delete sch[b]; this.saveSchedule(sch); const t = this.timers.get(b); if (t) clearTimeout(t); this.timers.delete(b); }
     }
     for (const id of rmScope.records ?? []) rm.records[id] = v.id;
     writeFileSync(Storage.paths(this.dir).removed, JSON.stringify(rm, null, 2) + '\n');
@@ -101,7 +114,63 @@ export class Storage {
   // ---------- файлы ----------
   private blobFile(id: string) { return join(Storage.paths(this.dir).blobs, id.replace('sha256:', '')); }
   /** Ждущие загрузки: токен → владелец и подписанный им отпечаток (живут минуту). */
-  private uploads = new Map<string, { owner: Did; blob: string; size: number; expires: number; checks?: string[] }>();
+  private uploads = new Map<string, { owner: Did; blob: string; size: number; until: string; expires: number; checks?: string[] }>();
+
+  // ---------- хранения: (владелец, файл) ----------
+  /** Кто и до какого срока хранит файлы. */
+  holdings(): Holdings { const f = Storage.paths(this.dir).holdings; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Holdings : {}; }
+  private saveHoldings(h: Holdings) { writeFileSync(Storage.paths(this.dir).holdings, JSON.stringify(h)); }
+  /** Хранение владельцем файла (или null, если его нет). */
+  holding(owner: Did, blob: string): Holding | null { return this.holdings()[blob]?.[owner] ?? null; }
+  private expiries = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Разовый триггер ровно на конец срока хранения владельца (не опрос): в этот момент кончается его хранение — и только
+   * его. Сам файл стирается, лишь если других действующих хранений нет.
+   */
+  private armExpiry(owner: Did, blob: string) {
+    const k = holdingKey(owner, blob), h = this.holding(owner, blob);
+    clearTimeout(this.expiries.get(k)); this.expiries.delete(k);
+    if (!h) return;
+    const left = Date.parse(h.until) - Date.now();
+    this.expiries.set(k, setTimeout(() => {
+      this.expiries.delete(k);
+      const cur = this.holding(owner, blob);
+      if (!cur) return;
+      if (Date.parse(cur.until) > Date.now()) this.armExpiry(owner, blob);   // продлено или дальний срок — новый триггер
+      else this.endHolding(owner, blob);
+    }, Math.max(0, Math.min(left, MAX_DELAY))));
+  }
+  /**
+   * Кончить хранение владельца: его квота освобождается, его сроки доказательств снимаются. Файл стирается, только когда
+   * не осталось ни одного хранения (чужие хранения того же отпечатка не затрагиваются).
+   */
+  private endHolding(owner: Did, blob: string): boolean {
+    const all = this.holdings(), h = all[blob]?.[owner];
+    const k = holdingKey(owner, blob);
+    clearTimeout(this.expiries.get(k)); this.expiries.delete(k);
+    clearTimeout(this.timers.get(k)); this.timers.delete(k);
+    if (!h) return false;
+    delete all[blob]![owner];
+    const last = !Object.keys(all[blob]!).length;
+    if (last) delete all[blob];
+    this.saveHoldings(all);
+    const used = this.usage();
+    used[owner] = Math.max(0, (used[owner] ?? 0) - h.size);
+    if (!used[owner]) delete used[owner];
+    this.saveUsage(used);
+    const f = this.blobFile(blob);
+    if (last && existsSync(f)) rmSync(f);
+    for (const fn of this.endListeners) { try { fn({ owner, blob, file_removed: last }); } catch { /* */ } }
+    return true;
+  }
+  /**
+   * Владелец досрочно отказывается от своего хранения файла (например, договор хранения закрыт). Отказаться можно только
+   * от своего: хранения других владельцев того же файла остаются, файл — тоже.
+   */
+  release(owner: Did, blob: string): boolean { return this.endHolding(owner, blob); }
+  private endListeners = new Set<(e: { owner: Did; blob: string; file_removed: boolean }) => void>();
+  /** Хранение кончилось (срок, отказ владельца, ордер суда) — событие в тот же момент. */
+  onHoldingEnd(fn: (e: { owner: Did; blob: string; file_removed: boolean }) => void): () => void { this.endListeners.add(fn); return () => { this.endListeners.delete(fn); }; }
   /** POST /blob/<отпечаток>?token=… — байты по токену из storage.upload; отпечаток и размер — те, что подписал владелец. */
   async put(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -112,17 +181,25 @@ export class Storage {
     if (this.removed().blobs[id]) return this.gone(id);
     const bytes = new Uint8Array(await req.arrayBuffer());
     if (blobId(bytes) !== id || bytes.length !== u.size) return Response.json({ error: 'отпечаток или размер не совпали с подписанным' }, { status: 400 });
-    const used = this.usage();
-    const f = this.blobFile(id);
-    if (!existsSync(f)) {
+    const all = this.holdings(), mine = all[id]?.[u.owner];
+    // квота — у каждого владельца своя: тот же файл у второго владельца — тоже его байты (spec 13 §Файлы)
+    if (!mine) {
+      const used = this.usage();
       if ((used[u.owner] ?? 0) + bytes.length > this.cfg.quota_bytes) return Response.json({ error: 'квота владельца исчерпана' }, { status: 413 });
-      writeFileSync(f, bytes);
       used[u.owner] = (used[u.owner] ?? 0) + bytes.length;
-      writeFileSync(Storage.paths(this.dir).usage, JSON.stringify(used));
+      this.saveUsage(used);
     }
+    const f = this.blobFile(id);
+    if (!existsSync(f)) writeFileSync(f, bytes);
     const root = chunkRoot(bytes);
-    if (u.checks?.length) { const s = this.schedule(); s[id] = { owner: u.owner, root, size: bytes.length, checks: u.checks }; this.saveSchedule(s); this.arm(id); }
-    return Response.json(signStorageReceipt(this.keys, { owner: u.owner, blob: id as HashId, size: bytes.length, root, ...(u.checks?.length ? { checks: u.checks } : {}), until: this.until(), at: new Date().toISOString() }));
+    // повторная загрузка тем же владельцем продлевает только его хранение; чужие сроки не трогаются
+    const until = mine && Date.parse(mine.until) > Date.parse(u.until) ? mine.until : u.until;
+    const checks = [...new Set([...(mine?.checks ?? []), ...(u.checks ?? [])])].sort();
+    (all[id] ??= {})[u.owner] = { size: bytes.length, root: root as HashId, until, ...(checks.length ? { checks } : {}) };
+    this.saveHoldings(all);
+    this.armExpiry(u.owner, id);
+    if (checks.length) this.arm(u.owner, id);
+    return Response.json(signStorageReceipt(this.keys, { owner: u.owner, blob: id as HashId, size: bytes.length, root, ...(u.checks?.length ? { checks: u.checks } : {}), until, at: new Date().toISOString() }));
   }
   /** GET /blob/<отпечаток>: файл с вечным кэшем — содержимое по этому адресу не меняется никогда. */
   get(req: Request): Response {
@@ -213,8 +290,13 @@ export class Storage {
         if (checks === null) throw new AoxError('bad_request', 'checks: сроки доказательств хранения (до 1000 дат)');
         if (typeof b.blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(b.blob) || !Number.isSafeInteger(b.size) || (b.size as number) < 0 || (b.size as number) > MAX_BLOB_BYTES) throw new AoxError('bad_request', '{ blob, size ≤ 64 МБ, until }');
         if (this.removed().blobs[b.blob]) throw new AoxError('forbidden', 'файл удалён по решению суда');
+        // срок хранения — тот, что попросил владелец, но не дальше срока по договору хранилища (term_ms)
+        const asked = (env.body as { until?: unknown }).until;
+        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AoxError('bad_request', 'until: срок хранения — дата в будущем');
+        const until = asked === undefined || Date.parse(asked) > Date.parse(this.until()) ? this.until() : new Date(Date.parse(asked)).toISOString();
+        if (checks?.some(c => Date.parse(c) > Date.parse(until))) throw new AoxError('bad_request', 'checks: срок доказательства позже конца хранения');
         const token = toB64u(crypto.getRandomValues(new Uint8Array(18)));
-        this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, expires: Date.now() + 60_000, ...(checks ? { checks } : {}) });
+        this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, until, expires: Date.now() + 60_000, ...(checks ? { checks } : {}) });
         return replyTo(this.keys, env, { type: MT_STORAGE_UPLOAD, body: { token, path: BLOB_PATH + b.blob } });
       },
       // суд (или кто угодно с ордером суда): удалить файлы или записи — ответ: запись об исполнении в журнале хранилища
@@ -258,10 +340,14 @@ export class Storage {
     return {
       // доказательства хранения файла: прошлые сразу, новые — в момент, когда сделаны
       [MT_STORAGE_POSSESSION_SUBSCRIBE]: (env, send) => {
-        const blob = (env.body as { blob?: unknown } | null)?.blob;
-        if (typeof blob !== 'string' || !this.schedule()[blob]) { send('aox.error', { code: 'not_found', message: 'сроков доказательств для этого файла нет' }); return; }
-        send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: this.proofs(blob) as unknown as Json });
-        const fn = (p: PossessionProof[]) => send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: p as unknown as Json });
+        // доказательства привязаны к хранению (владелец, файл): в каждом подписано поле owner; owner в запросе —
+        // только доказательства этого владельца
+        const b = (env.body ?? {}) as { blob?: unknown; owner?: unknown };
+        const blob = b.blob, owner = isDid(b.owner) ? b.owner : undefined;
+        const holders = typeof blob === 'string' ? Object.entries(this.holdings()[blob] ?? {}).filter(([o, h]) => h.checks?.length && (!owner || o === owner)) : [];
+        if (typeof blob !== 'string' || (b.owner !== undefined && !owner) || !holders.length) { send('aox.error', { code: 'not_found', message: 'сроков доказательств для этого файла нет' }); return; }
+        send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: this.proofs(blob, owner) as unknown as Json });
+        const fn = (p: PossessionProof[]) => { const mine = owner ? p.filter(x => x.owner === owner) : p; if (mine.length) send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: mine as unknown as Json }); };
         let set = this.proofReaders.get(blob); if (!set) this.proofReaders.set(blob, set = new Set());
         set.add(fn);
         return () => { set!.delete(fn); };
@@ -289,28 +375,34 @@ export class Storage {
   private proofListeners = new Set<(p: PossessionProof) => void>();
   /** Доказательство сделано (например, сообщить фактом held в договор хранения). */
   onProof(fn: (p: PossessionProof) => void): () => void { this.proofListeners.add(fn); return () => this.proofListeners.delete(fn); }
-  private schedule(): Record<string, { owner: Did; root: HashId; size: number; checks: string[] }> { const f = join(this.dir, 'possession.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
-  private saveSchedule(s: Record<string, unknown>) { writeFileSync(join(this.dir, 'possession.json'), JSON.stringify(s)); }
   private proofsFile() { return join(this.dir, 'possession-proofs.jsonl'); }
-  proofs(blob: string): PossessionProof[] { return existsSync(this.proofsFile()) ? readFileSync(this.proofsFile(), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as PossessionProof).filter(p => p.blob === blob) : []; }
+  /** Доказательства по файлу — всех владельцев или одного (owner). */
+  proofs(blob: string, owner?: Did): PossessionProof[] { return existsSync(this.proofsFile()) ? readFileSync(this.proofsFile(), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as PossessionProof).filter(p => p.blob === blob && (!owner || p.owner === owner)) : []; }
   /** Откуда брать маяк сети: id первого блока не раньше срока (ждёт такого блока). Подключить — и сроки встанут. */
-  useBeacon(fn: (at: number) => Promise<Beacon>) { this.beacon = fn; for (const id of Object.keys(this.schedule())) this.arm(id); }
-  /** Разовый триггер на ближайший срок из договора (не опрос): к сроку — доказательство, затем следующий срок. */
-  private arm(blob: string) {
-    const e = this.schedule()[blob];
-    if (!e || !this.beacon) return;
-    const done = new Set(this.proofs(blob).map(p => p.check));
+  useBeacon(fn: (at: number) => Promise<Beacon>) {
+    this.beacon = fn;
+    for (const [blob, hs] of Object.entries(this.holdings())) for (const owner of Object.keys(hs)) this.arm(owner as Did, blob);
+  }
+  /**
+   * Разовый триггер на ближайший срок из договора владельца (не опрос): к сроку — доказательство, затем следующий срок.
+   * Сроки — у хранения (владелец, файл): у каждого владельца свои, чужие не сбивают.
+   */
+  private arm(owner: Did, blob: string) {
+    const k = holdingKey(owner, blob), e = this.holding(owner, blob);
+    if (!e?.checks?.length || !this.beacon) return;
+    const done = new Set(this.proofs(blob, owner).map(p => p.check));
     const next = e.checks.filter(c => !done.has(c)).sort()[0];
     if (!next) return;
-    clearTimeout(this.timers.get(blob));
+    clearTimeout(this.timers.get(k));
     const left = Date.parse(next) - Date.now();
-    this.timers.set(blob, setTimeout(() => { this.timers.delete(blob); if (left > 2 ** 31 - 1) this.arm(blob); else void this.prove(blob, next).finally(() => this.arm(blob)); }, Math.max(0, Math.min(left, 2 ** 31 - 1))));
+    this.timers.set(k, setTimeout(() => { this.timers.delete(k); if (left > MAX_DELAY) this.arm(owner, blob); else void this.prove(owner, blob, next).finally(() => this.arm(owner, blob)); }, Math.max(0, Math.min(left, MAX_DELAY))));
   }
-  private async prove(blob: string, check: string) {
-    const e = this.schedule()[blob], f = this.blobFile(blob);
+  private async prove(owner: Did, blob: string, check: string) {
+    const e = this.holding(owner, blob), f = this.blobFile(blob);
     if (!e || !this.beacon || !existsSync(f)) return;           // файла нет — доказательства не будет: это и есть нарушение
     const beacon = await this.beacon(Date.parse(check));
-    const p = provePossession(this.keys, { owner: e.owner, blob: blob as HashId, bytes: new Uint8Array(readFileSync(f)), check, beacon });
+    if (!this.holding(owner, blob)) return;                      // пока ждали маяк, хранение кончилось
+    const p = provePossession(this.keys, { owner, blob: blob as HashId, bytes: new Uint8Array(readFileSync(f)), check, beacon });
     appendFileSync(this.proofsFile(), JSON.stringify(p) + '\n');
     for (const fn of this.proofReaders.get(blob) ?? []) fn([p]);
     for (const fn of this.proofListeners) { try { fn(p); } catch { /* */ } }
@@ -325,7 +417,10 @@ export class Storage {
     const srv = serveParticipant({ keys: this.keys, handlers: { ...this.handlers(), ...(o.extra ?? {}) }, streams: this.streams(), log, port: o.port, ...(o.hostname ? { hostname: o.hostname } : {}),
       info: { role: 'storage', name: 'Хранилище AOX' },
       routes: { [BLOB_PATH + '*']: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
-    return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); srv.stop(force); } };
+    // сроки хранения — разовыми триггерами; истёкшие, пока служба была выключена, кончаются сразу
+    for (const [blob, hs] of Object.entries(this.holdings())) for (const owner of Object.keys(hs)) this.armExpiry(owner as Did, blob);
+    return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); for (const t of this.timers.values()) clearTimeout(t); this.timers.clear();
+      for (const t of this.expiries.values()) clearTimeout(t); this.expiries.clear(); srv.stop(force); } };
   }
 }
 

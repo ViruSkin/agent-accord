@@ -41,7 +41,9 @@ export class StorageDesk {
   private async onProof(p: PossessionProof) {
     for (const id of this.party.dealIds()) {
       const t = this.terms(id), d = this.party.deal(id);
-      if (!t || !d || d.closed || t.blob !== p.blob || d.funded_at === undefined) continue;
+      // доказательство — к хранению владельца этой сделки: тот же файл другого владельца сюда не засчитывается
+      const owner = this.deals.deal(id as HashId)?.agreement.offer.roles.owner;
+      if (!t || !d || d.closed || t.blob !== p.blob || p.owner !== owner || d.funded_at === undefined) continue;
       const k = t.checks_ms.findIndex(ms => d.funded_at! + ms === Date.parse(p.check));
       if (k < 0) continue;
       const r = await this.party.fact(id, 'storage', ev('held', k), { proof: proofHash(p) });

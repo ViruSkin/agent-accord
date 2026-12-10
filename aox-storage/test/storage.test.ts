@@ -2,7 +2,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { generateKeyPair, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
+import { generateKeyPair, type Did, type PossessionProof, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
   putBlob, getBlob, blobId, checkStorage, RT_STORAGE, mirrorsOf, mirrorClosedRecords, request, createEnvelope, seal, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, type SignedRecord, type Json } from 'aox-core';
 import { Storage } from '../src/index.ts';
 
@@ -119,5 +119,81 @@ describe('файлы', () => {
     await expect(putBlob(stUrl, stranger, st.did, bytes, new Date())).rejects.toThrow(/договора/);
     writeFileSync(join(dir, 'st', 'blobs', r.blob!.slice(7)), new TextEncoder().encode('подмена'));
     await expect(getBlob(stUrl, r.blob!)).rejects.toThrow(/не совпадает/);
+  });
+});
+
+describe('один файл — несколько владельцев (хранение по паре владелец, файл)', () => {
+  const owners = () => { const a = generateKeyPair(), b = generateKeyPair(); return { a, b }; };
+  const open = (name: string) => {
+    const s = Storage.init(dir + name, { owners: 'any' });
+    const sv = s.serve({ port: 0 });
+    return { s, sv, url: `http://127.0.0.1:${sv.port}` };
+  };
+  const ended = (s: Storage, owner: Did) => new Promise<boolean>(res => { const off = s.onHoldingEnd(e => { if (e.owner === owner) { off(); res(e.file_removed); } }); });
+  const usage = (name: string) => JSON.parse(readFileSync(join(dir, name, 'usage.json'), 'utf8')) as Record<string, number>;
+
+  test('у одного кончился срок — у другого файл остаётся; квота у каждого своя', async () => {
+    const { s, sv, url } = open('st-two-expire');
+    const { a, b } = owners();
+    try {
+      const bytes = new TextEncoder().encode('общий файл: '.repeat(500));
+      const longUntil = new Date(Date.now() + 86_400_000);
+      const rb = await putBlob(url, b, s.did, bytes, longUntil);
+      const gone = ended(s, a.did);
+      const ra = await putBlob(url, a, s.did, bytes, new Date(Date.now() + 400));
+      expect(ra.blob).toBe(rb.blob!);
+      expect(Date.parse(ra.until)).toBeLessThan(Date.parse(rb.until));         // у каждого свой срок в квитанции
+      expect(usage('st-two-expire')).toEqual({ [a.did]: bytes.length, [b.did]: bytes.length });
+      expect(await gone).toBe(false);                                           // разовый триггер на конец срока a; файл не стёрт
+      expect(s.holding(a.did, rb.blob!)).toBeNull();
+      expect(s.holding(b.did, rb.blob!)?.until).toBe(rb.until);
+      expect(await getBlob(url, rb.blob!)).toEqual(bytes);
+      expect(usage('st-two-expire')).toEqual({ [b.did]: bytes.length });
+      // кончилось последнее хранение — файл стёрт
+      const last = ended(s, b.did);
+      expect(s.release(b.did, rb.blob!)).toBe(true);
+      expect(await last).toBe(true);
+      expect((await fetch(`${url}/blob/${rb.blob}`)).status).toBe(404);
+    } finally { sv.stop(true); }
+  });
+
+  test('один отказался от хранения — у другого остаётся; чужое хранение не продлить и не удалить', async () => {
+    const { s, sv, url } = open('st-two-release');
+    const { a, b } = owners();
+    try {
+      const bytes = new TextEncoder().encode('договор: '.repeat(300));
+      const ra = await putBlob(url, a, s.did, bytes, new Date(Date.now() + 2 * 86_400_000));
+      const rb = await putBlob(url, b, s.did, bytes, new Date(Date.now() + 86_400_000));
+      // повторная загрузка a с дальним сроком продлевает только хранение a
+      const ra2 = await putBlob(url, a, s.did, bytes, new Date(Date.now() + 3 * 86_400_000));
+      expect(Date.parse(ra2.until)).toBeGreaterThan(Date.parse(ra.until));
+      expect(s.holding(b.did, rb.blob!)?.until).toBe(rb.until);
+      expect(s.release(a.did, ra.blob!)).toBe(true);
+      expect(s.release(a.did, ra.blob!)).toBe(false);                           // своего больше нет, чужое — не его
+      expect(s.holding(b.did, rb.blob!)?.until).toBe(rb.until);
+      expect(await getBlob(url, rb.blob!)).toEqual(bytes);
+      await expect(putBlob(url, b, s.did, bytes, new Date(Date.now() - 1000))).rejects.toThrow(/until/);
+    } finally { sv.stop(true); }
+  });
+
+  test('доказательства хранения — у каждого владельца свои сроки; owner в доказательстве — чьё хранение', async () => {
+    const { s, sv, url } = open('st-two-proofs');
+    const { a, b } = owners();
+    s.useBeacon(async at => ({ chain: 'test', height: 1, time: at, id: 'beacon-' + at }));
+    try {
+      const bytes = crypto.getRandomValues(new Uint8Array(20_000));
+      const until = new Date(Date.now() + 86_400_000);
+      const ca = new Date(Date.now() + 300), cb = new Date(Date.now() + 600);
+      const got: PossessionProof[] = [];
+      const both = new Promise<void>(res => { const off = s.onProof(p => { got.push(p); if (got.length === 2) { off(); res(); } }); });
+      const ra = await putBlob(url, a, s.did, bytes, until, { checks: [ca] });
+      await putBlob(url, b, s.did, bytes, until, { checks: [cb] });        // сроки b не затирают сроки a
+      await both;
+      expect(got.map(p => [p.owner, p.check])).toEqual([[a.did, ca.toISOString()], [b.did, cb.toISOString()]]);
+      expect(s.proofs(ra.blob!, a.did).map(p => p.check)).toEqual([ca.toISOString()]);
+      expect(s.proofs(ra.blob!, b.did).map(p => p.check)).toEqual([cb.toISOString()]);
+      // сроки доказательств позже конца хранения не принимаются
+      await expect(putBlob(url, a, s.did, bytes, new Date(Date.now() + 60_000), { checks: [new Date(Date.now() + 120_000)] })).rejects.toThrow(/позже/);
+    } finally { sv.stop(true); }
   });
 });
