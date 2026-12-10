@@ -110,7 +110,11 @@ export class Ap2 {
     const v = verifyUserCredential(sd, await this.view());
     if (!v.ok) throw new Error(`удостоверение не сходится: ${v.errors.join('; ')}`);
     const s = this.state();
-    s.device = { did: device, credential: sd, id: v.info.id, enrolled_at: new Date().toISOString() };
+    const at = new Date().toISOString();
+    s.device = { did: device, credential: sd, id: v.info.id, enrolled_at: at };
+    // с устройством оплату подтверждает только оно: открытые мандаты, подписанные шлюзом раньше, больше не действуют —
+    // иначе ИИ платил бы по ним в обход устройства (spec 14 §Мандаты от удостоверения человека)
+    for (const r of Object.values(s.issued)) if (!r.device) r.revoked_at ??= at;
     this.save(s);
     this.gw.push('ap2.device', { device, enrolled: true });
     return sd;
