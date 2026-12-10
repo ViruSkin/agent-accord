@@ -1,6 +1,6 @@
 // Командная строка оператора верификатора.
 import { parseArgs } from 'node:util';
-import { HttpChannel, type CredentialKind, type Did } from 'aox-core';
+import { HttpChannel, rotateParticipantKeys, type CredentialKind, type Did } from 'aox-core';
 import { Verifier } from './verifier.ts';
 import { startServer } from './server.ts';
 
@@ -24,12 +24,14 @@ const HELP = `aox-verifier — верификатор AOX: проверяет л
   issued                                 выданные паспорта (без значений утверждений)
   revoke <id-паспорта> --reason <текст>  отозвать: запись в публичный журнал отзывов
   log                                    журнал отзывов
+  keys rotate [--next <файл>] [--after <файл>]   сменить ключи (did тот же): запись о смене — в журнал;
+                                         паспорта, выданные до смены, остаются верными
 `;
 
 const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
-    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, days: { type: 'string' },
+    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, days: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, 
     reason: { type: 'string' }, accreditor: { type: 'string' }, url: { type: 'string' }, name: { type: 'string' }, kinds: { type: 'string' },
     contact: { type: 'string' }, 'public-url': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
@@ -79,6 +81,13 @@ try {
       break;
     }
     case 'revoke': { await (await open()).revoke(need(arg, 'id паспорта'), need(o.reason, '--reason')); console.log('отозван'); break; }
+    case 'keys': {
+      if (arg !== 'rotate') throw new Error('keys rotate [--next <файл>] [--after <файл>]');
+      const v = await open();
+      const r = await rotateParticipantKeys(Verifier.paths(dir).keys, v.keys, v.log, { ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      console.log(`ключи сменены: набор ${r.rotation.n}, did тот же (${v.did}). Новый запасной секрет — унесите с машины.`);
+      break;
+    }
     case 'log': { for (const r of await (await open()).log.list()) console.log(`#${r.seq}  ${r.created_at}  ${r.type}  ${JSON.stringify(r.body)}`); break; }
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);
   }
