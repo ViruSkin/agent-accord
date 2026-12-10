@@ -12,11 +12,13 @@ import { signInfo, INFO_PATH } from './discovery.ts';
 export const WS_PATH = '/aox/v0/ws';
 export const MT_LOG_SUBSCRIBE = 'aox.log.subscribe';
 export const MT_LOG_PUSH = 'aox.log.push';
+/** Сколько байт записей класть в одну порцию aox.log.push: с запасом до предела конверта. */
+const PUSH_BUDGET = 512 * 1024;
 
 /** Адрес WebSocket по базовому HTTP-адресу участника. */
 export const wsUrl = (httpBase: string): string => { const u = new URL(WS_PATH, httpBase); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; return u.toString(); };
 
-interface Sub { did: Did; sendFrom: number }
+interface Sub { did: Did; sendFrom: number; /** id конверта подписки: события отвечают на него (reply_to). */ req: string }
 type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub; offs?: (() => void)[] } };
 
 /**
@@ -52,9 +54,22 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
       if (!log) return;
       const recs = await log.list(s.sendFrom);
       if (!recs.length && !initial) return;
-      if (!recs.length) { out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: [], head: (await log.head()) as unknown as Json } })); return; }
+      if (!recs.length) { out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: [], head: (await log.head()) as unknown as Json } })); return; }
+      // порциями: конверт не больше предела (MAX_ENVELOPE_BYTES), длинная история — несколькими кадрами по порядку
+      const head = (await log.head()) as unknown as Json;
+      let batch: Json[] = [], size = 0;
+      const flush = () => {
+        if (!batch.length) return;
+        out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, reply_to: s.req, body: { records: batch, head } }));
+        batch = []; size = 0;
+      };
+      for (const r of recs) {
+        const x = redactFor(r, s.did) as unknown as Json, n = JSON.stringify(x).length;
+        if (batch.length && size + n > PUSH_BUDGET) flush();
+        batch.push(x); size += n;
+      }
+      flush();
       s.sendFrom = recs.at(-1)!.seq + 1;
-      out(ws, createEnvelope(keys, { to: s.did, type: MT_LOG_PUSH, body: { records: recs.map(r => redactFor(r, s.did)) as unknown as Json, head: (await log.head()) as unknown as Json } }));
     }).catch(() => {});
   };
   const pushAll = () => { for (const ws of subs) push(ws); };
@@ -93,7 +108,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
         }
         if (env.type !== MT_LOG_SUBSCRIBE || !log) { out(ws, errorReply(keys, env, 'unknown_type', 'по WebSocket доступна подписка на журнал')); return; }
         const from = (env.body as { from_seq?: unknown } | null)?.from_seq;
-        ws.data.sub = { did: env.from, sendFrom: Number.isSafeInteger(from) && (from as number) >= 0 ? from as number : 0 };
+        ws.data.sub = { did: env.from, req: env.id, sendFrom: Number.isSafeInteger(from) && (from as number) >= 0 ? from as number : 0 };
         subs.add(ws as unknown as Ws);
         push(ws as unknown as Ws, true);
       },
@@ -120,11 +135,12 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
   onRaw?: (entries: unknown[], head: LogHead | null) => void;
 }): LogSubscription {
   let head: LogHead | null = opts.anchor ?? null;
+  let subId = '';
   const ws = new WebSocket(wsUrl(httpBase));
   let resolveReady!: () => void, rejectReady!: (e: Error) => void;
   const ready = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej; });
   const fail = (e: Error) => { opts.onError?.(e); rejectReady(e); ws.close(); };
-  ws.onopen = () => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
+  ws.onopen = () => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
   ws.onmessage = ev => {
     let env: Envelope;
     try {
@@ -135,6 +151,7 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
     tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: env });
     if (env.from !== author) { fail(new Error('сообщение не от того, на кого подписались')); return; }
     if (env.type !== MT_LOG_PUSH) { fail(new Error(`подписка отклонена: ${JSON.stringify(env.body)}`)); return; }
+    if (env.reply_to !== subId) { fail(new Error('порция журнала — не на нашу подписку')); return; }
     const all = (env.body as { records?: unknown[] }).records ?? [];
     const chk = verifyChain(all, head ?? undefined);
     const recs = all.filter(r => !isRedacted(r)) as SignedRecord[];
@@ -166,7 +183,8 @@ export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type
   const ready = new Promise<void>((res, rej) => { ok = res; bad = rej; });
   ready.catch(() => {});
   const fail = (e: Error) => { opts.onError?.(e); bad(e); ws.close(); };
-  ws.onopen = () => { const e = createEnvelope(keys, { to: peer, type, body }); tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
+  let subId = '';
+  ws.onopen = () => { const e = createEnvelope(keys, { to: peer, type, body }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
   ws.onmessage = ev => {
     let env: Envelope;
     try {
@@ -176,6 +194,8 @@ export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type
     } catch (e) { fail(new Error(`событие не прошло проверку: ${(e as Error).message}`)); return; }
     tap({ seen_by: keys.did, dir: 'in', channel: 'ws', envelope: env });
     if (env.from !== peer) { fail(new Error('событие не от того, на кого подписались')); return; }
+    // событие подписки отвечает на её конверт: чужое событие того же участника (другой подписки) не примем за своё
+    if (env.reply_to !== subId) { fail(new Error('событие — не на нашу подписку')); return; }
     if (env.type === 'aox.error') { fail(new Error(`подписка отклонена: ${JSON.stringify(env.body)}`)); return; }
     opts.onEvent(env);
     ok();

@@ -35,3 +35,4 @@ export * from './staff.ts';
 export * from './search-pass.ts';
 export * from './possession.ts';
 export * from './user-credential.ts';
+export * from './rotate.ts';

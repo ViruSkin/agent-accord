@@ -30,6 +30,19 @@ describe('подписка на журнал по WebSocket', () => {
     sub.close();
   });
 
+  test('длинная история — несколькими порциями, каждая в пределе конверта, все на нашу подписку', async () => {
+    const k = generateKeyPair(), me = generateKeyPair();
+    const log = await Log.open(k, new MemoryLogStorage());
+    for (let i = 0; i < 12; i++) await log.append({ type: 'demo.note', body: 'x'.repeat(200_000) + i });
+    const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
+    const col = collector(); let batches = 0;
+    const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: r => { batches++; col.push(r); } });
+    await col.until(12);
+    expect(batches).toBeGreaterThan(1);
+    expect(sub.head()?.seq).toBe(11);
+    sub.close();
+  });
+
   test('история и новые записи приходят сразу', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const log = await Log.open(k, new MemoryLogStorage());

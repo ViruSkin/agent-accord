@@ -300,6 +300,18 @@ export function signBytes(keys: KeyPair, msg: Uint8Array): Uint8Array {
   return concat(MAGIC2, u32(h.length), h, parts);
 }
 
+/** Время каждой смены из истории в подписи (пусто — первый набор; null — не подпись). Саму подпись не проверяет. */
+export function sigRotationTimes(sig: Uint8Array): string[] | null {
+  try {
+    if (sig.length < 8) return null;
+    const tag = new TextDecoder().decode(sig.subarray(0, 4));
+    if (tag === 'AXS1') return [];
+    if (tag !== 'AXS2') return null;
+    const n = new DataView(sig.buffer, sig.byteOffset, sig.byteLength).getUint32(4);
+    return (JSON.parse(new TextDecoder().decode(sig.subarray(8, 8 + n))) as { rotations: { at: string }[] }).rotations.map(r => r.at);
+  } catch { return null; }
+}
+
 /** Номер набора, которым сделана подпись (0 — первый набор; null — не подпись). Саму подпись не проверяет. */
 export function sigGen(sig: Uint8Array): number | null {
   try {
@@ -326,6 +338,11 @@ export interface VerifyBytesOptions {
   live?: boolean;
   /** Время, которым подписант пометил объект: подпись набором, сменённым до этого времени, не принимается. */
   at?: string;
+  /**
+   * Свой учёт смен вместо памяти процесса (сеть: смены, записанные в её состоянии, одинаковы у всех узлов).
+   * gen — номер последнего набора, который знает проверяющий; supersededAt(n) — когда набор n сменён.
+   */
+  history?: { gen: number; supersededAt(n: number): string | null };
 }
 
 /**
@@ -335,8 +352,8 @@ export interface VerifyBytesOptions {
 export function verifyBytes(signer: Did, sig: Uint8Array, msg: Uint8Array, opts: VerifyBytesOptions = {}): boolean {
   const gen = sigCheck(signer, sig, msg);
   if (gen === null) return false;
-  if (opts.live && gen < knownGen(signer)) return false;
-  const until = supersededAt(signer, gen);
+  if (opts.live && gen < (opts.history ? opts.history.gen : knownGen(signer))) return false;
+  const until = opts.history ? opts.history.supersededAt(gen) : supersededAt(signer, gen);
   if (until !== null && opts.at !== undefined && !(Date.parse(opts.at) < Date.parse(until))) return false;
   return true;
 }
