@@ -2,7 +2,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { generateKeyPair, type Did, type PossessionProof, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
+import { generateKeyPair, releaseBlob, storageReceiptErrors, type Did, type PossessionProof, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
   putBlob, getBlob, blobId, checkStorage, RT_STORAGE, mirrorsOf, mirrorClosedRecords, request, createEnvelope, seal, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, type SignedRecord, type Json } from 'aox-core';
 import { Storage } from '../src/index.ts';
 
@@ -168,8 +168,15 @@ describe('один файл — несколько владельцев (хра�
       const ra2 = await putBlob(url, a, s.did, bytes, new Date(Date.now() + 3 * 86_400_000));
       expect(Date.parse(ra2.until)).toBeGreaterThan(Date.parse(ra.until));
       expect(s.holding(b.did, rb.blob!)?.until).toBe(rb.until);
-      expect(s.release(a.did, ra.blob!)).toBe(true);
-      expect(s.release(a.did, ra.blob!)).toBe(false);                           // своего больше нет, чужое — не его
+      // отказ — подписанным сообщением storage.release; ответ — квитанция об окончании хранения a
+      const rel = await releaseBlob(url, a, s.did, ra.blob!);
+      expect(rel.released).toBe(true);
+      expect(rel.until).toBe(rel.at);
+      expect(storageReceiptErrors(rel, { storage: s.did, owner: a.did, blob: ra.blob! })).toEqual([]);
+      expect(s.holding(a.did, ra.blob!)).toBeNull();
+      expect(readFileSync(join(dir, 'st-two-release', 'releases.jsonl'), 'utf8')).toContain(a.did);   // запрос владельца — доказательство
+      await expect(releaseBlob(url, a, s.did, ra.blob!)).rejects.toThrow(/not_found|нет хранения/);   // своего больше нет, чужое — не его
+      expect(s.release(a.did, ra.blob!)).toBe(false);
       expect(s.holding(b.did, rb.blob!)?.until).toBe(rb.until);
       expect(await getBlob(url, rb.blob!)).toEqual(bytes);
       await expect(putBlob(url, b, s.did, bytes, new Date(Date.now() - 1000))).rejects.toThrow(/until/);

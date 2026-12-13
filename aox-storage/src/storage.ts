@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, serveParticipant, replyTo, AoxError, subscribeLog, verifyChain, toB64u, isDid,
   blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH,
-  MT_STORAGE_PUT, MT_STORAGE_UPLOAD, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
+  MT_STORAGE_PUT, MT_STORAGE_UPLOAD, MT_STORAGE_RELEASE, MT_STORAGE_RELEASED, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
   type Beacon, type PossessionProof, Log, FileLogStorage, verifyWarrant, recordId, handleLogGet, MT_LOG_GET, MT_STORAGE_REMOVE, MT_STORAGE_REMOVED, RT_STORAGE_REMOVED, REMOVED_STATUS,
   type SignedRecord, type RedactedRecord,
   type KeyPair, type Did, type Json, type HashId, type LogHead, type LogSubscription, type MessageHandler, type StreamHandler, type SealedCopy,
@@ -298,6 +298,18 @@ export class Storage {
         const token = toB64u(crypto.getRandomValues(new Uint8Array(18)));
         this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, until, expires: Date.now() + 60_000, ...(checks ? { checks } : {}) });
         return replyTo(this.keys, env, { type: MT_STORAGE_UPLOAD, body: { token, path: BLOB_PATH + b.blob } });
+      },
+      // владелец: «моё хранение этого файла больше не нужно» — только своё; ответ — квитанция об окончании
+      [MT_STORAGE_RELEASE]: async env => {
+        const blob = (env.body as { blob?: unknown } | null)?.blob;
+        if (typeof blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(blob)) throw new AoxError('bad_request', '{ blob }');
+        const h = this.holding(env.from, blob);
+        if (!h) throw new AoxError('not_found', 'у этого владельца нет хранения этого файла');
+        // подписанный запрос владельца — доказательство в споре: сроки доказательств после отказа — не пропуск хранилища
+        appendFileSync(join(this.dir, 'releases.jsonl'), JSON.stringify(env) + '\n');
+        this.endHolding(env.from, blob);
+        const at = new Date().toISOString();
+        return replyTo(this.keys, env, { type: MT_STORAGE_RELEASED, body: signStorageReceipt(this.keys, { owner: env.from, blob: blob as HashId, size: h.size, root: h.root, until: at, at, released: true }) as unknown as Json });
       },
       // суд (или кто угодно с ордером суда): удалить файлы или записи — ответ: запись об исполнении в журнале хранилища
       [MT_STORAGE_REMOVE]: async env => replyTo(this.keys, env, { type: MT_STORAGE_REMOVED, body: { record: await this.remove((env.body as { warrant?: unknown } | null)?.warrant) as unknown as Json } }),
