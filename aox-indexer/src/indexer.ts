@@ -15,7 +15,6 @@ import {
   verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED, RT_REVIEW_HIDDEN,
 } from 'aox-core';
 import { verifyHiddenReview } from '../../aox-chain/src/review-hidden.ts';
-import { isCursor, type PagedQuery } from './paging.ts';
 
 /** Поток подписки на запрос закрыт индексатором: последнее событие потока (spec 03 §Подписка на запрос). */
 export const MT_INDEXER_QUERY_CLOSED = 'indexer.query.closed';
@@ -357,6 +356,7 @@ export class Indexer {
     const schema = (await this.schemas()).find(s => s.id === q.schema)?.body;
     if (!schema) throw new AoxError('not_found', 'у индексатора нет такой схемы');
     const errs = queryErrors(schema, q);
+    if (q.after !== undefined) errs.push('after: только для поиска — подписка идёт с новых записей');
     if (errs.length) throw new AoxError('bad_request', errs.join('; '));
     const hash = qHash(q);
     return this.onCopies((p, copies) => {
@@ -578,12 +578,11 @@ export class Indexer {
    * записи-контекст авторов. Порядок — по sort запроса (без него — по расстоянию при near), затем по id и варианту;
    * ключ порядка каждой строки агент пересчитает сам (spec: 03 §Порядок выдачи).
    */
-  async search(full: PagedQuery): Promise<SearchResultsBody> {
+  async search(full: SearchQuery): Promise<SearchResultsBody> {
     await this.requireTrust();
     // after — курсор: последняя строка прежней страницы (spec 03 §Порядок выдачи). Он входит в запрос, а значит и в
     // query_hash подписанного ответа: индексатор обязуется, что на странице — все строки строго после курсора.
-    const { after, ...q } = (full ?? {}) as PagedQuery;
-    if (after !== undefined && !isCursor(after)) throw new AoxError('bad_request', 'after: { key, id, variants } — последняя строка прежней страницы');
+    const q = (full ?? {}) as SearchQuery, after = q.after;
     const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
     const schema = schemas.get(q.schema);
     if (!schema) throw new AoxError('not_found', 'у индексатора нет такой схемы');
@@ -616,9 +615,9 @@ export class Indexer {
       }
     }
     found.sort((a, b) => compareHits(q, a, b));
-    const offset = q.offset ?? 0, limit = q.limit ?? SEARCH_LIMIT_DEFAULT;
+    const limit = q.limit ?? SEARCH_LIMIT_DEFAULT;
     const rest = after ? found.filter(x => compareHits(q, after, x) < 0) : found;
-    const page = rest.slice(offset, offset + limit);
+    const page = rest.slice(0, limit);
     const authorsInPage = [...new Set(page.map(x => x.author))];
     const authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null }> = {};
     for (const d of authorsInPage) { const p = this.participant(d)!; authors[d] = { claims: p.claims, credential_expires_at: p.credential?.expires_at ?? null, url: p.url, ...(p.mirrors?.length ? { mirrors: p.mirrors } : {}) }; }
@@ -629,8 +628,8 @@ export class Indexer {
     }
     for (const d of authorsInPage) for (const r of context.get(d) ?? []) records.set(recordId(r), r);
     const response = signSearchResponse(this.keys, {
-      query_hash: queryHash(full), at: new Date().toISOString(), total: found.length, offset,
-      items: page, next_offset: offset + limit < rest.length ? offset + limit : null, authors,
+      query_hash: queryHash(full), at: new Date().toISOString(), total: found.length,
+      items: page, more: rest.length > limit, authors,
     });
     return { response, records: [...records.values()], ...(forks.length ? { forks } : {}) };
   }

@@ -7,7 +7,7 @@ import {
   reportFork, isForkProof, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED,
   signWarrant, removeByWarrant, fetchLog, RT_INDEXER_REMOVED,
 } from 'aox-core';
-import { serveParticipant, verifySearchResults, pageOrderErrors, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
+import { serveParticipant, verifySearchResults, nextPageQuery, seamErrors, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, type SearchQuery } from 'aox-core';
 import { Indexer, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ix/', import.meta.url).pathname;
@@ -180,8 +180,8 @@ describe('поиск', () => {
     const all = await search({ ...q, limit: 200 });
     const sizes = all.hits.map(h => (h.record.body as { size: number }).size);
     expect(sizes).toEqual([...sizes].sort((a, b) => b - a));
-    const p1 = await search(q), p2 = await search({ ...q, offset: 1 });
-    expect(pageOrderErrors(q, p1.response, p2.response)).toEqual([]);
+    const p1 = await search(q), q2 = nextPageQuery(q, p1.response)!, p2 = await search(q2);
+    expect(seamErrors(q, p1.response, q2, p2.response)).toEqual([]);
     expect(p1.hits[0]!.id).toBe(all.hits[0]!.id);
   });
 
