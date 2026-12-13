@@ -13,7 +13,7 @@
 // Чему верить и что показывать, решает агент человека; индексатор только не пускает мусор и накрутку.
 import { existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RESPONSES_SCHEMA, RT_COMMENT, RT_REACTION, RT_CHECK, parseCaptureToken, verifyCapture, type SchemaBody, type RecordId, type Did, type Json } from 'aox-core';
+import { RESPONSES_SCHEMA, RT_COMMENT, RT_REACTION, RT_CHECK, parseCaptureToken, verifyCapture, recordId, type SchemaBody, type RecordId, type Did, type Json } from 'aox-core';
 import { Indexer, type IndexerConfig, type IndexerPolicy, type Participant, type StoredCopy } from '../../src/index.ts';
 import { anchorOf, FACT, STORY, SOURCE, type Fact, type NewsRules } from '../../../aox-agent/examples/news/profile.ts';
 import type { Party } from '../../../aox-chain/src/index.ts';
@@ -52,6 +52,12 @@ export class NewsDesk {
     for (const p of this.ix.participants()) for (const c of this.ix.current(p.did)) if (c.record.type === type && (c.record.body as { about?: string }).about === about) out.push({ p, c });
     return out;
   }
+  /**
+   * Реакции и проверки, которые прошли admit, но копия ещё не записана (между admit и записью в ingest — граница
+   * await). Без них две реакции одного человека с двух аккаунтов, принятые одновременно, обе прошли бы проверку
+   * «одна от человека». Проверка и резерв — в одном синхронном шаге; снимает резерв settle (spec 03 §Правила приёма).
+   */
+  private pending = new Map<RecordId, { did: Did; anchor: string; type: string; about: RecordId }>();
   private admittedFile() { return join(this.ix.dir, 'news-comments.jsonl'); }
   private recentComments(anchor: string): number {
     if (!existsSync(this.admittedFile())) return 0;
@@ -125,9 +131,12 @@ export class NewsDesk {
         }
         if (r.type === RT_REACTION && !this.rules.reactions.includes(String(b.value))) return [`реакции: ${this.rules.reactions.join(', ')}`];
         // одна реакция (проверка) на запись от человека: своя же — заменить можно, с другого аккаунта — нет
-        if (this.responses(r.type, b.about).some(x => x.p.did !== p.did && anchorOf(x.p.claims, x.p.did) === anchor)) return ['у этого человека уже есть такой отклик на эту запись с другого аккаунта'];
+        if (this.responses(r.type, b.about).some(x => x.p.did !== p.did && anchorOf(x.p.claims, x.p.did) === anchor)
+          || [...this.pending.values()].some(x => x.did !== p.did && x.anchor === anchor && x.type === r.type && x.about === b.about)) return ['у этого человека уже есть такой отклик на эту запись с другого аккаунта'];
+        this.pending.set(recordId(r), { did: p.did, anchor, type: r.type, about: b.about });
         return [];
       },
+      settle: r => { this.pending.delete(recordId(r)); },
     };
   }
 }

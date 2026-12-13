@@ -2,6 +2,8 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { generateKeyPair, signWarrant, recordId, type Receipt, type SearchQuery } from 'aox-core';
 import { useAdmission } from '../src/index.ts';
+import { signRecord, RT_CHECK, type SignedRecord } from 'aox-core';
+import { NewsDesk } from '../examples/news/news-service.ts';
 import { world } from './world.ts';
 
 const w = await world('races');
@@ -51,5 +53,26 @@ describe('лимиты правил приёма атомарны (spec 03 §П�
     expect(ra.accepted.length + rb.accepted.length).toBe(1);
     expect(errs(ra) + errs(rb)).toMatch(/не больше 1 действующих/);
     expect(ix.current(a.k.did).length + ix.current(b.k.did).length).toBe(1);
+  });
+});
+
+describe('индексатор новостей: «одна проверка от человека» атомарна (пример news)', () => {
+  test('два аккаунта одного человека одновременно — проходит одна проверка; после settle(false) место освобождается', async () => {
+    const src = generateKeyPair(), a = generateKeyPair(), b = generateKeyPair();
+    const target = signRecord(src, { seq: 0, prev: null, type: 'news.fact', schema: null, body: { code: 'x' } });
+    const tid = recordId(target);
+    // индексатор — только то, что читают правила: найденная запись и участники (копий откликов ещё нет)
+    const ps = [src, a, b].map(k => ({ did: k.did, claims: k === src ? { registration_number: '1' } : { anchor_news: 'N-1' }, credential: { kind: k === src ? 'organization' : 'person' } }));
+    const ix = { participants: () => ps, copies: (d: string) => d === src.did ? [{ record: target, id: tid }] : [], current: () => [] } as never;
+    const desk = new NewsDesk(ix, { reactions: ['useful'], comments_per_hour: 3, witness_facts_per_hour: 1 } as never);
+    const pol = desk.policy();
+    const check = (k: typeof a): SignedRecord => signRecord(k, { seq: 0, prev: null, type: RT_CHECK, schema: null, body: { about: tid, about_author: src.did, verdict: 'confirmed', text: 'видел', evidence: ['sha256:' + 'a1'.repeat(32)] } });
+    const ra = check(a), rb = check(b);
+    const [ea, eb] = await Promise.all([pol.admit!(ps[1] as never, ra, ix), pol.admit!(ps[2] as never, rb, ix)]);
+    expect([ea, eb].filter(e => e.length === 0).length).toBe(1);
+    expect([...ea, ...eb].join()).toMatch(/с другого аккаунта/);
+    // принятая копия не записалась (например, ордер суда) — резерв снят, второй аккаунт может
+    pol.settle!(ea.length ? rb : ra, false);
+    expect(await pol.admit!((ea.length ? ps[1] : ps[2]) as never, ea.length ? ra : rb, ix)).toEqual([]);
   });
 });
