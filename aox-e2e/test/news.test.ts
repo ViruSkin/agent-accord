@@ -100,6 +100,11 @@ describe('новости', () => {
     expect(twin.accepted).toBe(false);
     expect(twin.errors.join(' ')).toMatch(/с другого аккаунта/);
     expect((await respond(r2.gw.agent, await hitOf(r2), { kind: 'reaction', value: 'useful' }, { publicUrl: r2.url })).accepted).toBe(true);
+    // одновременно с двух аккаунтов одного человека — проходит только одна проверка (резерв до записи копии)
+    const [h1, h1b] = await Promise.all([hitOf(r1), hitOf(r1b)]);
+    const both = await Promise.all([r1, r1b].map((r, i) => respond(r.gw.agent, [h1, h1b][i]!, { kind: 'check', verdict: 'confirmed', text: 'видел объявление на остановке', evidence: ['sha256:' + 'a1'.repeat(32)] }, { publicUrl: r.url })));
+    expect(both.filter(x => x.accepted).length).toBe(1);
+    expect(both.find(x => !x.accepted)!.errors.join(' ')).toMatch(/с другого аккаунта/);
     expect((await respond(r2.gw.agent, await hitOf(r2), { kind: 'reaction', value: 'лайк-бомба' }, { publicUrl: r2.url })).accepted).toBe(false);
 
     const talk = await discussion(r2.gw.agent, (await hitOf(r2)).id);
