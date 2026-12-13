@@ -193,6 +193,8 @@ export function a2aHandler(gw: Gateway, tools: () => Tool[], base: () => string)
       try { validateVersion(context.requestedVersion, await handler.getAgentCard(), 'JSONRPC'); }
       catch (e) { return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: JsonRpcTransportHandler.mapToJSONRPCError(e) }); }
       const out = await transport.handle(body, context);
+      // принятое расширение — в ответном A2A-Extensions (поток начинается раньше, чем исполнитель его отметит)
+      const ext: Record<string, string> = requested.includes(AP2_A2A_EXTENSION_URI) && tools().some(t => t.name === 'ap2_pay') ? { 'A2A-Extensions': AP2_A2A_EXTENSION_URI } : {};
       if (out && typeof (out as AsyncGenerator)[Symbol.asyncIterator] === 'function') {
         const it = out as AsyncGenerator<unknown>;
         const stream = new ReadableStream({
@@ -202,9 +204,9 @@ export function a2aHandler(gw: Gateway, tools: () => Tool[], base: () => string)
           },
           async cancel() { await it.return?.(undefined); },
         });
-        return new Response(stream, { headers: SSE_HEADERS });
+        return new Response(stream, { headers: { ...SSE_HEADERS, ...ext } });
       }
-      return Response.json(out);
+      return Response.json(out, { headers: ext });
     },
   };
 }

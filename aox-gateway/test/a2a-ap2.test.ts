@@ -85,6 +85,13 @@ test('оплата мандатами по A2A: квитанция заказа 
   expect(gw.confirmation(b.c.id)?.status).toBe('pending');
 });
 
+test('принятое расширение — в ответном заголовке', async () => {
+  const rpc = (ext?: string) => h.rpc(new Request(base + '/a2a', { method: 'POST', headers: { 'content-type': 'application/json', 'A2A-Version': '1.0', ...(ext ? { 'A2A-Extensions': ext } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'GetTask', params: { id: 'нет' } }) }));
+  expect((await rpc(AP2_A2A_EXTENSION_URI)).headers.get('A2A-Extensions')).toBe(AP2_A2A_EXTENSION_URI);
+  expect((await rpc(AP2_A2A_EXTENSION_URI + '/v2')).headers.get('A2A-Extensions')).toBeNull();   // URI — только точный
+  expect((await rpc()).headers.get('A2A-Extensions')).toBeNull();
+});
+
 test('без заголовка A2A-Extensions оплату не принимают', async () => {
   const agent = await generateEcKey();
   const m = await openMandates(agent);
