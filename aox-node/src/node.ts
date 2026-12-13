@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rotateParticipantKeys,
-  requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
+  requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, keepMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
   validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
   writeReview, sendReview, type Closure,
@@ -189,12 +189,16 @@ export class Node {
     const pub = this.config().public_url;
     if (!pub) throw new Error('не задан public_url — адрес, по которому хранилище заберёт журнал');
     const r = await askMirror(this.channel(url), this.keys, storage, pub);
+    // продлевать до срока, пока узел работает (разовый триггер, не опрос; таймер не держит процесс)
+    this.mirrorKeepers.get(storage)?.stop();
+    this.mirrorKeepers.set(storage, keepMirror(this.channel(url), this.keys, storage, pub, r));
     const known = mirrorsOf(await this.log.list());
     if (!known.some(m => m.did === storage && m.url === url)) await this.log.append({ type: RT_STORAGE, body: { mirrors: [...known.filter(m => m.did !== storage), { did: storage, url }] } as unknown as Json });
     await this.syncClosed(storage, this.channel(url));
     return r;
   }
 
+  private mirrorKeepers = new Map<Did, { stop(): void }>();
   /** Зеркала, которым уходят запечатанные копии закрытых записей (адресаты прочтут их, пока узел не на связи). spec 13 */
   private storageMirrors: { did: Did; channel: Requester }[] = [];
   private closedSync: { stop(): void } | null = null;
