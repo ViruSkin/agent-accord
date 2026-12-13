@@ -8,7 +8,7 @@ import { hashId, type HashId, type Json } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Operator } from '../../aox-node/examples/telecom/operator-service.ts';
-import { quotePlan, signPlan, measure, contract, ownBill, endService, simOf, onTelecom, usageSeen, deviceCounted, stopTelecom, signConnect, fetchAct, type TelecomNotice } from '../../aox-agent/examples/telecom/telecom.ts';
+import { quotePlan, signPlan, measure, contract, ownBill, endService, simOf, onTelecom, usageSeen, deviceCounted, stopTelecom, setCap, signConnect, fetchAct, type TelecomNotice } from '../../aox-agent/examples/telecom/telecom.ts';
 import { proximityPair } from '../../aox-core/src/index.ts';
 import { overageOf, usageChainErrors, signUsage, type TelecomPlan } from '../../aox-node/examples/telecom/profile.ts';
 import { startTelecomWorld, CUR, type TelecomWorld } from '../src/telecom-world.ts';
@@ -20,6 +20,8 @@ const plan = (code: string, zone: string, x: Partial<TelecomPlan> = {}): Telecom
 let w: TelecomWorld, me: Agent, andaman: Operator, siberia: Operator, pirate: Operator, wave: Operator, fiber: Operator;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const notice = (pred: (n: TelecomNotice) => boolean) => new Promise<TelecomNotice>(r => { const off = onTelecom(n => { if (pred(n)) { off(); r(n); } }); });
+// пакет 1000 МБ, сверх — 100 за МБ, лимит перерасхода до 50 000; другая зона, чтобы не смешивать с безлимитом
+const PACK = plan('TH-PACK', 'TH-BKK', { allowances: { data_mb: 1_000 }, overage: { data_mb: 100 }, max_cap: 50_000 });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 async function find(zone: string): Promise<Hit[]> {
@@ -27,10 +29,10 @@ async function find(zone: string): Promise<Hit[]> {
   return hits;
 }
 /** Подключиться к тарифу: договор, залог оператора, факт activated и профиль eSIM у абонента. */
-async function connect(code: string, zone: string, area: string, o: { number?: string; autopay?: boolean } = {}) {
+async function connect(code: string, zone: string, area: string, o: { number?: string; autopay?: boolean; cap?: number } = {}) {
   const hit = (await find(zone)).find(h => (h.record.body as { code: string }).code === code)!;
   const c = await quotePlan(me, hit, { area, arbiters: w.arbiters });
-  const id = await signPlan(me, c, { chain: w.chain, autopay: o.autopay ?? true, ...(o.number ? { number: o.number } : {}) });
+  const id = await signPlan(me, c, { chain: w.chain, autopay: o.autopay ?? true, ...(o.number ? { number: o.number } : {}), ...(o.cap !== undefined ? { cap: o.cap } : {}) });
   return { id, c };
 }
 
@@ -39,7 +41,7 @@ beforeAll(async () => {
   andaman = await w.addOperator('Andaman Mobile', { country: 'TH', plans: [plan('TH-UNL-300', 'TH-PKT'), plan('TH-FAIR', 'TH-PKT', { fair_use: { after_gb: 1, down_mbps: 5 }, guarantee: { min_down_mbps: 20, min_up_mbps: 5, free_hours: 1, per_hour: { amount: PER_HOUR, currency: CUR } } })] });
   siberia = await w.addOperator('Siberia Tel', { country: 'RU', plans: [plan('RU-UNL-100', 'RU-NSK', { speed: { down_mbps: 100, up_mbps: 20 } })] });
   pirate = await w.addOperator('Cheap SIM', { country: 'TH', licensed: false, plans: [plan('TH-CHEAP', 'TH-PKT', { fee: { amount: 10_000, currency: CUR } })] });
-  wave = await w.addOperator('Phuket Wave', { country: 'TH', plans: [plan('TH-WAVE', 'TH-PKT', { speed: { down_mbps: 500, up_mbps: 100 } })] });
+  wave = await w.addOperator('Phuket Wave', { country: 'TH', plans: [plan('TH-WAVE', 'TH-PKT', { speed: { down_mbps: 500, up_mbps: 100 } }), PACK] });
   fiber = await w.addOperator('Phuket Fiber', { country: 'TH', kind: 'home', plans: [plan('TH-HOME-1G', 'TH-PKT', { kind: 'home', speed: { down_mbps: 1000, up_mbps: 500 }, guarantee: { min_down_mbps: 500, min_up_mbps: 200, free_hours: 2, per_hour: { amount: PER_HOUR, currency: CUR } } })] });
   me = await w.addSubscriber('Анна', 20_000_000);
 }, 300_000);
@@ -166,6 +168,32 @@ describe('связь: честное использование и двусто�
     expect(overageOf(p, { cap: 50_000, tolerance_bp: 200, period: 0, usage: recs, acks })).toBe(32_600);
     expect(overageOf(p, { cap: 10_000, tolerance_bp: 200, period: 0, usage: recs, acks })).toBe(10_000);
     expect(overageOf(plan('U', 'TH-PKT'), { cap: 50_000, tolerance_bp: 200, period: 0, usage: recs, acks })).toBe(0);
+  });
+});
+
+describe('связь: лимит перерасхода', () => {
+  test('дойдя до лимита, оператор не даёт сверх пакета и шлёт порог; человек поднял лимит — снова', async () => {
+    const got = notice(n => n.kind === 'sim');
+    const { id } = await connect('TH-PACK', 'TH-BKK', 'BKK-SILOM', { autopay: false, cap: 20_000 });
+    await got;
+    const allow = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'allowance:data');
+    const capped = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'cap:data');
+    // 1500 МБ просят, а дать можно 1000 пакета и 200 МБ на 20 000 лимита
+    const recs = wave.use(id, 'data', 1_500_000_000);
+    expect(recs.length).toBe(12);
+    expect(recs.at(-1)!.total).toBe(1_200_000_000);
+    await Promise.all([allow, capped]);
+    expect(wave.use(id, 'data', 100_000_000)).toEqual([]);
+    await usageSeen(me, id, recs.at(-1)!.seq);
+    await setCap(me, id, 50_000);
+    const capped2 = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'cap:data');
+    const more = wave.use(id, 'data', 500_000_000);
+    expect(more.at(-1)!.total).toBe(1_500_000_000);
+    await capped2;
+    await usageSeen(me, id, more.at(-1)!.seq);
+    const d = wave.deal(id)!;
+    expect(overageOf(PACK, { cap: d.cap, tolerance_bp: 200, period: recs[0]!.period, usage: d.usage, acks: d.acks })).toBe(50_000);
+    await expect(setCap(me, id, 60_000)).rejects.toThrow('max_cap');
   });
 });
 
