@@ -337,6 +337,18 @@ export class Ap2 {
   }
 
   /**
+   * Номер оплаты по цепочке заказа: nonce закрытого мандата агента выдан шлюзом под одну оплату (ap2_checkout). Только
+   * поиск — подпись и всё остальное проверяет pay. Для AP2 по A2A, где номера оплаты в сообщении нет.
+   */
+  confirmationFor(checkoutChain: string): string | null {
+    let nonce: unknown;
+    try { nonce = peekJwt(parseChain(checkoutChain).at(-1)!.jwt).payload.nonce; } catch { return null; }
+    if (typeof nonce !== 'string') return null;
+    for (const [id, p] of this.prepared) if (p.nonce === nonce) return id;
+    return null;
+  }
+
+  /**
    * Оплата по мандатам без человека: проверить обе цепочки и ограничения, зарезервировать использование мандата и
    * выполнить действие. Квитанция о заказе — сразу; квитанция об оплате — событием ap2.payment_receipt.
    */
