@@ -98,7 +98,7 @@ describe('доказательство хранения без запроса (s
       subBad.close();
       for (const [i, p] of got.entries()) {
         const b = await beacon(checks[i]!.getTime(), false);
-        expect(possessionErrors(p, { storage: st.did, blob: receipt.blob as HashId, root: receipt.root!, size: receipt.size!, check: checks[i]!.toISOString(), beacon: b })).toEqual([]);
+        expect(possessionErrors(p, { storage: st.did, owner: w.agent.did, blob: receipt.blob as HashId, root: receipt.root!, size: receipt.size!, check: checks[i]!.toISOString(), beacon: b })).toEqual([]);
         expect(b.time).toBeGreaterThanOrEqual(checks[i]!.getTime());
       }
       expect(got[0]!.chunks.map(c => c.i)).not.toEqual(got[1]!.chunks.map(c => c.i));
