@@ -7,12 +7,12 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { seal, unseal, AoxError, verifyCredentialBundle, replyTo, draftDocument, signDocument, selectDisclosures, documentDigest, hashId,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler,
-  type StreamHandler, type HeldDocument } from 'aox-core';
+  type StreamHandler, type HeldDocument, type ProximityLink } from 'aox-core';
 import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, samePlan, checkArbiter, hasAllowances, metered, periodStart, periodOf,
-  signUsage, signProbe, allowanceOf, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
+  signUsage, signProbe, allowanceOf, checkNumber, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
   type TelecomPlan, type TelecomTiming, type OperatorQuoteTerms, type PeriodQuoteTerms, type TelecomPayment, type Money, type BundleT,
   type UsageRecord, type UsageAck, type Measurement, type Outage, type Meter, type Bill } from './profile.ts';
 
@@ -23,6 +23,8 @@ export interface OperatorOptions {
   arbiter_fee_cap?: ArbiterFeeCap;
   timing: Omit<TelecomTiming, 'period_ms'>;
   plans: TelecomPlan[];
+  /** Страна оператора: номера принимаются только её. */
+  country?: string;
   /** Допуск счётчика, базисные пункты (200 = 2 %). */
   tolerance_bp?: number;
   /** Поля паспорта, которые требует закон юрисдикции оператора. */
@@ -36,6 +38,8 @@ interface DealFile {
   plan: string; subscriber: Did; device: Did; from: string; periods: number | null; area: string; cap: number; currency: string;
   paid: number[]; bills: Record<number, Bill>; usage: Signed<UsageRecord>[]; acks: Signed<UsageAck>[]; measurements: Measurement[];
   sim?: string; ended_at?: string; closing?: number; closed?: boolean;
+  /** Номер абонента (если предъявил) и акты интернета на дом. */
+  number?: string; act?: ConnectAct; pending?: ConnectAct;
 }
 interface Net { down_mbps: number; up_mbps: number; signal: number }
 
@@ -177,7 +181,7 @@ export class Operator {
         const qt = q.terms as unknown as OperatorQuoteTerms;
         if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,operator,subscriber') throw new AoxError('forbidden', 'в договоре роли subscriber, operator и arbiter');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AoxError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, telecomPlan(qt.timing, { overage: hasAllowances(qt.plan) }))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        if (!samePlan(p.plan, telecomPlan(qt.timing, { overage: hasAllowances(qt.plan), home: qt.plan.kind === 'home' }))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.operator !== qt.deal_key || JSON.stringify(p.pay_to?.operator) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.subscriber) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
         const cap = Number(t.cap ?? 0);
         if (!Number.isSafeInteger(cap) || cap < 0 || cap > (hasAllowances(qt.plan) ? qt.plan.max_cap ?? 0 : 0)) throw new AoxError('forbidden', 'лимит перерасхода — не больше max_cap тарифа');
@@ -188,6 +192,10 @@ export class Operator {
         const v = verifyCredentialBundle(cred, offer.roles.subscriber!, this.opts.trust.view);
         if (!v.ok) throw new AoxError('forbidden', `паспорт абонента: ${v.errors.join('; ')}`);
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `паспорт: по закону нужно поле ${f}`);
+        if (t.number !== undefined) {
+          const n = checkNumber(t.number, { subscriber: offer.roles.subscriber!, view: this.opts.trust.view, ...(this.opts.country ? { country: this.opts.country } : {}) });
+          if (!n.ok) throw new AoxError('forbidden', `номер: ${n.errors.join('; ')}`);
+        }
       },
       escrow: async (e: DealEvent) => {
         const dl = this.node.deals().deal(e.escrow as HashId);
@@ -213,14 +221,17 @@ export class Operator {
         const qt = q.terms as unknown as OperatorQuoteTerms;
         if (e.line!.opening!.cap !== qt.plan.fee.amount) { this.opts.log?.(`плата по ${e.escrow} не та — не подключаем`); return; }
         this.save(e.escrow, { plan: qt.plan.code, subscriber: offer.roles.subscriber!, device: String(t.device) as Did, from: qt.from, periods: qt.periods ?? null, area: qt.area,
-          cap: Number(t.cap ?? 0), currency: qt.plan.fee.currency, paid: [0], bills: {}, usage: [], acks: [], measurements: [] });
+          cap: Number(t.cap ?? 0), currency: qt.plan.fee.currency, paid: [0], bills: {}, usage: [], acks: [], measurements: [],
+          ...(t.number !== undefined && this.opts.trust ? (() => { const n = checkNumber(t.number, { subscriber: offer.roles.subscriber!, view: this.opts.trust!.view }); return n.ok ? { number: n.number } : {}; })() : {}) });
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const r = await this.node.deposit(e.escrow as HashId, 'operator', p.currency, [
           { payout: PAYOUT.compensation, cap: qt.operator_deposit.amount, to: p.pay_to.subscriber! },
           { payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
         if (!r.ok) { this.opts.log?.(`залог оператора не внесён: ${(r as { error?: string }).error}`); return; }
-        await this.activate(e.escrow as HashId);
+        // мобильная связь — профиль eSIM сразу; интернет на дом — после акта мастера со встречей абонента
+        if (qt.plan.kind === 'mobile') await this.activate(e.escrow as HashId);
+        else this.opts.log?.(`договор ${e.escrow}: ждёт подключения мастером`);
       },
     };
   }
@@ -229,12 +240,28 @@ export class Operator {
   private async activate(id: HashId) {
     const d = this.deal(id)!;
     const activation = await seal({ iccid: '89' + hashId({ id }).slice(7, 25), smdp: 'smdp.' + this.did.slice(-8) + '.example', code: crypto.randomUUID() } as unknown as Json, [d.device]);
-    const { document, disclosures } = draftDocument({ type: SIM_TYPE, holder: d.subscriber, fields: { plan: d.plan, agreement: id, activation: activation as unknown as Json }, ttlMs: 10 * 365 * 86_400_000, decoys: 2 });
+    const { document, disclosures } = draftDocument({ type: SIM_TYPE, holder: d.subscriber, fields: { plan: d.plan, agreement: id, ...(d.number ? { number: d.number } : {}), activation: activation as unknown as Json }, ttlMs: 10 * 365 * 86_400_000, decoys: 2 });
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [] };
     writeFileSync(join(this.dDir, `sim-${id.replace(':', '-')}.json`), JSON.stringify(held));
     const r = await this.node.fact(id, 'activated', { about: documentDigest(held.document) }, 'operator');
     if (r.ok) { this.update(id, x => ({ ...x, sim: held.document.id })); this.armEnd(id); }
     this.opts.log?.(r.ok ? `договор ${id}: подключён, профиль eSIM выдан` : `подключение не записано: ${r.error}`);
+  }
+  /** Интернет на дом: акт мастера — фото подключения; абонент смотрит его и подтверждает встречу под этот акт. */
+  connectAct(id: HashId, o: { photos: string[] }): ConnectAct {
+    const d = this.deal(id);
+    if (!d) throw new Error('договор не оплачен');
+    if (this.plan(d.plan).kind !== 'home') throw new Error('акт подключения — только для интернета на дом');
+    const act: ConnectAct = { kind: 'connect', area: d.area, photos: o.photos, at: new Date().toISOString() };
+    this.save(id, { ...d, pending: act });
+    return act;
+  }
+  /** Подключить: встреча с абонентом по ближнему каналу под акт (ADR 0026); с этого момента первый период — оператору. */
+  async connect(id: HashId, act: ConnectAct, link: ProximityLink) {
+    const cosign = await this.node.meet(id, link, { with: 'subscriber', role: 'operator', about: actHash(act) });
+    const r = await this.node.fact(id, 'activated', { about: actHash(act), cosign: cosign as unknown as Json }, 'operator');
+    if (r.ok) { this.update(id, x => { const { pending: _p, ...rest } = x; return { ...rest, act }; }); this.armEnd(id); }
+    return r;
   }
   private sims(holder: Did): HeldDocument[] {
     const out: HeldDocument[] = [];
@@ -297,6 +324,12 @@ export class Operator {
   }
   handlers(): Record<string, MessageHandler> {
     return {
+      // интернет на дом: абонент забирает акт, который ему предстоит подтвердить встречей
+      'telecom.act': async env => {
+        const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '');
+        const d = this.own(id, env.from);
+        return replyTo(this.node.keys, env, { type: 'telecom.act', body: { pending: (d.pending ?? null) as unknown as Json, act: (d.act ?? null) as unknown as Json } });
+      },
       [MT_DOCUMENT_FETCH]: async env => replyTo(this.node.keys, env, { type: MT_DOCUMENTS,
         body: { sealed: await seal({ documents: this.sims(env.from) as unknown as Json }, [env.from]) } as unknown as Json }),
       // точка замера: что видела сама; сигнал и участок — со стороны оператора. Поток — тот же путь, что у всего трафика
