@@ -12,7 +12,7 @@ import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, samePlan, checkArbiter, hasAllowances, metered, periodStart, periodOf,
-  signUsage, signProbe, allowanceOf, checkNumber, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
+  signUsage, signProbe, allowanceOf, headroom, checkNumber, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
   type TelecomPlan, type TelecomTiming, type OperatorQuoteTerms, type PeriodQuoteTerms, type TelecomPayment, type Money, type BundleT,
   type UsageRecord, type UsageAck, type Measurement, type Outage, type Meter, type Bill } from './profile.ts';
 
@@ -101,7 +101,10 @@ export class Operator {
     const k = periodOf(d.from, this.timing(plan), Date.now());
     const out: Signed<UsageRecord>[] = [];
     for (let left = amount; left > 0; left -= portion) {
-      const a = Math.min(left, portion), prev = d.usage.at(-1);
+      // лимит перерасхода: сверх пакета — не дальше лимита; запись, дошедшая до него, — последняя (порог cap)
+      const room = headroom(plan, { cap: d.cap, period: k, usage: d.usage, meter });
+      if (room === 0) break;
+      const a = Math.min(left, portion, room ?? Infinity), prev = d.usage.at(-1);
       const total = d.usage.filter(r => r.period === k && r.meter === meter).reduce((s, r) => s + r.amount, 0) + a;
       const r = signUsage(this.node.keys, { agreement: id, period: k, seq: d.usage.length, meter, amount: a, total, prev: prev ? usageHash(prev) : null, at: new Date().toISOString() });
       d.usage.push(r); out.push(r);
@@ -110,6 +113,7 @@ export class Operator {
       this.push(id, MT.usage, { record: r } as unknown as Json);
       if (fu) this.push(id, MT.threshold, { meter, reached: 'fair_use', seq: r.seq });
       if (over) this.push(id, MT.threshold, { meter, reached: 'allowance', seq: r.seq });
+      if (room !== null && a === room) { this.push(id, MT.threshold, { meter, reached: 'cap', seq: r.seq }); break; }
     }
     this.save(id, d);
     return out;
