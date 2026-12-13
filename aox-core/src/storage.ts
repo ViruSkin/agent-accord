@@ -32,7 +32,9 @@ export const MT_STORAGE_LOG_PUSH = 'storage.log.push';
 export const MT_STORAGE_SEALED = 'storage.sealed';        // автор → хранилище: запечатанные для адресатов копии закрытых записей
 export const MT_STORAGE_SEALED_STORED = 'storage.sealed.stored';
 export const MT_STORAGE_PUT = 'storage.put';              // владелец → хранилище: хочу загрузить файл { blob, size, until }
-export const MT_STORAGE_UPLOAD = 'storage.upload';        // ответ: одноразовый токен для загрузки байтов
+export const MT_STORAGE_UPLOAD = 'storage.upload';
+export const MT_STORAGE_RELEASE = 'storage.release';        // владелец → хранилище: досрочно кончить своё хранение файла { blob }
+export const MT_STORAGE_RELEASED = 'storage.released';      // ответ: квитанция об окончании (released: true, until = at)        // ответ: одноразовый токен для загрузки байтов
 /** Удаление по решению суда (spec 13 §Удаление по решению суда): ордер с scope.remove → запись об исполнении. */
 export const MT_STORAGE_REMOVE = 'storage.remove';
 export const MT_STORAGE_REMOVED = 'storage.removed';
@@ -49,7 +51,9 @@ export const blobId = (bytes: Uint8Array): HashId => `sha256:${toHex(sha256(byte
 // ---------- квитанция хранилища ----------
 export const STORAGE_RECEIPT_DOMAIN = 'aox/storage-receipt/v0\n';
 /** Хранилище обязуется держать и отдавать: файл (blob) или зеркало журнала (author). until — до какого времени. */
-export interface StorageReceipt { v: 0; storage: Did; owner: Did; blob?: HashId; size?: number; root?: HashId; checks?: string[]; author?: Did; head?: LogHead | null; until: string; at: string; sig: string }
+export interface StorageReceipt { v: 0; storage: Did; owner: Did; blob?: HashId; size?: number; root?: HashId; checks?: string[]; author?: Did; head?: LogHead | null; until: string; at: string;
+  /** Квитанция об отказе владельца (storage.release): хранение кончилось в until = at, обязательств дальше нет. */
+  released?: true; sig: string }
 const receiptBytes = (r: Omit<StorageReceipt, 'sig'>) => concat(utf8(STORAGE_RECEIPT_DOMAIN), canonicalBytes(Object.fromEntries(Object.entries(r).filter(([k, v]) => k !== 'sig' && v !== undefined)) as Json));
 export function signStorageReceipt(keys: KeyPair, r: Omit<StorageReceipt, 'sig' | 'storage' | 'v'>): StorageReceipt {
   const u = { v: 0 as const, storage: keys.did, ...r };
@@ -87,6 +91,20 @@ export async function putBlob(url: string, keys: KeyPair, storage: Did, bytes: U
   if ((j as StorageReceipt).root !== chunkRoot(bytes)) throw new Error('корень кусков в квитанции не тот');
   if (JSON.stringify((j as StorageReceipt).checks ?? null) !== JSON.stringify(checks ?? null)) throw new Error('сроки проверок в квитанции не те');
   return j as StorageReceipt;
+}
+
+/**
+ * Досрочно кончить своё хранение файла (spec 13 §Файлы): подписанное сообщение storage.release { blob } → квитанция об
+ * окончании. Хранения других владельцев того же файла остаются. Хранилище держит подписанный запрос как доказательство
+ * в споре по договору хранения: сроки доказательств после отказа — не его пропуск.
+ */
+export async function releaseBlob(url: string, keys: KeyPair, storage: Did, blob: HashId): Promise<StorageReceipt> {
+  const res = await request(new HttpChannel(url), keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_RELEASE, body: { blob } }), MT_STORAGE_RELEASED);
+  const r = res.body as unknown as StorageReceipt;
+  const e = storageReceiptErrors(r, { storage, owner: keys.did, blob });
+  if (e.length) throw new Error(e.join('; '));
+  if (r.released !== true || r.until !== r.at) throw new Error('не квитанция об окончании хранения');
+  return r;
 }
 
 /** Скачать файл у любого хранилища или кэша и проверить по отпечатку. Подменённый файл — ошибка. */

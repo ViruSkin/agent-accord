@@ -70,12 +70,14 @@ export function provePossession(keys: KeyPair, o: { owner: Did; blob: HashId; by
  * Проверить доказательство: подпись хранилища, корень и размер — из квитанции, маяк — тот, что сеть дала на этот срок
  * (его владелец берёт у сети сам), куски — ровно те, что выбрал маяк, и сходятся с корнем.
  */
-export function possessionErrors(raw: unknown, expect: { storage: Did; blob: HashId; root: HashId; size: number; check: string; beacon: Beacon; k?: number }): string[] {
+/** expect.owner — чьё хранение проверяем: доказательство для другого владельца того же файла не засчитывается (spec 13). */
+export function possessionErrors(raw: unknown, expect: { storage: Did; owner: Did; blob: HashId; root: HashId; size: number; check: string; beacon: Beacon; k?: number }): string[] {
   const p = raw as PossessionProof;
   if (!p || typeof p !== 'object' || p.v !== 1 || !isDid(p.storage) || !Array.isArray(p.chunks) || typeof p.sig !== 'string') return ['доказательство хранения: поля'];
   const e: string[] = [];
   for (const k of Object.keys(p)) if (![...FIELDS, 'sig'].includes(k as never)) e.push(`${k}: лишнее поле`);
   if (p.storage !== expect.storage || p.blob !== expect.blob || p.root !== expect.root || p.size !== expect.size) e.push('не тот файл, корень или хранилище');
+  if (p.owner !== expect.owner) e.push('доказательство хранения другого владельца');
   if (p.check !== expect.check) e.push('не тот срок');
   if (JSON.stringify(p.beacon) !== JSON.stringify(expect.beacon)) e.push('маяк не тот, что дала сеть на этот срок');
   if (e.length) return e;

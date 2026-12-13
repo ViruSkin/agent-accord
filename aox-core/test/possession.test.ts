@@ -6,11 +6,15 @@ describe('доказательство хранения', () => {
   const bytes = crypto.getRandomValues(new Uint8Array(POSSESSION_CHUNK * 200 + 123));
   const blob = blobId(bytes), root = chunkRoot(bytes), check = '2026-12-31T00:00:00.000Z';
   const beacon: Beacon = { chain: 'test', height: 7, time: 1, id: 'sha256:' + 'ab'.repeat(32) };
-  const expect0 = { storage: st.did, blob, root, size: bytes.length, check, beacon };
+  const expect0 = { storage: st.did, owner: owner.did, blob, root, size: bytes.length, check, beacon };
   test('честное хранилище проходит; владельцу нужен только корень', () => {
     const p = provePossession(st, { owner: owner.did, blob, bytes, check, beacon });
     expect(p.chunks.length).toBe(64);
     expect(possessionErrors(p, expect0)).toEqual([]);
+  });
+  test('доказательство для другого владельца того же файла не засчитывается', () => {
+    const p = provePossession(st, { owner: generateKeyPair().did, blob, bytes, check, beacon });
+    expect(possessionErrors(p, expect0).join()).toMatch(/другого владельца/);
   });
   test('другой маяк — другие куски; старое доказательство к новому сроку не подходит', () => {
     const other = { ...beacon, id: 'sha256:' + 'cd'.repeat(32) };
