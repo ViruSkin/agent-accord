@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, serveParticipant, replyTo, AoxError, subscribeLog, verifyChain, toB64u, isDid,
-  blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH,
+  blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH, MT_STORAGE_LOG_CLOSED,
   MT_STORAGE_PUT, MT_STORAGE_UPLOAD, MT_STORAGE_RELEASE, MT_STORAGE_RELEASED, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
   type Beacon, type PossessionProof, Log, FileLogStorage, verifyWarrant, recordId, handleLogGet, MT_LOG_GET, MT_STORAGE_REMOVE, MT_STORAGE_REMOVED, RT_STORAGE_REMOVED, REMOVED_STATUS,
   type SignedRecord, type RedactedRecord,
@@ -41,6 +41,9 @@ const MAX_DELAY = 2 ** 31 - 1;
 export class Storage {
   private subs = new Map<Did, LogSubscription>();
   private readers = new Map<Did, Set<(entries: unknown[], head: LogHead | null, sealed?: SealedCopy[]) => void>>();
+  /** Подписчики зеркала: при конце зеркала каждому — последнее событие storage.log.closed. */
+  private mirrorClosers = new Map<Did, Set<(reason: string) => void>>();
+  private mirrorExpiries = new Map<Did, ReturnType<typeof setTimeout>>();
   /** Свой журнал хранилища: записи об удалении по ордерам (видны всем). */
   private logP: Promise<Log>;
   private appendFns = new Set<(r: SignedRecord) => void>();
@@ -277,8 +280,50 @@ export class Storage {
     this.subs.set(author, sub);
     return sub.ready.catch(() => {});
   }
-  /** При запуске: снова подписаться на журналы, у которых есть адрес (авторы, которые на связи, отдадут новое). */
-  async resume() { for (const [a, m] of Object.entries(this.state())) await this.follow(a as Did, m.url); }
+  /**
+   * Разовый триггер ровно на конец срока зеркала (spec 13 §Зеркало журнала), не опрос: продлено — новый триггер, иначе
+   * зеркало кончается.
+   */
+  private armMirror(author: Did) {
+    clearTimeout(this.mirrorExpiries.get(author)); this.mirrorExpiries.delete(author);
+    const m = this.state()[author];
+    if (!m) return;
+    const left = Date.parse(m.until) - Date.now();
+    if (left <= 0) { this.endMirror(author, 'expired'); return; }
+    this.mirrorExpiries.set(author, setTimeout(() => { this.mirrorExpiries.delete(author); this.armMirror(author); }, Math.min(left, MAX_DELAY)));
+  }
+  /**
+   * Конец зеркала: хранилище больше не забирает журнал автора, стирает свою копию и запечатанные копии (квота — назад
+   * автору), каждый подписчик получает последнее событие storage.log.closed. Дальше — not_found.
+   */
+  private endMirror(author: Did, reason: string): boolean {
+    clearTimeout(this.mirrorExpiries.get(author)); this.mirrorExpiries.delete(author);
+    const s = this.state();
+    if (!s[author]) return false;
+    this.subs.get(author)?.close(); this.subs.delete(author);
+    delete s[author]; this.saveState(s);
+    const sf = join(Storage.paths(this.dir).sealed, author.replace(/[^A-Za-z0-9]/g, '_') + '.jsonl');
+    if (existsSync(sf)) {
+      const used = this.usage();
+      used[author] = Math.max(0, (used[author] ?? 0) - readFileSync(sf, 'utf8').length);
+      if (!used[author]) delete used[author];
+      this.saveUsage(used);
+      rmSync(sf);
+    }
+    const f = this.mirrorFile(author);
+    if (existsSync(f)) rmSync(f);
+    this.readers.delete(author);
+    for (const fn of this.mirrorClosers.get(author) ?? []) { try { fn(reason); } catch { /* */ } }
+    this.mirrorClosers.delete(author);
+    return true;
+  }
+  /** При запуске: истёкшие зеркала кончаются сразу, остальные — снова подписаться (авторы на связи отдадут новое). */
+  async resume() {
+    for (const [a, m] of Object.entries(this.state())) {
+      this.armMirror(a as Did);
+      if (this.state()[a]) await this.follow(a as Did, m.url);
+    }
+  }
 
   handlers(): Record<string, MessageHandler> {
     return {
@@ -320,9 +365,14 @@ export class Storage {
         if (!this.allowed(env.from)) throw new AoxError('forbidden', 'нет договора хранения');
         const url = (env.body as { url?: unknown } | null)?.url;
         if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new AoxError('bad_request', 'url: адрес узла автора');
+        // срок — запрошенный автором, но не дальше срока по договору хранилища; повторная просьба продлевает
+        const asked = (env.body as { until?: unknown }).until;
+        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AoxError('bad_request', 'until: срок зеркала — дата в будущем');
+        const until = asked === undefined || Date.parse(asked) > Date.parse(this.until()) ? this.until() : new Date(Date.parse(asked)).toISOString();
         const s = this.state();
-        s[env.from] = { url, owner: env.from, head: s[env.from]?.head ?? null, until: this.until() };
+        s[env.from] = { url, owner: env.from, head: s[env.from]?.head ?? null, until };
         this.saveState(s);
+        this.armMirror(env.from);
         await this.follow(env.from, url);
         const head = this.state()[env.from]?.head ?? null;
         return replyTo(this.keys, env, { type: MT_STORAGE_MIRRORING, body: signStorageReceipt(this.keys, { owner: env.from, author: env.from, head, until: s[env.from]!.until, at: new Date().toISOString() }) as unknown as Json });
@@ -375,7 +425,10 @@ export class Storage {
         const fn = (entries: unknown[], head: LogHead | null, sealed?: SealedCopy[]) => send(MT_STORAGE_LOG_PUSH, { author, records: entries as Json, head: head as unknown as Json, ...(sealed ? { sealed: sealed as unknown as Json } : {}) });
         let set = this.readers.get(author); if (!set) this.readers.set(author, set = new Set());
         set.add(fn);
-        return () => { set!.delete(fn); };
+        const closer = (reason: string) => send(MT_STORAGE_LOG_CLOSED, { author, reason });
+        let cs = this.mirrorClosers.get(author); if (!cs) this.mirrorClosers.set(author, cs = new Set());
+        cs.add(closer);
+        return () => { set!.delete(fn); cs!.delete(closer); };
       },
     };
   }
@@ -431,8 +484,10 @@ export class Storage {
       routes: { [BLOB_PATH + '*']: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
     // сроки хранения — разовыми триггерами; истёкшие, пока служба была выключена, кончаются сразу
     for (const [blob, hs] of Object.entries(this.holdings())) for (const owner of Object.keys(hs)) this.armExpiry(owner as Did, blob);
+    for (const a of Object.keys(this.state())) this.armMirror(a as Did);
     return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); for (const t of this.timers.values()) clearTimeout(t); this.timers.clear();
-      for (const t of this.expiries.values()) clearTimeout(t); this.expiries.clear(); srv.stop(force); } };
+      for (const t of this.expiries.values()) clearTimeout(t); this.expiries.clear();
+      for (const t of this.mirrorExpiries.values()) clearTimeout(t); this.mirrorExpiries.clear(); srv.stop(force); } };
   }
 }
 

@@ -2,7 +2,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { generateKeyPair, releaseBlob, storageReceiptErrors, type Did, type PossessionProof, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
+import { generateKeyPair, releaseBlob, storageReceiptErrors, type Did, type PossessionProof, Log, MemoryLogStorage, serveParticipant, handleLogGet, MT_LOG_GET, HttpChannel, askMirror, keepMirror, fetchMirroredLog, fetchLogAny, subscribeMirroredLog,
   putBlob, getBlob, blobId, checkStorage, RT_STORAGE, mirrorsOf, mirrorClosedRecords, request, createEnvelope, seal, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, type SignedRecord, type Json } from 'aox-core';
 import { Storage } from '../src/index.ts';
 
@@ -70,6 +70,62 @@ describe('зеркало журнала', () => {
 
   test('без договора зеркало не заводится', async () => {
     await expect(askMirror(ch, stranger, st.did, authorUrl)).rejects.toThrow(/договора/);
+  });
+});
+
+describe('срок зеркала', () => {
+  test('ровно в until зеркало кончается: подписчик получает storage.log.closed, дальше — not_found; продление переносит срок', async () => {
+    const a = generateKeyPair();
+    const alog = await Log.open(a, new MemoryLogStorage());
+    const asrv = serveParticipant({ keys: a, log: alog, handlers: { [MT_LOG_GET]: env => handleLogGet(a, alog, env) }, port: 0 });
+    const aUrl = `http://127.0.0.1:${asrv.port}`;
+    const s = Storage.init(dir + 'st-mirror-until', { owners: 'any' });
+    const sv = s.serve({ port: 0 }), url = `http://127.0.0.1:${sv.port}`, c = new HttpChannel(url);
+    try {
+      await alog.append({ type: 'demo.price', body: { item: 'хлеб', price: 50 } });
+      const r1 = await askMirror(c, a, s.did, aUrl, new Date(Date.now() + 600));
+      // продление до конца первого срока: срок переносится, триггер — новый
+      const r2 = await askMirror(c, a, s.did, aUrl, new Date(Date.now() + 1500));
+      expect(Date.parse(r2.until)).toBeGreaterThan(Date.parse(r1.until));
+      let ended!: (r: string) => void;
+      const endedP = new Promise<string>(res => { ended = res; });
+      const sub = subscribeMirroredLog(url, reader, s.did, a.did, { onRecords: () => {}, onEnded: r => ended(r) });
+      await sub.ready;
+      await Bun.sleep(Date.parse(r1.until) - Date.now() + 200);
+      expect((await fetchMirroredLog(c, reader, s.did, a.did)).head?.seq).toBe(0);      // первый срок прошёл, зеркало живо
+      expect(await endedP).toBe('expired');
+      expect(Date.now()).toBeGreaterThanOrEqual(Date.parse(r2.until));
+      await expect(fetchMirroredLog(c, reader, s.did, a.did)).rejects.toThrow(/not_found|нет/);
+      expect(readdirSync(join(dir, 'st-mirror-until', 'mirrors'))).toEqual([]);
+      await expect(askMirror(c, a, s.did, aUrl, new Date(Date.now() - 1000))).rejects.toThrow(/until/);
+    } finally { sv.stop(true); asrv.stop(true); }
+  });
+});
+
+describe('продление зеркала автором', () => {
+  test('keepMirror продлевает до конца срока; остановили — зеркало кончается в свой срок', async () => {
+    const a = generateKeyPair();
+    const alog = await Log.open(a, new MemoryLogStorage());
+    const asrv = serveParticipant({ keys: a, log: alog, handlers: { [MT_LOG_GET]: env => handleLogGet(a, alog, env) }, port: 0 });
+    const aUrl = `http://127.0.0.1:${asrv.port}`;
+    const s = Storage.init(dir + 'st-mirror-keep', { owners: 'any', term_ms: 1200 });   // предел хранилища — 1,2 с
+    const sv = s.serve({ port: 0 }), url = `http://127.0.0.1:${sv.port}`, c = new HttpChannel(url);
+    try {
+      await alog.append({ type: 'demo.price', body: { item: 'соль', price: 20 } });
+      const r = await askMirror(c, a, s.did, aUrl);
+      const renewed: string[] = [];
+      let third!: () => void; const thirdP = new Promise<void>(res => { third = res; });
+      const keeper = keepMirror(c, a, s.did, aUrl, r, { onReceipt: x => { renewed.push(x.until); if (renewed.length === 3) third(); } });
+      await thirdP;                                                            // три продления — зеркало пережило три своих срока
+      expect(Date.now()).toBeGreaterThan(Date.parse(r.until));
+      expect((await fetchMirroredLog(c, reader, s.did, a.did)).head?.seq).toBe(0);
+      keeper.stop();
+      let ended!: (r: string) => void; const endedP = new Promise<string>(res => { ended = res; });
+      const sub = subscribeMirroredLog(url, reader, s.did, a.did, { onRecords: () => {}, onEnded: e => ended(e) });
+      await sub.ready;
+      expect(await endedP).toBe('expired');
+      expect(Date.now()).toBeGreaterThanOrEqual(Date.parse(renewed.at(-1)!));
+    } finally { sv.stop(true); asrv.stop(true); }
   });
 });
 
