@@ -29,6 +29,8 @@ export const MT_STORAGE_LOG_GET = 'storage.log.get';      // читатель �
 export const MT_STORAGE_LOG_RECORDS = 'storage.log.records';
 export const MT_STORAGE_LOG_SUBSCRIBE = 'storage.log.subscribe';
 export const MT_STORAGE_LOG_PUSH = 'storage.log.push';
+/** Последнее событие подписки на зеркало: зеркала больше нет { author, reason: 'expired' } (spec 13 §Зеркало журнала). */
+export const MT_STORAGE_LOG_CLOSED = 'storage.log.closed';
 export const MT_STORAGE_SEALED = 'storage.sealed';        // автор → хранилище: запечатанные для адресатов копии закрытых записей
 export const MT_STORAGE_SEALED_STORED = 'storage.sealed.stored';
 export const MT_STORAGE_PUT = 'storage.put';              // владелец → хранилище: хочу загрузить файл { blob, size, until }
@@ -178,9 +180,36 @@ export function mirrorsOf(records: SignedRecord[]): StorageRef[] {
   return Array.isArray(m) ? m.filter(x => isDid(x?.did) && typeof x?.url === 'string') : [];
 }
 
-/** Попросить хранилище держать зеркало журнала: url — откуда его забирать (узел автора). */
-export async function askMirror(ch: Requester, keys: KeyPair, storage: Did, url: string): Promise<StorageReceipt> {
-  const res = await request(ch, keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_MIRROR, body: { url } }), MT_STORAGE_MIRRORING);
+/**
+ * Держать зеркало, пока автор работает (spec 13 §Зеркало журнала): разовый триггер до конца срока из квитанции — за
+ * половину оставшегося срока, но не раньше чем за сутки до конца, — новая просьба storage.mirror продлевает срок. Не
+ * вышло — следующий триггер за половину остатка; срок кончился — зеркало кончилось, автор узнаёт через onError.
+ */
+export function keepMirror(ch: Requester, keys: KeyPair, storage: Did, url: string, receipt: StorageReceipt, o: { onReceipt?: (r: StorageReceipt) => void; onError?: (e: Error) => void } = {}): { stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | null = null, stopped = false;
+  const renewAt = (until: number) => until - Math.min((until - Date.now()) / 2, 86_400_000);
+  const arm = (until: number) => {
+    if (stopped) return;
+    if (until <= Date.now()) { o.onError?.(new Error('срок зеркала кончился')); return; }
+    const at = renewAt(until);
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped) return;
+      if (Date.now() < at - 1000) { arm(until); return; }                    // дальний срок — перевзвод (предел setTimeout)
+      askMirror(ch, keys, storage, url).then(r => { o.onReceipt?.(r); arm(Date.parse(r.until)); }, e => { o.onError?.(e as Error); arm(until); });
+    }, Math.max(0, Math.min(at - Date.now(), 2 ** 31 - 1)));
+    (timer as { unref?: () => void }).unref?.();
+  };
+  arm(Date.parse(receipt.until));
+  return { stop: () => { stopped = true; if (timer) clearTimeout(timer); timer = null; } };
+}
+
+/**
+ * Попросить хранилище держать зеркало журнала: url — откуда его забирать (узел автора); until — до какого срока (хранилище
+ * может сократить до своего предела, итог — в квитанции). Повторная просьба продлевает срок.
+ */
+export async function askMirror(ch: Requester, keys: KeyPair, storage: Did, url: string, until?: Date): Promise<StorageReceipt> {
+  const res = await request(ch, keys, createEnvelope(keys, { to: storage, type: MT_STORAGE_MIRROR, body: { url, ...(until ? { until: until.toISOString() } : {}) } }), MT_STORAGE_MIRRORING);
   const e = storageReceiptErrors(res.body, { storage, owner: keys.did, author: keys.did });
   if (e.length) throw new Error(e.join('; '));
   return res.body as unknown as StorageReceipt;
@@ -226,13 +255,22 @@ export async function fetchLogAny(keys: KeyPair, author: Did, sources: { author?
  * Подписка на журнал автора через зеркало: каждая порция проверяется как продолжение известной головы (подписи
  * автора), чужие и подменённые записи — ошибка. Так миллион читателей ходят к зеркалам, а не к узлу автора.
  */
-export function subscribeMirroredLog(url: string, keys: KeyPair, storage: Did, author: Did, opts: { anchor?: LogHead; onRecords: (r: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void }): StreamSubscription & { head(): LogHead | null } {
+export function subscribeMirroredLog(url: string, keys: KeyPair, storage: Did, author: Did, opts: { anchor?: LogHead; onRecords: (r: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void;
+  /** Зеркало кончилось (срок хранения вышел): читать журнал теперь у автора или у другого зеркала. */
+  onEnded?: (reason: string) => void }): StreamSubscription & { head(): LogHead | null } {
   let head: LogHead | null = opts.anchor ?? null;
   // заглушки, чьи запечатанные копии ещё не пришли: копия может прийти позже заглушки
   const stubs = new Map<number, string>();
   let chain = Promise.resolve();
   const sub = subscribeStream(url, keys, storage, MT_STORAGE_LOG_SUBSCRIBE, { author, from_seq: head ? head.seq + 1 : 0 }, {
     onEvent: env => {
+      if (env.type === MT_STORAGE_LOG_CLOSED) {
+        const c = env.body as { author?: unknown; reason?: unknown } | null;
+        if (c?.author !== author) return;
+        opts.onEnded?.(typeof c.reason === 'string' ? c.reason : 'closed');
+        sub.close();
+        return;
+      }
       if (env.type !== MT_STORAGE_LOG_PUSH) return;
       const b = env.body as { author?: unknown; records?: unknown[]; sealed?: unknown[] } | null;
       if (b?.author !== author) return;
