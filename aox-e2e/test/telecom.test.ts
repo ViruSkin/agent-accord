@@ -8,7 +8,8 @@ import { hashId, type HashId, type Json } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Operator } from '../../aox-node/examples/telecom/operator-service.ts';
-import { quotePlan, signPlan, measure, contract, ownBill, endService, simOf, onTelecom, usageSeen, deviceCounted, stopTelecom, type TelecomNotice } from '../../aox-agent/examples/telecom/telecom.ts';
+import { quotePlan, signPlan, measure, contract, ownBill, endService, simOf, onTelecom, usageSeen, deviceCounted, stopTelecom, signConnect, fetchAct, type TelecomNotice } from '../../aox-agent/examples/telecom/telecom.ts';
+import { proximityPair } from '../../aox-core/src/index.ts';
 import { overageOf, usageChainErrors, signUsage, type TelecomPlan } from '../../aox-node/examples/telecom/profile.ts';
 import { startTelecomWorld, CUR, type TelecomWorld } from '../src/telecom-world.ts';
 
@@ -16,7 +17,7 @@ const timing = { activate_ms: 20_000, claim_ms: 3_000, hour_ms: 1_000 };
 const PERIOD = 20_000, FEE = 300_000, PER_HOUR = 20_000;
 const plan = (code: string, zone: string, x: Partial<TelecomPlan> = {}): TelecomPlan => ({ code, kind: 'mobile', zone, period_ms: PERIOD, fee: { amount: FEE, currency: CUR },
   speed: { down_mbps: 300, up_mbps: 50 }, priority: 'standard', guarantee: { min_down_mbps: 50, min_up_mbps: 10, min_signal: -105, free_hours: 1, per_hour: { amount: PER_HOUR, currency: CUR } }, ...x });
-let w: TelecomWorld, me: Agent, andaman: Operator, siberia: Operator, pirate: Operator;
+let w: TelecomWorld, me: Agent, andaman: Operator, siberia: Operator, pirate: Operator, wave: Operator, fiber: Operator;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const notice = (pred: (n: TelecomNotice) => boolean) => new Promise<TelecomNotice>(r => { const off = onTelecom(n => { if (pred(n)) { off(); r(n); } }); });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -26,10 +27,10 @@ async function find(zone: string): Promise<Hit[]> {
   return hits;
 }
 /** Подключиться к тарифу: договор, залог оператора, факт activated и профиль eSIM у абонента. */
-async function connect(code: string, zone: string, area: string) {
+async function connect(code: string, zone: string, area: string, o: { number?: string; autopay?: boolean } = {}) {
   const hit = (await find(zone)).find(h => (h.record.body as { code: string }).code === code)!;
   const c = await quotePlan(me, hit, { area, arbiters: w.arbiters });
-  const id = await signPlan(me, c, { chain: w.chain, autopay: true });
+  const id = await signPlan(me, c, { chain: w.chain, autopay: o.autopay ?? true, ...(o.number ? { number: o.number } : {}) });
   return { id, c };
 }
 
@@ -38,14 +39,16 @@ beforeAll(async () => {
   andaman = await w.addOperator('Andaman Mobile', { country: 'TH', plans: [plan('TH-UNL-300', 'TH-PKT'), plan('TH-FAIR', 'TH-PKT', { fair_use: { after_gb: 1, down_mbps: 5 }, guarantee: { min_down_mbps: 20, min_up_mbps: 5, free_hours: 1, per_hour: { amount: PER_HOUR, currency: CUR } } })] });
   siberia = await w.addOperator('Siberia Tel', { country: 'RU', plans: [plan('RU-UNL-100', 'RU-NSK', { speed: { down_mbps: 100, up_mbps: 20 } })] });
   pirate = await w.addOperator('Cheap SIM', { country: 'TH', licensed: false, plans: [plan('TH-CHEAP', 'TH-PKT', { fee: { amount: 10_000, currency: CUR } })] });
-  me = await w.addSubscriber('Анна', 5_000_000);
+  wave = await w.addOperator('Phuket Wave', { country: 'TH', plans: [plan('TH-WAVE', 'TH-PKT', { speed: { down_mbps: 500, up_mbps: 100 } })] });
+  fiber = await w.addOperator('Phuket Fiber', { country: 'TH', kind: 'home', plans: [plan('TH-HOME-1G', 'TH-PKT', { kind: 'home', speed: { down_mbps: 1000, up_mbps: 500 }, guarantee: { min_down_mbps: 500, min_up_mbps: 200, free_hours: 2, per_hour: { amount: PER_HOUR, currency: CUR } } })] });
+  me = await w.addSubscriber('Анна', 20_000_000);
 }, 300_000);
 afterAll(() => { if (me) stopTelecom(me); w?.stop(); });
 
 describe('связь: безлимит со скоростью', () => {
   test('приехав на Пхукет, агент находит местные тарифы по зоне; оператор без лицензии связи — отказ', async () => {
     const th = await find('TH-PKT');
-    expect(th.map(h => (h.record.body as { code: string }).code).sort()).toEqual(['TH-CHEAP', 'TH-FAIR', 'TH-UNL-300']);
+    expect(th.map(h => (h.record.body as { code: string }).code).sort()).toEqual(['TH-CHEAP', 'TH-FAIR', 'TH-HOME-1G', 'TH-UNL-300', 'TH-WAVE']);
     expect(th.every(h => (h.record.body as { unlimited: boolean }).unlimited)).toBe(true);
     expect((await find('RU-NSK')).map(h => h.author)).toEqual([siberia.did]);
     const cheap = th.find(h => h.author === pirate.did)!;
@@ -163,5 +166,49 @@ describe('связь: честное использование и двусто�
     expect(overageOf(p, { cap: 50_000, tolerance_bp: 200, period: 0, usage: recs, acks })).toBe(32_600);
     expect(overageOf(p, { cap: 10_000, tolerance_bp: 200, period: 0, usage: recs, acks })).toBe(10_000);
     expect(overageOf(plan('U', 'TH-PKT'), { cap: 50_000, tolerance_bp: 200, period: 0, usage: recs, acks })).toBe(0);
+  });
+});
+
+describe('связь: номер у абонента и интернет на дом', () => {
+  test('номер от реестра нумерации: новый оператор принимает его без согласия прежнего; поддельный и чужой страны — нет', async () => {
+    const num = w.issueNumber(me.did, '+66 81 234 5678', 'TH');
+    const forged = w.issueNumber(me.did, '+66 80 000 0000', 'TH', true);
+    const ru = w.issueNumber(me.did, '+7 913 000 0000', 'RU');
+    expect(me.documents.add([num, forged, ru])).toBe(3);
+    const got = notice(n => n.kind === 'sim');
+    const { id: a } = await connect('TH-UNL-300', 'TH-PKT', 'PKT-KARON', { number: num.document.id, autopay: false });
+    await got;
+    expect(me.documents.fields(simOf(me, a)!.document.id).number).toBe('+66 81 234 5678');
+    expect(andaman.deal(a)!.number).toBe('+66 81 234 5678');
+    // переход: договор с другим оператором и тот же номер; прежний договор ещё идёт, а прежнего оператора не спрашивают
+    const got2 = notice(n => n.kind === 'sim');
+    const { id: b } = await connect('TH-WAVE', 'TH-PKT', 'PKT-KARON', { number: num.document.id, autopay: false });
+    await got2;
+    expect(me.documents.fields(simOf(me, b)!.document.id).number).toBe('+66 81 234 5678');
+    expect(wave.deal(b)!.number).toBe('+66 81 234 5678');
+    await expect(connect('TH-WAVE', 'TH-PKT', 'PKT-KARON', { number: forged.document.id, autopay: false })).rejects.toThrow('реестром нумерации');
+    await expect(connect('TH-WAVE', 'TH-PKT', 'PKT-KARON', { number: ru.document.id, autopay: false })).rejects.toThrow('другой страны');
+  });
+
+  test('интернет на дом: первый период — оператору только после акта мастера и встречи абонента под этот акт', async () => {
+    const dep = when(fiber.node.party!, e => e.kind === 'deposit' && e.change.role === 'operator');
+    const { id } = await connect('TH-HOME-1G', 'TH-PKT', 'PKT-RAWAI-H7', { autopay: false });
+    await dep;
+    expect(fiber.deal(id)!.act).toBeUndefined();
+    expect(simOf(me, id)).toBeNull();
+    const act = fiber.connectAct(id, { photos: ['sha256:' + 'ab'.repeat(32), 'sha256:' + 'cd'.repeat(32)] });
+    expect((await fetchAct(me, id)).pending).toEqual(act);
+    // акт на другой адрес устройство абонента не подтвердит
+    const [, phone0] = proximityPair();
+    await expect(signConnect(me, id, { ...act, area: 'PKT-PATONG' }, phone0)).rejects.toThrow('этого адреса');
+    const on = notice(n => n.agreement === id && n.kind === 'activated');
+    const released = Promise.race([when(fiber.node.party!, e => e.escrow === id && e.kind === 'released'), sleep(60_000).then(() => null)]);
+    const [door, phone] = proximityPair();
+    const [r, t] = await Promise.all([fiber.connect(id, act, door), signConnect(me, id, act, phone)]);
+    expect(t).not.toBeNull();
+    expect(r.ok).toBe(true);
+    await on;
+    expect(fiber.deal(id)!.act).toEqual(act);
+    expect(await released).not.toBeNull();
   });
 });
