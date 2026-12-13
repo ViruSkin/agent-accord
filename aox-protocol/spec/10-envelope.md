@@ -153,6 +153,7 @@
 | `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
 | `audit.tagkey` → `audit.tagkey` | 11 | Ключ меток аудита для участника, запечатан ему (spec 11 §Метки) |
 | `storage.put` → `storage.upload`; `storage.mirror` → `storage.mirroring` | 13 | Загрузка файла; зеркало журнала |
+| `storage.release` → `storage.released` | 13 | Владелец досрочно кончает своё хранение файла |
 | `storage.log.get` → `storage.log.records`; `storage.log.subscribe` → `storage.log.push` (подписка) | 13 | Журнал автора из зеркала |
 | `storage.sealed` → `storage.sealed.stored` | 13 | Запечатанные копии закрытых записей для адресатов |
 | `storage.remove` → `storage.removed` | 13 | Ордер суда на удаление файлов и записей зеркала (кто угодно) |
