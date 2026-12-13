@@ -5,7 +5,7 @@ import {
   createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
   requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
@@ -330,6 +330,9 @@ export class Agent {
    */
   async useStorage(storage: Did, url: string, publicUrl: string): Promise<StorageReceipt> {
     const r = await askMirror(new HttpChannel(url), this.keys, storage, publicUrl);
+    // продлевать до срока, пока агент работает (разовый триггер, не опрос)
+    this.mirrorKeepers.get(storage)?.stop();
+    this.mirrorKeepers.set(storage, keepMirror(new HttpChannel(url), this.keys, storage, publicUrl, r));
     const known = mirrorsOf(await this.log.list());
     if (!known.some(m => m.did === storage && m.url === url)) await this.log.append({ type: RT_STORAGE, body: { mirrors: [...known.filter(m => m.did !== storage), { did: storage, url }] } as unknown as Json });
     await this.syncClosed(storage, new HttpChannel(url));
@@ -352,7 +355,8 @@ export class Agent {
     return fetchLogAny(this.keys, author, { ...(where.url ? { author: new HttpChannel(where.url) } : {}), mirrors: (where.mirrors ?? []).map(m => ({ did: m.did, channel: new HttpChannel(m.url) })) });
   }
   /** Закрыть все подписки агента: сеть, свой список узлов. */
-  close() { this.disconnectChain(); this.own?.stop(); this.closedSync?.stop(); this.closedSync = null; }
+  private mirrorKeepers = new Map<Did, { stop(): void }>();
+  close() { this.disconnectChain(); this.own?.stop(); this.closedSync?.stop(); this.closedSync = null; for (const k of this.mirrorKeepers.values()) k.stop(); this.mirrorKeepers.clear(); }
 
   // ---------- отзывы и репутация ----------
 
