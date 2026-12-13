@@ -736,12 +736,15 @@ describe('8б. отмена и возврат', () => {
   test('доставка: отмена до передачи — деньги назад сразу, а не по сроку; «передал» после отмены сеть не принимает', async () => {
     await quiet();
     const b0 = w.bal(me());
-    const r = await doBuy(q('text-hose'), 1);
+    // срок передачи — десять минут (правило у магазина и покупателя общее): если сделка закрылась в пределах теста, то по
+    // отмене, а не по сроку — без замера времени
+    policy.handover_ms = 600_000;
+    const r = await doBuy(q('text-hose'), 1).finally(() => { policy.handover_ms = 8_000; });
     const id = r.agreementId as HashId;
-    const at = Date.now(), closed = closedEv(me(), id);
+    const closed = closedEv(me(), id);
+    expect(me().deal(id)!.closed).toBe(false);
     expect((await cancelOrder(w.agent, id)).ok).toBe(true);
     await closed;
-    expect(Date.now() - at).toBeLessThan(policy.handover_ms);
     await balanceIs(me(), b0);
     expect((await w.shop.node.fact(id, 'handed_over')).ok).toBe(false);
   }, 60_000);
