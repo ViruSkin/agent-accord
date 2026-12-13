@@ -43,7 +43,7 @@ async function fakeIndexer(records: SignedRecord[], mode: 'honest' | 'hide' | 'j
         if (mode !== 'junk' && q.near && (d === null || d > q.near.radius_m)) return [];
         return [{ id: recordId(r), author: r.author, variants: m.variants, distance_m: d, key: hitSortKey(schema, q, r, m.variants, d) }];
       }).sort((x, y) => compareHits(q, x, y));
-      const response = signSearchResponse(k, { query_hash: queryHash(q), at: new Date().toISOString(), total: items.length, offset: 0, items, next_offset: null, authors: {} });
+      const response = signSearchResponse(k, { query_hash: queryHash(q), at: new Date().toISOString(), total: items.length, items, more: false, authors: {} });
       return replyTo(k, e, { type: MT_INDEXER_RESULTS, body: { response, records: recsBy(sid) } as unknown as Json });
     },
   }) });

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
   requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
-  type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, pageOrderErrors, hitSortKey, compareHits, type SortValue,
+  type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
@@ -631,18 +631,23 @@ export class Agent {
     return { indexer, query, total: v.response.total, hits: v.hits.map(h => ({ ...h, indexer, schema })), errors: [], response: v.response, ...(v.forks.length ? { forks: v.forks } : {}) };
   }
 
-  /** Все страницы выдачи; страницы проверяются на стык: каждая следующая — ровно с конца прежней и строго после неё. */
+  /**
+   * Все страницы выдачи по курсору (spec 03 §Порядок выдачи): следующая запрашивается строго после последней строки
+   * прежней, курсор входит в подписанный запрос. Каждый стык проверяется; подписанный ответ каждой страницы сохраняется
+   * как доказательство — строку, выброшенную на стыке, можно доказать.
+   */
   async searchAllPages(indexer: Did, query: SearchQuery, schema: IndexerSchema, maxPages = 20): Promise<SearchOutcome> {
     const out: SearchOutcome = { indexer, query, total: 0, hits: [], errors: [] };
-    let offset = query.offset ?? 0;
-    for (let i = 0; i < maxPages; i++) {
-      const page = await this.search(indexer, { ...query, offset }, schema);
-      if (out.response && page.response) page.errors.push(...pageOrderErrors(query, out.response, page.response));
+    let q: SearchQuery | null = query, prevQ: SearchQuery | null = null;
+    for (let i = 0; i < maxPages && q; i++) {
+      const page = await this.search(indexer, q, schema);
+      if (prevQ && out.response && page.response) page.errors.push(...seamErrors(prevQ, out.response, q, page.response));
       if (page.response) out.response = page.response;
       out.total = page.total; out.hits.push(...page.hits); out.errors.push(...page.errors);
       if (page.forks?.length) out.forks = [...(out.forks ?? []), ...page.forks.filter(f => !out.forks?.some(x => x.author === f.author))];
-      if (page.errors.length || out.hits.length >= page.total || page.hits.length === 0) break;
-      offset += page.hits.length;
+      if (page.errors.length || !page.response) break;
+      prevQ = q;
+      q = nextPageQuery(q, page.response);
     }
     return out;
   }
