@@ -58,7 +58,7 @@ export async function hireStorage(agent: Agent, st: Peer, bytes: Uint8Array, o: 
     if (!p) return;
     done.add(k);
     const beacon = await beaconAt(o.chain.url, Date.parse(p.check), { chain: o.chain.chain, validators: o.validators });
-    const errs = beacon ? possessionErrors(p, { storage: st.did, blob: blob as HashId, root: receipt.root!, size: bytes.length, check: checks[k]!.toISOString(), beacon }) : ['маяка срока нет'];
+    const errs = beacon ? possessionErrors(p, { storage: st.did, owner: agent.did, blob: blob as HashId, root: receipt.root!, size: bytes.length, check: checks[k]!.toISOString(), beacon }) : ['маяка срока нет'];
     if (errs.length) { o.onViolation?.(k, errs.join('; ')); return; }
     const r = await agent.deals.fact(res.id, ev('accepted', k), {}, 'owner');
     if (r.ok) o.onAccepted?.(k); else o.onViolation?.(k, `не принято сетью: ${r.error}`);
