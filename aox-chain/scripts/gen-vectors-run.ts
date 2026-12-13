@@ -1,9 +1,10 @@
 // Эталонные примеры сети Accord (spec 12), часть 2: живая сеть из четырёх узлов в одном процессе.
-// Закрытые кошельки и доказательства, анонимный отправитель, закрытое эскроу со спором, копии для аудита, документы,
-// двойной голос валидатора. Пишет aox-protocol/test-vectors/v0/chain-run.json. Запуск: bun run gen-vectors:run
+// Закрытые кошельки и доказательства, анонимный отправитель, закрытое эскроу со спором, билет скрытого отзыва, копии для
+// аудита, документы, правопреемник эмитента, смена ключей, двойной голос валидатора. Пишет aox-protocol/test-vectors/v0/chain-run.json. Запуск: bun run gen-vectors:run
 // Доказательства случайны: перезапуск даёт другой файл с теми же проверками. Выпущенный файл не перегенерируют.
 import { rmSync, readFileSync } from 'node:fs';
-import { keyPairFromSeed, fromHex, toHex, hashId, signFact, rotateKeys, derivedNextSecret, type KeyPair, type Json, type HashId } from 'aox-core';
+import { keyPairFromSeed, fromHex, toHex, hashId, signFact, rotateKeys, derivedNextSecret, signQuote, dealKeyBinding, type KeyPair, type Json, type HashId } from 'aox-core';
+import { newTicketSecret } from '../src/review-hidden.ts';
 import { ChainNode, ChainClient, Wallet, DEFAULT_PARAMS, genesisState, verifyBlock, blockId, txId, stateLeaves, leafHash, keyPath, stateProof, signVote,
   commitAmount, shutdownZk, txProofOk, needsProof, type Genesis, type Peer, type PlanPublic, type LineOpening, type Block, type State } from '../src/index.ts';
 import { issueCredential, auditTagKey } from 'aox-core';
@@ -16,9 +17,9 @@ const K = (n: number) => keyPairFromSeed(seed(n));
 const row = (name: string, n: number, k: KeyPair) => ({ name, seed_hex: toHex(seed(n)), did: k.did });
 const YEAR = 365 * 86_400_000, T0 = Date.now();
 const names = ['accreditor', 'ledger', 'validator_1', 'validator_2', 'validator_3', 'validator_4', 'issuer', 'verifier', 'alice', 'bob', 'stranger',
-  'auditor_1', 'auditor_2', 'auditor_3', 'buyer_key', 'seller_key', 'arbiter_key', 'issuer_2'];
+  'auditor_1', 'auditor_2', 'auditor_3', 'buyer_key', 'seller_key', 'arbiter_key', 'issuer_2', 'seller'];
 const ks = names.map((_, i) => K(0xe0 + i));
-const [accreditor, ledger, v1, v2, v3, v4, issuer, verifier, alice, bob, stranger, au1, au2, au3, kb, kSel, ka, issuer2] = ks as KeyPair[];
+const [accreditor, ledger, v1, v2, v3, v4, issuer, verifier, alice, bob, stranger, au1, au2, au3, kb, kSel, ka, issuer2, seller] = ks as KeyPair[];
 const g: Genesis = { v: 0, chain: 'accord-vectors-run', ledger: ledger!.did, time: T0, accreditors: [accreditor!.did],
   accreditations: [...[v1, v2, v3, v4].map(k => ({ subject: k!.did, roles: ['validator'], until: T0 + YEAR })),
     { subject: issuer!.did, roles: ['issuer'], until: T0 + YEAR }, { subject: verifier!.did, roles: ['verifier'], until: T0 + YEAR }],
@@ -82,11 +83,24 @@ await step('выплата продавцу по решению, остаток 
 await step('арбитру — из залога продавца', R.w.claimLine(ka!, { opening: (ds.openings as LineOpening[])[0]!, line: 1, mode: 0 }));
 await step('залог покупателя возвращается', A.w.claimLine(kb!, { opening: (db.openings as LineOpening[])[0]!, line: 2, mode: 1 }));
 
+// билет скрытого отзыва (ADR 0064): сделка закрыта, покупатель вносит лист в дерево продавца; продавец связан со своим
+// ключом сделки привязкой из котировки (deal_key_proof) — кто покупатель, сеть не знает
+const sq = signQuote(seller!, { to: alice!.did, profile: 'vectors/v0', request: {}, terms: { deal_key: kSel!.did }, ttlMs: 3_600_000 });
+const ticket = newTicketSecret();
+await step('билет скрытого отзыва о продавце', cb.send('review.ticket', { escrow: id, role: 'buyer', subject_role: 'seller', subject: seller!.did, link: dealKeyBinding(sq) as unknown as Json, secret_hash: ticket.secret_hash }));
+const again = await cb.send('review.ticket', { escrow: id, role: 'buyer', subject_role: 'seller', subject: seller!.did, link: dealKeyBinding(sq) as unknown as Json, secret_hash: newTicketSecret().secret_hash });
+if (again.ok) throw new Error('второй билет принят'); story.push('второй билет той же роли — отказ (conflict)');
+
 // документы: выдача, передача, погашение
 const tag = hashId({ doc: 'vectors-run' }), use = hashId({ use: 'vectors-run' });
 await step('документ зарегистрирован при выдаче', I.c.send('document.register', { tag, holder: alice!.did, transfers: 1 }));
 await step('документ передан Бобу', A.c.send('document.transfer', { tag, issuer: issuer!.did, to: bob!.did }));
 await step('документ погашен', B.c.send('document.use', { tag: use }));
+// правопреемник эмитента (ADR 0068): аккредитор передаёт часть обязательств, правопреемник принимает в пределах резерва
+await step('резерв второго эмитента', V.send('reserve.attest', { issuer: issuer2!.did, currency: 'THB', amount: 1_000_000, until: T0 + YEAR }));
+const succ = await step('аккредитор назначил правопреемника эмитента', Acc.send('issuer.succession', { issuer: issuer!.did, successor: issuer2!.did, currency: 'THB', amount: 500_00 }));
+const I2 = await connect(issuer2!, 1);
+await step('правопреемник принял обязательства', I2.send('issuer.assume', { id: (succ as unknown as { id: string }).id }));
 await step('выдавший отозвал документ по метке статуса', I.c.send('document.revoke', { tag: hashId({ status: 'vectors-run' }) }));
 
 await step('верификатор отозвал паспорт', V.send('passport.revoke', { id: passport(stranger!.did, 'person').credential.id }));
@@ -124,7 +138,7 @@ const kinds = [...new Set(leaves.map(l => String((l.k as unknown[])[0])))].sort(
 const sample = kinds.map(kd => leaves.find(l => String((l.k as unknown[])[0]) === kd)!).map(l => ({ ...l, path_hex: toHex(keyPath(l.k)), hash_hex: toHex(leafHash(l)) }));
 const pick = (kd: string) => leaves.find(l => String((l.k as unknown[])[0]) === kd)!.k as unknown[];
 await Bun.write(out, JSON.stringify({
-  description: 'AOX: сеть Accord, живая сеть из 4 узлов — закрытые кошельки, анонимный отправитель, закрытое эскроу со спором, копии для аудита, документы, двойной голос. См. spec/12-network.md',
+  description: 'AOX: сеть Accord, живая сеть из 4 узлов — закрытые кошельки, анонимный отправитель, закрытое эскроу со спором, билет скрытого отзыва, копии для аудита, документы, правопреемник эмитента, смена ключей, двойной голос. См. spec/12-network.md',
   keys: names.map((n, i) => row(n, 0xe0 + i, ks[i]!)),
   genesis: g,
   story,
@@ -137,7 +151,7 @@ await Bun.write(out, JSON.stringify({
     leaf_count: leaves.length,
     kinds,
     leaves: sample,
-    proofs: [...['pescrow', 'nullifier', 'member', 'equivocation', 'audit_copy', 'holding', 'use', 'doc_revoked', 'key_rotation', 'redemption', 'stake', 'pool'].filter(k => kinds.includes(k)).map(k => ({ name: k, proof: stateProof(s, pick(k) as never) })),
+    proofs: [...['pescrow', 'nullifier', 'member', 'equivocation', 'audit_copy', 'holding', 'use', 'doc_revoked', 'key_rotation', 'succession', 'ticket_tree', 'ticket', 'ticket_root', 'ticketed', 'redemption', 'stake', 'pool'].filter(k => kinds.includes(k)).map(k => ({ name: k, proof: stateProof(s, pick(k) as never) })),
       { name: 'нет такой метки траты (отсутствие)', proof: stateProof(s, ['nullifier', '0x' + '0'.repeat(63) + '1'] as never) }],
   },
 }, null, 1) + '\n');
