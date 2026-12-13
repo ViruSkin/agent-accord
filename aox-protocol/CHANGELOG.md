@@ -1,6 +1,7 @@
 # Изменения спецификации
 
 ## [Unreleased]
+- 14: привязка к A2A — расширение `https://github.com/google-agentic-commerce/ap2/v1` (точное сравнение URI, заголовок `A2A-Extensions`), мандаты частями `data` `ap2.mandates.CheckoutMandateSdJwt` и `ap2.mandates.PaymentMandateSdJwt`, квитанции артефактами `ap2.CheckoutReceipt`, `ap2.PaymentReceipt`; оплата — по `nonce` закрытого мандата (ADR 0074). Открытые вопросы: привязка AP2 закрыта, у постквантового OPRF — кандидаты.
 - Эталон `chain-run.json`: билет скрытого отзыва (и отказ второму), правопреемник эмитента (`issuer.succession`, `issuer.assume`); листья `succession`, `ticket`, `ticket_tree`, `ticket_root`, `ticketed` с доказательствами; 36 блоков, 135 листьев.
 - 13: срок зеркала журнала — `until` в `storage.mirror`, разовый триггер в `until`: копия стирается, подписчикам — `storage.log.closed { author, reason }`, дальше `not_found`; продление повторной просьбой до конца срока; 10: каталог (ADR 0073).
 - 13: отказ владельца от хранения — `storage.release { blob }` → `storage.released` (квитанция `released: true`, `until` = `at`), подписанный запрос — доказательство в споре; проверка доказательства хранения сверяет `owner`; 10: строка в каталоге (ADR 0072).
