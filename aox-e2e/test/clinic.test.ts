@@ -158,7 +158,7 @@ describe('приём в клинике', () => {
       const run = async (n: string, a: Record<string, unknown>) => { const r = await tools.find(t => t.name === n)!.run(a); out.push(JSON.stringify(r)); return r as Record<string, any>; };
       let seq = gw.lastSeq();
       const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; out.push(JSON.stringify(e)); if (pred(e)) return e as any; } };
-      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); expect(d.kind).toBe('action.done'); return d.data.result; };
+      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); if (d.kind !== 'action.done') throw new Error(`действие не выполнено: ${JSON.stringify(d.data)}`); return d.data.result; };
       const page = async () => (await (await fetch(srv.confirmUrl)).text());
 
       // полис от страховой — ИИ забирает документы, видит только список

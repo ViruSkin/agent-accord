@@ -268,7 +268,7 @@ describe('6. ИИ через шлюз', () => {
       expect(book.status).toBe('ждёт подтверждения человека');
       await gw.decide(book.confirmation, true);                    // человек на своей странице
       const done = await next(e => e.kind === 'action.done' || e.kind === 'action.failed');
-      expect(done.kind).toBe('action.done');
+      if (done.kind !== 'action.done') throw new Error(`действие не выполнено: ${JSON.stringify(done.data)}`);
       const id = done.data.result.agreement as HashId;
       await when(comfort.node.party!, e => e.escrow === id && e.kind === 'deposit');
       await comfort.arrived(id);

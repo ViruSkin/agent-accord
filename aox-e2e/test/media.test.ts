@@ -110,7 +110,7 @@ describe('цифровые подписки', () => {
       const run = async (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
       let seq = gw.lastSeq();
       const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; if (pred(e)) return e as any; } };
-      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); expect(d.kind).toBe('action.done'); return d.data.result; };
+      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); if (d.kind !== 'action.done') throw new Error(`действие не выполнено: ${JSON.stringify(d.data)}`); return d.data.result; };
       const find = async (type: string, f: { path: string; op: 'eq'; value: string }) => book.put((await gw.agent.searchEverywhere({ schema: 'media', type, filters: [f] })).hits[0]!);
       const video = await find('media.service', { path: 'kind', op: 'eq', value: 'video' });
       const sub = await run('media_subscribe', { hit: video, plan: 'base' });

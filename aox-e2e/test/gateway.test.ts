@@ -93,7 +93,7 @@ describe('ИИ-агент через MCP', () => {
     await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
 
     const done = await waitFor(e => e.kind === 'action.done' || e.kind === 'action.failed');
-    expect(done.kind).toBe('action.done');
+    if (done.kind !== 'action.done') throw new Error(`действие не выполнено: ${JSON.stringify(done.data)}`);
     const id = done.data.result.agreementId;
     expect(done.data.result.escrow.height).toBeGreaterThan(0);        // оплата заблокирована в сети
 
