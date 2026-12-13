@@ -10,7 +10,7 @@ import {
   requestMeeting, answerMeeting, requestEntry, answerEntry, proximityPair,
   draftDocument, signDocument, documentDigest, useTag, holdingTag, signHolderProof, holderProofErrors,
   signRecord, recordId, schemaId, schemaErrors, validateBySchema, queryErrors, matchRecord, hitDistance, hitSortKey, compareHits,
-  signSearchResponse, queryHash, verifySearchResults, pageOrderErrors, omissionProof,
+  signSearchResponse, queryHash, verifySearchResults, nextPageQuery, seamErrors, omissionProof,
   tariffErrors, tariffFee, arbiterQuoteFee, pickArbiter, percentFee, withinCap,
   splitSecret, combineShares, sealForAudit, signWarrant,
   signChainClosure, computeReputation, RT_REVIEW, REVIEW_AUTHOR_DOMAIN,
@@ -264,14 +264,16 @@ const agreementId = offerId(offer);
     return [{ id: recordId(r), author: r.author, variants: m.variants, distance_m: d, key: hitSortKey(schema, qq, r, m.variants, d) }]; }).sort((x, y) => compareHits(qq, x, y));
   const qs = queries.red_cheap_first;
   const rows = rowsOf(qs);
-  const resp = (items: typeof rows, offset = 0, next: number | null = null, qq = qs) => signSearchResponse(ix, { query_hash: queryHash(qq), at: iso(T0 + 60_000), total: rows.length, offset, next_offset: next, items, authors: {} });
+  const resp = (items: typeof rows, more = false, qq = qs) => signSearchResponse(ix, { query_hash: queryHash(qq), at: iso(T0 + 60_000), total: rows.length, more, items, authors: {} });
   const recs = [...tools, pointA, pointB];
   const vr = (r: unknown, qq = qs) => verifySearchResults({ response: r, records: recs }, { indexer: ix.did, query: qq, schema }).ok;
   const honest = resp(rows), swapped = resp([rows[1]!, rows[0]!, ...rows.slice(2)]), lifted = resp([{ ...rows[rows.length - 1]!, key: [1] }, ...rows.slice(0, -1)]);
-  const q2 = { ...qs, offset: 2, limit: 2 }, q1 = { ...qs, limit: 2 };
-  const p1 = signSearchResponse(ix, { query_hash: queryHash(q1), at: iso(T0 + 60_000), total: rows.length, offset: 0, next_offset: 2, items: rows.slice(0, 2), authors: {} });
-  const p2 = signSearchResponse(ix, { query_hash: queryHash(q2), at: iso(T0 + 60_000), total: rows.length, offset: 2, next_offset: null, items: rows.slice(2), authors: {} });
-  const p2bad = signSearchResponse(ix, { query_hash: queryHash(q2), at: iso(T0 + 60_000), total: rows.length, offset: 2, next_offset: null, items: [rows[0]!], authors: {} });
+  const q1 = { ...qs, limit: 2 };
+  const p1 = resp(rows.slice(0, 2), true, q1);
+  const q2 = nextPageQuery(q1, p1)!;
+  const p2 = resp(rows.slice(2), false, q2);
+  const p2bad = resp([rows[0]!], false, q2);
+  const q2forged = { ...q2, after: { ...q2.after!, id: rows[0]!.id } };
   const hidden = resp([rows[0]!, rows[2]!]);
   const missing = tools.find(r => recordId(r) === rows[1]!.id)!;
   const proof = omissionProof({ schema, query: qs }, hidden, { record: missing, context: ctx[missing.author]! });
@@ -303,8 +305,9 @@ const agreementId = offerId(offer);
       { name: 'подделан ключ порядка', query: qs, response: lifted, expected_ok: vr(lifted) },
     ],
     pages: [
-      { name: 'страницы подряд', query: q1, prev: p1, next: p2, expected_ok: pageOrderErrors(q1, p1, p2).length === 0 },
-      { name: 'вторая страница не после первой', query: q1, prev: p1, next: p2bad, expected_ok: pageOrderErrors(q1, p1, p2bad).length === 0 },
+      { name: 'страницы по курсору', query: q1, prev: p1, next_query: q2, next: p2, expected_ok: seamErrors(q1, p1, q2, p2).length === 0 },
+      { name: 'вторая страница не после курсора', query: q1, prev: p1, next_query: q2, next: p2bad, expected_ok: seamErrors(q1, p1, q2, p2bad).length === 0 },
+      { name: 'курсор — не последняя строка прежней', query: q1, prev: p1, next_query: q2forged, next: p2, expected_ok: seamErrors(q1, p1, q2forged, p2).length === 0 },
     ],
     omission: { query: qs, response: hidden, candidate: { record: missing, context: ctx[missing.author] }, expected: proof ? { record: proof.record, before: proof.before?.id ?? null, after: proof.after?.id ?? null } : null },
   });

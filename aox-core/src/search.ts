@@ -39,8 +39,24 @@ export interface SearchQuery {
    * иначе только по id. Порядок проверяем: ключ каждой строки агент пересчитывает по подписанной записи сам.
    */
   sort?: SortKey[];
-  offset?: number;
+  /**
+   * Курсор — последняя строка прежней страницы (spec 03 §Порядок выдачи). Страница содержит первые limit совпадений строго
+   * после курсора; без курсора — с начала выдачи. Курсор входит в query_hash подписанного ответа, поэтому строку на стыке
+   * страниц нельзя выбросить незаметно. Других способов листать (offset) нет.
+   */
+  after?: PageCursor;
   limit?: number;
+}
+
+/** Курсор — строка выдачи без автора и расстояния: ключ порядка, id записи и варианты. */
+export type PageCursor = Pick<SearchItem, 'key' | 'id' | 'variants'>;
+export const cursorOf = (it: PageCursor): PageCursor => ({ key: it.key, id: it.id, variants: it.variants });
+
+export function isCursor(x: unknown): x is PageCursor {
+  if (!isObj(x)) return false;
+  return Object.keys(x).every(k => ['key', 'id', 'variants'].includes(k)) && typeof x.id === 'string' && HASH_ID_RE.test(x.id)
+    && Array.isArray(x.variants) && x.variants.every(v => Number.isSafeInteger(v) && (v as number) >= 0)
+    && Array.isArray(x.key) && x.key.length <= SORT_KEYS_MAX && x.key.every(v => v === null || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)));
 }
 
 /** Ключ порядка: расстояние (по возрастанию) или поле записи с filter. Для денег — валюта: суммы в другой валюте идут в конец. */
@@ -90,7 +106,7 @@ export function resolvePath(schema: SchemaBody, type: string, path: string): Res
 export function queryErrors(schema: SchemaBody, q: unknown): string[] {
   const e: string[] = [];
   if (!isObj(q)) return ['запрос — объект'];
-  const allowed = ['v', 'schema', 'type', 'filters', 'text', 'near', 'group', 'sort', 'offset', 'limit'];
+  const allowed = ['v', 'schema', 'type', 'filters', 'text', 'near', 'group', 'sort', 'after', 'limit'];
   for (const k of Object.keys(q)) if (!allowed.includes(k)) e.push(`${k}: лишнее поле`);
   if (q.v !== 0) e.push('v: 0');
   if (typeof q.schema !== 'string' || !HASH_ID_RE.test(q.schema)) e.push('schema: id схемы');
@@ -133,7 +149,10 @@ export function queryErrors(schema: SchemaBody, q: unknown): string[] {
       if (r.spec.type === 'money' && typeof k.currency !== 'string') e.push(`sort[${i}].currency: обязательна для денег`);
     });
   }
-  if (q.offset !== undefined && (!Number.isSafeInteger(q.offset) || (q.offset as number) < 0)) e.push('offset: целое ≥ 0');
+  if (q.after !== undefined) {
+    if (!isCursor(q.after)) e.push('after: { key, id, variants } — последняя строка прежней страницы');
+    else if (q.after.key.length !== effectiveSort(q as unknown as SearchQuery).length) e.push('after.key: по числу ключей порядка');
+  }
   if (q.limit !== undefined && (!Number.isSafeInteger(q.limit) || (q.limit as number) < 1 || (q.limit as number) > SEARCH_LIMIT_MAX)) e.push(`limit: 1..${SEARCH_LIMIT_MAX}`);
   return e;
 }
@@ -298,13 +317,36 @@ export function compareHits(q: SearchQuery, a: Pick<SearchItem, 'key' | 'id' | '
   return a.id < b.id ? -1 : a.id > b.id ? 1 : (a.variants[0] ?? -1) - (b.variants[0] ?? -1);
 }
 
-/** Страницы одной выдачи идут подряд и по порядку: следующая начинается там, где кончилась прежняя, и строго после неё. */
-export function pageOrderErrors(q: SearchQuery, prev: SearchResponse, next: SearchResponse): string[] {
+// ---------- листание (spec: 03 §Порядок выдачи) ----------
+
+const sameRow = (a: PageCursor, b: PageCursor) => JSON.stringify(cursorOf(a)) === JSON.stringify(cursorOf(b));
+/** Запрос без курсора и размера страницы — чтобы сравнить, что страницы из одной выдачи. */
+const baseHash = (q: SearchQuery) => { const { after: _a, limit: _l, ...b } = q; return queryHash(b as SearchQuery); };
+
+/** Запрос следующей страницы: тот же запрос, курсор — последняя строка этой страницы. null — страниц больше нет. */
+export function nextPageQuery(q: SearchQuery, page: SearchResponse): SearchQuery | null {
+  const last = page.items.at(-1);
+  if (!page.more || !last) return null;
+  return { ...q, after: cursorOf(last) };
+}
+
+/**
+ * Стык двух страниц одной выдачи: тот же запрос, следующая запрошена с курсором — последней строкой прежней, каждый ответ
+ * подписан на свой запрос (query_hash), у прежней есть продолжение, первая строка следующей — строго после курсора.
+ */
+export function seamErrors(prevQ: SearchQuery, prev: SearchResponse, nextQ: SearchQuery, next: SearchResponse): string[] {
   const e: string[] = [];
-  if (prev.query_hash === next.query_hash) e.push('у страниц должны быть разные запросы (offset)');
-  if (prev.next_offset !== next.offset) e.push(`следующая страница должна начинаться с ${prev.next_offset}`);
-  const last = prev.items[prev.items.length - 1], first = next.items[0];
-  if (last && first && compareHits(q, last, first) >= 0) e.push('первая строка следующей страницы не после последней строки прежней');
+  if (baseHash(prevQ) !== baseHash(nextQ)) e.push('страницы — от разных запросов');
+  if (prev.query_hash !== queryHash(prevQ)) e.push('прежняя страница — не на свой запрос');
+  if (next.query_hash !== queryHash(nextQ)) e.push('следующая страница — не на запрос с курсором');
+  if (!prev.more) e.push('у прежней страницы нет продолжения');
+  const last = prev.items.at(-1);
+  if (!nextQ.after) e.push('следующая страница запрошена без курсора (after)');
+  else {
+    if (!last || !sameRow(nextQ.after, last)) e.push('курсор — не последняя строка прежней страницы');
+    const first = next.items[0];
+    if (first && compareHits(nextQ, nextQ.after, first) >= 0) e.push('первая строка следующей страницы не после курсора');
+  }
   return e;
 }
 
@@ -313,16 +355,17 @@ export interface UnsignedSearchResponse {
   indexer: Did;
   query_hash: HashId;
   at: string;
+  /** Всего совпадений с запросом (без учёта курсора). */
   total: number;
-  offset: number;
   items: SearchItem[];
-  next_offset: number | null;
+  /** После последней строки есть ещё совпадения: следующую страницу брать по курсору (nextPageQuery). */
+  more: boolean;
   /** Что индексатор знает об авторах (раскрытые при регистрации утверждения паспорта). */
   authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null; mirrors?: { did: Did; url: string }[] }>;
 }
 export interface SearchResponse extends UnsignedSearchResponse { sig: string }
 
-const RESP_FIELDS = ['v', 'indexer', 'query_hash', 'at', 'total', 'offset', 'items', 'next_offset', 'authors'] as const;
+const RESP_FIELDS = ['v', 'indexer', 'query_hash', 'at', 'total', 'items', 'more', 'authors'] as const;
 
 export function searchSigningBytes(r: UnsignedSearchResponse): Uint8Array {
   const u: Record<string, unknown> = {};
@@ -400,7 +443,8 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
     if (!Array.isArray(it.key) || JSON.stringify(it.key) !== JSON.stringify(hitSortKey(expected.schema, expected.query, rec, it.variants, d))) { errors.push(`${it.id}: ключ порядка не сходится с записью`); continue; }
     hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null, mirrors: r.authors[rec.author]?.mirrors ?? [] });
   }
-  if (r.offset !== (expected.query.offset ?? 0)) errors.push('offset ответа — не из запроса');
+  if (typeof r.more !== 'boolean') errors.push('more: true | false');
+  if (expected.query.after && r.items[0] && compareHits(expected.query, expected.query.after, r.items[0]) >= 0) errors.push('первая строка не после курсора');
   for (let i = 1; i < r.items.length; i++) if (compareHits(expected.query, r.items[i - 1]!, r.items[i]!) >= 0) { errors.push(`строки ${i - 1} и ${i} не по порядку запроса`); break; }
   // доказательства развилки проверяются сами по себе; не доказательство — ошибка ответа
   const forks: ForkProof[] = [];
@@ -409,10 +453,10 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
 }
 
 /**
- * Доказательство пропуска (spec: 03 §Порядок выдачи). Запись подходит под запрос и по порядку попадает внутрь страницы
- * (между её первой и последней строкой; у первой страницы — до последней, у последней — после первой), но её на
- * странице нет. Возвращает строки, между которыми она должна стоять, или null. Вместе с квитанцией индексатора о приёме
- * записи до `at` ответа — подписанное доказательство, что индексатор скрыл её.
+ * Доказательство пропуска (spec: 03 §Порядок выдачи). Запись подходит под запрос, стоит строго после курсора запроса (без
+ * курсора — где угодно с начала) и, если у страницы есть продолжение, до её последней строки, но на странице её нет.
+ * Курсор входит в подписанный запрос, поэтому покрыт и стык страниц. Возвращает строки, между которыми она должна стоять,
+ * или null. Вместе с квитанцией индексатора о приёме записи до `at` ответа — подписанное доказательство скрытия.
  */
 export function omissionProof(expected: { schema: SchemaBody; query: SearchQuery }, response: SearchResponse, candidate: { record: SignedRecord; context: SignedRecord[] }):
   { record: RecordId; variants: number[]; key: SortValue[]; before: SearchItem | null; after: SearchItem | null } | null {
@@ -427,10 +471,10 @@ export function omissionProof(expected: { schema: SchemaBody; query: SearchQuery
   for (const variants of rows) {
     const c = { id, variants, key: hitSortKey(expected.schema, q, rec, variants, d) };
     if (items.some(x => x.id === id && JSON.stringify(x.variants) === JSON.stringify(variants))) continue;
-    const first = items[0], last = items[items.length - 1];
-    const afterFirst = response.offset === 0 || (first !== undefined && compareHits(q, first, c) < 0);
-    const beforeLast = response.next_offset === null || (last !== undefined && compareHits(q, c, last) < 0);
-    if (!afterFirst || !beforeLast) continue;
+    const last = items[items.length - 1];
+    const afterCursor = !q.after || compareHits(q, q.after, c) < 0;
+    const beforeLast = !response.more || (last !== undefined && compareHits(q, c, last) < 0);
+    if (!afterCursor || !beforeLast) continue;
     const pos = items.findIndex(x => compareHits(q, c, x) < 0);
     return { record: id, variants, key: c.key, before: pos > 0 ? items[pos - 1]! : pos === -1 ? last ?? null : null, after: pos === -1 ? null : items[pos]! };
   }

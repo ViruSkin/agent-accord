@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair, signRecord, recordId, queryErrors, matchRecord, distanceM, authorDistance, signSearchResponse, queryHash,
-  verifySearchResults, hitSortKey, hitDistance, compareHits, omissionProof, pageOrderErrors, type SchemaBody, type SearchQuery, type SignedRecord } from '../src/index.ts';
+  verifySearchResults, hitSortKey, hitDistance, compareHits, omissionProof, nextPageQuery, seamErrors, type SchemaBody, type SearchQuery, type SignedRecord } from '../src/index.ts';
 
 // Выдуманная сфера: прокат инструмента. Язык поиска не должен зависеть от торговли.
 const S = 'sha256:' + '1'.repeat(64) as `sha256:${string}`;
@@ -63,7 +63,7 @@ describe('язык запросов', () => {
 describe('подписанный ответ', () => {
   const query = q({ filters: [{ path: 'options.props.color', op: 'eq', value: 'red' }], near: { lat_e6: 59_931_000, lon_e6: 30_361_000, radius_m: 5000 } });
   const resp = (items: { rec: SignedRecord; variants: number[] }[]) => signSearchResponse(ix, {
-    query_hash: queryHash(query), at: new Date().toISOString(), total: items.length, offset: 0, next_offset: null,
+    query_hash: queryHash(query), at: new Date().toISOString(), total: items.length, more: false,
     items: items.map(x => { const d = hitDistance(schema, query, x.rec, [x.rec, pointA]); return { id: recordId(x.rec), author: x.rec.author, variants: x.variants, distance_m: d, key: hitSortKey(schema, query, x.rec, x.variants, d) }; }), authors: {},
   });
 
@@ -94,8 +94,8 @@ describe('порядок выдачи', () => {
   const query = q({ filters: [{ path: 'kind', op: 'eq', value: 'drill' }], sort: [{ path: 'options.price', currency: 'XTS' }], limit: 2 });
   const row = (r: SignedRecord, qq: SearchQuery = query) => ({ id: recordId(r), author: r.author, variants: [0], distance_m: null, key: hitSortKey(schema, qq, r, [0], null) });
   const honest = (qq: SearchQuery = query) => tools.map(r => row(r, qq)).sort((x, y) => compareHits(qq, x, y));
-  const page = (items: ReturnType<typeof row>[], offset: number, next: number | null, qq: SearchQuery = query) => signSearchResponse(ix, {
-    query_hash: queryHash(qq), at: new Date().toISOString(), total: 4, offset, next_offset: next, items, authors: {} });
+  const page = (items: ReturnType<typeof row>[], more: boolean, qq: SearchQuery = query) => signSearchResponse(ix, {
+    query_hash: queryHash(qq), at: new Date().toISOString(), total: 4, more, items, authors: {} });
 
   test('запрос с sort проверяется по схеме', () => {
     expect(queryErrors(schema, query)).toEqual([]);
@@ -119,12 +119,12 @@ describe('порядок выдачи', () => {
 
   test('честная первая страница проходит; переставленная или с чужим ключом — нет', () => {
     const h = honest();
-    expect(verifySearchResults({ response: page(h.slice(0, 2), 0, 2), records: tools }, { indexer: ix.did, query, schema }).ok).toBe(true);
-    const swapped = verifySearchResults({ response: page([h[1]!, h[0]!], 0, 2), records: tools }, { indexer: ix.did, query, schema });
+    expect(verifySearchResults({ response: page(h.slice(0, 2), true), records: tools }, { indexer: ix.did, query, schema }).ok).toBe(true);
+    const swapped = verifySearchResults({ response: page([h[1]!, h[0]!], true), records: tools }, { indexer: ix.did, query, schema });
     expect(swapped.ok).toBe(false);
     if (!swapped.ok) expect(swapped.errors.join()).toMatch(/не по порядку/);
     // «поднять» дорогой товар наверх, подделав его ключ
-    const lifted = verifySearchResults({ response: page([{ ...h[3]!, key: [1] }, h[0]!], 0, 2), records: tools }, { indexer: ix.did, query, schema });
+    const lifted = verifySearchResults({ response: page([{ ...h[3]!, key: [1] }, h[0]!], true), records: tools }, { indexer: ix.did, query, schema });
     expect(lifted.ok).toBe(false);
     if (!lifted.ok) expect(lifted.errors.join()).toMatch(/ключ порядка/);
   });
@@ -132,7 +132,7 @@ describe('порядок выдачи', () => {
   test('пропуск внутри страницы — подписанное доказательство; страницы — подряд и по порядку', () => {
     const h = honest();
     // на первой странице вместо второго дешёвого — товар за 50 000: дешёвый скрыт
-    const hidden = page([h[0]!, h[2]!], 0, 2);
+    const hidden = page([h[0]!, h[2]!], true);
     const cheap = tools.find(r => recordId(r) === h[1]!.id)!;
     const proof = omissionProof({ schema, query }, hidden, { record: cheap, context: [] });
     expect(proof?.record).toBe(h[1]!.id);
@@ -140,12 +140,32 @@ describe('порядок выдачи', () => {
     expect(proof?.after?.id).toBe(h[2]!.id);
     // честная страница: дорогой товар стоит после неё — это не пропуск
     const dear = tools.find(r => recordId(r) === h[3]!.id)!;
-    expect(omissionProof({ schema, query }, page(h.slice(0, 2), 0, 2), { record: dear, context: [] })).toBeNull();
-    // вторая страница
-    const q2 = { ...query, offset: 2 };
-    const p1 = page(h.slice(0, 2), 0, 2), p2 = page(h.slice(2).map(x => row(tools.find(r => recordId(r) === x.id)!, q2)), 2, null, q2);
-    expect(pageOrderErrors(query, p1, p2)).toEqual([]);
-    const p2bad = page([h[0]!, h[3]!], 2, null, q2);
-    expect(pageOrderErrors(query, p1, p2bad).join()).toMatch(/не после последней/);
+    expect(omissionProof({ schema, query }, page(h.slice(0, 2), true), { record: dear, context: [] })).toBeNull();
+    // вторая страница — по курсору: строго после последней строки первой
+    const p1 = page(h.slice(0, 2), true);
+    const q2 = nextPageQuery(query, p1)!;
+    expect(q2.after?.id).toBe(h[1]!.id);
+    expect(queryErrors(schema, q2)).toEqual([]);
+    const p2 = page(h.slice(2), false, q2);
+    expect(verifySearchResults({ response: p2, records: tools }, { indexer: ix.did, query: q2, schema }).ok).toBe(true);
+    expect(seamErrors(query, p1, q2, p2)).toEqual([]);
+    expect(nextPageQuery(q2, p2)).toBeNull();
+    // вторая страница начинается до курсора — ответ не проходит, стык тоже
+    const p2bad = page([h[0]!, h[3]!], false, q2);
+    expect(verifySearchResults({ response: p2bad, records: tools }, { indexer: ix.did, query: q2, schema }).ok).toBe(false);
+    expect(seamErrors(query, p1, q2, p2bad).join()).toMatch(/не после курсора/);
+    // строка на стыке выброшена: вторая страница без 50 000 — подписанный курсор делает пропуск доказуемым
+    const gap = page([h[3]!], false, q2);
+    const mid = tools.find(r => recordId(r) === h[2]!.id)!;
+    expect(seamErrors(query, p1, q2, gap)).toEqual([]);
+    const pr = omissionProof({ schema, query: q2 }, gap, { record: mid, context: [] });
+    expect(pr?.record).toBe(h[2]!.id);
+    expect(pr?.after?.id).toBe(h[3]!.id);
+    // а строка до курсора — не пропуск этой страницы
+    expect(omissionProof({ schema, query: q2 }, gap, { record: cheap, context: [] })).toBeNull();
+    // курсор не последней строки прежней страницы, курсор-мусор
+    expect(seamErrors(query, p1, { ...q2, after: { ...q2.after!, id: h[0]!.id } }, p2).join()).toMatch(/не последняя строка/);
+    expect(queryErrors(schema, { ...query, after: { id: 'x' } as never }).join()).toMatch(/after/);
+    expect(queryErrors(schema, { ...query, offset: 2 } as never).join()).toMatch(/offset: лишнее/);
   });
 });

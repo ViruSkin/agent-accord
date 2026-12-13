@@ -8,7 +8,7 @@ import {
   keyPairFromSeed, fromHex, toHex, fromB64u, toB64u, utf8, concat, canonicalBytes, verifyBytes, verifyRotation, forgetKeySet, rememberKeySet, didOf,
   verifyAgreement, offerId, offerSigningBytes, verifyFact, factSigningBytes, planErrors, evalCond, payoutAmount, meetingErrors,
   verifyDocument, documentDigest, useTag, holdingTag, holderProofErrors, schemaId, schemaErrors, validateBySchema,
-  queryErrors, matchRecord, hitDistance, hitSortKey, compareHits, verifySearchResults, pageOrderErrors, omissionProof,
+  queryErrors, matchRecord, hitDistance, hitSortKey, compareHits, verifySearchResults, seamErrors, omissionProof,
   tariffErrors, tariffFee, arbiterQuoteFee, pickArbiter, percentFee, withinCap, combineShares, openAuditShare, openAudit, auditSealedErrors,
   verifyWarrant, verifyClosureCert, computeReputation, recordId, verifyChain, type Json,
 } from '../src/index.ts';
@@ -139,7 +139,7 @@ describe('эталонные примеры по разделам', () => {
     const all = [...recs, ...Object.values(v.context).flat()] as never[];
     const uniq = [...new Map(all.map(r => [recordId(r), r])).values()];
     for (const c of v.responses) expect([c.name, verifySearchResults({ response: c.response, records: uniq }, { indexer: v.keys.find((k: { name: string }) => k.name === 'indexer').did, query: c.query, schema: v.schema }).ok]).toEqual([c.name, c.expected_ok]);
-    for (const p of v.pages) expect([p.name, pageOrderErrors(p.query, p.prev, p.next).length === 0]).toEqual([p.name, p.expected_ok]);
+    for (const p of v.pages) expect([p.name, seamErrors(p.query, p.prev, p.next_query, p.next).length === 0]).toEqual([p.name, p.expected_ok]);
     const pr = omissionProof({ schema: v.schema, query: v.omission.query }, v.omission.response, v.omission.candidate);
     expect(pr ? { record: pr.record, before: pr.before?.id ?? null, after: pr.after?.id ?? null } : null).toEqual(v.omission.expected);
   });
