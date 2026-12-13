@@ -1,6 +1,7 @@
 # Изменения спецификации
 
 ## [Unreleased]
+- `telecom/v0`: интернет на дом — акт подключения `telecom.act` и встреча под него (`activated` со встречей в плане), номер в соглашении (`number`) с проверкой реестра нумерации и страны, номер в профиле eSIM; реализация и тесты.
 - Профиль `telecom/v0` (`domains/telecom`): только eSIM; тариф по скорости, объём безлимитный по умолчанию; двусторонний замер `telecom.probe` → `telecom.probe.result`, часы без гарантии (простой или медленный замер) — компенсация; `fair_use` только по записям; для пакетов — записи расхода; акт окончания — факты `closing` и `closing_ok`; допуск `tolerance_bp`, единица гарантии `hour_ms`; реализация и сквозной тест `telecom.usage` цепочкой хешей и подтверждения `telecom.usage.ack` агента, перерасход в пределах лимита `cap`, простои `telecom.outage` и компенсация строкой периода, номер от реестра нумерации (ADR 0075).
 - 14: привязка к A2A — расширение `https://github.com/google-agentic-commerce/ap2/v1` (точное сравнение URI, заголовок `A2A-Extensions`), мандаты частями `data` `ap2.mandates.CheckoutMandateSdJwt` и `ap2.mandates.PaymentMandateSdJwt`, квитанции артефактами `ap2.CheckoutReceipt`, `ap2.PaymentReceipt`; оплата — по `nonce` закрытого мандата (ADR 0074). Открытые вопросы: привязка AP2 закрыта, у постквантового OPRF — кандидаты.
 - Эталон `chain-run.json`: билет скрытого отзыва (и отказ второму), правопреемник эмитента (`issuer.succession`, `issuer.assume`); листья `succession`, `ticket`, `ticket_tree`, `ticket_root`, `ticketed` с доказательствами; 36 блоков, 135 листьев.
