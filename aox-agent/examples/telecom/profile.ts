@@ -5,12 +5,29 @@
 // платежи: агент абонента платит сам разовым триггером, в счёте периода — плата, перерасход и компенсация за часы без
 // гарантии. Одинаков у обеих сторон: копии в aox-node/examples/telecom и aox-agent/examples/telecom.
 import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, fromB64u, signBytes, verifyBytes, concat, utf8,
-  type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type KeyPair, type Credential, type Disclosure } from 'aox-core';
+  verifyDocumentPresentation, type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type KeyPair, type Credential, type Disclosure, type TrustView } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
 export const PROFILE = 'telecom/v0';
 /** Профиль eSIM: документ у абонента, данные активации запечатаны для его устройства. */
 export const SIM_TYPE = 'telecom.sim';
+/** Номер: документ у абонента от реестра нумерации (ведомство agency: numbering). Оператор им не владеет. */
+export const NUMBER_TYPE = 'telecom.number';
+/**
+ * Номер в соглашении: подписан реестром нумерации, владелец — абонент, номер страны оператора. Задержать номер прежний
+ * оператор не может: он им не владеет.
+ */
+export function checkNumber(pres: unknown, o: { subscriber: Did; view: TrustView; country?: string; now?: Date }): { ok: true; number: string; country: string } | { ok: false; errors: string[] } {
+  const v = verifyDocumentPresentation(pres, o.subscriber, o.view, o.now ? { now: o.now } : {});
+  if (!v.ok) return v;
+  if (v.document.type !== NUMBER_TYPE) return { ok: false, errors: ['это не номер'] };
+  if (!v.signers.some(s => s.kind === 'organization' && s.claims.agency === 'numbering')) return { ok: false, errors: ['номер выдан не реестром нумерации'] };
+  if (o.country && v.fields.country !== o.country) return { ok: false, errors: ['номер другой страны'] };
+  return { ok: true, number: String(v.fields.number), country: String(v.fields.country) };
+}
+/** Акт подключения интернета на дом: мастер провёл кабель; подтверждение встречи абонента — под хеш акта. */
+export interface ConnectAct { kind: 'connect'; area: string; photos: string[]; at: string }
+export const actHash = (a: ConnectAct) => hashId(a as unknown as Json);
 /** Выплаты договора: плата первого периода, компенсация абоненту из залога оператора, плата арбитру, перерасход из залога абонента (только с пакетами). */
 export const PAYOUT = { fee: 0, compensation: 1, arbiter: 2, overage: 3 } as const;
 export const MT = {
@@ -45,8 +62,9 @@ export interface TelecomTiming { activate_ms: number; period_ms: number; claim_m
 // ---------- план оплаты ----------
 
 /** План договора. Компенсация и перерасход — из залогов по акту окончания (его подтверждает абонент) или по решению арбитра. */
-export function telecomPlan(t: TelecomTiming, o: { overage: boolean }): PlanPublic {
-  const activated = { fact: 'activated', by: 'operator' };
+export function telecomPlan(t: TelecomTiming, o: { overage: boolean; home?: boolean }): PlanPublic {
+  // интернет на дом: подключение — со встречей абонента по ближнему каналу под акт мастера
+  const activated = o.home ? { cosigned: { fact: 'activated', by: 'operator', with: 'subscriber', near: true } } : { fact: 'activated', by: 'operator' };
   const disputed = { any: [{ fact: 'disputed', by: 'subscriber' }, { fact: 'disputed', by: 'operator' }] };
   const calm = { all: [{ fact: 'closing', by: 'operator' }, { fact: 'closing_ok', by: 'subscriber' }, { after: { fact: 'closing_ok', by: 'subscriber', ms: t.claim_ms } }, { not: disputed }] };
   const ruling = { fact: 'ruling', by: 'arbiter' };

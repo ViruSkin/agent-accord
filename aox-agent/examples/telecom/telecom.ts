@@ -7,11 +7,12 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, subscribeStream, request, createEnvelope,
-  documentDigest, hashId, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription } from 'aox-core';
+  documentDigest, hashId, presentDocument, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription,
+  type MeetingToken, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, drawArbiter, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
-  compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown,
+  compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown, NUMBER_TYPE, actHash, type ConnectAct,
   type TelecomPlan, type OperatorQuoteTerms, type PeriodQuoteTerms, type Money, type UsageRecord, type UsageAck, type Measurement, type Outage,
   type ProbeResult, type Meter, type Bill, type Down } from './profile.ts';
 
@@ -70,7 +71,7 @@ export const contract = (a: Agent, id: HashId): Contract | null => all(a)[id] ??
 const update = (a: Agent, id: HashId, f: (c: Contract) => Contract) => { const x = all(a); if (x[id]) { x[id] = f(x[id]!); saveAll(a, x); } };
 
 /** События человеку: порог, проблема с оплатой, расхождение в счёте или акте. */
-export type TelecomNotice = { agreement: HashId; kind: 'threshold' | 'payment' | 'bill' | 'closing' | 'usage' | 'closed' | 'sim'; detail: string };
+export type TelecomNotice = { agreement: HashId; kind: 'threshold' | 'payment' | 'bill' | 'closing' | 'usage' | 'closed' | 'sim' | 'activated'; detail: string };
 const listeners: ((n: TelecomNotice) => void)[] = [];
 export const onTelecom = (fn: (n: TelecomNotice) => void) => { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; };
 const tell = (n: TelecomNotice) => { for (const fn of [...listeners]) fn(n); };
@@ -83,7 +84,7 @@ export const deviceCounted = (id: HashId, period: number, meter: Meter, total: n
  * Договор: паспорт с полями по закону — только оператору; ключ устройства; лимит перерасхода — решение человека;
  * первый период — в эскроу. autopay — согласие «платить каждый период по счёту, пересчитанному агентом».
  */
-export async function signPlan(agent: Agent, c: CheckedPlan, o: { chain: ChainRef; autopay: boolean; cap?: number }): Promise<HashId> {
+export async function signPlan(agent: Agent, c: CheckedPlan, o: { chain: ChainRef; autopay: boolean; cap?: number; number?: string }): Promise<HashId> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const cred = agent.credentialState();
   if (!cred?.credential || !cred.disclosures) throw new Error('у абонента нет паспорта');
@@ -95,9 +96,11 @@ export async function signPlan(agent: Agent, c: CheckedPlan, o: { chain: ChainRe
   const terms = {
     plan: c.terms.plan.code, area: c.terms.area, from: c.terms.from, ...(c.terms.periods ? { periods: c.terms.periods } : {}), operator_url: c.url,
     device: agent.did, cap,
+    // номер — свой документ от реестра нумерации: предъявляется новому оператору, прежнего не спрашивают
+    ...(o.number ? { number: (() => { const h = agent.documents.get(o.number!); if (!h || h.document.type !== NUMBER_TYPE) throw new Error('нет такого номера'); return presentDocument(h, ['number', 'country']); })() } : {}),
     subscriber_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, c.terms.requires.fields) } as unknown as Json, [c.operator]),
     arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.fee.currency, plan: telecomPlan(c.terms.timing, { overage: hasAllowances(c.terms.plan) }),
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.fee.currency, plan: telecomPlan(c.terms.timing, { overage: hasAllowances(c.terms.plan), home: c.terms.plan.kind === 'home' }),
       keys: { subscriber: me, operator: c.terms.deal_key, arbiter: at.deal_key }, pay_to: { subscriber: agent.payTo(), operator: c.terms.pay_to, arbiter: at.pay_to } },
   } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, operator: c.operator, arbiter: c.arbiter.did }, terms,
@@ -263,7 +266,8 @@ function watchFacts(agent: Agent) {
     const f = e.change.fact as unknown as { event: string; role: string; data: Record<string, Json> } | null;
     const id = e.escrow as HashId, c = contract(agent, id);
     if (!c || !f || f.role !== 'operator') return;
-    if (f.event === 'activated') void fetchSim(agent, id, String(f.data.about)).catch(err => tell({ agreement: id, kind: 'usage', detail: (err as Error).message }));
+    if (f.event === 'activated' && c.plan.kind === 'mobile') void fetchSim(agent, id, String(f.data.about)).catch(err => tell({ agreement: id, kind: 'usage', detail: (err as Error).message }));
+    if (f.event === 'activated' && c.plan.kind === 'home') tell({ agreement: id, kind: 'activated', detail: String(f.data.about) });
     if (f.event === 'closing') void checkClosing(agent, id, f.data).catch(err => tell({ agreement: id, kind: 'closing', detail: (err as Error).message }));
   });
 }
@@ -297,6 +301,20 @@ async function checkClosing(agent: Agent, id: HashId, data: Record<string, Json>
   const r = await agent.deals.fact(id, 'closing_ok', { about: hashId({ period: k, hours, compensation: wantComp, overage: wantOver } as unknown as Json) });
   if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
   tell({ agreement: id, kind: 'closing', detail: `акт принят: компенсация ${wantComp}, перерасход ${wantOver}` });
+}
+/** Интернет на дом: забрать у оператора акт мастера, который предстоит подтвердить встречей. */
+export async function fetchAct(agent: Agent, id: HashId): Promise<{ pending: ConnectAct | null; act: ConnectAct | null }> {
+  const c = contract(agent, id)!;
+  const res = await request(new HttpChannel(c.url), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: 'telecom.act', body: { agreement: id } }), 'telecom.act');
+  return res.body as unknown as { pending: ConnectAct | null; act: ConnectAct | null };
+}
+/** Встреча с мастером: устройство подтверждает встречу только под акт подключения своего адреса. null — отказ. */
+export async function signConnect(agent: Agent, id: HashId, act: ConnectAct, link: ProximityLink): Promise<MeetingToken | null> {
+  const c = contract(agent, id);
+  if (!c || c.plan.kind !== 'home') throw new Error('это не договор интернета на дом');
+  if (act.kind !== 'connect' || act.area !== c.area) throw new Error('акт — не подключения этого адреса');
+  const h = actHash(act);
+  return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'operator' && q.about === h);
 }
 /** Прекратить договор: с конца текущего периода, следующего платежа нет. */
 export async function endService(agent: Agent, id: HashId) {
