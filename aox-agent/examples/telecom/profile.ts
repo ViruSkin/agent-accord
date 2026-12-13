@@ -208,6 +208,25 @@ export function overageOf(plan: TelecomPlan, o: { cap: number; tolerance_bp: num
   }
   return Math.min(o.cap, sum);
 }
+/**
+ * Сколько ещё оператор может дать по счётчику в периоде: пакет и перерасход в пределах лимита `cap` (за вычетом
+ * перерасхода по другим счётчикам) — по итогам его же записей. `null` — счётчик без пакета, не ограничен.
+ * Без цены сверх пакета — только пакет.
+ */
+export function headroom(plan: TelecomPlan, o: { cap: number; period: number; usage: UsageRecord[]; meter: Meter }): number | null {
+  const allow = allowanceOf(plan, o.meter);
+  if (allow === undefined) return null;
+  const total = (m: Meter) => o.usage.filter(r => r.period === o.period && r.meter === m).reduce((s, r) => s + r.amount, 0);
+  let others = 0;
+  for (const m of METERS) {
+    const al = allowanceOf(plan, m), price = plan.overage?.[UNIT[m][0]] ?? 0;
+    if (m === o.meter || al === undefined || !price) continue;
+    others += Math.ceil(Math.max(0, total(m) - al) / UNIT[m][1]) * price;
+  }
+  const price = plan.overage?.[UNIT[o.meter][0]] ?? 0;
+  const extra = price ? Math.floor(Math.max(0, o.cap - others) / price) * UNIT[o.meter][1] : 0;
+  return Math.max(0, allow + extra - total(o.meter));
+}
 export interface Bill { fee: number; overage: number; compensation: number; total: number; hours: number[] }
 /** Счёт за период k: плата периода k, перерасход и компенсация за период k−1. */
 export function billOf(o: { from: string; t: TelecomTiming; k: number; plan: TelecomPlan; area: string; cap: number; tolerance_bp: number; outages: Outage[]; measurements: Measurement[]; usage: UsageRecord[]; acks: UsageAck[] }): Bill {
