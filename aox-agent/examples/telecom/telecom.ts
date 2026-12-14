@@ -7,12 +7,12 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, subscribeStream, request, createEnvelope,
-  documentDigest, hashId, presentDocument, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription,
+  documentDigest, hashId, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription,
   type MeetingToken, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, drawArbiter, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
-  compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown, NUMBER_TYPE, actHash, type ConnectAct,
+  compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown, actHash, type ConnectAct,
   type TelecomPlan, type OperatorQuoteTerms, type PeriodQuoteTerms, type Money, type UsageRecord, type UsageAck, type Measurement, type Outage,
   type ProbeResult, type Bill, type Down } from './profile.ts';
 
@@ -84,7 +84,7 @@ export const deviceCounted = (id: HashId, period: number, total: number) => { de
  * Договор: паспорт с полями по закону — только оператору; ключ устройства; лимит перерасхода — решение человека;
  * первый период — в эскроу. autopay — согласие «платить каждый период по счёту, пересчитанному агентом».
  */
-export async function signPlan(agent: Agent, c: CheckedPlan, o: { chain: ChainRef; autopay: boolean; cap?: number; number?: string }): Promise<HashId> {
+export async function signPlan(agent: Agent, c: CheckedPlan, o: { chain: ChainRef; autopay: boolean; cap?: number }): Promise<HashId> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const cred = agent.credentialState();
   if (!cred?.credential || !cred.disclosures) throw new Error('у абонента нет паспорта');
@@ -96,8 +96,6 @@ export async function signPlan(agent: Agent, c: CheckedPlan, o: { chain: ChainRe
   const terms = {
     plan: c.terms.plan.code, area: c.terms.area, from: c.terms.from, ...(c.terms.periods ? { periods: c.terms.periods } : {}), operator_url: c.url,
     device: agent.did, cap,
-    // номер — свой документ от реестра нумерации: предъявляется новому оператору, прежнего не спрашивают
-    ...(o.number ? { number: (() => { const h = agent.documents.get(o.number!); if (!h || h.document.type !== NUMBER_TYPE) throw new Error('нет такого номера'); return presentDocument(h, ['number', 'country']); })() } : {}),
     subscriber_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, c.terms.requires.fields) } as unknown as Json, [c.operator]),
     arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.fee.currency, plan: telecomPlan(c.terms.timing, { overage: hasAllowances(c.terms.plan), home: c.terms.plan.kind === 'home' }),
