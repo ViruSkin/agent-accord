@@ -2,7 +2,7 @@
 // операторы (с лицензией связи и без), абоненты.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, generateKeyPair, TrustFeed, draftDocument, signDocument, selectDisclosures, type Did, type Json, type HeldDocument } from '../../aox-core/src/index.ts';
+import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../aox-core/src/index.ts';
 import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
@@ -13,7 +13,7 @@ import { telecomRegistryPolicy } from '../../aox-verifier/examples/telecom-regis
 import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
 import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
 import { Operator, publishPlans } from '../../aox-node/examples/telecom/operator-service.ts';
-import { NUMBER_TYPE, type TelecomPlan, type TelecomTiming } from '../../aox-node/examples/telecom/profile.ts';
+import { type TelecomPlan, type TelecomTiming } from '../../aox-node/examples/telecom/profile.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
 import type { ArbiterChoice } from '../../aox-agent/examples/telecom/telecom.ts';
@@ -30,8 +30,6 @@ export interface TelecomWorld {
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   /** Оператор с тарифами; licensed: false — без лицензии связи в паспорте. */
   addOperator(name: string, o: { country: string; plans: TelecomPlan[]; licensed?: boolean; kind?: 'mobile' | 'home' }): Promise<Operator>;
-  /** Реестр нумерации (ведомство agency: numbering) выдаёт номер; forged — подписал не реестр, а обычная организация. */
-  issueNumber(holder: Did, number: string, country: string, forged?: boolean): HeldDocument;
   addSubscriber(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -79,28 +77,13 @@ export async function startTelecomWorld(o: { dir: string; timing: Omit<TelecomTi
   const feed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true });
   await feed.start(); feeds.push(feed);
 
-  // реестр нумерации и «самозванец» без agency: numbering — подписывают номера
-  const signer = async (name: string, claims: Record<string, Json>) => {
-    const n = await Node.init(d(name));
-    await n.applyCredential(registry.did, url(rs), { legal_name: name, ...claims }, 'organization');
-    await n.awaitCredential();
-    return n;
-  };
-  const numbering = await signer('numbering', { agency: 'numbering' }), fake = await signer('fake-numbering', {});
-  const passportOf = (n: Node, claims: string[]) => { const c = n.credentialState()!; return { credential: c.credential!, disclosures: selectDisclosures(c.disclosures!, claims) }; };
-  const issueNumber = (holder: Did, number: string, country: string, forged = false): HeldDocument => {
-    const by = forged ? fake : numbering;
-    const { document, disclosures } = draftDocument({ type: NUMBER_TYPE, holder, fields: { number, country }, ttlMs: 10 * YEAR, decoys: 2 });
-    return { document: signDocument(by.keys, document), disclosures, signers: [passportOf(by, forged ? ['legal_name', 'organization'] : ['legal_name', 'organization', 'agency'])] };
-  };
-
   const schema = JSON.parse(readFileSync(join(REPO('aox-indexer'), 'examples/telecom-indexer/schema.json'), 'utf8')) as Json;
   const ix = await Indexer.init(d('indexer'), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], require_credential: ['organization', 'person'], chains: trustedChains });
   const is = await ixServe(ix, 0); stops.push(is);
 
   return {
     dir: o.dir, chain, registry, accreditor, indexer: { ix, url: url(is) },
-    arbiter: { a: arbiter, url: url(ars) }, arbiters: { get trusted() { return feed.arbiters(); } }, mint, issueNumber,
+    arbiter: { a: arbiter, url: url(ars) }, arbiters: { get trusted() { return feed.arbiters(); } }, mint,
     async addOperator(name, c) {
       const node = await Node.init(d(name));
       const arbiters: Did[] = [];
@@ -108,7 +91,7 @@ export async function startTelecomWorld(o: { dir: string; timing: Omit<TelecomTi
       sync(); feed.onChange(sync);
       await node.applyCredential(registry.did, url(rs), { legal_name: name, ...(c.licensed === false ? {} : { telecom_license: true }) }, 'organization');
       await node.awaitCredential();
-      const op = new Operator(node, { chains: [chain.did], trust: feed, arbiters, timing: o.timing, plans: c.plans, country: c.country });
+      const op = new Operator(node, { chains: [chain.did], trust: feed, arbiters, timing: o.timing, plans: c.plans });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: op.behavior(), extra: op.handlers(), streams: op.streams() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));

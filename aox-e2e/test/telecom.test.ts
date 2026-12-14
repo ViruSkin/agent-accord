@@ -29,10 +29,10 @@ async function find(zone: string): Promise<Hit[]> {
   return hits;
 }
 /** Подключиться к тарифу: договор, залог оператора, факт activated и профиль eSIM у абонента. */
-async function connect(code: string, zone: string, area: string, o: { number?: string; autopay?: boolean; cap?: number } = {}) {
+async function connect(code: string, zone: string, area: string, o: { autopay?: boolean; cap?: number } = {}) {
   const hit = (await find(zone)).find(h => (h.record.body as { code: string }).code === code)!;
   const c = await quotePlan(me, hit, { area, arbiters: w.arbiters });
-  const id = await signPlan(me, c, { chain: w.chain, autopay: o.autopay ?? true, ...(o.number ? { number: o.number } : {}), ...(o.cap !== undefined ? { cap: o.cap } : {}) });
+  const id = await signPlan(me, c, { chain: w.chain, autopay: o.autopay ?? true, ...(o.cap !== undefined ? { cap: o.cap } : {}) });
   return { id, c };
 }
 
@@ -197,27 +197,7 @@ describe('связь: лимит перерасхода', () => {
   });
 });
 
-describe('связь: номер у абонента и интернет на дом', () => {
-  test('номер от реестра нумерации: новый оператор принимает его без согласия прежнего; поддельный и чужой страны — нет', async () => {
-    const num = w.issueNumber(me.did, '+66 81 234 5678', 'TH');
-    const forged = w.issueNumber(me.did, '+66 80 000 0000', 'TH', true);
-    const ru = w.issueNumber(me.did, '+7 913 000 0000', 'RU');
-    expect(me.documents.add([num, forged, ru])).toBe(3);
-    const got = notice(n => n.kind === 'sim');
-    const { id: a } = await connect('TH-UNL-300', 'TH-PKT', 'PKT-KARON', { number: num.document.id, autopay: false });
-    await got;
-    expect(me.documents.fields(simOf(me, a)!.document.id).number).toBe('+66 81 234 5678');
-    expect(andaman.deal(a)!.number).toBe('+66 81 234 5678');
-    // переход: договор с другим оператором и тот же номер; прежний договор ещё идёт, а прежнего оператора не спрашивают
-    const got2 = notice(n => n.kind === 'sim');
-    const { id: b } = await connect('TH-WAVE', 'TH-PKT', 'PKT-KARON', { number: num.document.id, autopay: false });
-    await got2;
-    expect(me.documents.fields(simOf(me, b)!.document.id).number).toBe('+66 81 234 5678');
-    expect(wave.deal(b)!.number).toBe('+66 81 234 5678');
-    await expect(connect('TH-WAVE', 'TH-PKT', 'PKT-KARON', { number: forged.document.id, autopay: false })).rejects.toThrow('реестром нумерации');
-    await expect(connect('TH-WAVE', 'TH-PKT', 'PKT-KARON', { number: ru.document.id, autopay: false })).rejects.toThrow('другой страны');
-  });
-
+describe('связь: интернет на дом', () => {
   test('интернет на дом: первый период — оператору только после акта мастера и встречи абонента под этот акт', async () => {
     const dep = when(fiber.node.party!, e => e.kind === 'deposit' && e.change.role === 'operator');
     const { id } = await connect('TH-HOME-1G', 'TH-PKT', 'PKT-RAWAI-H7', { autopay: false });
