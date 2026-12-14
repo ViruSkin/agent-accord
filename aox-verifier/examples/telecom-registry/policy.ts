@@ -1,6 +1,5 @@
 // Пример: реестр для сферы «связь» (ADR 0075). Абоненты — паспорт человека с якорем (сфера telecom); операторы —
-// организации с признаком telecom_license (лицензия связи): только с ним агент абонента подключается; реестр нумерации —
-// ведомство с agency: numbering, только его подпись под номером принимают операторы. Номера документов
+// организации с признаком telecom_license (лицензия связи): только с ним агент абонента подключается. Номера документов
 // в паспорт не попадают.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'aox-core';
@@ -19,7 +18,7 @@ export function telecomRegistryPolicy(): VerifierPolicy {
       return { reject: 'реестр проверяет людей и организации' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
-      if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.telecom_license === true ? { telecom_license: true } : {}), ...(c.agency === 'numbering' ? { agency: 'numbering' } : {}) };
+      if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.telecom_license === true ? { telecom_license: true } : {}) };
       const d = c.document as Doc;
       return { anchor: await ctx.anchor('telecom', d.country, d.number) };
     },
