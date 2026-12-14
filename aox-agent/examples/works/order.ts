@@ -1,7 +1,7 @@
 // Заказчик работ (ADR 0036, профиль works/v0): смета исполнителя с проверкой допуска, арбитр жребием, оплата этапов в
 // эскроу сети, проверка акта и файлов результата до принятия этапа, остановка работы, спор по этапу.
 import { seal, unseal, arbiterQuoteFee, commonArbiters, openDispute, verifyCredentialBundle, request, createEnvelope, HttpChannel, fromB64u,
-  type Did, type Json, type Quote, type HashId, type ArbiterFeeCap } from 'aox-core';
+  type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink } from 'aox-core';
 import type { Agent } from '../../src/index.ts';
 import { PROFILE, MAX_STAGES, PERMIT, DEFAULT_FEE_CAP, worksPlan, drawArbiter, actHash, fileOk, ev, pricesOk,
   type Trade, type Act, type Money, type ContractorQuoteTerms, type PricePart } from './profile.ts';
@@ -96,6 +96,22 @@ export async function acceptStage(agent: Agent, id: HashId, stage: number) {
   const r = await agent.deals.fact(id, ev('accepted', stage), { about });
   if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
   return { act, files: act.files.map(f => ({ name: f.name, data: files[f.id]! })) };
+}
+
+/**
+ * Сдача на месте (ADR 0076): мастер рядом, акт этапа у него. Агент забирает акт, сверяет файлы и подтверждает встречу
+ * по ближнему каналу только под хеш этого акта — этим этап принят. null — встреча не подтверждена.
+ */
+export async function acceptOnSite(agent: Agent, id: HashId, stage: number, link: ProximityLink): Promise<MeetingToken | null> {
+  const a = agent.deals.agreement(id);
+  const t = a?.offer.quotes.find(q => q.issuer === a.offer.roles.contractor)?.terms as unknown as ContractorQuoteTerms | undefined;
+  if (!t?.stages[stage]?.on_site) throw new Error('этот этап сдаётся не на месте');
+  const { acts, files } = await fetchActs(agent, id);
+  const act = acts[stage];
+  if (!act) throw new Error('акта этапа ещё нет');
+  for (const f of act.files) if (!files[f.id] || !fileOk(act, f.name, files[f.id]!)) throw new Error(`файл ${f.name} не сходится с актом`);
+  const h = actHash(act);
+  return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'contractor' && q.about === h);
 }
 
 /** Остановить работу: несданные этапы отменяются, деньги за них возвращаются. Сданные этапы оплачиваются как обычно. */
