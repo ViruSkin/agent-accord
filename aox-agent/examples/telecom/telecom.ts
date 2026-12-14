@@ -14,7 +14,7 @@ import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, drawArbiter, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
   compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown, NUMBER_TYPE, actHash, type ConnectAct,
   type TelecomPlan, type OperatorQuoteTerms, type PeriodQuoteTerms, type Money, type UsageRecord, type UsageAck, type Measurement, type Outage,
-  type ProbeResult, type Meter, type Bill, type Down } from './profile.ts';
+  type ProbeResult, type Bill, type Down } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
@@ -78,7 +78,7 @@ const tell = (n: TelecomNotice) => { for (const fn of [...listeners]) fn(n); };
 
 /** Счётчик устройства (телефон, роутер): итог по счётчику за период. Нет записи — устройство насчитало столько же. */
 const device = new Map<string, number>();
-export const deviceCounted = (id: HashId, period: number, meter: Meter, total: number) => { device.set(`${id}|${period}|${meter}`, total); };
+export const deviceCounted = (id: HashId, period: number, total: number) => { device.set(`${id}|${period}`, total); };
 
 /**
  * Договор: паспорт с полями по закону — только оператору; ключ устройства; лимит перерасхода — решение человека;
@@ -151,14 +151,14 @@ async function onEvent(agent: Agent, id: HashId, type: string, b: Record<string,
     const err = usageChainErrors(c.operator, chain);
     if (err.length) { tell({ agreement: id, kind: 'usage', detail: err.join('; ') }); return; }
     // сверка со счётчиком устройства: в пределах допуска — подтверждение, иначе возражение со своим итогом
-    const own = device.get(`${id}|${r.period}|${r.meter}`) ?? r.total;
+    const own = device.get(`${id}|${r.period}`) ?? r.total;
     const ok = within(r.total, own, c.tolerance_bp);
     const ack = signAck(agent.keys, { agreement: id, seq: r.seq, record: usageHash(r), ok, ...(ok ? {} : { own }) });
     update(agent, id, x => ({ ...x, usage: chain, acks: [...x.acks, ack] }));
     await request(new HttpChannel(c.url), agent.keys, createEnvelope(agent.keys, { to: c.operator, type: MT.ack, body: { agreement: id, acks: [ack] } as unknown as Json }), MT.acked);
     for (const w of [...acked]) w(id, r.seq);
   } else if (type === MT.threshold) {
-    tell({ agreement: id, kind: 'threshold', detail: String(b.reached) + ':' + String(b.meter) });
+    tell({ agreement: id, kind: 'threshold', detail: String(b.reached) });
   } else if (type === 'telecom.closed') {
     tell({ agreement: id, kind: 'closed', detail: 'договор закончен' });
   }

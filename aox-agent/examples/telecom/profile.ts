@@ -36,23 +36,20 @@ export const MT = {
 } as const;
 export interface Money { amount: number; currency: string }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
-export type Meter = 'data' | 'voice' | 'sms';
-export const METERS: Meter[] = ['data', 'voice', 'sms'];
 
 export interface Guarantee { min_down_mbps: number; min_up_mbps: number; min_signal?: number; free_hours: number; per_hour: Money }
-/** Пакеты и цены сверх пакета — в МБ, минутах и штуках; записи расхода — в байтах, секундах и штуках. */
-export type Units = { data_mb?: number; voice_min?: number; sms?: number };
-const UNIT: Record<Meter, [keyof Units, number]> = { data: ['data_mb', 1e6], voice: ['voice_min', 60], sms: ['sms', 1] };
-/** Пакет счётчика в единицах записей (байты, секунды, штуки). */
-export const allowanceOf = (p: TelecomPlan, m: Meter): number | undefined => { const a = p.allowances?.[UNIT[m][0]]; return a === undefined ? undefined : a * UNIT[m][1]; };
-/** Тариф из каталога. allowances — пакеты; нет — объём безлимитный. */
+/** Единица пакета и цены сверх пакета — 1 МБ (10⁶ байт); записи расхода — в байтах. Звонки и сообщения — тот же трафик. */
+export const MB = 1e6;
+/** Пакет в байтах или undefined — безлимит. */
+export const allowanceOf = (p: TelecomPlan): number | undefined => p.allowance_mb === undefined ? undefined : p.allowance_mb * MB;
+/** Тариф из каталога. allowance_mb — пакет трафика; нет — объём безлимитный. overage_per_mb — цена МБ сверх пакета. */
 export interface TelecomPlan {
   code: string; kind: 'mobile' | 'home'; zone: string; period_ms: number; fee: Money;
   speed: { down_mbps: number; up_mbps: number }; priority: 'standard' | 'high'; guarantee: Guarantee;
   fair_use?: { after_gb: number; down_mbps: number };
-  allowances?: Units; overage?: Units; max_cap?: number;
+  allowance_mb?: number; overage_per_mb?: number; max_cap?: number;
 }
-export const hasAllowances = (p: TelecomPlan) => !!p.allowances && Object.keys(p.allowances).length > 0;
+export const hasAllowances = (p: TelecomPlan) => p.allowance_mb !== undefined;
 /** Нужны ли записи расхода: только для пакетов и честного использования. */
 export const metered = (p: TelecomPlan) => hasAllowances(p) || !!p.fair_use;
 
@@ -101,8 +98,8 @@ const bytesOf = (domain: string, o: object) => concat(utf8(domain), canonicalByt
 const signWith = <T extends object>(keys: KeyPair, domain: string, o: T): Signed<T> => ({ ...o, sig: toB64u(signBytes(keys, bytesOf(domain, o))) });
 const sigOk = (signer: Did, domain: string, o: { sig?: unknown }) => { try { return typeof o.sig === 'string' && verifyBytes(signer, fromB64u(o.sig), bytesOf(domain, o)); } catch { return false; } };
 
-/** Запись расхода: порция amount, нарастающий итог total за период, prev — хеш прошлой записи (цепочка). */
-export interface UsageRecord { agreement: string; period: number; seq: number; meter: Meter; amount: number; total: number; prev: string | null; at: string }
+/** Запись расхода: порция трафика amount (байты), нарастающий итог total за период, prev — хеш прошлой записи (цепочка). */
+export interface UsageRecord { agreement: string; period: number; seq: number; amount: number; total: number; prev: string | null; at: string }
 export const signUsage = (keys: KeyPair, r: UsageRecord) => signWith(keys, DOMAIN.usage, r);
 export const usageOk = (operator: Did, r: Signed<UsageRecord>) => sigOk(operator, DOMAIN.usage, r);
 export const usageHash = (r: Signed<UsageRecord>) => hashId(r as unknown as Json);
@@ -117,7 +114,7 @@ export function usageChainErrors(operator: Did, recs: Signed<UsageRecord>[]): st
     if (!usageOk(operator, r)) return [`запись ${i}: подпись`];
     if (r.seq !== i) return [`запись ${i}: номер ${r.seq}`];
     if (r.prev !== (i ? usageHash(recs[i - 1]!) : null)) return [`запись ${i}: цепочка разорвана`];
-    const k = r.period + ':' + r.meter, t = (totals.get(k) ?? 0) + r.amount;
+    const k = String(r.period), t = (totals.get(k) ?? 0) + r.amount;
     if (r.amount <= 0 || r.total !== t) return [`запись ${i}: итог ${r.total}, а по порциям ${t}`];
     totals.set(k, t);
   }
@@ -156,10 +153,10 @@ export interface Outage { id: string; areas: string[]; from: string; to: string 
 
 // ---------- счёт периода ----------
 
-/** Время, когда итог data в периоде дошёл до порога честного использования (по записям), или null. */
+/** Время, когда итог трафика в периоде дошёл до порога честного использования (по записям), или null. */
 export function fairUseFrom(plan: TelecomPlan, recs: UsageRecord[], period: number): number | null {
   if (!plan.fair_use) return null;
-  const r = recs.find(x => x.period === period && x.meter === 'data' && x.total >= plan.fair_use!.after_gb * 1e9);
+  const r = recs.find(x => x.period === period && x.total >= plan.fair_use!.after_gb * 1e9);
   return r ? Date.parse(r.at) : null;
 }
 /**
@@ -188,44 +185,31 @@ export function hoursWithout(o: { from: string; t: TelecomTiming; k: number; pla
 }
 export const compensationOf = (plan: TelecomPlan, hours: number) => Math.min(plan.fee.amount, Math.max(0, hours - plan.guarantee.free_hours) * plan.guarantee.per_hour.amount);
 /**
- * Перерасход за период по записям и ответам: по каждому счётчику — до последней записи с ответом агента; подтверждена —
- * итог оператора, оспорена — меньшее из итога и итога устройства с допуском. Сверх пакета по цене, не больше лимита.
+ * Перерасход за период по записям и ответам: до последней записи с ответом агента; подтверждена — итог оператора,
+ * оспорена — меньшее из итога и итога устройства с допуском. Сверх пакета — по цене МБ, не больше лимита.
  */
 export function overageOf(plan: TelecomPlan, o: { cap: number; tolerance_bp: number; period: number; usage: UsageRecord[]; acks: UsageAck[] }): number {
-  if (!hasAllowances(plan)) return 0;
-  let sum = 0;
-  for (const meter of METERS) {
-    const allow = allowanceOf(plan, meter), price = plan.overage?.[UNIT[meter][0]] ?? 0, unit = UNIT[meter][1];
-    if (allow === undefined || !price) continue;
-    const recs = o.usage.filter(r => r.period === o.period && r.meter === meter);
-    let billed = 0;
-    for (const r of recs) {
-      const a = o.acks.find(x => x.seq === r.seq);
-      if (!a) continue;
-      billed = a.ok ? r.total : Math.min(r.total, Math.floor((a.own ?? 0) * (10_000 + o.tolerance_bp) / 10_000));
-    }
-    sum += Math.ceil(Math.max(0, billed - allow) / unit) * price;
+  const allow = allowanceOf(plan), price = plan.overage_per_mb ?? 0;
+  if (allow === undefined || !price) return 0;
+  let billed = 0;
+  for (const r of o.usage.filter(x => x.period === o.period)) {
+    const a = o.acks.find(x => x.seq === r.seq);
+    if (!a) continue;
+    billed = a.ok ? r.total : Math.min(r.total, Math.floor((a.own ?? 0) * (10_000 + o.tolerance_bp) / 10_000));
   }
-  return Math.min(o.cap, sum);
+  return Math.min(o.cap, Math.ceil(Math.max(0, billed - allow) / MB) * price);
 }
 /**
- * Сколько ещё оператор может дать по счётчику в периоде: пакет и перерасход в пределах лимита `cap` (за вычетом
- * перерасхода по другим счётчикам) — по итогам его же записей. `null` — счётчик без пакета, не ограничен.
- * Без цены сверх пакета — только пакет.
+ * Сколько ещё оператор может дать в периоде: пакет и перерасход в пределах лимита `cap` — по итогам его же записей.
+ * `null` — без пакета, не ограничено. Без цены сверх пакета — только пакет.
  */
-export function headroom(plan: TelecomPlan, o: { cap: number; period: number; usage: UsageRecord[]; meter: Meter }): number | null {
-  const allow = allowanceOf(plan, o.meter);
+export function headroom(plan: TelecomPlan, o: { cap: number; period: number; usage: UsageRecord[] }): number | null {
+  const allow = allowanceOf(plan);
   if (allow === undefined) return null;
-  const total = (m: Meter) => o.usage.filter(r => r.period === o.period && r.meter === m).reduce((s, r) => s + r.amount, 0);
-  let others = 0;
-  for (const m of METERS) {
-    const al = allowanceOf(plan, m), price = plan.overage?.[UNIT[m][0]] ?? 0;
-    if (m === o.meter || al === undefined || !price) continue;
-    others += Math.ceil(Math.max(0, total(m) - al) / UNIT[m][1]) * price;
-  }
-  const price = plan.overage?.[UNIT[o.meter][0]] ?? 0;
-  const extra = price ? Math.floor(Math.max(0, o.cap - others) / price) * UNIT[o.meter][1] : 0;
-  return Math.max(0, allow + extra - total(o.meter));
+  const used = o.usage.filter(r => r.period === o.period).reduce((x, r) => x + r.amount, 0);
+  const price = plan.overage_per_mb ?? 0;
+  const extra = price ? Math.floor(Math.max(0, o.cap) / price) * MB : 0;
+  return Math.max(0, allow + extra - used);
 }
 export interface Bill { fee: number; overage: number; compensation: number; total: number; hours: number[] }
 /** Счёт за период k: плата периода k, перерасход и компенсация за период k−1. */
