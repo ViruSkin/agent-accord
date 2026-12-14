@@ -12,7 +12,7 @@ import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, samePlan, checkArbiter, hasAllowances, metered, periodStart, periodOf,
-  signUsage, signProbe, allowanceOf, headroom, MB, checkNumber, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
+  signUsage, signProbe, allowanceOf, headroom, MB, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
   type TelecomPlan, type TelecomTiming, type OperatorQuoteTerms, type PeriodQuoteTerms, type TelecomPayment, type Money, type BundleT,
   type UsageRecord, type UsageAck, type Measurement, type Outage, type Bill } from './profile.ts';
 
@@ -23,8 +23,6 @@ export interface OperatorOptions {
   arbiter_fee_cap?: ArbiterFeeCap;
   timing: Omit<TelecomTiming, 'period_ms'>;
   plans: TelecomPlan[];
-  /** Страна оператора: номера принимаются только её. */
-  country?: string;
   /** Допуск счётчика, базисные пункты (200 = 2 %). */
   tolerance_bp?: number;
   /** Поля паспорта, которые требует закон юрисдикции оператора. */
@@ -38,8 +36,8 @@ interface DealFile {
   plan: string; subscriber: Did; device: Did; from: string; periods: number | null; area: string; cap: number; currency: string;
   paid: number[]; bills: Record<number, Bill>; usage: Signed<UsageRecord>[]; acks: Signed<UsageAck>[]; measurements: Measurement[];
   sim?: string; ended_at?: string; closing?: number; closed?: boolean;
-  /** Номер абонента (если предъявил) и акты интернета на дом. */
-  number?: string; act?: ConnectAct; pending?: ConnectAct;
+  /** Акты интернета на дом: подписанный обеими сторонами и ожидающий встречи. */
+  act?: ConnectAct; pending?: ConnectAct;
 }
 interface Net { down_mbps: number; up_mbps: number; signal: number }
 
@@ -195,10 +193,6 @@ export class Operator {
         const v = verifyCredentialBundle(cred, offer.roles.subscriber!, this.opts.trust.view);
         if (!v.ok) throw new AoxError('forbidden', `паспорт абонента: ${v.errors.join('; ')}`);
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `паспорт: по закону нужно поле ${f}`);
-        if (t.number !== undefined) {
-          const n = checkNumber(t.number, { subscriber: offer.roles.subscriber!, view: this.opts.trust.view, ...(this.opts.country ? { country: this.opts.country } : {}) });
-          if (!n.ok) throw new AoxError('forbidden', `номер: ${n.errors.join('; ')}`);
-        }
       },
       escrow: async (e: DealEvent) => {
         const dl = this.node.deals().deal(e.escrow as HashId);
@@ -224,8 +218,7 @@ export class Operator {
         const qt = q.terms as unknown as OperatorQuoteTerms;
         if (e.line!.opening!.cap !== qt.plan.fee.amount) { this.opts.log?.(`плата по ${e.escrow} не та — не подключаем`); return; }
         this.save(e.escrow, { plan: qt.plan.code, subscriber: offer.roles.subscriber!, device: String(t.device) as Did, from: qt.from, periods: qt.periods ?? null, area: qt.area,
-          cap: Number(t.cap ?? 0), currency: qt.plan.fee.currency, paid: [0], bills: {}, usage: [], acks: [], measurements: [],
-          ...(t.number !== undefined && this.opts.trust ? (() => { const n = checkNumber(t.number, { subscriber: offer.roles.subscriber!, view: this.opts.trust!.view }); return n.ok ? { number: n.number } : {}; })() : {}) });
+          cap: Number(t.cap ?? 0), currency: qt.plan.fee.currency, paid: [0], bills: {}, usage: [], acks: [], measurements: [], });
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const r = await this.node.deposit(e.escrow as HashId, 'operator', p.currency, [
@@ -243,7 +236,7 @@ export class Operator {
   private async activate(id: HashId) {
     const d = this.deal(id)!;
     const activation = await seal({ iccid: '89' + hashId({ id }).slice(7, 25), smdp: 'smdp.' + this.did.slice(-8) + '.example', code: crypto.randomUUID() } as unknown as Json, [d.device]);
-    const { document, disclosures } = draftDocument({ type: SIM_TYPE, holder: d.subscriber, fields: { plan: d.plan, agreement: id, ...(d.number ? { number: d.number } : {}), activation: activation as unknown as Json }, ttlMs: 10 * 365 * 86_400_000, decoys: 2 });
+    const { document, disclosures } = draftDocument({ type: SIM_TYPE, holder: d.subscriber, fields: { plan: d.plan, agreement: id, activation: activation as unknown as Json }, ttlMs: 10 * 365 * 86_400_000, decoys: 2 });
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [] };
     writeFileSync(join(this.dDir, `sim-${id.replace(':', '-')}.json`), JSON.stringify(held));
     const r = await this.node.fact(id, 'activated', { about: documentDigest(held.document) }, 'operator');

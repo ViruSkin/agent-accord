@@ -11,20 +11,6 @@ import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.t
 export const PROFILE = 'telecom/v0';
 /** Профиль eSIM: документ у абонента, данные активации запечатаны для его устройства. */
 export const SIM_TYPE = 'telecom.sim';
-/** Номер: документ у абонента от реестра нумерации (ведомство agency: numbering). Оператор им не владеет. */
-export const NUMBER_TYPE = 'telecom.number';
-/**
- * Номер в соглашении: подписан реестром нумерации, владелец — абонент, номер страны оператора. Задержать номер прежний
- * оператор не может: он им не владеет.
- */
-export function checkNumber(pres: unknown, o: { subscriber: Did; view: TrustView; country?: string; now?: Date }): { ok: true; number: string; country: string } | { ok: false; errors: string[] } {
-  const v = verifyDocumentPresentation(pres, o.subscriber, o.view, o.now ? { now: o.now } : {});
-  if (!v.ok) return v;
-  if (v.document.type !== NUMBER_TYPE) return { ok: false, errors: ['это не номер'] };
-  if (!v.signers.some(s => s.kind === 'organization' && s.claims.agency === 'numbering')) return { ok: false, errors: ['номер выдан не реестром нумерации'] };
-  if (o.country && v.fields.country !== o.country) return { ok: false, errors: ['номер другой страны'] };
-  return { ok: true, number: String(v.fields.number), country: String(v.fields.country) };
-}
 /** Акт подключения интернета на дом: мастер провёл кабель; подтверждение встречи абонента — под хеш акта. */
 export interface ConnectAct { kind: 'connect'; area: string; photos: string[]; at: string }
 export const actHash = (a: ConnectAct) => hashId(a as unknown as Json);
