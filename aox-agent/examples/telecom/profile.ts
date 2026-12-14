@@ -5,7 +5,7 @@
 // платежи: агент абонента платит сам разовым триггером, в счёте периода — плата, перерасход и компенсация за часы без
 // гарантии. Одинаков у обеих сторон: копии в aox-node/examples/telecom и aox-agent/examples/telecom.
 import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, fromB64u, signBytes, verifyBytes, concat, utf8,
-  verifyDocumentPresentation, type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type KeyPair, type Credential, type Disclosure, type TrustView } from 'aox-core';
+  type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type KeyPair, type Credential, type Disclosure, type TrustView } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
 export const PROFILE = 'telecom/v0';
@@ -17,7 +17,7 @@ export const actHash = (a: ConnectAct) => hashId(a as unknown as Json);
 /** Выплаты договора: плата первого периода, компенсация абоненту из залога оператора, плата арбитру, перерасход из залога абонента (только с пакетами). */
 export const PAYOUT = { fee: 0, compensation: 1, arbiter: 2, overage: 3 } as const;
 export const MT = {
-  watch: 'telecom.watch', usage: 'telecom.usage', ack: 'telecom.usage.ack', acked: 'telecom.usage.acked', threshold: 'telecom.threshold', outage: 'telecom.outage',
+  watch: 'telecom.watch', usage: 'telecom.usage', ack: 'telecom.usage.ack', acked: 'telecom.usage.acked', threshold: 'telecom.threshold', emergency: 'telecom.emergency', emergencyServices: 'telecom.emergency.services', outage: 'telecom.outage',
   probe: 'telecom.probe', probeResult: 'telecom.probe.result', claim: 'telecom.probe.claim', claimed: 'telecom.probe.claimed', cap: 'telecom.cap', capSet: 'telecom.cap.set',
 } as const;
 export interface Money { amount: number; currency: string }
@@ -78,7 +78,7 @@ export const periodOf = (from: string, t: TelecomTiming, at: string | number) =>
 
 // ---------- подписи профиля ----------
 
-const DOMAIN = { usage: 'aox/telecom-usage/v0\n', ack: 'aox/telecom-ack/v0\n', probe: 'aox/telecom-probe/v0\n', device: 'aox/telecom-device/v0\n', down: 'aox/telecom-down/v0\n' } as const;
+const DOMAIN = { usage: 'aox/telecom-usage/v0\n', ack: 'aox/telecom-ack/v0\n', probe: 'aox/telecom-probe/v0\n', device: 'aox/telecom-device/v0\n', down: 'aox/telecom-down/v0\n', cell: 'aox/telecom-cell/v0\n' } as const;
 type Signed<T> = T & { sig: string };
 const bytesOf = (domain: string, o: object) => concat(utf8(domain), canonicalBytes(Object.fromEntries(Object.entries(o).filter(([k, v]) => k !== 'sig' && v !== undefined)) as Json));
 const signWith = <T extends object>(keys: KeyPair, domain: string, o: T): Signed<T> => ({ ...o, sig: toB64u(signBytes(keys, bytesOf(domain, o))) });
@@ -243,3 +243,15 @@ export function checkArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number 
   if (!mine.includes(pick)) throw new Error('арбитр не из нашего списка');
   return fees.get(pick)!;
 }
+
+// ---------- экстренный вызов ----------
+
+/** Вызов экстренной службы: конверт устройства, адресованный службе. */
+export const EMERGENCY_CALL = 'emergency.call';
+/**
+ * Отметка соты: оператор подписывает, с какого участка и когда пришёл вызов и с какого ключа. Служба узнаёт место
+ * вызова от сети, а не со слов звонящего.
+ */
+export interface CellNote { operator: Did; caller: Did; call: string; area: string; at: string }
+export const signCell = (keys: KeyPair, n: CellNote) => signWith(keys, DOMAIN.cell, n);
+export const cellOk = (n: Signed<CellNote>) => sigOk(n.operator, DOMAIN.cell, n);

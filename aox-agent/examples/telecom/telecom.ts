@@ -7,11 +7,11 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, subscribeStream, request, createEnvelope,
-  documentDigest, hashId, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription,
+  documentDigest, hashId, verifyEnvelope, type KeyPair, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription,
   type MeetingToken, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, drawArbiter, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
+import { PROFILE, PAYOUT, MT, SIM_TYPE, EMERGENCY_CALL, DEFAULT_FEE_CAP, telecomPlan, periodPlan, drawArbiter, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
   compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown, actHash, type ConnectAct,
   type TelecomPlan, type OperatorQuoteTerms, type PeriodQuoteTerms, type Money, type UsageRecord, type UsageAck, type Measurement, type Outage,
   type ProbeResult, type Bill, type Down } from './profile.ts';
@@ -349,3 +349,22 @@ export function stopTelecom(agent: Agent) {
   for (const [k, s] of subs) if (k.startsWith(agent.did)) { s.close(); subs.delete(k); }
 }
 export { periodOf };
+
+// ---------- экстренный вызов ----------
+
+/**
+ * Экстренный вызов с устройства — без договора, паспорта и денег: через любого оператора, чья сеть рядом. Оператор
+ * называет службы участка, устройство подписывает вызов службе, оператор добавляет отметку соты и передаёт. Ответ
+ * подписан самой службой — устройство его проверяет.
+ */
+export async function emergencyCall(device: KeyPair, op: { did: Did; url: string }, o: { area: string; text: string }) {
+  const ch = new HttpChannel(op.url);
+  const list = await request(ch, device, createEnvelope(device, { to: op.did, type: MT.emergencyServices, body: { area: o.area } }), MT.emergencyServices);
+  const svc = ((list.body as { services?: { did: Did; name: string }[] }).services ?? [])[0];
+  if (!svc) throw new Error('на участке нет экстренной службы');
+  const call = createEnvelope(device, { to: svc.did, type: EMERGENCY_CALL, body: { text: o.text } });
+  const r = await request(ch, device, createEnvelope(device, { to: op.did, type: MT.emergency, body: { area: o.area, call: call as unknown as Json } }), MT.emergency);
+  const v = verifyEnvelope((r.body as { answer?: unknown }).answer);
+  if (!v.ok || v.envelope.from !== svc.did || (v.envelope.body as { call?: unknown }).call !== call.id) throw new Error('ответ не от службы');
+  return { service: svc, call: call.id, answer: v.envelope };
+}
