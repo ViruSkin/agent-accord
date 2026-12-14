@@ -3,11 +3,12 @@
 // остановка работы, просрочка, файл результата сверяется с актом, спор по этапу и решение арбитра.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
-import { utf8, type HashId } from '../../aox-core/src/index.ts';
+import { utf8, proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Contractor, Estimate } from '../../aox-node/examples/works/contractor-service.ts';
-import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix } from '../../aox-agent/examples/works/order.ts';
+import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite } from '../../aox-agent/examples/works/order.ts';
+import { worksPlan } from '../../aox-node/examples/works/profile.ts';
 import { startWorksWorld, CUR, type WorksWorld } from '../src/works-world.ts';
 
 const timing = { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 };
@@ -22,7 +23,7 @@ const photos = (tag: string) => [1, 2].map(i => 'sha256:' + (tag + i).padEnd(64,
 const rub = (amount: number) => ({ amount, currency: CUR });
 
 /** Сметы: ванная — три этапа; проводка — два; дизайн — два, результат файлами. */
-const bathroom: Estimate = ({ trade }) => trade === 'tiling' ? [
+const bathroom: Estimate = ({ trade }) => trade === 'plumbing' ? [{ title: 'Замена смесителя на кухне', price: rub(2_500_00), days: 1, on_site: true }] : trade === 'tiling' ? [
   { title: 'Демонтаж старой плитки', price: rub(4_000_00), days: 1 },
   { title: 'Разводка труб', price: rub(12_000_00), days: 1 },
   { title: 'Укладка плитки', price: rub(9_000_00), days: 1 }] : null;
@@ -243,3 +244,34 @@ describe('5. гарантия и доп. смета', () => {
     await stopWorks(me, xid, 'и потолок тоже');
   });
 });
+
+describe('сдача на месте (ADR 0076)', () => {
+  const plumbers: QueryTemplate = { schema: 'works', type: 'works.service', filters: [{ path: 'trade', op: 'eq', value: 'plumbing' }], near: { ...phuket, radius_m: 20_000 } };
+  test('сантехник сдаёт этап только встречей с заказчиком под хеш акта: без встречи — не сдать, молчанием — не принять', async () => {
+    await quiet();
+    const q = await quoteWorks(me, await find(plumbers, somsak), { trade: 'plumbing', job: 'Течёт смеситель на кухне — заменить', arbiters: w.arbiters });
+    expect(q.terms.stages[0]!.on_site).toBe(true);
+    // в плане этапа на месте нет пути «молчание после сдачи»: только встреча или арбитр
+    expect(JSON.stringify(worksPlan(q.terms.stages).payouts[0]!.release)).not.toContain('after');
+    const id = await orderBathroomLike(q);
+    const m0 = bal(me.party!), s0 = bal(somsak.node.party!);
+    await expect(acceptOnSite(me, id, 0, proximityPair()[1])).rejects.toThrow('акта');
+    somsak.stageAct(id, 0, { summary: 'Смеситель заменён, течи нет', photos: photos('tap') });
+    expect(() => somsak.report(id, 0)).toThrow('на месте');
+    const c = closed(me.party!, id);
+    const [door, phone] = proximityPair();
+    const [r, token] = await Promise.all([somsak.handOver(id, 0, door), acceptOnSite(me, id, 0, phone)]);
+    expect(token).not.toBeNull();
+    expect(r.ok).toBe(true);
+    await c;
+    await balanceIs(somsak.node.party!, s0 + 2_500_00);
+    await balanceIs(me.party!, m0);
+  });
+});
+async function orderBathroomLike(q: Awaited<ReturnType<typeof quoteWorks>>) {
+  const id = await orderWorks(me, q, { chain: w.chain });
+  await when(somsak.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+  await somsak.node.party!.idle();
+  await me.party!.idle();
+  return id;
+}
