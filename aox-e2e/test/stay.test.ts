@@ -1,6 +1,6 @@
 // Сквозные сценарии сферы «гостиницы» (ADR 0077, профиль stay/v0): поиск номеров рядом, право принимать гостей
 // (лицензия или документ о собственности), полная цена, правила отмены — исполняет сеть, заселение и выезд встречей
-// под акт (ADR 0076), цифровой ключ и замок, «мест нет» — залог хозяина гостю, неявка.
+// под акт (ADR 0076), цифровой ключ и замок, спор об ущербе после выезда, «мест нет» — залог хозяина гостю, неявка.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, type HashId } from '../../aox-core/src/index.ts';
@@ -8,7 +8,7 @@ import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Host, RoomType } from '../../aox-node/examples/stay/host-service.ts';
 import { stayLines } from '../../aox-node/examples/stay/profile.ts';
-import { quoteStay, bookStay, cancelStay, signCheckin, signCheckout, keyOf, presentKey } from '../../aox-agent/examples/stay/stay.ts';
+import { quoteStay, bookStay, cancelStay, signCheckin, signCheckout, keyOf, presentKey, disputeStay } from '../../aox-agent/examples/stay/stay.ts';
 import { startStayWorld, CUR, type StayWorld } from '../src/stay-world.ts';
 
 const timing = { night_ms: 6_000, checkin_window_ms: 6_000, claim_ms: 3_000, grace_ms: 3_000,
@@ -136,6 +136,30 @@ describe('гостиницы: заселение, ключ, выезд', () => {
     await c;
     await balanceIs(me.party!, m0 - q.price.total.amount);
     await balanceIs(malee.node.party!, h0 + q.price.total.amount);
+  });
+});
+
+describe('гостиницы: спор об ущербе', () => {
+  test('после выезда хозяин заявил ущерб, гость не согласен: арбитр присудил часть — из залога гостя, суд платит гость', async () => {
+    await quiet();
+    const m0 = bal(me.party!), h0 = bal(bay.node.party!), a0 = bal(w.arbiter.a.node.party!);
+    const { q, id } = await book(bay, 'PBH-DLX', 5_000, 1);
+    const act = bay.checkinAct(id, { room: '512', photos: photos('in512') });
+    expect((await meet(l => bay.checkIn(id, act, l), l => signCheckin(me, id, act, l))).ok).toBe(true);
+    await when(bay.node.party!, e => e.escrow === id && e.kind === 'released');   // плата за ночь ушла хозяину
+    const out = bay.checkoutAct(id, { photos: photos('out512') });
+    expect((await meet(l => bay.checkOut(id, out, l), l => signCheckout(me, id, out, l))).ok).toBe(true);
+    // в срок претензии: без спора залог гостя вернулся бы сам
+    expect((await bay.dispute(id, 'разбит торшер, пятно на ковре: 200 000')).ok).toBe(true);
+    expect((await disputeStay(me, id, 'торшер шатался при заселении, пятно — признаю')).status).toBe('open');
+    const c = closed(me.party!, id);
+    const damage = 80_000;
+    expect((await w.arbiter.a.rule(id, { amounts: { stay_0: q.price.total.amount, bond: 0, overstay: 0, damage }, forfeit: ['guest'],
+      reason: 'торшер на фото заселения уже повреждён; пятно — по фото выезда, чистка ковра' })).ok).toBe(true);
+    await c;
+    await balanceIs(w.arbiter.a.node.party!, a0 + q.arbiter.fee);
+    await balanceIs(bay.node.party!, h0 + q.price.total.amount + damage);
+    await balanceIs(me.party!, m0 - q.price.total.amount - damage - q.arbiter.fee);
   });
 });
 
