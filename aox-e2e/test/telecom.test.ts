@@ -4,11 +4,11 @@
 // по записям расхода, возражение по счётчику устройства, окончание с актом и компенсацией из залога оператора.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
-import { hashId, type HashId, type Json } from '../../aox-core/src/index.ts';
+import { hashId, generateKeyPair, request, createEnvelope, HttpChannel, type HashId, type Json } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Operator } from '../../aox-node/examples/telecom/operator-service.ts';
-import { quotePlan, signPlan, measure, contract, ownBill, endService, simOf, onTelecom, usageSeen, deviceCounted, stopTelecom, setCap, signConnect, fetchAct, type TelecomNotice } from '../../aox-agent/examples/telecom/telecom.ts';
+import { quotePlan, signPlan, measure, contract, ownBill, endService, simOf, onTelecom, usageSeen, deviceCounted, stopTelecom, setCap, emergencyCall, signConnect, fetchAct, type TelecomNotice } from '../../aox-agent/examples/telecom/telecom.ts';
 import { proximityPair } from '../../aox-core/src/index.ts';
 import { overageOf, usageChainErrors, signUsage, type TelecomPlan } from '../../aox-node/examples/telecom/profile.ts';
 import { startTelecomWorld, CUR, type TelecomWorld } from '../src/telecom-world.ts';
@@ -218,5 +218,28 @@ describe('связь: интернет на дом', () => {
     await on;
     expect(fiber.deal(id)!.act).toEqual(act);
     expect(await released).not.toBeNull();
+  });
+});
+
+describe('связь: экстренный вызов', () => {
+  test('без договора, паспорта и денег — через любого оператора рядом, только к экстренной службе участка, с отметкой соты', async () => {
+    const desk = await w.addEmergency('Phuket Rescue 1669', ['PKT-PATONG', 'PKT-KATA']);
+    // организация без утверждения agency: emergency экстренной службой не станет
+    await expect(w.addEmergency('Free Calls Ltd', ['PKT-PATONG'], true)).rejects.toThrow('не экстренная служба');
+    // устройство туриста: свежий ключ, ни паспорта, ни профиля, ни денег; сеть рядом — Phuket Wave
+    const phone = generateKeyPair();
+    const op = { did: wave.did, url: String(wave.node.config().public_url) };
+    const got = new Promise<{ caller: string; area: string; text: string; operator: string }>(r => { const off = desk.onCall(c => { off(); r(c); }); });
+    const res = await emergencyCall(phone, op, { area: 'PKT-PATONG', text: 'ДТП на Patong Beach Rd, двое пострадавших' });
+    expect(res.service.did).toBe(desk.did);
+    expect(res.answer.type).toBe('emergency.accepted');
+    const c = await got;
+    expect(c).toMatchObject({ caller: phone.did, area: 'PKT-PATONG', operator: wave.did });
+    expect(c.text).toContain('ДТП');
+    // бесплатный канал не годится как обычный интернет: адрес не экстренной службы — отказ
+    const bogus = createEnvelope(phone, { to: andaman.did, type: 'emergency.call', body: { text: 'привет' } });
+    await expect(request(new HttpChannel(op.url), phone, createEnvelope(phone, { to: wave.did, type: 'telecom.emergency', body: { area: 'PKT-PATONG', call: bogus as unknown as Json } }), 'telecom.emergency')).rejects.toThrow('экстренной службе');
+    // на участке без службы — честный отказ, а не тишина
+    await expect(emergencyCall(phone, op, { area: 'BKK-SILOM', text: 'помогите' })).rejects.toThrow('нет экстренной службы');
   });
 });

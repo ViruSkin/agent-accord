@@ -2,7 +2,7 @@
 // операторы (с лицензией связи и без), абоненты.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../aox-core/src/index.ts';
+import { HttpChannel, generateKeyPair, TrustFeed, selectDisclosures, type Did, type Json } from '../../aox-core/src/index.ts';
 import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Accreditor } from '../../aox-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../aox-accreditor/src/server.ts';
@@ -13,6 +13,7 @@ import { telecomRegistryPolicy } from '../../aox-verifier/examples/telecom-regis
 import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
 import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
 import { Operator, publishPlans } from '../../aox-node/examples/telecom/operator-service.ts';
+import { EmergencyDesk } from '../../aox-node/examples/telecom/emergency.ts';
 import { type TelecomPlan, type TelecomTiming } from '../../aox-node/examples/telecom/profile.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
@@ -31,6 +32,8 @@ export interface TelecomWorld {
   /** Оператор с тарифами; licensed: false — без лицензии связи в паспорте. */
   addOperator(name: string, o: { country: string; plans: TelecomPlan[]; licensed?: boolean; kind?: 'mobile' | 'home' }): Promise<Operator>;
   addSubscriber(name: string, funds: number): Promise<Agent>;
+  /** Экстренная служба участков (agency: emergency); fake — организация без этого утверждения. Подключается ко всем операторам. */
+  addEmergency(name: string, areas: string[], fake?: boolean): Promise<EmergencyDesk>;
   stop(): void;
 }
 
@@ -102,6 +105,17 @@ export async function startTelecomWorld(o: { dir: string; timing: Omit<TelecomTi
       await node.party!.wallet.waitBalance(CUR, 2_000_000);
       operators.push(op);
       return op;
+    },
+    async addEmergency(name, areas, fake = false) {
+      const node = await Node.init(d(name));
+      await node.applyCredential(registry.did, url(rs), { legal_name: name, ...(fake ? {} : { agency: 'emergency' }) }, 'organization');
+      await node.awaitCredential();
+      const desk = new EmergencyDesk(node);
+      const s = nodeServe(node, 0, '127.0.0.1', { extra: desk.handlers() }); stops.push(s);
+      const c = node.credentialState()!;
+      const credential = { credential: c.credential!, disclosures: selectDisclosures(c.disclosures!, ['legal_name', 'organization', ...(fake ? [] : ['agency'])]) };
+      for (const op of operators) op.addEmergency({ did: node.did, url: url(s), credential, areas });
+      return desk;
     },
     async addSubscriber(name, funds) {
       const a = await Agent.init(d(name));
