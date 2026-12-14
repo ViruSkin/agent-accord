@@ -21,7 +21,7 @@ let w: TelecomWorld, me: Agent, andaman: Operator, siberia: Operator, pirate: Op
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const notice = (pred: (n: TelecomNotice) => boolean) => new Promise<TelecomNotice>(r => { const off = onTelecom(n => { if (pred(n)) { off(); r(n); } }); });
 // пакет 1000 МБ, сверх — 100 за МБ, лимит перерасхода до 50 000; другая зона, чтобы не смешивать с безлимитом
-const PACK = plan('TH-PACK', 'TH-BKK', { allowances: { data_mb: 1_000 }, overage: { data_mb: 100 }, max_cap: 50_000 });
+const PACK = plan('TH-PACK', 'TH-BKK', { allowance_mb: 1_000, overage_per_mb: 100, max_cap: 50_000 });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 async function find(zone: string): Promise<Hit[]> {
@@ -129,8 +129,8 @@ describe('связь: честное использование и двусто�
     ({ id } = await connect('TH-FAIR', 'TH-PKT', 'PKT-KATA'));
     await got;
     expect(andaman.throttled(id)).toBe(false);
-    const fu = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail.startsWith('fair_use'));
-    const recs = andaman.use(id, 'data', 1_200_000_000);   // 1,2 ГБ — порциями по 100 МБ
+    const fu = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'fair_use');
+    const recs = andaman.use(id, 1_200_000_000);   // 1,2 ГБ — порциями по 100 МБ
     expect(recs.length).toBe(12);
     await usageSeen(me, id, recs.at(-1)!.seq);
     await fu;
@@ -146,9 +146,9 @@ describe('связь: честное использование и двусто�
 
   test('счётчик устройства насчитал меньше — возражение со своим числом', async () => {
     const k = Math.floor((Date.now() - Date.parse(contract(me, id)!.from)) / PERIOD);
-    const total = contract(me, id)!.usage.filter(r => r.period === k && r.meter === 'data').reduce((s, r) => s + r.amount, 0);
-    deviceCounted(id, k, 'data', total + 50_000_000);   // устройство видит на 50 МБ меньше, чем будет в записи
-    const [r] = andaman.use(id, 'data', 100_000_000);
+    const total = contract(me, id)!.usage.filter(r => r.period === k).reduce((s, r) => s + r.amount, 0);
+    deviceCounted(id, k, total + 50_000_000);   // устройство видит на 50 МБ меньше, чем будет в записи
+    const [r] = andaman.use(id, 100_000_000);
     await usageSeen(me, id, r!.seq);
     const ack = contract(me, id)!.acks.find(a => a.seq === r!.seq)!;
     expect(ack.ok).toBe(false);
@@ -157,10 +157,10 @@ describe('связь: честное использование и двусто�
   });
 
   test('перерасход по пакету: оспоренное — по устройству с допуском, не больше лимита; цепочку записей не подделать', () => {
-    const p = plan('PACK', 'TH-PKT', { allowances: { data_mb: 1_000 }, overage: { data_mb: 100 }, max_cap: 50_000 });
+    const p = plan('PACK', 'TH-PKT', { allowance_mb: 1_000, overage_per_mb: 100, max_cap: 50_000 });
     const keys = andaman.node.keys;
     let prev: string | null = null;
-    const recs = [600e6, 600e6, 300e6].map((amount, seq, a) => { const r = signUsage(keys, { agreement: 'x', period: 0, seq, meter: 'data', amount, total: a.slice(0, seq + 1).reduce((s, v) => s + v, 0), prev, at: new Date().toISOString() }); prev = hashId(r as unknown as Json); return r; });
+    const recs = [600e6, 600e6, 300e6].map((amount, seq, a) => { const r = signUsage(keys, { agreement: 'x', period: 0, seq, amount, total: a.slice(0, seq + 1).reduce((s, v) => s + v, 0), prev, at: new Date().toISOString() }); prev = hashId(r as unknown as Json); return r; });
     expect(usageChainErrors(andaman.did, recs)).toEqual([]);
     expect(usageChainErrors(andaman.did, [recs[0]!, recs[2]!])).not.toEqual([]);   // выкинутая запись видна
     const acks = [{ agreement: 'x', seq: 0, record: '', ok: true }, { agreement: 'x', seq: 1, record: '', ok: true }, { agreement: 'x', seq: 2, record: '', ok: false, own: 1_300e6 }];
@@ -176,18 +176,18 @@ describe('связь: лимит перерасхода', () => {
     const got = notice(n => n.kind === 'sim');
     const { id } = await connect('TH-PACK', 'TH-BKK', 'BKK-SILOM', { autopay: false, cap: 20_000 });
     await got;
-    const allow = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'allowance:data');
-    const capped = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'cap:data');
+    const allow = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'allowance');
+    const capped = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'cap');
     // 1500 МБ просят, а дать можно 1000 пакета и 200 МБ на 20 000 лимита
-    const recs = wave.use(id, 'data', 1_500_000_000);
+    const recs = wave.use(id, 1_500_000_000);
     expect(recs.length).toBe(12);
     expect(recs.at(-1)!.total).toBe(1_200_000_000);
     await Promise.all([allow, capped]);
-    expect(wave.use(id, 'data', 100_000_000)).toEqual([]);
+    expect(wave.use(id, 100_000_000)).toEqual([]);
     await usageSeen(me, id, recs.at(-1)!.seq);
     await setCap(me, id, 50_000);
-    const capped2 = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'cap:data');
-    const more = wave.use(id, 'data', 500_000_000);
+    const capped2 = notice(n => n.agreement === id && n.kind === 'threshold' && n.detail === 'cap');
+    const more = wave.use(id, 500_000_000);
     expect(more.at(-1)!.total).toBe(1_500_000_000);
     await capped2;
     await usageSeen(me, id, more.at(-1)!.seq);
