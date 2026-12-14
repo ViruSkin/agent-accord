@@ -15,8 +15,12 @@ export const PERMIT: Partial<Record<Trade, string>> = { electric: 'permit_electr
 
 export interface Money { amount: number; currency: string }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
-/** Этап: название, срок сдачи (от блокировки оплаты, накопительно) и срок проверки (молчание заказчика — принято). */
-export interface Stage { title: string; due_ms: number; accept_ms: number }
+/**
+ * Этап: название, срок сдачи (от блокировки оплаты, накопительно) и срок проверки (молчание заказчика — принято).
+ * on_site — **сдача на месте** (ADR 0076): этап сдаётся только встречей заказчика и исполнителя по ближнему каналу под
+ * хеш акта; молчанием не принимается.
+ */
+export interface Stage { title: string; due_ms: number; accept_ms: number; on_site?: true }
 /** Акт этапа: что сделано, фото и файлы результата (хеши). Хеш акта — в фактах done_k и accepted_k. */
 export interface Act { stage: number; title: string; summary: string; photos: string[]; files: { name: string; id: string }[]; at: string }
 export const actHash = (a: Act): string => hashId(a as unknown as Json);
@@ -41,8 +45,10 @@ export function worksPlan(stages: Stage[], warranty?: Warranty): PlanPublic {
   if (stages.length < 1 || stages.length > max) throw new Error(`этапов от 1 до ${max}`);
   const disputed = { any: [{ fact: 'disputed', by: 'client' }, { fact: 'disputed', by: 'contractor' }] };
   const stopped = { any: [{ fact: 'stop', by: 'client' }, { fact: 'stop', by: 'contractor' }] };
-  const done = (k: number) => ({ fact: ev('done', k), by: 'contractor' });
-  const accepted = (k: number) => ({ any: [{ fact: ev('accepted', k), by: 'client' },
+  // сдача на месте: done_k несёт подтверждение встречи заказчика под хеш акта — это и сдача, и принятие
+  const met = (k: number) => ({ cosigned: { fact: ev('done', k), by: 'contractor', with: 'client', near: true } });
+  const done = (k: number) => stages[k]!.on_site ? met(k) : { fact: ev('done', k), by: 'contractor' };
+  const accepted = (k: number) => stages[k]!.on_site ? met(k) : ({ any: [{ fact: ev('accepted', k), by: 'client' },
     { all: [{ after: { fact: ev('done', k), by: 'contractor', ms: stages[k]!.accept_ms } }, { not: disputed }] }] });
   const overdue = (k: number) => ({ any: stages.slice(0, k + 1).map((s, i) => ({ all: [{ deadline: { ms: s.due_ms } }, { not: done(i) }] })) });
   const dropped = (k: number) => ({ all: [{ not: done(k) }, { not: disputed }, { any: [stopped, overdue(k)] }] });

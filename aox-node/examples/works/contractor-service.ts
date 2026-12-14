@@ -3,7 +3,7 @@
 // арбитру, акт каждого этапа с фото или файлами, сдача этапа, остановка работы.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AoxError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler } from 'aox-core';
+import { seal, unseal, AoxError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -11,7 +11,7 @@ import { PROFILE, MAX_STAGES, TRADES, PERMIT, DEFAULT_FEE_CAP, worksPlan, samePl
   type Trade, type Stage, type Act, type Money, type ContractorQuoteTerms, type PricePart, type WorksPayment } from './profile.ts';
 
 /** Смета: этапы с ценой и сроком в днях. null — такую работу не берём. Своя у каждого исполнителя (пример — в тестах). */
-export type Estimate = (req: { trade: Trade; job: string }) => { title: string; price: Money; days: number }[] | null;
+export type Estimate = (req: { trade: Trade; job: string }) => { title: string; price: Money; days: number; on_site?: boolean }[] | null;
 
 export interface ContractorOptions {
   chains: Did[];
@@ -64,7 +64,7 @@ export class Contractor {
         const wr = this.opts.warranty;
         if (est.length > MAX_STAGES - (wr ? 1 : 0)) throw new AoxError('internal', `смета больше ${MAX_STAGES - (wr ? 1 : 0)} этапов`);
         let due = 0;
-        const stages: Stage[] = est.map(s => { due += s.days * this.day; return { title: s.title, due_ms: due + (this.opts.grace_ms ?? this.day), accept_ms: this.opts.accept_ms ?? 3 * this.day }; });
+        const stages: Stage[] = est.map(s => { due += s.days * this.day; return { title: s.title, due_ms: due + (this.opts.grace_ms ?? this.day), accept_ms: this.opts.accept_ms ?? 3 * this.day, ...(s.on_site ? { on_site: true as const } : {}) }; });
         const total = est.reduce((s, x) => s + x.price.amount, 0), cur = est[0]!.price.currency;
         // удержание на гарантию — из цены последнего этапа: итог для заказчика тот же
         const keep = wr ? Math.floor(total * wr.bp / 10_000) : 0;
@@ -137,9 +137,21 @@ export class Contractor {
   }
   /** Сдать этап: факт done_k с хешем акта. Дальше — принятие заказчика или его молчание (accept_ms). */
   report(id: HashId, stage: number) {
-    const act = this.dealFile(id)?.acts[stage];
+    const d = this.dealFile(id), act = d?.acts[stage];
     if (!act) throw new Error('сначала акт этапа');
+    if (d!.stages[stage]!.on_site) throw new Error('этот этап сдаётся на месте — встречей с заказчиком');
     return this.node.fact(id, ev('done', stage), { about: actHash(act) });
+  }
+  /**
+   * Сдача на месте (ADR 0076): встреча с заказчиком по ближнему каналу под хеш акта, затем факт done_k с подтверждением
+   * встречи. Сеть сверяет подпись заказчика и что она — под тот же акт; этим этап и принят.
+   */
+  async handOver(id: HashId, stage: number, link: ProximityLink) {
+    const d = this.dealFile(id), act = d?.acts[stage];
+    if (!act) throw new Error('сначала акт этапа');
+    if (!d!.stages[stage]!.on_site) throw new Error('этот этап сдаётся не на месте');
+    const cosign = await this.node.meet(id, link, { with: 'client', role: 'contractor', about: actHash(act) });
+    return this.node.fact(id, ev('done', stage), { about: actHash(act), cosign: cosign as unknown as Json }, 'contractor');
   }
   /** Устранить недостаток по претензии в гарантийный срок: факт `fixed`; дальше — принятие заказчика или его молчание. */
   fixDefect(id: HashId, summary: string) { return this.node.fact(id, 'fixed', { summary }); }
