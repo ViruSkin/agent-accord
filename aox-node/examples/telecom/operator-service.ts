@@ -12,9 +12,9 @@ import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, samePlan, checkArbiter, hasAllowances, metered, periodStart, periodOf,
-  signUsage, signProbe, allowanceOf, headroom, checkNumber, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
+  signUsage, signProbe, allowanceOf, headroom, MB, checkNumber, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
   type TelecomPlan, type TelecomTiming, type OperatorQuoteTerms, type PeriodQuoteTerms, type TelecomPayment, type Money, type BundleT,
-  type UsageRecord, type UsageAck, type Measurement, type Outage, type Meter, type Bill } from './profile.ts';
+  type UsageRecord, type UsageAck, type Measurement, type Outage, type Bill } from './profile.ts';
 
 export interface OperatorOptions {
   chains: Did[];
@@ -89,31 +89,30 @@ export class Operator {
   // ---------- расход (модель: трафик абонента) ----------
 
   /**
-   * Абонент потратил amount (байты, секунды, штуки): записи порциями (до 100 МБ, 10 минут, 10 сообщений), подписчику —
-   * сразу. Порог (пакет, лимит, честное использование) — событием вместе с записью, которая его пересекла.
+   * Абонент потратил amount байт трафика: записи порциями до 100 МБ, подписчику — сразу. Порог (пакет, лимит, честное
+   * использование) — событием вместе с записью, которая его пересекла.
    */
-  use(id: string, meter: Meter, amount: number) {
+  use(id: string, amount: number) {
     const d = this.deal(id);
     if (!d || d.closed) throw new Error('нет такого действующего договора');
     const plan = this.plan(d.plan);
     if (!metered(plan)) return [];
-    const portion = meter === 'data' ? 100e6 : meter === 'voice' ? 600 : 10;
     const k = periodOf(d.from, this.timing(plan), Date.now());
     const out: Signed<UsageRecord>[] = [];
-    for (let left = amount; left > 0; left -= portion) {
+    const al = allowanceOf(plan), fu = plan.fair_use ? plan.fair_use.after_gb * 1e9 : undefined;
+    for (let left = amount; left > 0; left -= 100 * MB) {
       // лимит перерасхода: сверх пакета — не дальше лимита; запись, дошедшая до него, — последняя (порог cap)
-      const room = headroom(plan, { cap: d.cap, period: k, usage: d.usage, meter });
+      const room = headroom(plan, { cap: d.cap, period: k, usage: d.usage });
       if (room === 0) break;
-      const a = Math.min(left, portion, room ?? Infinity), prev = d.usage.at(-1);
-      const total = d.usage.filter(r => r.period === k && r.meter === meter).reduce((s, r) => s + r.amount, 0) + a;
-      const r = signUsage(this.node.keys, { agreement: id, period: k, seq: d.usage.length, meter, amount: a, total, prev: prev ? usageHash(prev) : null, at: new Date().toISOString() });
+      const a = Math.min(left, 100 * MB, room ?? Infinity), prev = d.usage.at(-1);
+      const total = d.usage.filter(r => r.period === k).reduce((s, r) => s + r.amount, 0) + a;
+      const r = signUsage(this.node.keys, { agreement: id, period: k, seq: d.usage.length, amount: a, total, prev: prev ? usageHash(prev) : null, at: new Date().toISOString() });
       d.usage.push(r); out.push(r);
-      const fu = plan.fair_use && meter === 'data' && total >= plan.fair_use.after_gb * 1e9 && total - a < plan.fair_use.after_gb * 1e9;
-      const al = allowanceOf(plan, meter), over = al !== undefined && total > al && total - a <= al;
       this.push(id, MT.usage, { record: r } as unknown as Json);
-      if (fu) this.push(id, MT.threshold, { meter, reached: 'fair_use', seq: r.seq });
-      if (over) this.push(id, MT.threshold, { meter, reached: 'allowance', seq: r.seq });
-      if (room !== null && a === room) { this.push(id, MT.threshold, { meter, reached: 'cap', seq: r.seq }); break; }
+      const crossed = (x: number | undefined, strict: boolean) => x !== undefined && (strict ? total > x && total - a <= x : total >= x && total - a < x);
+      if (crossed(fu, false)) this.push(id, MT.threshold, { reached: 'fair_use', seq: r.seq });
+      if (crossed(al, true)) this.push(id, MT.threshold, { reached: 'allowance', seq: r.seq });
+      if (room !== null && a === room) { this.push(id, MT.threshold, { reached: 'cap', seq: r.seq }); break; }
     }
     this.save(id, d);
     return out;
