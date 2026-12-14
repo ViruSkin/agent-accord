@@ -5,14 +5,14 @@
 // сигнал участка задаёт setNetwork.
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AoxError, verifyCredentialBundle, replyTo, draftDocument, signDocument, selectDisclosures, documentDigest, hashId,
+import { seal, unseal, AoxError, verifyEnvelope, request, HttpChannel, type Envelope, verifyCredentialBundle, replyTo, createEnvelope, draftDocument, signDocument, selectDisclosures, documentDigest, hashId,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler,
   type StreamHandler, type HeldDocument, type ProximityLink } from 'aox-core';
 import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, samePlan, checkArbiter, hasAllowances, metered, periodStart, periodOf,
-  signUsage, signProbe, allowanceOf, headroom, MB, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
+  signUsage, signProbe, signCell, EMERGENCY_CALL, allowanceOf, headroom, MB, actHash, type ConnectAct, ackOk, usageHash, measurementErrors, billOf, hoursWithout, compensationOf, overageOf, fairUseFrom,
   type TelecomPlan, type TelecomTiming, type OperatorQuoteTerms, type PeriodQuoteTerms, type TelecomPayment, type Money, type BundleT,
   type UsageRecord, type UsageAck, type Measurement, type Outage, type Bill } from './profile.ts';
 
@@ -318,8 +318,41 @@ export class Operator {
     if (!d || d.subscriber !== from) throw new AoxError('forbidden', 'это не ваш договор');
     return d;
   }
+  // ---------- экстренный вызов ----------
+
+  private readonly emergency = new Map<Did, { did: Did; name: string; url: string; areas: string[] }>();
+  /** Экстренная служба участков: только организация с утверждением agency: emergency в паспорте. */
+  addEmergency(s: { did: Did; url: string; credential: BundleT; areas: string[] }) {
+    if (!this.opts.trust) throw new Error('нет доверия: паспорт службы не проверить');
+    const v = verifyCredentialBundle(s.credential, s.did, this.opts.trust.view);
+    if (!v.ok) throw new Error(`паспорт службы: ${v.errors.join('; ')}`);
+    if (v.claims.agency !== 'emergency') throw new Error('это не экстренная служба');
+    this.emergency.set(s.did, { did: s.did, name: String(v.claims.legal_name ?? ''), url: s.url, areas: [...s.areas] });
+  }
+  private servicesOf(area: string) { return [...this.emergency.values()].filter(s => s.areas.includes(area)); }
+
   handlers(): Record<string, MessageHandler> {
     return {
+      // экстренный вызов — без договора, паспорта и платы, с любого ключа; но только к экстренной службе участка
+      [MT.emergencyServices]: async env => {
+        const area = String((env.body as { area?: unknown } | null)?.area ?? '');
+        return replyTo(this.node.keys, env, { type: MT.emergencyServices, body: { services: this.servicesOf(area).map(s => ({ did: s.did, name: s.name })) } });
+      },
+      [MT.emergency]: async env => {
+        const b = (env.body ?? {}) as { area?: unknown; call?: unknown };
+        const area = String(b.area ?? '');
+        const v = verifyEnvelope(b.call);
+        if (!v.ok) throw new AoxError('bad_request', `вызов: ${v.errors.join('; ')}`);
+        const call = v.envelope;
+        if (call.from !== env.from || call.type !== EMERGENCY_CALL) throw new AoxError('bad_request', 'вызов — конверт emergency.call от того же ключа');
+        const svc = this.servicesOf(area).find(s => s.did === call.to);
+        if (!svc) throw new AoxError('forbidden', 'без договора — только к экстренной службе участка');
+        const cell = signCell(this.node.keys, { operator: this.did, caller: call.from, call: call.id, area, at: new Date().toISOString() });
+        this.opts.log?.(`экстренный вызов ${call.id} → ${svc.name}`);
+        const r = await request(new HttpChannel(svc.url), this.node.keys,
+          createEnvelope(this.node.keys, { to: svc.did, type: EMERGENCY_CALL, body: { call: call as unknown as Json, cell: cell as unknown as Json } }));
+        return replyTo(this.node.keys, env, { type: MT.emergency, body: { answer: r as unknown as Json } });
+      },
       // интернет на дом: абонент забирает акт, который ему предстоит подтвердить встречей
       'telecom.act': async env => {
         const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '');
