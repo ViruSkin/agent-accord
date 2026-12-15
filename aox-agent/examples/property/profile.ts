@@ -159,6 +159,8 @@ export const FORECLOSE = 'foreclose';
 export interface ForeclosureQuoteTerms {
   property: string; kind: Kind; description: string; price: Money; debt: Money; owner: Did; owner_pay_to: ShieldedAddress;
   warrant: Json; registry: { did: Did; url: string }; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress;
+  /** С торгов: задаток победителя зачтён в долг (ADR 0084) — строка долга и залог покупателя меньше на эту сумму. */
+  credit?: Money;
 }
 /** Номера выплат продажи по взысканию. */
 export const FLINE = { debt: 0, surplus: 1, fee: 2, duty: 3 } as const;
@@ -168,9 +170,9 @@ export const FLINE = { debt: 0, surplus: 1, fee: 2, duty: 3 } as const;
  * защищён, хотя его строку не видит никто, кроме него. Деньги — по регистрации; отказ или срок — всё назад. Передача
  * вещи — исполнение ордера, вне сделки.
  */
-export function foreclosurePlan(t: { register_ms: number; price: number; duty: number }): PlanPublic {
+export function foreclosurePlan(t: { register_ms: number; price: number; duty: number; credit?: number }): PlanPublic {
   const registered = { fact: 'registered', by: 'registry' }, refused = { fact: 'refused', by: 'registry' };
-  const paid = { deposited: { by: 'buyer', min: t.price + t.duty } };
+  const paid = { deposited: { by: 'buyer', min: t.price - (t.credit ?? 0) + t.duty } };
   const off = { any: [{ all: [refused, { not: registered }] }, { all: [{ deadline: { ms: t.register_ms } }, { not: registered }] }] };
   const got = { all: [registered, paid] };
   return {
@@ -185,7 +187,9 @@ export function foreclosurePlan(t: { register_ms: number; price: number; duty: n
     refund_all: { fact: 'refund', by: 'seller' },
   } as PlanPublic;
 }
-export const foreclosureSalePlan = (f: ForeclosureQuoteTerms, r: RegistryQuoteTerms) => foreclosurePlan({ register_ms: r.term_ms, price: f.price.amount, duty: r.duty.amount });
+export const foreclosureSalePlan = (f: ForeclosureQuoteTerms, r: RegistryQuoteTerms) => foreclosurePlan({ register_ms: r.term_ms, price: f.price.amount, duty: r.duty.amount, ...(f.credit ? { credit: f.credit.amount } : {}) });
+/** Долг, который покупатель вносит по продаже со взысканием: за вычетом зачтённого задатка. */
+export const debtDue = (f: ForeclosureQuoteTerms) => f.debt.amount - (f.credit?.amount ?? 0);
 
 /** Котировка банка на платёж: k-й по графику или остаток целиком (rest). */
 export interface InstallmentQuoteTerms { credit: string; k: number | 'rest'; amount: Money; deal_key: Did; pay_to: ShieldedAddress }

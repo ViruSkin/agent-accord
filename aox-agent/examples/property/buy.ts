@@ -5,7 +5,7 @@
 import { arbiterQuoteFee, seal, verifyWarrant, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
   type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink, type HeldDocument } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, scheduleOk, foreclosureSalePlan, FLINE, FORECLOSE, type ForeclosureQuoteTerms, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, scheduleOk, foreclosureSalePlan, debtDue, FLINE, FORECLOSE, type ForeclosureQuoteTerms, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
   type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms, type CreditQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -195,7 +195,7 @@ export interface CheckedForeclosure { bank: Did; url: string; quote: Quote; term
  * банка; выписка реестра свежая — владелец тот, кого банк назвал, обременения — только залог и взыскание этого банка.
  * Сделка без арбитра: продажа по ордеру, спор — с судом.
  */
-export async function quoteForeclosure(agent: Agent, o: { bank: Did; url: string; property: string; courts: Did[] }): Promise<CheckedForeclosure> {
+export async function quoteForeclosure(agent: Agent, o: { bank: Did; url: string; property: string; courts: Did[]; credit?: number }): Promise<CheckedForeclosure> {
   const quote = await agent.deals.requestQuote(o.bank, o.url, { foreclosure: o.property } as unknown as Json);
   const t = quote.terms as unknown as ForeclosureQuoteTerms;
   if (t.property !== o.property) throw new Error('котировка — не на этот объект');
@@ -213,8 +213,10 @@ export async function quoteForeclosure(agent: Agent, o: { bank: Did; url: string
   const other = st.encumbrances.filter(e => e.by !== o.bank);
   if (other.length) throw new Error(`обременение: ${other.map(e => `${e.kind} — ${e.note}`).join('; ')}`);
   if (t.debt.amount >= t.price.amount || rt.price.amount !== t.price.amount) throw new Error('цена или долг не сходятся');
+  // задаток торгов: зачтён ровно наш, не больше долга
+  if ((t.credit?.amount ?? 0) !== (o.credit ?? 0) || (t.credit && (t.credit.currency !== t.price.currency || t.credit.amount > t.debt.amount))) throw new Error('зачёт задатка не тот');
   return { bank: o.bank, url: o.url, quote, terms: t, registry: { did: t.registry.did, url: t.registry.url, quote: rq, terms: rt },
-    total: { amount: t.price.amount + rt.fee.amount + rt.duty.amount, currency: t.price.currency } };
+    total: { amount: t.price.amount - (t.credit?.amount ?? 0) + rt.fee.amount + rt.duty.amount, currency: t.price.currency } };
 }
 
 /** Купить: при открытии — сбор реестра; долг банку, остаток владельцу и пошлину — одним залогом (сеть докажет сумму). */
@@ -238,7 +240,7 @@ export async function buyForeclosure(agent: Agent, c: CheckedForeclosure, o: { c
   const f = await agent.deals.fund(res.id, [{ cap: rt.fee.amount, to: rt.pay_to }]);
   if (!f.ok) throw new Error(`сбор не заблокирован: ${f.error}`);
   const d = await agent.deals.deposit(res.id, [
-    { payout: FLINE.debt, cap: t.debt.amount, to: t.pay_to }, { payout: FLINE.surplus, cap: t.price.amount - t.debt.amount, to: t.owner_pay_to },
+    { payout: FLINE.debt, cap: debtDue(t), to: t.pay_to }, { payout: FLINE.surplus, cap: t.price.amount - t.debt.amount, to: t.owner_pay_to },
     { payout: FLINE.duty, cap: rt.duty.amount, to: rt.pay_to }], 'buyer');
   if (!d.ok) throw new Error(`оплата не внесена: ${d.error}`);
   return res.id;

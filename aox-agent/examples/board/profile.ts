@@ -97,7 +97,8 @@ export function haggle(prev: number, offered: number, rule: HaggleRule | null, r
 
 /** Что продавец говорит в котировке сделки. */
 export interface SaleQuoteTerms {
-  what: { listing: string; title: string; price: Money; auction?: string }; deal: DealMode; deal_key: string; pay_to: ShieldedAddress | null; times: SaleTimes;
+  /** С торгов (ADR 0084): price — к оплате, задаток победителя (credit) уже зачтён в цену. */
+  what: { listing: string; title: string; price: Money; auction?: string; credit?: Money }; deal: DealMode; deal_key: string; pay_to: ShieldedAddress | null; times: SaleTimes;
   /** Безопасная сделка: арбитры, которым доверяет продавец, и сколько он готов платить арбитру, если проиграет спор. */
   arbiters?: string[]; arbiter_fee_max?: number;
   /** Котировка в ответ на предложенную цену: what.price — цена после торга. */

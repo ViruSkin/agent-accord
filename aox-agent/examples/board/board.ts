@@ -116,11 +116,16 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
     if (watching || !agent.party) return;
     watching = true;
     agent.party.on(async e => {
-      // победитель торгов заблокировал цену — задаток участия ему назад
-      if (e.kind === 'line' && e.line?.payout === SALE_PAYOUT.seller && e.line.opening) {
+      // торги: победитель заблокировал цену за вычетом задатка — выкуп начат; продажа состоялась — задаток зачтён;
+      // сорвалась (деньги покупателю назад) — задаток тоже назад
+      if (e.line?.payout === SALE_PAYOUT.seller && (e.kind === 'line' || e.kind === 'released' || e.kind === 'refundable')) {
         const d = mySales(agent).find(x => x.id === e.escrow);
         const what = (d?.agreement.offer.terms as { what?: { auction?: string; price?: Money } } | undefined)?.what;
-        if (what?.auction && e.line.opening.cap === what.price?.amount) await boardAuctioneer(agent, o.chains).settle(what.auction);
+        if (!what?.auction) return;
+        const auc = boardAuctioneer(agent, o.chains);
+        if (e.kind === 'line' && e.line.opening?.cap === what.price?.amount) await auc.bought(what.auction);
+        else if (e.kind === 'released') await auc.credit(what.auction);
+        else if (e.kind === 'refundable') await auc.settle(what.auction);
         return;
       }
       const f = e.change.fact as { event?: string; role?: string; data?: { reason?: string } } | undefined;
@@ -146,14 +151,15 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       if (!l.deals.includes(deal)) throw new AoxError('forbidden', `продавец не предлагает такую сделку: ${l.deals.join(', ')}`);
       if (deal === 'safe' && !agent.party) throw new AoxError('unavailable', 'продавец не подключён к сети');
       watch();
-      let price = l.price, bargain: SaleQuoteTerms['bargain'], lot: string | undefined;
+      let price = l.price, bargain: SaleQuoteTerms['bargain'], lot: string | undefined, credit: Money | undefined;
       // с торгов: котировку получает только победитель, цена — из итога
       if (l.auction) {
         const w = auc.winner(l.auction.lot);
         if (b.lot !== l.auction.lot || deal !== 'safe') throw new AoxError('forbidden', 'это объявление продаётся с торгов');
         if (!w) throw new AoxError('conflict', 'торги ещё не закончены или победителя нет');
         if (w.bidder !== env.from) throw new AoxError('forbidden', 'торги выиграл другой участник');
-        price = { ...l.price, amount: w.price }; lot = l.auction.lot;
+        const due = auc.due(l.auction.lot)!;
+        price = { ...l.price, amount: due.price }; credit = { ...l.price, amount: due.credit }; lot = l.auction.lot;
       } else if (b.offer !== undefined) {
         const offered = Number(b.offer);
         if (!Number.isInteger(offered) || offered <= 0) throw new AoxError('bad_request', 'предложенная цена — целое число больше нуля');
@@ -165,7 +171,7 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         o.onOffer?.({ listing: l.code, buyer: env.from as Did, offered, price: h.price, answer: h.answer });
       }
       const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(price.amount) } : {};
-      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price, ...(lot ? { auction: lot } : {}) }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? agent.payTo() : null, times, ...safe, ...(bargain ? { bargain } : {}) };
+      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price, ...(lot ? { auction: lot, credit: credit! } : {}) }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? agent.payTo() : null, times, ...safe, ...(bargain ? { bargain } : {}) };
       return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
     },
     async accept(offer, ctx) {
@@ -212,9 +218,12 @@ export async function handOver(agent: Agent, id: HashId, link: ProximityLink) {
  * Котировка продавца по объявлению: цена и вид сделки. offer — своя цена (торг): ИИ продавца примет, назовёт встречную
  * или последнюю; в котировке — цена после торга и ответ (bargain). Купить можно по любой его котировке, пока она действует.
  */
-export async function quoteListing(agent: Agent, seller: Peer, code: string, deal?: DealMode, o: { offer?: number; auction?: string } = {}): Promise<{ quote: Quote; terms: SaleQuoteTerms }> {
+export async function quoteListing(agent: Agent, seller: Peer, code: string, deal?: DealMode, o: { offer?: number; auction?: string; credit?: number } = {}): Promise<{ quote: Quote; terms: SaleQuoteTerms }> {
   const quote = await agent.deals.requestQuote(seller.did, seller.url, { listing: code, ...(deal ? { deal } : {}), ...(o.offer !== undefined ? { offer: o.offer } : {}), ...(o.auction ? { lot: o.auction } : {}) });
-  return { quote, terms: quote.terms as unknown as SaleQuoteTerms };
+  const terms = quote.terms as unknown as SaleQuoteTerms;
+  // выкуп с торгов: лот наш, задаток зачтён — ровно столько, сколько мы внесли
+  if (o.auction && (terms.what.auction !== o.auction || terms.deal !== 'safe' || (o.credit !== undefined && terms.what.credit?.amount !== o.credit))) throw new Error('котировка выкупа — не по нашим торгам');
+  return { quote, terms };
 }
 
 /**
