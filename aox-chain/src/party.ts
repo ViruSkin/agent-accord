@@ -60,6 +60,20 @@ export class Party {
   get did(): Did { return this.keys.did; }
   get address(): ShieldedAddress { return this.wallet.address; }
   on(fn: (e: DealEvent) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  /**
+   * Снимок открытых сделок — теми же событиями, что шли бы по подписке: открытие, наши строки, факты, состояния строк.
+   * Подписчику после подключения (перезапуска) — то, что произошло, пока его не было; повтор он ДОЛЖЕН переносить.
+   */
+  replay(fn: (e: DealEvent) => void) {
+    for (const d of this.deals.values()) {
+      if (d.closed) continue;
+      const ev = (kind: string, change: Record<string, Json>, line?: DealLine) => { try { fn({ escrow: d.id, kind, change, ...(line ? { line } : {}) } as DealEvent); } catch { /* */ } };
+      ev('opened', { kind: 'opened', plan: d.plan as unknown as Json, keys: d.keys as unknown as Json });
+      for (const l of d.lines) if (l?.opening) ev('line', { kind: 'line' }, l);
+      for (const f of d.facts) ev('fact', { kind: 'fact', fact: f as unknown as Json });
+      for (const l of d.lines) if (l && l.state !== 'locked') ev(l.state, { kind: l.state, index: l.index, cm: l.cm, src_cm: l.src_cm }, l);
+    }
+  }
   deal(escrow: string): DealView | undefined { return this.deals.get(escrow); }
   /** Наши строки в сделке: те, где мы получатель или где мы их внесли. */
   myLines(escrow: string): DealLine[] { return this.deals.get(escrow)?.lines.filter(l => l.opening) ?? []; }
