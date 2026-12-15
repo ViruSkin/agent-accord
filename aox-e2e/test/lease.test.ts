@@ -244,6 +244,51 @@ describe('торги на право аренды (ADR 0084)', () => {
   });
 });
 
+describe('резерв торгов (ADR 0084)', () => {
+  test('победитель не выкупил к сроку: его задаток — организатору, лот — следующему по его ставке, задаток резерва зачтён', async () => {
+    const UNIT = 'PKT-NAIHARN-5';
+    const naiharn = await w.addLandlord('Nai Harn Residence', { kind: 'company', units: [
+      { id: UNIT, kind: 'apartment', rooms: 2, area_m2: 70, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_778_000, lon_e6: 98_305_000 }, furnished: true }] });
+    const [ann, bob, cat] = await Promise.all([w.addTenant('reserve-ann', 20_000_000), w.addTenant('reserve-bob', 20_000_000), w.addTenant('reserve-cat', 20_000_000)]);
+    const lot = await naiharn.startAuction(UNIT, { months: 2, min_rent: RENT, deposit: 200_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 15_000, reserve: 1, indexer: w.indexer.ix.did });
+    const hit = await find(UNIT);
+    await Promise.all([ann.party!, bob.party!, cat.party!, naiharn.node.party!].map(p => p.idle()));
+    const [a0, b0, c0] = [bal(ann.party!), bal(bob.party!), bal(cat.party!)];
+    const outcomes = new Map<string, BidOutcome[]>();
+    let seen = 0, onCount: (() => void) | null = null;
+    onBidOutcome(o => { outcomes.set(o.deal, [...(outcomes.get(o.deal) ?? []), o]); seen++; onCount?.(); });
+    const count = (n: number) => new Promise<void>(r => { onCount = () => { if (seen >= n) r(); }; onCount(); });
+    const url = hit.url!;
+    const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: naiharn.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
+    const annBid = await bid(ann, 1_800_000), bobBid = await bid(bob, 1_650_000), catBid = await bid(cat, 1_550_000);
+    await count(3);
+    expect(outcomes.get(annBid)![0]).toMatchObject({ ok: true, won: true, price: 1_800_000 });
+    expect(outcomes.get(bobBid)![0]).toMatchObject({ ok: true, won: false, reserve: 1 });
+    expect(outcomes.get(catBid)![0]).toMatchObject({ ok: true, won: false });
+    await balanceIs(cat.party!, c0);                                   // не в резерве — задаток назад сразу
+    // резерв договор не заключит, пока лот у победителя
+    await expect(quoteLease(bob, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_650_000, credit: 200_000 } })).rejects.toThrow('выиграл другой');
+    // Аня передумала: срок выкупа вышел — лот предложен Бобу по его ставке, агент сверил порядок итога
+    await count(4);
+    expect(outcomes.get(bobBid)![1]).toMatchObject({ ok: true, won: true, price: 1_650_000 });
+    await balanceIs(ann.party!, a0 - 200_000);
+    const q = await quoteLease(bob, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_650_000, credit: 200_000 } });
+    expect(q.price.rent.amount).toBe(1_650_000);
+    const g = when(naiharn.node.party!, e => e.kind === 'deposit' && e.change.role === 'landlord');
+    const id = await signLease(bob, q, { chain: w.chain, autopay: false });
+    await g;
+    const act = naiharn.checkinAct(id, { photos: photos('naiharn'), meters, keys: 2 });
+    const [door, phone] = proximityPair();
+    const [r] = await Promise.all([naiharn.checkIn(id, act, door), signCheckin(bob, id, act, UNIT, phone)]);
+    expect(r.ok).toBe(true);
+    await balanceIs(bob.party!, b0 - 1_650_000 - DEPOSIT);
+    await naiharn.node.party!.wallet.waitUntil(() => !!naiharn.auction.state(lot)?.credited);
+    expect(naiharn.auction.state(lot)).toMatchObject({ credited: true, offer: { deal: bobBid, rank: 1, price: 1_650_000 } });
+    for (const a of [ann, bob, cat]) { stopBidTimers(a); stopTimers(a); }
+    naiharn.stop();
+  });
+});
+
 describe('спор по итогу торгов (ADR 0084)', () => {
   test('организатор отметил выигравшим не того: агент видит по подписанному итогу, арбитр по фактам сети — задаток назад, арбитру платит организатор', async () => {
     const UNIT = 'PKT-SURIN-8';
