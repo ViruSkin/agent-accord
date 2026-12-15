@@ -9,7 +9,8 @@ import { AoxError, verifyQuote, presentDocument, selectDisclosures, request, cre
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, TITLE_FIELDS, LINE, DEFAULT_FEE_CAP, salePlan, earnestLines, extraLines, sellerPart, saleRoles, samePlan, checkSaleArbiter, actHash,
+import { Lender } from './lender-service.ts';
+import { PROFILE, TITLE_FIELDS, LINE, DEFAULT_FEE_CAP, salePlan, earnestLines, extraLines, sellerPart, saleRoles, makeSchedule, samePlan, checkSaleArbiter, actHash,
   type Act, type Kind, type Money, type Geo, type BundleT, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms, type CreditQuoteTerms, type SalePayment } from './profile.ts';
 
 /** Объявление: объект, цена, место; у машины — марка, модель, год, пробег. Документ о собственности — у продавца. */
@@ -27,6 +28,8 @@ export interface SellerOptions {
   handover_ms: number;
   /** Согласны на предварительный договор: задаток (доля цены), срок остатка, срок встречного задатка. */
   earnest?: { bp: number; due_ms: number; counter_ms: number };
+  /** Рассрочка (ADR 0085): первый взнос не меньше down_bp цены, остаток — installments платежей раз в period_ms, rate_bp за период на остаток, отсрочка до просрочки. */
+  installments?: { down_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number };
   log?: (s: string) => void;
 }
 interface DealFile { property: string; buyer: Did; pending?: Act; handed?: Act; requested?: boolean; earnest?: number;
@@ -35,7 +38,14 @@ interface DealFile { property: string; buyer: Did; pending?: Act; handed?: Act; 
 
 export class Seller {
   readonly listings = new Map<string, Listing>();
-  constructor(readonly node: Node, readonly opts: SellerOptions) { mkdirSync(this.dDir, { recursive: true }); }
+  /** Ведение рассрочки: тот же модуль, что у банка (график, платежи, просрочка, снятие залога). */
+  readonly desk: Lender;
+  constructor(readonly node: Node, readonly opts: SellerOptions) {
+    mkdirSync(this.dDir, { recursive: true });
+    this.desk = new Lender(node, { chains: opts.chains, ...(opts.installments ? { credit: { ltv_bp: 10_000 - opts.installments.down_bp, ...opts.installments } } : {}), ...(opts.log ? { log: opts.log } : {}) });
+  }
+  private get deskB() { return this.desk.behavior(); }
+  stop() { this.desk.stop(); }
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'property'); }
   private file(id: string) { return join(this.dDir, `${id.replace(':', '-')}.json`); }
@@ -56,21 +66,32 @@ export class Seller {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const b = (req.body ?? {}) as { property?: unknown; preliminary?: unknown };
+        if ((req.body as { installment?: unknown } | null)?.installment) return this.deskB.quote!(req);
+        const b = (req.body ?? {}) as { property?: unknown; preliminary?: unknown; installments?: unknown };
         const l = this.listings.get(String(b.property ?? ''));
         if (!l) throw new AoxError('not_found', 'такого объявления нет');
         const e = this.opts.earnest;
         if (b.preliminary === true && !e) throw new AoxError('forbidden', 'предварительный договор не предлагаем');
         if (this.reserved()[l.property]) throw new AoxError('conflict', 'по этому объекту уже идёт сделка');
+        // рассрочка: покупатель просит сумму в долг; не больше доли цены
+        let inst: SellerQuoteTerms['installments'];
+        if (b.installments !== undefined) {
+          const io = this.opts.installments, amount = Number(b.installments);
+          if (!io) throw new AoxError('forbidden', 'рассрочку не даём');
+          if (b.preliminary === true) throw new AoxError('forbidden', 'рассрочка и задаток в одной сделке — пока нет');
+          if (!Number.isSafeInteger(amount) || amount <= 0 || amount > Math.floor(l.price.amount * (10_000 - io.down_bp) / 10_000)) throw new AoxError('forbidden', `первый взнос — не меньше ${io.down_bp / 100}% цены`);
+          inst = { amount: { amount, currency: l.price.currency }, schedule: makeSchedule(amount, io.installments, io.rate_bp, io.period_ms) };
+        }
         const terms: SellerQuoteTerms = { property: l.property, kind: l.kind, description: l.description, price: l.price, handover_ms: this.opts.handover_ms,
           title: presentDocument(l.title, TITLE_FIELDS) as unknown as Json, registry: this.opts.registry, credential: this.passport(),
-          ...(l.payoff ? { payoff: l.payoff } : {}),
+          ...(l.payoff ? { payoff: l.payoff } : {}), ...(inst ? { installments: inst } : {}),
           ...(b.preliminary === true && e ? { earnest: { amount: Math.floor(l.price.amount * e.bp / 10_000), due_ms: e.due_ms, counter_ms: e.counter_ms } } : {}),
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
+        if ((offer.terms as Record<string, Json>).credit !== undefined) return this.deskB.accept!(offer, ctx);
         if (!ctx.roles.includes('seller') || ctx.roles.length !== 1) throw new AoxError('forbidden', 'мы в сделке только продавец');
         const q0 = ctx.myQuotes[0]?.terms as unknown as SellerQuoteTerms | undefined;
         const want = saleRoles({ lender: !!q0?.payoff, creditor: !!offer.roles.creditor });
@@ -111,10 +132,16 @@ export class Seller {
       escrow: async (e: DealEvent) => {
         const dl = this.node.deals().deal(e.escrow as HashId);
         if (!dl) return;
+        if ((dl.agreement.offer.terms as Record<string, Json>).credit !== undefined) return this.deskB.escrow!(e);
         const offer = dl.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment;
         const qt = offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as SellerQuoteTerms | undefined;
         if (!qt) return;
-        if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') { this.listings.delete(qt.property); this.opts.log?.(`продажа ${e.escrow}: ${qt.property} записан на покупателя`); }
+        if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
+          this.listings.delete(qt.property); this.opts.log?.(`продажа ${e.escrow}: ${qt.property} записан на покупателя`);
+          // рассрочка: залог у нас записан той же регистрацией — ведём кредит по графику от времени факта
+          if (qt.installments) this.desk.startCredit({ property: qt.property, borrower: offer.roles.buyer!, payoff: qt.installments.amount, note: `рассрочка, сделка ${e.escrow}`,
+            credit: { deal: e.escrow, start: Date.parse(String((e.change.fact as { at?: unknown }).at)), schedule: qt.installments.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } });
+        }
         if (e.kind === 'closed') { const r = this.reserved(); delete r[qt.property]; this.setReserved(r); }
         if (e.kind !== 'line' || !e.line || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const credit = !!offer.roles.creditor, E = qt.earnest?.amount ?? 0, EL = earnestLines(qt, credit), XL = extraLines(qt, credit);
@@ -143,7 +170,7 @@ export class Seller {
           return;
         }
         if (e.line.payout !== LINE.price) return;
-        if (e.line.opening.cap !== sellerPart(qt, payoff, loan)) { this.opts.log?.(`продажа ${e.escrow}: цена заблокирована не та — заявку не подаём`); return; }
+        if (e.line.opening.cap !== sellerPart(qt, payoff, loan + (qt.installments?.amount.amount ?? 0))) { this.opts.log?.(`продажа ${e.escrow}: цена заблокирована не та — заявку не подаём`); return; }
         if (!qt.earnest) {
           if (this.deal(e.escrow)?.price) return;
           this.save(e.escrow, { ...(this.deal(e.escrow) ?? { property: qt.property, buyer: offer.roles.buyer! }), price: true });

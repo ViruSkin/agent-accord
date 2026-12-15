@@ -262,6 +262,12 @@ export class Lender {
     await request(new HttpChannel(l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.register', body: { agreement: e.escrow } }), 'property.register');
   }
 
+  /**
+   * Начать вести кредит по графику (рассрочка продавца, ADR 0085: продавец — сам кредитор): запись о кредите и разовый
+   * триггер просрочки. Дальше — те же платежи, досрочное погашение и снятие залога, что у банка.
+   */
+  startCredit(l: Loan) { this.save(l); this.armOverdue(l.property); }
+
   // ---------- погашение по графику (ADR 0082) ----------
 
   private loanByDeal(deal: string): Loan | null { return Object.values(this.all()).find(l => l.credit?.deal === deal) ?? null; }

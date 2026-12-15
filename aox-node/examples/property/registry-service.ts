@@ -34,6 +34,8 @@ interface Case { property: string; seller: Did; buyer: Did; buyer_claims: Record
   lender?: Did; payoff?: boolean;
   /** Банк покупателя (ADR 0081): его залог ставится той же регистрацией. */
   creditor?: Did;
+  /** Рассрочка продавца (ADR 0085): залог продавца ставится той же регистрацией. */
+  seller_pledge?: boolean;
   /** Продажа по обращению взыскания (ADR 0083): продаёт банк; сколько покупатель доказанно внёс залогом и сколько нужно. */
   foreclosure?: { deposited: number; need: number } }
 
@@ -137,7 +139,7 @@ export class Registry {
         const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
         if (!v.ok) throw new AoxError('forbidden', `паспорт покупателя: ${v.errors.join('; ')}`);
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `для записи нужно поле ${f}`);
-        this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}), ...(creditor ? { creditor } : {}) });
+        this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}), ...(creditor ? { creditor } : {}), ...(st.installments ? { seller_pledge: true } : {}) });
       },
       escrow: async (e: DealEvent) => {
         // продажа по взысканию: доказанная сумма залога покупателя (сеть проверила нижнюю границу)
@@ -232,7 +234,8 @@ export class Registry {
     if (!rv.ok) throw new Error(`отзыв прежнего документа: ${rv.error}`);
     const title = this.issue(c.buyer, r);
     // покупка в кредит: залог банка покупателя — с той же записью
-    const pledged = c.creditor ? [{ kind: 'pledge' as const, by: c.creditor, note: 'кредит на покупку', at: new Date().toISOString() }] : [];
+    const pledged = [...(c.creditor ? [{ kind: 'pledge' as const, by: c.creditor, note: 'кредит на покупку', at: new Date().toISOString() }] : []),
+      ...(c.seller_pledge ? [{ kind: 'pledge' as const, by: c.seller, note: 'рассрочка продавца', at: new Date().toISOString() }] : [])];
     this.saveRec({ ...r, owner: c.buyer, title, encumbrances: pledged, history: [...r.history, { owner: c.buyer, at: new Date().toISOString(), deal: id }] });
     const f = await this.node.fact(id, 'registered', { about: documentDigest(title.document) }, 'registry');
     this.saveCase(id, { ...c, done: 'registered' });
