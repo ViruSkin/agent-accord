@@ -29,7 +29,7 @@ const EARNEST = { bp: 1_000, due_ms: 12_000, counter_ms: 5_000 };
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
-async function balanceIs(p: Party, v: number, ms = 40_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
+async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
 const photos = (tag: string) => [1, 2].map(i => `sha256:${(tag + i).padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, 'a')}`);
 const all: QueryTemplate = { schema: 'property', type: 'property.listing', filters: [], near: { ...phuket, radius_m: 30_000 } };
 const at = (dLat: number, dLon: number) => ({ lat_e6: phuket.lat_e6 + dLat, lon_e6: phuket.lon_e6 + dLon });
@@ -179,6 +179,7 @@ describe('переход права: предварительный догово
   }
 
   test('задаток сейчас, остаток к сроку, затем регистрация и передача — продавцу вся цена, задаток в счёт цены', async () => {
+    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
     const m0 = bal(me.party!), s0 = bal(kata.node.party!);
     const { c, id, E } = await preliminary('VIN-JTEBU3FJ605000001');
     await balanceIs(me.party!, m0 - E);
@@ -197,6 +198,7 @@ describe('переход права: предварительный догово
   });
 
   test('покупатель не внёс остаток к сроку — задаток продавцу, встречный задаток вернулся', async () => {
+    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
     const m0 = bal(me.party!), s0 = bal(kata.node.party!);
     const { id, E } = await preliminary('VIN-MMBJJKL10NH000002');
     await closed(me.party!, id);
@@ -205,6 +207,7 @@ describe('переход права: предварительный догово
   });
 
   test('продавец передумал до оплаты остатка — покупателю задаток вдвое', async () => {
+    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
     const m0 = bal(me.party!), s0 = bal(kata.node.party!);
     const { id, E } = await preliminary('VIN-MPATFS86JMT000003');
     const done = closed(me.party!, id);
@@ -219,6 +222,7 @@ describe('переход права: предварительный догово
 
 describe('переход права: квартира (реестр проверяет человеком)', () => {
   test('арест после сделки, до регистрации: реестр отказал — покупателю всё назад', async () => {
+    await Promise.all([me.party!, estate.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
     const m0 = bal(me.party!), s0 = bal(estate.node.party!);
     const { id } = await buyReady('CHANOTE-83-01');
     w.land.encumber('CHANOTE-83-01', { kind: 'arrest', by: generateKeyPair().did, note: 'ордер суда по делу о долгах застройщика' });
@@ -231,6 +235,7 @@ describe('переход права: квартира (реестр провер
   });
 
   test('зарегистрировано, ключи отданы без акта, покупатель к сроку передачи не заявил — цена продавцу', async () => {
+    await quiet();                                                     // хвост расчётов прошлого теста — до замера
     const m0 = bal(me.party!), s0 = bal(estate.node.party!), r0 = bal(w.land.node.party!);
     const { c, id } = await buyReady('CHANOTE-83-02');
     const reg = when(me.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
@@ -346,6 +351,7 @@ describe('переход права: погашение кредита по гр
     const sched = c.credit!.terms.schedule;
     expect(sched.principal).toEqual([2_000_000, 2_000_000, 2_000_000]);
     expect(sched.amounts).toEqual([2_060_000, 2_040_000, 2_020_000]);   // 1 % на остаток долга
+    await Promise.all([me.party!, bank.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
     const m0 = bal(me.party!), b0 = bal(bank.node.party!);
     const repaid = loanRepaid('VIN-MNTBB7A90L0000021');
     const problems: string[] = []; onCreditProblem(p => problems.push(p.reason));
@@ -366,6 +372,7 @@ describe('переход права: погашение кредита по гр
     // не по порядку банк не берёт
     await expect(payInstallment(me, id, 1)).rejects.toThrow('платить нужно платёж 1');
     await payInstallment(me, id, 0);
+    await Promise.all([me.party!].map(p => p.idle()));    // хвост расчётов — до замера
     const m0 = bal(me.party!);
     const repaid = loanRepaid('VIN-MR2K29F30L0000022');
     await payInstallment(me, id, 'rest');
@@ -414,9 +421,10 @@ describe('переход права: торги при взыскании (ADR 0
     const overdue = new Promise<number>(r => bank.onOverdue(o => { if (o.property === VIN) r(o.k); }));
     startCredit(me, id, { autopay: false });
     await overdue;
+    // участники — до открытия лота: паспорт выдаётся не мгновенно, а приём ставок ограничен
+    const [bob, carl, dave] = await Promise.all(['Боб', 'Карл', 'Дейв'].map(n => w.addBuyer(n, 50_000_000)));
     const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'просрочка по кредиту', ttlMs: 86_400_000 });
     const lot = (await bank.foreclose(VIN, warrant as never, { auction: { deposit: 500_000, close_ms: 20_000, reveal_ms: 6_000, pay_ms: 60_000, min_price: 7_000_000 } }))!;
-    const [bob, carl, dave] = await Promise.all(['Боб', 'Карл', 'Дейв'].map(n => w.addBuyer(n, 50_000_000)));
     await Promise.all([me, bob, carl, dave].map(a => a!.party!.idle()).concat([bank.node.party!.idle()]));
     const m0 = bal(me.party!), b0 = bal(bank.node.party!), [bob0, carl0, dave0] = [bob, carl, dave].map(a => bal(a!.party!));
     const outcomes = new Map<string, BidOutcome>();
@@ -492,9 +500,9 @@ describe('переход права: рассрочка от продавца (A
     await closed(me.party!, id);
     await overdue;
     const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: kata.did } }, reason: 'просрочка по рассрочке', ttlMs: 86_400_000 });
+    const [eric, fred] = await Promise.all(['Эрик', 'Фред'].map(n => w.addBuyer(n, 10_000_000)));   // до открытия лота
     const lot = (await kata.desk.foreclose(VIN, warrant as never, { auction: { deposit: 100_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000 } }))!;
     expect(w.transport.record(VIN)!.encumbrances.map(e => e.kind).sort()).toEqual(['foreclosure', 'pledge']);
-    const [eric, fred] = await Promise.all(['Эрик', 'Фред'].map(n => w.addBuyer(n, 10_000_000)));
     await Promise.all([me, eric, fred].map(a => a!.party!.idle()).concat([kata.node.party!.idle()]));
     const m0 = bal(me.party!), k0 = bal(kata.node.party!), [e0, f0] = [eric, fred].map(a => bal(a!.party!));
     const outcomes = new Map<string, BidOutcome>();

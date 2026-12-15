@@ -206,8 +206,8 @@ describe('торги на право аренды (ADR 0084)', () => {
     const UNIT = 'PKT-KAMALA-3';
     const kamala = await w.addLandlord('Kamala Villas', { kind: 'company', units: [
       { id: UNIT, kind: 'house', rooms: 2, area_m2: 90, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_894_000, lon_e6: 98_303_000 }, furnished: true }] });
+    const [ann, bob] = await Promise.all([w.addTenant('auction-ann', 20_000_000), w.addTenant('auction-bob', 20_000_000)]);   // до открытия лота
     const lot = await kamala.startAuction(UNIT, { months: 2, min_rent: RENT, deposit: 200_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000, indexer: w.indexer.ix.did });
-    const [ann, bob] = await Promise.all([w.addTenant('auction-ann', 20_000_000), w.addTenant('auction-bob', 20_000_000)]);
     const hit = await find(UNIT);
     expect((hit.record.body as { auction?: { lot: string; months: number } }).auction).toMatchObject({ lot, months: 2 });
     // до итога договор не заключить
