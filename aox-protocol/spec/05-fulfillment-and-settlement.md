@@ -191,7 +191,11 @@
 
 ## Торги (v0, ADR 0084)
 Профиль `auction/v0` — общий для всех сфер. Лот организатора: `{ lot, currency, min_price, deposit, closes_at,
-reveal_ms, pay_ms }` (котировка `{ auction: lot }` → `{ lot, arbiters, deal_key, pay_to }`).
+reveal_ms, pay_ms, about?, reverse?, max_price? }` (котировка `{ auction: lot }` → `{ lot, arbiters, deal_key, pay_to }`).
+`about` — что разыгрывается (описание организатора). Обратные торги (`reverse: true`): ставка — цена, за которую
+участник сделает работу; допустимы `min_price ≤ amount ≤ max_price`, выигрывает наименьшая (равные — меньший
+`commit`); `reverse` и `max_price` входят в подписанный итог, участник проверяет победителя по тому же правилу.
+Организатором и участником МОЖЕТ быть и агент человека, и узел.
 - Сделка участника: роли `bidder`, `organizer`, `arbiter`; `terms: { lot, commit, reveal_ms }`, `commit = hashId({ lot,
   amount, salt })`; `reveal_ms` — от блокировки до закрытия плюс окно раскрытия. Организатор ДОЛЖЕН отказать после
   закрытия, при расхождении срока раскрытия с закрытием больше допуска и при повторе отпечатка.
