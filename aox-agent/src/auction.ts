@@ -13,6 +13,7 @@ export function agentAuctioneer(agent: Agent, opts: AuctionOptions): Auctioneer 
     dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never,
     deal: id => agent.provided().deal(id as HashId), fundedAt: id => agent.party?.deal(id)?.funded_at,
     fact: (id, event, data, role) => agent.party!.fact(id, role, event, data),
+    deposit: (id, role, currency, lines) => agent.party!.deposit(id, role, currency, lines as never),
   }, opts);
   agent.party.on(e => { if (a.isDeal(e.escrow)) void a.escrow(e as unknown as AuctionDealEvent); });
   return a;
@@ -31,7 +32,7 @@ function bidder(agent: Agent): Bidder {
   if (b) return b;
   if (!agent.party) throw new Error('агент не подключён к сети AOX');
   const party = agent.party;
-  b = new Bidder({ get did() { return agent.did; }, dir: agent.dir, get client() { return agent.deals; },
+  b = new Bidder({ get did() { return agent.did; }, dir: agent.dir, keys: agent.keys, get client() { return agent.deals; },
     dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never, bind: (ref, id) => party.bind(ref, id), on: fn => party.on(fn as never) });
   b.onOutcome(o => { for (const fn of listeners) fn(o); });
   bidders.set(agent, b);
@@ -51,5 +52,7 @@ export async function placeBid(agent: Agent, c: CheckedLot, o: { amount: number;
   return bidder(agent).place(c, o);
 }
 export const revealBid = (agent: Agent, id: HashId) => bidder(agent).reveal(id);
+/** Оспорить итог торгов у арбитра (агент нашёл, что итог не сходится; решение — за человеком). */
+export const disputeBid = (agent: Agent, id: HashId, reason: string) => bidder(agent).dispute(id, reason);
 export function stopBidTimers(agent: Agent) { bidders.get(agent)?.stop(); }
 export function resumeBids(agent: Agent) { if (agent.party) bidder(agent).resume(); }
