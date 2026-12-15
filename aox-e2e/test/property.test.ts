@@ -3,19 +3,21 @@
 // сразу, деньги продавцу по факту реестра, старый документ отозван, новый у покупателя; квартира — арест до
 // регистрации (отказ — всё назад), передача ключей без акта (покупатель не заявил — деньги продавцу), реестр не успел;
 // спор о передаче — решает арбитр; предварительный договор с задатком (ADR 0079): остаток к сроку, не внёс — задаток
-// продавцу, продавец передумал — задаток вдвое.
+// продавцу, продавец передумал — задаток вдвое; вещь в залоге у банка (ADR 0080): долг гасится из цены, залог снимается
+// той же регистрацией; отказ реестра — банку ничего, залог остаётся.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, generateKeyPair, type HashId } from '../../aox-core/src/index.ts';
 import { documentRevocation, type Party, type DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Seller, Listing } from '../../aox-node/examples/property/seller-service.ts';
+import type { Lender } from '../../aox-node/examples/property/lender-service.ts';
 import { quoteProperty, buyProperty, signHandover, collectTitle, disputeSale, payRest, withdrawSale } from '../../aox-agent/examples/property/buy.ts';
 import { startPropertyWorld, CUR, type PropertyWorld } from '../src/property-world.ts';
 
 const timing = { transport_ms: 8_000, land_ms: 12_000, handover_ms: 25_000 };
 const phuket = { lat_e6: 7_880_000, lon_e6: 98_390_000 };
-let w: PropertyWorld, me: Agent, somsak: Seller, motors: Seller, estate: Seller, crook: Seller, kata: Seller;
+let w: PropertyWorld, me: Agent, somsak: Seller, motors: Seller, estate: Seller, crook: Seller, kata: Seller, rawai: Seller, bank: Lender;
 const EARNEST = { bp: 1_000, due_ms: 12_000, counter_ms: 5_000 };
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
@@ -64,6 +66,11 @@ beforeAll(async () => {
     car({ property: 'VIN-JTEBU3FJ605000001', description: 'Toyota Fortuner 2.8, серый', price: 98_000_000, make: 'Toyota', model: 'Fortuner', year: 2022, mileage_km: 31_000, location: at(3_000, -1_000) }),
     car({ property: 'VIN-MMBJJKL10NH000002', description: 'Mitsubishi Pajero Sport, белый', price: 87_000_000, make: 'Mitsubishi', model: 'Pajero Sport', year: 2021, mileage_km: 55_000, location: at(3_000, -1_000) }),
     car({ property: 'VIN-MPATFS86JMT000003', description: 'Isuzu MU-X 1.9, чёрный', price: 79_000_000, make: 'Isuzu', model: 'MU-X', year: 2021, mileage_km: 62_000, location: at(3_000, -1_000) })] });
+  // продавец, у которого байк и квартира в залоге у банка
+  rawai = await w.addSeller('Нок', { kind: 'person', registry: 'transport', items: [
+    car({ property: 'VIN-MLHJF5210K5000009', description: 'Honda ADV 150, красный', price: 6_500_000, make: 'Honda', model: 'ADV 150', year: 2019, mileage_km: 21_000, location: at(500, 2_000) })] });
+  bank = await w.addLender('Siam Commercial Bank');
+  w.pledge(bank, rawai, 'VIN-MLHJF5210K5000009', 4_200_000, 'кредит на байк, остаток долга');
   me = await w.addBuyer('Ирина', 1_500_000_000);
 }, 300_000);
 afterAll(() => w?.stop());
@@ -232,5 +239,52 @@ describe('переход права: квартира (реестр провер
     await closed(me.party!, id);
     await balanceIs(me.party!, m0);
     await balanceIs(estate.node.party!, s0);
+  });
+});
+
+describe('переход права: вещь в залоге у банка (ADR 0080)', () => {
+  test('байк в кредите: долг банку из цены, остаток продавцу; залог снят той же регистрацией', async () => {
+    await Promise.all([me.party!, rawai.node.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
+    const m0 = bal(me.party!), s0 = bal(rawai.node.party!), b0 = bal(bank.node.party!);
+    const c = await quoteProperty(me, await find('VIN-MLHJF5210K5000009'), { arbiters: w.arbiters });
+    expect(c.lender?.terms.payoff.amount).toBe(4_200_000);
+    expect(c.registry.terms.statement.encumbrances.map(e => e.kind)).toEqual(['pledge']);
+    const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const id = await buyProperty(me, c, { chain: w.chain });
+    await reg;
+    expect(w.transport.record('VIN-MLHJF5210K5000009')!.owner).toBe(me.did);
+    expect(w.transport.record('VIN-MLHJF5210K5000009')!.encumbrances).toEqual([]);
+    expect(bank.loan('VIN-MLHJF5210K5000009')!.repaid).toBe(id);
+    await balanceIs(bank.node.party!, b0 + 4_200_000);                // банку — по факту реестра, не дожидаясь передачи
+    const act = rawai.handoverAct(id, { items: ['ключ', 'книжка'], photos: photos('adv') });
+    const [door, phone] = proximityPair();
+    const done = closed(me.party!, id);
+    await Promise.all([rawai.handOver(id, act, door), signHandover(me, id, act, phone)]);
+    await done;
+    await balanceIs(me.party!, m0 - c.total.amount);
+    await balanceIs(rawai.node.party!, s0 + 6_500_000 - 4_200_000);
+  });
+
+  test('квартира в ипотеке, до регистрации — арест: отказ реестра, всё назад, банку ничего, залог остаётся', async () => {
+    const homes = await w.addSeller('Rawai Homes', { kind: 'company', registry: 'land', items: [
+      { property: 'CHANOTE-83-77', kind: 'realty', description: 'Таунхаус Rawai, 96 м²', price: money(250_000_000), location: at(-6_000, 4_000), area_m2: 96 }] });
+    w.pledge(bank, homes, 'CHANOTE-83-77', 180_000_000, 'ипотека');
+    await Promise.all([me.party!, homes.node.party!, bank.node.party!, w.land.node.party!].map(p => p.idle()));
+    const m0 = bal(me.party!), b0 = bal(bank.node.party!);
+    const c = await quoteProperty(me, await find('CHANOTE-83-77'), { arbiters: w.arbiters });
+    let ready!: (id: HashId) => void; const r = new Promise<HashId>(x => { ready = x; });
+    const off = w.land.onReady(id => ready(id));
+    const id = await buyProperty(me, c, { chain: w.chain });
+    expect(await r).toBe(id);                                         // готово только после факта банка payoff_locked
+    off();
+    w.land.encumber('CHANOTE-83-77', { kind: 'arrest', by: generateKeyPair().did, note: 'ордер суда по долгу продавца' });
+    const done = closed(me.party!, id);
+    expect((await w.land.register(id))!.ok).toBe(true);
+    await done;
+    await balanceIs(me.party!, m0);
+    expect(bal(bank.node.party!)).toBe(b0);
+    expect(w.land.record('CHANOTE-83-77')!.owner).toBe(homes.did);
+    expect(w.land.record('CHANOTE-83-77')!.encumbrances.map(e => e.kind).sort()).toEqual(['arrest', 'pledge']);
+    expect(bank.loan('CHANOTE-83-77')!.repaid).toBeUndefined();
   });
 });

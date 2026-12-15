@@ -15,6 +15,7 @@ import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts'
 import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
 import { Registry } from '../../aox-node/examples/property/registry-service.ts';
 import { Seller, publishListings, type Listing } from '../../aox-node/examples/property/seller-service.ts';
+import { Lender } from '../../aox-node/examples/property/lender-service.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
 import type { ArbiterChoice } from '../../aox-agent/examples/property/buy.ts';
@@ -35,6 +36,10 @@ export interface PropertyWorld {
   /** Продавец: объекты записываются на него в реестре; titleFrom — показывает чужой документ (мошенник). */
   addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller; earnest?: { bp: number; due_ms: number; counter_ms: number }; funds?: number }): Promise<Seller>;
   addBuyer(name: string, funds: number): Promise<Agent>;
+  /** Банк-залогодержатель (организация с паспортом). */
+  addLender(name: string): Promise<Lender>;
+  /** Кредит под залог: банк записывает кредит, залог — в реестре по заявлению банка, у объявления — банк для погашения. */
+  pledge(lender: Lender, seller: Seller, property: string, payoff: number, note: string): void;
   stop(): void;
 }
 
@@ -90,6 +95,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
 
   // реестры прав — организации с паспортом title_registry
   const registries: Record<'transport' | 'land', Registry> = {} as never;
+  const lenderUrls = new Map<Did, string>();
   const regUrls: Record<string, string> = {};
   for (const [k, name, term, fee, duty_bp, auto] of [['transport', 'Департамент наземного транспорта', o.timing.transport_ms, 50_000, 50, true], ['land', 'Земельный департамент Пхукета', o.timing.land_ms, 100_000, 200, false]] as const) {
     const node = await Node.init(d(`registry-${k}`));
@@ -128,6 +134,24 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       await mint(node.payTo(), funds);
       await node.party!.wallet.waitBalance(CUR, funds);
       return sl;
+    },
+    async addLender(name) {
+      const node = await Node.init(d(name));
+      await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
+      await node.awaitCredential();
+      const l = new Lender(node, { chains: [chain.did] });
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: l.behavior() }); stops.push(s);
+      node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
+      parties.push(await node.connectChain(chain));
+      lenderUrls.set(l.did, url(s));
+      return l;
+    },
+    pledge(lender, seller, property, payoff, note) {
+      const it = seller.listings.get(property);
+      if (!it) throw new Error('нет такого объявления');
+      lender.lend({ property, borrower: seller.did, payoff: { amount: payoff, currency: CUR }, note });
+      registries[seller.opts.registry.did === registries.land.did ? 'land' : 'transport'].encumber(property, { kind: 'pledge', by: lender.did, note });
+      seller.list({ ...it, payoff: { lender: lender.did, url: lenderUrls.get(lender.did)! } });
     },
     async addBuyer(name, funds) {
       const a = await Agent.init(d(name));
