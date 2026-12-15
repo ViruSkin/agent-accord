@@ -4,7 +4,7 @@
 // свою строку — вносит гарантию платы арбитру и подаёт заявку в реестр. Передача вещи — сдача на месте (ADR 0076).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, verifyQuote, presentDocument, selectDisclosures, request, createEnvelope, HttpChannel,
+import { AoxError, AUCTION_PROFILE, verifyQuote, presentDocument, selectDisclosures, request, createEnvelope, HttpChannel,
   type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type ProximityLink, type HeldDocument } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
@@ -42,10 +42,16 @@ export class Seller {
   readonly desk: Lender;
   constructor(readonly node: Node, readonly opts: SellerOptions) {
     mkdirSync(this.dDir, { recursive: true });
-    this.desk = new Lender(node, { chains: opts.chains, ...(opts.installments ? { credit: { ltv_bp: 10_000 - opts.installments.down_bp, ...opts.installments } } : {}), ...(opts.log ? { log: opts.log } : {}) });
+    this.desk = new Lender(node, { chains: opts.chains, arbiters: opts.arbiters, ...(opts.installments ? { credit: { ltv_bp: 10_000 - opts.installments.down_bp, ...opts.installments } } : {}), ...(opts.log ? { log: opts.log } : {}) });
   }
   private get deskB() { return this.desk.behavior(); }
   stop() { this.desk.stop(); }
+  /** Сделка ведётся модулем кредита: платёж по рассрочке, ставка на торгах, продажа по взысканию (ADR 0085). */
+  private deskDeal(offer: { terms: Json; quotes: Quote[] }, profile?: string) {
+    if (profile === AUCTION_PROFILE || (offer.terms as Record<string, Json>).credit !== undefined) return true;
+    const mine = offer.quotes.find(q => q.issuer === this.node.did)?.terms as Record<string, Json> | undefined;
+    return !!mine && mine.warrant !== undefined && mine.debt !== undefined;
+  }
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'property'); }
   private file(id: string) { return join(this.dDir, `${id.replace(':', '-')}.json`); }
@@ -66,7 +72,8 @@ export class Seller {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        if ((req.body as { installment?: unknown } | null)?.installment) return this.deskB.quote!(req);
+        const rb = (req.body ?? {}) as { installment?: unknown; foreclosure?: unknown };
+        if (rb.installment || rb.foreclosure || this.desk.auction.isQuote(req)) return this.deskB.quote!(req);
         const b = (req.body ?? {}) as { property?: unknown; preliminary?: unknown; installments?: unknown };
         const l = this.listings.get(String(b.property ?? ''));
         if (!l) throw new AoxError('not_found', 'такого объявления нет');
@@ -91,7 +98,7 @@ export class Seller {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if ((offer.terms as Record<string, Json>).credit !== undefined) return this.deskB.accept!(offer, ctx);
+        if (this.deskDeal({ terms: offer.terms, quotes: ctx.myQuotes }, offer.profile)) return this.deskB.accept!(offer, ctx);
         if (!ctx.roles.includes('seller') || ctx.roles.length !== 1) throw new AoxError('forbidden', 'мы в сделке только продавец');
         const q0 = ctx.myQuotes[0]?.terms as unknown as SellerQuoteTerms | undefined;
         const want = saleRoles({ lender: !!q0?.payoff, creditor: !!offer.roles.creditor });
@@ -132,7 +139,7 @@ export class Seller {
       escrow: async (e: DealEvent) => {
         const dl = this.node.deals().deal(e.escrow as HashId);
         if (!dl) return;
-        if ((dl.agreement.offer.terms as Record<string, Json>).credit !== undefined) return this.deskB.escrow!(e);
+        if (this.desk.auction.isDeal(e.escrow) || this.deskDeal(dl.agreement.offer, dl.agreement.offer.profile)) return this.deskB.escrow!(e);
         const offer = dl.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment;
         const qt = offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as SellerQuoteTerms | undefined;
         if (!qt) return;
