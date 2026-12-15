@@ -9,7 +9,7 @@ import { AoxError, verifyQuote, presentDocument, selectDisclosures, request, cre
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, TITLE_FIELDS, LINE, DEFAULT_FEE_CAP, propertyPlan, samePlan, timingOf, checkSaleArbiter, actHash,
+import { PROFILE, TITLE_FIELDS, LINE, DEFAULT_FEE_CAP, salePlan, samePlan, checkSaleArbiter, actHash,
   type Act, type Kind, type Money, type Geo, type BundleT, type SellerQuoteTerms, type RegistryQuoteTerms, type SalePayment } from './profile.ts';
 
 /** Объявление: объект, цена, место; у машины — марка, модель, год, пробег. Документ о собственности — у продавца. */
@@ -23,9 +23,11 @@ export interface SellerOptions {
   registry: { did: Did; url: string };
   /** Срок передачи вещи от блокировки оплаты. */
   handover_ms: number;
+  /** Согласны на предварительный договор: задаток (доля цены), срок остатка, срок встречного задатка. */
+  earnest?: { bp: number; due_ms: number; counter_ms: number };
   log?: (s: string) => void;
 }
-interface DealFile { property: string; buyer: Did; pending?: Act; handed?: Act; requested?: boolean }
+interface DealFile { property: string; buyer: Did; pending?: Act; handed?: Act; requested?: boolean; earnest?: number }
 
 export class Seller {
   readonly listings = new Map<string, Listing>();
@@ -50,11 +52,15 @@ export class Seller {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const l = this.listings.get(String((req.body as { property?: unknown } | null)?.property ?? ''));
+        const b = (req.body ?? {}) as { property?: unknown; preliminary?: unknown };
+        const l = this.listings.get(String(b.property ?? ''));
         if (!l) throw new AoxError('not_found', 'такого объявления нет');
+        const e = this.opts.earnest;
+        if (b.preliminary === true && !e) throw new AoxError('forbidden', 'предварительный договор не предлагаем');
         if (this.reserved()[l.property]) throw new AoxError('conflict', 'по этому объекту уже идёт сделка');
         const terms: SellerQuoteTerms = { property: l.property, kind: l.kind, description: l.description, price: l.price, handover_ms: this.opts.handover_ms,
           title: presentDocument(l.title, TITLE_FIELDS) as unknown as Json, registry: this.opts.registry, credential: this.passport(),
+          ...(b.preliminary === true && e ? { earnest: { amount: Math.floor(l.price.amount * e.bp / 10_000), due_ms: e.due_ms, counter_ms: e.counter_ms } } : {}),
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
@@ -74,7 +80,7 @@ export class Seller {
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть AOX');
         try { checkSaleArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AoxError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, propertyPlan(timingOf(qt, rt)))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        if (!samePlan(p.plan, salePlan(qt, rt))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.seller !== qt.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.buyer) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
       },
       concluded: async a => {
@@ -89,15 +95,29 @@ export class Seller {
         if (!qt) return;
         if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') { this.listings.delete(qt.property); this.opts.log?.(`продажа ${e.escrow}: ${qt.property} записан на покупателя`); }
         if (e.kind === 'closed') { const r = this.reserved(); delete r[qt.property]; this.setReserved(r); }
-        if (e.kind !== 'line' || e.line?.payout !== LINE.price || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
-        if (this.deal(e.escrow)) return;
-        if (e.line.opening.cap !== qt.price.amount) { this.opts.log?.(`продажа ${e.escrow}: цена заблокирована не та — заявку не подаём`); return; }
-        this.save(e.escrow, { property: qt.property, buyer: offer.roles.buyer! });
-        // гарантия платы арбитру — до заявки
+        if (e.kind !== 'line' || !e.line || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        const E = qt.earnest?.amount ?? 0;
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const r = await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [{ payout: LINE.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
-        if (!r.ok) { this.opts.log?.(`гарантия арбитру не внесена: ${(r as { error?: string }).error}`); return; }
+        const guarantee = { payout: LINE.arbiter, cap: fee, to: p.pay_to.arbiter! };
+        // предварительный договор: задаток пришёл — вносим встречный задаток и гарантию платы арбитру
+        if (qt.earnest && e.line.payout === LINE.earnest) {
+          if (this.deal(e.escrow)) return;
+          if (e.line.opening.cap !== E) { this.opts.log?.(`продажа ${e.escrow}: задаток не тот`); return; }
+          this.save(e.escrow, { property: qt.property, buyer: offer.roles.buyer!, earnest: E });
+          const r = await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [{ payout: LINE.counter, cap: E, to: p.pay_to.buyer! }, guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
+          this.opts.log?.(r.ok ? `продажа ${e.escrow}: задаток получен, встречный внесён` : `встречный задаток не внесён: ${(r as { error?: string }).error}`);
+          return;
+        }
+        if (e.line.payout !== LINE.price) return;
+        if (e.line.opening.cap !== qt.price.amount - E) { this.opts.log?.(`продажа ${e.escrow}: цена заблокирована не та — заявку не подаём`); return; }
+        if (!qt.earnest) {
+          if (this.deal(e.escrow)) return;
+          this.save(e.escrow, { property: qt.property, buyer: offer.roles.buyer! });
+          // гарантия платы арбитру — до заявки
+          const r = await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
+          if (!r.ok) { this.opts.log?.(`гарантия арбитру не внесена: ${(r as { error?: string }).error}`); return; }
+        } else if (!this.deal(e.escrow) || this.deal(e.escrow)!.requested) return;
         await this.requestRegistration(e.escrow as HashId);
       },
     };
@@ -126,6 +146,8 @@ export class Seller {
     if (r.ok) { const { pending: _p, ...rest } = this.deal(id)!; this.save(id, { ...rest, handed: act }); }
     return r;
   }
+  /** Отказаться от предварительного договора до оплаты остатка: покупателю задаток назад и встречный задаток. */
+  withdraw(id: HashId, reason: string) { return this.node.fact(id, 'withdraw', { reason }, 'seller'); }
   /** Спор — к арбитру. */
   dispute(id: HashId, reason: string) { return this.node.fact(id, 'disputed', { reason }, 'seller'); }
 }

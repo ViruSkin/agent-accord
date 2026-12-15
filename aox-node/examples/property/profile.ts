@@ -3,7 +3,7 @@
 // реестру уходят по факту реестра registered (старый документ о собственности отозван, новый — у покупателя);
 // отказ или срок без регистрации — всё назад. Передача вещи — сдача на месте (ADR 0076). Одинаков у сторон: копии
 // в aox-node/examples/property и aox-agent/examples/property.
-import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation, documentDigest,
+import { arbiterQuoteFee, hashId, withEarnest, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation, documentDigest,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure, type TrustView } from 'aox-core';
 import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
@@ -26,15 +26,17 @@ export interface Statement { property: string; kind: Kind; description: string; 
 
 /** Сроки от блокировки оплаты: регистрация (из котировки реестра) и передача вещи (из котировки продавца). */
 export interface SaleTiming { register_ms: number; handover_ms: number }
-/** Номера выплат плана. */
-export const LINE = { price: 0, fee: 1, duty: 2, arbiter: 3 } as const;
+/** Номера выплат плана; задаток и встречный задаток — только в предварительном договоре (ADR 0079). */
+export const LINE = { price: 0, fee: 1, duty: 2, arbiter: 3, earnest: 4, counter: 5 } as const;
+/** Предварительный договор: задаток (засчитывается в цену), срок оплаты остатка и срок встречного задатка продавца. */
+export interface EarnestOffer { amount: number; due_ms: number; counter_ms: number }
 
 /**
  * План. Цена продавцу — когда есть регистрация и передача (или регистрация, а к сроку передачи покупатель не заявил
  * спора); сбор и пошлина реестру — по регистрации. Отказ реестра или срок без регистрации — всё назад (если вещь уже
  * передана — после срока передачи, чтобы продавец успел заявить спор). Спор решает арбитр: суммы price, fee, duty.
  */
-export function propertyPlan(t: SaleTiming): PlanPublic {
+function saleConds(t: SaleTiming) {
   const registered = { fact: 'registered', by: 'registry' };
   const refused = { fact: 'refused', by: 'registry' };
   const handed = { cosigned: { fact: 'handed', by: 'seller', with: 'buyer', near: true } };
@@ -44,6 +46,10 @@ export function propertyPlan(t: SaleTiming): PlanPublic {
   const done = { all: [registered, handed, { not: disputed }] };
   const silent = { all: [registered, { deadline: { ms: t.handover_ms } }, { not: disputed }] };
   const back = { any: [{ all: [off, { not: handed }, { not: disputed }] }, { all: [off, { deadline: { ms: t.handover_ms } }, { not: disputed }] }] };
+  return { registered, refused, handed, disputed, ruling, off, done, silent, back };
+}
+export function propertyPlan(t: SaleTiming): PlanPublic {
+  const { registered, disputed, ruling, off, done, silent, back } = saleConds(t);
   return {
     payer: 'buyer',
     payouts: [
@@ -89,11 +95,31 @@ export interface RegistryQuoteTerms {
 export interface SellerQuoteTerms {
   property: string; kind: Kind; description: string; price: Money; handover_ms: number;
   title: Json; registry: { did: Did; url: string };
+  /** Предварительный договор с задатком — если покупатель его просил и продавец согласен. */
+  earnest?: EarnestOffer;
   credential: BundleT; arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
 }
 export interface SalePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 export const timingOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms): SaleTiming => ({ register_ms: r.term_ms, handover_ms: s.handover_ms });
+/** Сколько плательщик блокирует сразу (без задатка — всё) и сколько вносит остатком (с задатком). */
+export const restOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms) => s.price.amount - (s.earnest?.amount ?? 0) + r.fee.amount + r.duty.amount;
+export function earnestOk(s: SellerQuoteTerms): boolean {
+  const e = s.earnest;
+  return !e || (Number.isSafeInteger(e.amount) && e.amount > 0 && e.amount < s.price.amount && Number.isSafeInteger(e.counter_ms) && Number.isSafeInteger(e.due_ms) && e.counter_ms > 0 && e.counter_ms < e.due_ms);
+}
+/**
+ * План сделки. С задатком (ADR 0079) — предварительный договор: задаток продавцу в счёт цены, остаток к сроку, встречный
+ * задаток продавца; исполнено для продавца — регистрация и передача (или срок передачи без спора); ни по чьей вине —
+ * отказ или срок реестра.
+ */
+export function salePlan(s: SellerQuoteTerms, r: RegistryQuoteTerms): PlanPublic {
+  const t = timingOf(s, r), base = propertyPlan(t);
+  if (!s.earnest) return base;
+  const c = saleConds(t);
+  return withEarnest(base as never, { to: 'seller', due_ms: s.earnest.due_ms, counter_ms: s.earnest.counter_ms, rest: restOf(s, r), counter: s.earnest.amount,
+    success: { any: [c.done, c.silent] } as never, void: c.off as never }) as unknown as PlanPublic;
+}
 
 // ---------- арбитр (обязателен) ----------
 

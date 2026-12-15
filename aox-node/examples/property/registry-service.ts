@@ -10,7 +10,7 @@ import { seal, unseal, AoxError, verifyCredentialBundle, draftDocument, signDocu
 import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, propertyPlan, samePlan, timingOf,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, salePlan, samePlan,
   type Kind, type Money, type BundleT, type Encumbrance, type Statement, type RegistryQuoteTerms, type SellerQuoteTerms, type SalePayment } from './profile.ts';
 
 export interface RegistryOptions {
@@ -113,7 +113,7 @@ export class Registry {
         if (st.price.amount !== qt.price.amount || st.price.currency !== qt.price.currency) throw new AoxError('forbidden', 'цена не та, с которой считали пошлину');
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть AOX');
-        if (!samePlan(p.plan, propertyPlan(timingOf(st, qt)))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        if (!samePlan(p.plan, salePlan(st, qt))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.registry !== qt.deal_key || JSON.stringify(p.pay_to?.registry) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключ и адрес реестра — из котировки');
         // покупатель — только поля для записи, запечатаны для нас
         const cred = await unseal(t.buyer_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
