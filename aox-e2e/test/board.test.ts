@@ -6,6 +6,8 @@ setDefaultTimeout(120_000);
 import { proximityPair, type HashId, type Json } from '../../aox-core/src/index.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 import { complain, bondEvidence } from '../../aox-agent/examples/bond/bond.ts';
+import { quoteLot, placeBid, onBidOutcome, stopBidTimers, type BidOutcome } from '../../aox-agent/src/auction.ts';
+import { startAuction } from '../../aox-agent/examples/board/board.ts';
 import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales, disputeSale, saleEvidence } from '../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING } from '../../aox-agent/examples/board/profile.ts';
 import { HitBook } from '../../aox-gateway/src/tools.ts';
@@ -217,5 +219,41 @@ describe('доска объявлений', () => {
     await step('блокировка цены', buy.gw.agent.party!.wallet.waitUntil(() => w.bal(buy.gw.agent.party) === b0 - 162_500));
     expect(w.bal(buy.gw.agent.party)).toBe(b0 - 162_500);
     expect(mySales(sel.gw.agent).map(d => d.id)).toContain(bought.agreement);
+  });
+});
+
+describe('доска объявлений: торги (ADR 0084)', () => {
+  test('человек продаёт с торгов: закрытые ставки, победитель покупает безопасной сделкой по своей цене, задатки — по правилу', async () => {
+    const seller = await w.person('Торги-продавец', 'D-990', 100_000);
+    const [ira, kim, lev] = await Promise.all([['Торги-Ира', 'D-991'], ['Торги-Ким', 'D-992'], ['Торги-Лев', 'D-993']].map(([n, d]) => w.person(n!, d!, 500_000)));
+    const r = await post(seller, 'Винтажная плёночная камера', { deals: ['safe'] });
+    expect(r.accepted).toBe(true);
+    const lot = await startAuction(seller.gw.agent, w.boardRef, r.code, { chains: [w.chain.did], min_price: 100_000, deposit: 10_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000 });
+    const sellerRef = { did: seller.gw.agent.did, url: seller.url };
+    // до итога купить нельзя
+    await expect(quoteListing(ira!.gw.agent, sellerRef, r.code)).rejects.toThrow('с торгов');
+    await Promise.all([seller, ira, kim, lev].map(p => p!.gw.agent.party!.idle()));
+    const [s0, i0, k0, l0] = [seller, ira, kim, lev].map(p => w.bal(p!.gw.agent.party));
+    const outcomes = new Map<string, BidOutcome>();
+    const done = new Promise<void>(res => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) res(); }));
+    const bid = async (p: Person, amount: number, reveal = true) => {
+      const a = p.gw.agent;
+      return placeBid(a, await quoteLot(a, { organizer: sellerRef.did, url: sellerRef.url, lot }), { amount, chain: w.chain, arbiters: { trusted: (await a.trust()).arbiters().map(x => ({ did: x.did, url: x.url })) }, reveal });
+    };
+    const iraBid = await bid(ira!, 180_000), kimBid = await bid(kim!, 150_000);
+    await bid(lev!, 300_000, false);                                   // не раскрыл — задаток продавцу
+    await done;
+    expect(outcomes.get(iraBid)).toMatchObject({ ok: true, won: true, price: 180_000 });
+    expect(outcomes.get(kimBid)).toMatchObject({ ok: true, won: false });
+    await expect(quoteListing(kim!.gw.agent, sellerRef, r.code, 'safe', { auction: lot })).rejects.toThrow('выиграл другой');
+    const q = await quoteListing(ira!.gw.agent, sellerRef, r.code, 'safe', { auction: lot });
+    expect(q.terms.what.price.amount).toBe(180_000);
+    const sale = await buyListing(ira!.gw.agent, sellerRef, q, { chain: w.chain });
+    await meet(seller.gw.agent, sale.id, l => ira!.gw.agent.answerMeeting(l, x => x.escrow === sale.id));
+    await ira!.gw.agent.deals.fact(sale.id, 'received');
+    const wait = (p: Person, v: number) => p.gw.agent.party!.wallet.waitUntil(() => w.bal(p.gw.agent.party) === v);
+    await Promise.all([wait(ira!, i0 - 180_000), wait(kim!, k0), wait(lev!, l0 - 10_000), wait(seller, s0 + 180_000 + 10_000)]);
+    expect([w.bal(ira!.gw.agent.party), w.bal(kim!.gw.agent.party), w.bal(lev!.gw.agent.party), w.bal(seller.gw.agent.party)]).toEqual([i0 - 180_000, k0, l0 - 10_000, s0 + 190_000]);
+    for (const p of [ira, kim, lev]) stopBidTimers(p!.gw.agent);
   });
 });
