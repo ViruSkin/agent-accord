@@ -526,3 +526,26 @@ describe('переход права: рассрочка от продавца (A
     for (const a of [eric, fred]) stopBidTimers(a!);
   });
 });
+
+describe('перезапуск продавца', () => {
+  test('покупатель оплатил, пока продавец был не на связи с сетью: после подключения — гарантия, заявка в реестр, регистрация', async () => {
+    const PROP = 'VIN-MLHKF1130M5000031';
+    const tuk = await w.addSeller('Tuk Garage', { kind: 'company', registry: 'transport', items: [
+      { property: PROP, kind: 'vehicle', location: phuket, description: 'Honda Click 125, красный', price: { amount: 5_500_000, currency: CUR }, make: 'Honda', model: 'Click 125', year: 2022, mileage_km: 9_000 }] });
+    const c = await quoteProperty(me, await find(PROP), { arbiters: w.arbiters });
+    tuk.node.stopWatching();
+    const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const id = await buyProperty(me, c, { chain: w.chain });
+    await me.party!.idle();
+    expect(w.transport.record(PROP)!.owner).toBe(tuk.did);
+    const party = await tuk.node.connectChain(w.chain);
+    expect((await reg).escrow).toBe(id);
+    expect(w.transport.record(PROP)!.owner).toBe(me.did);
+    tuk.node.stopWatching();
+    const again = await tuk.node.connectChain(w.chain);
+    await Bun.sleep(1_000); await again.idle();
+    expect((again.deal(id)?.lines ?? []).filter(l => l?.funder === 'seller')).toHaveLength(1);
+    void party;
+    tuk.stop(); tuk.node.stopWatching();
+  });
+});

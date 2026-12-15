@@ -370,3 +370,23 @@ describe('обратные торги: тендер заказчика (ADR 0084
     } finally { srv.stop(true); for (const c of [somsak, build]) c.bidder.stop(); }
   });
 });
+
+describe('перезапуск исполнителя', () => {
+  test('заказ оплачен, пока исполнитель был не на связи с сетью: после подключения — работа оплачена, гарантия арбитру одна', async () => {
+    await quiet();
+    const q = await quoteWorks(me, await find(tilers, somsak), { trade: 'tiling', job: 'Санузел: снять плитку, трубы, новая плитка', arbiters: w.arbiters });
+    somsak.node.stopWatching();
+    const id = await orderWorks(me, q, { chain: w.chain });
+    await me.party!.idle();
+    expect(somsak.funded(id)).toBe(false);
+    const own = (p: Party) => (p.deal(id)?.lines ?? []).filter(l => l?.funder === 'contractor');
+    const party = await somsak.node.connectChain(w.chain);
+    await new Promise<void>(r => { const check = () => { if (somsak.funded(id) && own(party).length) r(); }; party.on(check); check(); });
+    // ещё одно подключение — снимок снова, но ничего не повторяется
+    somsak.node.stopWatching();
+    const again = await somsak.node.connectChain(w.chain);
+    await Bun.sleep(1_000); await again.idle();
+    expect(own(again)).toHaveLength(1);
+    expect(somsak.funded(id)).toBe(true);
+  });
+});
