@@ -12,7 +12,7 @@ import type { Envelope } from './envelope.ts';
 import type { Offer } from './agreement.ts';
 import type { Quote } from './quote.ts';
 import type { StoredDeal } from './provider.ts';
-import { AUCTION_PROFILE, bidPlan, signAuctionResult, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
+import { AUCTION_PROFILE, bidPlan, signAuctionResult, ruleOf, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
 
 /** Событие сделки в сети — то, что нужно организатору. */
 export interface AuctionDealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: { payout: number; opening?: { cap: number; recipient: { owner: string } } | null } }
@@ -61,6 +61,7 @@ export class Auctioneer {
   open(lot: AuctionLot) {
     if (this.state(lot.lot)) throw new Error('такой лот уже есть');
     if (!(Date.parse(lot.closes_at) > Date.now()) || lot.min_price <= 0 || lot.deposit <= 0 || lot.reveal_ms <= 0 || lot.pay_ms <= 0) throw new Error('лот: закрытие в будущем, суммы и сроки больше нуля');
+    if (lot.reverse ? !(Number.isSafeInteger(lot.max_price) && lot.max_price! >= lot.min_price) : lot.max_price !== undefined) throw new Error('лот: max_price — только у обратных торгов и не ниже min_price');
     this.save({ lot, bids: {} });
   }
   /** Сделка участника, которая выиграла (после итога). */
@@ -148,7 +149,7 @@ export class Auctioneer {
     const s = this.state(lot);
     if (!s || s.result) return;
     const bids: AuctionBid[] = Object.entries(s.bids).map(([deal, b]) => ({ deal, commit: b.commit, amount: b.amount ?? null, salt: b.salt ?? null }));
-    const result = signAuctionResult(this.host.keys, { lot, min_price: s.lot.min_price, bids });
+    const result = signAuctionResult(this.host.keys, { lot, ...ruleOf(s.lot), bids });
     this.save({ ...s, result });
     for (const b of result.bids) {
       if (b.amount === null) continue;                                    // не раскрыл — задаток уже наш по сроку

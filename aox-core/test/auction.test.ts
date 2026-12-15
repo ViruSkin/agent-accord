@@ -29,7 +29,20 @@ describe('торги: итог', () => {
   });
   test('равные ставки — меньший отпечаток; ниже минимальной — победителя нет', () => {
     const x = bid('x', 500, 'p'), y = bid('y', 500, 'q');
-    expect(auctionWinner([x, y], 1).winner).toBe(x.commit < y.commit ? 'x' : 'y');
-    expect(auctionWinner([x, y], 600)).toEqual({ winner: null, price: null });
+    expect(auctionWinner([x, y], { min_price: 1 }).winner).toBe(x.commit < y.commit ? 'x' : 'y');
+    expect(auctionWinner([x, y], { min_price: 600 })).toEqual({ winner: null, price: null });
+  });
+  test('обратные торги: выигрывает наименьшая в пределах; выше потолка — не в счёт; итог проверяется по тому же правилу', () => {
+    const org = generateKeyPair();
+    const a = bid('a', 700, 's1'), b = bid('b', 450, 's2'), c = bid('c', 1_200, 's3');
+    const rule = { min_price: 100, reverse: true as const, max_price: 1_000 };
+    expect(auctionWinner([a, b, c], rule)).toEqual({ winner: 'b', price: 450 });
+    const r = signAuctionResult(org, { lot, ...rule, bids: [a, b, c] });
+    expect(r.winner).toBe('b');
+    expect(verifyAuctionResult(r, { organizer: org.did, lot, mine: { deal: 'a', commit: a.commit, amount: 700 } }).ok).toBe(true);
+    // подменить правило на «наибольшая» нельзя: подпись — над правилом
+    const { reverse: _r, max_price: _m, ...plain } = r;
+    expect(verifyAuctionResult({ ...plain, winner: 'a', price: 700 }, { organizer: org.did, lot }).ok).toBe(false);
+    expect(verifyAuctionResult({ ...r, reverse: undefined }, { organizer: org.did, lot }).ok).toBe(false);
   });
 });
