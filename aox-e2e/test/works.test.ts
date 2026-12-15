@@ -1,19 +1,21 @@
 // Сквозные сценарии сферы «работы по договору» (ADR 0036, профиль works/v0): поиск мастера рядом и удалённого
 // исполнителя, смета этапами, допуск к работам, оплата этапов в эскроу, принятие этапа или молчание заказчика,
-// остановка работы, просрочка, файл результата сверяется с актом, спор по этапу и решение арбитра.
+// остановка работы, просрочка, файл результата сверяется с актом, спор по этапу и решение арбитра; предварительный
+// договор с задатком (ADR 0079): бригада забронирована заранее, отказ бригады — задаток вдвое, «стоп» вместо отказа
+// задаток не возвращает.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { utf8, proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Contractor, Estimate } from '../../aox-node/examples/works/contractor-service.ts';
-import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite } from '../../aox-agent/examples/works/order.ts';
+import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite, payWorksRest } from '../../aox-agent/examples/works/order.ts';
 import { worksPlan } from '../../aox-node/examples/works/profile.ts';
 import { startWorksWorld, CUR, type WorksWorld } from '../src/works-world.ts';
 
 const timing = { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
-let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor;
+let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor, build: Contractor;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
@@ -30,6 +32,7 @@ const bathroom: Estimate = ({ trade }) => trade === 'plumbing' ? [{ title: 'За
 const wiring: Estimate = ({ trade }) => trade === 'electric' ? [{ title: 'Проводка', price: rub(15_000_00), days: 1 }, { title: 'Щиток', price: rub(5_000_00), days: 1 }] : null;
 const painting: Estimate = ({ trade, job }) => trade === 'painting' ? (job.startsWith('Ещё') ? [{ title: 'Покраска потолка', price: rub(5_000_00), days: 1 }]
   : [{ title: 'Подготовка стен', price: rub(6_000_00), days: 1 }, { title: 'Покраска', price: rub(14_000_00), days: 1 }]) : null;
+const kitchen: Estimate = ({ trade }) => trade === 'tiling' ? [{ title: 'Демонтаж и черновые работы', price: rub(20_000_00), days: 1 }, { title: 'Чистовая отделка', price: rub(40_000_00), days: 1 }] : null;
 const design: Estimate = ({ trade }) => trade === 'design' ? [{ title: 'Три варианта логотипа', price: rub(20_000_00), days: 1 }, { title: 'Логотип и фирменный стиль', price: rub(30_000_00), days: 1 }] : null;
 
 async function find(q: QueryTemplate, who: Contractor): Promise<Hit> {
@@ -70,13 +73,16 @@ beforeAll(async () => {
   // маляр с гарантией: 2 «дня», на исправление — 1, удержание 10% с последнего этапа
   paint = await w.addContractor('Kittisak Painting', { kind: 'private', estimate: painting, warranty: { days: 2, fix_days: 1, bp: 1_000 }, services: [
     { trade: 'painting', title: 'Покраска стен', price_from: rub(2_000_00), location: { lat_e6: 7_893_000, lon_e6: 98_303_000 }, radius_m: 15_000, remote: false }] });
+  // бригада, которую бронируют заранее: задаток 20 % первого этапа, остаток — через 2 «дня», встречный задаток — за 1
+  build = await w.addContractor('Andaman Build', { kind: 'company', estimate: kitchen, earnest: { bp: 2_000, due_days: 2, counter_days: 1 }, funds: 2_000_000, services: [
+    { trade: 'tiling', title: 'Ремонт кухонь под ключ, запись заранее', price_from: rub(10_000_00), location: { lat_e6: 7_894_000, lon_e6: 98_304_000 }, radius_m: 20_000, remote: false }] });
   me = await w.addClient('client', 50_000_000);
 }, 300_000);
 afterAll(() => w?.stop());
 
 describe('1. поиск и допуск', () => {
   test('плиточник рядом и удалённый дизайнер находятся; электрик без допуска смету не даёт, с допуском — даёт', async () => {
-    expect((await me.searchEverywhere(tilers)).hits.map(h => h.author)).toEqual([somsak.did]);
+    expect(new Set((await me.searchEverywhere(tilers)).hits.map(h => h.author))).toEqual(new Set([somsak.did, build.did]));
     expect((await me.searchEverywhere(designers)).hits.map(h => h.author)).toEqual([pixel.did]);
     const electric: QueryTemplate = { schema: 'works', type: 'works.service', filters: [{ path: 'trade', op: 'eq', value: 'electric' }], near: { ...phuket, radius_m: 20_000 } };
     await expect(quoteWorks(me, await find(electric, nopermit), { trade: 'electric', job: 'Проводка в квартире', arbiters: w.arbiters })).rejects.toThrow(/допуск/);
@@ -275,3 +281,49 @@ async function orderBathroomLike(q: Awaited<ReturnType<typeof quoteWorks>>) {
   await me.party!.idle();
   return id;
 }
+
+describe('работы: предварительный договор и задаток (ADR 0079)', () => {
+  async function book() {
+    await Promise.all([me.party!.idle(), build.node.party!.idle()]);
+    const q = await quoteWorks(me, await find(tilers, build), { trade: 'tiling', job: 'Кухня 9 м² под ключ, начать через месяц', arbiters: w.arbiters, preliminary: true });
+    expect(q.terms.earnest!.amount).toBe(Math.floor(q.price.stages[0]!.amount * 2_000 / 10_000));
+    const counter = when(me.party!, e => e.kind === 'deposit' && e.change.role === 'contractor');
+    const id = await orderWorks(me, q, { chain: w.chain });
+    await counter;
+    await Promise.all([me.party!.idle(), build.node.party!.idle()]);
+    return { q, id, E: q.terms.earnest!.amount };
+  }
+
+  test('бригада забронирована задатком; остаток внесён к сроку — работа идёт этапами, задаток в счёт первого этапа', async () => {
+    const m0 = bal(me.party!), c0 = bal(build.node.party!);
+    const { q, id, E } = await book();
+    expect(build.funded(id)).toBe(false);                 // пока только задаток — работу не начинают
+    await balanceIs(me.party!, m0 - E);
+    await payWorksRest(me, id);
+    await build.whenFunded(id);
+    const done = closed(me.party!, id);
+    for (const k of [0, 1]) { await doStage(build, id, k); await acceptStage(me, id, k); }
+    await done;
+    await balanceIs(me.party!, m0 - q.price.total.amount);
+    await balanceIs(build.node.party!, c0 + q.price.total.amount);
+  });
+
+  test('бригада взяла заказ крупнее и отказалась до оплаты остатка — заказчику задаток вдвое', async () => {
+    const m0 = bal(me.party!), c0 = bal(build.node.party!);
+    const { id, E } = await book();
+    const done = closed(me.party!, id);
+    expect((await build.withdraw(id, 'взяли объект крупнее на эти даты')).ok).toBe(true);
+    await done;
+    await balanceIs(me.party!, m0 + E);
+    await balanceIs(build.node.party!, c0 - E);
+  });
+
+  test('заказчик нажал «стоп» вместо отказа и не внёс остаток — задаток всё равно у бригады', async () => {
+    const m0 = bal(me.party!), c0 = bal(build.node.party!);
+    const { id, E } = await book();
+    await stopWorks(me, id, 'передумали делать кухню');
+    await closed(me.party!, id);
+    await balanceIs(me.party!, m0 - E);
+    await balanceIs(build.node.party!, c0 + E);
+  });
+});
