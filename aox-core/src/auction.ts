@@ -20,11 +20,14 @@ export const bidCommit = (o: { lot: string; amount: number; salt: string }): Has
  */
 export function bidPlan(o: { reveal_ms: number; pay_ms: number }) {
   const revealed = { fact: 'reveal', by: 'bidder' }, won = { fact: 'won', by: 'organizer' }, lost = { fact: 'lost', by: 'organizer' }, settled = { fact: 'settled', by: 'organizer' };
+  // выкуп начат (победитель заблокировал цену за вычетом задатка) — задаток ждёт исхода выкупа; выкуп состоялся — задаток
+  // зачтён в цену и уходит организатору; выкуп сорвался — settled, задаток назад
+  const bought = { fact: 'bought', by: 'organizer' }, credited = { fact: 'credited', by: 'organizer' };
   const disputed = { any: [{ fact: 'disputed', by: 'bidder' }, { fact: 'disputed', by: 'organizer' }] };
   const ruling = { fact: 'ruling', by: 'arbiter' };
   const R = { deadline: { ms: o.reveal_ms } }, P = { deadline: { ms: o.reveal_ms + o.pay_ms } };
   const unrevealed = { all: [R, { not: revealed }, { not: disputed }] };
-  const keep = { all: [won, P, { not: settled }, { not: disputed }] };
+  const keep = { any: [{ all: [won, P, { not: settled }, { not: bought }, { not: disputed }] }, { all: [won, credited, { not: settled }, { not: disputed }] }] };
   const back = { any: [{ all: [lost, { not: disputed }] }, { all: [settled, { not: disputed }] }, { all: [P, { not: won }, revealed, { not: disputed }] }] };
   return {
     payer: 'bidder',

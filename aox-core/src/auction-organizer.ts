@@ -41,7 +41,7 @@ export interface LotQuoteTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did
 /** Сделка участника: лот, отпечаток ставки, срок раскрытия от блокировки, оплата (план bidPlan). */
 export interface BidTerms { lot: string; commit: string; reveal_ms: number; payment: { chain: Did; currency: string; plan: Json; keys: Record<string, Did>; pay_to: Record<string, Json> } }
 interface Bid { commit: string; reveal_ms: number; funded_at?: number; amount?: number; salt?: string }
-interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; settled?: boolean }
+interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; settled?: boolean; bought?: boolean; credited?: boolean }
 
 const same = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
@@ -70,14 +70,24 @@ export class Auctioneer {
     const d = this.host.deal(r.winner as HashId);
     return d ? { deal: r.winner as HashId, bidder: d.agreement.offer.roles.bidder!, price: r.price } : null;
   }
-  /** Победитель выкупил лот: задаток ему назад. */
-  async settle(lot: string) {
+  /** Сколько победитель платит при выкупе: цена за вычетом задатка — задаток зачитывается (ADR 0084). */
+  due(lot: string): { price: number; credit: number } | null {
     const s = this.state(lot), w = this.winner(lot);
-    if (!s || !w || s.settled) return;
-    const f = await this.host.fact(w.deal, 'settled', {}, 'organizer');
-    if (f.ok) this.save({ ...s, settled: true });
-    this.opts.log?.(`торги ${lot}: выкуп ${f.ok ? 'отмечен' : `не отмечен: ${f.error}`}`);
+    return s && w ? { price: w.price - s.lot.deposit, credit: s.lot.deposit } : null;
   }
+  private async mark(lot: string, event: 'settled' | 'bought' | 'credited') {
+    const s = this.state(lot), w = this.winner(lot);
+    if (!s || !w || s.settled || s.credited || s[event]) return;
+    const f = await this.host.fact(w.deal, event, {}, 'organizer');
+    if (f.ok) this.save({ ...this.state(lot)!, [event]: true });
+    this.opts.log?.(`торги ${lot}: ${event} ${f.ok ? 'отмечен' : `не отмечен: ${f.error}`}`);
+  }
+  /** Победитель заблокировал цену за вычетом задатка: задаток ждёт исхода выкупа, а не срока. */
+  bought(lot: string) { return this.mark(lot, 'bought'); }
+  /** Выкуп состоялся: задаток зачтён в цену — организатору. */
+  credit(lot: string) { return this.mark(lot, 'credited'); }
+  /** Выкуп сорвался не по вине победителя: задаток ему назад. */
+  settle(lot: string) { return this.mark(lot, 'settled'); }
 
   // ---------- поведение: подключает сфера ----------
 
