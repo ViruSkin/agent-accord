@@ -11,6 +11,7 @@ import { rotateParticipantKeys,
   type Credential, type Disclosure, type Channel, type Visibility, type UnsignedDocument, holdingTag,
   MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AoxError,
   MT_STAFF_WATCH, MT_STAFF_ASSIGN, MT_STAFF_RELEASE, staffAssignment, type StreamHandler,
+  DealClient, HttpChannel as HttpChannelX,
 } from 'aox-core';
 
 import { Party, documentUseState, documentUseBody, documentHolding, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
@@ -459,6 +460,9 @@ export class Node {
   }
 
   /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
+  /** Клиент сделок (ядро): узел сам предлагает соглашение и платит — например, ставка на торгах (ADR 0084). */
+  client(): DealClient<Party> { return new DealClient(join(this.dir, 'client'), this.keys, url => new HttpChannelX(url), this.party); }
+
   deals(behavior: DealBehavior = {}): Deals {
     return new Deals(this.dir, this.keys, behavior, () => this.party);
   }

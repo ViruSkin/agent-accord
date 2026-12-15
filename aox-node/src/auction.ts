@@ -1,5 +1,5 @@
 // Торги на узле организации (ADR 0084): организатор — общий, из ядра; узел — его хозяин (ключи, папка, сделки, факты).
-import { Auctioneer, type AuctionOptions, type AuctionHost } from 'aox-core';
+import { Auctioneer, Bidder, type AuctionOptions, type AuctionHost } from 'aox-core';
 import type { Node } from './node.ts';
 
 export function nodeAuctionHost(node: Node): AuctionHost {
@@ -11,3 +11,10 @@ export function nodeAuctionHost(node: Node): AuctionHost {
   };
 }
 export const nodeAuctioneer = (node: Node, opts: AuctionOptions) => new Auctioneer(nodeAuctionHost(node), opts);
+/** Участник торгов на узле (обратные торги: исполнитель ставит цену своей работы). Узел подключён к сети. */
+export function nodeBidder(node: Node): Bidder {
+  const party = node.party;
+  if (!party) throw new Error('узел не подключён к сети AOX');
+  return new Bidder({ get did() { return node.did; }, dir: node.dir, get client() { return node.client(); },
+    dealKey: ref => node.dealKey(ref), payTo: () => node.payTo() as never, bind: (ref, id) => party.bind(ref, id), on: fn => party.on(fn as never) });
+}

@@ -7,7 +7,9 @@ import { seal, unseal, AoxError, replyTo, toB64u, blobId, selectDisclosures, typ
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, MAX_STAGES, TRADES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, samePlan, checkWorksArbiter, actHash, ev, pricesOk,
+import { nodeBidder } from '../../src/auction.ts';
+import type { Bidder } from 'aox-core';
+import { PROFILE, MAX_STAGES, TRADES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, samePlan, checkWorksArbiter, actHash, ev, pricesOk, scaleTo, type TenderAbout,
   type Trade, type Stage, type Act, type Money, type ContractorQuoteTerms, type PricePart, type WorksPayment } from './profile.ts';
 
 /** Смета: этапы с ценой и сроком в днях. null — такую работу не берём. Своя у каждого исполнителя (пример — в тестах). */
@@ -48,6 +50,29 @@ export class Contractor {
   private dealFile(id: string): DealFile | null { const p = join(this.dDir, `${id.replace(':', '-')}.json`); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as DealFile : null; }
   private saveDeal(id: string, d: DealFile) { writeFileSync(join(this.dDir, `${id.replace(':', '-')}.json`), JSON.stringify(d, null, 2) + '\n'); }
 
+  private bidderX: Bidder | null = null;
+  /** Участник обратных торгов (ADR 0084): узел ставит цену своей работы. */
+  get bidder(): Bidder { return this.bidderX ??= nodeBidder(this.node); }
+  /**
+   * Ставка на тендер заказчика: работа из лота — наша (вид работ, допуск, смета есть); цена по умолчанию — наша смета,
+   * не выше потолка заказчика.
+   */
+  async bidTender(o: { organizer: Did; url: string; lot: string; chain: { did: Did; url: string }; arbiters: { trusted: { did: Did; url: string }[] }; amount?: number }) {
+    const c = await this.bidder.quoteLot(o);
+    const a = c.terms.lot.about as unknown as TenderAbout | undefined;
+    if (!c.terms.lot.reverse || !a || !this.opts.trades.includes(a.trade) || !this.permitted(a.trade)) throw new Error('это не тендер на наши работы');
+    const est = this.opts.estimate({ trade: a.trade, job: a.job });
+    if (!est?.length) throw new Error('по такому описанию смету не составить');
+    const amount = o.amount ?? est.reduce((s, x) => s + x.price.amount, 0);
+    const id = await this.bidder.place(c, { amount, chain: o.chain, arbiters: o.arbiters });
+    writeFileSync(this.tendersFile, JSON.stringify({ ...this.tenders(), [o.lot]: a }, null, 2) + '\n');
+    return id;
+  }
+  private get tendersFile() { return join(this.dDir, 'tenders.json'); }
+  /** Работа по каждому тендеру, на который мы ставили. */
+  private tenders(): Record<string, TenderAbout> { return existsSync(this.tendersFile) ? JSON.parse(readFileSync(this.tendersFile, 'utf8')) : {};
+  }
+
   /** Допуск к работе — в нашем паспорте: без него работу по допуску не берём. */
   private permitted(trade: Trade): boolean {
     const p = PERMIT[trade];
@@ -57,7 +82,16 @@ export class Contractor {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown; change_of?: unknown; preliminary?: unknown };
+        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown; change_of?: unknown; preliminary?: unknown; lot?: unknown };
+        // по итогу тендера: только организатору, только выигранный нами проверенный итог, работа — из лота
+        let tender: { lot: string; price: number } | undefined;
+        if (b.lot !== undefined) {
+          const w = typeof b.lot === 'string' ? this.bidder.won(b.lot) : null;
+          if (!w || w.bid.organizer !== req.from || b.change_of !== undefined || b.preliminary === true) throw new AoxError('forbidden', 'этот тендер мы у вас не выигрывали');
+          const about = this.tenders()[w.bid.lot];
+          if (!about || about.trade !== b.trade || about.job !== b.job) throw new AoxError('forbidden', 'смета — только на работу из тендера');
+          tender = { lot: w.bid.lot, price: w.bid.amount };
+        }
         const eo = this.opts.earnest;
         if (b.preliminary === true && (!eo || b.change_of !== undefined)) throw new AoxError('forbidden', 'предварительный договор не предлагаем');
         // доп. смета: только заказчику начатой и не закрытой работы
@@ -70,8 +104,10 @@ export class Contractor {
         if (!TRADES.includes(trade) || !this.opts.trades.includes(trade)) throw new AoxError('not_found', 'такие работы не делаем');
         if (typeof b.job !== 'string' || !b.job.trim() || b.job.length > 4000) throw new AoxError('bad_request', '{ trade, job: описание работы }');
         if (!this.permitted(trade)) throw new AoxError('forbidden', 'нет допуска к этим работам');
-        const est = this.opts.estimate({ trade, job: b.job });
-        if (!est?.length) throw new AoxError('not_found', 'по такому описанию смету не составить');
+        const est0 = this.opts.estimate({ trade, job: b.job });
+        if (!est0?.length) throw new AoxError('not_found', 'по такому описанию смету не составить');
+        const scaled = tender ? scaleTo(est0.map(s => s.price), tender.price) : null;
+        const est = scaled ? est0.map((s, i) => ({ ...s, price: scaled[i]! })) : est0;
         const wr = this.opts.warranty;
         if (est.length > MAX_STAGES - (wr ? 1 : 0)) throw new AoxError('internal', `смета больше ${MAX_STAGES - (wr ? 1 : 0)} этапов`);
         let due = 0;
@@ -91,7 +127,7 @@ export class Contractor {
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(),
           ...(wr ? { warranty: { ms: wr.days * this.day, fix_ms: wr.fix_days * this.day } } : {}),
           ...(b.preliminary === true && eo ? { earnest: { amount: Math.floor(prices[0]!.amount * eo.bp / 10_000), due_ms: eo.due_days * this.day, counter_ms: eo.counter_days * this.day } } : {}),
-          ...(b.change_of !== undefined ? { change_of: b.change_of as HashId } : {}) };
+          ...(b.change_of !== undefined ? { change_of: b.change_of as HashId } : {}), ...(tender ? { tender: tender.lot } : {}) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {

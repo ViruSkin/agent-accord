@@ -117,12 +117,25 @@ export interface ContractorQuoteTerms {
   warranty?: Warranty;
   /** Предварительный договор: задаток, срок остатка, срок встречного задатка (ADR 0079). */
   earnest?: EarnestOffer;
+  /** По итогу обратных торгов заказчика (ADR 0084): лот; итог цен — ставка исполнителя. */
+  tender?: string;
   /** Доп. смета к начатой работе (ADR 0042): та же пара сторон и тот же арбитр. */
   change_of?: HashId;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
 }
 export interface PricePart { stages: Money[]; total: Money; retention?: Money }
+/**
+ * Обратные торги (ADR 0084): лот заказчика — что сделать (about), ставка исполнителя — цена всей работы. Цены этапов
+ * сметы приводятся к ставке пропорционально; остаток округления — последнему этапу.
+ */
+export interface TenderAbout { trade: Trade; job: string }
+export function scaleTo(prices: Money[], total: number): Money[] {
+  const sum = prices.reduce((s, m) => s + m.amount, 0);
+  const out = prices.map(m => ({ ...m, amount: Math.max(1, Math.floor(m.amount * total / sum)) }));
+  out[out.length - 1]!.amount += total - out.reduce((s, m) => s + m.amount, 0);
+  return out;
+}
 export interface WorksPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
 /** Цены сходятся: по одной на этап, одна валюта, итог — сумма (с удержанием на гарантию, если есть). */
