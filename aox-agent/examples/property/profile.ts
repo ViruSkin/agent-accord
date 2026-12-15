@@ -20,7 +20,8 @@ export interface Geo { lat_e6: number; lon_e6: number }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 
 /** Обременение: залог (по заявлению залогодержателя) или арест (по ордеру суда). */
-export interface Encumbrance { kind: 'pledge' | 'arrest'; by: Did; note: string; at: string }
+/** Обременение: залог, арест, обращение взыскания (по ордеру суда залогодержатель вправе продать — ADR 0083). */
+export interface Encumbrance { kind: 'pledge' | 'arrest' | 'foreclosure'; by: Did; note: string; at: string }
 /** Выписка из реестра — в котировке реестра: действующий документ (отпечаток), ключ владельца, обременения. */
 export interface Statement { property: string; kind: Kind; description: string; owner: Did; title: string; encumbrances: Encumbrance[]; at: string }
 
@@ -145,6 +146,45 @@ export const creditRest = (s: CreditSchedule, paid: number[]) => s.principal.red
 export function installmentPlan(): PlanPublic {
   return { payer: 'borrower', payouts: [{ to: 'creditor', release: { deadline: { ms: 0 } } }], refund_all: { fact: 'refund', by: 'creditor' } } as PlanPublic;
 }
+// ---------- обращение взыскания (ADR 0083) ----------
+
+/** Действие ордера суда реестру: залогодержатель вправе продать вещь сам. */
+export const FORECLOSE = 'foreclose';
+/**
+ * Котировка продажи по обращению взыскания: продаёт банк, владелец — заёмщик (по реестру). Из цены банку — долг,
+ * остальное — бывшему владельцу на его адрес из сделки покупки (реестр сверяет). Ордер суда — в котировке.
+ */
+export interface ForeclosureQuoteTerms {
+  property: string; kind: Kind; description: string; price: Money; debt: Money; owner: Did; owner_pay_to: ShieldedAddress;
+  warrant: Json; registry: { did: Did; url: string }; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress;
+}
+/** Номера выплат продажи по взысканию. */
+export const FLINE = { debt: 0, surplus: 1, fee: 2, duty: 3 } as const;
+/**
+ * План продажи по взысканию: при открытии покупатель блокирует сбор реестра, остальное (долг банку, остаток владельцу,
+ * пошлину) — одним залогом. «Оплачено» — сеть доказала залог покупателя не меньше цены и пошлины: так остаток владельца
+ * защищён, хотя его строку не видит никто, кроме него. Деньги — по регистрации; отказ или срок — всё назад. Передача
+ * вещи — исполнение ордера, вне сделки.
+ */
+export function foreclosurePlan(t: { register_ms: number; price: number; duty: number }): PlanPublic {
+  const registered = { fact: 'registered', by: 'registry' }, refused = { fact: 'refused', by: 'registry' };
+  const paid = { deposited: { by: 'buyer', min: t.price + t.duty } };
+  const off = { any: [{ all: [refused, { not: registered }] }, { all: [{ deadline: { ms: t.register_ms } }, { not: registered }] }] };
+  const got = { all: [registered, paid] };
+  return {
+    payer: 'buyer',
+    payouts: [
+      { to: 'seller', from_deposit: 'buyer', release: got, cancel: off },
+      // остаток — бывшему владельцу: адрес строки — его, ключ в keys.owner, чтобы он видел сделку
+      { to: 'seller', from_deposit: 'buyer', release: got, cancel: off },
+      { to: 'registry', release: registered, cancel: off },
+      { to: 'registry', from_deposit: 'buyer', release: got, cancel: off },
+    ],
+    refund_all: { fact: 'refund', by: 'seller' },
+  } as PlanPublic;
+}
+export const foreclosureSalePlan = (f: ForeclosureQuoteTerms, r: RegistryQuoteTerms) => foreclosurePlan({ register_ms: r.term_ms, price: f.price.amount, duty: r.duty.amount });
+
 /** Котировка банка на платёж: k-й по графику или остаток целиком (rest). */
 export interface InstallmentQuoteTerms { credit: string; k: number | 'rest'; amount: Money; deal_key: Did; pay_to: ShieldedAddress }
 export interface SalePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }

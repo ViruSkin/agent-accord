@@ -2,10 +2,10 @@
 // свежая выписка из реестра (в его котировке) — владелец тот же, документ действующий, обременений нет; полная цена —
 // цена, пошлина и сбор; арбитр жребием. Покупка — всё в эскроу, деньги уходят по факту реестра. Передача вещи —
 // встреча только под акт на этот объект (ADR 0076). Новый документ о собственности агент забирает сам.
-import { arbiterQuoteFee, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
+import { arbiterQuoteFee, seal, verifyWarrant, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
   type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink, type HeldDocument } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, scheduleOk, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, scheduleOk, foreclosureSalePlan, FLINE, FORECLOSE, type ForeclosureQuoteTerms, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
   type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms, type CreditQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -181,4 +181,62 @@ export async function disputeSale(agent: Agent, id: HashId, reason: string) {
   const d = await agent.deals.deposit(id, [{ payout: LINE.arbiter, cap: arbiterQuoteFee(q), to: pay.pay_to.arbiter! }], 'buyer');
   if (!d.ok) throw new Error(`залог не внесён: ${d.error}`);
   return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+}
+
+// ---------- покупка на продаже по обращению взыскания (ADR 0083) ----------
+
+export interface CheckedForeclosure { bank: Did; url: string; quote: Quote; terms: ForeclosureQuoteTerms; registry: { did: Did; url: string; quote: Quote; terms: RegistryQuoteTerms }; total: Money }
+
+/**
+ * Котировка банка, который продаёт заложенную вещь по ордеру суда: ордер подписан судом, о взыскании этой вещи в пользу
+ * банка; выписка реестра свежая — владелец тот, кого банк назвал, обременения — только залог и взыскание этого банка.
+ * Сделка без арбитра: продажа по ордеру, спор — с судом.
+ */
+export async function quoteForeclosure(agent: Agent, o: { bank: Did; url: string; property: string; courts: Did[] }): Promise<CheckedForeclosure> {
+  const quote = await agent.deals.requestQuote(o.bank, o.url, { foreclosure: o.property } as unknown as Json);
+  const t = quote.terms as unknown as ForeclosureQuoteTerms;
+  if (t.property !== o.property) throw new Error('котировка — не на этот объект');
+  const w = verifyWarrant(t.warrant);
+  if (!w.ok) throw new Error(`ордер: ${w.errors.join('; ')}`);
+  if (!o.courts.includes(w.warrant.issuer) || w.warrant.to !== t.registry.did || w.warrant.scope.order?.action !== FORECLOSE || w.warrant.scope.order.object !== o.property || w.warrant.scope.order.for !== o.bank) throw new Error('ордер не о взыскании этой вещи в пользу банка');
+  const view = (await agent.trust()).view;
+  const rq = await agent.deals.requestQuote(t.registry.did, t.registry.url, { property: t.property, price: t.price } as unknown as Json);
+  const rt = rq.terms as unknown as RegistryQuoteTerms;
+  const rv = verifyCredentialBundle(rt.credential, t.registry.did, view);
+  if (!rv.ok || rv.claims[REGISTRY_CLAIM] !== true) throw new Error('реестр — не реестр прав');
+  const st = rt.statement;
+  if (st.property !== t.property || st.owner !== t.owner) throw new Error('по реестру владелец другой');
+  if (!st.encumbrances.some(e => e.kind === 'foreclosure' && e.by === o.bank)) throw new Error('в реестре нет обращения взыскания банком');
+  const other = st.encumbrances.filter(e => e.by !== o.bank);
+  if (other.length) throw new Error(`обременение: ${other.map(e => `${e.kind} — ${e.note}`).join('; ')}`);
+  if (t.debt.amount >= t.price.amount || rt.price.amount !== t.price.amount) throw new Error('цена или долг не сходятся');
+  return { bank: o.bank, url: o.url, quote, terms: t, registry: { did: t.registry.did, url: t.registry.url, quote: rq, terms: rt },
+    total: { amount: t.price.amount + rt.fee.amount + rt.duty.amount, currency: t.price.currency } };
+}
+
+/** Купить: при открытии — сбор реестра; долг банку, остаток владельцу и пошлину — одним залогом (сеть докажет сумму). */
+export async function buyForeclosure(agent: Agent, c: CheckedForeclosure, o: { chain: ChainRef }): Promise<HashId> {
+  await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
+  const cred = agent.credentialState();
+  if (!cred?.credential || !cred.disclosures) throw new Error('у покупателя нет паспорта');
+  const ref = `foreclosure:${c.quote.id}`, rt = c.registry.terms, t = c.terms;
+  const terms = {
+    property: t.property, seller_url: c.url, registry_url: c.registry.url,
+    buyer_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, rt.requires.fields) } as unknown as Json, [c.registry.did]),
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: foreclosureSalePlan(t, rt),
+      // владелец — не сторона соглашения, но его ключ в сделке: он видит её и забирает остаток
+      keys: { buyer: agent.dealKey(ref), seller: t.deal_key, registry: rt.deal_key, owner: t.owner },
+      pay_to: { buyer: agent.payTo(), seller: t.pay_to, registry: rt.pay_to, owner: t.owner_pay_to } },
+  } as unknown as Json;
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: c.bank, registry: c.registry.did }, terms,
+    quotes: [c.quote, c.registry.quote], urls: { [c.bank]: c.url, [c.registry.did]: c.registry.url } });
+  if (!res.ok) throw new Error(`сделка не собралась: ${res.refusals.map(x => x.reason).join('; ')}`);
+  agent.party!.bind(ref, res.id);
+  const f = await agent.deals.fund(res.id, [{ cap: rt.fee.amount, to: rt.pay_to }]);
+  if (!f.ok) throw new Error(`сбор не заблокирован: ${f.error}`);
+  const d = await agent.deals.deposit(res.id, [
+    { payout: FLINE.debt, cap: t.debt.amount, to: t.pay_to }, { payout: FLINE.surplus, cap: t.price.amount - t.debt.amount, to: t.owner_pay_to },
+    { payout: FLINE.duty, cap: rt.duty.amount, to: rt.pay_to }], 'buyer');
+  if (!d.ok) throw new Error(`оплата не внесена: ${d.error}`);
+  return res.id;
 }
