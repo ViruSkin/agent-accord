@@ -7,23 +7,33 @@
 // банка реестр ставит той же регистрацией; после неё кредит записан на покупателя — вещь можно перепродать с погашением.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, verifyQuote, selectDisclosures, type Did, type Json, type HashId, type Quote } from 'aox-core';
+import { AoxError, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, LINE, PAYOFF_LOCKED, salePlan, samePlan, extraLines, sellerPart,
-  type Money, type BundleT, type LenderQuoteTerms, type CreditQuoteTerms, type SellerQuoteTerms, type RegistryQuoteTerms, type SalePayment } from './profile.ts';
+import { PROFILE, LINE, PAYOFF_LOCKED, salePlan, samePlan, extraLines, sellerPart, makeSchedule, installmentPlan, installmentDue, creditRest,
+  type Money, type BundleT, type LenderQuoteTerms, type CreditQuoteTerms, type CreditSchedule, type InstallmentQuoteTerms, type SellerQuoteTerms, type RegistryQuoteTerms, type SalePayment } from './profile.ts';
 
 /** Кредит под залог: объект, заёмщик, остаток долга к погашению. */
-export interface Loan { property: string; borrower: Did; payoff: Money; note: string; repaid?: string }
+export interface Loan { property: string; borrower: Did; payoff: Money; note: string; repaid?: string;
+  /** Кредит на покупку (ADR 0082): сделка покупки, время регистрации, график, оплаченные и просроченные платежи. */
+  credit?: { deal: string; start: number; schedule: CreditSchedule; paid: number[]; overdue: number[]; registry: Did; registry_url: string } }
 export interface LenderOptions {
   chains: Did[];
-  /** Кредит на покупку: не больше доли цены (базисные пункты); нет — не кредитуем. */
-  credit?: { ltv_bp: number };
+  /** Кредит на покупку: не больше доли цены (базисные пункты), число платежей, проценты за период на остаток, период, отсрочка до просрочки. */
+  credit?: { ltv_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number };
   log?: (s: string) => void;
 }
 
 export class Lender {
+  private readonly overdueFns: ((o: { property: string; k: number }) => void)[] = [];
+  private readonly repaidFns: ((property: string) => void)[] = [];
+  /** Платёж по графику просрочен — разовый триггер в момент срока с отсрочкой (что делать дальше — решает банк, вне примера). */
+  onOverdue(fn: (o: { property: string; k: number }) => void) { this.overdueFns.push(fn); }
+  /** Кредит погашен и залог снят. */
+  onRepaid(fn: (property: string) => void) { this.repaidFns.push(fn); }
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); }
   constructor(readonly node: Node, readonly opts: LenderOptions) { mkdirSync(this.dir, { recursive: true }); }
   get did(): Did { return this.node.did; }
   private get dir() { return join(this.node.dir, 'loans'); }
@@ -53,13 +63,17 @@ export class Lender {
     return {
       quote: async req => {
         if ((req.body as { credit?: unknown } | null)?.credit) return this.creditQuote(req.from, req.body as never, req.id);
+        if ((req.body as { installment?: unknown } | null)?.installment) return this.installmentQuote(req.from, (req.body as { installment: { credit?: unknown; k?: unknown } }).installment, req.id);
         const b = (req.body ?? {}) as { property?: unknown; seller_quote?: unknown };
         const l = this.authorized(b.seller_quote, String(b.property ?? ''));
         const terms: LenderQuoteTerms = { property: l.property, borrower: l.borrower, payoff: l.payoff, credential: this.passport(), deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if (ctx.roles.length === 1 && ctx.roles[0] === 'creditor') return this.acceptCredit(offer, ctx.myQuotes[0]);
+        if (ctx.roles.length === 1 && ctx.roles[0] === 'creditor') {
+          if ((offer.terms as Record<string, Json>).credit !== undefined) return this.acceptInstallment(offer, ctx.myQuotes[0]);
+          return this.acceptCredit(offer, ctx.myQuotes[0]);
+        }
         if (!ctx.roles.includes('lender') || ctx.roles.length !== 1) throw new AoxError('forbidden', 'мы в сделке только залогодержатель');
         const q = ctx.myQuotes[0];
         if (!q) throw new AoxError('forbidden', 'нет нашей котировки');
@@ -78,7 +92,10 @@ export class Lender {
       },
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
-        if (d?.agreement.offer.roles.creditor === this.did) return this.creditEvent(e, d.agreement.offer);
+        if (d?.agreement.offer.roles.creditor === this.did) {
+          if ((d.agreement.offer.terms as Record<string, Json>).credit !== undefined) return this.installmentEvent(e, d.agreement.offer);
+          return this.creditEvent(e, d.agreement.offer);
+        }
         const lt = d?.agreement.offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as LenderQuoteTerms | undefined;
         if (!lt) return;
         if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
@@ -115,7 +132,8 @@ export class Lender {
     if (bad) throw new AoxError('forbidden', bad);
     if (st.earnest) throw new AoxError('forbidden', 'кредит и задаток в одной сделке — пока нет');
     if (!Number.isSafeInteger(amount) || amount <= 0 || amount > Math.floor(st.price.amount * lim.ltv_bp / 10_000)) throw new AoxError('forbidden', `кредит — не больше ${lim.ltv_bp / 100}% цены`);
-    const terms: CreditQuoteTerms = { property, borrower: from, amount: { amount, currency: st.price.currency }, credential: this.passport(), deal_key: this.node.dealKey(`quote:${rid}`), pay_to: this.node.payTo() };
+    const terms: CreditQuoteTerms = { property, borrower: from, amount: { amount, currency: st.price.currency },
+      schedule: makeSchedule(amount, lim.installments, lim.rate_bp, lim.period_ms), credential: this.passport(), deal_key: this.node.dealKey(`quote:${rid}`), pay_to: this.node.payTo() };
     return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
   }
   private async acceptCredit(offer: { roles: Record<string, Did>; quotes: Quote[]; terms: Json }, q: Quote | undefined) {
@@ -143,8 +161,73 @@ export class Lender {
       const r = await this.node.deposit(e.escrow as HashId, 'creditor', p.currency, [{ payout: extraLines(st, true).loan!, cap: ct.amount.amount, to: p.pay_to.seller! }]).catch(err => ({ ok: false, error: (err as Error).message }));
       this.opts.log?.(r.ok ? `покупка ${e.escrow}: кредит внесён` : `кредит не внесён: ${(r as { error?: string }).error}`);
     } else if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
-      this.lend({ property: ct.property, borrower: ct.borrower, payoff: ct.amount, note: `кредит на покупку, сделка ${e.escrow}` });
+      // график — от времени факта регистрации: его же видит агент заёмщика
+      const start = Date.parse(String((e.change.fact as { at?: unknown }).at));
+      const t = offer.terms as Record<string, Json>;
+      this.lend({ property: ct.property, borrower: ct.borrower, payoff: ct.amount, note: `кредит на покупку, сделка ${e.escrow}`,
+        credit: { deal: e.escrow, start, schedule: ct.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } } as Loan);
+      this.armOverdue(ct.property);
       this.opts.log?.(`кредит под ${ct.property}: выдан, залог записан`);
     }
+  }
+
+  // ---------- погашение по графику (ADR 0082) ----------
+
+  private loanByDeal(deal: string): Loan | null { return Object.values(this.all()).find(l => l.credit?.deal === deal) ?? null; }
+  private next(l: Loan): number | null { const c = l.credit!; for (let k = 0; k < c.schedule.amounts.length; k++) if (!c.paid.includes(k)) return k; return null; }
+  private async installmentQuote(from: Did, b: { credit?: unknown; k?: unknown }, rid: string) {
+    const l = this.loanByDeal(String(b.credit ?? ''));
+    if (!l?.credit || l.repaid || l.borrower !== from) throw new AoxError('not_found', 'такого кредита у вас нет');
+    const k = b.k === 'rest' ? 'rest' as const : Number(b.k);
+    // платят по порядку: только следующий неоплаченный платёж или весь остаток
+    if (k !== 'rest' && k !== this.next(l)) throw new AoxError('conflict', `платить нужно платёж ${(this.next(l) ?? 0) + 1}`);
+    const amount = k === 'rest' ? creditRest(l.credit.schedule, l.credit.paid) : l.credit.schedule.amounts[k]!;
+    const terms: InstallmentQuoteTerms = { credit: l.credit.deal, k, amount: { amount, currency: l.payoff.currency }, deal_key: this.node.dealKey(`quote:${rid}`), pay_to: this.node.payTo() };
+    return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
+  }
+  private async acceptInstallment(offer: { roles: Record<string, Did>; terms: Json }, q: Quote | undefined) {
+    if (!q) throw new AoxError('forbidden', 'нет нашей котировки');
+    const it = q.terms as unknown as InstallmentQuoteTerms, t = offer.terms as Record<string, Json>;
+    if (Object.keys(offer.roles).sort().join(',') !== 'borrower,creditor') throw new AoxError('forbidden', 'в платеже роли borrower и creditor');
+    if (t.credit !== it.credit || t.k !== it.k) throw new AoxError('forbidden', 'платёж — не по нашей котировке');
+    const l = this.loanByDeal(it.credit);
+    if (!l?.credit || l.repaid || l.borrower !== offer.roles.borrower || (it.k !== 'rest' && l.credit.paid.includes(it.k))) throw new AoxError('conflict', 'этот платёж не нужен');
+    const p = t.payment as unknown as SalePayment | undefined;
+    if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, installmentPlan())) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+    if (p.keys?.creditor !== it.deal_key || JSON.stringify(p.pay_to?.creditor) !== JSON.stringify(it.pay_to)) throw new AoxError('forbidden', 'ключ и адрес банка — из котировки');
+  }
+  private async installmentEvent(e: DealEvent, offer: { quotes: Quote[]; terms: Json }) {
+    if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+    const it = offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as InstallmentQuoteTerms | undefined;
+    const l = it ? this.loanByDeal(it.credit) : null;
+    if (!it || !l?.credit || l.repaid) return;
+    if (e.line.opening.cap !== it.amount.amount) { this.opts.log?.(`платёж ${e.escrow} по кредиту — не на сумму из котировки`); return; }
+    const c = l.credit, n = c.schedule.amounts.length;
+    const paid = it.k === 'rest' ? Array.from({ length: n }, (_, k) => k) : [...new Set([...c.paid, it.k])].sort((a, b) => a - b);
+    const done = paid.length === n;
+    // остаток к погашению — по нему банк ответит, если вещь продадут с залогом (ADR 0080)
+    this.save({ ...l, payoff: { ...l.payoff, amount: creditRest(c.schedule, paid) }, credit: { ...c, paid }, ...(done ? { repaid: e.escrow } : {}) });
+    this.opts.log?.(`кредит под ${l.property}: ${it.k === 'rest' ? 'погашен досрочно' : `платёж ${it.k + 1} из ${n}`}`);
+    if (!done) return this.armOverdue(l.property);
+    clearTimeout(this.timers.get(l.property)); this.timers.delete(l.property);
+    // кредит погашен — снимаем свой залог в реестре
+    const r = await request(new HttpChannel(c.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: c.registry, type: 'property.lift', body: { property: l.property, kind: 'pledge' } }), 'property.lift').catch(err => ({ body: { error: (err as Error).message } }));
+    this.opts.log?.(`кредит под ${l.property}: залог снят — ${JSON.stringify(r.body)}`);
+    for (const fn of [...this.repaidFns]) fn(l.property);
+  }
+  /** Разовый триггер на срок следующего платежа с отсрочкой: не оплачен — просрочка. */
+  private armOverdue(property: string) {
+    clearTimeout(this.timers.get(property)); this.timers.delete(property);
+    const l = this.loan(property), k = l?.credit && !l.repaid ? this.next(l) : null;
+    if (!l?.credit || k === null) return;
+    const at = installmentDue(l.credit.start, l.credit.schedule, k) + (this.opts.credit?.grace_ms ?? 0);
+    this.timers.set(property, setTimeout(() => {
+      this.timers.delete(property);
+      const x = this.loan(property);
+      if (!x?.credit || x.repaid || x.credit.paid.includes(k)) return;
+      this.save({ ...x, credit: { ...x.credit, overdue: [...new Set([...x.credit.overdue, k])] } });
+      this.opts.log?.(`кредит под ${property}: платёж ${k + 1} просрочен`);
+      for (const fn of [...this.overdueFns]) fn({ property, k });
+    }, Math.max(0, Math.min(at - Date.now(), 2 ** 31 - 1))));
   }
 }

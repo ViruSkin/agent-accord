@@ -209,6 +209,14 @@ export class Registry {
         void this.maybe(id);
         return replyTo(this.node.keys, env, { type: 'property.register', body: { accepted: true, term_ms: this.opts.term_ms } });
       },
+      // залогодержатель снимает свой залог (кредит погашен): снимается только залог отправителя
+      'property.lift': async env => {
+        const b = (env.body ?? {}) as { property?: unknown; kind?: unknown };
+        const r = this.record(String(b.property ?? ''));
+        if (!r || b.kind !== 'pledge' || !r.encumbrances.some(e => e.kind === 'pledge' && e.by === env.from)) throw new AoxError('forbidden', 'вашего залога на этом объекте нет');
+        this.lift(r.property, 'pledge', env.from);
+        return replyTo(this.node.keys, env, { type: 'property.lift', body: { lifted: true } });
+      },
       // владелец забирает свой документ о собственности
       [MT_DOCUMENT_FETCH]: async env => replyTo(this.node.keys, env, { type: MT_DOCUMENTS,
         body: { sealed: await seal({ documents: Object.values(this.records()).filter(r => r.owner === env.from).map(r => r.title) as unknown as Json }, [env.from]) } as unknown as Json }),
