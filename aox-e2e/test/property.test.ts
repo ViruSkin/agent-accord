@@ -1,14 +1,15 @@
 // Сквозные сценарии сферы «переход права» (ADR 0078, профиль property/v0): поиск объявлений, документ о собственности
 // и свежая выписка реестра, обременение, полная цена с пошлиной и сбором; машина — передача встречей и регистрация
 // сразу, деньги продавцу по факту реестра, старый документ отозван, новый у покупателя; квартира — арест до
-// регистрации (отказ — всё назад), передача ключей без акта (покупатель не заявил — деньги продавцу), реестр не успел.
+// регистрации (отказ — всё назад), передача ключей без акта (покупатель не заявил — деньги продавцу), реестр не успел;
+// спор о передаче — решает арбитр.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, generateKeyPair, type HashId } from '../../aox-core/src/index.ts';
 import { documentRevocation, type Party, type DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Seller, Listing } from '../../aox-node/examples/property/seller-service.ts';
-import { quoteProperty, buyProperty, signHandover, collectTitle } from '../../aox-agent/examples/property/buy.ts';
+import { quoteProperty, buyProperty, signHandover, collectTitle, disputeSale } from '../../aox-agent/examples/property/buy.ts';
 import { startPropertyWorld, CUR, type PropertyWorld } from '../src/property-world.ts';
 
 const timing = { transport_ms: 8_000, land_ms: 12_000, handover_ms: 25_000 };
@@ -116,6 +117,29 @@ describe('переход права: машина', () => {
     await balanceIs(w.transport.node.party!, r0 + rt.fee.amount + rt.duty.amount);
     // продано: второй раз не продать
     await expect(quoteProperty(me, await find('VIN-MR0FZ29G301234567').catch(() => ({ author: somsak.did, url: null } as unknown as Hit)), { arbiters: w.arbiters })).rejects.toThrow();
+  });
+});
+
+describe('переход права: спор о передаче', () => {
+  test('байк записан, но привезли не таким, как в объявлении: покупатель не подписал акт, арбитр снизил цену — суд платит продавец', async () => {
+    await quiet();
+    const m0 = bal(me.party!), s0 = bal(motors.node.party!), a0 = bal(w.arbiter.a.node.party!);
+    const c = await quoteProperty(me, await find('VIN-MH3SG4610P0200002'), { arbiters: w.arbiters });
+    const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const id = await buyProperty(me, c, { chain: w.chain });
+    await reg;
+    // в акте — царапины и пробег больше, чем в объявлении: покупатель встречу не подтверждает, а спорит до срока передачи
+    motors.handoverAct(id, { items: ['1 ключ'], photos: photos('nmax-scratched'), mileage_km: 9_800 });
+    expect((await disputeSale(me, id, 'пробег 9 800 вместо 2 300, царапины на облицовке — на фото акта')).status).toBe('open');
+    const cut = 1_500_000, rt = c.registry.terms;
+    const done = closed(me.party!, id);
+    expect((await w.arbiter.a.rule(id, { amounts: { price: c.terms.price.amount - cut, fee: rt.fee.amount, duty: rt.duty.amount }, forfeit: ['seller'],
+      reason: 'байк не соответствует объявлению: пробег и облицовка; цена снижена на ремонт и пробег' })).ok).toBe(true);
+    await done;
+    await balanceIs(w.arbiter.a.node.party!, a0 + c.arbiter.fee);
+    await balanceIs(motors.node.party!, s0 + c.terms.price.amount - cut - c.arbiter.fee);
+    await balanceIs(me.party!, m0 - c.total.amount + cut);
+    expect(w.transport.record('VIN-MH3SG4610P0200002')!.owner).toBe(me.did);
   });
 });
 
