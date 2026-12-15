@@ -7,9 +7,10 @@
 // банка реестр ставит той же регистрацией; после неё кредит записан на покупателя — вещь можно перепродать с погашением.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote } from 'aox-core';
+import { AoxError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
+import { Auctioneer } from '../../src/auction.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, LINE, FLINE, PAYOFF_LOCKED, foreclosureSalePlan, salePlan, samePlan, extraLines, sellerPart, makeSchedule, installmentPlan, installmentDue, creditRest,
   type Money, type BundleT, type LenderQuoteTerms, type CreditQuoteTerms, type CreditSchedule, type InstallmentQuoteTerms, type ForeclosureQuoteTerms, type Statement, type SellerQuoteTerms, type RegistryQuoteTerms, type SalePayment } from './profile.ts';
@@ -19,10 +20,12 @@ export interface Loan { property: string; borrower: Did; payoff: Money; note: st
   /** Кредит на покупку (ADR 0082): сделка покупки, время регистрации, график, оплаченные и просроченные платежи. */
   credit?: { deal: string; start: number; schedule: CreditSchedule; paid: number[]; overdue: number[]; registry: Did; registry_url: string };
   /** Обращение взыскания (ADR 0083): ордер суда, цена продажи, выписка на момент ордера. */
-  sale?: { warrant: Json; price: number; statement: Statement };
+  sale?: { warrant: Json; price: number; statement: Statement; auction?: string };
   foreclosed?: string }
 export interface LenderOptions {
   chains: Did[];
+  /** Арбитры для торгов (живой список). */
+  arbiters?: Did[];
   /** Кредит на покупку: не больше доли цены (базисные пункты), число платежей, проценты за период на остаток, период, отсрочка до просрочки. */
   credit?: { ltv_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number };
   log?: (s: string) => void;
@@ -36,8 +39,13 @@ export class Lender {
   /** Кредит погашен и залог снят. */
   onRepaid(fn: (property: string) => void) { this.repaidFns.push(fn); }
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); }
-  constructor(readonly node: Node, readonly opts: LenderOptions) { mkdirSync(this.dir, { recursive: true }); }
+  stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); this.auction.stop(); }
+  /** Торги (ADR 0084): продажа по взысканию — тому, кто дал больше. */
+  readonly auction: Auctioneer;
+  constructor(readonly node: Node, readonly opts: LenderOptions) {
+    mkdirSync(this.dir, { recursive: true });
+    this.auction = new Auctioneer(node, { chains: opts.chains, arbiters: opts.arbiters ?? [], ...(opts.log ? { log: opts.log } : {}) });
+  }
   get did(): Did { return this.node.did; }
   private get dir() { return join(this.node.dir, 'loans'); }
   private get file() { return join(this.dir, 'loans.json'); }
@@ -65,8 +73,9 @@ export class Lender {
   behavior(): DealBehavior {
     return {
       quote: async req => {
+        if (this.auction.isQuote(req)) return this.auction.quote(req);
         if ((req.body as { credit?: unknown } | null)?.credit) return this.creditQuote(req.from, req.body as never, req.id);
-        if ((req.body as { foreclosure?: unknown } | null)?.foreclosure) return this.foreclosureQuote(String((req.body as { foreclosure: unknown }).foreclosure), req.id);
+        if ((req.body as { foreclosure?: unknown } | null)?.foreclosure) return this.foreclosureQuote(String((req.body as { foreclosure: unknown }).foreclosure), req.id, req.from);
         if ((req.body as { installment?: unknown } | null)?.installment) return this.installmentQuote(req.from, (req.body as { installment: { credit?: unknown; k?: unknown } }).installment, req.id);
         const b = (req.body ?? {}) as { property?: unknown; seller_quote?: unknown };
         const l = this.authorized(b.seller_quote, String(b.property ?? ''));
@@ -74,6 +83,7 @@ export class Lender {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
+        if (offer.profile === AUCTION_PROFILE) return this.auction.accept(offer, ctx);
         if (ctx.roles.length === 1 && ctx.roles[0] === 'seller') return this.acceptForeclosureSale(offer, ctx.myQuotes[0]);
         if (ctx.roles.length === 1 && ctx.roles[0] === 'creditor') {
           if ((offer.terms as Record<string, Json>).credit !== undefined) return this.acceptInstallment(offer, ctx.myQuotes[0]);
@@ -96,6 +106,7 @@ export class Lender {
         if (p.keys?.lender !== lt.deal_key || JSON.stringify(p.pay_to?.lender) !== JSON.stringify(lt.pay_to)) throw new AoxError('forbidden', 'ключ и адрес банка — из котировки');
       },
       escrow: async (e: DealEvent) => {
+        if (this.auction.isDeal(e.escrow)) return this.auction.escrow(e);
         const d = this.node.deals().deal(e.escrow as HashId);
         if (d?.agreement.offer.roles.seller === this.did) return this.saleEvent(e, d.agreement.offer);
         if (d?.agreement.offer.roles.creditor === this.did) {
@@ -183,25 +194,41 @@ export class Lender {
    * Ордер суда получен (просрочка доказана в суде — вне протокола): отдать его реестру — тот отмечает обращение
    * взыскания, и банк выставляет вещь на продажу по цене price. Из цены — долг, остаток — владельцу.
    */
-  async foreclose(property: string, warrant: Json, price: number) {
+  async foreclose(property: string, warrant: Json, how: { price: number } | { auction: { deposit: number; close_ms: number; reveal_ms: number; pay_ms: number; min_price?: number } }) {
     const l = this.loan(property);
     if (!l?.credit || l.repaid) throw new Error('кредита под этот объект нет');
+    // с торгов — минимальная цена не ниже долга плюс единица: остаток владельцу и долг банку покрыты
+    const price = 'price' in how ? how.price : Math.max(how.auction.min_price ?? 0, l.payoff.amount + 1);
     if (price <= l.payoff.amount) throw new Error('цена ниже долга — продажа не покроет долг (вне примера)');
     const res = await request(new HttpChannel(l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.foreclose', body: { warrant } }), 'property.foreclose');
     const body = res.body as { accepted?: boolean; statement?: Statement };
     if (!body.accepted || !body.statement) throw new Error('реестр не принял ордер');
     clearTimeout(this.timers.get(property)); this.timers.delete(property);
-    this.save({ ...l, sale: { warrant, price, statement: body.statement } });
-    this.opts.log?.(`${property}: обращение взыскания, продажа за ${price}`);
+    let auction: string | undefined;
+    if ('auction' in how) {
+      auction = `foreclosure:${property}:${Date.now()}`;
+      this.auction.open({ lot: auction, currency: l.payoff.currency, min_price: price, deposit: how.auction.deposit, closes_at: new Date(Date.now() + how.auction.close_ms).toISOString(), reveal_ms: how.auction.reveal_ms, pay_ms: how.auction.pay_ms });
+    }
+    this.save({ ...l, sale: { warrant, price, statement: body.statement, ...(auction ? { auction } : {}) } });
+    this.opts.log?.(`${property}: обращение взыскания, ${auction ? `торги ${auction} от ${price}` : `продажа за ${price}`}`);
+    return auction;
   }
-  private foreclosureQuote(property: string, rid: string) {
+  private foreclosureQuote(property: string, rid: string, from: Did) {
     const l = this.loan(property);
     if (!l?.credit || !l.sale || l.repaid) throw new AoxError('not_found', 'такой продажи нет');
+    // с торгов — только победителю и по цене из итога
+    let price = l.sale.price;
+    if (l.sale.auction) {
+      const w = this.auction.winner(l.sale.auction);
+      if (!w) throw new AoxError('conflict', 'торги ещё не закончены или победителя нет');
+      if (w.bidder !== from) throw new AoxError('forbidden', 'торги выиграл другой участник');
+      price = w.price;
+    }
     const a = this.node.deals().deal(l.credit.deal as HashId)?.agreement;
     const p = (a?.offer.terms as Record<string, Json> | undefined)?.payment as unknown as SalePayment | undefined;
     if (!a || !p) throw new AoxError('internal', 'нет сделки покупки');
     const st = l.sale.statement;
-    const terms: ForeclosureQuoteTerms = { property, kind: st.kind, description: st.description, price: { amount: l.sale.price, currency: l.payoff.currency }, debt: l.payoff,
+    const terms: ForeclosureQuoteTerms = { property, kind: st.kind, description: st.description, price: { amount: price, currency: l.payoff.currency }, debt: l.payoff,
       owner: a.offer.roles.buyer!, owner_pay_to: p.pay_to.buyer!, warrant: l.sale.warrant, registry: { did: l.credit.registry, url: l.credit.registry_url },
       credential: this.passport(), deal_key: this.node.dealKey(`quote:${rid}`), pay_to: this.node.payTo() };
     return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
@@ -224,6 +251,7 @@ export class Lender {
     if (!ft || !l?.credit) return;
     if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
       this.save({ ...l, repaid: e.escrow, foreclosed: e.escrow });
+      if (l.sale?.auction) await this.auction.settle(l.sale.auction);
       this.opts.log?.(`${ft.property}: продан по взысканию, долг погашен из цены`);
       for (const fn of [...this.repaidFns]) fn(ft.property);
       return;

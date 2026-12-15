@@ -1,0 +1,131 @@
+// Организатор торгов (ADR 0084, профиль auction/v0) — часть фреймворка узла: лот, котировка участнику, согласие на
+// сделку участника (задаток и отпечаток ставки, до закрытия), раскрытия из фактов сети, итог — разовым триггером, когда
+// у всех участников истёк срок раскрытия. Что продают и как, решает сфера: она подключает торги к своему поведению.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { AoxError, AUCTION_PROFILE, bidPlan, signAuctionResult, canonicalBytes, toB64u,
+  type Did, type Json, type HashId, type Envelope, type Offer, type Quote, type AuctionLot, type AuctionResult, type AuctionBid } from 'aox-core';
+import type { DealEvent } from '../../aox-chain/src/index.ts';
+import type { Node } from './node.ts';
+
+export interface AuctionOptions {
+  chains: Did[];
+  /** Арбитры, которым доверяет организатор (живой список). */
+  arbiters: Did[];
+  /** Допуск расхождения часов участника и организатора при расчёте срока раскрытия. */
+  tolerance_ms?: number;
+  log?: (s: string) => void;
+}
+/** Котировка участнику: лот, организатор, арбитры, ключ и адрес. */
+export interface LotQuoteTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: Json }
+/** Сделка участника: лот, отпечаток ставки, срок раскрытия от блокировки, оплата (план bidPlan). */
+export interface BidTerms { lot: string; commit: string; reveal_ms: number; payment: { chain: Did; currency: string; plan: Json; keys: Record<string, Did>; pay_to: Record<string, Json> } }
+interface Bid { commit: string; reveal_ms: number; funded_at?: number; amount?: number; salt?: string }
+interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; settled?: boolean }
+
+const same = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
+
+export class Auctioneer {
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly resultFns: ((r: AuctionResult) => void)[] = [];
+  constructor(readonly node: Node, readonly opts: AuctionOptions) { mkdirSync(this.dir, { recursive: true }); }
+  private get dir() { return join(this.node.dir, 'auctions'); }
+  private file(lot: string) { return join(this.dir, `${toB64u(new TextEncoder().encode(lot))}.json`); }
+  state(lot: string): LotState | null { return existsSync(this.file(lot)) ? JSON.parse(readFileSync(this.file(lot), 'utf8')) as LotState : null; }
+  private save(s: LotState) { writeFileSync(this.file(s.lot.lot), JSON.stringify(s, null, 2)); }
+  /** Итог торгов подписан и разослан фактами won / lost. */
+  onResult(fn: (r: AuctionResult) => void) { this.resultFns.push(fn); }
+  stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); }
+
+  /** Открыть лот. */
+  open(lot: AuctionLot) {
+    if (this.state(lot.lot)) throw new Error('такой лот уже есть');
+    if (!(Date.parse(lot.closes_at) > Date.now()) || lot.min_price <= 0 || lot.deposit <= 0 || lot.reveal_ms <= 0 || lot.pay_ms <= 0) throw new Error('лот: закрытие в будущем, суммы и сроки больше нуля');
+    this.save({ lot, bids: {} });
+  }
+  /** Сделка участника, которая выиграла (после итога). */
+  winner(lot: string): { deal: HashId; bidder: Did; price: number } | null {
+    const r = this.state(lot)?.result;
+    if (!r?.winner || r.price === null) return null;
+    const d = this.node.deals().deal(r.winner as HashId);
+    return d ? { deal: r.winner as HashId, bidder: d.agreement.offer.roles.bidder!, price: r.price } : null;
+  }
+  /** Победитель выкупил лот: задаток ему назад. */
+  async settle(lot: string) {
+    const s = this.state(lot), w = this.winner(lot);
+    if (!s || !w || s.settled) return;
+    const f = await this.node.fact(w.deal, 'settled', {}, 'organizer');
+    if (f.ok) this.save({ ...s, settled: true });
+    this.opts.log?.(`торги ${lot}: выкуп ${f.ok ? 'отмечен' : `не отмечен: ${f.error}`}`);
+  }
+
+  // ---------- поведение: подключает сфера ----------
+
+  isQuote(req: Envelope) { return typeof (req.body as { auction?: unknown } | null)?.auction === 'string'; }
+  async quote(req: Envelope) {
+    const s = this.state(String((req.body as { auction: string }).auction));
+    if (!s || s.result || Date.parse(s.lot.closes_at) <= Date.now()) throw new AoxError('not_found', 'таких открытых торгов нет');
+    const terms: LotQuoteTerms = { lot: s.lot, arbiters: [...this.opts.arbiters], deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() as unknown as Json };
+    return { profile: AUCTION_PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
+  }
+  async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
+    if (ctx.roles.length !== 1 || ctx.roles[0] !== 'organizer') throw new AoxError('forbidden', 'мы в торгах организатор');
+    if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,bidder,organizer' || !this.opts.arbiters.includes(offer.roles.arbiter!)) throw new AoxError('forbidden', 'роли: bidder, organizer и наш арбитр');
+    const q = ctx.myQuotes[0];
+    if (!q) throw new AoxError('forbidden', 'нет нашей котировки');
+    const lq = q.terms as unknown as LotQuoteTerms, t = offer.terms as unknown as BidTerms;
+    const s = this.state(lq.lot.lot);
+    if (!s || t.lot !== s.lot.lot || typeof t.commit !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(t.commit)) throw new AoxError('forbidden', 'ставка — на наш лот, с отпечатком');
+    const left = Date.parse(s.lot.closes_at) - Date.now();
+    if (left <= 0 || s.result) throw new AoxError('conflict', 'приём ставок закрыт');
+    // срок раскрытия от блокировки — закрытие плюс окно раскрытия (с допуском на часы)
+    if (Math.abs(t.reveal_ms - (left + s.lot.reveal_ms)) > (this.opts.tolerance_ms ?? 5_000)) throw new AoxError('forbidden', 'срок раскрытия не сходится с закрытием торгов');
+    const p = t.payment;
+    if (!p || !this.opts.chains.includes(p.chain) || p.currency !== s.lot.currency || !same(p.plan, bidPlan({ reveal_ms: t.reveal_ms, pay_ms: s.lot.pay_ms }))) throw new AoxError('forbidden', `план — по профилю ${AUCTION_PROFILE}`);
+    if (p.keys?.organizer !== lq.deal_key || !same(p.pay_to?.organizer, lq.pay_to)) throw new AoxError('forbidden', 'ключ и адрес организатора — из котировки');
+    if (Object.values(s.bids).some(b => b.commit === t.commit)) throw new AoxError('conflict', 'такая ставка уже есть');
+  }
+  isDeal(id: string) { return this.node.deals().deal(id as HashId)?.agreement.offer.profile === AUCTION_PROFILE; }
+  async escrow(e: DealEvent) {
+    const d = this.node.deals().deal(e.escrow as HashId);
+    if (!d) return;
+    const t = d.agreement.offer.terms as unknown as BidTerms, s = this.state(t.lot);
+    if (!s) return;
+    if (e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+      if (e.line.opening.cap !== s.lot.deposit) { this.opts.log?.(`торги ${t.lot}: задаток ${e.escrow} не тот — ставка не принята`); return; }
+      const funded_at = this.node.party?.deal(e.escrow)?.funded_at ?? Date.now();
+      this.save({ ...s, bids: { ...s.bids, [e.escrow]: { commit: t.commit, reveal_ms: t.reveal_ms, funded_at } } });
+      this.arm(t.lot);
+      return;
+    }
+    const f = e.change.fact as { event?: string; role?: string; data?: { amount?: unknown; salt?: unknown } } | undefined;
+    if (e.kind === 'fact' && f?.event === 'reveal' && f.role === 'bidder' && s.bids[e.escrow] && !s.result) {
+      const amount = Number(f.data?.amount), salt = String(f.data?.salt ?? '');
+      this.save({ ...s, bids: { ...s.bids, [e.escrow]: { ...s.bids[e.escrow]!, amount, salt } } });
+    }
+  }
+
+  /** Разовый триггер итога: когда у всех ставок истёк срок раскрытия. */
+  private arm(lot: string) {
+    const s = this.state(lot);
+    if (!s || s.result) return;
+    const end = Math.max(Date.parse(s.lot.closes_at) + s.lot.reveal_ms, ...Object.values(s.bids).map(b => (b.funded_at ?? 0) + b.reveal_ms));
+    clearTimeout(this.timers.get(lot));
+    this.timers.set(lot, setTimeout(() => { this.timers.delete(lot); void this.close(lot).catch(err => this.opts.log?.(`торги ${lot}: ${(err as Error).message}`)); }, Math.max(0, end - Date.now() + 500)));
+  }
+  /** Итог: подписан, раскрытия сверены, победитель — по правилу; каждому раскрывшему — факт won или lost с итогом. */
+  private async close(lot: string) {
+    const s = this.state(lot);
+    if (!s || s.result) return;
+    const bids: AuctionBid[] = Object.entries(s.bids).map(([deal, b]) => ({ deal, commit: b.commit, amount: b.amount ?? null, salt: b.salt ?? null }));
+    const result = signAuctionResult(this.node.keys, { lot, min_price: s.lot.min_price, bids });
+    this.save({ ...s, result });
+    for (const b of result.bids) {
+      if (b.amount === null) continue;                                    // не раскрыл — задаток уже наш по сроку
+      const f = await this.node.fact(b.deal as HashId, b.deal === result.winner ? 'won' : 'lost', { result: result as unknown as Json }, 'organizer');
+      if (!f.ok) this.opts.log?.(`торги ${lot}: факт итога в ${b.deal}: ${f.error}`);
+    }
+    this.opts.log?.(`торги ${lot}: ставок ${bids.length}, победитель ${result.winner ?? 'нет'}, цена ${result.price ?? '—'}`);
+    for (const fn of [...this.resultFns]) fn(result);
+  }
+}
