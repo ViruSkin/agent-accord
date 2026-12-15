@@ -26,8 +26,12 @@ export interface Statement { property: string; kind: Kind; description: string; 
 
 /** Сроки от блокировки оплаты: регистрация (из котировки реестра) и передача вещи (из котировки продавца). */
 export interface SaleTiming { register_ms: number; handover_ms: number }
-/** Номера выплат плана; задаток и встречный задаток — только в предварительном договоре (ADR 0079). */
-export const LINE = { price: 0, fee: 1, duty: 2, arbiter: 3, earnest: 4, counter: 5 } as const;
+/** Номера выплат плана: погашение залога — только с банком (ADR 0080), задаток и встречный — в предварительном договоре. */
+export const LINE = { price: 0, fee: 1, duty: 2, arbiter: 3, payoff: 4 } as const;
+/** Факт банка: сумма погашения залога заблокирована на его строке — реестр может снять залог при регистрации. */
+export const PAYOFF_LOCKED = 'payoff_locked';
+/** Номера задатка и встречного задатка — после выплат основного плана. */
+export const earnestLines = (s: { payoff?: unknown }) => { const n = s.payoff ? 5 : 4; return { earnest: n, counter: n + 1 }; };
 /** Предварительный договор: задаток (засчитывается в цену), срок оплаты остатка и срок встречного задатка продавца. */
 export interface EarnestOffer { amount: number; due_ms: number; counter_ms: number }
 
@@ -48,7 +52,7 @@ function saleConds(t: SaleTiming) {
   const back = { any: [{ all: [off, { not: handed }, { not: disputed }] }, { all: [off, { deadline: { ms: t.handover_ms } }, { not: disputed }] }] };
   return { registered, refused, handed, disputed, ruling, off, done, silent, back };
 }
-export function propertyPlan(t: SaleTiming): PlanPublic {
+export function propertyPlan(t: SaleTiming, lender = false): PlanPublic {
   const { registered, disputed, ruling, off, done, silent, back } = saleConds(t);
   return {
     payer: 'buyer',
@@ -57,6 +61,8 @@ export function propertyPlan(t: SaleTiming): PlanPublic {
       { to: 'registry', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'fee' }], release: { any: [registered, ruling] }, cancel: off },
       { to: 'registry', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'duty' }], release: { any: [registered, ruling] }, cancel: off },
       { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, { any: [done, silent, back] }] } },
+      // погашение залога — банку, тем же фактом реестра, что снимает залог и записывает переход (ADR 0080)
+      ...(lender ? [{ to: 'lender', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'payoff' }], release: { any: [registered, ruling] }, cancel: off }] : []),
     ],
     refund_all: { fact: 'refund', by: 'seller' },
     dispute_event: 'disputed',
@@ -97,11 +103,17 @@ export interface SellerQuoteTerms {
   title: Json; registry: { did: Did; url: string };
   /** Предварительный договор с задатком — если покупатель его просил и продавец согласен. */
   earnest?: EarnestOffer;
+  /** Вещь в залоге: банк-залогодержатель, долг гасится из цены (ADR 0080). */
+  payoff?: { lender: Did; url: string };
   credential: BundleT; arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
 }
+/** Котировка банка: сумма погашения залога по этому объекту, заёмщик (продавец), паспорт банка. */
+export interface LenderQuoteTerms { property: string; borrower: Did; payoff: Money; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
 export interface SalePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 export const timingOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms): SaleTiming => ({ register_ms: r.term_ms, handover_ms: s.handover_ms });
+/** Строка цены продавцу: цена без погашения залога и без задатка. */
+export const sellerPart = (s: SellerQuoteTerms, payoff = 0) => s.price.amount - payoff - (s.earnest?.amount ?? 0);
 /** Сколько плательщик блокирует сразу (без задатка — всё) и сколько вносит остатком (с задатком). */
 export const restOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms) => s.price.amount - (s.earnest?.amount ?? 0) + r.fee.amount + r.duty.amount;
 export function earnestOk(s: SellerQuoteTerms): boolean {
@@ -114,7 +126,7 @@ export function earnestOk(s: SellerQuoteTerms): boolean {
  * отказ или срок реестра.
  */
 export function salePlan(s: SellerQuoteTerms, r: RegistryQuoteTerms): PlanPublic {
-  const t = timingOf(s, r), base = propertyPlan(t);
+  const t = timingOf(s, r), base = propertyPlan(t, !!s.payoff);
   if (!s.earnest) return base;
   const c = saleConds(t);
   return withEarnest(base as never, { to: 'seller', due_ms: s.earnest.due_ms, counter_ms: s.earnest.counter_ms, rest: restOf(s, r), counter: s.earnest.amount,
