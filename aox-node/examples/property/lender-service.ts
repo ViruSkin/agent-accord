@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { AoxError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
-import { Auctioneer } from '../../src/auction.ts';
+import { nodeAuctioneer } from '../../src/auction.ts';
+import type { Auctioneer } from 'aox-core';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, LINE, FLINE, PAYOFF_LOCKED, foreclosureSalePlan, salePlan, samePlan, extraLines, sellerPart, makeSchedule, installmentPlan, installmentDue, creditRest,
   type Money, type BundleT, type LenderQuoteTerms, type CreditQuoteTerms, type CreditSchedule, type InstallmentQuoteTerms, type ForeclosureQuoteTerms, type Statement, type SellerQuoteTerms, type RegistryQuoteTerms, type SalePayment } from './profile.ts';
@@ -44,7 +45,7 @@ export class Lender {
   readonly auction: Auctioneer;
   constructor(readonly node: Node, readonly opts: LenderOptions) {
     mkdirSync(this.dir, { recursive: true });
-    this.auction = new Auctioneer(node, { chains: opts.chains, arbiters: opts.arbiters ?? [], ...(opts.log ? { log: opts.log } : {}) });
+    this.auction = nodeAuctioneer(node, { chains: opts.chains, arbiters: opts.arbiters ?? [], ...(opts.log ? { log: opts.log } : {}) });
   }
   get did(): Did { return this.node.did; }
   private get dir() { return join(this.node.dir, 'loans'); }
