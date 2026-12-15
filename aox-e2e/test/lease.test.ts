@@ -329,6 +329,46 @@ describe('перезапуск организатора торгов (ADR 0084)'
   });
 });
 
+describe('перезапуск хозяина жилья посреди выкупа (ADR 0084)', () => {
+  test('договор с победителем оплачен, пока узел был не на связи: после подключения — снимок сделок, выкуп отмечен, резерву лот не предлагается', async () => {
+    const UNIT = 'PKT-KARON-9';
+    const karon = await w.addLandlord('Karon Living', { kind: 'company', units: [
+      { id: UNIT, kind: 'apartment', rooms: 1, area_m2: 42, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_845_000, lon_e6: 98_294_000 }, furnished: true }] });
+    const [ann, bob] = await Promise.all([w.addTenant('relink-ann', 20_000_000), w.addTenant('relink-bob', 20_000_000)]);
+    const lot = await karon.startAuction(UNIT, { months: 2, min_rent: RENT, deposit: 200_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 30_000, reserve: 1, indexer: w.indexer.ix.did });
+    const hit = await find(UNIT);
+    const outcomes: BidOutcome[] = [];
+    let annBid = '', bobBid = '';
+    const done = new Promise<void>(r => onBidOutcome(o => { if (o.deal === annBid || o.deal === bobBid) outcomes.push(o); if (outcomes.length === 2) r(); }));
+    const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: karon.did, url: hit.url!, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
+    annBid = await bid(ann, 1_700_000); bobBid = await bid(bob, 1_600_000);
+    await done;
+    expect(outcomes.find(o => o.deal === bobBid)).toMatchObject({ ok: true, reserve: 1 });
+    const q = await quoteLease(ann, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_700_000, credit: 200_000 } });
+    // узел хозяина потерял связь с сетью: оплату Ани он не увидит
+    karon.node.stopWatching();
+    const id = await signLease(ann, q, { chain: w.chain, autopay: false });
+    await ann.party!.idle();
+    expect(karon.auction.state(lot)?.bought).toBeFalsy();
+    // снова на связи: снимок открытых сделок — оплата первого месяца, выкуп отмечен, гарантия арбитру внесена один раз
+    const party = await karon.node.connectChain(w.chain);
+    const guarantees = (p: typeof party) => (p.deal(id)?.lines ?? []).filter(l => l?.payout === 2 && l.funder === 'landlord');
+    await new Promise<void>(r => { const check = () => { if (karon.auction.state(lot)?.bought && guarantees(party).length) r(); }; party.on(check); check(); });
+    // второй снимок (ещё одно подключение) ничего не повторяет
+    karon.node.stopWatching();
+    const again = await karon.node.connectChain(w.chain);
+    await Bun.sleep(1_000); await again.idle();
+    expect(guarantees(again)).toHaveLength(1);
+    // срок выкупа победителя прошёл — резерву ничего не предложено
+    const lapse = Date.parse(karon.auction.state(lot)!.lot.closes_at) + 5_000 + 30_000 + 2_000;
+    await Bun.sleep(Math.max(0, lapse - Date.now()));
+    expect(karon.auction.state(lot)?.offer).toBeUndefined();
+    expect(outcomes.filter(o => o.deal === bobBid)).toHaveLength(1);
+    for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
+    karon.stop(); karon.node.stopWatching();
+  }, 180_000);
+});
+
 describe('спор по итогу торгов (ADR 0084)', () => {
   test('организатор отметил выигравшим не того: агент видит по подписанному итогу, арбитр по фактам сети — задаток назад, арбитру платит организатор', async () => {
     const UNIT = 'PKT-SURIN-8';
