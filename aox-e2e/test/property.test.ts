@@ -4,7 +4,8 @@
 // регистрации (отказ — всё назад), передача ключей без акта (покупатель не заявил — деньги продавцу), реестр не успел;
 // спор о передаче — решает арбитр; предварительный договор с задатком (ADR 0079): остаток к сроку, не внёс — задаток
 // продавцу, продавец передумал — задаток вдвое; вещь в залоге у банка (ADR 0080): долг гасится из цены, залог снимается
-// той же регистрацией; отказ реестра — банку ничего, залог остаётся.
+// той же регистрацией; отказ реестра — банку ничего, залог остаётся; покупка в кредит (ADR 0081): часть цены вносит
+// банк покупателя, его залог ставится той же регистрацией.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, generateKeyPair, type HashId } from '../../aox-core/src/index.ts';
@@ -69,7 +70,7 @@ beforeAll(async () => {
   // продавец, у которого байк и квартира в залоге у банка
   rawai = await w.addSeller('Нок', { kind: 'person', registry: 'transport', items: [
     car({ property: 'VIN-MLHJF5210K5000009', description: 'Honda ADV 150, красный', price: 6_500_000, make: 'Honda', model: 'ADV 150', year: 2019, mileage_km: 21_000, location: at(500, 2_000) })] });
-  bank = await w.addLender('Siam Commercial Bank');
+  bank = await w.addLender('Siam Commercial Bank', { credit: { ltv_bp: 8_000 }, funds: 100_000_000 });
   w.pledge(bank, rawai, 'VIN-MLHJF5210K5000009', 4_200_000, 'кредит на байк, остаток долга');
   me = await w.addBuyer('Ирина', 1_500_000_000);
 }, 300_000);
@@ -286,5 +287,32 @@ describe('переход права: вещь в залоге у банка (ADR
     expect(w.land.record('CHANOTE-83-77')!.owner).toBe(homes.did);
     expect(w.land.record('CHANOTE-83-77')!.encumbrances.map(e => e.kind).sort()).toEqual(['arrest', 'pledge']);
     expect(bank.loan('CHANOTE-83-77')!.repaid).toBeUndefined();
+  });
+});
+
+describe('переход права: покупка в кредит (ADR 0081)', () => {
+  test('машина в кредит: банк вносит 80 % цены, покупатель — остальное; регистрация ставит залог банка', async () => {
+    const chalong = await w.addSeller('Chalong Auto', { kind: 'company', registry: 'transport', items: [
+      { property: 'VIN-MRHGM6650LP000010', kind: 'vehicle', description: 'Honda City 1.0 Turbo, синий', price: money(12_000_000), location: at(1_500, -500), make: 'Honda', model: 'City', year: 2020, mileage_km: 40_000 }] });
+    const credit = (amount: number) => ({ bank: bank.did, url: w.lenderUrl(bank), amount });
+    await expect(quoteProperty(me, await find('VIN-MRHGM6650LP000010'), { arbiters: w.arbiters, credit: credit(10_800_000) })).rejects.toThrow('80%');
+    await Promise.all([me.party!, chalong.node.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
+    const m0 = bal(me.party!), s0 = bal(chalong.node.party!), b0 = bal(bank.node.party!);
+    const c = await quoteProperty(me, await find('VIN-MRHGM6650LP000010'), { arbiters: w.arbiters, credit: credit(9_600_000) });
+    const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const id = await buyProperty(me, c, { chain: w.chain });
+    await reg;
+    const rec = w.transport.record('VIN-MRHGM6650LP000010')!;
+    expect(rec.owner).toBe(me.did);
+    expect(rec.encumbrances.map(e => [e.kind, e.by])).toEqual([['pledge', bank.did]]);
+    expect(bank.loan('VIN-MRHGM6650LP000010')!.borrower).toBe(me.did);
+    const act = chalong.handoverAct(id, { items: ['2 ключа'], photos: photos('city') });
+    const [door, phone] = proximityPair();
+    const done = closed(me.party!, id);
+    await Promise.all([chalong.handOver(id, act, door), signHandover(me, id, act, phone)]);
+    await done;
+    await balanceIs(me.party!, m0 - (c.total.amount - 9_600_000));
+    await balanceIs(bank.node.party!, b0 - 9_600_000);
+    await balanceIs(chalong.node.party!, s0 + 12_000_000);
   });
 });

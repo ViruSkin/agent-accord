@@ -37,9 +37,10 @@ export interface PropertyWorld {
   addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller; earnest?: { bp: number; due_ms: number; counter_ms: number }; funds?: number }): Promise<Seller>;
   addBuyer(name: string, funds: number): Promise<Agent>;
   /** Банк-залогодержатель (организация с паспортом). */
-  addLender(name: string): Promise<Lender>;
+  addLender(name: string, o?: { credit?: { ltv_bp: number }; funds?: number }): Promise<Lender>;
   /** Кредит под залог: банк записывает кредит, залог — в реестре по заявлению банка, у объявления — банк для погашения. */
   pledge(lender: Lender, seller: Seller, property: string, payoff: number, note: string): void;
+  lenderUrl(l: Lender): string;
   stop(): void;
 }
 
@@ -135,17 +136,19 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       await node.party!.wallet.waitBalance(CUR, funds);
       return sl;
     },
-    async addLender(name) {
+    async addLender(name, lo) {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
       await node.awaitCredential();
-      const l = new Lender(node, { chains: [chain.did] });
+      const l = new Lender(node, { chains: [chain.did], ...(lo?.credit ? { credit: lo.credit } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: l.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
       lenderUrls.set(l.did, url(s));
+      if (lo?.funds) { await mint(node.payTo(), lo.funds); await node.party!.wallet.waitBalance(CUR, lo.funds); }
       return l;
     },
+    lenderUrl(l) { return lenderUrls.get(l.did)!; },
     pledge(lender, seller, property, payoff, note) {
       const it = seller.listings.get(property);
       if (!it) throw new Error('нет такого объявления');
