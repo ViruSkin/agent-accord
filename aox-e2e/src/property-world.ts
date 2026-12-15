@@ -37,7 +37,7 @@ export interface PropertyWorld {
   addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller; earnest?: { bp: number; due_ms: number; counter_ms: number }; funds?: number }): Promise<Seller>;
   addBuyer(name: string, funds: number): Promise<Agent>;
   /** Банк-залогодержатель (организация с паспортом). */
-  addLender(name: string, o?: { credit?: { ltv_bp: number }; funds?: number }): Promise<Lender>;
+  addLender(name: string, o?: { credit?: { ltv_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number }; funds?: number }): Promise<Lender>;
   /** Кредит под залог: банк записывает кредит, залог — в реестре по заявлению банка, у объявления — банк для погашения. */
   pledge(lender: Lender, seller: Seller, property: string, payoff: number, note: string): void;
   lenderUrl(l: Lender): string;
@@ -96,7 +96,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
 
   // реестры прав — организации с паспортом title_registry
   const registries: Record<'transport' | 'land', Registry> = {} as never;
-  const lenderUrls = new Map<Did, string>();
+  const lenderUrls = new Map<Did, string>(), lenders: Lender[] = [];
   const regUrls: Record<string, string> = {};
   for (const [k, name, term, fee, duty_bp, auto] of [['transport', 'Департамент наземного транспорта', o.timing.transport_ms, 50_000, 50, true], ['land', 'Земельный департамент Пхукета', o.timing.land_ms, 100_000, 200, false]] as const) {
     const node = await Node.init(d(`registry-${k}`));
@@ -144,7 +144,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: l.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
-      lenderUrls.set(l.did, url(s));
+      lenderUrls.set(l.did, url(s)); lenders.push(l);
       if (lo?.funds) { await mint(node.payTo(), lo.funds); await node.party!.wallet.waitBalance(CUR, lo.funds); }
       return l;
     },
@@ -168,6 +168,6 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       agents.push(a);
       return a;
     },
-    stop() { for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
+    stop() { for (const l of lenders) l.stop(); for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
   };
 }

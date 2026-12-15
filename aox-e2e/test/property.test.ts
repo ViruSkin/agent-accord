@@ -5,7 +5,8 @@
 // спор о передаче — решает арбитр; предварительный договор с задатком (ADR 0079): остаток к сроку, не внёс — задаток
 // продавцу, продавец передумал — задаток вдвое; вещь в залоге у банка (ADR 0080): долг гасится из цены, залог снимается
 // той же регистрацией; отказ реестра — банку ничего, залог остаётся; покупка в кредит (ADR 0081): часть цены вносит
-// банк покупателя, его залог ставится той же регистрацией.
+// банк покупателя, его залог ставится той же регистрацией; погашение по графику (ADR 0082): агент платит сам в момент
+// платежа, погашен — залог снят; просрочка у банка, досрочно — остаток без процентов.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, generateKeyPair, type HashId } from '../../aox-core/src/index.ts';
@@ -13,6 +14,7 @@ import { documentRevocation, type Party, type DealEvent } from '../../aox-chain/
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Seller, Listing } from '../../aox-node/examples/property/seller-service.ts';
 import type { Lender } from '../../aox-node/examples/property/lender-service.ts';
+import { startCredit, payInstallment, stopCreditTimers, onCreditProblem } from '../../aox-agent/examples/property/credit.ts';
 import { quoteProperty, buyProperty, signHandover, collectTitle, disputeSale, payRest, withdrawSale } from '../../aox-agent/examples/property/buy.ts';
 import { startPropertyWorld, CUR, type PropertyWorld } from '../src/property-world.ts';
 
@@ -70,11 +72,12 @@ beforeAll(async () => {
   // продавец, у которого байк и квартира в залоге у банка
   rawai = await w.addSeller('Нок', { kind: 'person', registry: 'transport', items: [
     car({ property: 'VIN-MLHJF5210K5000009', description: 'Honda ADV 150, красный', price: 6_500_000, make: 'Honda', model: 'ADV 150', year: 2019, mileage_km: 21_000, location: at(500, 2_000) })] });
-  bank = await w.addLender('Siam Commercial Bank', { credit: { ltv_bp: 8_000 }, funds: 100_000_000 });
+  // кредит: до 80 % цены, 3 платежа раз в 4 с, 1 % за период на остаток, просрочка — через 2 с после срока
+  bank = await w.addLender('Siam Commercial Bank', { credit: { ltv_bp: 8_000, installments: 3, rate_bp: 100, period_ms: 4_000, grace_ms: 2_000 }, funds: 100_000_000 });
   w.pledge(bank, rawai, 'VIN-MLHJF5210K5000009', 4_200_000, 'кредит на байк, остаток долга');
   me = await w.addBuyer('Ирина', 1_500_000_000);
 }, 300_000);
-afterAll(() => w?.stop());
+afterAll(() => { if (me) stopCreditTimers(me); w?.stop(); });
 
 describe('переход права: поиск и проверки', () => {
   test('машины от 2021 года рядом находятся; полная цена — цена, пошлина и сбор реестра', async () => {
@@ -290,11 +293,24 @@ describe('переход права: вещь в залоге у банка (ADR
   });
 });
 
+const credit = (amount: number) => ({ bank: bank.did, url: w.lenderUrl(bank), amount });
+const loanRepaid = (property: string) => new Promise<void>(r => bank.onRepaid(p => { if (p === property) r(); }));
+/** Купить машину в кредит у нового продавца и дождаться регистрации. */
+async function buyOnCredit(name: string, vin: string, price: number, loan: number) {
+  const s = await w.addSeller(name, { kind: 'company', registry: 'transport', items: [
+    { property: vin, kind: 'vehicle', description: `${name}: машина`, price: money(price), location: at(1_500, -500), year: 2019 }] });
+  await Promise.all([me.party!, s.node.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
+  const c = await quoteProperty(me, await find(vin), { arbiters: w.arbiters, credit: credit(loan) });
+  const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+  const id = await buyProperty(me, c, { chain: w.chain });
+  await reg;
+  return { s, c, id };
+}
+
 describe('переход права: покупка в кредит (ADR 0081)', () => {
   test('машина в кредит: банк вносит 80 % цены, покупатель — остальное; регистрация ставит залог банка', async () => {
     const chalong = await w.addSeller('Chalong Auto', { kind: 'company', registry: 'transport', items: [
       { property: 'VIN-MRHGM6650LP000010', kind: 'vehicle', description: 'Honda City 1.0 Turbo, синий', price: money(12_000_000), location: at(1_500, -500), make: 'Honda', model: 'City', year: 2020, mileage_km: 40_000 }] });
-    const credit = (amount: number) => ({ bank: bank.did, url: w.lenderUrl(bank), amount });
     await expect(quoteProperty(me, await find('VIN-MRHGM6650LP000010'), { arbiters: w.arbiters, credit: credit(10_800_000) })).rejects.toThrow('80%');
     await Promise.all([me.party!, chalong.node.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
     const m0 = bal(me.party!), s0 = bal(chalong.node.party!), b0 = bal(bank.node.party!);
@@ -314,5 +330,41 @@ describe('переход права: покупка в кредит (ADR 0081)',
     await balanceIs(me.party!, m0 - (c.total.amount - 9_600_000));
     await balanceIs(bank.node.party!, b0 - 9_600_000);
     await balanceIs(chalong.node.party!, s0 + 12_000_000);
+  });
+});
+
+describe('переход права: погашение кредита по графику (ADR 0082)', () => {
+  test('агент платит сам в момент каждого платежа; последний — банк снимает залог', async () => {
+    const { c, id } = await buyOnCredit('Patong Cars', 'VIN-MNTBB7A90L0000021', 10_000_000, 6_000_000);
+    const sched = c.credit!.terms.schedule;
+    expect(sched.principal).toEqual([2_000_000, 2_000_000, 2_000_000]);
+    expect(sched.amounts).toEqual([2_060_000, 2_040_000, 2_020_000]);   // 1 % на остаток долга
+    const m0 = bal(me.party!), b0 = bal(bank.node.party!);
+    const repaid = loanRepaid('VIN-MNTBB7A90L0000021');
+    const problems: string[] = []; onCreditProblem(p => problems.push(p.reason));
+    startCredit(me, id, { autopay: true });
+    await repaid;
+    expect(problems).toEqual([]);
+    expect(bank.loan('VIN-MNTBB7A90L0000021')!.credit!.overdue).toEqual([]);
+    expect(w.transport.record('VIN-MNTBB7A90L0000021')!.encumbrances).toEqual([]);
+    await balanceIs(me.party!, m0 - 6_120_000);
+    await balanceIs(bank.node.party!, b0 + 6_120_000);
+  });
+
+  test('без автоплатежа: платёж просрочен — банк видит сразу; досрочно — остаток долга без процентов, залог снят', async () => {
+    const { id } = await buyOnCredit('Karon Motors', 'VIN-MR2K29F30L0000022', 8_000_000, 6_000_000);
+    const overdue = new Promise<number>(r => bank.onOverdue(o => { if (o.property === 'VIN-MR2K29F30L0000022') r(o.k); }));
+    startCredit(me, id, { autopay: false });
+    expect(await overdue).toBe(0);
+    // не по порядку банк не берёт
+    await expect(payInstallment(me, id, 1)).rejects.toThrow('платить нужно платёж 1');
+    await payInstallment(me, id, 0);
+    const m0 = bal(me.party!);
+    const repaid = loanRepaid('VIN-MR2K29F30L0000022');
+    await payInstallment(me, id, 'rest');
+    await repaid;
+    await balanceIs(me.party!, m0 - 4_000_000);
+    expect(bank.loan('VIN-MR2K29F30L0000022')!.payoff.amount).toBe(0);
+    expect(w.transport.record('VIN-MR2K29F30L0000022')!.encumbrances).toEqual([]);
   });
 });
