@@ -119,8 +119,34 @@ export interface SellerQuoteTerms {
 }
 /** Котировка банка: сумма погашения залога по этому объекту, заёмщик (продавец), паспорт банка. */
 export interface LenderQuoteTerms { property: string; borrower: Did; payoff: Money; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
-/** Котировка банка покупателя: кредит на часть цены под залог этой вещи, заёмщик — покупатель (ADR 0081). */
-export interface CreditQuoteTerms { property: string; borrower: Did; amount: Money; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
+/**
+ * График погашения (ADR 0082): платёж k — в момент start + (k+1)·period_ms, где start — время факта регистрации.
+ * principal[k] — часть долга в платеже, amounts[k] — весь платёж (с процентами).
+ */
+export interface CreditSchedule { period_ms: number; principal: number[]; amounts: number[] }
+/** Котировка банка покупателя: кредит на часть цены под залог этой вещи, заёмщик — покупатель (ADR 0081), график. */
+export interface CreditQuoteTerms { property: string; borrower: Did; amount: Money; schedule: CreditSchedule; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
+/** График: долг равными частями, проценты rate_bp за период на остаток долга. */
+export function makeSchedule(amount: number, n: number, rate_bp: number, period_ms: number): CreditSchedule {
+  const base = Math.floor(amount / n), principal = Array.from({ length: n }, (_, k) => k === n - 1 ? amount - base * (n - 1) : base);
+  let left = amount;
+  const amounts = principal.map(p => { const x = p + Math.floor(left * rate_bp / 10_000); left -= p; return x; });
+  return { period_ms, principal, amounts };
+}
+export function scheduleOk(s: CreditSchedule | undefined, amount: number): boolean {
+  return !!s && Number.isSafeInteger(s.period_ms) && s.period_ms > 0 && Array.isArray(s.principal) && s.principal.length >= 1 && s.principal.length === s.amounts?.length
+    && s.principal.every((p, k) => Number.isSafeInteger(p) && p > 0 && Number.isSafeInteger(s.amounts[k]) && s.amounts[k]! >= p) && s.principal.reduce((a, b) => a + b, 0) === amount;
+}
+/** Когда платить k-й платёж. */
+export const installmentDue = (start: number, s: CreditSchedule, k: number) => start + (k + 1) * s.period_ms;
+/** Досрочное погашение — остаток долга без процентов. */
+export const creditRest = (s: CreditSchedule, paid: number[]) => s.principal.reduce((a, p, k) => a + (paid.includes(k) ? 0 : p), 0);
+/** Платёж по кредиту — отдельное соглашение со ссылкой на сделку покупки (spec 05 §Регулярные платежи): деньги банку сразу. */
+export function installmentPlan(): PlanPublic {
+  return { payer: 'borrower', payouts: [{ to: 'creditor', release: { deadline: { ms: 0 } } }], refund_all: { fact: 'refund', by: 'creditor' } } as PlanPublic;
+}
+/** Котировка банка на платёж: k-й по графику или остаток целиком (rest). */
+export interface InstallmentQuoteTerms { credit: string; k: number | 'rest'; amount: Money; deal_key: Did; pay_to: ShieldedAddress }
 export interface SalePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 export const timingOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms): SaleTiming => ({ register_ms: r.term_ms, handover_ms: s.handover_ms });
 /** Строка цены продавцу: цена без погашения залога и без задатка. */

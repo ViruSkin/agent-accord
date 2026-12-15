@@ -5,7 +5,7 @@
 import { arbiterQuoteFee, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
   type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink, type HeldDocument } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, scheduleOk, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
   type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms, type CreditQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -72,6 +72,7 @@ export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: Arbit
     const cv = verifyCredentialBundle(ct.credential, o.credit.bank, view);
     if (!cv.ok || cv.claims.organization !== true) throw new Error('банк — не проверенная организация');
     if (ct.property !== t.property || ct.borrower !== agent.did || ct.amount.amount !== o.credit.amount || ct.amount.currency !== t.price.currency) throw new Error('кредит банка — не тот, что просили');
+    if (!scheduleOk(ct.schedule, ct.amount.amount)) throw new Error('график погашения не сходится с суммой кредита');
     credit = { did: o.credit.bank, url: o.credit.url, quote: cq, terms: ct };
   }
   if (sellerPart(t, lender?.terms.payoff.amount ?? 0, credit?.terms.amount.amount ?? 0) <= 0) throw new Error('своя часть цены должна быть больше нуля');
@@ -102,7 +103,7 @@ export async function buyProperty(agent: Agent, c: CheckedSale, o: { chain: Chai
   const at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: SellerQuoteTerms['pay_to'] };
   const rt = c.registry.terms;
   const terms = {
-    property: c.terms.property, seller_url: c.url, registry_url: c.registry.url,
+    property: c.terms.property, seller_url: c.url, registry_url: c.registry.url, ...(c.credit ? { creditor_url: c.credit.url } : {}),
     buyer_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, rt.requires.fields) } as unknown as Json, [c.registry.did]),
     arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: salePlan(c.terms, rt, !!c.credit),
