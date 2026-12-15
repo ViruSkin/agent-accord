@@ -13,7 +13,7 @@ import type { Node } from '../../src/node.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
 import type { Auctioneer } from 'aox-core';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, LINE, FLINE, PAYOFF_LOCKED, foreclosureSalePlan, salePlan, samePlan, extraLines, sellerPart, makeSchedule, installmentPlan, installmentDue, creditRest,
+import { PROFILE, LINE, FLINE, debtDue, PAYOFF_LOCKED, foreclosureSalePlan, salePlan, samePlan, extraLines, sellerPart, makeSchedule, installmentPlan, installmentDue, creditRest,
   type Money, type BundleT, type LenderQuoteTerms, type CreditQuoteTerms, type CreditSchedule, type InstallmentQuoteTerms, type ForeclosureQuoteTerms, type Statement, type SellerQuoteTerms, type RegistryQuoteTerms, type SalePayment } from './profile.ts';
 
 /** Кредит под залог: объект, заёмщик, остаток долга к погашению. */
@@ -218,12 +218,12 @@ export class Lender {
     const l = this.loan(property);
     if (!l?.credit || !l.sale || l.repaid) throw new AoxError('not_found', 'такой продажи нет');
     // с торгов — только победителю и по цене из итога
-    let price = l.sale.price;
+    let price = l.sale.price, credit: number | undefined;
     if (l.sale.auction) {
       const w = this.auction.winner(l.sale.auction);
       if (!w) throw new AoxError('conflict', 'торги ещё не закончены или победителя нет');
       if (w.bidder !== from) throw new AoxError('forbidden', 'торги выиграл другой участник');
-      price = w.price;
+      price = w.price; credit = this.auction.due(l.sale.auction)!.credit;   // задаток победителя — в счёт долга
     }
     const a = this.node.deals().deal(l.credit.deal as HashId)?.agreement;
     const p = (a?.offer.terms as Record<string, Json> | undefined)?.payment as unknown as SalePayment | undefined;
@@ -231,7 +231,7 @@ export class Lender {
     const st = l.sale.statement;
     const terms: ForeclosureQuoteTerms = { property, kind: st.kind, description: st.description, price: { amount: price, currency: l.payoff.currency }, debt: l.payoff,
       owner: a.offer.roles.buyer!, owner_pay_to: p.pay_to.buyer!, warrant: l.sale.warrant, registry: { did: l.credit.registry, url: l.credit.registry_url },
-      credential: this.passport(), deal_key: this.node.dealKey(`quote:${rid}`), pay_to: this.node.payTo() };
+      credential: this.passport(), deal_key: this.node.dealKey(`quote:${rid}`), pay_to: this.node.payTo(), ...(credit ? { credit: { amount: credit, currency: l.payoff.currency } } : {}) };
     return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
   }
   private async acceptForeclosureSale(offer: { roles: Record<string, Did>; quotes: Quote[]; terms: Json }, q: Quote | undefined) {
@@ -250,15 +250,18 @@ export class Lender {
     const ft = offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as ForeclosureQuoteTerms | undefined;
     const l = ft ? this.loan(ft.property) : null;
     if (!ft || !l?.credit) return;
+    // выкуп сорвался (реестр отказал или не успел) — задаток победителю назад
+    if (e.kind === 'refundable' && e.line?.payout === FLINE.debt && l.sale?.auction) { await this.auction.settle(l.sale.auction); return; }
     if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
       this.save({ ...l, repaid: e.escrow, foreclosed: e.escrow });
-      if (l.sale?.auction) await this.auction.settle(l.sale.auction);
+      if (l.sale?.auction) await this.auction.credit(l.sale.auction);
       this.opts.log?.(`${ft.property}: продан по взысканию, долг погашен из цены`);
       for (const fn of [...this.repaidFns]) fn(ft.property);
       return;
     }
     if (e.kind !== 'line' || e.line?.payout !== FLINE.debt || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
-    if (e.line.opening.cap !== ft.debt.amount) { this.opts.log?.(`продажа ${e.escrow}: долг заблокирован не тот`); return; }
+    if (e.line.opening.cap !== debtDue(ft)) { this.opts.log?.(`продажа ${e.escrow}: долг заблокирован не тот`); return; }
+    if (l.sale?.auction) await this.auction.bought(l.sale.auction);
     await request(new HttpChannel(l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.register', body: { agreement: e.escrow } }), 'property.register');
   }
 

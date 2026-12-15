@@ -201,7 +201,7 @@ export class Registry {
     if (!v.ok) throw new AoxError('forbidden', `паспорт покупателя: ${v.errors.join('; ')}`);
     for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `для записи нужно поле ${f}`);
     this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])),
-      fee: false, duty: false, requested: false, foreclosure: { deposited: 0, need: ft.price.amount + qt.duty.amount } });
+      fee: false, duty: false, requested: false, foreclosure: { deposited: 0, need: ft.price.amount - (ft.credit?.amount ?? 0) + qt.duty.amount } });
   }
 
   /** Пошлина и сбор внесены и продавец подал заявку — регистрируем сразу (auto) или ждём проверки человеком. */
