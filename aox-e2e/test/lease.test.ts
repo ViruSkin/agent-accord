@@ -9,7 +9,7 @@ import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Landlord } from '../../aox-node/examples/lease/landlord-service.ts';
 import { quoteLease, signLease, signCheckin, signMoveout, checkMoveout, stopAutopay, payMonth, disputeLease, lease, stopTimers, giveNotice, quoteRenewal } from '../../aox-agent/examples/lease/lease.ts';
 import { startLeaseWorld, CUR, type LeaseWorld } from '../src/lease-world.ts';
-import { quoteLot, placeBid, onBidOutcome, stopBidTimers, disputeBid, type BidOutcome } from '../../aox-agent/src/auction.ts';
+import { quoteLot, placeBid, resumeBids, onBidOutcome, stopBidTimers, disputeBid, type BidOutcome } from '../../aox-agent/src/auction.ts';
 import { Auctioneer, auctionFindings, type BidFact } from '../../aox-core/src/index.ts';
 import { nodeAuctionHost } from '../../aox-node/src/auction.ts';
 
@@ -286,6 +286,46 @@ describe('резерв торгов (ADR 0084)', () => {
     expect(naiharn.auction.state(lot)).toMatchObject({ credited: true, offer: { deal: bobBid, rank: 1, price: 1_650_000 } });
     for (const a of [ann, bob, cat]) { stopBidTimers(a); stopTimers(a); }
     naiharn.stop();
+  });
+});
+
+describe('перезапуск организатора торгов (ADR 0084)', () => {
+  test('организатор лежал, пока шли раскрытия: после подъёма — раскрытия из сети, итог сразу; повтор отметок агенту не мешает', async () => {
+    const UNIT = 'PKT-RAWAI-2';
+    const rawai = await w.addLandlord('Rawai Homes', { kind: 'company', units: [
+      { id: UNIT, kind: 'apartment', rooms: 1, area_m2: 40, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_776_000, lon_e6: 98_325_000 }, furnished: true }] });
+    const [ann, bob] = await Promise.all([w.addTenant('restart-ann', 20_000_000), w.addTenant('restart-bob', 20_000_000)]);
+    const lot = await rawai.startAuction(UNIT, { months: 2, min_rent: RENT, deposit: 200_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000 });
+    await Promise.all([ann.party!, bob.party!, rawai.node.party!].map(p => p.idle()));
+    const b0 = bal(bob.party!);
+    const outcomes: BidOutcome[] = [];
+    const done = new Promise<void>(r => onBidOutcome(o => { if (o.deal === annBid || o.deal === bobBid) outcomes.push(o); if (outcomes.length === 2) r(); }));
+    const url = String(rawai.node.config().public_url);
+    const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: rawai.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
+    let annBid = '', bobBid = '';
+    annBid = await bid(ann, 1_750_000); bobBid = await bid(bob, 1_700_000);
+    // организатор упал: триггер итога пропал, события сделок торгов никто не разбирает
+    const live = rawai.auction;
+    live.stop();
+    (rawai as unknown as { auction: unknown }).auction = { isDeal: (id: string) => live.isDeal(id), escrow: async () => {}, stop() {} };
+    const party = rawai.node.party!;
+    await new Promise<void>(r => { const check = () => { if ([annBid, bobBid].every(id => (party.deal(id)?.facts ?? []).some(f => f.event === 'reveal'))) r(); }; party.on(check); check(); });
+    expect(Object.values(live.state(lot)!.bids).every(b => b.amount === undefined)).toBe(true);   // раскрытий организатор не видел
+    await Bun.sleep(Math.max(0, Date.parse(live.state(lot)!.lot.closes_at) + 5_000 + 1_000 - Date.now()));
+    expect(outcomes).toHaveLength(0);
+    // поднялся: тот же хозяин, та же папка
+    const fresh = new Auctioneer(nodeAuctionHost(rawai.node), { chains: [w.chain.did], arbiters: rawai.opts.arbiters });
+    (rawai as unknown as { auction: Auctioneer }).auction = fresh;
+    await fresh.resume();
+    await done;
+    expect(outcomes.find(o => o.deal === annBid)).toMatchObject({ ok: true, won: true, price: 1_750_000 });
+    expect(outcomes.find(o => o.deal === bobBid)).toMatchObject({ ok: true, won: false });
+    await balanceIs(bob.party!, b0);
+    // участник после перезапуска перечитывает факты сделки — уже разобранные отметки не повторяются
+    resumeBids(ann);
+    expect(outcomes).toHaveLength(2);
+    for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
+    fresh.stop();
   });
 });
 
