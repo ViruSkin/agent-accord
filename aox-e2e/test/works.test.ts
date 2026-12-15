@@ -12,6 +12,8 @@ import type { Contractor, Estimate } from '../../aox-node/examples/works/contrac
 import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite, payWorksRest } from '../../aox-agent/examples/works/order.ts';
 import { worksPlan } from '../../aox-node/examples/works/profile.ts';
 import { startWorksWorld, CUR, type WorksWorld } from '../src/works-world.ts';
+import { createMessageServer, type BidOutcome } from '../../aox-core/src/index.ts';
+import { openTender, tenderBehavior, tenderWinner, settleTender } from '../../aox-agent/examples/works/tender.ts';
 
 const timing = { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
@@ -325,5 +327,46 @@ describe('работы: предварительный договор и зад�
     await closed(me.party!, id);
     await balanceIs(me.party!, m0 - E);
     await balanceIs(build.node.party!, c0 + E);
+  });
+});
+
+describe('обратные торги: тендер заказчика (ADR 0084)', () => {
+  test('исполнители ставят цену закрыто; выигрывает наименьшая; смету даёт только победитель на свою цену; задатки — назад', async () => {
+    const client = await w.addClient('tender-client', 5_000_000);
+    const arbiters = w.arbiters.trusted.map(a => a.did);
+    // у человека нет своего узла: агент сам принимает ставки (его сервер сообщений)
+    const srv = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: createMessageServer(client.keys, client.handlers(tenderBehavior(client, { chains: [w.chain.did], arbiters }))) });
+    const url = `http://127.0.0.1:${srv.port}`;
+    try {
+      const job = 'Кухня 10 м²: снять старую плитку, новая плитка';
+      await Promise.all([somsak, build].map(c => c.node.party!.idle()));
+      const pre = [somsak, build].map(c => bal(c.node.party!));
+      for (const c of [somsak, build]) await w.mint(c.node.payTo(), 200_000);
+      await Promise.all([somsak, build].map((c, i) => c.node.party!.wallet.waitUntil(() => bal(c.node.party!) === pre[i]! + 200_000)));
+      // ставки — после открытия, поэтому все участники уже готовы
+      const lot = openTender(client, { chains: [w.chain.did], arbiters, trade: 'tiling', job, currency: CUR, max_price: 3_000_000, deposit: 50_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000 });
+      await Promise.all([client.party!, somsak.node.party!, build.node.party!].map(p => p.idle()));
+      const [c0, s1, b1] = [bal(client.party!), bal(somsak.node.party!), bal(build.node.party!)];
+      const ref = { organizer: client.did, url, lot, chain: w.chain, arbiters: w.arbiters };
+      await expect(build.bidTender({ ...ref, amount: 3_500_000 })).rejects.toThrow('от 1 до 3000000');
+      const outcome = (c: Contractor) => new Promise<BidOutcome>(r => c.bidder.onOutcome(r));
+      const [so, bo] = [outcome(somsak), outcome(build)];
+      await somsak.bidTender({ ...ref, amount: 2_300_000 });
+      await build.bidTender({ ...ref, amount: 2_100_000 });
+      const [sOut, bOut] = await Promise.all([so, bo]);
+      expect(sOut).toMatchObject({ ok: true, won: false });
+      expect(bOut).toMatchObject({ ok: true, won: true, price: 2_100_000 });
+      expect(tenderWinner(client, lot)).toEqual({ contractor: build.did, price: 2_100_000 });
+      const tender = { lot, price: 2_100_000 };
+      await expect(quoteWorks(client, await find(tilers, somsak), { trade: 'tiling', job, arbiters: w.arbiters, tender })).rejects.toThrow('не выигрывали');
+      const q = await quoteWorks(client, await find(tilers, build), { trade: 'tiling', job, arbiters: w.arbiters, tender });
+      expect(q.price.total.amount).toBe(2_100_000);
+      expect(q.price.stages.map(s => s.amount)).toEqual([700_000, 1_400_000]);   // смета 20 000 + 40 000 приведена к ставке
+      await orderWorks(client, q, { chain: w.chain });
+      await settleTender(client, lot);
+      await balanceIs(client.party!, c0 - 2_100_000);
+      await balanceIs(somsak.node.party!, s1);
+      await balanceIs(build.node.party!, b1 - q.arbiter.fee);              // задаток вернулся; в договоре — гарантия платы арбитру
+    } finally { srv.stop(true); for (const c of [somsak, build]) c.bidder.stop(); }
   });
 });
