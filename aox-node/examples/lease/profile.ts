@@ -9,7 +9,8 @@ import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.t
 export const PROFILE = 'lease/v0';
 export const MAX_MONTHS = 24;
 /** Документ о собственности: выдаёт реестр недвижимости, владелец — хозяин жилья. */
-export const TITLE_TYPE = 'lease.title';
+/** Документ о собственности — общий для сфер (ADR 0078). */
+export const TITLE_TYPE = 'property.title';
 /** Выплаты договора: плата за первый месяц, из залога жильца хозяину (долг, ущерб, брошенное жильё), плата арбитру. */
 export const PAYOUT = { rent: 0, deposit: 1, arbiter: 2 } as const;
 export interface Money { amount: number; currency: string }
@@ -92,8 +93,8 @@ export function checkTitle(title: unknown, o: { landlord: Did; unit: string; vie
   if (!v.ok) return v;
   if (v.document.type !== TITLE_TYPE) return { ok: false, errors: ['это не документ о собственности'] };
   if (!v.signers.some(s => s.kind === 'organization' && s.claims.title_registry === true)) return { ok: false, errors: ['документ подписан не реестром недвижимости'] };
-  if (v.fields.unit !== o.unit) return { ok: false, errors: ['документ — на другое жильё'] };
-  return { ok: true, address: String(v.fields.address) };
+  if (v.fields.property !== o.unit) return { ok: false, errors: ['документ — на другое жильё'] };
+  return { ok: true, address: String(v.fields.description) };
 }
 
 // ---------- котировки хозяина ----------

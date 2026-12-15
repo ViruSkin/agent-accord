@@ -70,7 +70,7 @@ export class Landlord {
         const timing = old ? { ...this.opts.timing, checkin_ms: Math.max(0, from.getTime() - Date.now()) + this.opts.timing.checkin_ms } : this.opts.timing;
         const price: PricePart = { rent: u.rent, deposit: u.deposit };
         const terms: LandlordQuoteTerms = { unit: u.id, from: from.toISOString(), months, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
-          timing, ...(this.opts.early_exit ? { early_exit: this.opts.early_exit } : {}), ...(old ? { renew_of: b.renew_of as string } : {}), title: presentDocument(u.title, ['unit', 'address']),
+          timing, ...(this.opts.early_exit ? { early_exit: this.opts.early_exit } : {}), ...(old ? { renew_of: b.renew_of as string } : {}), title: presentDocument(u.title, ['property', 'kind', 'description']),
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };

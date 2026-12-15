@@ -1,0 +1,120 @@
+// Профиль property/v0 (aox-protocol/spec/domains/property, ADR 0078): переход права — продажа имущества, право на
+// которое записывает реестр (жильё, земля, машины, лодки). Деньги покупателя — в эскроу; цена продавцу, пошлина и сбор
+// реестру уходят по факту реестра registered (старый документ о собственности отозван, новый — у покупателя);
+// отказ или срок без регистрации — всё назад. Передача вещи — сдача на месте (ADR 0076). Одинаков у сторон: копии
+// в aox-node/examples/property и aox-agent/examples/property.
+import { arbiterQuoteFee, hashId, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation, documentDigest,
+  type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure, type TrustView } from 'aox-core';
+import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
+
+export const PROFILE = 'property/v0';
+/** Документ о собственности — один на все сферы: им же показывают право сдавать и принимать гостей. */
+export const TITLE_TYPE = 'property.title';
+/** Утверждение в паспорте организации-реестра. */
+export const REGISTRY_CLAIM = 'title_registry';
+/** Поля документа о собственности, которые владелец показывает. */
+export const TITLE_FIELDS = ['property', 'kind', 'description'];
+export type Kind = 'realty' | 'land' | 'vehicle' | 'vessel';
+export interface Money { amount: number; currency: string }
+export interface Geo { lat_e6: number; lon_e6: number }
+export type BundleT = { credential: Credential; disclosures: Disclosure[] };
+
+/** Обременение: залог (по заявлению залогодержателя) или арест (по ордеру суда). */
+export interface Encumbrance { kind: 'pledge' | 'arrest'; by: Did; note: string; at: string }
+/** Выписка из реестра — в котировке реестра: действующий документ (отпечаток), ключ владельца, обременения. */
+export interface Statement { property: string; kind: Kind; description: string; owner: Did; title: string; encumbrances: Encumbrance[]; at: string }
+
+/** Сроки от блокировки оплаты: регистрация (из котировки реестра) и передача вещи (из котировки продавца). */
+export interface SaleTiming { register_ms: number; handover_ms: number }
+/** Номера выплат плана. */
+export const LINE = { price: 0, fee: 1, duty: 2, arbiter: 3 } as const;
+
+/**
+ * План. Цена продавцу — когда есть регистрация и передача (или регистрация, а к сроку передачи покупатель не заявил
+ * спора); сбор и пошлина реестру — по регистрации. Отказ реестра или срок без регистрации — всё назад (если вещь уже
+ * передана — после срока передачи, чтобы продавец успел заявить спор). Спор решает арбитр: суммы price, fee, duty.
+ */
+export function propertyPlan(t: SaleTiming): PlanPublic {
+  const registered = { fact: 'registered', by: 'registry' };
+  const refused = { fact: 'refused', by: 'registry' };
+  const handed = { cosigned: { fact: 'handed', by: 'seller', with: 'buyer', near: true } };
+  const disputed = { any: [{ fact: 'disputed', by: 'buyer' }, { fact: 'disputed', by: 'seller' }] };
+  const ruling = { fact: 'ruling', by: 'arbiter' };
+  const off = { any: [{ all: [refused, { not: registered }] }, { all: [{ deadline: { ms: t.register_ms } }, { not: registered }] }] };
+  const done = { all: [registered, handed, { not: disputed }] };
+  const silent = { all: [registered, { deadline: { ms: t.handover_ms } }, { not: disputed }] };
+  const back = { any: [{ all: [off, { not: handed }, { not: disputed }] }, { all: [off, { deadline: { ms: t.handover_ms } }, { not: disputed }] }] };
+  return {
+    payer: 'buyer',
+    payouts: [
+      { to: 'seller', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'price' }], release: { any: [done, silent, ruling] }, cancel: back },
+      { to: 'registry', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'fee' }], release: { any: [registered, ruling] }, cancel: off },
+      { to: 'registry', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'duty' }], release: { any: [registered, ruling] }, cancel: off },
+      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, { any: [done, silent, back] }] } },
+    ],
+    refund_all: { fact: 'refund', by: 'seller' },
+    dispute_event: 'disputed',
+    forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' },
+  } as PlanPublic;
+}
+export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
+export const timingOk = (t: SaleTiming) => Number.isSafeInteger(t?.register_ms) && Number.isSafeInteger(t?.handover_ms) && t.register_ms > 0 && t.handover_ms > t.register_ms;
+
+/** Акт передачи: объект, что передано (ключи, документы), фото; у машины — пробег. Встреча покупателя — под его хеш. */
+export interface Act { property: string; items: string[]; photos: string[]; mileage_km?: number; at: string }
+export const actHash = (a: Act): string => hashId(a as unknown as Json);
+
+/**
+ * Документ о собственности, показанный продавцом: владелец — продавец, подписан реестром (title_registry), на этот
+ * объект. Возвращает подписавший реестр и отпечаток документа (сверить с выпиской).
+ */
+export function checkTitle(title: unknown, o: { seller: Did; property: string; view: TrustView }): { ok: true; registry: Did; digest: string; fields: Record<string, Json> } | { ok: false; errors: string[] } {
+  const t = verifyDocumentPresentation(title, o.seller, o.view);
+  if (!t.ok) return { ok: false, errors: t.errors };
+  if (t.document.type !== TITLE_TYPE) return { ok: false, errors: ['это не документ о собственности'] };
+  const reg = t.signers.find(s => s.kind === 'organization' && s.claims[REGISTRY_CLAIM] === true);
+  if (!reg) return { ok: false, errors: ['документ подписан не реестром прав'] };
+  if (t.fields.property !== o.property) return { ok: false, errors: ['документ — на другой объект'] };
+  return { ok: true, registry: reg.did, digest: documentDigest(t.document), fields: t.fields };
+}
+
+// ---------- котировки ----------
+
+/** Котировка реестра: выписка, пошлина (доля цены по закону) и сбор, срок регистрации, что открыть о покупателе. */
+export interface RegistryQuoteTerms {
+  statement: Statement; price: Money; fee: Money; duty: Money; term_ms: number; requires: { fields: string[] };
+  credential: BundleT; deal_key: Did; pay_to: ShieldedAddress;
+}
+/** Котировка продавца: объект, цена, срок передачи, документ о собственности, реестр, арбитры. */
+export interface SellerQuoteTerms {
+  property: string; kind: Kind; description: string; price: Money; handover_ms: number;
+  title: Json; registry: { did: Did; url: string };
+  credential: BundleT; arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
+  deal_key: Did; pay_to: ShieldedAddress;
+}
+export interface SalePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
+export const timingOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms): SaleTiming => ({ register_ms: r.term_ms, handover_ms: s.handover_ms });
+
+// ---------- арбитр (обязателен) ----------
+
+export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 500, max: 200_000 };
+export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
+  const pool = commonArbiters(...input.lists);
+  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
+  return { pool, pick: pickArbiter(eligible, input.seed) };
+}
+export function checkSaleArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number {
+  const t = offer.terms as Record<string, Json>, qt = myQuote.terms as unknown as SellerQuoteTerms;
+  const fees = new Map<Did, number>();
+  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
+    const v = verifyQuote(q, { to: offer.author });
+    if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
+    fees.set(q.issuer, arbiterQuoteFee(q));
+  }
+  const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
+  if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
+  if (!pick) throw new Error('без арбитра не продаём, а подходящего общего нет');
+  if (offer.roles.arbiter !== pick) throw new Error('арбитр должен быть выбран жребием среди общих');
+  if (!mine.includes(pick)) throw new Error('арбитр не из нашего списка');
+  return fees.get(pick)!;
+}

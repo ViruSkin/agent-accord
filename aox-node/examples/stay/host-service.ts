@@ -91,7 +91,7 @@ export class Host {
         const title = this.opts.titles?.[rt.property];
         const terms: HostQuoteTerms = { property: rt.property, room: rt.code, room_type: rt.title, checkin: new Date(checkin).toISOString(), nights, guests,
           price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json, cancel, timing,
-          credential: this.passport(), ...(title ? { title: presentDocument(title, ['unit', 'address']) as unknown as Json } : {}),
+          credential: this.passport(), ...(title ? { title: presentDocument(title, ['property', 'kind', 'description']) as unknown as Json } : {}),
           requires: { fields: this.opts.requires ?? ['human'] },
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
