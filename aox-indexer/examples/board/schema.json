@@ -52,6 +52,16 @@
           "filter": true,
           "description": "торг уместен: ИИ продавца отвечает на предложенную цену сам"
         },
+        "auction": {
+          "type": "object",
+          "description": "продаётся с торгов (ADR 0084): лот, закрытие ставок, минимальная цена, задаток участия",
+          "fields": {
+            "lot": { "type": "string", "required": true },
+            "closes_at": { "type": "datetime", "required": true },
+            "min_price": { "type": "integer", "required": true },
+            "deposit": { "type": "integer", "required": true }
+          }
+        },
         "deposit": {
           "type": "string",
           "required": true
