@@ -21,7 +21,7 @@ export interface Loan { property: string; borrower: Did; payoff: Money; note: st
   /** Кредит на покупку (ADR 0082): сделка покупки, время регистрации, график, оплаченные и просроченные платежи. */
   credit?: { deal: string; start: number; schedule: CreditSchedule; paid: number[]; overdue: number[]; registry: Did; registry_url: string };
   /** Обращение взыскания (ADR 0083): ордер суда, цена продажи, выписка на момент ордера. */
-  sale?: { warrant: Json; price: number; statement: Statement; auction?: string };
+  sale?: { warrant: Json; price: number; statement: Statement; auction?: string; requested?: string };
   foreclosed?: string }
 export interface LenderOptions {
   chains: Did[];
@@ -106,6 +106,7 @@ export class Lender {
         if (!samePlan(p.plan, salePlan(st, rt, !!offer.roles.creditor))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.lender !== lt.deal_key || JSON.stringify(p.pay_to?.lender) !== JSON.stringify(lt.pay_to)) throw new AoxError('forbidden', 'ключ и адрес банка — из котировки');
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         if (this.auction.isDeal(e.escrow)) return this.auction.escrow(e);
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -124,6 +125,7 @@ export class Lender {
         }
         if (e.kind !== 'line' || e.line?.payout !== LINE.payoff || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         if (e.line.opening.cap !== lt.payoff.amount) { this.opts.log?.(`продажа ${e.escrow}: на погашение заблокировано не столько, сколько долг`); return; }
+        if (this.node.hasFact(e.escrow, PAYOFF_LOCKED, 'lender')) return;  // уже подали (повтор)
         const f = await this.node.fact(e.escrow as HashId, PAYOFF_LOCKED, { property: lt.property }, 'lender');
         this.opts.log?.(f.ok ? `продажа ${e.escrow}: погашение заблокировано — залог можно снять при регистрации` : `факт погашения: ${f.error}`);
       },
@@ -176,9 +178,11 @@ export class Lender {
     const p = (offer.terms as Record<string, Json>).payment as unknown as SalePayment;
     if (e.kind === 'opened') {
       const st = offer.quotes.find(x => x.issuer === offer.roles.seller)!.terms as unknown as SellerQuoteTerms;
+      if (this.node.hasLine(e.escrow, extraLines(st, true).loan!, 'creditor')) return;   // кредит уже внесён (повтор)
       const r = await this.node.deposit(e.escrow as HashId, 'creditor', p.currency, [{ payout: extraLines(st, true).loan!, cap: ct.amount.amount, to: p.pay_to.seller! }]).catch(err => ({ ok: false, error: (err as Error).message }));
       this.opts.log?.(r.ok ? `покупка ${e.escrow}: кредит внесён` : `кредит не внесён: ${(r as { error?: string }).error}`);
     } else if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
+      if (this.loanByDeal(e.escrow)) return;                             // кредит уже ведём (повтор)
       // график — от времени факта регистрации: его же видит агент заёмщика
       const start = Date.parse(String((e.change.fact as { at?: unknown }).at));
       const t = offer.terms as Record<string, Json>;
@@ -253,6 +257,7 @@ export class Lender {
     // выкуп сорвался (реестр отказал или не успел) — задаток победителю назад
     if (e.kind === 'refundable' && e.line?.payout === FLINE.debt && l.sale?.auction) { await this.auction.settle(l.sale.auction); return; }
     if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
+      if (l.foreclosed === e.escrow) return;                             // повтор после подключения
       this.save({ ...l, repaid: e.escrow, foreclosed: e.escrow });
       if (l.sale?.auction) await this.auction.credit(l.sale.auction);
       this.opts.log?.(`${ft.property}: продан по взысканию, долг погашен из цены`);
@@ -262,6 +267,8 @@ export class Lender {
     if (e.kind !== 'line' || e.line?.payout !== FLINE.debt || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
     if (e.line.opening.cap !== debtDue(ft)) { this.opts.log?.(`продажа ${e.escrow}: долг заблокирован не тот`); return; }
     if (l.sale?.auction) await this.auction.bought(l.sale.auction);
+    if (l.sale?.requested === e.escrow) return;                          // заявку уже подали
+    if (l.sale) this.save({ ...l, sale: { ...l.sale, requested: e.escrow } });
     await request(new HttpChannel(l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.register', body: { agreement: e.escrow } }), 'property.register');
   }
 

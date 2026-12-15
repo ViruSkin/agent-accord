@@ -386,6 +386,10 @@ export class Node {
   }
 
   stopWatching(): void { this.party?.close(); this.party = null; }
+  /** Есть ли в сделке строка выплаты payout, внесённая ролью (для повтора событий: не вносить второй раз). */
+  hasLine(escrow: string, payout: number, role: string): boolean { return (this.party?.deal(escrow)?.lines ?? []).some(l => l?.payout === payout && l.funder === role); }
+  /** Есть ли в сделке факт event роли (для повтора событий: не подавать второй раз). */
+  hasFact(escrow: string, event: string, role: string): boolean { return (this.party?.deal(escrow)?.facts ?? []).some(f => f.event === event && f.role === role); }
 
   /** Факт исполнения по заключённому соглашению; amounts — скрытые суммы (открытия — указанным сторонам). */
   async fact(agreementId: HashId, event: string, data: Record<string, Json> = {}, role?: string, amounts: Record<string, { value: number; to: Did[] }> = {}): Promise<TxResult> {

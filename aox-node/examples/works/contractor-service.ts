@@ -145,6 +145,7 @@ export class Contractor {
         if (!earnestOk(qt, price) || !samePlan(p.plan, contractPlan(qt, price.total.amount))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         if (e.kind !== 'line' || !e.line || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -171,7 +172,8 @@ export class Contractor {
         if (k >= want.length) return;
         if (e.line.opening.cap !== want[k]) { this.opts.log?.(`оплата строки ${k + 1} по ${e.escrow} не та — не работаем`); return; }
         if (k !== 0) return;
-        if (qt.earnest) { const d = this.dealFile(e.escrow); if (d) this.markPaid(e.escrow, d); return; }
+        if (qt.earnest) { const d = this.dealFile(e.escrow); if (d && !d.paid) this.markPaid(e.escrow, d); return; }
+        if (this.dealFile(e.escrow)?.paid) return;                         // повтор после подключения: уже оплачено и гарантия внесена
         this.markPaid(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {} });
         // гарантия платы арбитру: если неправы окажемся мы — платим мы
         const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));

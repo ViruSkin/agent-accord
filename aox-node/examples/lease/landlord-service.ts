@@ -183,7 +183,7 @@ export class Landlord {
         if (lot) await this.auction.bought(lot);
         // повтор (снимок после подключения): договор уже записан — не перезаписывать, гарантию не вносить второй раз
         if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { unit: qt.unit, tenant: offer.roles.tenant!, from: qt.from, months: qt.months, rent: price.rent.amount, paid: [0] });
-        if (this.node.party?.deal(e.escrow)?.lines.some(l => l?.payout === PAYOUT.arbiter && l.funder === 'landlord')) return;
+        if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'landlord')) return;
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const r = await this.node.deposit(e.escrow as HashId, 'landlord', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));

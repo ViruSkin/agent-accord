@@ -136,6 +136,7 @@ export class Seller {
         const qt = a.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as SellerQuoteTerms;
         this.setReserved({ ...this.reserved(), [qt.property]: a.offer.id });
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const dl = this.node.deals().deal(e.escrow as HashId);
         if (!dl) return;
@@ -146,7 +147,7 @@ export class Seller {
         if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
           this.listings.delete(qt.property); this.opts.log?.(`продажа ${e.escrow}: ${qt.property} записан на покупателя`);
           // рассрочка: залог у нас записан той же регистрацией — ведём кредит по графику от времени факта
-          if (qt.installments) this.desk.startCredit({ property: qt.property, borrower: offer.roles.buyer!, payoff: qt.installments.amount, note: `рассрочка, сделка ${e.escrow}`,
+          if (qt.installments && this.desk.loan(qt.property)?.credit?.deal !== e.escrow) this.desk.startCredit({ property: qt.property, borrower: offer.roles.buyer!, payoff: qt.installments.amount, note: `рассрочка, сделка ${e.escrow}`,
             credit: { deal: e.escrow, start: Date.parse(String((e.change.fact as { at?: unknown }).at)), schedule: qt.installments.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } });
         }
         if (e.kind === 'closed') { const r = this.reserved(); delete r[qt.property]; this.setReserved(r); }
