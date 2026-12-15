@@ -474,4 +474,46 @@ describe('переход права: рассрочка от продавца (A
     await balanceIs(me.party!, m0 - (c.total.amount - 2_000_000) - paidTotal);
     await balanceIs(nai.node.party!, s0 + 1_000_000 + paidTotal);
   });
+
+  test('просрочка — продавец сам обращает взыскание по ордеру суда и продаёт с торгов: долг ему, остаток владельцу', async () => {
+    const VIN = 'VIN-MLHKF1130M5000026';
+    const kata = await w.addSeller('Kata Scooters', { kind: 'company', registry: 'transport', installments: { down_bp: 3_000, installments: 3, rate_bp: 100, period_ms: 3_000, grace_ms: 2_000 }, items: [
+      { property: VIN, kind: 'vehicle', description: 'Yamaha NMAX, серый', price: money(3_000_000), location: at(810, 800), year: 2021 }] });
+    const c = await quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_000_000 });
+    const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const id = await buyProperty(me, c, { chain: w.chain });
+    await reg;
+    const overdue = new Promise<number>(r => kata.desk.onOverdue(o => { if (o.property === VIN) r(o.k); }));
+    startCredit(me, id, { autopay: false });                           // покупатель не платит
+    const act = kata.handoverAct(id, { items: ['ключ'], photos: photos('nmax') });
+    const [door, phone] = proximityPair();
+    await Promise.all([kata.handOver(id, act, door), signHandover(me, id, act, phone)]);
+    await closed(me.party!, id);
+    await overdue;
+    const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: kata.did } }, reason: 'просрочка по рассрочке', ttlMs: 86_400_000 });
+    const lot = (await kata.desk.foreclose(VIN, warrant as never, { auction: { deposit: 100_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000 } }))!;
+    expect(w.transport.record(VIN)!.encumbrances.map(e => e.kind).sort()).toEqual(['foreclosure', 'pledge']);
+    const [eric, fred] = await Promise.all(['Эрик', 'Фред'].map(n => w.addBuyer(n, 10_000_000)));
+    await Promise.all([me, eric, fred].map(a => a!.party!.idle()).concat([kata.node.party!.idle()]));
+    const m0 = bal(me.party!), k0 = bal(kata.node.party!), [e0, f0] = [eric, fred].map(a => bal(a!.party!));
+    const outcomes = new Map<string, BidOutcome>();
+    const settled = new Promise<void>(r => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) r(); }));
+    const url = w.sellerUrl(kata);
+    const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: kata.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
+    await expect(bid(eric!, 1_500_000)).rejects.toThrow('не меньше');  // не ниже долга
+    const ericBid = await bid(eric!, 2_600_000); await bid(fred!, 2_300_000);
+    await settled;
+    expect(outcomes.get(ericBid)).toMatchObject({ ok: true, won: true, price: 2_600_000 });
+    const q = await quoteForeclosure(eric!, { bank: kata.did, url, property: VIN, courts: [w.court.did] });
+    const reg2 = when(eric!.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    await buyForeclosure(eric!, q, { chain: w.chain });
+    await reg2;
+    expect(w.transport.record(VIN)!.owner).toBe(eric!.did);
+    expect(w.transport.record(VIN)!.encumbrances).toEqual([]);
+    await balanceIs(eric!.party!, e0 - q.total.amount);
+    await balanceIs(fred!.party!, f0);
+    await balanceIs(kata.node.party!, k0 + 2_000_000);
+    await balanceIs(me.party!, m0 + 600_000);
+    for (const a of [eric, fred]) stopBidTimers(a!);
+  });
 });

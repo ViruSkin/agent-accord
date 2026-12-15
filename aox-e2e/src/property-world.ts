@@ -43,6 +43,7 @@ export interface PropertyWorld {
   /** Кредит под залог: банк записывает кредит, залог — в реестре по заявлению банка, у объявления — банк для погашения. */
   pledge(lender: Lender, seller: Seller, property: string, payoff: number, note: string): void;
   lenderUrl(l: Lender): string;
+  sellerUrl(s: Seller): string;
   stop(): void;
 }
 
@@ -156,6 +157,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       return l;
     },
     lenderUrl(l) { return lenderUrls.get(l.did)!; },
+    sellerUrl(s) { return String(s.node.config().public_url); },
     pledge(lender, seller, property, payoff, note) {
       const it = seller.listings.get(property);
       if (!it) throw new Error('нет такого объявления');
