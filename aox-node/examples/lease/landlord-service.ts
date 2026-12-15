@@ -4,12 +4,13 @@
 // Хозяин ничего не списывает сам: платит агент жильца, а долг при выезде — из залога по акту, подписанному жильцом.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AoxError, verifyCredentialBundle, replyTo, presentDocument, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap,
+import { seal, unseal, AoxError, AUCTION_PROFILE, type Auctioneer, verifyCredentialBundle, replyTo, presentDocument, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap,
   type Quote, type MessageHandler, type ProximityLink, type HeldDocument } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { noticeAt, type EarlyExit, PROFILE, PAYOUT, MAX_MONTHS, DEFAULT_FEE_CAP, leasePlan, monthPlan, samePlan, checkLeaseArbiter, actHash, moveoutDebt,
+import { nodeAuctioneer } from '../../src/auction.ts';
+import { noticeAt, firstRent, type EarlyExit, PROFILE, PAYOUT, MAX_MONTHS, DEFAULT_FEE_CAP, leasePlan, monthPlan, samePlan, checkLeaseArbiter, actHash, moveoutDebt,
   type Act, type BundleT, type Money, type Geo, type LandlordQuoteTerms, type MonthQuoteTerms, type PricePart, type LeasePayment, type LeaseTiming } from './profile.ts';
 
 /** Жильё: id из документа о собственности, сам документ, цена месяца и залог. */
@@ -31,7 +32,33 @@ interface DealFile { unit: string; tenant: Did; from: string; months: number; re
 
 export class Landlord {
   readonly units = new Map<string, Unit>();
-  constructor(readonly node: Node, readonly opts: LandlordOptions) { mkdirSync(this.dDir, { recursive: true }); }
+  /** Торги на право аренды (ADR 0084): организатор из ядра, хозяин — узел. */
+  readonly auction: Auctioneer;
+  constructor(readonly node: Node, readonly opts: LandlordOptions) {
+    mkdirSync(this.dDir, { recursive: true });
+    this.auction = nodeAuctioneer(node, { chains: opts.chains, arbiters: opts.arbiters, ...(opts.log ? { log: opts.log } : {}) });
+  }
+  stop() { this.auction.stop(); }
+  private lotsFile() { return join(this.dDir, 'auctions.json'); }
+  /** Жильё на торгах: лот и срок договора. */
+  lots(): Record<string, { lot: string; months: number }> { return existsSync(this.lotsFile()) ? JSON.parse(readFileSync(this.lotsFile(), 'utf8')) : {}; }
+  /**
+   * Сдать с торгов: ставка — цена месяца на срок months, не ниже min_rent; задаток участия — не больше min_rent (он
+   * зачитывается в первый месяц). Пока идут торги и после — договор на это жильё только с победителем.
+   */
+  async startAuction(unit: string, o: { months: number; min_rent: number; deposit: number; close_ms: number; reveal_ms: number; pay_ms: number; indexer?: Did }) {
+    const u = this.units.get(unit);
+    if (!u || !this.free(unit) || this.lots()[unit]) throw new Error('жильё занято или уже на торгах');
+    if (!Number.isSafeInteger(o.months) || o.months < 1 || o.months > MAX_MONTHS || o.deposit > o.min_rent) throw new Error(`срок 1..${MAX_MONTHS}, задаток не больше минимальной цены месяца`);
+    const lot = `lease:${unit}:${Date.now()}`, closes_at = new Date(Date.now() + o.close_ms).toISOString();
+    this.auction.open({ lot, currency: u.rent.currency, min_price: o.min_rent, deposit: o.deposit, closes_at, reveal_ms: o.reveal_ms, pay_ms: o.pay_ms });
+    writeFileSync(this.lotsFile(), JSON.stringify({ ...this.lots(), [unit]: { lot, months: o.months } }, null, 2) + '\n');
+    if (o.indexer) await this.node.publish(o.indexer, 'lease', 'lease.unit', { ...unitCard(u), auction: { lot, months: o.months, closes_at, min_rent: o.min_rent, deposit: o.deposit } } as unknown as Json);
+    this.opts.log?.(`${unit}: торги ${lot} от ${o.min_rent} в месяц на ${o.months} мес.`);
+    return lot;
+  }
+  /** Лот по договору (если договор с торгов). */
+  private lotOf(q: Quote) { return (q.terms as unknown as LandlordQuoteTerms).auction; }
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'lease'); }
   private dealFile(id: string): DealFile | null { const p = join(this.dDir, `${id.replace(':', '-')}.json`); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as DealFile : null; }
@@ -47,7 +74,8 @@ export class Landlord {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const b = (req.body ?? {}) as { unit?: unknown; months?: unknown; lease?: unknown; month?: unknown; renew_of?: unknown };
+        if (this.auction.isQuote(req)) return this.auction.quote(req);
+        const b = (req.body ?? {}) as { unit?: unknown; months?: unknown; lease?: unknown; month?: unknown; renew_of?: unknown; lot?: unknown };
         if (typeof b.lease === 'string') {
           // платёж за месяц по договору: только жилец этого договора, только за месяц срока, ещё не оплаченный
           const d = this.dealFile(b.lease), k = Number(b.month);
@@ -65,17 +93,30 @@ export class Landlord {
         const months = Number(b.months);
         if (!Number.isSafeInteger(months) || months < 1 || months > MAX_MONTHS) throw new AoxError('bad_request', `{ unit, months 1..${MAX_MONTHS} }`);
         if (!old && !this.free(u.id)) throw new AoxError('conflict', 'жильё уже сдано');
+        // с торгов: договор — только победителю, срок — из лота, цена месяца — его ставка, задаток — в первый месяц
+        const onLot = old ? undefined : this.lots()[u.id];
+        let rent = u.rent, credit: Money | undefined;
+        if (onLot) {
+          const w = this.auction.winner(onLot.lot);
+          if (b.lot !== onLot.lot) throw new AoxError('forbidden', 'это жильё сдаётся с торгов');
+          if (!w) throw new AoxError('conflict', 'торги ещё не закончены или победителя нет');
+          if (w.bidder !== req.from) throw new AoxError('forbidden', 'торги выиграл другой участник');
+          if (months !== onLot.months) throw new AoxError('forbidden', `срок — ${onLot.months} мес., как в торгах`);
+          const due = this.auction.due(onLot.lot)!;
+          rent = { ...u.rent, amount: w.price }; credit = { ...u.rent, amount: due.credit };
+        }
         const from = old ? new Date(Date.parse(old.from) + old.months * this.opts.timing.period_ms) : new Date();
         // заселение по новому договору — в день начала: акт выезда по прежнему и акт заселения по новому — одна встреча
         const timing = old ? { ...this.opts.timing, checkin_ms: Math.max(0, from.getTime() - Date.now()) + this.opts.timing.checkin_ms } : this.opts.timing;
-        const price: PricePart = { rent: u.rent, deposit: u.deposit };
+        const price: PricePart = { rent, deposit: u.deposit, ...(credit ? { credit } : {}) };
         const terms: LandlordQuoteTerms = { unit: u.id, from: from.toISOString(), months, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
-          timing, ...(this.opts.early_exit ? { early_exit: this.opts.early_exit } : {}), ...(old ? { renew_of: b.renew_of as string } : {}), title: presentDocument(u.title, ['property', 'kind', 'description']),
+          timing, ...(this.opts.early_exit ? { early_exit: this.opts.early_exit } : {}), ...(old ? { renew_of: b.renew_of as string } : {}), ...(onLot ? { auction: onLot.lot } : {}), title: presentDocument(u.title, ['property', 'kind', 'description']),
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
+        if (offer.profile === AUCTION_PROFILE) return this.auction.accept(offer, ctx);
         if (!ctx.roles.includes('landlord') || ctx.roles.length !== 1) throw new AoxError('forbidden', 'мы в аренде жилья только хозяин');
         const q = ctx.myQuotes[0];
         if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
@@ -105,6 +146,7 @@ export class Landlord {
         if (v.claims.human !== true || typeof v.claims.anchor !== 'string') throw new AoxError('forbidden', 'жилец — человек с якорем');
         if (qt.renew_of) { const old = this.dealFile(qt.renew_of); if (!old || old.tenant !== offer.roles.tenant || old.moveout) throw new AoxError('forbidden', 'продление — только жильцу действующего договора'); }
         else if (!this.free(qt.unit)) throw new AoxError('conflict', 'жильё уже сдано');
+        if (qt.auction && this.lots()[qt.unit]?.lot !== qt.auction) throw new AoxError('conflict', 'эти торги уже закрыты');
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
@@ -112,6 +154,7 @@ export class Landlord {
         writeFileSync(this.busyFile(), JSON.stringify([...this.busy(), { unit: (q.terms as unknown as LandlordQuoteTerms).unit, quote: q.id }], null, 2) + '\n');
       },
       escrow: async (e: DealEvent) => {
+        if (this.auction.isDeal(e.escrow)) return this.auction.escrow(e);
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d) return;
         const offer = d.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as LeasePayment;
@@ -128,10 +171,15 @@ export class Landlord {
           return;
         }
         if (e.kind === 'closed' || (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'moved_out')) this.release(q.id);
+        // с торгов: первый месяц хозяину (заселился) — задаток зачтён; договор сорвался — задаток назад
+        const lot = this.lotOf(q);
+        if (lot && e.line?.payout === PAYOUT.rent && e.kind === 'released') { await this.auction.credit(lot); this.dropLot(lot); }
+        if (lot && e.line?.payout === PAYOUT.rent && e.kind === 'refundable') { await this.auction.settle(lot); this.dropLot(lot); }
         if (!mine) return;
         const qt = q.terms as unknown as LandlordQuoteTerms;
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
-        if (e.line!.opening!.cap !== price.rent.amount) { this.opts.log?.(`плата по ${e.escrow} не та — не заселяем`); return; }
+        if (e.line!.opening!.cap !== firstRent(price)) { this.opts.log?.(`плата по ${e.escrow} не та — не заселяем`); return; }
+        if (lot) await this.auction.bought(lot);
         this.saveDeal(e.escrow, { unit: qt.unit, tenant: offer.roles.tenant!, from: qt.from, months: qt.months, rent: price.rent.amount, paid: [0] });
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
@@ -140,6 +188,9 @@ export class Landlord {
       },
     };
   }
+
+  /** Торги закончились договором или его срывом: жильё больше не на торгах. */
+  private dropLot(lot: string) { const all = this.lots(); for (const [u, l] of Object.entries(all)) if (l.lot === lot) delete all[u]; writeFileSync(this.lotsFile(), JSON.stringify(all, null, 2) + '\n'); }
 
   /** Правила досрочного выезда из нашей котировки и предупреждение жильца (из сети). */
   private earlyOf(id: HashId): { early?: EarlyExit; notice_at?: string | null } {
@@ -204,7 +255,6 @@ export class Landlord {
 /** Опубликовать карточку хозяина и жильё в каталоге индексатора (схема lease). */
 export async function publishUnits(l: Landlord, indexer: Did, card: { name: string; kind: 'company' | 'private'; description?: string }) {
   await l.node.publish(indexer, 'lease', 'lease.landlord', card as unknown as Json);
-  for (const u of l.units.values()) await l.node.publish(indexer, 'lease', 'lease.unit', {
-    unit: u.id, kind: u.kind, rooms: u.rooms, area_m2: u.area_m2, rent: u.rent, deposit: u.deposit, location: u.location, furnished: u.furnished,
-  } as unknown as Json);
+  for (const u of l.units.values()) await l.node.publish(indexer, 'lease', 'lease.unit', unitCard(u) as unknown as Json);
 }
+const unitCard = (u: Unit) => ({ unit: u.id, kind: u.kind, rooms: u.rooms, area_m2: u.area_m2, rent: u.rent, deposit: u.deposit, location: u.location, furnished: u.furnished });

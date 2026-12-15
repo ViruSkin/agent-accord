@@ -108,10 +108,15 @@ export interface LandlordQuoteTerms {
   early_exit?: EarlyExit;
   /** Продление (ADR 0042): новый договор того же жильца на то же жильё, начало — конец прежнего. */
   renew_of?: string;
+  /** С торгов (ADR 0084): лот; цена месяца — ставка победителя, его задаток зачтён в первый месяц (price.credit). */
+  auction?: string;
 }
 /** Платёж за месяц k по договору lease. */
 export interface MonthQuoteTerms { lease: string; month: number; deal_key: Did; pay_to: ShieldedAddress }
-export interface PricePart { rent: Money; deposit: Money }
+/** credit — задаток торгов, зачтённый в первый месяц: при заключении блокируется rent − credit. */
+export interface PricePart { rent: Money; deposit: Money; credit?: Money }
+/** Сколько блокируется за первый месяц при заключении. */
+export const firstRent = (p: PricePart) => p.rent.amount - (p.credit?.amount ?? 0);
 export interface LeasePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
 // ---------- арбитр (обязателен) ----------
