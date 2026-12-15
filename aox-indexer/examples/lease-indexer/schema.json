@@ -68,6 +68,17 @@
           "type": "money",
           "required": true
         },
+        "auction": {
+          "type": "object",
+          "description": "сдаётся с торгов (ADR 0084): ставка — цена месяца на срок months; задаток участия зачитывается в первый месяц",
+          "fields": {
+            "lot": { "type": "string", "required": true },
+            "months": { "type": "integer", "required": true },
+            "closes_at": { "type": "datetime", "required": true },
+            "min_rent": { "type": "integer", "required": true },
+            "deposit": { "type": "integer", "required": true }
+          }
+        },
         "location": {
           "type": "geo",
           "required": true,
