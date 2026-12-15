@@ -7,7 +7,7 @@
 // той же регистрацией; отказ реестра — банку ничего, залог остаётся; покупка в кредит (ADR 0081): часть цены вносит
 // банк покупателя, его залог ставится той же регистрацией; погашение по графику (ADR 0082): агент платит сам в момент
 // платежа, погашен — залог снят; просрочка у банка, досрочно — остаток без процентов; обращение взыскания (ADR 0083):
-// ордер суда, банк продаёт вещь, из цены — долг банку, остаток — бывшему владельцу.
+// ордер суда, банк продаёт вещь, из цены — долг банку, остаток — бывшему владельцу; рассрочка продавца (ADR 0085).
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, generateKeyPair, type HashId } from '../../aox-core/src/index.ts';
@@ -76,8 +76,8 @@ beforeAll(async () => {
   // продавец, у которого байк и квартира в залоге у банка
   rawai = await w.addSeller('Нок', { kind: 'person', registry: 'transport', items: [
     car({ property: 'VIN-MLHJF5210K5000009', description: 'Honda ADV 150, красный', price: 6_500_000, make: 'Honda', model: 'ADV 150', year: 2019, mileage_km: 21_000, location: at(500, 2_000) })] });
-  // кредит: до 80 % цены, 3 платежа раз в 4 с, 1 % за период на остаток, просрочка — через 2 с после срока
-  bank = await w.addLender('Siam Commercial Bank', { credit: { ltv_bp: 8_000, installments: 3, rate_bp: 100, period_ms: 4_000, grace_ms: 2_000 }, funds: 100_000_000 });
+  // кредит: до 80 % цены, 3 платежа раз в 4 с, 1 % за период на остаток, просрочка — через 4 с после срока (платёж с доказательством в сети идёт секунды)
+  bank = await w.addLender('Siam Commercial Bank', { credit: { ltv_bp: 8_000, installments: 3, rate_bp: 100, period_ms: 4_000, grace_ms: 4_000 }, funds: 100_000_000 });
   w.pledge(bank, rawai, 'VIN-MLHJF5210K5000009', 4_200_000, 'кредит на байк, остаток долга');
   me = await w.addBuyer('Ирина', 1_500_000_000);
 }, 300_000);
@@ -444,5 +444,34 @@ describe('переход права: торги при взыскании (ADR 0
     await balanceIs(bank.node.party!, b0 + 6_000_000 + 500_000);
     await balanceIs(me.party!, m0 + 2_500_000);
     for (const a of [bob, carl, dave]) stopBidTimers(a!);
+  });
+});
+
+describe('переход права: рассрочка от продавца (ADR 0085)', () => {
+  test('первый взнос сразу, остаток продавцу по графику; залог у продавца до последнего платежа', async () => {
+    const VIN = 'VIN-MLHKF1130M5000025';
+    const nai = await w.addSeller('Nai Harn Motors', { kind: 'company', registry: 'transport', installments: { down_bp: 3_000, installments: 3, rate_bp: 100, period_ms: 5_000, grace_ms: 4_000 }, items: [
+      { property: VIN, kind: 'vehicle', description: 'Honda Click 160, белый', price: money(3_000_000), location: at(800, 800), year: 2019 }] });
+    await expect(quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_500_000 })).rejects.toThrow('первый взнос');
+    await Promise.all([me.party!, nai.node.party!, w.transport.node.party!].map(p => p.idle()));
+    const m0 = bal(me.party!), s0 = bal(nai.node.party!);
+    const c = await quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_000_000 });
+    const sched = c.terms.installments!.schedule, paidTotal = sched.amounts.reduce((a, b) => a + b, 0);
+    const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const id = await buyProperty(me, c, { chain: w.chain });
+    await reg;
+    expect(w.transport.record(VIN)!.encumbrances.map(e => [e.kind, e.by])).toEqual([['pledge', nai.did]]);
+    // график — от регистрации: агент начинает платить сразу
+    const repaid = new Promise<void>(r => nai.desk.onRepaid(p => { if (p === VIN) r(); }));
+    startCredit(me, id, { autopay: true });
+    const act = nai.handoverAct(id, { items: ['ключ'], photos: photos('click') });
+    const [door, phone] = proximityPair();
+    await Promise.all([nai.handOver(id, act, door), signHandover(me, id, act, phone)]);
+    await closed(me.party!, id);
+    await repaid;
+    expect(w.transport.record(VIN)!.encumbrances).toEqual([]);
+    expect(nai.desk.loan(VIN)!.credit!.overdue).toEqual([]);
+    await balanceIs(me.party!, m0 - (c.total.amount - 2_000_000) - paidTotal);
+    await balanceIs(nai.node.party!, s0 + 1_000_000 + paidTotal);
   });
 });

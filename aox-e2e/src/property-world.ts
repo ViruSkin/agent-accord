@@ -36,7 +36,7 @@ export interface PropertyWorld {
   transport: Registry; land: Registry;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   /** Продавец: объекты записываются на него в реестре; titleFrom — показывает чужой документ (мошенник). */
-  addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller; earnest?: { bp: number; due_ms: number; counter_ms: number }; funds?: number }): Promise<Seller>;
+  addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller; earnest?: { bp: number; due_ms: number; counter_ms: number }; funds?: number; installments?: { down_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number } }): Promise<Seller>;
   addBuyer(name: string, funds: number): Promise<Agent>;
   /** Банк-залогодержатель (организация с паспортом). */
   addLender(name: string, o?: { credit?: { ltv_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number }; funds?: number }): Promise<Lender>;
@@ -99,7 +99,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
   // реестры прав — организации с паспортом title_registry
   const court = generateKeyPair();
   const registries: Record<'transport' | 'land', Registry> = {} as never;
-  const lenderUrls = new Map<Did, string>(), lenders: Lender[] = [];
+  const lenderUrls = new Map<Did, string>(), lenders: Lender[] = [], sellers: Seller[] = [];
   const regUrls: Record<string, string> = {};
   for (const [k, name, term, fee, duty_bp, auto] of [['transport', 'Департамент наземного транспорта', o.timing.transport_ms, 50_000, 50, true], ['land', 'Земельный департамент Пхукета', o.timing.land_ms, 100_000, 200, false]] as const) {
     const node = await Node.init(d(`registry-${k}`));
@@ -126,7 +126,8 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       await node.applyCredential(registry.did, url(rs), org ? { legal_name: name } : { name, document: { country: 'TH', number: `seller-${name}` } }, org ? 'organization' : 'person');
       await node.awaitCredential();
       const reg = registries[c.registry];
-      const sl = new Seller(node, { chains: [chain.did], arbiters, registry: { did: reg.did, url: regUrls[c.registry]! }, handover_ms: o.timing.handover_ms, ...(c.earnest ? { earnest: c.earnest } : {}) });
+      const sl = new Seller(node, { chains: [chain.did], arbiters, registry: { did: reg.did, url: regUrls[c.registry]! }, handover_ms: o.timing.handover_ms, ...(c.earnest ? { earnest: c.earnest } : {}), ...(c.installments ? { installments: c.installments } : {}) });
+      sellers.push(sl);
       for (const it of c.items) sl.list({ ...it, title: c.titleFrom ? c.titleFrom.listings.values().next().value!.title : reg.enroll(node.did, { property: it.property, kind: it.kind, description: it.description }) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: sl.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
@@ -174,6 +175,6 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       agents.push(a);
       return a;
     },
-    stop() { for (const l of lenders) l.stop(); for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
+    stop() { for (const l of lenders) l.stop(); for (const s of sellers) s.stop(); for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
   };
 }
