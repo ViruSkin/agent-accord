@@ -141,12 +141,15 @@ export class Registry {
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `для записи нужно поле ${f}`);
         this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}), ...(creditor ? { creditor } : {}), ...(st.installments ? { seller_pledge: true } : {}) });
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         // продажа по взысканию: доказанная сумма залога покупателя (сеть проверила нижнюю границу)
         if (e.kind === 'deposit' && e.change.role === 'buyer') {
           const c = this.caseFor(e.escrow);
           if (!c?.foreclosure) return;
-          this.saveCase(e.escrow, { ...c, foreclosure: { ...c.foreclosure, deposited: c.foreclosure.deposited + Number(e.change.min ?? 0) } });
+          // сумма — по всем залогам покупателя в сделке (а не прибавкой): повтор события после подключения её не удваивает
+          const deposited = (this.node.party?.deal(e.escrow)?.deposits ?? []).filter(x => x.role === 'buyer').reduce((s, x) => s + x.min, 0);
+          this.saveCase(e.escrow, { ...c, foreclosure: { ...c.foreclosure, deposited } });
           await this.maybe(e.escrow as HashId);
           return;
         }
