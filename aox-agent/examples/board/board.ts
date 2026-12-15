@@ -2,6 +2,8 @@
 // нужно, котировки и соглашения ведёт его агент (шлюз). Покупатель — тоже человек со своим агентом.
 import { AoxError, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
+import { agentAuctioneer } from '../../src/auction.ts';
+import { AUCTION_PROFILE, type Auctioneer } from 'aox-core';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROFILE, SCHEMA, LISTING, salePlan, DEFAULT_SALE, SALE_PAYOUT, saleSeed, saleFeeMax, haggle, type Listing, type DealMode, type SaleQuoteTerms, type SaleTimes, type Money, type HaggleRule, type BargainAnswer } from './profile.ts';
@@ -65,6 +67,31 @@ export async function withdrawListing(agent: Agent, board: Peer, code: string): 
   if (haggleRule(agent, code)) setHaggle(agent, code, null);
 }
 
+// ---------- торги (ADR 0084) ----------
+
+const auctioneers = new WeakMap<Agent, Auctioneer>();
+/** Организатор торгов продавца: общий из ядра, хозяин — агент человека; арбитры — свои доверенные. */
+export function boardAuctioneer(agent: Agent, chains: Did[]): Auctioneer {
+  let a = auctioneers.get(agent);
+  if (!a) { a = agentAuctioneer(agent, { chains, arbiters: [] }); auctioneers.set(agent, a); }
+  return a;
+}
+/**
+ * Продать с торгов: лот по объявлению, закрытые ставки до close_ms, задаток участия; объявление обновляется — в нём
+ * видно, что идут торги и до какого времени. Покупает победитель — обычной безопасной сделкой по своей цене.
+ */
+export async function startAuction(agent: Agent, board: Peer, code: string, o: { chains: Did[]; min_price: number; deposit: number; close_ms: number; reveal_ms: number; pay_ms: number }) {
+  const l = (await myListings(agent)).find(x => x.code === code);
+  if (!l || l.status !== 'active') throw new Error('нет такого действующего объявления');
+  if (!l.deals.includes('safe')) throw new Error('с торгов — только безопасной сделкой');
+  const a = boardAuctioneer(agent, o.chains);
+  a.opts.arbiters.splice(0, a.opts.arbiters.length, ...(await myArbiters(agent)).map(x => x.did));
+  const lot = `board:${code}`, closes_at = new Date(Date.now() + o.close_ms).toISOString();
+  a.open({ lot, currency: l.price.currency, min_price: o.min_price, deposit: o.deposit, closes_at, reveal_ms: o.reveal_ms, pay_ms: o.pay_ms });
+  await agent.publish(board.did, SCHEMA, LISTING, { ...l, price: { ...l.price, amount: o.min_price }, auction: { lot, closes_at, min_price: o.min_price, deposit: o.deposit } } as unknown as Json);
+  return lot;
+}
+
 // ---------- продавец ----------
 
 /** Арбитры, которым доверяет человек: аккредитованные его аккредиторами. */
@@ -89,6 +116,13 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
     if (watching || !agent.party) return;
     watching = true;
     agent.party.on(async e => {
+      // победитель торгов заблокировал цену — задаток участия ему назад
+      if (e.kind === 'line' && e.line?.payout === SALE_PAYOUT.seller && e.line.opening) {
+        const d = mySales(agent).find(x => x.id === e.escrow);
+        const what = (d?.agreement.offer.terms as { what?: { auction?: string; price?: Money } } | undefined)?.what;
+        if (what?.auction && e.line.opening.cap === what.price?.amount) await boardAuctioneer(agent, o.chains).settle(what.auction);
+        return;
+      }
       const f = e.change.fact as { event?: string; role?: string; data?: { reason?: string } } | undefined;
       if (e.kind !== 'fact' || f?.event !== 'disputed') return;
       const d = mySales(agent).find(x => x.id === e.escrow);
@@ -103,15 +137,24 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
   };
   return {
     async quote(env) {
-      const b = (env.body ?? {}) as { listing?: unknown; deal?: unknown; offer?: unknown };
+      const auc = boardAuctioneer(agent, o.chains);
+      if (auc.isQuote(env)) return auc.quote(env);
+      const b = (env.body ?? {}) as { listing?: unknown; deal?: unknown; offer?: unknown; lot?: unknown };
       const l = (await myListings(agent)).find(x => x.code === b.listing);
       if (!l || l.status !== 'active' || Date.parse(l.until) <= Date.now()) throw new AoxError('not_found', 'объявление снято или его нет');
       const deal = (b.deal ?? l.deals[0]) as DealMode;
       if (!l.deals.includes(deal)) throw new AoxError('forbidden', `продавец не предлагает такую сделку: ${l.deals.join(', ')}`);
       if (deal === 'safe' && !agent.party) throw new AoxError('unavailable', 'продавец не подключён к сети');
       watch();
-      let price = l.price, bargain: SaleQuoteTerms['bargain'];
-      if (b.offer !== undefined) {
+      let price = l.price, bargain: SaleQuoteTerms['bargain'], lot: string | undefined;
+      // с торгов: котировку получает только победитель, цена — из итога
+      if (l.auction) {
+        const w = auc.winner(l.auction.lot);
+        if (b.lot !== l.auction.lot || deal !== 'safe') throw new AoxError('forbidden', 'это объявление продаётся с торгов');
+        if (!w) throw new AoxError('conflict', 'торги ещё не закончены или победителя нет');
+        if (w.bidder !== env.from) throw new AoxError('forbidden', 'торги выиграл другой участник');
+        price = { ...l.price, amount: w.price }; lot = l.auction.lot;
+      } else if (b.offer !== undefined) {
         const offered = Number(b.offer);
         if (!Number.isInteger(offered) || offered <= 0) throw new AoxError('bad_request', 'предложенная цена — целое число больше нуля');
         const k = `${env.from}|${l.code}`, t = talks.get(k) ?? { price: l.price.amount, round: 0 };
@@ -122,10 +165,12 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         o.onOffer?.({ listing: l.code, buyer: env.from as Did, offered, price: h.price, answer: h.answer });
       }
       const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(price.amount) } : {};
-      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? agent.payTo() : null, times, ...safe, ...(bargain ? { bargain } : {}) };
+      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price, ...(lot ? { auction: lot } : {}) }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? agent.payTo() : null, times, ...safe, ...(bargain ? { bargain } : {}) };
       return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
     },
-    async accept(offer, { roles, myQuotes }) {
+    async accept(offer, ctx) {
+      if (offer.profile === AUCTION_PROFILE) return boardAuctioneer(agent, o.chains).accept(offer, ctx);
+      const { roles, myQuotes } = ctx;
       if (!same(roles, ['seller']) || myQuotes.length !== 1) throw new AoxError('forbidden', 'нужна наша котировка, мы — продавец');
       const q = myQuotes[0]!, t = q.terms as unknown as SaleQuoteTerms;
       const ot = offer.terms as { what?: unknown; deal?: unknown; arbiter_quotes?: unknown; payment?: SalePayment };
@@ -167,8 +212,8 @@ export async function handOver(agent: Agent, id: HashId, link: ProximityLink) {
  * Котировка продавца по объявлению: цена и вид сделки. offer — своя цена (торг): ИИ продавца примет, назовёт встречную
  * или последнюю; в котировке — цена после торга и ответ (bargain). Купить можно по любой его котировке, пока она действует.
  */
-export async function quoteListing(agent: Agent, seller: Peer, code: string, deal?: DealMode, o: { offer?: number } = {}): Promise<{ quote: Quote; terms: SaleQuoteTerms }> {
-  const quote = await agent.deals.requestQuote(seller.did, seller.url, { listing: code, ...(deal ? { deal } : {}), ...(o.offer !== undefined ? { offer: o.offer } : {}) });
+export async function quoteListing(agent: Agent, seller: Peer, code: string, deal?: DealMode, o: { offer?: number; auction?: string } = {}): Promise<{ quote: Quote; terms: SaleQuoteTerms }> {
+  const quote = await agent.deals.requestQuote(seller.did, seller.url, { listing: code, ...(deal ? { deal } : {}), ...(o.offer !== undefined ? { offer: o.offer } : {}), ...(o.auction ? { lot: o.auction } : {}) });
   return { quote, terms: quote.terms as unknown as SaleQuoteTerms };
 }
 

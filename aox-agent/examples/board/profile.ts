@@ -24,6 +24,8 @@ export interface Listing {
   deals: DealMode[];
   /** Торг уместен: ИИ продавца отвечает на предложенную цену сам, в рамках правила человека (порог покупатели не видят). */
   haggle?: boolean;
+  /** Продаётся с торгов (ADR 0084): лот, закрытие ставок, минимальная цена, задаток участия. Цена объявления — минимальная. */
+  auction?: { lot: string; closes_at: string; min_price: number; deposit: number };
   /** Сделка залога с площадкой (bond/v0): пока залог заблокирован, объявление показывают. */
   deposit: string;
   status: 'active' | 'closed';
@@ -95,7 +97,7 @@ export function haggle(prev: number, offered: number, rule: HaggleRule | null, r
 
 /** Что продавец говорит в котировке сделки. */
 export interface SaleQuoteTerms {
-  what: { listing: string; title: string; price: Money }; deal: DealMode; deal_key: string; pay_to: ShieldedAddress | null; times: SaleTimes;
+  what: { listing: string; title: string; price: Money; auction?: string }; deal: DealMode; deal_key: string; pay_to: ShieldedAddress | null; times: SaleTimes;
   /** Безопасная сделка: арбитры, которым доверяет продавец, и сколько он готов платить арбитру, если проиграет спор. */
   arbiters?: string[]; arbiter_fee_max?: number;
   /** Котировка в ответ на предложенную цену: what.price — цена после торга. */

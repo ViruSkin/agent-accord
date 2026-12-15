@@ -3,10 +3,26 @@
 // подписанного итога. Итог не сходится или «выиграл» не тот — человеку и арбитру.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AUCTION_PROFILE, bidPlan, bidCommit, verifyAuctionResult, commonArbiters, toB64u,
+import { AUCTION_PROFILE, bidPlan, bidCommit, verifyAuctionResult, commonArbiters, toB64u, Auctioneer, type AuctionOptions, type AuctionDealEvent,
   type Did, type Json, type HashId, type Quote, type AuctionLot, type AuctionResult } from 'aox-core';
 import type { ShieldedAddress } from '../../aox-chain/src/index.ts';
 import type { Agent } from './agent.ts';
+
+/**
+ * Организатор торгов на агенте человека (продавец на доске объявлений и т. п.): общий организатор из ядра, хозяин —
+ * агент; события своих сделок торгов агент передаёт ему сам по подписке на сеть.
+ */
+export function agentAuctioneer(agent: Agent, opts: AuctionOptions): Auctioneer {
+  if (!agent.party) throw new Error('агент не подключён к сети AOX');
+  const a = new Auctioneer({
+    get did() { return agent.did; }, keys: agent.keys, dir: agent.dir,
+    dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never,
+    deal: id => agent.provided().deal(id as HashId), fundedAt: id => agent.party?.deal(id)?.funded_at,
+    fact: (id, event, data, role) => agent.party!.fact(id, role, event, data),
+  }, opts);
+  agent.party.on(e => { if (a.isDeal(e.escrow)) void a.escrow(e as unknown as AuctionDealEvent); });
+  return a;
+}
 
 export interface LotTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: ShieldedAddress }
 export interface CheckedLot { organizer: Did; url: string; quote: Quote; terms: LotTerms }
