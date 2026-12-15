@@ -26,11 +26,12 @@ export interface CheckedSale {
  * Котировка по объявлению (property.listing): документ о собственности продавца подписан реестром; выписка реестра
  * свежая — владелец тот же ключ, документ тот же (не отозван и не заменён), обременений нет; цена — как в объявлении.
  */
-export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: ArbiterChoice; preliminary?: boolean; credit?: { bank: Did; url: string; amount: number } }): Promise<CheckedSale> {
+export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: ArbiterChoice; preliminary?: boolean; credit?: { bank: Did; url: string; amount: number }; installments?: number }): Promise<CheckedSale> {
+  if (o.installments !== undefined && (o.credit || o.preliminary)) throw new Error('рассрочка вместе с кредитом или задатком — пока нет');
   if (o.credit && o.preliminary) throw new Error('кредит и задаток в одной сделке — пока нет');
   if (!hit.url) throw new Error('у продавца неизвестен адрес');
   const card = hit.record.body as unknown as { property: string; price: Money };
-  const quote = await agent.deals.requestQuote(hit.author, hit.url, { property: card.property, ...(o.preliminary ? { preliminary: true } : {}) });
+  const quote = await agent.deals.requestQuote(hit.author, hit.url, { property: card.property, ...(o.preliminary ? { preliminary: true } : {}), ...(o.installments !== undefined ? { installments: o.installments } : {}) });
   const t = quote.terms as unknown as SellerQuoteTerms;
   if (t.property !== card.property) throw new Error('котировка — не на этот объект');
   if (!!o.preliminary !== !!t.earnest || !earnestOk(t)) throw new Error(o.preliminary ? 'продавец не предложил предварительный договор с понятным задатком' : 'задатка не просили');
@@ -75,7 +76,9 @@ export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: Arbit
     if (!scheduleOk(ct.schedule, ct.amount.amount)) throw new Error('график погашения не сходится с суммой кредита');
     credit = { did: o.credit.bank, url: o.credit.url, quote: cq, terms: ct };
   }
-  if (sellerPart(t, lender?.terms.payoff.amount ?? 0, credit?.terms.amount.amount ?? 0) <= 0) throw new Error('своя часть цены должна быть больше нуля');
+  // рассрочка продавца: сумма — та, что просили, график сходится
+  if ((o.installments ?? null) !== (t.installments?.amount.amount ?? null) || (t.installments && (t.installments.amount.currency !== t.price.currency || !scheduleOk(t.installments.schedule, t.installments.amount.amount)))) throw new Error('рассрочка продавца — не та, что просили');
+  if (sellerPart(t, lender?.terms.payoff.amount ?? 0, (credit?.terms.amount.amount ?? 0) + (t.installments?.amount.amount ?? 0)) <= 0) throw new Error('своя часть цены должна быть больше нуля');
   if (rt.price.amount !== t.price.amount || rt.fee.currency !== t.price.currency || rt.duty.currency !== t.price.currency) throw new Error('пошлина посчитана не с той цены');
   const timing = timingOf(t, rt);
   if (!timingOk(timing)) throw new Error('срок передачи должен быть позже срока регистрации');
@@ -116,7 +119,7 @@ export async function buyProperty(agent: Agent, c: CheckedSale, o: { chain: Chai
   if (!res.ok) throw new Error(`сделка не собралась: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   // предварительный договор — сразу только задаток; иначе — цена, сбор и пошлина
-  const f = await agent.deals.fund(res.id, c.terms.earnest ? [{ cap: c.terms.earnest.amount, to: c.terms.pay_to }] : restLines(c.terms, rt, c.lender?.terms, c.credit?.terms.amount.amount));
+  const f = await agent.deals.fund(res.id, c.terms.earnest ? [{ cap: c.terms.earnest.amount, to: c.terms.pay_to }] : restLines(c.terms, rt, c.lender?.terms, (c.credit?.terms.amount.amount ?? 0) + (c.terms.installments?.amount.amount ?? 0)));
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
   return res.id;
 }

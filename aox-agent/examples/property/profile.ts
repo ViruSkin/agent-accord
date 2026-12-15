@@ -115,6 +115,8 @@ export interface SellerQuoteTerms {
   earnest?: EarnestOffer;
   /** Вещь в залоге: банк-залогодержатель, долг гасится из цены (ADR 0080). */
   payoff?: { lender: Did; url: string };
+  /** Рассрочка от продавца (ADR 0085): часть цены — в долг под залог вещи у продавца, график погашения. */
+  installments?: { amount: Money; schedule: CreditSchedule };
   credential: BundleT; arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
 }

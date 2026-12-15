@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Did, Json, HashId } from 'aox-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, installmentPlan, installmentDue, creditRest, type CreditQuoteTerms, type CreditSchedule, type InstallmentQuoteTerms, type SalePayment } from './profile.ts';
+import { PROFILE, installmentPlan, installmentDue, creditRest, type CreditQuoteTerms, type SellerQuoteTerms, type CreditSchedule, type InstallmentQuoteTerms, type SalePayment } from './profile.ts';
 
 /** Что агент помнит о кредите: банк, график, что оплачено, платить ли самому (согласие человека). */
 export interface Credit { bank: Did; url: string; chain: { did: Did; url: string }; currency: string; start: number; schedule: CreditSchedule; paid: number[]; autopay: boolean; done: boolean }
@@ -27,13 +27,17 @@ export const onCreditProblem = (fn: (p: CreditProblem) => void) => { listeners.p
  */
 export function startCredit(agent: Agent, id: HashId, o: { autopay: boolean }): Credit {
   const a = agent.deals.agreement(id);
-  const bank = a?.offer.roles.creditor;
-  if (!a || !bank) throw new Error('это не покупка в кредит');
+  if (!a) throw new Error('нет такой покупки');
+  // кредитор — банк покупателя (ADR 0081) или сам продавец по рассрочке (ADR 0085)
+  const st = a.offer.quotes.find(q => q.issuer === a.offer.roles.seller)?.terms as unknown as SellerQuoteTerms | undefined;
+  const bank = a.offer.roles.creditor ?? (st?.installments ? a.offer.roles.seller : undefined);
+  if (!bank) throw new Error('это не покупка в кредит или рассрочку');
   const reg = (agent.party?.deal(id)?.facts ?? []).find(f => f.event === 'registered' && f.role === 'registry');
   if (!reg) throw new Error('переход ещё не записан — кредит не начался');
-  const ct = a.offer.quotes.find(q => q.issuer === bank)!.terms as unknown as CreditQuoteTerms;
+  const ct = (a.offer.roles.creditor ? a.offer.quotes.find(q => q.issuer === bank)!.terms : st!.installments) as unknown as Pick<CreditQuoteTerms, 'amount' | 'schedule'>;
   const p = (a.offer.terms as Record<string, Json>).payment as unknown as SalePayment;
-  const url = String((a.offer.terms as Record<string, Json>).creditor_url);
+  const t = a.offer.terms as Record<string, Json>;
+  const url = String(a.offer.roles.creditor ? t.creditor_url : t.seller_url);
   const c: Credit = { bank, url, chain: { did: p.chain, url: p.chain_url }, currency: ct.amount.currency, start: Date.parse(reg.at), schedule: ct.schedule, paid: [], autopay: o.autopay, done: false };
   save(agent, { ...credits(agent), [id]: c });
   arm(agent, id);
