@@ -16,7 +16,7 @@ export function agentAuctioneer(agent: Agent, opts: AuctionOptions): Auctioneer 
     deposit: (id, role, currency, lines) => agent.party!.deposit(id, role, currency, lines as never),
     deals: () => agent.provided().deals(), view: id => agent.party?.deal(id) as never,
   }, opts);
-  agent.party.on(e => { if (a.isDeal(e.escrow)) void a.escrow(e as unknown as AuctionDealEvent); });
+  agent.onDeals(e => { if (a.isDeal(e.escrow)) void a.escrow(e as unknown as AuctionDealEvent); }, { replay: true });
   void a.resume().catch(err => opts.log?.(`торги: восстановление: ${(err as Error).message}`));   // после перезапуска агента
   return a;
 }
@@ -35,8 +35,8 @@ function bidder(agent: Agent): Bidder {
   if (!agent.party) throw new Error('агент не подключён к сети AOX');
   const party = agent.party;
   b = new Bidder({ get did() { return agent.did; }, dir: agent.dir, keys: agent.keys, get client() { return agent.deals; },
-    dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never, bind: (ref, id) => party.bind(ref, id), on: fn => party.on(fn as never),
-    facts: id => party.deal(id)?.facts as never });
+    dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never, bind: (ref, id) => agent.party!.bind(ref, id), on: fn => agent.onDeals(fn as never, { replay: true }),
+    facts: id => agent.party?.deal(id)?.facts as never });
   b.onOutcome(o => { for (const fn of listeners) fn(o); });
   bidders.set(agent, b);
   return b;

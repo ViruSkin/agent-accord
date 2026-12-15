@@ -112,10 +112,11 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
   // ход торга с каждым покупателем: прежняя цена и сколько встречных уже было
   const talks = new Map<string, { price: number; round: number }>();
   let watching = false;
+  // события продаж — с первого дня и после каждого переподключения, со снимком пропущенного
   const watch = () => {
-    if (watching || !agent.party) return;
+    if (watching) return;
     watching = true;
-    agent.party.on(async e => {
+    agent.onDeals(async e => {
       // торги: победитель заблокировал цену за вычетом задатка — выкуп начат; продажа состоялась — задаток зачтён;
       // сорвалась (деньги покупателю назад) — задаток тоже назад
       if (e.line?.payout === SALE_PAYOUT.seller && (e.kind === 'line' || e.kind === 'released' || e.kind === 'refundable')) {
@@ -133,13 +134,14 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       const d = mySales(agent).find(x => x.id === e.escrow);
       if (!d || !d.agreement.offer.roles.arbiter) return;
       const offer = d.agreement.offer, p = (offer.terms as { payment: SalePayment }).payment;
-      if (agent.party!.myLines(e.escrow).some(l => l.payout === SALE_PAYOUT.arbiter)) return;
+      if ((agent.party?.deal(e.escrow)?.lines ?? []).some(l => l?.payout === SALE_PAYOUT.arbiter && l.funder === 'seller')) return;   // уже внесли (и повтор)
       const aq = offer.quotes.find(q => q.issuer === offer.roles.arbiter)!;
       const r = await agent.party!.deposit(e.escrow, 'seller', p.currency!, [{ payout: SALE_PAYOUT.arbiter, cap: feeOf(aq), to: p.pay_to!.arbiter as never }]).catch(err => ({ ok: false, error: (err as Error).message }));
       if (!r.ok) console.error(`плата арбитру по ${e.escrow} не внесена: ${r.error}`);
       o.onDispute?.({ id: e.escrow as HashId, reason: String(f.data?.reason ?? '') });
-    });
+    }, { replay: true });
   };
+  watch();
   return {
     async quote(env) {
       const auc = boardAuctioneer(agent, o.chains);

@@ -281,8 +281,24 @@ export class Agent {
     if (this.party) return this.party;
     const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain });
     this.party = p;
-    p.on(e => { if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure); });
+    p.on(e => {
+      if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
+      for (const fn of this.dealListeners.keys()) { try { fn(e); } catch { /* */ } }
+    });
+    // сделки, принятые без связи с сетью, — ключи наших ролей; пропущенное — тем, кто переносит повтор
+    this.provided().bindAll();
+    for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(fn);
     return p;
+  }
+  private dealListeners = new Map<DealListener, { replay: boolean }>();
+  /**
+   * События своих сделок в сети — переживают переподключение. replay — сразу и при каждом подключении получить снимок
+   * открытых сделок (что произошло, пока агента не было на связи); обработчик должен переносить повтор.
+   */
+  onDeals(fn: DealListener, o: { replay?: boolean } = {}): () => void {
+    this.dealListeners.set(fn, { replay: !!o.replay });
+    if (o.replay) this.party?.replay(fn);
+    return () => { this.dealListeners.delete(fn); };
   }
   /** Закрытый адрес для выплат и возвратов. */
   payTo(): ShieldedAddress { if (!this.party) throw new Error('агент не подключён к сети AOX'); return this.party.address; }
@@ -710,3 +726,6 @@ export class Agent {
 }
 
 export type { SchemaBody };
+
+/** Обработчик событий своих сделок в сети. */
+export type DealListener = Parameters<Party['on']>[0];

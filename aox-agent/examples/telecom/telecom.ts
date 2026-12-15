@@ -259,7 +259,7 @@ const factWatch = new Set<string>();
 function watchFacts(agent: Agent) {
   if (factWatch.has(agent.did)) return;
   factWatch.add(agent.did);
-  agent.party!.on((e: DealEvent) => {
+  agent.onDeals((e: DealEvent) => {
     if (e.kind !== 'fact') return;
     const f = e.change.fact as unknown as { event: string; role: string; data: Record<string, Json> } | null;
     const id = e.escrow as HashId, c = contract(agent, id);
