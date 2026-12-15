@@ -914,7 +914,8 @@ export class Machine {
     const from = e!.lines.length;
     e!.lines.push(...lines);
     e!.deposits.push({ role: b.role as string, amount: min, at: this.time });
-    this.changeP(e!, { kind: 'deposit', role: b.role as string, lines: this.linesView(e!, from) });
+    // доказанная нижняя граница суммы залога видна сторонам: по ней сверяют условие deposited до действия (ADR 0083)
+    this.changeP(e!, { kind: 'deposit', role: b.role as string, min, lines: this.linesView(e!, from) });
     this.evaluateP(e!);
   }
 
