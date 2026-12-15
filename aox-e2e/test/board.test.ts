@@ -257,3 +257,28 @@ describe('доска объявлений: торги (ADR 0084)', () => {
     for (const p of [ira, kim, lev]) stopBidTimers(p!.gw.agent);
   });
 });
+
+describe('доска: продавец не на связи', () => {
+  test('покупатель открыл спор, пока агент продавца был не на связи: после подключения — плата арбитру внесена сама, один раз', async () => {
+    const seller = await w.person('Тимур', 'D-3400', 100_000), buyer = await w.person('Вика', 'D-3500', 500_000);
+    const l = await post(seller, 'Кофемашина рожковая');
+    const peer = { did: seller.gw.agent.did, url: seller.url };
+    const deal = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code, 'safe'), { chain: w.chain });
+    await meet(seller.gw.agent, deal.id as HashId, x => buyer.gw.agent.answerMeeting(x, q => q.escrow === deal.id));
+    const s1 = w.bal(seller.gw.agent.party);
+    seller.gw.agent.disconnectChain();
+    await disputeSale(buyer.gw.agent, deal.id, 'Не держит давление');
+    await buyer.gw.agent.party!.idle();
+    const fee = deal.arbiter_fee!;
+    const own = (p: NonNullable<Agent['party']>) => (p.deal(deal.id)?.lines ?? []).filter(x => x?.funder === 'seller');
+    const party = await seller.gw.agent.connectChain(w.chain);
+    await new Promise<void>(r => { const check = () => { if (own(party).length) r(); }; party.on(check); check(); });
+    expect(own(party)).toHaveLength(1);
+    await party.wallet.waitUntil(() => w.bal(party) === s1 - fee);
+    seller.gw.agent.disconnectChain();
+    const again = await seller.gw.agent.connectChain(w.chain);
+    await Bun.sleep(1_000); await again.idle();
+    expect(own(again)).toHaveLength(1);
+    expect(w.bal(again)).toBe(s1 - fee);
+  });
+});
