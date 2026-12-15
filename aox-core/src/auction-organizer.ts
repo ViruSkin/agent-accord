@@ -2,7 +2,7 @@
 // сделку участника (задаток и отпечаток ставки, до закрытия), раскрытия из фактов сети, итог — разовым триггером, когда
 // у всех участников истёк срок раскрытия. Что продают и как, решает сфера: она подключает торги к своему поведению.
 // Хозяин (узел организации или агент человека) даёт только ключи, папку, свои сделки и факты в сети.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AoxError } from './http.ts';
 import { canonicalBytes, type Json, type HashId } from './canonical.ts';
@@ -29,7 +29,13 @@ export interface AuctionHost {
   fact(id: string, event: string, data: Record<string, Json>, role: string): Promise<{ ok: boolean; error?: string | null }>;
   /** Залог в сделке (гарантия платы арбитру при споре). */
   deposit(id: string, role: string, currency: string, lines: { payout: number; cap: number; to: Json }[]): Promise<{ ok: boolean; error?: string | null }>;
+  /** Все наши сделки (после перезапуска — найти ставки лота). */
+  deals(): StoredDeal[];
+  /** Сделка в сети, как её видит наша сторона (снимок при подключении): строки и факты. */
+  view(id: string): DealSnapshot | undefined;
 }
+/** Снимок сделки в сети: строки (с открытием, если мы получатель или внесли) и факты. */
+export interface DealSnapshot { lines: (AuctionDealEvent['line'] | undefined)[]; facts: Record<string, unknown>[] }
 
 export interface AuctionOptions {
   chains: Did[];
@@ -45,7 +51,7 @@ export interface LotQuoteTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did
 export interface BidTerms { lot: string; commit: string; reveal_ms: number; payment: { chain: Did; currency: string; plan: Json; keys: Record<string, Did>; pay_to: Record<string, Json> } }
 interface Bid { commit: string; reveal_ms: number; funded_at?: number; amount?: number; salt?: string }
 /** offer — кому лот предложен сейчас, если победитель не выкупил (резерв по порядку итога, rank — место в порядке). */
-interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; settled?: boolean; bought?: boolean; credited?: boolean; offer?: { deal: string; rank: number; price: number } }
+interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; settled?: boolean; bought?: boolean; credited?: boolean; offer?: { deal: string; rank: number; price: number }; disputes?: string[] }
 
 const same = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
@@ -60,6 +66,24 @@ export class Auctioneer {
   /** Итог торгов подписан и разослан фактами won / lost. */
   onResult(fn: (r: AuctionResult) => void) { this.resultFns.push(fn); }
   stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); }
+  /**
+   * После перезапуска: события, пропущенные, пока нас не было, — из снимка сделок в сети (задатки, раскрытия, споры), и
+   * снова разовые триггеры итога и срока выкупа. Повтор события ничего не меняет.
+   */
+  async resume() {
+    for (const f of readdirSync(this.dir).filter(x => x.endsWith('.json'))) {
+      const s = JSON.parse(readFileSync(join(this.dir, f), 'utf8')) as LotState, lot = s.lot.lot;
+      if (s.credited) continue;
+      for (const d of this.host.deals()) {
+        if (d.agreement.offer.profile !== AUCTION_PROFILE || (d.agreement.offer.terms as unknown as BidTerms)?.lot !== lot) continue;
+        const v = this.host.view(d.id);
+        if (!v) continue;
+        for (const line of v.lines) if (line) await this.escrow({ escrow: d.id, kind: 'line', change: {}, line });
+        for (const fact of v.facts) await this.escrow({ escrow: d.id, kind: 'fact', change: { fact: fact as Json } });
+      }
+      if (this.state(lot)!.result) this.armLapse(lot); else this.arm(lot);
+    }
+  }
 
   /** Открыть лот. */
   open(lot: AuctionLot) {
@@ -176,7 +200,7 @@ export class Auctioneer {
     if (e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.host.payTo().owner) {
       if (e.line.opening.cap !== s.lot.deposit) { this.opts.log?.(`торги ${t.lot}: задаток ${e.escrow} не тот — ставка не принята`); return; }
       const funded_at = this.host.fundedAt(e.escrow) ?? Date.now();
-      this.save({ ...s, bids: { ...s.bids, [e.escrow]: { commit: t.commit, reveal_ms: t.reveal_ms, funded_at } } });
+      this.save({ ...s, bids: { ...s.bids, [e.escrow]: { ...s.bids[e.escrow], commit: t.commit, reveal_ms: t.reveal_ms, funded_at } } });
       this.arm(t.lot);
       return;
     }
@@ -186,7 +210,8 @@ export class Auctioneer {
       this.save({ ...s, bids: { ...s.bids, [e.escrow]: { ...s.bids[e.escrow]!, amount, salt } } });
     }
     // участник оспорил итог — вносим гарантию платы арбитру (её удержат с проигравшего); объяснение — итог в сети
-    if (e.kind === 'fact' && f?.event === 'disputed' && f.role === 'bidder') {
+    if (e.kind === 'fact' && f?.event === 'disputed' && f.role === 'bidder' && !this.state(t.lot)!.disputes?.includes(e.escrow)) {
+      this.save({ ...this.state(t.lot)!, disputes: [...(this.state(t.lot)!.disputes ?? []), e.escrow] });
       const offer = d.agreement.offer, arb = offer.roles.arbiter!;
       const p = (offer.terms as unknown as { payment: { currency: string; pay_to: Record<string, Json> } }).payment;
       const r = await this.host.deposit(e.escrow, 'organizer', p.currency, [{ payout: BID_PAYOUT.arbiter, cap: arbiterQuoteFee(offer.quotes.find(q => q.issuer === arb)!), to: p.pay_to.arbiter! }]);

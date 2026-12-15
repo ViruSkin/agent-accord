@@ -15,7 +15,7 @@ import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, ruleOf, verif
 export interface LotTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: Json }
 export interface CheckedLot { organizer: Did; url: string; quote: Quote; terms: LotTerms }
 /** Что участник помнит о ставке: сумма и соль — только у него до раскрытия. */
-export interface MyBid { lot: string; organizer: Did; amount: number; salt: string; commit: string; closes_at: string; reveal: boolean; revealed?: boolean; outcome?: 'won' | 'lost' | 'reserve'; result?: AuctionResult }
+export interface MyBid { lot: string; organizer: Did; amount: number; salt: string; commit: string; closes_at: string; reveal: boolean; revealed?: boolean; outcome?: 'won' | 'lost' | 'reserve'; result?: AuctionResult; marks?: string[] }
 /**
  * Исход ставки: итог проверен (подпись, раскрытия, правило, наша ставка) — или ошибки, с которыми идти к арбитру.
  * reserve — мы в резерве (место в порядке): задаток ждёт; won с price — лот предложен нам по нашей ставке.
@@ -32,6 +32,8 @@ export interface BidderHost {
   bind(ref: string, escrow: string): void;
   /** События наших сделок в сети. */
   on(fn: (e: { escrow: string; kind: string; change: Record<string, unknown> }) => void): () => unknown;
+  /** Факты нашей сделки в сети (снимок при подключении) — после перезапуска. */
+  facts(id: string): Record<string, unknown>[] | undefined;
 }
 
 export class Bidder {
@@ -100,15 +102,21 @@ export class Bidder {
       Math.max(0, Date.parse(b.closes_at) - Date.now() + 200)));
   }
   stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); }
-  /** После перезапуска: триггеры по нераскрытым ставкам. */
-  resume() { for (const id of Object.keys(this.bids())) this.arm(id); }
+  /** После перезапуска: триггеры по нераскрытым ставкам и отметки организатора, пришедшие, пока нас не было. */
+  resume() {
+    for (const id of Object.keys(this.bids())) {
+      for (const fact of this.host.facts(id) ?? []) this.event({ escrow: id, kind: 'fact', change: { fact } });
+      if (!this.bid(id)?.revealed && (this.host.facts(id) ?? []).some(f => f.event === 'reveal' && f.role === 'bidder')) this.save({ ...this.bids(), [id]: { ...this.bid(id)!, revealed: true } });
+      this.arm(id);
+    }
+  }
   private emit(o: BidOutcome) { for (const fn of this.fns) fn(o); }
 
   private event(e: { escrow: string; kind: string; change: Record<string, unknown> }) {
-    const f = e.change.fact as { event?: string; role?: string; data?: { result?: unknown; after?: unknown } } | undefined;
+    const f = e.change.fact as { event?: string; role?: string; sig?: string; data?: { result?: unknown; after?: unknown } } | undefined;
     if (e.kind !== 'fact' || f?.role !== 'organizer' || (f.event !== 'won' && f.event !== 'lost' && f.event !== 'reserve')) return;
     const b = this.bid(e.escrow);
-    if (!b) return;
+    if (!b || (f.sig && b.marks?.includes(f.sig))) return;              // уже разобрано (повтор после перезапуска)
     const deal = e.escrow as HashId, event = f.event;
     const v = verifyAuctionResult(f.data?.result, { organizer: b.organizer, lot: b.lot, mine: { deal, commit: b.commit, amount: b.revealed ? b.amount : null } });
     const word = { won: 'победа', reserve: 'резерв', lost: 'проигрыш' } as const;
@@ -123,7 +131,7 @@ export class Bidder {
       out = exp.event !== event ? { deal, ok: false, errors: [`организатор отметил «${event}», а по итогу — ${word[exp.event]}`] }
         : { deal, ok: true, won: event === 'won', price: v.result.price, result: v.result, ...(event === 'reserve' ? { reserve: exp.rank } : {}) };
     }
-    this.save({ ...this.bids(), [deal]: { ...b, outcome: event, ...(out.ok ? { result: out.result } : {}) } });
+    this.save({ ...this.bids(), [deal]: { ...b, outcome: event, ...(out.ok ? { result: out.result } : {}), ...(f.sig ? { marks: [...(b.marks ?? []), f.sig] } : {}) } });
     this.emit(out);
   }
   /**
