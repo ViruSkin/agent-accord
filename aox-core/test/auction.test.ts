@@ -1,6 +1,6 @@
 // Торги (ADR 0084): итог проверяется участником — подпись, раскрытия, правило победителя, своя ставка.
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, bidCommit, signAuctionResult, verifyAuctionResult, auctionWinner, type AuctionResult } from '../src/index.ts';
+import { generateKeyPair, bidCommit, signAuctionResult, verifyAuctionResult, auctionWinner, expectedMark, reserveOfferErrors, auctionFindings, type AuctionResult, type BidFact } from '../src/index.ts';
 
 const org = generateKeyPair(), lot = 'lot-1';
 const bid = (deal: string, amount: number, salt = 's' + deal) => ({ deal, commit: bidCommit({ lot, amount, salt }), amount, salt });
@@ -44,5 +44,20 @@ describe('торги: итог', () => {
     const { reverse: _r, max_price: _m, ...plain } = r;
     expect(verifyAuctionResult({ ...plain, winner: 'a', price: 700 }, { organizer: org.did, lot }).ok).toBe(false);
     expect(verifyAuctionResult({ ...r, reverse: undefined }, { organizer: org.did, lot }).ok).toBe(false);
+  });
+  test('резерв: следующие по порядку держатся; предложение — по порядку итога; арбитр видит нарушение отметок', () => {
+    const r = signAuctionResult(org, { lot, min_price: 1, reserve: 1, bids });   // b 900, a 800, c 700
+    expect(['b', 'a', 'c'].map(d => expectedMark(r, d).event)).toEqual(['won', 'reserve', 'lost']);
+    expect(verifyAuctionResult(r, { organizer: org.did, lot }).ok).toBe(true);
+    expect(reserveOfferErrors(r, 'a', ['b'])).toEqual([]);
+    expect(reserveOfferErrors(r, 'a', [])).toHaveLength(1);
+    expect(reserveOfferErrors(r, 'c', ['b', 'a'])).toHaveLength(1);        // c не в резерве
+    const reveal = (d: typeof bids[number]): BidFact => ({ event: 'reveal', role: 'bidder', data: { amount: d.amount, salt: d.salt } });
+    const mark = (event: string, data: Record<string, unknown> = {}): BidFact => ({ event, role: 'organizer', data: { result: r, ...data } });
+    const a = bids[0]!, c = bids[2]!;
+    expect(auctionFindings({ organizer: org.did, lot, deal: 'a', commit: a.commit, facts: [reveal(a), mark('reserve'), mark('won', { after: ['b'] })] })).toEqual([]);
+    expect(auctionFindings({ organizer: org.did, lot, deal: 'a', commit: a.commit, facts: [reveal(a), mark('reserve'), mark('won', { after: [] })] })).toHaveLength(1);
+    // держать задаток проигравшего «в резерве» — нарушение
+    expect(auctionFindings({ organizer: org.did, lot, deal: 'c', commit: c.commit, facts: [reveal(c), mark('reserve')] }).join()).toMatch(/отметил «reserve», а по его же итогу ставка проиграла/);
   });
 });

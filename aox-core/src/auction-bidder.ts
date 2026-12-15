@@ -10,14 +10,17 @@ import type { Did, KeyPair } from './identity.ts';
 import type { Json, HashId } from './canonical.ts';
 import type { Quote } from './quote.ts';
 import type { DealClient } from './deal-client.ts';
-import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, ruleOf, verifyAuctionResult, type AuctionLot, type AuctionResult } from './auction.ts';
+import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, ruleOf, verifyAuctionResult, expectedMark, reserveOfferErrors, type AuctionLot, type AuctionResult } from './auction.ts';
 
 export interface LotTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: Json }
 export interface CheckedLot { organizer: Did; url: string; quote: Quote; terms: LotTerms }
 /** Что участник помнит о ставке: сумма и соль — только у него до раскрытия. */
-export interface MyBid { lot: string; organizer: Did; amount: number; salt: string; commit: string; closes_at: string; reveal: boolean; revealed?: boolean; outcome?: 'won' | 'lost'; result?: AuctionResult }
-/** Исход ставки: итог проверен (подпись, раскрытия, правило, наша ставка) — или ошибки, с которыми идти к арбитру. */
-export type BidOutcome = { deal: HashId; ok: true; won: boolean; price: number | null; result: AuctionResult } | { deal: HashId; ok: false; errors: string[] };
+export interface MyBid { lot: string; organizer: Did; amount: number; salt: string; commit: string; closes_at: string; reveal: boolean; revealed?: boolean; outcome?: 'won' | 'lost' | 'reserve'; result?: AuctionResult }
+/**
+ * Исход ставки: итог проверен (подпись, раскрытия, правило, наша ставка) — или ошибки, с которыми идти к арбитру.
+ * reserve — мы в резерве (место в порядке): задаток ждёт; won с price — лот предложен нам по нашей ставке.
+ */
+export type BidOutcome = { deal: HashId; ok: true; won: boolean; price: number | null; result: AuctionResult; reserve?: number } | { deal: HashId; ok: false; errors: string[] };
 
 /** Хозяин участника: агент или узел. */
 export interface BidderHost {
@@ -67,7 +70,7 @@ export class Bidder {
     const ref = `bid:${c.quote.id}`;
     const res = await this.host.client.propose({ profile: AUCTION_PROFILE, roles: { bidder: this.host.did, organizer: c.organizer, arbiter: arb },
       terms: { lot: lot.lot, commit, reveal_ms, arbiter_url: aUrl, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: lot.currency,
-        plan: bidPlan({ reveal_ms, pay_ms: lot.pay_ms }), keys: { bidder: this.host.dealKey(ref), organizer: c.terms.deal_key, arbiter: at.deal_key },
+        plan: bidPlan({ reveal_ms, pay_ms: lot.pay_ms, ...(lot.reserve ? { reserve: lot.reserve } : {}) }), keys: { bidder: this.host.dealKey(ref), organizer: c.terms.deal_key, arbiter: at.deal_key },
         pay_to: { bidder: this.host.payTo(), organizer: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json,
       quotes: [c.quote, aq], urls: { [c.organizer]: c.url, [arb]: aUrl } });
     if (!res.ok) throw new Error(`ставка не принята: ${res.refusals.map(x => x.reason).join('; ')}`);
@@ -102,16 +105,25 @@ export class Bidder {
   private emit(o: BidOutcome) { for (const fn of this.fns) fn(o); }
 
   private event(e: { escrow: string; kind: string; change: Record<string, unknown> }) {
-    const f = e.change.fact as { event?: string; role?: string; data?: { result?: unknown } } | undefined;
-    if (e.kind !== 'fact' || f?.role !== 'organizer' || (f.event !== 'won' && f.event !== 'lost')) return;
+    const f = e.change.fact as { event?: string; role?: string; data?: { result?: unknown; after?: unknown } } | undefined;
+    if (e.kind !== 'fact' || f?.role !== 'organizer' || (f.event !== 'won' && f.event !== 'lost' && f.event !== 'reserve')) return;
     const b = this.bid(e.escrow);
     if (!b) return;
-    const v = verifyAuctionResult(f.data?.result, { organizer: b.organizer, lot: b.lot, mine: { deal: e.escrow, commit: b.commit, amount: b.revealed ? b.amount : null } });
-    const won = v.ok && v.result.winner === e.escrow;
-    const out: BidOutcome = !v.ok ? { deal: e.escrow as HashId, ok: false, errors: v.errors }
-      : won !== (f.event === 'won') ? { deal: e.escrow as HashId, ok: false, errors: [`организатор отметил «${f.event}», а по итогу — ${won ? 'победа' : 'проигрыш'}`] }
-      : { deal: e.escrow as HashId, ok: true, won, price: v.result.price, result: v.result };
-    this.save({ ...this.bids(), [e.escrow]: { ...b, outcome: f.event, ...(out.ok ? { result: out.result } : {}) } });
+    const deal = e.escrow as HashId, event = f.event;
+    const v = verifyAuctionResult(f.data?.result, { organizer: b.organizer, lot: b.lot, mine: { deal, commit: b.commit, amount: b.revealed ? b.amount : null } });
+    const word = { won: 'победа', reserve: 'резерв', lost: 'проигрыш' } as const;
+    let out: BidOutcome;
+    if (!v.ok) out = { deal, ok: false, errors: v.errors };
+    else if (b.outcome === 'reserve') {
+      // мы были в резерве: теперь лот предложен нам (по порядку итога) или резерв отпущен
+      const errs = v.result.sig !== b.result?.sig ? ['итог не тот, что при резерве'] : event === 'won' ? reserveOfferErrors(v.result, deal, f.data?.after) : event === 'lost' ? [] : ['резерв отмечен дважды'];
+      out = errs.length ? { deal, ok: false, errors: errs } : { deal, ok: true, won: event === 'won', price: event === 'won' ? b.amount : null, result: v.result };
+    } else {
+      const exp = expectedMark(v.result, deal);
+      out = exp.event !== event ? { deal, ok: false, errors: [`организатор отметил «${event}», а по итогу — ${word[exp.event]}`] }
+        : { deal, ok: true, won: event === 'won', price: v.result.price, result: v.result, ...(event === 'reserve' ? { reserve: exp.rank } : {}) };
+    }
+    this.save({ ...this.bids(), [deal]: { ...b, outcome: event, ...(out.ok ? { result: out.result } : {}) } });
     this.emit(out);
   }
   /**

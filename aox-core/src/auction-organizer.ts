@@ -13,7 +13,7 @@ import type { Offer } from './agreement.ts';
 import type { Quote } from './quote.ts';
 import type { StoredDeal } from './provider.ts';
 import { arbiterQuoteFee } from './arbitration.ts';
-import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, signAuctionResult, ruleOf, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
+import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, signAuctionResult, ruleOf, auctionOrder, expectedMark, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
 
 /** Событие сделки в сети — то, что нужно организатору. */
 export interface AuctionDealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: { payout: number; opening?: { cap: number; recipient: { owner: string } } | null } }
@@ -44,7 +44,8 @@ export interface LotQuoteTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did
 /** Сделка участника: лот, отпечаток ставки, срок раскрытия от блокировки, оплата (план bidPlan). */
 export interface BidTerms { lot: string; commit: string; reveal_ms: number; payment: { chain: Did; currency: string; plan: Json; keys: Record<string, Did>; pay_to: Record<string, Json> } }
 interface Bid { commit: string; reveal_ms: number; funded_at?: number; amount?: number; salt?: string }
-interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; settled?: boolean; bought?: boolean; credited?: boolean }
+/** offer — кому лот предложен сейчас, если победитель не выкупил (резерв по порядку итога, rank — место в порядке). */
+interface LotState { lot: AuctionLot; bids: Record<string, Bid>; result?: AuctionResult; settled?: boolean; bought?: boolean; credited?: boolean; offer?: { deal: string; rank: number; price: number } }
 
 const same = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
@@ -65,14 +66,16 @@ export class Auctioneer {
     if (this.state(lot.lot)) throw new Error('такой лот уже есть');
     if (!(Date.parse(lot.closes_at) > Date.now()) || lot.min_price <= 0 || lot.deposit <= 0 || lot.reveal_ms <= 0 || lot.pay_ms <= 0) throw new Error('лот: закрытие в будущем, суммы и сроки больше нуля');
     if (lot.reverse ? !(Number.isSafeInteger(lot.max_price) && lot.max_price! >= lot.min_price) : lot.max_price !== undefined) throw new Error('лот: max_price — только у обратных торгов и не ниже min_price');
+    if (lot.reserve !== undefined && !(Number.isSafeInteger(lot.reserve) && lot.reserve > 0)) throw new Error('лот: reserve — целое больше нуля');
     this.save({ lot, bids: {} });
   }
-  /** Сделка участника, которая выиграла (после итога). */
+  /** Сделка участника, которому продают (после итога): победитель или резерв, которому лот предложен после срыва выкупа. */
   winner(lot: string): { deal: HashId; bidder: Did; price: number } | null {
-    const r = this.state(lot)?.result;
-    if (!r?.winner || r.price === null) return null;
-    const d = this.host.deal(r.winner as HashId);
-    return d ? { deal: r.winner as HashId, bidder: d.agreement.offer.roles.bidder!, price: r.price } : null;
+    const s = this.state(lot), r = s?.result;
+    const cur = s?.offer ?? (r?.winner && r.price !== null ? { deal: r.winner, price: r.price } : null);
+    if (!cur) return null;
+    const d = this.host.deal(cur.deal as HashId);
+    return d ? { deal: cur.deal as HashId, bidder: d.agreement.offer.roles.bidder!, price: cur.price } : null;
   }
   /** Сколько победитель платит при выкупе: цена за вычетом задатка — задаток зачитывается (ADR 0084). */
   due(lot: string): { price: number; credit: number } | null {
@@ -85,6 +88,51 @@ export class Auctioneer {
     const f = await this.host.fact(w.deal, event, {}, 'organizer');
     if (f.ok) this.save({ ...this.state(lot)!, [event]: true });
     this.opts.log?.(`торги ${lot}: ${event} ${f.ok ? 'отмечен' : `не отмечен: ${f.error}`}`);
+    if (f.ok && event === 'credited') await this.release(lot);
+  }
+  /** Ставки резерва по порядку итога после текущего покупателя. */
+  private reserves(s: LotState): AuctionBid[] {
+    if (!s.result?.reserve) return [];
+    return auctionOrder(s.result.bids, ruleOf(s.result)).slice((s.offer?.rank ?? 0) + 1, s.result.reserve + 1);
+  }
+  /** Выкуп состоялся — резерв больше не нужен: задаток назад сразу, а не к последнему сроку. */
+  private async release(lot: string) {
+    const s = this.state(lot)!;
+    for (const b of this.reserves(s)) {
+      const f = await this.host.fact(b.deal as HashId, 'lost', { result: s.result as unknown as Json }, 'organizer');
+      if (!f.ok) this.opts.log?.(`торги ${lot}: резерв ${b.deal} не отпущен: ${f.error}`);
+    }
+  }
+  /**
+   * Предложить лот следующему в резерве: выкуп сорвался (срок вышел или settled). Факт won в его сделке — с итогом и
+   * списком тех, кто перед ним (агент сверит порядок). Цена — его ставка, задаток зачитывается так же. Резерва нет — null.
+   */
+  async next(lot: string): Promise<HashId | null> {
+    const s = this.state(lot);
+    if (!s?.result || s.credited || (s.bought && !s.settled)) return null;
+    const rank = (s.offer?.rank ?? 0) + 1, order = auctionOrder(s.result.bids, ruleOf(s.result)), b = order[rank];
+    if (!b || rank > (s.result.reserve ?? 0)) { this.opts.log?.(`торги ${lot}: выкуп сорвался, резерва больше нет`); return null; }
+    const f = await this.host.fact(b.deal as HashId, 'won', { result: s.result as unknown as Json, after: order.slice(0, rank).map(x => x.deal) }, 'organizer');
+    if (!f.ok) { this.opts.log?.(`торги ${lot}: предложение резерву ${b.deal}: ${f.error}`); return null; }
+    this.save({ ...this.state(lot)!, offer: { deal: b.deal, rank, price: b.amount! }, bought: false, settled: false });
+    this.opts.log?.(`торги ${lot}: выкуп сорвался, лот предложен резерву №${rank} по ${b.amount}`);
+    this.armLapse(lot);
+    return b.deal as HashId;
+  }
+  /** Разовый триггер на срок выкупа текущего покупателя: не начал выкуп — лот следующему в резерве. */
+  private armLapse(lot: string) {
+    const s = this.state(lot);
+    if (!s?.result?.reserve) return;
+    const cur = s.offer ?? (s.result.winner ? { deal: s.result.winner, rank: 0 } : null), b = cur && s.bids[cur.deal];
+    if (!cur || !b) return;
+    const end = (this.host.fundedAt(cur.deal) ?? b.funded_at ?? Date.now()) + b.reveal_ms + (cur.rank + 1) * s.lot.pay_ms;
+    const key = `lapse:${lot}`;
+    clearTimeout(this.timers.get(key));
+    this.timers.set(key, setTimeout(() => {
+      this.timers.delete(key);
+      const n = this.state(lot);
+      if (n && !n.bought && !n.credited && !n.settled && (n.offer?.deal ?? n.result?.winner) === cur.deal) void this.next(lot).catch(err => this.opts.log?.(`торги ${lot}: ${(err as Error).message}`));
+    }, Math.max(0, end - Date.now() + 500)));
   }
   /** Победитель заблокировал цену за вычетом задатка: задаток ждёт исхода выкупа, а не срока. */
   bought(lot: string) { return this.mark(lot, 'bought'); }
@@ -115,7 +163,7 @@ export class Auctioneer {
     // срок раскрытия от блокировки — закрытие плюс окно раскрытия (с допуском на часы)
     if (Math.abs(t.reveal_ms - (left + s.lot.reveal_ms)) > (this.opts.tolerance_ms ?? 5_000)) throw new AoxError('forbidden', 'срок раскрытия не сходится с закрытием торгов');
     const p = t.payment;
-    if (!p || !this.opts.chains.includes(p.chain) || p.currency !== s.lot.currency || !same(p.plan, bidPlan({ reveal_ms: t.reveal_ms, pay_ms: s.lot.pay_ms }))) throw new AoxError('forbidden', `план — по профилю ${AUCTION_PROFILE}`);
+    if (!p || !this.opts.chains.includes(p.chain) || p.currency !== s.lot.currency || !same(p.plan, bidPlan({ reveal_ms: t.reveal_ms, pay_ms: s.lot.pay_ms, ...(s.lot.reserve ? { reserve: s.lot.reserve } : {}) }))) throw new AoxError('forbidden', `план — по профилю ${AUCTION_PROFILE}`);
     if (p.keys?.organizer !== lq.deal_key || !same(p.pay_to?.organizer, lq.pay_to)) throw new AoxError('forbidden', 'ключ и адрес организатора — из котировки');
     if (Object.values(s.bids).some(b => b.commit === t.commit)) throw new AoxError('conflict', 'такая ставка уже есть');
   }
@@ -159,14 +207,15 @@ export class Auctioneer {
     const s = this.state(lot);
     if (!s || s.result) return;
     const bids: AuctionBid[] = Object.entries(s.bids).map(([deal, b]) => ({ deal, commit: b.commit, amount: b.amount ?? null, salt: b.salt ?? null }));
-    const result = signAuctionResult(this.host.keys, { lot, ...ruleOf(s.lot), bids });
+    const result = signAuctionResult(this.host.keys, { lot, ...ruleOf(s.lot), ...(s.lot.reserve ? { reserve: s.lot.reserve } : {}), bids });
     this.save({ ...s, result });
     for (const b of result.bids) {
       if (b.amount === null) continue;                                    // не раскрыл — задаток уже наш по сроку
-      const f = await this.host.fact(b.deal as HashId, b.deal === result.winner ? 'won' : 'lost', { result: result as unknown as Json }, 'organizer');
+      const f = await this.host.fact(b.deal as HashId, expectedMark(result, b.deal).event, { result: result as unknown as Json }, 'organizer');
       if (!f.ok) this.opts.log?.(`торги ${lot}: факт итога в ${b.deal}: ${f.error}`);
     }
     this.opts.log?.(`торги ${lot}: ставок ${bids.length}, победитель ${result.winner ?? 'нет'}, цена ${result.price ?? '—'}`);
+    this.armLapse(lot);
     for (const fn of [...this.resultFns]) fn(result);
   }
 }
