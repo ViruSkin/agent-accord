@@ -1,0 +1,131 @@
+// Переход права у агента покупателя (профиль property/v0, ADR 0078): котировка продавца с документом о собственности,
+// свежая выписка из реестра (в его котировке) — владелец тот же, документ действующий, обременений нет; полная цена —
+// цена, пошлина и сбор; арбитр жребием. Покупка — всё в эскроу, деньги уходят по факту реестра. Передача вещи —
+// встреча только под акт на этот объект (ADR 0076). Новый документ о собственности агент забирает сам.
+import { arbiterQuoteFee, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
+  type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink, type HeldDocument } from 'aox-core';
+import type { Agent, Hit } from '../../src/agent.ts';
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, propertyPlan, timingOf, timingOk, checkTitle, drawArbiter, actHash,
+  type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms } from './profile.ts';
+
+export interface ChainRef { did: Did; url: string; chain: string }
+export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export interface CheckedSale {
+  seller: Did; url: string; quote: Quote; terms: SellerQuoteTerms;
+  registry: { did: Did; url: string; quote: Quote; terms: RegistryQuoteTerms };
+  /** Полная цена: цена продавцу, пошлина, сбор реестра. */
+  total: Money;
+  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+}
+
+/**
+ * Котировка по объявлению (property.listing): документ о собственности продавца подписан реестром; выписка реестра
+ * свежая — владелец тот же ключ, документ тот же (не отозван и не заменён), обременений нет; цена — как в объявлении.
+ */
+export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: ArbiterChoice }): Promise<CheckedSale> {
+  if (!hit.url) throw new Error('у продавца неизвестен адрес');
+  const card = hit.record.body as unknown as { property: string; price: Money };
+  const quote = await agent.deals.requestQuote(hit.author, hit.url, { property: card.property });
+  const t = quote.terms as unknown as SellerQuoteTerms;
+  if (t.property !== card.property) throw new Error('котировка — не на этот объект');
+  if (t.price.amount !== card.price.amount || t.price.currency !== card.price.currency) throw new Error('цена не как в объявлении');
+  const view = (await agent.trust()).view;
+  const sv = verifyCredentialBundle(t.credential, hit.author, view);
+  if (!sv.ok) throw new Error(`паспорт продавца: ${sv.errors.join('; ')}`);
+  const title = checkTitle(t.title, { seller: hit.author, property: t.property, view });
+  if (!title.ok) throw new Error(`документ о собственности: ${title.errors.join('; ')}`);
+  if (title.registry !== t.registry.did) throw new Error('регистрировать предлагают не в том реестре, что выдал документ');
+  // выписка — у реестра напрямую, сейчас
+  const rq = await agent.deals.requestQuote(t.registry.did, t.registry.url, { property: t.property, price: t.price } as unknown as Json);
+  const rt = rq.terms as unknown as RegistryQuoteTerms;
+  const rv = verifyCredentialBundle(rt.credential, t.registry.did, view);
+  if (!rv.ok || rv.claims[REGISTRY_CLAIM] !== true) throw new Error('реестр — не реестр прав');
+  const st = rt.statement;
+  if (st.property !== t.property) throw new Error('выписка — на другой объект');
+  if (st.owner !== hit.author) throw new Error('по реестру владелец — не продавец');
+  if (st.title !== title.digest) throw new Error('документ продавца уже не действует: в реестре другой');
+  if (st.encumbrances.length) throw new Error(`обременение: ${st.encumbrances.map(e => `${e.kind} — ${e.note}`).join('; ')}`);
+  if (rt.price.amount !== t.price.amount || rt.fee.currency !== t.price.currency || rt.duty.currency !== t.price.currency) throw new Error('пошлина посчитана не с той цены');
+  const timing = timingOf(t, rt);
+  if (!timingOk(timing)) throw new Error('срок передачи должен быть позже срока регистрации');
+  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
+  const arbiter_quotes: Quote[] = [];
+  for (const d of commonArbiters(t.arbiters, mine)) {
+    const a = o.arbiters.trusted.find(x => x.did === d)!;
+    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, t.price)); } catch { /* недоступен */ }
+  }
+  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
+  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
+  if (!pick) throw new Error('нет общего арбитра с подходящей платой — без арбитра сделки нет');
+  return { seller: hit.author, url: hit.url, quote, terms: t, registry: { did: t.registry.did, url: t.registry.url, quote: rq, terms: rt },
+    total: { amount: t.price.amount + rt.duty.amount + rt.fee.amount, currency: t.price.currency },
+    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
+    arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+}
+
+/** Купить: поля паспорта для записи — запечатаны для реестра; цена, пошлина и сбор — в эскроу до регистрации. */
+export async function buyProperty(agent: Agent, c: CheckedSale, o: { chain: ChainRef }): Promise<HashId> {
+  await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
+  const cred = agent.credentialState();
+  if (!cred?.credential || !cred.disclosures) throw new Error('у покупателя нет паспорта');
+  const ref = `property:${c.quote.id}`;
+  const at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: SellerQuoteTerms['pay_to'] };
+  const rt = c.registry.terms;
+  const terms = {
+    property: c.terms.property, seller_url: c.url, registry_url: c.registry.url,
+    buyer_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, rt.requires.fields) } as unknown as Json, [c.registry.did]),
+    arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: propertyPlan(timingOf(c.terms, rt)),
+      keys: { buyer: agent.dealKey(ref), seller: c.terms.deal_key, registry: rt.deal_key, arbiter: at.deal_key },
+      pay_to: { buyer: agent.payTo(), seller: c.terms.pay_to, registry: rt.pay_to, arbiter: at.pay_to } },
+  } as unknown as Json;
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: c.seller, registry: c.registry.did, arbiter: c.arbiter.did }, terms,
+    quotes: [c.quote, c.registry.quote, c.arbiter.quote], urls: { [c.seller]: c.url, [c.registry.did]: c.registry.url, [c.arbiter.did]: c.arbiter.url } });
+  if (!res.ok) throw new Error(`сделка не собралась: ${res.refusals.map(x => x.reason).join('; ')}`);
+  agent.party!.bind(ref, res.id);
+  const f = await agent.deals.fund(res.id, [{ cap: c.terms.price.amount, to: c.terms.pay_to }, { cap: rt.fee.amount, to: rt.pay_to }, { cap: rt.duty.amount, to: rt.pay_to }]);
+  if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
+  return res.id;
+}
+
+const sale = (agent: Agent, id: HashId) => {
+  const a = agent.deals.agreement(id);
+  if (!a) throw new Error('нет такой сделки');
+  const t = a.offer.terms as Record<string, Json>;
+  return { offer: a.offer, property: String(t.property), registry: a.offer.roles.registry!, registryUrl: String(t.registry_url) };
+};
+
+/** Передача: устройство покупателя подтверждает встречу только под акт на этот объект. null — отказ. */
+export async function signHandover(agent: Agent, id: HashId, act: Act, link: ProximityLink): Promise<MeetingToken | null> {
+  if (act.property !== sale(agent, id).property) throw new Error(`в акте объект «${act.property}», а покупаем другой`);
+  const h = actHash(act);
+  return agent.answerMeeting(link, q => q.escrow === id && q.peerRole === 'seller' && q.about === h);
+}
+
+/** Отпечаток нового документа из факта реестра (null — ещё не записано). */
+export const registeredDigest = (agent: Agent, id: HashId): string | null =>
+  ((agent.party?.deal(id)?.facts ?? []).find(x => x.event === 'registered' && x.role === 'registry')?.data as { about?: string } | undefined)?.about ?? null;
+
+/** Забрать новый документ о собственности: он должен совпасть с отпечатком в сети. */
+export async function collectTitle(agent: Agent, id: HashId): Promise<HeldDocument> {
+  const digest = registeredDigest(agent, id);
+  if (!digest) throw new Error('переход ещё не записан');
+  const s = sale(agent, id);
+  await agent.fetchDocuments(s.registry, s.registryUrl);
+  const h = agent.documents.list(TITLE_TYPE).find(x => documentDigest(x.document) === digest);
+  if (!h) throw new Error('реестр не отдал документ, отпечаток которого записан в сети');
+  return h;
+}
+
+/** Спор — к арбитру: плата арбитру в залог, заявление. */
+export async function disputeSale(agent: Agent, id: HashId, reason: string) {
+  const { offer } = sale(agent, id);
+  const t = offer.terms as Record<string, Json>, arb = offer.roles.arbiter!;
+  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
+  const pay = t.payment as unknown as { pay_to: Record<string, SellerQuoteTerms['pay_to']> };
+  const f = await agent.deals.fact(id, 'disputed', { reason });
+  if (!f.ok) throw new Error(f.error ?? 'сеть не приняла спор');
+  const d = await agent.deals.deposit(id, [{ payout: LINE.arbiter, cap: arbiterQuoteFee(q), to: pay.pay_to.arbiter! }], 'buyer');
+  if (!d.ok) throw new Error(`залог не внесён: ${d.error}`);
+  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+}

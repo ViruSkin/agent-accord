@@ -8,8 +8,8 @@ import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.t
 
 export const PROFILE = 'stay/v0';
 export const KEY_TYPE = 'stay.key';
-/** Документ о собственности — тот же, что в аренде жилья (ADR 0037). */
-export const TITLE_TYPE = 'lease.title';
+/** Документ о собственности — общий для сфер (ADR 0078). */
+export const TITLE_TYPE = 'property.title';
 export const MAX_TIERS = 3;
 export const MAX_NIGHTS = 30;
 export interface Money { amount: number; currency: string }
@@ -112,7 +112,7 @@ export function checkRight(o: { host: Did; property: string; credential: unknown
   if (!t.ok) return { ok: false, errors: t.errors };
   if (t.document.type !== TITLE_TYPE) return { ok: false, errors: ['это не документ о собственности'] };
   if (!t.signers.some(s => s.kind === 'organization' && s.claims.title_registry === true)) return { ok: false, errors: ['документ подписан не реестром недвижимости'] };
-  if (t.fields.unit !== o.property) return { ok: false, errors: ['документ — на другое место'] };
+  if (t.fields.property !== o.property) return { ok: false, errors: ['документ — на другое место'] };
   return { ok: true, how: 'title' };
 }
 
