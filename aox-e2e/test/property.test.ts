@@ -432,13 +432,14 @@ describe('переход права: торги при взыскании (ADR 0
     expect(outcomes.get(carlBid)).toMatchObject({ ok: true, won: false });
     // проигравший не выкупит: котировку получает только победитель
     await expect(quoteForeclosure(carl!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] })).rejects.toThrow('выиграл другой');
-    const c = await quoteForeclosure(bob!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] });
+    const c = await quoteForeclosure(bob!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did], credit: 500_000 });
     expect(c.terms.price.amount).toBe(8_500_000);
+    expect(c.total.amount - c.registry.terms.fee.amount - c.registry.terms.duty.amount).toBe(8_000_000);   // задаток зачтён в долг
     const reg = when(bob!.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     await buyForeclosure(bob!, c, { chain: w.chain });
     await reg;
     expect(w.transport.record(VIN)!.owner).toBe(bob!.did);
-    await balanceIs(bob!.party!, bob0 - c.total.amount);               // задаток вернулся после выкупа
+    await balanceIs(bob!.party!, bob0 - c.total.amount - 500_000);     // задаток ушёл банку в счёт цены
     await balanceIs(carl!.party!, carl0);
     await balanceIs(dave!.party!, dave0 - 500_000);
     await balanceIs(bank.node.party!, b0 + 6_000_000 + 500_000);
@@ -504,13 +505,13 @@ describe('переход права: рассрочка от продавца (A
     const ericBid = await bid(eric!, 2_600_000); await bid(fred!, 2_300_000);
     await settled;
     expect(outcomes.get(ericBid)).toMatchObject({ ok: true, won: true, price: 2_600_000 });
-    const q = await quoteForeclosure(eric!, { bank: kata.did, url, property: VIN, courts: [w.court.did] });
+    const q = await quoteForeclosure(eric!, { bank: kata.did, url, property: VIN, courts: [w.court.did], credit: 100_000 });
     const reg2 = when(eric!.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     await buyForeclosure(eric!, q, { chain: w.chain });
     await reg2;
     expect(w.transport.record(VIN)!.owner).toBe(eric!.did);
     expect(w.transport.record(VIN)!.encumbrances).toEqual([]);
-    await balanceIs(eric!.party!, e0 - q.total.amount);
+    await balanceIs(eric!.party!, e0 - q.total.amount - 100_000);
     await balanceIs(fred!.party!, f0);
     await balanceIs(kata.node.party!, k0 + 2_000_000);
     await balanceIs(me.party!, m0 + 600_000);

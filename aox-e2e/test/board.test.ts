@@ -223,7 +223,7 @@ describe('доска объявлений', () => {
 });
 
 describe('доска объявлений: торги (ADR 0084)', () => {
-  test('человек продаёт с торгов: закрытые ставки, победитель покупает безопасной сделкой по своей цене, задатки — по правилу', async () => {
+  test('человек продаёт с торгов: закрытые ставки, победитель покупает безопасной сделкой по своей цене, задаток победителя зачтён в цену, нераскрывший теряет свой', async () => {
     const seller = await w.person('Торги-продавец', 'D-990', 100_000);
     const [ira, kim, lev] = await Promise.all([['Торги-Ира', 'D-991'], ['Торги-Ким', 'D-992'], ['Торги-Лев', 'D-993']].map(([n, d]) => w.person(n!, d!, 500_000)));
     const r = await post(seller, 'Винтажная плёночная камера', { deals: ['safe'] });
@@ -246,8 +246,8 @@ describe('доска объявлений: торги (ADR 0084)', () => {
     expect(outcomes.get(iraBid)).toMatchObject({ ok: true, won: true, price: 180_000 });
     expect(outcomes.get(kimBid)).toMatchObject({ ok: true, won: false });
     await expect(quoteListing(kim!.gw.agent, sellerRef, r.code, 'safe', { auction: lot })).rejects.toThrow('выиграл другой');
-    const q = await quoteListing(ira!.gw.agent, sellerRef, r.code, 'safe', { auction: lot });
-    expect(q.terms.what.price.amount).toBe(180_000);
+    const q = await quoteListing(ira!.gw.agent, sellerRef, r.code, 'safe', { auction: lot, credit: 10_000 });
+    expect(q.terms.what.price.amount).toBe(170_000);                   // задаток зачтён в цену
     const sale = await buyListing(ira!.gw.agent, sellerRef, q, { chain: w.chain });
     await meet(seller.gw.agent, sale.id, l => ira!.gw.agent.answerMeeting(l, x => x.escrow === sale.id));
     await ira!.gw.agent.deals.fact(sale.id, 'received');
