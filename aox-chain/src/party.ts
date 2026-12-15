@@ -14,7 +14,8 @@ import { hex } from './zk.ts';
 import type { LineState, PlanPublic } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null }
-export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null; /** Время блокировки (от него считаются сроки плана). */ funded_at?: number }
+export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null;
+  /** Залоги ролей: доказанная сетью нижняя граница суммы (сама сумма скрыта). */ deposits?: { role: string; min: number }[]; /** Время блокировки (от него считаются сроки плана). */ funded_at?: number }
 /** Событие сделки для приложения стороны: изменение в сети и, если оно про строку, сама строка. */
 export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine }
 
@@ -48,9 +49,10 @@ export class Party {
     if (existsSync(f)) p.saved = JSON.parse(readFileSync(f, 'utf8')) as Saved;
     client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
     await wallet.attach(client);
-    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; facts: { fact: Fact }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null }[] }[]) {
+    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null }[] }[]) {
       p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening })) as never });
       s.facts.forEach(f => p.enqueue(s.id, { kind: 'fact', fact: f.fact as never, openings: {} }));
+      (s.deposits ?? []).forEach(d => p.enqueue(s.id, { kind: 'deposit', role: d.role, min: d.amount, lines: [] }));
       s.lines.forEach((l, index) => { if (l.state !== 'locked') p.enqueue(s.id, { kind: l.state, index, cm: l.cm, src_cm: l.src_cm }); });
     }
     await p.queue;
@@ -71,6 +73,7 @@ export class Party {
       ev('opened', { kind: 'opened', plan: d.plan as unknown as Json, keys: d.keys as unknown as Json });
       for (const l of d.lines) if (l?.opening) ev('line', { kind: 'line' }, l);
       for (const f of d.facts) ev('fact', { kind: 'fact', fact: f as unknown as Json });
+      for (const x of d.deposits ?? []) ev('deposit', { kind: 'deposit', role: x.role, min: x.min, lines: [] });
       for (const l of d.lines) if (l && l.state !== 'locked') ev(l.state, { kind: l.state, index: l.index, cm: l.cm, src_cm: l.src_cm }, l);
     }
   }
@@ -209,7 +212,7 @@ export class Party {
       this.deals.set(escrow, d);
       await addLines(ch.lines as never);
     } else if (!d) return;
-    else if (kind === 'deposit') await addLines(ch.lines as never);
+    else if (kind === 'deposit') { await addLines(ch.lines as never); (d.deposits ??= []).push({ role: String(ch.role), min: Number(ch.min ?? 0) }); }
     else if (kind === 'fact') {
       const f = ch.fact as unknown as Fact;
       if (!d.facts.some(x => x.sig === f.sig)) d.facts.push(f);
