@@ -6,11 +6,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AoxError, verifyCredentialBundle, draftDocument, signDocument, selectDisclosures, replyTo, documentDigest,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument } from 'aox-core';
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, verifyWarrant, type Offer, type Quote, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument } from 'aox-core';
 import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, PAYOFF_LOCKED, salePlan, samePlan, saleRoles,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, FLINE, FORECLOSE, PAYOFF_LOCKED, salePlan, foreclosureSalePlan, samePlan, saleRoles, type ForeclosureQuoteTerms,
   type Kind, type Money, type BundleT, type Encumbrance, type Statement, type RegistryQuoteTerms, type SellerQuoteTerms, type SalePayment } from './profile.ts';
 
 export interface RegistryOptions {
@@ -22,6 +22,8 @@ export interface RegistryOptions {
   requires?: string[];
   /** Регистрировать сразу по заявке продавца (машины) или после проверки человеком (register вручную). */
   auto?: boolean;
+  /** Суды, чьи ордера реестр исполняет (обращение взыскания, ADR 0083). */
+  courts?: Did[];
   log?: (s: string) => void;
 }
 /** Запись реестра: объект, владелец, действующий документ, обременения. */
@@ -31,7 +33,9 @@ interface Case { property: string; seller: Did; buyer: Did; buyer_claims: Record
   /** Банк-залогодержатель (ADR 0080): его залог снимается тем же действием, что записывает переход, — когда погашение заблокировано. */
   lender?: Did; payoff?: boolean;
   /** Банк покупателя (ADR 0081): его залог ставится той же регистрацией. */
-  creditor?: Did }
+  creditor?: Did;
+  /** Продажа по обращению взыскания (ADR 0083): продаёт банк; сколько покупатель доказанно внёс залогом и сколько нужно. */
+  foreclosure?: { deposited: number; need: number } }
 
 export class Registry {
   private readonly readyFns: ((id: HashId) => void)[] = [];
@@ -102,6 +106,8 @@ export class Registry {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
+        const sq0 = offer.quotes.find(x => x.issuer === offer.roles.seller)?.terms as Record<string, Json> | undefined;
+        if (sq0?.warrant !== undefined) return this.acceptForeclosure(offer, ctx.myQuotes[0]);
         const lender = offer.roles.lender;
         const creditor = offer.roles.creditor;
         const want = saleRoles({ lender: !!lender, creditor: !!creditor });
@@ -134,6 +140,14 @@ export class Registry {
         this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}), ...(creditor ? { creditor } : {}) });
       },
       escrow: async (e: DealEvent) => {
+        // продажа по взысканию: доказанная сумма залога покупателя (сеть проверила нижнюю границу)
+        if (e.kind === 'deposit' && e.change.role === 'buyer') {
+          const c = this.caseFor(e.escrow);
+          if (!c?.foreclosure) return;
+          this.saveCase(e.escrow, { ...c, foreclosure: { ...c.foreclosure, deposited: c.foreclosure.deposited + Number(e.change.min ?? 0) } });
+          await this.maybe(e.escrow as HashId);
+          return;
+        }
         if (e.kind === 'fact') {
           const fc = e.change.fact as { event?: string; role?: string } | null;
           const c = fc?.event === PAYOFF_LOCKED ? this.caseFor(e.escrow) : null;
@@ -146,8 +160,9 @@ export class Registry {
         const c = this.caseFor(e.escrow), d = this.node.deals().deal(e.escrow as HashId);
         if (!c || !d) return;
         const qt = d.agreement.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as RegistryQuoteTerms;
-        if (e.line.payout === LINE.fee && e.line.opening.cap === qt.fee.amount) c.fee = true;
-        else if (e.line.payout === LINE.duty && e.line.opening.cap === qt.duty.amount) c.duty = true;
+        const L = c.foreclosure ? FLINE : LINE;
+        if (e.line.payout === L.fee && e.line.opening.cap === qt.fee.amount) c.fee = true;
+        else if (e.line.payout === L.duty && e.line.opening.cap === qt.duty.amount) c.duty = true;
         else { this.opts.log?.(`переход ${e.escrow}: строка не на ту сумму`); return; }
         this.saveCase(e.escrow, c);
         await this.maybe(e.escrow as HashId);
@@ -155,16 +170,49 @@ export class Registry {
     };
   }
 
+  /** Адрес и ключ владельца — из сделки, которой объект на него записан (реестр был её стороной). */
+  ownerOf(property: string): { did: Did; pay_to: unknown } | null {
+    const r = this.record(property), deal = r ? [...r.history].reverse().find(h => h.owner === r.owner)?.deal : undefined;
+    const a = deal ? this.node.deals().deal(deal as HashId)?.agreement : undefined;
+    const p = (a?.offer.terms as Record<string, Json> | undefined)?.payment as unknown as SalePayment | undefined;
+    return a && p ? { did: a.offer.roles.buyer!, pay_to: p.pay_to.buyer } : null;
+  }
+  /** Продажа по взысканию: продаёт банк с ордером в реестре; остаток — владельцу на его адрес из сделки покупки. */
+  private async acceptForeclosure(offer: Offer, q: Quote | undefined) {
+    if (Object.keys(offer.roles).sort().join(',') !== 'buyer,registry,seller' || offer.roles.registry !== this.did) throw new AoxError('forbidden', 'роли: seller, buyer, registry');
+    if (!q) throw new AoxError('forbidden', 'нет нашей котировки');
+    const qt = q.terms as unknown as RegistryQuoteTerms;
+    const ft = offer.quotes.find(x => x.issuer === offer.roles.seller)!.terms as unknown as ForeclosureQuoteTerms;
+    const r = this.record(qt.statement.property);
+    if (!r || ft.property !== r.property) throw new AoxError('forbidden', 'объект не тот');
+    if (!r.encumbrances.some(e => e.kind === 'foreclosure' && e.by === offer.roles.seller)) throw new AoxError('forbidden', 'у продавца нет права продать по ордеру');
+    const other = r.encumbrances.filter(e => e.by !== offer.roles.seller);
+    if (other.length) throw new AoxError('forbidden', `обременение: ${other.map(e => e.kind).join(', ')}`);
+    if (ft.price.amount !== qt.price.amount) throw new AoxError('forbidden', 'цена не та, с которой считали пошлину');
+    const own = this.ownerOf(r.property), t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
+    if (!own || own.did !== r.owner || ft.owner !== r.owner || JSON.stringify(own.pay_to) !== JSON.stringify(ft.owner_pay_to)) throw new AoxError('forbidden', 'остаток — не на адрес владельца');
+    if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть AOX');
+    if (!samePlan(p.plan, foreclosureSalePlan(ft, qt))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+    if (p.keys?.registry !== qt.deal_key || p.keys?.owner !== r.owner || JSON.stringify(p.pay_to?.registry) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
+    const cred = await unseal(t.buyer_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
+    const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
+    if (!v.ok) throw new AoxError('forbidden', `паспорт покупателя: ${v.errors.join('; ')}`);
+    for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `для записи нужно поле ${f}`);
+    this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])),
+      fee: false, duty: false, requested: false, foreclosure: { deposited: 0, need: ft.price.amount + qt.duty.amount } });
+  }
+
   /** Пошлина и сбор внесены и продавец подал заявку — регистрируем сразу (auto) или ждём проверки человеком. */
   private async maybe(id: HashId) {
     const c = this.case(id);
     if (!c || !c.fee || !c.duty || !c.requested || c.done || (c.lender && !c.payoff)) return;
+    if (c.foreclosure && c.foreclosure.deposited < c.foreclosure.need) return;
     this.opts.log?.(`переход ${id}: всё внесено, заявка продавца есть`);
     for (const fn of [...this.readyFns]) { try { fn(id); } catch { /* */ } }
     if (this.opts.auto) await this.register(id).catch(err => this.opts.log?.(`регистрация: ${(err as Error).message}`));
   }
   /** Готово к регистрации: пошлина, сбор и заявка продавца. */
-  ready(id: HashId): boolean { const c = this.case(id); return !!c && c.fee && c.duty && c.requested && !c.done && (!c.lender || !!c.payoff); }
+  ready(id: HashId): boolean { const c = this.case(id); return !!c && c.fee && c.duty && c.requested && !c.done && (!c.lender || !!c.payoff) && (!c.foreclosure || c.foreclosure.deposited >= c.foreclosure.need); }
 
   /**
    * Зарегистрировать переход: обременения проверены ещё раз (появились — отказ), старый документ отозван в сети,
@@ -172,12 +220,13 @@ export class Registry {
    */
   async register(id: HashId) {
     const c = this.case(id);
-    if (!c || !c.fee || !c.duty || !c.requested || (c.lender && !c.payoff)) throw new Error('не всё внесено, нет заявки продавца или погашения залога');
+    if (!c || !c.fee || !c.duty || !c.requested || (c.lender && !c.payoff) || (c.foreclosure && c.foreclosure.deposited < c.foreclosure.need)) throw new Error('не всё внесено, нет заявки продавца или погашения залога');
     if (c.done) throw new Error('уже решено');
     const r = this.record(c.property)!;
-    if (r.owner !== c.seller) return this.refuse(id, 'продавец уже не владелец');
+    // по взысканию продаёт банк: владелец — заёмщик, право продать — ордер суда в реестре
+    if (c.foreclosure ? !r.encumbrances.some(e => e.kind === 'foreclosure' && e.by === c.seller) : r.owner !== c.seller) return this.refuse(id, 'продавец уже не владелец');
     // залог банка снимается здесь же — погашение заблокировано и уйдёт банку этим же фактом
-    const lifted = r.encumbrances.filter(e => !(c.lender && e.kind === 'pledge' && e.by === c.lender));
+    const lifted = r.encumbrances.filter(e => !(c.lender && e.kind === 'pledge' && e.by === c.lender) && !(c.foreclosure && (e.kind === 'pledge' || e.kind === 'foreclosure') && e.by === c.seller));
     if (lifted.length) return this.refuse(id, `обременение: ${lifted.map(e => `${e.kind} — ${e.note}`).join('; ')}`);
     const rv = await this.node.party!.client.send('document.revoke', documentRevokeBody(r.title.document));
     if (!rv.ok) throw new Error(`отзыв прежнего документа: ${rv.error}`);
@@ -208,6 +257,19 @@ export class Registry {
         this.saveCase(id, { ...c, requested: true });
         void this.maybe(id);
         return replyTo(this.node.keys, env, { type: 'property.register', body: { accepted: true, term_ms: this.opts.term_ms } });
+      },
+      // ордер суда на обращение взыскания (ADR 0083): залогодержатель вправе продать вещь сам
+      'property.foreclose': async env => {
+        const v = verifyWarrant((env.body as { warrant?: unknown } | null)?.warrant);
+        if (!v.ok) throw new AoxError('forbidden', v.errors.join('; '));
+        const w = v.warrant, o = w.scope.order;
+        if (!(this.opts.courts ?? []).includes(w.issuer) || w.to !== this.did) throw new AoxError('forbidden', 'ордер не нам или не от суда, которому мы подчиняемся');
+        if (o?.action !== FORECLOSE || o.for !== env.from) throw new AoxError('forbidden', 'ордер не об обращении взыскания в пользу отправителя');
+        const r = this.record(o.object);
+        if (!r || !r.encumbrances.some(e => e.kind === 'pledge' && e.by === env.from)) throw new AoxError('forbidden', 'залога отправителя на этом объекте нет');
+        if (!r.encumbrances.some(e => e.kind === 'foreclosure' && e.by === env.from)) this.encumber(r.property, { kind: 'foreclosure', by: env.from, note: `ордер ${v.id}` });
+        this.opts.log?.(`${r.property}: обращение взыскания по ордеру ${v.id}`);
+        return replyTo(this.node.keys, env, { type: 'property.foreclose', body: { accepted: true, warrant: v.id, statement: this.statement(r.property) as unknown as Json } });
       },
       // залогодержатель снимает свой залог (кредит погашен): снимается только залог отправителя
       'property.lift': async env => {
