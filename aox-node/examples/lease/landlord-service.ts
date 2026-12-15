@@ -46,12 +46,12 @@ export class Landlord {
    * Сдать с торгов: ставка — цена месяца на срок months, не ниже min_rent; задаток участия — не больше min_rent (он
    * зачитывается в первый месяц). Пока идут торги и после — договор на это жильё только с победителем.
    */
-  async startAuction(unit: string, o: { months: number; min_rent: number; deposit: number; close_ms: number; reveal_ms: number; pay_ms: number; indexer?: Did }) {
+  async startAuction(unit: string, o: { months: number; min_rent: number; deposit: number; close_ms: number; reveal_ms: number; pay_ms: number; reserve?: number; indexer?: Did }) {
     const u = this.units.get(unit);
     if (!u || !this.free(unit) || this.lots()[unit]) throw new Error('жильё занято или уже на торгах');
     if (!Number.isSafeInteger(o.months) || o.months < 1 || o.months > MAX_MONTHS || o.deposit > o.min_rent) throw new Error(`срок 1..${MAX_MONTHS}, задаток не больше минимальной цены месяца`);
     const lot = `lease:${unit}:${Date.now()}`, closes_at = new Date(Date.now() + o.close_ms).toISOString();
-    this.auction.open({ lot, currency: u.rent.currency, min_price: o.min_rent, deposit: o.deposit, closes_at, reveal_ms: o.reveal_ms, pay_ms: o.pay_ms });
+    this.auction.open({ lot, currency: u.rent.currency, min_price: o.min_rent, deposit: o.deposit, closes_at, reveal_ms: o.reveal_ms, pay_ms: o.pay_ms, ...(o.reserve ? { reserve: o.reserve } : {}) });
     writeFileSync(this.lotsFile(), JSON.stringify({ ...this.lots(), [unit]: { lot, months: o.months } }, null, 2) + '\n');
     if (o.indexer) await this.node.publish(o.indexer, 'lease', 'lease.unit', { ...unitCard(u), auction: { lot, months: o.months, closes_at, min_rent: o.min_rent, deposit: o.deposit } } as unknown as Json);
     this.opts.log?.(`${unit}: торги ${lot} от ${o.min_rent} в месяц на ${o.months} мес.`);
