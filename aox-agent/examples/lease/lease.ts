@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'aox-core';
 import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { noticeAt, PROFILE, PAYOUT, DEFAULT_FEE_CAP, leasePlan, monthPlan, drawArbiter, checkTitle, actHash, moveoutDebt, dueAt,
+import { noticeAt, firstRent, PROFILE, PAYOUT, DEFAULT_FEE_CAP, leasePlan, monthPlan, drawArbiter, checkTitle, actHash, moveoutDebt, dueAt,
   type Act, type LandlordQuoteTerms, type MonthQuoteTerms, type PricePart, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -18,11 +18,16 @@ export interface CheckedLease {
 }
 
 /** Котировка по находке (lease.unit): срок, цена, залог; право сдавать — документ о собственности; арбитр — жребием. */
-export async function quoteLease(agent: Agent, hit: Hit, o: { months: number; arbiters: ArbiterChoice }): Promise<CheckedLease> {
+export async function quoteLease(agent: Agent, hit: Hit, o: { months: number; arbiters: ArbiterChoice; auction?: { lot: string; price: number; credit: number } }): Promise<CheckedLease> {
   if (!hit.url) throw new Error('у хозяина неизвестен адрес');
   const unit = (hit.record.body as { unit: string }).unit;
-  const quote = await agent.deals.requestQuote(hit.author, hit.url, { unit, months: o.months });
-  return checkQuote(agent, hit.author, hit.url, quote, unit, o, (hit.record.body as unknown as { rent: Money }).rent);
+  const quote = await agent.deals.requestQuote(hit.author, hit.url, { unit, months: o.months, ...(o.auction ? { lot: o.auction.lot } : {}) });
+  // с торгов: договор по нашему лоту, цена месяца — наша ставка, зачтён ровно наш задаток
+  if (o.auction) {
+    const t = quote.terms as unknown as LandlordQuoteTerms, p = await unseal(t.price as never, agent.keys) as unknown as PricePart;
+    if (t.auction !== o.auction.lot || p.rent.amount !== o.auction.price || p.credit?.amount !== o.auction.credit) throw new Error('договор — не по нашим торгам');
+  }
+  return checkQuote(agent, hit.author, hit.url, quote, unit, o, o.auction ? null : (hit.record.body as unknown as { rent: Money }).rent);
 }
 
 /** Проверить котировку договора (новой аренды или продления): право сдавать, цена, арбитр жребием. */
@@ -89,7 +94,7 @@ export async function signLease(agent: Agent, l: CheckedLease, o: { chain: Chain
     quotes: [l.quote, l.arbiter.quote], urls: { [l.landlord]: l.url, [l.arbiter.did]: l.arbiter.url } });
   if (!res.ok) throw new Error(`хозяин не согласился: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  const f = await agent.deals.fund(res.id, [{ cap: l.price.rent.amount, to: l.terms.pay_to }]);
+  const f = await agent.deals.fund(res.id, [{ cap: firstRent(l.price), to: l.terms.pay_to }]);
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
   const d = await agent.deals.deposit(res.id, [{ payout: PAYOUT.deposit, cap: l.price.deposit.amount, to: l.terms.pay_to }], 'tenant');
   if (!d.ok) throw new Error(`залог не внесён: ${d.error}`);
