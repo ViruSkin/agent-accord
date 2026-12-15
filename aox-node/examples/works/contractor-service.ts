@@ -7,7 +7,7 @@ import { seal, unseal, AoxError, replyTo, toB64u, blobId, selectDisclosures, typ
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, MAX_STAGES, TRADES, PERMIT, DEFAULT_FEE_CAP, worksPlan, samePlan, checkWorksArbiter, actHash, ev, pricesOk,
+import { PROFILE, MAX_STAGES, TRADES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, samePlan, checkWorksArbiter, actHash, ev, pricesOk,
   type Trade, type Stage, type Act, type Money, type ContractorQuoteTerms, type PricePart, type WorksPayment } from './profile.ts';
 
 /** Смета: этапы с ценой и сроком в днях. null — такую работу не берём. Своя у каждого исполнителя (пример — в тестах). */
@@ -25,13 +25,22 @@ export interface ContractorOptions {
   day_ms?: number; grace_ms?: number; accept_ms?: number;
   /** Гарантия после сдачи (ADR 0042): дни гарантии, дни на исправление, удержание с последнего этапа в базисных пунктах. */
   warranty?: { days: number; fix_days: number; bp: number };
+  /** Согласны на предварительный договор (ADR 0079): задаток — доля первого этапа, дни до остатка и до встречного задатка. */
+  earnest?: { bp: number; due_days: number; counter_days: number };
   log?: (s: string) => void;
 }
 
 /** Что исполнитель хранит о сделке: этапы, акты и файлы результата. */
-interface DealFile { trade: Trade; stages: Stage[]; acts: (Act | null)[]; files: Record<string, string> }
+interface DealFile { trade: Trade; stages: Stage[]; acts: (Act | null)[]; files: Record<string, string>; earnest?: number; paid?: boolean }
 
 export class Contractor {
+  private readonly paidFns = new Map<string, (() => void)[]>();
+  /** Работа оплачена (остаток внесён) — можно начинать: событие, а не опрос. */
+  whenFunded(id: HashId): Promise<void> {
+    if (this.funded(id)) return Promise.resolve();
+    return new Promise(r => this.paidFns.set(id, [...(this.paidFns.get(id) ?? []), r]));
+  }
+  private markPaid(id: string, d: DealFile) { this.saveDeal(id, { ...d, paid: true }); for (const f of this.paidFns.get(id) ?? []) f(); this.paidFns.delete(id); }
   constructor(readonly node: Node, readonly opts: ContractorOptions) { mkdirSync(this.dDir, { recursive: true }); }
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'works'); }
@@ -48,7 +57,9 @@ export class Contractor {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown; change_of?: unknown };
+        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown; change_of?: unknown; preliminary?: unknown };
+        const eo = this.opts.earnest;
+        if (b.preliminary === true && (!eo || b.change_of !== undefined)) throw new AoxError('forbidden', 'предварительный договор не предлагаем');
         // доп. смета: только заказчику начатой и не закрытой работы
         if (b.change_of !== undefined) {
           const pd = typeof b.change_of === 'string' ? this.node.deals().deal(b.change_of as HashId) : null;
@@ -79,6 +90,7 @@ export class Contractor {
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(),
           ...(wr ? { warranty: { ms: wr.days * this.day, fix_ms: wr.fix_days * this.day } } : {}),
+          ...(b.preliminary === true && eo ? { earnest: { amount: Math.floor(prices[0]!.amount * eo.bp / 10_000), due_ms: eo.due_days * this.day, counter_ms: eo.counter_days * this.day } } : {}),
           ...(b.change_of !== undefined ? { change_of: b.change_of as HashId } : {}) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
@@ -93,7 +105,8 @@ export class Contractor {
         if (((offer.terms as Record<string, Json>).change_of ?? null) !== (qt.change_of ?? null)) throw new AoxError('forbidden', 'доп. смета — к той работе, что в нашей котировке');
         const parentArb = qt.change_of ? this.node.deals().deal(qt.change_of)?.agreement.offer.roles.arbiter : undefined;
         try { checkWorksArbiter(offer, q, this.opts.arbiters, parentArb); } catch (e) { throw new AoxError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, worksPlan(qt.stages, qt.warranty))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
+        if (!earnestOk(qt, price) || !samePlan(p.plan, contractPlan(qt, price.total.amount))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
       },
       escrow: async (e: DealEvent) => {
@@ -106,27 +119,40 @@ export class Contractor {
         const qt = q.terms as unknown as ContractorQuoteTerms;
         const k = e.line.payout;
         const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
-        if (k === qt.stages.length && price.retention) { if (e.line.opening.cap !== price.retention.amount) this.opts.log?.(`удержание на гарантию по ${e.escrow} не то`); return; }
-        if (k >= qt.stages.length) return;
-        if (e.line.opening.cap !== price.stages[k]!.amount) { this.opts.log?.(`оплата этапа ${k + 1} по ${e.escrow} не та — не работаем`); return; }
-        if (k !== 0) return;
-        this.saveDeal(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {} });
-        // гарантия платы арбитру: если неправы окажемся мы — платим мы
+        const A = arbiterPayout(qt), E = qt.earnest?.amount ?? 0;
         const aq = ((offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-        const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [{ payout: p.plan.payouts.length - 1, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        const guarantee = { payout: A, cap: ((aq.terms as Record<string, Json>).fee as unknown as Money).amount, to: p.pay_to.arbiter! };
+        // предварительный договор: задаток пришёл — встречный задаток и гарантия платы арбитру
+        if (qt.earnest && k === A + 1) {
+          if (this.dealFile(e.escrow)) return;
+          if (e.line.opening.cap !== E) { this.opts.log?.(`задаток по ${e.escrow} не тот`); return; }
+          this.saveDeal(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {}, earnest: E });
+          const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [{ payout: A + 2, cap: E, to: p.pay_to.client! }, guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
+          this.opts.log?.(r.ok ? `работа по ${e.escrow}: задаток получен, встречный внесён` : `встречный задаток не внесён: ${(r as { error?: string }).error}`);
+          return;
+        }
+        const want = stageLines(price, qt.earnest);
+        if (k >= want.length) return;
+        if (e.line.opening.cap !== want[k]) { this.opts.log?.(`оплата строки ${k + 1} по ${e.escrow} не та — не работаем`); return; }
+        if (k !== 0) return;
+        if (qt.earnest) { const d = this.dealFile(e.escrow); if (d) this.markPaid(e.escrow, d); return; }
+        this.markPaid(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {} });
+        // гарантия платы арбитру: если неправы окажемся мы — платим мы
+        const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
         this.opts.log?.(r.ok ? `работа по ${e.escrow} оплачена, гарантия арбитру внесена` : `гарантия не внесена: ${(r as { error?: string }).error}`);
       },
     };
   }
 
-  /** Оплачена ли работа (первый этап заблокирован с верной суммой) — можно начинать. */
-  funded(id: HashId): boolean { return !!this.dealFile(id); }
+  /** Оплачена ли работа (первый этап заблокирован с верной суммой) — можно начинать. По предварительному договору — когда внесён остаток. */
+  funded(id: HashId): boolean { return !!this.dealFile(id)?.paid; }
+  /** Отказаться от предварительного договора до оплаты остатка: заказчику задаток назад и встречный задаток. */
+  withdraw(id: HashId, reason: string) { return this.node.fact(id, 'withdraw', { reason }); }
 
   /** Акт этапа: что сделано, фото (хеши) и файлы результата. Файлы хранятся у нас и отдаются заказчику с актом. */
   stageAct(id: HashId, stage: number, o: { summary: string; photos?: string[]; files?: { name: string; data: Uint8Array }[] }): Act {
     const d = this.dealFile(id);
-    if (!d) throw new Error('работа не оплачена');
+    if (!d?.paid) throw new Error('работа не оплачена');
     if (stage < 0 || stage >= d.stages.length) throw new Error('нет такого этапа');
     const act: Act = { stage, title: d.stages[stage]!.title, summary: o.summary, photos: o.photos ?? [],
       files: (o.files ?? []).map(f => ({ name: f.name, id: blobId(f.data) })), at: new Date().toISOString() };
