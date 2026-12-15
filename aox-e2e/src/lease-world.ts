@@ -41,7 +41,7 @@ export interface LeaseWorld {
 export async function startLeaseWorld(o: { dir: string; timing: LeaseTiming }): Promise<LeaseWorld> {
   rmSync(o.dir, { recursive: true, force: true });
   mkdirSync(o.dir, { recursive: true });
-  const stops: Stoppable[] = [], parties: Party[] = [], agents: Agent[] = [], feeds: TrustFeed[] = [];
+  const stops: Stoppable[] = [], parties: Party[] = [], agents: Agent[] = [], feeds: TrustFeed[] = [], landlords: Landlord[] = [];
   const d = (n: string) => join(o.dir, n);
 
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
@@ -116,6 +116,7 @@ export async function startLeaseWorld(o: { dir: string; timing: LeaseTiming }): 
       await node.register(ix.did, c.kind === 'company' ? ['organization', 'legal_name'] : ['human']);
       await mint(node.payTo(), 200_000);
       await node.party!.wallet.waitBalance(CUR, 200_000);
+      landlords.push(l);
       return l;
     },
     async addTenant(name, funds) {
@@ -130,6 +131,6 @@ export async function startLeaseWorld(o: { dir: string; timing: LeaseTiming }): 
       agents.push(a);
       return a;
     },
-    stop() { for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
+    stop() { for (const l of landlords) l.stop(); for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
   };
 }

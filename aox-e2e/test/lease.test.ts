@@ -9,6 +9,7 @@ import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Landlord } from '../../aox-node/examples/lease/landlord-service.ts';
 import { quoteLease, signLease, signCheckin, signMoveout, checkMoveout, stopAutopay, payMonth, disputeLease, lease, stopTimers, giveNotice, quoteRenewal } from '../../aox-agent/examples/lease/lease.ts';
 import { startLeaseWorld, CUR, type LeaseWorld } from '../src/lease-world.ts';
+import { quoteLot, placeBid, onBidOutcome, stopBidTimers, type BidOutcome } from '../../aox-agent/src/auction.ts';
 
 const timing = { checkin_ms: 15_000, period_ms: 8_000, claim_ms: 4_000, end_grace_ms: 6_000 };
 const near = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
@@ -197,5 +198,46 @@ describe('4. досрочный выезд и продление', () => {
     await c2;
     await balanceIs(patong.node.party!, l0 + RENT + 1_600_000);
     await balanceIs(me.party!, p0 - RENT - 1_600_000);
+  });
+});
+
+describe('торги на право аренды (ADR 0084)', () => {
+  test('ставка — цена месяца: договор только с победителем по его цене, задаток зачтён в первый месяц, проигравшему — назад', async () => {
+    const UNIT = 'PKT-KAMALA-3';
+    const kamala = await w.addLandlord('Kamala Villas', { kind: 'company', units: [
+      { id: UNIT, kind: 'house', rooms: 2, area_m2: 90, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_894_000, lon_e6: 98_303_000 }, furnished: true }] });
+    const lot = await kamala.startAuction(UNIT, { months: 2, min_rent: RENT, deposit: 200_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000, indexer: w.indexer.ix.did });
+    const [ann, bob] = await Promise.all([w.addTenant('auction-ann', 20_000_000), w.addTenant('auction-bob', 20_000_000)]);
+    const hit = await find(UNIT);
+    expect((hit.record.body as { auction?: { lot: string; months: number } }).auction).toMatchObject({ lot, months: 2 });
+    // до итога договор не заключить
+    await expect(quoteLease(ann, hit, { months: 2, arbiters: w.arbiters })).rejects.toThrow('с торгов');
+    await Promise.all([ann.party!, bob.party!, kamala.node.party!].map(p => p.idle()));
+    const [a0, b0] = [bal(ann.party!), bal(bob.party!)];
+    const outcomes = new Map<string, BidOutcome>();
+    const done = new Promise<void>(r => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) r(); }));
+    const url = hit.url!;
+    const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: kamala.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
+    await expect(bid(ann, RENT - 1)).rejects.toThrow('не меньше');
+    const annBid = await bid(ann, 1_800_000), bobBid = await bid(bob, 1_650_000);
+    await done;
+    expect(outcomes.get(annBid)).toMatchObject({ ok: true, won: true, price: 1_800_000 });
+    expect(outcomes.get(bobBid)).toMatchObject({ ok: true, won: false });
+    await expect(quoteLease(bob, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_650_000, credit: 200_000 } })).rejects.toThrow('выиграл другой');
+    const q = await quoteLease(ann, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_800_000, credit: 200_000 } });
+    expect(q.price.rent.amount).toBe(1_800_000);
+    const g = when(kamala.node.party!, e => e.kind === 'deposit' && e.change.role === 'landlord');
+    const id = await signLease(ann, q, { chain: w.chain, autopay: false });
+    await g;
+    const act = kamala.checkinAct(id, { photos: photos('kamala'), meters, keys: 2 });
+    const [door, phone] = proximityPair();
+    const [r] = await Promise.all([kamala.checkIn(id, act, door), signCheckin(ann, id, act, UNIT, phone)]);
+    expect(r.ok).toBe(true);
+    await balanceIs(bob.party!, b0);
+    // первый месяц — ставка целиком: 1 600 000 при заключении + 200 000 задатка; залог за жильё — в эскроу
+    await balanceIs(ann.party!, a0 - 1_800_000 - DEPOSIT);
+    await kamala.node.party!.wallet.waitUntil(() => !!kamala.auction.state(lot)?.credited);
+    expect(kamala.auction.state(lot)).toMatchObject({ bought: true, credited: true });
+    for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
   });
 });
