@@ -6,7 +6,8 @@
 // продавцу, продавец передумал — задаток вдвое; вещь в залоге у банка (ADR 0080): долг гасится из цены, залог снимается
 // той же регистрацией; отказ реестра — банку ничего, залог остаётся; покупка в кредит (ADR 0081): часть цены вносит
 // банк покупателя, его залог ставится той же регистрацией; погашение по графику (ADR 0082): агент платит сам в момент
-// платежа, погашен — залог снят; просрочка у банка, досрочно — остаток без процентов.
+// платежа, погашен — залог снят; просрочка у банка, досрочно — остаток без процентов; обращение взыскания (ADR 0083):
+// ордер суда, банк продаёт вещь, из цены — долг банку, остаток — бывшему владельцу.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, generateKeyPair, type HashId } from '../../aox-core/src/index.ts';
@@ -15,6 +16,8 @@ import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Seller, Listing } from '../../aox-node/examples/property/seller-service.ts';
 import type { Lender } from '../../aox-node/examples/property/lender-service.ts';
 import { startCredit, payInstallment, stopCreditTimers, onCreditProblem } from '../../aox-agent/examples/property/credit.ts';
+import { quoteForeclosure, buyForeclosure } from '../../aox-agent/examples/property/buy.ts';
+import { signWarrant } from '../../aox-core/src/index.ts';
 import { quoteProperty, buyProperty, signHandover, collectTitle, disputeSale, payRest, withdrawSale } from '../../aox-agent/examples/property/buy.ts';
 import { startPropertyWorld, CUR, type PropertyWorld } from '../src/property-world.ts';
 
@@ -229,7 +232,9 @@ describe('переход права: квартира (реестр провер
   test('зарегистрировано, ключи отданы без акта, покупатель к сроку передачи не заявил — цена продавцу', async () => {
     const m0 = bal(me.party!), s0 = bal(estate.node.party!), r0 = bal(w.land.node.party!);
     const { c, id } = await buyReady('CHANOTE-83-02');
+    const reg = when(me.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     expect((await w.land.register(id)).ok).toBe(true);
+    await reg;                                                         // факт дошёл до агента — документ можно забирать
     expect((await collectTitle(me, id)).document.holder).toBe(me.did);
     await closed(me.party!, id);
     await balanceIs(me.party!, m0 - c.total.amount);
@@ -238,6 +243,7 @@ describe('переход права: квартира (реестр провер
   });
 
   test('реестр не записал к своему сроку — всё назад само', async () => {
+    await quiet();
     const m0 = bal(me.party!), s0 = bal(estate.node.party!);
     const { id } = await buyReady('CHANOTE-83-03');
     await closed(me.party!, id);
@@ -366,5 +372,36 @@ describe('переход права: погашение кредита по гр
     await balanceIs(me.party!, m0 - 4_000_000);
     expect(bank.loan('VIN-MR2K29F30L0000022')!.payoff.amount).toBe(0);
     expect(w.transport.record('VIN-MR2K29F30L0000022')!.encumbrances).toEqual([]);
+  });
+});
+
+describe('переход права: обращение взыскания (ADR 0083)', () => {
+  test('просрочка — ордер суда — банк продаёт: долг банку, остаток бывшему владельцу, вещь — новому покупателю', async () => {
+    const VIN = 'VIN-MHFJW8EM0L0000023';
+    const { id } = await buyOnCredit('Kathu Trucks', VIN, 9_000_000, 6_000_000);
+    const overdue = new Promise<number>(r => bank.onOverdue(o => { if (o.property === VIN) r(o.k); }));
+    startCredit(me, id, { autopay: false });
+    expect(await overdue).toBe(0);
+    const order = (issuer: ReturnType<typeof generateKeyPair>) => signWarrant(issuer, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'просрочка по кредиту, решение суда', ttlMs: 86_400_000 });
+    // ордер не от суда, которому подчиняется реестр, — не исполняется
+    await expect(bank.foreclose(VIN, order(generateKeyPair()) as never, 7_500_000)).rejects.toThrow();
+    await bank.foreclose(VIN, order(w.court) as never, 7_500_000);
+    expect(w.transport.record(VIN)!.encumbrances.map(e => e.kind).sort()).toEqual(['foreclosure', 'pledge']);
+    // владелец сам продать уже не может: в выписке взыскание
+    const ann = await w.addBuyer('Анна', 100_000_000);
+    await Promise.all([me.party!, ann.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
+    const m0 = bal(me.party!), a0 = bal(ann.party!), b0 = bal(bank.node.party!);
+    const c = await quoteForeclosure(ann, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] });
+    expect(c.terms.debt.amount).toBe(6_000_000);
+    const reg = when(ann.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const sid = await buyForeclosure(ann, c, { chain: w.chain });
+    await reg;
+    const rec = w.transport.record(VIN)!;
+    expect(rec.owner).toBe(ann.did);
+    expect(rec.encumbrances).toEqual([]);
+    expect(bank.loan(VIN)!.foreclosed).toBe(sid);
+    await balanceIs(bank.node.party!, b0 + 6_000_000);
+    await balanceIs(me.party!, m0 + 1_500_000);                        // остаток цены — бывшему владельцу
+    await balanceIs(ann.party!, a0 - c.total.amount);
   });
 });

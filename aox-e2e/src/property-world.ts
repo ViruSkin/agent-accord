@@ -30,6 +30,8 @@ export interface SaleTimingOpts { transport_ms: number; land_ms: number; handove
 export interface PropertyWorld {
   dir: string; chain: { did: Did; url: string; chain: string };
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
+  /** Суд юрисдикции: его ордера реестры исполняют (ADR 0083). */
+  court: ReturnType<typeof generateKeyPair>;
   /** Транспортный реестр (сразу по заявке) и земельный (после проверки человеком). */
   transport: Registry; land: Registry;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
@@ -95,6 +97,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
 
 
   // реестры прав — организации с паспортом title_registry
+  const court = generateKeyPair();
   const registries: Record<'transport' | 'land', Registry> = {} as never;
   const lenderUrls = new Map<Did, string>(), lenders: Lender[] = [];
   const regUrls: Record<string, string> = {};
@@ -102,7 +105,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
     const node = await Node.init(d(`registry-${k}`));
     await node.applyCredential(registry.did, url(rs), { legal_name: name, title_registry: true }, 'organization');
     await node.awaitCredential();
-    const r = new Registry(node, { chains: [chain.did], trust: feed, fee: { amount: fee, currency: CUR }, duty_bp, term_ms: term, auto });
+    const r = new Registry(node, { chains: [chain.did], trust: feed, courts: [court.did], fee: { amount: fee, currency: CUR }, duty_bp, term_ms: term, auto });
     const s = nodeServe(node, 0, '127.0.0.1', { behavior: r.behavior(), extra: r.handlers() }); stops.push(s);
     node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
     parties.push(await node.connectChain(chain));
@@ -113,7 +116,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
 
   return {
     dir: o.dir, chain, arbiter: { a: arbiter, url: url(ars) }, arbiters: { get trusted() { return feed.arbiters(); } }, mint,
-    transport: registries.transport, land: registries.land,
+    transport: registries.transport, land: registries.land, court,
     async addSeller(name, c) {
       const node = await Node.init(d(name));
       const arbiters: Did[] = [];
