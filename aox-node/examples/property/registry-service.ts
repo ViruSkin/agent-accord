@@ -10,7 +10,7 @@ import { seal, unseal, AoxError, verifyCredentialBundle, draftDocument, signDocu
 import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, salePlan, samePlan,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, PAYOFF_LOCKED, salePlan, samePlan,
   type Kind, type Money, type BundleT, type Encumbrance, type Statement, type RegistryQuoteTerms, type SellerQuoteTerms, type SalePayment } from './profile.ts';
 
 export interface RegistryOptions {
@@ -27,7 +27,9 @@ export interface RegistryOptions {
 /** Запись реестра: объект, владелец, действующий документ, обременения. */
 interface Rec { property: string; kind: Kind; description: string; owner: Did; title: HeldDocument; encumbrances: Encumbrance[]; history: { owner: Did; at: string; deal?: string }[] }
 /** Дело о переходе: объект, стороны, что внесено, заявка продавца. */
-interface Case { property: string; seller: Did; buyer: Did; buyer_claims: Record<string, Json>; fee: boolean; duty: boolean; requested: boolean; done?: 'registered' | 'refused' }
+interface Case { property: string; seller: Did; buyer: Did; buyer_claims: Record<string, Json>; fee: boolean; duty: boolean; requested: boolean; done?: 'registered' | 'refused';
+  /** Банк-залогодержатель (ADR 0080): его залог снимается тем же действием, что записывает переход, — когда погашение заблокировано. */
+  lender?: Did; payoff?: boolean }
 
 export class Registry {
   private readonly readyFns: ((id: HashId) => void)[] = [];
@@ -98,7 +100,9 @@ export class Registry {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,buyer,registry,seller' || offer.roles.registry !== this.did) throw new AoxError('forbidden', 'роли: seller, buyer, registry, arbiter');
+        const lender = offer.roles.lender;
+        const want = lender ? 'arbiter,buyer,lender,registry,seller' : 'arbiter,buyer,registry,seller';
+        if (Object.keys(offer.roles).sort().join(',') !== want || offer.roles.registry !== this.did) throw new AoxError('forbidden', `роли: ${want}`);
         const q = ctx.myQuotes[0];
         if (!q) throw new AoxError('forbidden', 'нет нашей котировки');
         const qt = q.terms as unknown as RegistryQuoteTerms;
@@ -109,7 +113,11 @@ export class Registry {
         const r = this.record(qt.statement.property);
         if (!r || st.property !== r.property) throw new AoxError('forbidden', 'объект не тот');
         if (r.owner !== offer.roles.seller) throw new AoxError('forbidden', 'продавец — не владелец по реестру');
-        if (r.encumbrances.length) throw new AoxError('forbidden', `обременение: ${r.encumbrances.map(e => e.kind).join(', ')}`);
+        // залог банка, которому долг гасится из цены, переход не останавливает; любое другое обременение — да
+        if (lender && st.payoff?.lender !== lender) throw new AoxError('forbidden', 'залогодержатель — не тот, что у продавца');
+        const blocking = r.encumbrances.filter(e => !(lender && e.kind === 'pledge' && e.by === lender));
+        if (blocking.length) throw new AoxError('forbidden', `обременение: ${blocking.map(e => e.kind).join(', ')}`);
+        if (lender && !r.encumbrances.some(e => e.kind === 'pledge' && e.by === lender)) throw new AoxError('forbidden', 'залога этого банка нет');
         if (st.price.amount !== qt.price.amount || st.price.currency !== qt.price.currency) throw new AoxError('forbidden', 'цена не та, с которой считали пошлину');
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть AOX');
@@ -120,9 +128,17 @@ export class Registry {
         const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
         if (!v.ok) throw new AoxError('forbidden', `паспорт покупателя: ${v.errors.join('; ')}`);
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `для записи нужно поле ${f}`);
-        this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false });
+        this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}) });
       },
       escrow: async (e: DealEvent) => {
+        if (e.kind === 'fact') {
+          const fc = e.change.fact as { event?: string; role?: string } | null;
+          const c = fc?.event === PAYOFF_LOCKED ? this.caseFor(e.escrow) : null;
+          if (!c?.lender || c.payoff || fc?.role !== 'lender') return;
+          this.saveCase(e.escrow, { ...c, payoff: true });
+          await this.maybe(e.escrow as HashId);
+          return;
+        }
         if (e.kind !== 'line' || e.line?.opening?.recipient.owner !== this.node.payTo().owner) return;
         const c = this.caseFor(e.escrow), d = this.node.deals().deal(e.escrow as HashId);
         if (!c || !d) return;
@@ -139,13 +155,13 @@ export class Registry {
   /** Пошлина и сбор внесены и продавец подал заявку — регистрируем сразу (auto) или ждём проверки человеком. */
   private async maybe(id: HashId) {
     const c = this.case(id);
-    if (!c || !c.fee || !c.duty || !c.requested || c.done) return;
+    if (!c || !c.fee || !c.duty || !c.requested || c.done || (c.lender && !c.payoff)) return;
     this.opts.log?.(`переход ${id}: всё внесено, заявка продавца есть`);
     for (const fn of [...this.readyFns]) { try { fn(id); } catch { /* */ } }
     if (this.opts.auto) await this.register(id).catch(err => this.opts.log?.(`регистрация: ${(err as Error).message}`));
   }
   /** Готово к регистрации: пошлина, сбор и заявка продавца. */
-  ready(id: HashId): boolean { const c = this.case(id); return !!c && c.fee && c.duty && c.requested && !c.done; }
+  ready(id: HashId): boolean { const c = this.case(id); return !!c && c.fee && c.duty && c.requested && !c.done && (!c.lender || !!c.payoff); }
 
   /**
    * Зарегистрировать переход: обременения проверены ещё раз (появились — отказ), старый документ отозван в сети,
@@ -153,15 +169,17 @@ export class Registry {
    */
   async register(id: HashId) {
     const c = this.case(id);
-    if (!c || !c.fee || !c.duty || !c.requested) throw new Error('не всё внесено или нет заявки продавца');
+    if (!c || !c.fee || !c.duty || !c.requested || (c.lender && !c.payoff)) throw new Error('не всё внесено, нет заявки продавца или погашения залога');
     if (c.done) throw new Error('уже решено');
     const r = this.record(c.property)!;
     if (r.owner !== c.seller) return this.refuse(id, 'продавец уже не владелец');
-    if (r.encumbrances.length) return this.refuse(id, `обременение: ${r.encumbrances.map(e => `${e.kind} — ${e.note}`).join('; ')}`);
+    // залог банка снимается здесь же — погашение заблокировано и уйдёт банку этим же фактом
+    const lifted = r.encumbrances.filter(e => !(c.lender && e.kind === 'pledge' && e.by === c.lender));
+    if (lifted.length) return this.refuse(id, `обременение: ${lifted.map(e => `${e.kind} — ${e.note}`).join('; ')}`);
     const rv = await this.node.party!.client.send('document.revoke', documentRevokeBody(r.title.document));
     if (!rv.ok) throw new Error(`отзыв прежнего документа: ${rv.error}`);
     const title = this.issue(c.buyer, r);
-    this.saveRec({ ...r, owner: c.buyer, title, history: [...r.history, { owner: c.buyer, at: new Date().toISOString(), deal: id }] });
+    this.saveRec({ ...r, owner: c.buyer, title, encumbrances: [], history: [...r.history, { owner: c.buyer, at: new Date().toISOString(), deal: id }] });
     const f = await this.node.fact(id, 'registered', { about: documentDigest(title.document) }, 'registry');
     this.saveCase(id, { ...c, done: 'registered' });
     this.opts.log?.(f.ok ? `переход ${id}: ${c.property} записан на покупателя` : `факт регистрации: ${f.error}`);
