@@ -108,7 +108,13 @@ export async function openAudit(s: AuditSealed, shares: { x: number; y: string }
  */
 /** Что открыть: операции сделки, операции по id или найти операции человека (person — только поиск, без открытия). */
 /** remove — удалить по решению суда (spec 13 §Удаление по решению суда): файлы по отпечатку, записи журнала author по id. */
-export interface WarrantScope { escrow?: string; txs?: HashId[]; person?: Did; remove?: { blobs?: string[]; records?: string[]; author?: Did } }
+/**
+ * Что разрешает ордер: открыть сделку, операции или операции человека (аудит), удалить файлы и записи (хранилище) или
+ * order — предписать адресату действие над объектом в пользу участника (например, реестру — обращение взыскания).
+ * Смысл действия задаёт адресат и его сфера; ядро проверяет только строение и подпись.
+ */
+export interface WarrantOrder { action: string; object: string; for?: Did; data?: Json }
+export interface WarrantScope { escrow?: string; txs?: HashId[]; person?: Did; remove?: { blobs?: string[]; records?: string[]; author?: Did }; order?: WarrantOrder }
 export interface UnsignedWarrant { v: 0; id: string; issuer: Did; to: Did; scope: WarrantScope; reason: string; issued_at: string; expires_at: string }
 export interface Warrant extends UnsignedWarrant { sig: string }
 
@@ -136,12 +142,15 @@ function warrantErrors(w: UnsignedWarrant): string[] {
   if (w.v !== 0 || typeof w.id !== 'string' || !isDid(w.issuer) || !isDid(w.to)) e.push('ордер: v, id, issuer, to');
   const sc = w.scope as WarrantScope | undefined;
   const txs = sc?.txs;
-  const kinds = sc && typeof sc === 'object' ? [sc.escrow, txs, sc.person, sc.remove].filter(x => x !== undefined).length : 0;
+  const kinds = sc && typeof sc === 'object' ? [sc.escrow, txs, sc.person, sc.remove, sc.order].filter(x => x !== undefined).length : 0;
+  const od = sc?.order;
+  const orderOk = od === undefined || (typeof od === 'object' && od !== null && typeof od.action === 'string' && /^[a-z][a-z0-9_.]{0,63}$/.test(od.action)
+    && typeof od.object === 'string' && od.object.length >= 1 && od.object.length <= 256 && (od.for === undefined || isDid(od.for)));
   const rm = sc?.remove, ids = (x: unknown) => x === undefined || (Array.isArray(x) && x.every(i => typeof i === 'string' && /^sha256:[0-9a-f]{64}$/.test(i)));
   const rmOk = rm === undefined || (typeof rm === 'object' && rm !== null && ids(rm.blobs) && ids(rm.records) && (rm.records === undefined || isDid(rm.author))
     && (rm.blobs?.length ?? 0) + (rm.records?.length ?? 0) >= 1 && (rm.blobs?.length ?? 0) + (rm.records?.length ?? 0) <= 100);
   if (!sc || typeof sc !== 'object' || kinds !== 1 || (sc.escrow !== undefined && typeof sc.escrow !== 'string') || (sc.person !== undefined && !isDid(sc.person))
-    || (txs !== undefined && (!Array.isArray(txs) || !txs.length || txs.length > 100 || !txs.every(t => typeof t === 'string'))) || !rmOk) e.push('ордер: scope — одно из escrow, txs (до 100), person, remove { blobs, records + author } (до 100)');
+    || (txs !== undefined && (!Array.isArray(txs) || !txs.length || txs.length > 100 || !txs.every(t => typeof t === 'string'))) || !rmOk || !orderOk) e.push('ордер: scope — одно из escrow, txs (до 100), person, remove { blobs, records + author } (до 100), order { action, object, for? }');
   if (typeof w.reason !== 'string' || !w.reason.trim()) e.push('ордер: reason — основание');
   if (Number.isNaN(Date.parse(w.issued_at)) || Number.isNaN(Date.parse(w.expires_at)) || Date.parse(w.expires_at) <= Date.parse(w.issued_at)) e.push('ордер: сроки');
   return e;
