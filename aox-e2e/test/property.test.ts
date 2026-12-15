@@ -515,8 +515,13 @@ describe('переход права: рассрочка от продавца (A
     expect(outcomes.get(ericBid)).toMatchObject({ ok: true, won: true, price: 2_600_000 });
     const q = await quoteForeclosure(eric!, { bank: kata.did, url, property: VIN, courts: [w.court.did], credit: 100_000 });
     const reg2 = when(eric!.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
-    await buyForeclosure(eric!, q, { chain: w.chain });
-    await reg2;
+    // реестр не на связи с сетью, пока покупатель вносит залог: доказанную сумму он узнаёт из снимка после подключения
+    w.transport.node.stopWatching();
+    const fid = await buyForeclosure(eric!, q, { chain: w.chain });
+    await eric!.party!.idle();
+    expect(w.transport.record(VIN)!.owner).not.toBe(eric!.did);
+    await w.transport.node.connectChain(w.chain);
+    expect((await reg2).escrow).toBe(fid);
     expect(w.transport.record(VIN)!.owner).toBe(eric!.did);
     expect(w.transport.record(VIN)!.encumbrances).toEqual([]);
     await balanceIs(eric!.party!, e0 - q.total.amount - 100_000);
