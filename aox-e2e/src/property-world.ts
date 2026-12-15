@@ -33,7 +33,7 @@ export interface PropertyWorld {
   transport: Registry; land: Registry;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   /** Продавец: объекты записываются на него в реестре; titleFrom — показывает чужой документ (мошенник). */
-  addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller }): Promise<Seller>;
+  addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller; earnest?: { bp: number; due_ms: number; counter_ms: number }; funds?: number }): Promise<Seller>;
   addBuyer(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -56,7 +56,8 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
   const genesis: Genesis = { v: 0, chain: 'aox-property', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
-    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
+    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR },
+      { subject: registry.did, roles: ['verifier'], until: t0 + YEAR }],   // паспорт организации из реестра — лимит организации в сети
     params: DEFAULT_PARAMS };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
@@ -98,6 +99,8 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
     const s = nodeServe(node, 0, '127.0.0.1', { behavior: r.behavior(), extra: r.handlers() }); stops.push(s);
     node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
     parties.push(await node.connectChain(chain));
+    // реестр отзывает документы при каждой регистрации — операции по лимиту организации
+    const bound = await node.bindPassport(); if (!bound.ok) throw new Error(`паспорт реестра в сети: ${bound.error}`);
     registries[k] = r; regUrls[k] = url(s);
   }
 
@@ -113,7 +116,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       await node.applyCredential(registry.did, url(rs), org ? { legal_name: name } : { name, document: { country: 'TH', number: `seller-${name}` } }, org ? 'organization' : 'person');
       await node.awaitCredential();
       const reg = registries[c.registry];
-      const sl = new Seller(node, { chains: [chain.did], arbiters, registry: { did: reg.did, url: regUrls[c.registry]! }, handover_ms: o.timing.handover_ms });
+      const sl = new Seller(node, { chains: [chain.did], arbiters, registry: { did: reg.did, url: regUrls[c.registry]! }, handover_ms: o.timing.handover_ms, ...(c.earnest ? { earnest: c.earnest } : {}) });
       for (const it of c.items) sl.list({ ...it, title: c.titleFrom ? c.titleFrom.listings.values().next().value!.title : reg.enroll(node.did, { property: it.property, kind: it.kind, description: it.description }) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: sl.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
@@ -121,8 +124,9 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       await node.fetchSchemas(ix.did, url(is));
       await publishListings(sl, ix.did);
       await node.register(ix.did, org ? ['organization', 'legal_name'] : ['human']);
-      await mint(node.payTo(), 500_000);
-      await node.party!.wallet.waitBalance(CUR, 500_000);
+      const funds = c.funds ?? 500_000;
+      await mint(node.payTo(), funds);
+      await node.party!.wallet.waitBalance(CUR, funds);
       return sl;
     },
     async addBuyer(name, funds) {
