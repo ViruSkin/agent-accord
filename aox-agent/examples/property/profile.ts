@@ -30,8 +30,15 @@ export interface SaleTiming { register_ms: number; handover_ms: number }
 export const LINE = { price: 0, fee: 1, duty: 2, arbiter: 3, payoff: 4 } as const;
 /** Факт банка: сумма погашения залога заблокирована на его строке — реестр может снять залог при регистрации. */
 export const PAYOFF_LOCKED = 'payoff_locked';
-/** Номера задатка и встречного задатка — после выплат основного плана. */
-export const earnestLines = (s: { payoff?: unknown }) => { const n = s.payoff ? 5 : 4; return { earnest: n, counter: n + 1 }; };
+/** Номера выплат после основных: погашение залога продавца, кредит банка покупателя (ADR 0081), задаток и встречный. */
+export function extraLines(s: { payoff?: unknown }, credit = false) {
+  let n = 4;
+  const payoff = s.payoff ? n++ : undefined, loan = credit ? n++ : undefined;
+  return { payoff, loan, earnest: n, counter: n + 1 };
+}
+export const earnestLines = (s: { payoff?: unknown }, credit = false) => { const x = extraLines(s, credit); return { earnest: x.earnest, counter: x.counter }; };
+/** Роли сделки: банк продавца (lender) и банк покупателя (creditor) — по необходимости. */
+export const saleRoles = (o: { lender?: boolean; creditor?: boolean }) => ['arbiter', 'buyer', ...(o.creditor ? ['creditor'] : []), ...(o.lender ? ['lender'] : []), 'registry', 'seller'].join(',');
 /** Предварительный договор: задаток (засчитывается в цену), срок оплаты остатка и срок встречного задатка продавца. */
 export interface EarnestOffer { amount: number; due_ms: number; counter_ms: number }
 
@@ -52,7 +59,7 @@ function saleConds(t: SaleTiming) {
   const back = { any: [{ all: [off, { not: handed }, { not: disputed }] }, { all: [off, { deadline: { ms: t.handover_ms } }, { not: disputed }] }] };
   return { registered, refused, handed, disputed, ruling, off, done, silent, back };
 }
-export function propertyPlan(t: SaleTiming, lender = false): PlanPublic {
+export function propertyPlan(t: SaleTiming, lender = false, credit = false): PlanPublic {
   const { registered, disputed, ruling, off, done, silent, back } = saleConds(t);
   return {
     payer: 'buyer',
@@ -63,6 +70,8 @@ export function propertyPlan(t: SaleTiming, lender = false): PlanPublic {
       { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, { any: [done, silent, back] }] } },
       // погашение залога — банку, тем же фактом реестра, что снимает залог и записывает переход (ADR 0080)
       ...(lender ? [{ to: 'lender', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'payoff' }], release: { any: [registered, ruling] }, cancel: off }] : []),
+      // кредит банка покупателя (ADR 0081): часть цены продавцу — залогом банка, на тех же условиях, что и цена
+      ...(credit ? [{ to: 'seller', from_deposit: 'creditor', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'loan' }], release: { any: [done, silent, ruling] }, cancel: back }] : []),
     ],
     refund_all: { fact: 'refund', by: 'seller' },
     dispute_event: 'disputed',
@@ -110,10 +119,12 @@ export interface SellerQuoteTerms {
 }
 /** Котировка банка: сумма погашения залога по этому объекту, заёмщик (продавец), паспорт банка. */
 export interface LenderQuoteTerms { property: string; borrower: Did; payoff: Money; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
+/** Котировка банка покупателя: кредит на часть цены под залог этой вещи, заёмщик — покупатель (ADR 0081). */
+export interface CreditQuoteTerms { property: string; borrower: Did; amount: Money; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
 export interface SalePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 export const timingOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms): SaleTiming => ({ register_ms: r.term_ms, handover_ms: s.handover_ms });
 /** Строка цены продавцу: цена без погашения залога и без задатка. */
-export const sellerPart = (s: SellerQuoteTerms, payoff = 0) => s.price.amount - payoff - (s.earnest?.amount ?? 0);
+export const sellerPart = (s: SellerQuoteTerms, payoff = 0, loan = 0) => s.price.amount - payoff - loan - (s.earnest?.amount ?? 0);
 /** Сколько плательщик блокирует сразу (без задатка — всё) и сколько вносит остатком (с задатком). */
 export const restOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms) => s.price.amount - (s.earnest?.amount ?? 0) + r.fee.amount + r.duty.amount;
 export function earnestOk(s: SellerQuoteTerms): boolean {
@@ -125,8 +136,9 @@ export function earnestOk(s: SellerQuoteTerms): boolean {
  * задаток продавца; исполнено для продавца — регистрация и передача (или срок передачи без спора); ни по чьей вине —
  * отказ или срок реестра.
  */
-export function salePlan(s: SellerQuoteTerms, r: RegistryQuoteTerms): PlanPublic {
-  const t = timingOf(s, r), base = propertyPlan(t, !!s.payoff);
+export function salePlan(s: SellerQuoteTerms, r: RegistryQuoteTerms, credit = false): PlanPublic {
+  if (credit && s.earnest) throw new Error('кредит и задаток в одной сделке — пока нет');
+  const t = timingOf(s, r), base = propertyPlan(t, !!s.payoff, credit);
   if (!s.earnest) return base;
   const c = saleConds(t);
   return withEarnest(base as never, { to: 'seller', due_ms: s.earnest.due_ms, counter_ms: s.earnest.counter_ms, rest: restOf(s, r), counter: s.earnest.amount,

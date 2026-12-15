@@ -5,8 +5,8 @@
 import { arbiterQuoteFee, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
   type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink, type HeldDocument } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
-  type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms } from './profile.ts';
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, sellerPart, extraLines, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
+  type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms, type LenderQuoteTerms, type CreditQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
@@ -15,7 +15,9 @@ export interface CheckedSale {
   registry: { did: Did; url: string; quote: Quote; terms: RegistryQuoteTerms };
   /** Вещь в залоге: банк и сумма погашения из цены (ADR 0080). */
   lender?: { did: Did; url: string; quote: Quote; terms: LenderQuoteTerms };
-  /** Полная цена: цена продавцу, пошлина, сбор реестра. */
+  /** Покупка в кредит: банк покупателя и сумма кредита (ADR 0081). */
+  credit?: { did: Did; url: string; quote: Quote; terms: CreditQuoteTerms };
+  /** Полная цена: цена продавцу, пошлина, сбор реестра (из неё кредит банка покупателя платит банк). */
   total: Money;
   arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
 }
@@ -24,7 +26,8 @@ export interface CheckedSale {
  * Котировка по объявлению (property.listing): документ о собственности продавца подписан реестром; выписка реестра
  * свежая — владелец тот же ключ, документ тот же (не отозван и не заменён), обременений нет; цена — как в объявлении.
  */
-export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: ArbiterChoice; preliminary?: boolean }): Promise<CheckedSale> {
+export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: ArbiterChoice; preliminary?: boolean; credit?: { bank: Did; url: string; amount: number } }): Promise<CheckedSale> {
+  if (o.credit && o.preliminary) throw new Error('кредит и задаток в одной сделке — пока нет');
   if (!hit.url) throw new Error('у продавца неизвестен адрес');
   const card = hit.record.body as unknown as { property: string; price: Money };
   const quote = await agent.deals.requestQuote(hit.author, hit.url, { property: card.property, ...(o.preliminary ? { preliminary: true } : {}) });
@@ -62,6 +65,16 @@ export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: Arbit
     if (sellerPart(t, lt.payoff.amount) <= 0) throw new Error('долг продавца больше цены — из цены его не погасить');
     lender = { did: lend.lender, url: lend.url, quote: lq, terms: lt };
   }
+  let credit: CheckedSale['credit'];
+  if (o.credit) {
+    const cq = await agent.deals.requestQuote(o.credit.bank, o.credit.url, { credit: { property: t.property, amount: o.credit.amount }, seller_quote: quote, registry_quote: rq } as unknown as Json);
+    const ct = cq.terms as unknown as CreditQuoteTerms;
+    const cv = verifyCredentialBundle(ct.credential, o.credit.bank, view);
+    if (!cv.ok || cv.claims.organization !== true) throw new Error('банк — не проверенная организация');
+    if (ct.property !== t.property || ct.borrower !== agent.did || ct.amount.amount !== o.credit.amount || ct.amount.currency !== t.price.currency) throw new Error('кредит банка — не тот, что просили');
+    credit = { did: o.credit.bank, url: o.credit.url, quote: cq, terms: ct };
+  }
+  if (sellerPart(t, lender?.terms.payoff.amount ?? 0, credit?.terms.amount.amount ?? 0) <= 0) throw new Error('своя часть цены должна быть больше нуля');
   if (rt.price.amount !== t.price.amount || rt.fee.currency !== t.price.currency || rt.duty.currency !== t.price.currency) throw new Error('пошлина посчитана не с той цены');
   const timing = timingOf(t, rt);
   if (!timingOk(timing)) throw new Error('срок передачи должен быть позже срока регистрации');
@@ -74,7 +87,7 @@ export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: Arbit
   const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
   if (!pick) throw new Error('нет общего арбитра с подходящей платой — без арбитра сделки нет');
-  return { seller: hit.author, url: hit.url, quote, terms: t, registry: { did: t.registry.did, url: t.registry.url, quote: rq, terms: rt }, ...(lender ? { lender } : {}),
+  return { seller: hit.author, url: hit.url, quote, terms: t, registry: { did: t.registry.did, url: t.registry.url, quote: rq, terms: rt }, ...(lender ? { lender } : {}), ...(credit ? { credit } : {}),
     total: { amount: t.price.amount + rt.duty.amount + rt.fee.amount, currency: t.price.currency },
     arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
     arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
@@ -92,23 +105,23 @@ export async function buyProperty(agent: Agent, c: CheckedSale, o: { chain: Chai
     property: c.terms.property, seller_url: c.url, registry_url: c.registry.url,
     buyer_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, rt.requires.fields) } as unknown as Json, [c.registry.did]),
     arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: salePlan(c.terms, rt),
-      keys: { buyer: agent.dealKey(ref), seller: c.terms.deal_key, registry: rt.deal_key, arbiter: at.deal_key, ...(c.lender ? { lender: c.lender.terms.deal_key } : {}) },
-      pay_to: { buyer: agent.payTo(), seller: c.terms.pay_to, registry: rt.pay_to, arbiter: at.pay_to, ...(c.lender ? { lender: c.lender.terms.pay_to } : {}) } },
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: salePlan(c.terms, rt, !!c.credit),
+      keys: { buyer: agent.dealKey(ref), seller: c.terms.deal_key, registry: rt.deal_key, arbiter: at.deal_key, ...(c.lender ? { lender: c.lender.terms.deal_key } : {}), ...(c.credit ? { creditor: c.credit.terms.deal_key } : {}) },
+      pay_to: { buyer: agent.payTo(), seller: c.terms.pay_to, registry: rt.pay_to, arbiter: at.pay_to, ...(c.lender ? { lender: c.lender.terms.pay_to } : {}), ...(c.credit ? { creditor: c.credit.terms.pay_to } : {}) } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: c.seller, registry: c.registry.did, arbiter: c.arbiter.did, ...(c.lender ? { lender: c.lender.did } : {}) }, terms,
-    quotes: [c.quote, c.registry.quote, ...(c.lender ? [c.lender.quote] : []), c.arbiter.quote],
-    urls: { [c.seller]: c.url, [c.registry.did]: c.registry.url, [c.arbiter.did]: c.arbiter.url, ...(c.lender ? { [c.lender.did]: c.lender.url } : {}) } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, seller: c.seller, registry: c.registry.did, arbiter: c.arbiter.did, ...(c.lender ? { lender: c.lender.did } : {}), ...(c.credit ? { creditor: c.credit.did } : {}) }, terms,
+    quotes: [c.quote, c.registry.quote, ...(c.lender ? [c.lender.quote] : []), ...(c.credit ? [c.credit.quote] : []), c.arbiter.quote],
+    urls: { [c.seller]: c.url, [c.registry.did]: c.registry.url, [c.arbiter.did]: c.arbiter.url, ...(c.lender ? { [c.lender.did]: c.lender.url } : {}), ...(c.credit ? { [c.credit.did]: c.credit.url } : {}) } });
   if (!res.ok) throw new Error(`сделка не собралась: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   // предварительный договор — сразу только задаток; иначе — цена, сбор и пошлина
-  const f = await agent.deals.fund(res.id, c.terms.earnest ? [{ cap: c.terms.earnest.amount, to: c.terms.pay_to }] : restLines(c.terms, rt, c.lender?.terms));
+  const f = await agent.deals.fund(res.id, c.terms.earnest ? [{ cap: c.terms.earnest.amount, to: c.terms.pay_to }] : restLines(c.terms, rt, c.lender?.terms, c.credit?.terms.amount.amount));
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
   return res.id;
 }
 /** Цена продавцу (без погашения и задатка), сбор, пошлина; с залогом — погашение банку. */
-const restLines = (s: SellerQuoteTerms, r: RegistryQuoteTerms, l?: LenderQuoteTerms) => [
-  { payout: LINE.price, cap: sellerPart(s, l?.payoff.amount), to: s.pay_to }, { payout: LINE.fee, cap: r.fee.amount, to: r.pay_to }, { payout: LINE.duty, cap: r.duty.amount, to: r.pay_to },
+const restLines = (s: SellerQuoteTerms, r: RegistryQuoteTerms, l?: LenderQuoteTerms, loan = 0) => [
+  { payout: LINE.price, cap: sellerPart(s, l?.payoff.amount, loan), to: s.pay_to }, { payout: LINE.fee, cap: r.fee.amount, to: r.pay_to }, { payout: LINE.duty, cap: r.duty.amount, to: r.pay_to },
   ...(l ? [{ payout: LINE.payoff, cap: l.payoff.amount, to: l.pay_to }] : [])];
 
 /** Предварительный договор: внести остаток (цена без задатка, сбор, пошлина) — к сроку из котировки. */
