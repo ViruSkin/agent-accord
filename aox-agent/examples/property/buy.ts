@@ -5,7 +5,7 @@
 import { arbiterQuoteFee, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, documentDigest,
   type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink, type HeldDocument } from 'aox-core';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, propertyPlan, timingOf, timingOk, checkTitle, drawArbiter, actHash,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, DEFAULT_FEE_CAP, salePlan, timingOf, timingOk, earnestOk, checkTitle, drawArbiter, actHash,
   type Act, type Money, type SellerQuoteTerms, type RegistryQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -22,12 +22,13 @@ export interface CheckedSale {
  * Котировка по объявлению (property.listing): документ о собственности продавца подписан реестром; выписка реестра
  * свежая — владелец тот же ключ, документ тот же (не отозван и не заменён), обременений нет; цена — как в объявлении.
  */
-export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: ArbiterChoice }): Promise<CheckedSale> {
+export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: ArbiterChoice; preliminary?: boolean }): Promise<CheckedSale> {
   if (!hit.url) throw new Error('у продавца неизвестен адрес');
   const card = hit.record.body as unknown as { property: string; price: Money };
-  const quote = await agent.deals.requestQuote(hit.author, hit.url, { property: card.property });
+  const quote = await agent.deals.requestQuote(hit.author, hit.url, { property: card.property, ...(o.preliminary ? { preliminary: true } : {}) });
   const t = quote.terms as unknown as SellerQuoteTerms;
   if (t.property !== card.property) throw new Error('котировка — не на этот объект');
+  if (!!o.preliminary !== !!t.earnest || !earnestOk(t)) throw new Error(o.preliminary ? 'продавец не предложил предварительный договор с понятным задатком' : 'задатка не просили');
   if (t.price.amount !== card.price.amount || t.price.currency !== card.price.currency) throw new Error('цена не как в объявлении');
   const view = (await agent.trust()).view;
   const sv = verifyCredentialBundle(t.credential, hit.author, view);
@@ -75,7 +76,7 @@ export async function buyProperty(agent: Agent, c: CheckedSale, o: { chain: Chai
     property: c.terms.property, seller_url: c.url, registry_url: c.registry.url,
     buyer_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures, rt.requires.fields) } as unknown as Json, [c.registry.did]),
     arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: propertyPlan(timingOf(c.terms, rt)),
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: c.total.currency, plan: salePlan(c.terms, rt),
       keys: { buyer: agent.dealKey(ref), seller: c.terms.deal_key, registry: rt.deal_key, arbiter: at.deal_key },
       pay_to: { buyer: agent.payTo(), seller: c.terms.pay_to, registry: rt.pay_to, arbiter: at.pay_to } },
   } as unknown as Json;
@@ -83,9 +84,27 @@ export async function buyProperty(agent: Agent, c: CheckedSale, o: { chain: Chai
     quotes: [c.quote, c.registry.quote, c.arbiter.quote], urls: { [c.seller]: c.url, [c.registry.did]: c.registry.url, [c.arbiter.did]: c.arbiter.url } });
   if (!res.ok) throw new Error(`сделка не собралась: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  const f = await agent.deals.fund(res.id, [{ cap: c.terms.price.amount, to: c.terms.pay_to }, { cap: rt.fee.amount, to: rt.pay_to }, { cap: rt.duty.amount, to: rt.pay_to }]);
+  // предварительный договор — сразу только задаток; иначе — цена, сбор и пошлина
+  const f = await agent.deals.fund(res.id, c.terms.earnest ? [{ cap: c.terms.earnest.amount, to: c.terms.pay_to }] : restLines(c.terms, rt));
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
   return res.id;
+}
+const restLines = (s: SellerQuoteTerms, r: RegistryQuoteTerms) => [
+  { payout: LINE.price, cap: s.price.amount - (s.earnest?.amount ?? 0), to: s.pay_to }, { payout: LINE.fee, cap: r.fee.amount, to: r.pay_to }, { payout: LINE.duty, cap: r.duty.amount, to: r.pay_to }];
+
+/** Предварительный договор: внести остаток (цена без задатка, сбор, пошлина) — к сроку из котировки. */
+export async function payRest(agent: Agent, id: HashId) {
+  const { offer } = sale(agent, id);
+  const s = offer.quotes.find(q => q.issuer === offer.roles.seller)!.terms as unknown as SellerQuoteTerms;
+  const r = offer.quotes.find(q => q.issuer === offer.roles.registry)!.terms as unknown as RegistryQuoteTerms;
+  if (!s.earnest) throw new Error('это не предварительный договор');
+  const d = await agent.deals.deposit(id, restLines(s, r), 'buyer');
+  if (!d.ok) throw new Error(`остаток не внесён: ${d.error}`);
+}
+/** Отказаться от предварительного договора до оплаты остатка: задаток останется у продавца. */
+export async function withdrawSale(agent: Agent, id: HashId, reason: string) {
+  const r = await agent.deals.fact(id, 'withdraw', { reason });
+  if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
 }
 
 const sale = (agent: Agent, id: HashId) => {
