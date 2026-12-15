@@ -55,7 +55,7 @@ export type ChannelFactory = (url: string) => Channel;
 const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
 export class Node {
-  private escrowListeners = new Set<(e: DealEvent) => void>();
+  private escrowListeners = new Map<(e: DealEvent) => void, { replay: boolean }>();
   /** Сторона в сети AOX: кошелёк, ключи сделок, свои строки эскроу. null — узел не подключён к сети. */
   party: Party | null = null;
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {}
@@ -293,8 +293,12 @@ export class Node {
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
       if (e.kind === 'closed') this.release(e.escrow);
-      for (const fn of this.escrowListeners) { try { fn(e); } catch { /* */ } }
+      for (const fn of this.escrowListeners.keys()) { try { fn(e); } catch { /* */ } }
     });
+    // сделки, принятые без связи с сетью, — ключи наших ролей
+    this.deals().bindAll();
+    // пропущенное, пока узел был не на связи, — тем, кто переносит повтор
+    for (const [fn, o] of this.escrowListeners) if (o.replay) p.replay(fn);
     return p;
   }
   private chain(): Party { if (!this.party) throw new Error('узел не подключён к сети AOX'); return this.party; }
@@ -371,8 +375,15 @@ export class Node {
     return this.chain().deposit(agreementId, role, currency, lines);
   }
 
-  /** Изменения по нашим сделкам в сети — в момент, когда они произошли. */
-  onEscrow(fn: (e: DealEvent) => void): () => void { this.escrowListeners.add(fn); return () => this.escrowListeners.delete(fn); }
+  /**
+   * Изменения по нашим сделкам в сети — в момент, когда они произошли. replay — сразу и при каждом подключении к сети
+   * получить снимок открытых сделок (что произошло, пока узел был не на связи); обработчик должен переносить повтор.
+   */
+  onEscrow(fn: (e: DealEvent) => void, o: { replay?: boolean } = {}): () => void {
+    this.escrowListeners.set(fn, { replay: !!o.replay });
+    if (o.replay) this.party?.replay(fn);
+    return () => this.escrowListeners.delete(fn);
+  }
 
   stopWatching(): void { this.party?.close(); this.party = null; }
 

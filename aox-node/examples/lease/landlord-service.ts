@@ -153,6 +153,7 @@ export class Landlord {
         if ((q.terms as Record<string, Json>).lease !== undefined) return;
         writeFileSync(this.busyFile(), JSON.stringify([...this.busy(), { unit: (q.terms as unknown as LandlordQuoteTerms).unit, quote: q.id }], null, 2) + '\n');
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         if (this.auction.isDeal(e.escrow)) return this.auction.escrow(e);
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -180,7 +181,9 @@ export class Landlord {
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         if (e.line!.opening!.cap !== firstRent(price)) { this.opts.log?.(`плата по ${e.escrow} не та — не заселяем`); return; }
         if (lot) await this.auction.bought(lot);
-        this.saveDeal(e.escrow, { unit: qt.unit, tenant: offer.roles.tenant!, from: qt.from, months: qt.months, rent: price.rent.amount, paid: [0] });
+        // повтор (снимок после подключения): договор уже записан — не перезаписывать, гарантию не вносить второй раз
+        if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { unit: qt.unit, tenant: offer.roles.tenant!, from: qt.from, months: qt.months, rent: price.rent.amount, paid: [0] });
+        if (this.node.party?.deal(e.escrow)?.lines.some(l => l?.payout === PAYOUT.arbiter && l.funder === 'landlord')) return;
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const r = await this.node.deposit(e.escrow as HashId, 'landlord', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
