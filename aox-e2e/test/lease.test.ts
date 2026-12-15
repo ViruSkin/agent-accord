@@ -9,7 +9,9 @@ import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import type { Landlord } from '../../aox-node/examples/lease/landlord-service.ts';
 import { quoteLease, signLease, signCheckin, signMoveout, checkMoveout, stopAutopay, payMonth, disputeLease, lease, stopTimers, giveNotice, quoteRenewal } from '../../aox-agent/examples/lease/lease.ts';
 import { startLeaseWorld, CUR, type LeaseWorld } from '../src/lease-world.ts';
-import { quoteLot, placeBid, onBidOutcome, stopBidTimers, type BidOutcome } from '../../aox-agent/src/auction.ts';
+import { quoteLot, placeBid, onBidOutcome, stopBidTimers, disputeBid, type BidOutcome } from '../../aox-agent/src/auction.ts';
+import { Auctioneer, auctionFindings, type BidFact } from '../../aox-core/src/index.ts';
+import { nodeAuctionHost } from '../../aox-node/src/auction.ts';
 
 const timing = { checkin_ms: 15_000, period_ms: 8_000, claim_ms: 4_000, end_grace_ms: 6_000 };
 const near = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
@@ -241,3 +243,46 @@ describe('торги на право аренды (ADR 0084)', () => {
     for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
   });
 });
+
+describe('спор по итогу торгов (ADR 0084)', () => {
+  test('организатор отметил выигравшим не того: агент видит по подписанному итогу, арбитр по фактам сети — задаток назад, арбитру платит организатор', async () => {
+    const UNIT = 'PKT-SURIN-8';
+    const surin = await w.addLandlord('Surin Homes', { kind: 'company', units: [
+      { id: UNIT, kind: 'apartment', rooms: 1, area_m2: 45, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_897_000, lon_e6: 98_307_000 }, furnished: true }] });
+    // нечестный организатор: итог подписан честно, а отметки won и lost он меняет местами (через своего хозяина)
+    const honest = nodeAuctionHost(surin.node);
+    const swapped = new Auctioneer({ ...honest, get did() { return honest.did; }, fact: (id, event, data, role) => honest.fact(id, event === 'won' ? 'lost' : event === 'lost' ? 'won' : event, data, role) },
+      { chains: [w.chain.did], arbiters: surin.opts.arbiters });
+    (surin as unknown as { auction: Auctioneer }).auction = swapped;
+    const [ann, bob] = await Promise.all([w.addTenant('dispute-ann', 20_000_000), w.addTenant('dispute-bob', 20_000_000)]);
+    const lot = await surin.startAuction(UNIT, { months: 2, min_rent: RENT, deposit: 200_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000 });
+    await Promise.all([ann.party!, bob.party!, surin.node.party!, w.arbiter.a.node.party!].map(p => p.idle()));
+    const [a0, b0, s0, r0] = [bal(ann.party!), bal(bob.party!), bal(surin.node.party!), bal(w.arbiter.a.node.party!)];
+    const outcomes = new Map<string, BidOutcome>();
+    const done = new Promise<void>(r => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) r(); }));
+    const url = String(surin.node.config().public_url);
+    const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: surin.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
+    const annBid = await bid(ann, 1_900_000), bobBid = await bid(bob, 1_600_000);
+    await done;
+    // агенты сверили подписанный итог: отметки не сходятся
+    expect(outcomes.get(bobBid)).toMatchObject({ ok: false, errors: [expect.stringContaining('отметил «won»')] });
+    expect(outcomes.get(annBid)).toMatchObject({ ok: false });
+    // Бобу грозит потеря задатка («выиграл и не взял»): спор до срока выкупа
+    await disputeBid(bob, bobBid, 'организатор отметил меня победителем, а по его же итогу выиграла другая ставка');
+    const arb = w.arbiter.a;
+    await arb.node.party!.wallet.waitUntil(() => (arb.node.party!.deal(bobBid)?.facts ?? []).some(f => f.event === 'disputed'));
+    const offer = arb.node.deals().deal(bobBid)!.agreement.offer;
+    const findings = auctionFindings({ organizer: surin.did, lot, deal: bobBid, commit: (offer.terms as { commit: string }).commit, facts: arb.node.party!.deal(bobBid)!.facts as unknown as BidFact[] });
+    expect(findings.join(' ')).toMatch(/отметил «won», а по его же итогу ставка проиграла/);
+    await surin.node.party!.wallet.waitUntil(() => surin.node.party!.myLines(bobBid).some(l => l.payout === 1));   // гарантия организатора внесена
+    await arb.rule(bobBid, { amounts: { deposit: 0 }, forfeit: ['organizer'], reason: findings.join('; ') });
+    const fee = arbiterFee(offer);
+    await balanceIs(bob.party!, b0);
+    await balanceIs(ann.party!, a0);
+    await balanceIs(surin.node.party!, s0 - fee);
+    await balanceIs(w.arbiter.a.node.party!, r0 + fee);
+    for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
+    surin.stop(); swapped.stop();
+  });
+});
+const arbiterFee = (offer: { roles: Record<string, string>; quotes: { issuer: string; terms: unknown }[] }) => (offer.quotes.find(q => q.issuer === offer.roles.arbiter)!.terms as { fee: { amount: number } }).fee.amount;
