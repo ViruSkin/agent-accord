@@ -10,7 +10,7 @@ import { seal, unseal, AoxError, verifyCredentialBundle, draftDocument, signDocu
 import { documentRevokeBody, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, PAYOFF_LOCKED, salePlan, samePlan,
+import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, PAYOFF_LOCKED, salePlan, samePlan, saleRoles,
   type Kind, type Money, type BundleT, type Encumbrance, type Statement, type RegistryQuoteTerms, type SellerQuoteTerms, type SalePayment } from './profile.ts';
 
 export interface RegistryOptions {
@@ -29,7 +29,9 @@ interface Rec { property: string; kind: Kind; description: string; owner: Did; t
 /** Дело о переходе: объект, стороны, что внесено, заявка продавца. */
 interface Case { property: string; seller: Did; buyer: Did; buyer_claims: Record<string, Json>; fee: boolean; duty: boolean; requested: boolean; done?: 'registered' | 'refused';
   /** Банк-залогодержатель (ADR 0080): его залог снимается тем же действием, что записывает переход, — когда погашение заблокировано. */
-  lender?: Did; payoff?: boolean }
+  lender?: Did; payoff?: boolean;
+  /** Банк покупателя (ADR 0081): его залог ставится той же регистрацией. */
+  creditor?: Did }
 
 export class Registry {
   private readonly readyFns: ((id: HashId) => void)[] = [];
@@ -101,7 +103,8 @@ export class Registry {
       },
       accept: async (offer, ctx) => {
         const lender = offer.roles.lender;
-        const want = lender ? 'arbiter,buyer,lender,registry,seller' : 'arbiter,buyer,registry,seller';
+        const creditor = offer.roles.creditor;
+        const want = saleRoles({ lender: !!lender, creditor: !!creditor });
         if (Object.keys(offer.roles).sort().join(',') !== want || offer.roles.registry !== this.did) throw new AoxError('forbidden', `роли: ${want}`);
         const q = ctx.myQuotes[0];
         if (!q) throw new AoxError('forbidden', 'нет нашей котировки');
@@ -121,14 +124,14 @@ export class Registry {
         if (st.price.amount !== qt.price.amount || st.price.currency !== qt.price.currency) throw new AoxError('forbidden', 'цена не та, с которой считали пошлину');
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть AOX');
-        if (!samePlan(p.plan, salePlan(st, qt))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
+        if (!samePlan(p.plan, salePlan(st, qt, !!creditor))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.registry !== qt.deal_key || JSON.stringify(p.pay_to?.registry) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключ и адрес реестра — из котировки');
         // покупатель — только поля для записи, запечатаны для нас
         const cred = await unseal(t.buyer_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
         const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
         if (!v.ok) throw new AoxError('forbidden', `паспорт покупателя: ${v.errors.join('; ')}`);
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AoxError('forbidden', `для записи нужно поле ${f}`);
-        this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}) });
+        this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}), ...(creditor ? { creditor } : {}) });
       },
       escrow: async (e: DealEvent) => {
         if (e.kind === 'fact') {
@@ -179,7 +182,9 @@ export class Registry {
     const rv = await this.node.party!.client.send('document.revoke', documentRevokeBody(r.title.document));
     if (!rv.ok) throw new Error(`отзыв прежнего документа: ${rv.error}`);
     const title = this.issue(c.buyer, r);
-    this.saveRec({ ...r, owner: c.buyer, title, encumbrances: [], history: [...r.history, { owner: c.buyer, at: new Date().toISOString(), deal: id }] });
+    // покупка в кредит: залог банка покупателя — с той же записью
+    const pledged = c.creditor ? [{ kind: 'pledge' as const, by: c.creditor, note: 'кредит на покупку', at: new Date().toISOString() }] : [];
+    this.saveRec({ ...r, owner: c.buyer, title, encumbrances: pledged, history: [...r.history, { owner: c.buyer, at: new Date().toISOString(), deal: id }] });
     const f = await this.node.fact(id, 'registered', { about: documentDigest(title.document) }, 'registry');
     this.saveCase(id, { ...c, done: 'registered' });
     this.opts.log?.(f.ok ? `переход ${id}: ${c.property} записан на покупателя` : `факт регистрации: ${f.error}`);
