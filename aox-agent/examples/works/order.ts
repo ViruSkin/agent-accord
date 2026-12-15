@@ -14,12 +14,13 @@ export interface CheckedWorks {
 }
 
 /** Смета исполнителя: этапы, цены (запечатаны для нас), паспорт исполнителя с допуском; арбитр — жребием из общих. */
-export async function quoteWorks(agent: Agent, c: { author: Did; url: string | null }, o: { trade: Trade; job: string; arbiters: ArbiterChoice; change_of?: HashId; preliminary?: boolean }): Promise<CheckedWorks> {
+export async function quoteWorks(agent: Agent, c: { author: Did; url: string | null }, o: { trade: Trade; job: string; arbiters: ArbiterChoice; change_of?: HashId; preliminary?: boolean; tender?: { lot: string; price: number } }): Promise<CheckedWorks> {
   if (!c.url) throw new Error('у исполнителя неизвестен адрес');
   const parent = o.change_of ? agent.deals.agreement(o.change_of) : null;
   if (o.change_of && (!parent || parent.offer.roles.contractor !== c.author)) throw new Error('доп. смета — только к своей работе у этого исполнителя');
-  const quote = await agent.deals.requestQuote(c.author, c.url, { trade: o.trade, job: o.job, ...(o.change_of ? { change_of: o.change_of } : {}), ...(o.preliminary ? { preliminary: true } : {}) });
+  const quote = await agent.deals.requestQuote(c.author, c.url, { trade: o.trade, job: o.job, ...(o.change_of ? { change_of: o.change_of } : {}), ...(o.preliminary ? { preliminary: true } : {}), ...(o.tender ? { lot: o.tender.lot } : {}) });
   const t = quote.terms as unknown as ContractorQuoteTerms;
+  if ((t.tender ?? null) !== (o.tender?.lot ?? null)) throw new Error('смета — не по нашему тендеру');
   if (t.trade !== o.trade || !Array.isArray(t.stages) || t.stages.length < 1 || t.stages.length > MAX_STAGES - (t.warranty ? 1 : 0)) throw new Error('смета не на эту работу');
   if ((t.change_of ?? null) !== (o.change_of ?? null)) throw new Error('смета не к той работе');
   const v = verifyCredentialBundle(t.credential, c.author, (await agent.trust()).view);
@@ -28,6 +29,7 @@ export async function quoteWorks(agent: Agent, c: { author: Did; url: string | n
   if (permit && v.claims[permit] !== true) throw new Error('у исполнителя нет допуска к этим работам');
   const price = await unseal(t.prices as never, agent.keys) as unknown as PricePart;
   if (!pricesOk(price, t.stages)) throw new Error('цены этапов не сходятся с итогом');
+  if (o.tender && price.total.amount !== o.tender.price) throw new Error('итог сметы — не цена победившей ставки');
   if (!!o.preliminary !== !!t.earnest || !earnestOk(t, price)) throw new Error(o.preliminary ? 'исполнитель не предложил предварительный договор с понятным задатком' : 'задатка не просили');
   for (let k = 1; k < t.stages.length; k++) if (t.stages[k]!.due_ms <= t.stages[k - 1]!.due_ms) throw new Error('сроки этапов должны расти');
   const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
