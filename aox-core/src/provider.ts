@@ -27,6 +27,11 @@ export interface DealBehavior<E = unknown> {
   concluded?(agreement: Agreement): Promise<void>;
   /** Событие сделки в сети (блокировка, наша строка, факт другой стороны, выплата) — в момент события. */
   escrow?(event: E): void | Promise<void>;
+  /**
+   * escrow переносит повтор события: после подключения к сети (перезапуска) ему приходит снимок открытых сделок —
+   * то, что произошло, пока исполнителя не было.
+   */
+  replay?: boolean;
 }
 
 export type DealStatus = 'accepted' | 'concluded';
@@ -52,6 +57,20 @@ export class ProviderDeals {
   }
   deals(): StoredDeal[] {
     return readdirSync(this.aDir).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.aDir, f), 'utf8')) as StoredDeal);
+  }
+  /**
+   * Сделки, принятые, пока стороны в сети не было (узел не был на связи): привязать ключи наших ролей и ждать их условий.
+   * Вызывать после подключения к сети; повтор безвреден.
+   */
+  bindAll() {
+    const p = this.partyOf();
+    if (!p) return;
+    for (const d of this.deals()) {
+      const pay = (d.agreement.offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did> } } | null)?.payment;
+      if (!pay?.keys) continue;
+      for (const r of rolesOf(d.agreement.offer, this.keys.did)) if (pay.keys[r]) p.bindKey(pay.keys[r]!, d.id);
+      if (pay.plan !== undefined) p.expectTerms?.(d.id, { plan: pay.plan, keys: pay.keys });
+    }
   }
   /** Соглашение, в которое уже вошла котировка, или null. */
   private usedBy(quoteId: string): string | null { const p = join(this.qDir, `${quoteId}.used`); return existsSync(p) ? readFileSync(p, 'utf8').trim() : null; }
