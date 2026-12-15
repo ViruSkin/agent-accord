@@ -1,0 +1,153 @@
+// Сквозные сценарии сферы «переход права» (ADR 0078, профиль property/v0): поиск объявлений, документ о собственности
+// и свежая выписка реестра, обременение, полная цена с пошлиной и сбором; машина — передача встречей и регистрация
+// сразу, деньги продавцу по факту реестра, старый документ отозван, новый у покупателя; квартира — арест до
+// регистрации (отказ — всё назад), передача ключей без акта (покупатель не заявил — деньги продавцу), реестр не успел.
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+setDefaultTimeout(180_000);
+import { proximityPair, generateKeyPair, type HashId } from '../../aox-core/src/index.ts';
+import { documentRevocation, type Party, type DealEvent } from '../../aox-chain/src/index.ts';
+import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
+import type { Seller, Listing } from '../../aox-node/examples/property/seller-service.ts';
+import { quoteProperty, buyProperty, signHandover, collectTitle } from '../../aox-agent/examples/property/buy.ts';
+import { startPropertyWorld, CUR, type PropertyWorld } from '../src/property-world.ts';
+
+const timing = { transport_ms: 8_000, land_ms: 12_000, handover_ms: 25_000 };
+const phuket = { lat_e6: 7_880_000, lon_e6: 98_390_000 };
+let w: PropertyWorld, me: Agent, somsak: Seller, motors: Seller, estate: Seller, crook: Seller;
+const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
+const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
+const bal = (p: Party) => p.wallet.balance(CUR);
+async function balanceIs(p: Party, v: number, ms = 40_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
+const photos = (tag: string) => [1, 2].map(i => `sha256:${(tag + i).padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, 'a')}`);
+const all: QueryTemplate = { schema: 'property', type: 'property.listing', filters: [], near: { ...phuket, radius_m: 30_000 } };
+const at = (dLat: number, dLon: number) => ({ lat_e6: phuket.lat_e6 + dLat, lon_e6: phuket.lon_e6 + dLon });
+const money = (amount: number) => ({ amount, currency: CUR });
+const quiet = () => Promise.all([me.party!, somsak.node.party!, motors.node.party!, estate.node.party!, w.transport.node.party!, w.land.node.party!].map(p => p.idle()));
+
+async function find(property: string, q: QueryTemplate = all, author?: string): Promise<Hit> {
+  const { hits } = await me.searchEverywhere(q);
+  const h = hits.find(x => (x.record.body as { property: string }).property === property && (x.author === (author ?? x.author)) && x.author !== crook.did);
+  if (!h) throw new Error(`объявление ${property} не найдено`);
+  return h;
+}
+/** Купить и дождаться, когда реестр будет готов (всё внесено, заявка продавца есть). */
+async function buyReady(property: string) {
+  await quiet();
+  const c = await quoteProperty(me, await find(property), { arbiters: w.arbiters });
+  let ready!: (id: HashId) => void; const r = new Promise<HashId>(x => { ready = x; });
+  const off = w.land.onReady(id => ready(id));
+  const id = await buyProperty(me, c, { chain: w.chain });
+  expect(await r).toBe(id);
+  off();
+  return { c, id };
+}
+
+beforeAll(async () => {
+  w = await startPropertyWorld({ dir: new URL('../.test-data/property/', import.meta.url).pathname, timing });
+  const car = (o: Partial<Omit<Listing, 'title' | 'price'>> & { property: string; description: string; price: number }): Omit<Listing, 'title'> =>
+    ({ kind: 'vehicle', location: at(1_000, 1_000), ...o, price: money(o.price) });
+  somsak = await w.addSeller('Сомсак', { kind: 'person', registry: 'transport', items: [
+    car({ property: 'VIN-MR0FZ29G301234567', description: 'Toyota Hilux Revo 2.4, белый', price: 52_000_000, make: 'Toyota', model: 'Hilux Revo', year: 2021, mileage_km: 48_000 })] });
+  motors = await w.addSeller('Phuket Motors', { kind: 'company', registry: 'transport', items: [
+    car({ property: 'VIN-MLHJC9110N5100001', description: 'Honda PCX 160, серый', price: 8_900_000, make: 'Honda', model: 'PCX 160', year: 2022, mileage_km: 6_100, location: at(-2_000, 500) }),
+    car({ property: 'VIN-MH3SG4610P0200002', description: 'Yamaha NMAX 155, чёрный', price: 9_500_000, make: 'Yamaha', model: 'NMAX', year: 2023, mileage_km: 2_300, location: at(-2_000, 500) })] });
+  const flat = (n: number) => ({ property: `CHANOTE-83-0${n}`, kind: 'realty' as const, description: `Кондоминиум Kata Hills, кв. ${n}0${n}, 42 м²`, price: money(380_000_000), location: at(-8_000, -9_000), area_m2: 42 });
+  estate = await w.addSeller('Andaman Estate', { kind: 'company', registry: 'land', items: [flat(1), flat(2), flat(3)] });
+  // мошенник: показывает документ Сомсака на свою «такую же» машину
+  crook = await w.addSeller('Перекуп', { kind: 'person', registry: 'transport', titleFrom: somsak, items: [
+    car({ property: 'VIN-MR0FZ29G301234567', description: 'Toyota Hilux Revo 2.4, белый, срочно', price: 30_000_000, make: 'Toyota', model: 'Hilux Revo', year: 2021, mileage_km: 48_000 })] });
+  me = await w.addBuyer('Ирина', 1_500_000_000);
+}, 300_000);
+afterAll(() => w?.stop());
+
+describe('переход права: поиск и проверки', () => {
+  test('машины от 2021 года рядом находятся; полная цена — цена, пошлина и сбор реестра', async () => {
+    const q: QueryTemplate = { ...all, filters: [{ path: 'kind', op: 'eq', value: 'vehicle' }, { path: 'year', op: 'range', min: 2021 }] };
+    const found = (await me.searchEverywhere(q)).hits.map(h => (h.record.body as { property: string }).property);
+    expect(new Set(found)).toEqual(new Set(['VIN-MR0FZ29G301234567', 'VIN-MLHJC9110N5100001', 'VIN-MH3SG4610P0200002']));
+    const c = await quoteProperty(me, await find('VIN-MR0FZ29G301234567', q), { arbiters: w.arbiters });
+    expect(c.seller).toBe(somsak.did);
+    expect(c.registry.terms.statement.owner).toBe(somsak.did);
+    expect(c.registry.terms.duty.amount).toBe(Math.floor(52_000_000 * 50 / 10_000));
+    expect(c.total.amount).toBe(52_000_000 + c.registry.terms.duty.amount + c.registry.terms.fee.amount);
+  });
+
+  test('чужой документ о собственности — сделки нет', async () => {
+    const hits = (await me.searchEverywhere(all)).hits.filter(h => h.author === crook.did);
+    expect(hits.length).toBe(1);
+    await expect(quoteProperty(me, hits[0]!, { arbiters: w.arbiters })).rejects.toThrow('документ о собственности');
+  });
+
+  test('байк в залоге у банка: выписка показывает обременение — сделки нет; залог снят — можно', async () => {
+    const bank = generateKeyPair().did;
+    w.transport.encumber('VIN-MLHJC9110N5100001', { kind: 'pledge', by: bank, note: 'автокредит, Krungthai' });
+    await expect(quoteProperty(me, await find('VIN-MLHJC9110N5100001'), { arbiters: w.arbiters })).rejects.toThrow('обременение: pledge');
+    w.transport.lift('VIN-MLHJC9110N5100001', 'pledge', bank);
+    expect((await quoteProperty(me, await find('VIN-MLHJC9110N5100001'), { arbiters: w.arbiters })).total.currency).toBe(CUR);
+  });
+});
+
+describe('переход права: машина', () => {
+  test('передача встречей под акт, регистрация сразу: цена продавцу, пошлина и сбор реестру, документ — у покупателя', async () => {
+    await quiet();
+    const m0 = bal(me.party!), s0 = bal(somsak.node.party!), r0 = bal(w.transport.node.party!);
+    const c = await quoteProperty(me, await find('VIN-MR0FZ29G301234567'), { arbiters: w.arbiters });
+    const oldTitle = somsak.listings.get('VIN-MR0FZ29G301234567')!.title.document;
+    const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    const id = await buyProperty(me, c, { chain: w.chain });
+    await reg;
+    // старый документ отозван в сети, в реестре владелец — покупатель
+    expect(await documentRevocation(w.chain.url, oldTitle)).toBeTruthy();
+    expect(w.transport.record('VIN-MR0FZ29G301234567')!.owner).toBe(me.did);
+    const title = await collectTitle(me, id);
+    expect(title.document.holder).toBe(me.did);
+    // встреча: не тот объект — устройство не подпишет
+    const wrong = { ...somsak.handoverAct(id, { items: ['2 ключа'], photos: photos('x') }), property: 'VIN-OTHER' };
+    await expect(signHandover(me, id, wrong, proximityPair()[1])).rejects.toThrow('объект');
+    const act = somsak.handoverAct(id, { items: ['2 ключа', 'сервисная книжка'], photos: photos('hilux'), mileage_km: 48_120 });
+    const [door, phone] = proximityPair();
+    const c1 = closed(me.party!, id);
+    const [r] = await Promise.all([somsak.handOver(id, act, door), signHandover(me, id, act, phone)]);
+    expect(r.ok).toBe(true);
+    await c1;
+    const rt = c.registry.terms;
+    await balanceIs(me.party!, m0 - c.total.amount);
+    await balanceIs(somsak.node.party!, s0 + c.terms.price.amount);
+    await balanceIs(w.transport.node.party!, r0 + rt.fee.amount + rt.duty.amount);
+    // продано: второй раз не продать
+    await expect(quoteProperty(me, await find('VIN-MR0FZ29G301234567').catch(() => ({ author: somsak.did, url: null } as unknown as Hit)), { arbiters: w.arbiters })).rejects.toThrow();
+  });
+});
+
+describe('переход права: квартира (реестр проверяет человеком)', () => {
+  test('арест после сделки, до регистрации: реестр отказал — покупателю всё назад', async () => {
+    const m0 = bal(me.party!), s0 = bal(estate.node.party!);
+    const { id } = await buyReady('CHANOTE-83-01');
+    w.land.encumber('CHANOTE-83-01', { kind: 'arrest', by: generateKeyPair().did, note: 'ордер суда по делу о долгах застройщика' });
+    const c = closed(me.party!, id);
+    expect((await w.land.register(id)).ok).toBe(true);    // факт refused
+    await c;
+    await balanceIs(me.party!, m0);
+    await balanceIs(estate.node.party!, s0);
+    expect(w.land.record('CHANOTE-83-01')!.owner).toBe(estate.did);
+  });
+
+  test('зарегистрировано, ключи отданы без акта, покупатель к сроку передачи не заявил — цена продавцу', async () => {
+    const m0 = bal(me.party!), s0 = bal(estate.node.party!), r0 = bal(w.land.node.party!);
+    const { c, id } = await buyReady('CHANOTE-83-02');
+    expect((await w.land.register(id)).ok).toBe(true);
+    expect((await collectTitle(me, id)).document.holder).toBe(me.did);
+    await closed(me.party!, id);
+    await balanceIs(me.party!, m0 - c.total.amount);
+    await balanceIs(estate.node.party!, s0 + c.terms.price.amount);
+    await balanceIs(w.land.node.party!, r0 + c.registry.terms.fee.amount + c.registry.terms.duty.amount);
+  });
+
+  test('реестр не записал к своему сроку — всё назад само', async () => {
+    const m0 = bal(me.party!), s0 = bal(estate.node.party!);
+    const { id } = await buyReady('CHANOTE-83-03');
+    await closed(me.party!, id);
+    await balanceIs(me.party!, m0);
+    await balanceIs(estate.node.party!, s0);
+  });
+});

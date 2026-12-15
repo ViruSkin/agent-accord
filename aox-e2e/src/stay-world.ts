@@ -92,7 +92,7 @@ export async function startStayWorld(o: { dir: string; timing: HostTiming }): Pr
   await land.awaitCredential();
   const landPassport = () => { const c = land.credentialState()!; return { credential: c.credential!, disclosures: selectDisclosures(c.disclosures!, ['legal_name', 'title_registry', 'organization']) }; };
   const issueTitle = (holder: Did, unit: string, address: string): HeldDocument => {
-    const { document, disclosures } = draftDocument({ type: TITLE_TYPE, holder, fields: { unit, address }, ttlMs: YEAR, decoys: 2 });
+    const { document, disclosures } = draftDocument({ type: TITLE_TYPE, holder, fields: { property: unit, kind: 'realty', description: address }, ttlMs: YEAR, decoys: 2 });
     return { document: signDocument(land.keys, document), disclosures, signers: [landPassport()] };
   };
 
