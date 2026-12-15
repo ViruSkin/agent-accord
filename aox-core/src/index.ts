@@ -37,3 +37,4 @@ export * from './possession.ts';
 export * from './user-credential.ts';
 export * from './rotate.ts';
 export * from './earnest.ts';
+export * from './auction.ts';

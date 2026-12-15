@@ -1,0 +1,82 @@
+// Торги (ADR 0084, профиль auction/v0): закрытые ставки с отпечатком, задаток участия в сделке с организатором и
+// арбитром, раскрытие фактом в сети после закрытия, подписанный итог со всеми ставками. Ядро не знает, что продают:
+// лот — строка организатора, продажа победителю — обычная сделка сферы по цене из итога.
+import { canonicalBytes, hashId, type HashId, type Json } from './canonical.ts';
+import { signBytes, verifyBytes, isDid, type KeyPair, type Did } from './identity.ts';
+import { toB64u, fromB64u, utf8, concat } from './bytes.ts';
+
+export const AUCTION_PROFILE = 'auction/v0';
+/** Лот торгов: что (строка организатора), валюта, минимальная цена, задаток участия, закрытие ставок, окно раскрытия, срок выкупа. */
+export interface AuctionLot { lot: string; currency: string; min_price: number; deposit: number; closes_at: string; reveal_ms: number; pay_ms: number }
+
+/** Отпечаток ставки: лот, сумма, случайная соль. Пока соль у участника, ставку не узнать. */
+export const bidCommit = (o: { lot: string; amount: number; salt: string }): HashId => hashId({ lot: o.lot, amount: o.amount, salt: o.salt } as unknown as Json);
+
+/**
+ * План сделки участника (payer — bidder): задаток организатору и плата арбитру из залогов. reveal_ms — срок раскрытия
+ * от блокировки (участник считает его так, чтобы он пришёлся на закрытие + окно раскрытия). Задаток:
+ * - организатору: не раскрыл к сроку; или выиграл, к сроку выкупа нет «settled» и спора; или решение арбитра;
+ * - назад: «lost»; «settled» (выкупил); к сроку выкупа нет «won», ставка раскрыта.
+ */
+export function bidPlan(o: { reveal_ms: number; pay_ms: number }) {
+  const revealed = { fact: 'reveal', by: 'bidder' }, won = { fact: 'won', by: 'organizer' }, lost = { fact: 'lost', by: 'organizer' }, settled = { fact: 'settled', by: 'organizer' };
+  const disputed = { any: [{ fact: 'disputed', by: 'bidder' }, { fact: 'disputed', by: 'organizer' }] };
+  const ruling = { fact: 'ruling', by: 'arbiter' };
+  const R = { deadline: { ms: o.reveal_ms } }, P = { deadline: { ms: o.reveal_ms + o.pay_ms } };
+  const unrevealed = { all: [R, { not: revealed }, { not: disputed }] };
+  const keep = { all: [won, P, { not: settled }, { not: disputed }] };
+  const back = { any: [{ all: [lost, { not: disputed }] }, { all: [settled, { not: disputed }] }, { all: [P, { not: won }, revealed, { not: disputed }] }] };
+  return {
+    payer: 'bidder',
+    payouts: [
+      { to: 'organizer', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'deposit' }], release: { any: [unrevealed, keep, ruling] }, cancel: back },
+      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, { any: [unrevealed, keep, back] }] } },
+    ],
+    refund_all: { fact: 'refund', by: 'organizer' },
+    dispute_event: 'disputed',
+    forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' },
+  };
+}
+
+/** Ставка в итоге: сделка участника, отпечаток и раскрытие (null — не раскрыта или не сходится). */
+export interface AuctionBid { deal: string; commit: string; amount: number | null; salt: string | null }
+export interface UnsignedAuctionResult { v: 0; lot: string; organizer: Did; closed_at: string; min_price: number; bids: AuctionBid[]; winner: string | null; price: number | null }
+export interface AuctionResult extends UnsignedAuctionResult { sig: string }
+const RESULT_TAG = utf8('aox/auction-result/v0\n');
+const resultBytes = (u: UnsignedAuctionResult) => concat(RESULT_TAG, canonicalBytes(u as unknown as Json));
+
+/** Победитель — наибольшая раскрытая ставка не ниже минимальной; при равенстве — меньший отпечаток. Цена — его ставка. */
+export function auctionWinner(bids: AuctionBid[], min_price: number): { winner: string | null; price: number | null } {
+  const ok = bids.filter(b => b.amount !== null && b.amount >= min_price).sort((a, b) => (b.amount! - a.amount!) || (a.commit < b.commit ? -1 : 1));
+  return ok.length ? { winner: ok[0]!.deal, price: ok[0]!.amount } : { winner: null, price: null };
+}
+/** Итог: раскрытия сверены с отпечатками, победитель посчитан по правилу; подпись организатора. */
+export function signAuctionResult(keys: KeyPair, o: { lot: string; min_price: number; bids: AuctionBid[]; now?: Date }): AuctionResult {
+  const bids = o.bids.map(b => b.amount !== null && b.salt !== null && bidCommit({ lot: o.lot, amount: b.amount, salt: b.salt }) === b.commit ? b : { ...b, amount: null, salt: null })
+    .sort((a, b) => a.deal < b.deal ? -1 : 1);
+  const u: UnsignedAuctionResult = { v: 0, lot: o.lot, organizer: keys.did, closed_at: (o.now ?? new Date()).toISOString(), min_price: o.min_price, bids, ...auctionWinner(bids, o.min_price) };
+  return { ...u, sig: toB64u(signBytes(keys, resultBytes(u))) };
+}
+/**
+ * Проверить итог участником: подпись организатора, каждое раскрытие сходится с отпечатком, победитель и цена — по
+ * правилу, наша ставка — в итоге с нашей суммой (или как нераскрытая, если мы не раскрыли).
+ */
+export function verifyAuctionResult(raw: unknown, o: { organizer: Did; lot: string; mine?: { deal: string; commit: string; amount: number | null } }): { ok: true; result: AuctionResult } | { ok: false; errors: string[] } {
+  const r = raw as AuctionResult;
+  if (!r || typeof r !== 'object' || r.v !== 0 || typeof r.sig !== 'string' || !Array.isArray(r.bids) || !isDid(r.organizer)) return { ok: false, errors: ['итог: строение'] };
+  const { sig, ...u } = r;
+  let s: Uint8Array;
+  try { s = fromB64u(sig); } catch { return { ok: false, errors: ['итог: подпись не base64url'] }; }
+  if (r.organizer !== o.organizer || !verifyBytes(r.organizer, s, resultBytes(u as UnsignedAuctionResult), { at: r.closed_at })) return { ok: false, errors: ['итог: подпись не организатора'] };
+  if (r.lot !== o.lot) return { ok: false, errors: ['итог: другой лот'] };
+  const e: string[] = [];
+  for (const b of r.bids) if (b.amount !== null && (b.salt === null || bidCommit({ lot: r.lot, amount: b.amount, salt: b.salt }) !== b.commit)) e.push(`ставка ${b.deal}: раскрытие не сходится с отпечатком`);
+  const w = auctionWinner(r.bids, r.min_price);
+  if (w.winner !== r.winner || w.price !== r.price) e.push('победитель или цена — не по правилу');
+  if (o.mine) {
+    const b = r.bids.find(x => x.deal === o.mine!.deal);
+    if (!b || b.commit !== o.mine.commit) e.push('нашей ставки нет в итоге');
+    else if (b.amount !== o.mine.amount) e.push('наша ставка в итоге не та');
+  }
+  return e.length ? { ok: false, errors: e } : { ok: true, result: r };
+}
