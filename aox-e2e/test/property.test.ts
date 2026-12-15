@@ -17,6 +17,7 @@ import type { Seller, Listing } from '../../aox-node/examples/property/seller-se
 import type { Lender } from '../../aox-node/examples/property/lender-service.ts';
 import { startCredit, payInstallment, stopCreditTimers, onCreditProblem } from '../../aox-agent/examples/property/credit.ts';
 import { quoteForeclosure, buyForeclosure } from '../../aox-agent/examples/property/buy.ts';
+import { quoteLot, placeBid, onBidOutcome, stopBidTimers, type BidOutcome } from '../../aox-agent/src/auction.ts';
 import { signWarrant } from '../../aox-core/src/index.ts';
 import { quoteProperty, buyProperty, signHandover, collectTitle, disputeSale, payRest, withdrawSale } from '../../aox-agent/examples/property/buy.ts';
 import { startPropertyWorld, CUR, type PropertyWorld } from '../src/property-world.ts';
@@ -384,8 +385,8 @@ describe('переход права: обращение взыскания (ADR 
     expect(await overdue).toBe(0);
     const order = (issuer: ReturnType<typeof generateKeyPair>) => signWarrant(issuer, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'просрочка по кредиту, решение суда', ttlMs: 86_400_000 });
     // ордер не от суда, которому подчиняется реестр, — не исполняется
-    await expect(bank.foreclose(VIN, order(generateKeyPair()) as never, 7_500_000)).rejects.toThrow();
-    await bank.foreclose(VIN, order(w.court) as never, 7_500_000);
+    await expect(bank.foreclose(VIN, order(generateKeyPair()) as never, { price: 7_500_000 })).rejects.toThrow();
+    await bank.foreclose(VIN, order(w.court) as never, { price: 7_500_000 });
     expect(w.transport.record(VIN)!.encumbrances.map(e => e.kind).sort()).toEqual(['foreclosure', 'pledge']);
     // владелец сам продать уже не может: в выписке взыскание
     const ann = await w.addBuyer('Анна', 100_000_000);
@@ -403,5 +404,45 @@ describe('переход права: обращение взыскания (ADR 
     await balanceIs(bank.node.party!, b0 + 6_000_000);
     await balanceIs(me.party!, m0 + 1_500_000);                        // остаток цены — бывшему владельцу
     await balanceIs(ann.party!, a0 - c.total.amount);
+  });
+});
+
+describe('переход права: торги при взыскании (ADR 0084)', () => {
+  test('закрытые ставки: выигрывает наибольшая раскрытая; нераскрывший теряет задаток; победитель выкупает по своей цене', async () => {
+    const VIN = 'VIN-MPATFR86JLT000024';
+    const { id } = await buyOnCredit('Rawai Trucks', VIN, 9_000_000, 6_000_000);
+    const overdue = new Promise<number>(r => bank.onOverdue(o => { if (o.property === VIN) r(o.k); }));
+    startCredit(me, id, { autopay: false });
+    await overdue;
+    const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'просрочка по кредиту', ttlMs: 86_400_000 });
+    const lot = (await bank.foreclose(VIN, warrant as never, { auction: { deposit: 500_000, close_ms: 20_000, reveal_ms: 6_000, pay_ms: 60_000, min_price: 7_000_000 } }))!;
+    const [bob, carl, dave] = await Promise.all(['Боб', 'Карл', 'Дейв'].map(n => w.addBuyer(n, 50_000_000)));
+    await Promise.all([me, bob, carl, dave].map(a => a!.party!.idle()).concat([bank.node.party!.idle()]));
+    const m0 = bal(me.party!), b0 = bal(bank.node.party!), [bob0, carl0, dave0] = [bob, carl, dave].map(a => bal(a!.party!));
+    const outcomes = new Map<string, BidOutcome>();
+    const settled = new Promise<void>(r => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) r(); }));
+    const result = new Promise<unknown>(r => bank.auction.onResult(r));
+    const bid = async (a: Agent, amount: number, reveal = true) => placeBid(a, await quoteLot(a, { organizer: bank.did, url: w.lenderUrl(bank), lot }), { amount, chain: w.chain, arbiters: w.arbiters, reveal });
+    await expect(bid(bob!, 6_500_000)).rejects.toThrow('не меньше');
+    const [bobBid, carlBid] = [await bid(bob!, 8_500_000), await bid(carl!, 7_800_000)];
+    await bid(dave!, 9_000_000, false);                                 // самая высокая, но не раскрыта
+    await result;
+    await settled;
+    expect(outcomes.get(bobBid)).toMatchObject({ ok: true, won: true, price: 8_500_000 });
+    expect(outcomes.get(carlBid)).toMatchObject({ ok: true, won: false });
+    // проигравший не выкупит: котировку получает только победитель
+    await expect(quoteForeclosure(carl!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] })).rejects.toThrow('выиграл другой');
+    const c = await quoteForeclosure(bob!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] });
+    expect(c.terms.price.amount).toBe(8_500_000);
+    const reg = when(bob!.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
+    await buyForeclosure(bob!, c, { chain: w.chain });
+    await reg;
+    expect(w.transport.record(VIN)!.owner).toBe(bob!.did);
+    await balanceIs(bob!.party!, bob0 - c.total.amount);               // задаток вернулся после выкупа
+    await balanceIs(carl!.party!, carl0);
+    await balanceIs(dave!.party!, dave0 - 500_000);
+    await balanceIs(bank.node.party!, b0 + 6_000_000 + 500_000);
+    await balanceIs(me.party!, m0 + 2_500_000);
+    for (const a of [bob, carl, dave]) stopBidTimers(a!);
   });
 });

@@ -143,7 +143,10 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
       await node.awaitCredential();
-      const l = new Lender(node, { chains: [chain.did], ...(lo?.credit ? { credit: lo.credit } : {}) });
+      const arbiters: Did[] = [];
+      const sync = () => arbiters.splice(0, arbiters.length, ...feed.arbiters().map(a => a.did));
+      sync(); feed.onChange(sync);
+      const l = new Lender(node, { chains: [chain.did], arbiters, ...(lo?.credit ? { credit: lo.credit } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: l.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
