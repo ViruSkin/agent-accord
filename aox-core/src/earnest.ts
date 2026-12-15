@@ -74,6 +74,8 @@ export function withEarnest<P extends EarnestPlanShape>(plan: P, t: EarnestTerms
   const success = sh(t.success);
   return {
     ...plan,
+    // «всё назад» основного плана — только после оплаты остатка: до неё исход решают правила задатка
+    refund_all: or({ all: [sh(plan.refund_all), paid] }, voided),
     payouts: [
       ...main,
       // задаток — получателю: плательщик отказался или исполнено (в счёт цены); назад — отказ получателя, ни по чьей вине
