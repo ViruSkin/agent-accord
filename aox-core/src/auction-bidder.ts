@@ -4,12 +4,13 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toB64u } from './bytes.ts';
-import { commonArbiters } from './arbitration.ts';
-import type { Did } from './identity.ts';
+import { commonArbiters, arbiterQuoteFee, openDispute } from './arbitration.ts';
+import { HttpChannel } from './http.ts';
+import type { Did, KeyPair } from './identity.ts';
 import type { Json, HashId } from './canonical.ts';
 import type { Quote } from './quote.ts';
 import type { DealClient } from './deal-client.ts';
-import { AUCTION_PROFILE, bidPlan, bidCommit, bidFits, ruleOf, verifyAuctionResult, type AuctionLot, type AuctionResult } from './auction.ts';
+import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, ruleOf, verifyAuctionResult, type AuctionLot, type AuctionResult } from './auction.ts';
 
 export interface LotTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: Json }
 export interface CheckedLot { organizer: Did; url: string; quote: Quote; terms: LotTerms }
@@ -20,7 +21,7 @@ export type BidOutcome = { deal: HashId; ok: true; won: boolean; price: number |
 
 /** Хозяин участника: агент или узел. */
 export interface BidderHost {
-  did: Did; dir: string;
+  did: Did; dir: string; keys: KeyPair;
   client: DealClient;
   dealKey(ref: string): Did;
   payTo(): Json;
@@ -113,6 +114,23 @@ export class Bidder {
     this.save({ ...this.bids(), [e.escrow]: { ...b, outcome: f.event, ...(out.ok ? { result: out.result } : {}) } });
     this.emit(out);
   }
+  /**
+   * Спор по итогу (организатор отметил не то, выкинул или исказил нашу ставку): факт «спор» останавливает выплату
+   * задатка, мы вносим плату арбитру (платит проигравший), арбитру — заявление; итог и наши факты он видит в сети сам.
+   */
+  async dispute(id: HashId, reason: string) {
+    const a = this.host.client.agreement(id);
+    const arb = a?.offer.roles.arbiter;
+    if (!a || a.offer.profile !== AUCTION_PROFILE || !arb) throw new Error('нет такой ставки');
+    const t = a.offer.terms as { arbiter_url: string; payment: { pay_to: Record<string, Json> } };
+    const fee = arbiterQuoteFee(a.offer.quotes.find(q => q.issuer === arb)!);
+    const f = await this.host.client.fact(id, 'disputed', { reason }, 'bidder') as { ok: boolean; error?: string | null };
+    if (!f.ok) throw new Error(f.error ?? 'сеть не приняла спор');
+    const d = await this.host.client.deposit(id, [{ payout: BID_PAYOUT.arbiter, cap: fee, to: t.payment.pay_to.arbiter as never }], 'bidder') as { ok: boolean; error?: string | null };
+    if (!d.ok) throw new Error(`плата арбитру не внесена: ${d.error}`);
+    return openDispute(new HttpChannel(t.arbiter_url), this.host.keys, arb, id, reason);
+  }
+
   /** Выигранная проверенная ставка по лоту (для котировки исполнителя в обратных торгах). */
   won(lot: string): { deal: string; bid: MyBid } | null {
     const e = Object.entries(this.bids()).find(([, b]) => b.lot === lot && b.outcome === 'won' && b.result?.winner !== undefined);

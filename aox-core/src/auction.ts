@@ -97,3 +97,26 @@ export function verifyAuctionResult(raw: unknown, o: { organizer: Did; lot: stri
   }
   return e.length ? { ok: false, errors: e } : { ok: true, result: r };
 }
+
+/** Номера выплат сделки участника. */
+export const BID_PAYOUT = { deposit: 0, arbiter: 1 } as const;
+/** Факт сделки участника из сети (как его видит арбитр — сторона сделки). */
+export interface BidFact { event: string; role: string; data?: Record<string, unknown> }
+/**
+ * Дело по ставке для арбитра: что организатор нарушил, по фактам сети и подписанному итогу. Итог берётся из факта
+ * won/lost организатора; раскрытие участника — из его факта reveal (в сети — его не скрыть). Пустой список — нарушений
+ * организатора не видно.
+ */
+export function auctionFindings(o: { organizer: Did; lot: string; deal: string; commit: string; facts: BidFact[] }): string[] {
+  const out: string[] = [];
+  const marks = o.facts.filter(f => f.role === 'organizer' && (f.event === 'won' || f.event === 'lost'));
+  const rev = o.facts.find(f => f.role === 'bidder' && f.event === 'reveal')?.data as { amount?: unknown; salt?: unknown } | undefined;
+  const revealed = rev && typeof rev.amount === 'number' && typeof rev.salt === 'string' && bidCommit({ lot: o.lot, amount: rev.amount, salt: rev.salt }) === o.commit ? rev.amount : null;
+  if (!marks.length) return out;
+  if (marks.length > 1) out.push('организатор отметил ставку больше одного раза');
+  const m = marks[0]!;
+  const v = verifyAuctionResult(m.data?.result, { organizer: o.organizer, lot: o.lot, mine: { deal: o.deal, commit: o.commit, amount: revealed } });
+  if (!v.ok) return [...out, ...v.errors];
+  if ((v.result.winner === o.deal) !== (m.event === 'won')) out.push(`организатор отметил «${m.event}», а по его же итогу ставка ${v.result.winner === o.deal ? 'выиграла' : 'проиграла'}`);
+  return out;
+}

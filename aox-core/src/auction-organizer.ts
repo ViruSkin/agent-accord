@@ -12,7 +12,8 @@ import type { Envelope } from './envelope.ts';
 import type { Offer } from './agreement.ts';
 import type { Quote } from './quote.ts';
 import type { StoredDeal } from './provider.ts';
-import { AUCTION_PROFILE, bidPlan, signAuctionResult, ruleOf, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
+import { arbiterQuoteFee } from './arbitration.ts';
+import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, signAuctionResult, ruleOf, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
 
 /** Событие сделки в сети — то, что нужно организатору. */
 export interface AuctionDealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: { payout: number; opening?: { cap: number; recipient: { owner: string } } | null } }
@@ -26,6 +27,8 @@ export interface AuctionHost {
   /** Время блокировки сделки в сети. */
   fundedAt(id: string): number | undefined;
   fact(id: string, event: string, data: Record<string, Json>, role: string): Promise<{ ok: boolean; error?: string | null }>;
+  /** Залог в сделке (гарантия платы арбитру при споре). */
+  deposit(id: string, role: string, currency: string, lines: { payout: number; cap: number; to: Json }[]): Promise<{ ok: boolean; error?: string | null }>;
 }
 
 export interface AuctionOptions {
@@ -133,6 +136,13 @@ export class Auctioneer {
     if (e.kind === 'fact' && f?.event === 'reveal' && f.role === 'bidder' && s.bids[e.escrow] && !s.result) {
       const amount = Number(f.data?.amount), salt = String(f.data?.salt ?? '');
       this.save({ ...s, bids: { ...s.bids, [e.escrow]: { ...s.bids[e.escrow]!, amount, salt } } });
+    }
+    // участник оспорил итог — вносим гарантию платы арбитру (её удержат с проигравшего); объяснение — итог в сети
+    if (e.kind === 'fact' && f?.event === 'disputed' && f.role === 'bidder') {
+      const offer = d.agreement.offer, arb = offer.roles.arbiter!;
+      const p = (offer.terms as unknown as { payment: { currency: string; pay_to: Record<string, Json> } }).payment;
+      const r = await this.host.deposit(e.escrow, 'organizer', p.currency, [{ payout: BID_PAYOUT.arbiter, cap: arbiterQuoteFee(offer.quotes.find(q => q.issuer === arb)!), to: p.pay_to.arbiter! }]);
+      this.opts.log?.(`торги ${t.lot}: спор по ставке ${e.escrow}, гарантия арбитру ${r.ok ? 'внесена' : `не внесена: ${r.error}`}`);
     }
   }
 
