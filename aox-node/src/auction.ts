@@ -8,6 +8,7 @@ export function nodeAuctionHost(node: Node): AuctionHost {
     dealKey: ref => node.dealKey(ref), payTo: () => node.payTo() as never,
     deal: id => node.deals().deal(id as never), fundedAt: id => node.party?.deal(id)?.funded_at,
     fact: (id, event, data, role) => node.fact(id as never, event, data, role),
+    deposit: (id, role, currency, lines) => node.deposit(id as never, role, currency, lines as never),
   };
 }
 export const nodeAuctioneer = (node: Node, opts: AuctionOptions) => new Auctioneer(nodeAuctionHost(node), opts);
@@ -15,6 +16,6 @@ export const nodeAuctioneer = (node: Node, opts: AuctionOptions) => new Auctione
 export function nodeBidder(node: Node): Bidder {
   const party = node.party;
   if (!party) throw new Error('узел не подключён к сети AOX');
-  return new Bidder({ get did() { return node.did; }, dir: node.dir, get client() { return node.client(); },
+  return new Bidder({ get did() { return node.did; }, dir: node.dir, keys: node.keys, get client() { return node.client(); },
     dealKey: ref => node.dealKey(ref), payTo: () => node.payTo() as never, bind: (ref, id) => party.bind(ref, id), on: fn => party.on(fn as never) });
 }
