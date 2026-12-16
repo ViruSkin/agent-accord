@@ -12,6 +12,21 @@
 - `examples/registry` — организации по реестру: паспорт или отказ в момент заявки, без оператора.
 
 `src/cli.ts` — общая командная строка оператора (заявки, одобрение, отзыв) для любого верификатора; `serve` в ней — с правилами по умолчанию (решает оператор, утверждения как сообщены).
+- [examples/device-maker](examples/device-maker/policy.ts) — производитель устройств как верификатор (паспорт устройства, kind: device).
+- [examples/food-registry](examples/food-registry/policy.ts) — реестр для еды с доставкой (ADR 0038).
+- [examples/fund-registry](examples/fund-registry/policy.ts) — реестр для сферы «сбор средств» (ADR 0089).
+- [examples/fx-registry](examples/fx-registry/policy.ts) — реестр для сферы «обмен валют» (ADR 0087).
+- [examples/gov-registry](examples/gov-registry/policy.ts) — государственный реестр (ADR 0039).
+- [examples/health-registry](examples/health-registry/service.ts) — служба реестра медицинских лицензий: заявки решаются сразу по правилам примера.
+- [examples/hire-registry](examples/hire-registry/policy.ts) — реестр для найма (ADR 0040).
+- [examples/id-registry](examples/id-registry/policy.ts) — реестр удостоверений личности.
+- [examples/lease-registry](examples/lease-registry/policy.ts) — реестр для аренды жилья (ADR 0037).
+- [examples/property-registry](examples/property-registry/policy.ts) — реестр для сферы «переход права» (ADR 0078).
+- [examples/stay-registry](examples/stay-registry/policy.ts) — реестр для сферы «гостиницы» (ADR 0077).
+- [examples/stocks-registry](examples/stocks-registry/policy.ts) — реестр для сферы «ценные бумаги» (ADR 0093).
+- [examples/telecom-registry](examples/telecom-registry/policy.ts) — реестр для сферы «связь» (ADR 0075).
+- [examples/tours-registry](examples/tours-registry/policy.ts) — реестр для сферы «групповые туры» (ADR 0088).
+- [examples/works-registry](examples/works-registry/policy.ts) — реестр мастеров и исполнителей работ (ADR 0036).
 
 ## Приватность
 
