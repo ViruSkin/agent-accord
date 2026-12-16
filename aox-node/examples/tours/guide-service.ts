@@ -2,14 +2,14 @@
 // с порогом. Турист платит в свою сделку; гид, увидев оплату (сумма как в котировке), допускает сделку в группу. В
 // момент решения сеть считает допущенные оплаты: набралось — тур состоится, деньги гиду по явке каждого (встреча по
 // ближнему каналу); не набралось — всем всё назад само. Мест не больше max: группа полная — котировок нет.
-import { AoxError, unseal, verifyCredentialBundle, TrustFeed, type Credential, type Disclosure, type Did, type Json, type HashId, type ProximityLink } from 'aox-core';
+import { AoxError, offerId, unseal, verifyCredentialBundle, TrustFeed, type Credential, type Disclosure, type Did, type Json, type HashId, type ProximityLink } from 'aox-core';
 import { Party, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, tourPlan, tourLines, samePlan, type Trip, type Money, type TourQuoteTerms, type TourPayment } from './profile.ts';
+import { PROFILE, tourPlan, tourLines, rentTotal, ownGear, samePlan, type RentItem, type Trip, type Money, type TourQuoteTerms, type TourPayment } from './profile.ts';
 
 export interface TripSpec { code: string; title: string; place: string; starts_in_ms: number; duration_ms: number; decide_before_ms: number; price: Money; no_show?: number; min: number; max: number;
-  requires?: string[]; gear?: string[] }
+  requires?: string[]; gear?: string[]; rent?: RentItem[] }
 /** trust — чем проверять паспорт туриста (нужно, если у тура есть requires). */
 export interface GuideOptions { chains: Did[]; trust?: TrustFeed; quote_ttl_ms?: number; log?: (s: string) => void }
 interface TripState { trip: Trip; group: string; joined: Set<string>; outcome: 'reached' | 'failed' | null }
@@ -18,6 +18,14 @@ export class Guide {
   readonly trips = new Map<string, TripState>();
   private holds = new Map<string, { code: string; until: number }>();
   private joining = new Set<string>();
+  /** Прокат, обещанный по принятым сделкам: сделка → тур и вещи (до закрытия сделки). */
+  private rented = new Map<string, { code: string; items: string[] }>();
+  /** Сколько штук каждой вещи выдать на туре (по сделкам, которые не закрыты). */
+  rentals(code: string): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const r of this.rented.values()) if (r.code === code) for (const i of r.items) out[i] = (out[i] ?? 0) + 1;
+    return out;
+  }
   /** Проверенные строки оплаты по сделке: допускаем, когда пришли все. */
   private paidLines = new Map<string, Set<number>>();
   private outcomeListeners = new Set<(code: string, outcome: 'reached' | 'failed', count: number) => void>();
@@ -28,7 +36,8 @@ export class Guide {
   async addTrip(s: TripSpec, indexer?: Did): Promise<Trip> {
     const now = Date.now();
     const trip: Trip = { code: s.code, title: s.title, place: s.place, starts_at: now + s.starts_in_ms, ends_at: now + s.starts_in_ms + s.duration_ms,
-      decide_at: now + s.starts_in_ms - s.decide_before_ms, price: s.price, no_show: s.no_show ?? 0, min: s.min, max: s.max, requires: s.requires ?? [], gear: s.gear ?? [] };
+      decide_at: now + s.starts_in_ms - s.decide_before_ms, price: s.price, no_show: s.no_show ?? 0, min: s.min, max: s.max, requires: s.requires ?? [], gear: s.gear ?? [], rent: s.rent ?? [] };
+    for (const r of trip.rent) if (!trip.gear.includes(r.item) || !Number.isSafeInteger(r.price) || r.price < 0 || !Number.isSafeInteger(r.stock) || r.stock < 1) throw new Error(`прокат ${r.item}: вещь из списка, цена ≥ 0, штук ≥ 1`);
     if (!Number.isSafeInteger(trip.no_show) || trip.no_show < 0 || trip.no_show >= trip.price.amount) throw new Error('неустойка — меньше цены');
     if (trip.decide_at <= now) throw new Error('решение должно быть позже, чем сейчас');
     const r = await this.node.party!.openGroup(`trip:${s.code}`, { min: s.min, max: s.max, decide_at: trip.decide_at });
@@ -36,7 +45,8 @@ export class Guide {
     this.trips.set(s.code, { trip, group: r.group, joined: new Set(), outcome: null });
     if (indexer) await this.node.publish(indexer, 'tours', 'tour.trip', { code: trip.code, title: trip.title, place: trip.place,
       starts_at: new Date(trip.starts_at).toISOString(), duration_min: Math.max(1, Math.round(s.duration_ms / 60_000)), price: trip.price, no_show: { amount: trip.no_show, currency: trip.price.currency }, min: trip.min, max: trip.max,
-      ...(trip.requires.length ? { requires: trip.requires } : {}), ...(trip.gear.length ? { gear: trip.gear } : {}) } as unknown as Json);
+      ...(trip.requires.length ? { requires: trip.requires } : {}), ...(trip.gear.length ? { gear: trip.gear } : {}),
+      ...(trip.rent.length ? { rent: trip.rent.map(r => ({ item: r.item, price: { amount: r.price, currency: trip.price.currency }, stock: r.stock })) } : {}) } as unknown as Json);
     return trip;
   }
   /** Карточка гида — в каталог индексатора (схема tours). */
@@ -73,8 +83,12 @@ export class Guide {
         if (!samePlan(p.plan, tourPlan({ group: t.group, end_at: t.trip.ends_at, no_show: t.trip.no_show > 0 }))) throw new AoxError('forbidden', `план оплаты не по профилю ${PROFILE}`);
         if (p.keys?.guide !== t.deal_key) throw new AoxError('forbidden', 'ключ гида — из нашей котировки');
         const ot = offer.terms as Record<string, Json>;
-        // снаряжение: турист подтвердил ровно наш список
-        if (!samePlan(ot.gear_ack ?? [], t.trip.gear)) throw new AoxError('forbidden', 'турист не подтвердил список снаряжения');
+        // прокат: вещи из нашего списка, штук ещё хватает; остальное снаряжение турист подтвердил, что возьмёт своё
+        const rent = (ot.rent ?? []) as string[];
+        if (!Array.isArray(rent) || rentTotal(t.trip, rent) === null) throw new AoxError('forbidden', 'такого проката в туре нет');
+        const now = this.rentals(t.trip.code);
+        for (const i of rent) if ((now[i] ?? 0) >= t.trip.rent.find(x => x.item === i)!.stock) throw new AoxError('sold_out', `напрокат «${i}» больше нет`);
+        if (!samePlan(ot.gear_ack ?? [], ownGear(t.trip, rent))) throw new AoxError('forbidden', 'турист не подтвердил список снаряжения');
         // утверждения паспорта: раскрыты нам и все true
         if (t.trip.requires.length) {
           if (!this.opts.trust) throw new AoxError('forbidden', 'нечем проверить паспорт туриста');
@@ -83,6 +97,11 @@ export class Guide {
           if (!v.ok) throw new AoxError('forbidden', `паспорт туриста: ${v.errors.join('; ')}`);
           for (const f of t.trip.requires) if (v.claims[f] !== true) throw new AoxError('forbidden', `тур требует ${f}`);
         }
+      },
+      concluded: async a => {
+        const q = a.offer.quotes.find(x => x.issuer === this.did);
+        const rent = ((a.offer.terms as Record<string, Json>).rent ?? []) as string[];
+        if (q && rent.length) this.rented.set(offerId(a.offer), { code: (q.terms as unknown as TourQuoteTerms).trip.code, items: rent });
       },
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -95,8 +114,8 @@ export class Guide {
           if (st.outcome === null) { st.outcome = e.change.outcome as 'reached' | 'failed'; for (const fn of this.outcomeListeners) fn(qt.trip.code, st.outcome, Number(e.change.count)); }
           return;
         }
-        if (e.kind === 'closed') { st.joined.delete(e.escrow); return; }
-        const caps = tourLines(qt.trip);
+        if (e.kind === 'closed') { st.joined.delete(e.escrow); if ((e.change.closure as { refunded?: boolean } | null)?.refunded) this.rented.delete(e.escrow); return; }
+        const caps = tourLines(qt.trip, ((d!.agreement.offer.terms as Record<string, Json>).rent ?? []) as string[]);
         if (e.kind !== 'line' || !e.line || e.line.payout >= caps.length || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const op = e.line.opening;
         if (op.currency !== qt.trip.price.currency || op.cap !== caps[e.line.payout]) { this.opts.log?.(`оплата по ${e.escrow} не та — в группу не допускаем`); return; }
