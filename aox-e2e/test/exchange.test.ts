@@ -1,9 +1,12 @@
 // Сквозные сценарии сферы «обмен валют» (ADR 0087, профиль exchange/v0): поиск пары, лицензия обменника, лучший
-// курс из котировок, обмен в одной сделке двух валют — обе строки освобождаются разом по подтверждению клиента;
+// курс из котировок, обмен в одной сделке двух валют — обе строки освобождаются разом, когда залог обменника
+// доказанно отвечает скрытому условию плана (валюта и сумма), без действий клиента;
 // неверный залог или его нет — к сроку всё назад; перезапуск обменника; обменник не котирует больше, чем может выдать.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
+import type { HashId } from '../../aox-core/src/index.ts';
+import type { ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { quoteExchange, bestExchange, exchange, type CheckedExchange } from '../../aox-agent/examples/exchange/exchange.ts';
 import { Exchanger } from '../../aox-node/examples/exchange/exchanger-service.ts';
 import type { ExchangeQuoteTerms, Money } from '../../aox-node/examples/exchange/profile.ts';
@@ -19,21 +22,26 @@ async function pairs(give: string, get: string): Promise<Hit[]> {
   return hits;
 }
 const hitOf = async (x: Exchanger) => (await pairs('EUR', 'THB')).find(h => h.author === x.did)!;
-/** Обменник, который вносит не то, что в котировке (или ничего): проверка агента клиента. */
+/** Обменник, который вносит не то, что в котировке (без доказательства условия — с ним не построить), или ничего. */
 const cheat = (out: (t: ExchangeQuoteTerms) => Money | null) => (node: Exchanger['node'], opts: Exchanger['opts']) =>
-  new (class extends Exchanger { protected override payout(t: ExchangeQuoteTerms) { return out(t); } })(node, opts);
+  new (class extends Exchanger {
+    protected override putDeposit(id: HashId, t: ExchangeQuoteTerms, to: ShieldedAddress) {
+      const m = out(t);
+      return m ? this.node.deposit(id, 'exchanger', m.currency, [{ payout: 1, cap: m.amount, to }]) : null;
+    }
+  })(node, opts);
 
 beforeAll(async () => {
   w = await startExchangeWorld({ dir: new URL('../.test-data/exchange/', import.meta.url).pathname });
-  siam = await w.addExchanger('Siam Exchange', { pairs: [EUR_THB(38_200_000)], funds: { THB: 5_000_000 }, confirm_ms: 60_000 });
-  patong = await w.addExchanger('Patong Money', { pairs: [EUR_THB(38_600_000)], funds: { THB: 5_000_000 }, confirm_ms: 60_000 });
-  beach = await w.addExchanger('Beach FX', { pairs: [EUR_THB(40_000_000)], funds: { THB: 5_000_000 }, confirm_ms: 60_000, licensed: false });
+  siam = await w.addExchanger('Siam Exchange', { pairs: [EUR_THB(38_200_000)], funds: { THB: 5_000_000 }, deposit_ms: 60_000 });
+  patong = await w.addExchanger('Patong Money', { pairs: [EUR_THB(38_600_000)], funds: { THB: 5_000_000 }, deposit_ms: 60_000 });
+  beach = await w.addExchanger('Beach FX', { pairs: [EUR_THB(40_000_000)], funds: { THB: 5_000_000 }, deposit_ms: 60_000, licensed: false });
   lena = await w.addClient('Лена', { EUR: 200_000 });
 }, 300_000);
 afterAll(() => { w?.stop(); });
 
 describe('обмен валют', () => {
-  test('пара найдена у трёх; без лицензии — не меняем; лучший курс; обе строки — разом по подтверждению', async () => {
+  test('пара найдена у трёх; без лицензии — не меняем; лучший курс; обе строки — разом по залогу обменника', async () => {
     const hits = await pairs('EUR', 'THB');
     expect(hits.map(h => h.author).sort()).toEqual([siam.did, patong.did, beach.did].sort());
     const give = { amount: 20_000, currency: 'EUR' };
@@ -54,8 +62,8 @@ describe('обмен валют', () => {
     expect(xbal(patong)).toEqual({ EUR: x0.EUR + 20_000, THB: x0.THB - 772_000 });
   });
 
-  test('обменник внёс меньше — агент не подтверждает: к сроку каждому его внесённое назад', async () => {
-    const short = await w.addExchanger('Karon Cash', { pairs: [EUR_THB(39_000_000)], funds: { THB: 5_000_000 }, confirm_ms: 15_000,
+  test('обменник внёс меньше — залог не отвечает условию плана: сеть не освобождает, к сроку каждому его внесённое назад', async () => {
+    const short = await w.addExchanger('Karon Cash', { pairs: [EUR_THB(39_000_000)], funds: { THB: 5_000_000 }, deposit_ms: 15_000,
       make: cheat(t => ({ amount: t.get.amount - 10_000, currency: t.get.currency })) });
     const m0 = bal(lena), x0 = xbal(short);
     const c = await quoteExchange(lena, await hitOf(short), { give: { amount: 10_000, currency: 'EUR' }, get: 'THB' });
@@ -70,7 +78,7 @@ describe('обмен валют', () => {
   });
 
   test('обменник не внёс залог к сроку — всё назад', async () => {
-    const silent = await w.addExchanger('Kata Change', { pairs: [EUR_THB(39_500_000)], funds: { THB: 5_000_000 }, confirm_ms: 15_000, make: cheat(() => null) });
+    const silent = await w.addExchanger('Kata Change', { pairs: [EUR_THB(39_500_000)], funds: { THB: 5_000_000 }, deposit_ms: 15_000, make: cheat(() => null) });
     const m0 = bal(lena);
     const c = await quoteExchange(lena, await hitOf(silent), { give: { amount: 10_000, currency: 'EUR' }, get: 'THB' });
     const { done } = await exchange(lena, c, { chain: w.chain });

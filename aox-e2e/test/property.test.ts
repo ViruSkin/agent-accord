@@ -459,7 +459,7 @@ describe('переход права: торги при взыскании (ADR 0
 describe('переход права: рассрочка от продавца (ADR 0085)', () => {
   test('первый взнос сразу, остаток продавцу по графику; залог у продавца до последнего платежа', async () => {
     const VIN = 'VIN-MLHKF1130M5000025';
-    const nai = await w.addSeller('Nai Harn Motors', { kind: 'company', registry: 'transport', installments: { down_bp: 3_000, installments: 3, rate_bp: 100, period_ms: 5_000, grace_ms: 4_000 }, items: [
+    const nai = await w.addSeller('Nai Harn Motors', { kind: 'company', registry: 'transport', installments: { down_bp: 3_000, installments: 3, rate_bp: 100, period_ms: 8_000, grace_ms: 8_000 }, items: [
       { property: VIN, kind: 'vehicle', description: 'Honda Click 160, белый', price: money(3_000_000), location: at(800, 800), year: 2019 }] });
     await expect(quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_500_000 })).rejects.toThrow('первый взнос');
     await Promise.all([me.party!, nai.node.party!, w.transport.node.party!].map(p => p.idle()));

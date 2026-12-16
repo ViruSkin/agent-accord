@@ -28,7 +28,7 @@ export interface ExchangeWorld {
   registry: Verifier; accreditor: Accreditor; indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number, currency: Cur): Promise<void>;
   /** Обменник с парами и деньгами в валютах выдачи; licensed: false — без лицензии на обмен; make — свой класс (тесты). */
-  addExchanger(name: string, o: { pairs: Pair[]; funds: Partial<Record<Cur, number>>; confirm_ms: number; licensed?: boolean;
+  addExchanger(name: string, o: { pairs: Pair[]; funds: Partial<Record<Cur, number>>; deposit_ms: number; licensed?: boolean;
     make?: (node: Node, opts: ExchangerOptions) => Exchanger }): Promise<Exchanger>;
   addClient(name: string, funds: Partial<Record<Cur, number>>): Promise<Agent>;
   stop(): void;
@@ -83,7 +83,7 @@ export async function startExchangeWorld(o: { dir: string }): Promise<ExchangeWo
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, ...(c.licensed === false ? {} : { fx_license: true }) }, 'organization');
       await node.awaitCredential();
-      const opts: ExchangerOptions = { chains: [chain.did], pairs: c.pairs, confirm_ms: c.confirm_ms };
+      const opts: ExchangerOptions = { chains: [chain.did], pairs: c.pairs, deposit_ms: c.deposit_ms };
       const x = c.make ? c.make(node, opts) : new Exchanger(node, opts);
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: x.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
