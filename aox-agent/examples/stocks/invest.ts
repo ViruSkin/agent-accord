@@ -5,7 +5,7 @@
 import { verifyCredentialBundle, verifyCallResult, orderCommit, commonArbiters, arbiterQuoteFee, openDispute, sendEvidence, HttpChannel, toB64u, type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, VENUE_CLAIM, SETTLE_PAYOUT, orderPlan, depositNeeded, settleId, settleSalt, settleCommit, settlePlan, samePlan, type PeriodTerms, type FilledData, type Leg } from './profile.ts';
+import { PROFILE, VENUE_CLAIM, SETTLE_PAYOUT, legErrors, orderPlan, depositNeeded, settleId, settleSalt, settleCommit, settlePlan, samePlan, type PeriodTerms, type FilledData, type Leg } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface CheckedPeriod { venue: Did; url: string; quote: Quote; terms: PeriodTerms }
@@ -53,7 +53,7 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
   const id = res.id;
   party.bind(ref, id);
 
-  let legs: Leg[] = [], result: CallResult | null = null, disputed = false;
+  let legs: Leg[] = [], result: CallResult | null = null, disputed = false, contested: string[] | null = null;
   const guard = async () => {
     const d = party.deal(id);
     if (!d || d.closed || d.facts.some(x => x.event === 'settled' && x.role === 'venue')) return;
@@ -69,14 +69,18 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
         const f = e.change.fact as { event?: string; role?: string; data?: { result?: unknown; legs?: Leg[] } } | undefined;
         if (e.kind === 'fact' && f?.role === 'venue' && (f.event === 'filled' || f.event === 'unfilled')) {
           const v = verifyCallResult(f.data?.result, { organizer: c.venue, market: t.market, mine: { deal: id, commit, order: o.order } });
-          if (!v.ok) { off(); resolve({ result: 'disputed', errors: v.errors }); return; }
-          result = v.result;
-          if (f.event === 'unfilled') {
-            if (v.mine?.qty) { off(); resolve({ result: 'disputed', errors: ['по итогу заявка исполнена, а площадка отметила «unfilled»'] }); }
+          const errs = !v.ok ? v.errors : f.event === 'unfilled' ? (v.mine?.qty ? ['по итогу заявка исполнена, а площадка отметила «unfilled»'] : [])
+            : legErrors(t.market, (v as { result: CallResult }).result, id, f.data?.legs ?? [], v.mine?.fills ?? []);
+          if (errs.length) {
+            // отметка не по итогу: по ней не рассчитываемся; пока задаток не ушёл — спор, доказательства — итог и наша заявка
+            contested = errs;
+            if (f.event === 'filled') void disputeOrder(agent, id, errs.join('; '), { result: f.data?.result ?? null, order: o.order, salt, legs: f.data?.legs ?? [] } as unknown as Json)
+              .catch(err => console.error(`спор ${id}: ${(err as Error).message}`));
             return;
           }
-          const errs = legErrors(t.market, v.result, id, f.data?.legs ?? [], v.mine?.fills ?? []);
-          if (errs.length) { off(); resolve({ result: 'disputed', errors: errs }); return; }
+          if (!v.ok) return;
+          result = v.result;
+          if (f.event === 'unfilled') return;
           legs = f.data!.legs!;
           if (o.settle !== false) {
             void settleLegs(agent, sref, t, v.result, legs).catch(err => console.error(`расчёт ${id}: ${(err as Error).message}`));
@@ -88,7 +92,8 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
         if (e.kind === 'closed') {
           off();
           const settled = (party.deal(id)?.facts ?? []).some(x => x.event === 'settled' && x.role === 'venue');
-          if (!result) resolve({ result: 'unrevealed' });
+          if (contested) resolve({ result: 'disputed', errors: contested });
+          else if (!result) resolve({ result: 'unrevealed' });
           else if (!legs.length) resolve({ result: 'unfilled', price: result.price });
           else resolve({ result: 'filled', qty: legs.reduce((s, l) => s + l.qty, 0), price: result.price!, settled, ...(disputed ? { disputed: true as const } : {}) });
         }
@@ -106,16 +111,6 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
   if (o.reveal !== false) setTimeout(() => void agent.deals.fact(id, 'reveal', { order: o.order as unknown as Json, salt }, 'investor')
     .then(r => { if (!(r as { ok: boolean }).ok) console.error(`раскрытие ${id}: ${(r as { error?: string }).error}`); }), Math.max(0, Date.parse(t.closes_at) - Date.now() + 300));
   return { id, deposit, done };
-}
-
-/** Исполнения в отметке площадки — ровно наши по итогу, сделки расчёта выведены из итога, наш адрес — наш. */
-function legErrors(market: string, r: CallResult, me: string, legs: Leg[], fills: { buy: string; sell: string; qty: number }[]): string[] {
-  if (legs.length !== fills.length) return ['исполнения в отметке не совпадают с итогом'];
-  for (const [i, f] of fills.entries()) {
-    const l = legs[i]!;
-    if (l.settle !== settleId(market, f) || l.qty !== f.qty || l.side !== (f.buy === me ? 'buy' : 'sell')) return ['исполнение в отметке — не по итогу'];
-  }
-  return r.price === null ? ['исполнения без цены'] : [];
 }
 
 /** Покупатель: по каждому исполнению — сделка расчёта, деньги продавцу; бумаги придут залогом продавца. */

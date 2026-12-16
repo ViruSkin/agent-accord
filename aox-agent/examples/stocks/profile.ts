@@ -3,7 +3,7 @@
 // задаток — гарантия расчёта. После итога каждое исполнение рассчитывается своей сделкой «бумаги против денег»: покупатель
 // блокирует деньги продавцу, продавец вносит бумаги залогом со скрытым условием (ADR 0087); обе выплаты — разом.
 // Одинаков у обеих сторон: копии в aox-node/examples/stocks и aox-agent/examples/stocks.
-import { canonicalBytes, toB64u, hashId, verifyClosureCert, type Did, type Json, type Cond, type Fill, type CallResult, type TrustedChain } from 'aox-core';
+import { canonicalBytes, toB64u, hashId, verifyClosureCert, verifyCallResult, orderCommit, type Did, type Json, type Cond, type Fill, type CallResult, type CallOrder, type TrustedChain } from 'aox-core';
 import { condCommitment, assetField, bindField, hex, type PlanPublic, type ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
 export const PROFILE = 'stocks/v0';
@@ -96,4 +96,26 @@ export function settleFindings(o: { legs: Leg[]; certs: unknown[]; trusted: Trus
     else if (c.refunded) out.push(`расчёт ${l.settle} закрыт возвратом`);
   }
   return out;
+}
+
+/** Исполнения в отметке площадки — ровно наши по итогу, сделки расчёта выведены из итога. */
+export function legErrors(market: string, r: CallResult, me: string, legs: Leg[], fills: Fill[]): string[] {
+  if (legs.length !== fills.length) return ['исполнения в отметке не совпадают с итогом'];
+  for (const [i, f] of fills.entries()) {
+    const l = legs[i]!;
+    if (l.settle !== settleId(market, f) || l.qty !== f.qty || l.side !== (f.buy === me ? 'buy' : 'sell')) return ['исполнение в отметке — не по итогу'];
+  }
+  return r.price === null && legs.length ? ['исполнения без цены'] : [];
+}
+
+/**
+ * Для арбитра: спор по итогу периода. Доказательства инвестора — подписанный итог из отметки, его заявка с солью
+ * (отпечаток должен сойтись с отпечатком в условиях сделки) и исполнения из отметки. Пусто — площадка права.
+ */
+export function orderFindings(o: { venue: Did; market: string; deal: string; commit: string; evidence: { result: unknown; order: CallOrder; salt: string; legs: Leg[] } }): string[] {
+  const ev = o.evidence;
+  if (orderCommit({ market: o.market, ...ev.order, salt: ev.salt }) !== o.commit) return ['заявка инвестора не сходится с отпечатком в сделке — доказательство не годится'];
+  const v = verifyCallResult(ev.result, { organizer: o.venue, market: o.market, mine: { deal: o.deal, commit: o.commit, order: ev.order } });
+  if (!v.ok) return v.errors;
+  return legErrors(o.market, v.result, o.deal, ev.legs, v.mine?.fills ?? []);
 }
