@@ -59,7 +59,8 @@ export type Cond =
   | { after: { fact: string; by: string; ms: number } }       // прошло ms с момента факта
   | { deadline: { ms: number } }                               // прошло ms с блокировки средств
   | { agree: { fact: string; by: string[] } }                  // все роли подписали факт с одинаковыми данными
-  | { deposited: { by: string; min: number } }                // роль внесла в сделку залог не меньше min
+  /** Роль внесла в сделку залог не меньше min; commit — скрытое условие (хеш суммы, валюты и соли): засчитываются только залоги, доказанно ему отвечающие (ADR 0087). */
+  | { deposited: { by: string; min: number; commit?: string } }
   /** Факт роли by с подтверждением встречи от роли with (сеть проверила подпись при приёме). near — только полученное по ближнему каналу (ADR 0026). */
   | { cosigned: { fact: string; by: string; with: string; near?: boolean } };
 
@@ -138,7 +139,8 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
   }
   if (keys === 'deposited') {
     const v = o.deposited as Record<string, unknown> | null;
-    if (!Number.isSafeInteger(v?.min) || (v!.min as number) < 0) out.push(`${path}.deposited: { by, min }`);
+    if (!Number.isSafeInteger(v?.min) || (v!.min as number) < 0) out.push(`${path}.deposited: { by, min, commit? }`);
+    if (v?.commit !== undefined && (typeof v.commit !== 'string' || !/^0x[0-9a-f]{64}$/.test(v.commit) || /^0x0+$/.test(v.commit))) out.push(`${path}.deposited.commit: хеш условия (0x…, 64 знака)`);
     role(v?.by);
     return;
   }
@@ -197,14 +199,14 @@ function firstFact(facts: ReceivedFact[], event: string, role: string): Received
 }
 
 /** Залог стороны в сделке (для условия deposited). */
-export interface DepositInfo { role: string; amount: number }
+export interface DepositInfo { role: string; amount: number; /** Скрытое условие, которому залог доказанно отвечает. */ cond?: string }
 
 export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = []): boolean {
   if ('fact' in c && 'by' in c) return !!firstFact(facts, c.fact, c.by);
   if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits));
   if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits));
   if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits);
-  if ('deposited' in c) return deposits.filter(d => d.role === c.deposited.by).reduce((s, d) => s + d.amount, 0) >= c.deposited.min;
+  if ('deposited' in c) return deposits.filter(d => d.role === c.deposited.by && (c.deposited.commit === undefined || d.cond === c.deposited.commit)).reduce((s, d) => s + d.amount, 0) >= c.deposited.min;
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
   if ('cosigned' in c) return facts.some(f => f.fact.event === c.cosigned.fact && f.fact.role === c.cosigned.by
