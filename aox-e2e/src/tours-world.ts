@@ -27,7 +27,7 @@ export interface ToursWorld {
   registry: Verifier; accreditor: Accreditor; indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addGuide(name: string): Promise<Guide>;
-  addTourist(name: string, funds: number, birth_date?: string): Promise<Agent>;
+  addTourist(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
 
@@ -80,7 +80,7 @@ export async function startToursWorld(o: { dir: string }): Promise<ToursWorld> {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
       await node.awaitCredential();
-      const g = new Guide(node, { chains: [chain.did], trust: feed });
+      const g = new Guide(node, { chains: [chain.did] });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: g.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
@@ -92,9 +92,9 @@ export async function startToursWorld(o: { dir: string }): Promise<ToursWorld> {
       await node.register(ix.did, ['organization', 'legal_name']);
       return g;
     },
-    async addTourist(name, funds, birth_date = '1990-05-20') {
+    async addTourist(name, funds) {
       const a = await Agent.init(d(name));
-      await a.applyCredential(registry.did, url(rs), { name, birth_date, document: { country: 'TH', number: `tourist-${name}` } });
+      await a.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number: `tourist-${name}` } });
       await a.awaitCredential();
       a.addAccreditor(accreditor.did, url(as));
       await a.addIndexer(ix.did, url(is));
