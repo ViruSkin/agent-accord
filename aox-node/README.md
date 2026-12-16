@@ -116,7 +116,7 @@ bun run cli review <id> --role <роль> --rating 1..5 --text "…" --data data
 - [examples/media](examples/media/media-service.ts) — цифровой сервис по подписке и с покупками (профиль media/v0, ADR 0017).
 - [examples/news](examples/news/newsroom.ts) — источник новостей на узле организации (ADR 0020).
 - [examples/pharmacy](examples/pharmacy/pharmacy-service.ts) — аптека — магазин торговли (commerce/v1), у которого часть позиций продаётся только по рецепту.
-- [examples/property](examples/property/) — переход права (профиль property/v0, ADR 0078–0085): продавец, банк-залогодержатель, торги.
+- [examples/property](examples/property/) — переход права (профиль property/v0, ADR 0078–0085): продавец, реестр прав, банк-залогодержатель.
 - [examples/stay](examples/stay/host-service.ts) — узел хозяина гостиницы (ADR 0077, профиль stay/v0).
 - [examples/stocks](examples/stocks/venue-service.ts) — площадка торгов ценными бумагами (профиль stocks/v0, ADR 0093).
 - [examples/telecom](examples/telecom/operator-service.ts) — узел оператора связи (ADR 0075, профиль telecom/v0).
