@@ -9,7 +9,8 @@ import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, pledgePlan, samePlan, type Campaign, type Money, type FundQuoteTerms, type FundPayment, type Pledge } from './profile.ts';
 
-export interface CampaignSpec { code: string; title: string; target: Money; min_pledge: number; decide_in_ms: number; max_backers?: number }
+/** withdraw_before_ms — за сколько до решения кончается отзыв (окно, чтобы доказать цель заново). */
+export interface CampaignSpec { code: string; title: string; target: Money; min_pledge: number; decide_in_ms: number; withdraw_before_ms: number; max_backers?: number }
 /** batch — взносов в одной пачке доказательства суммы (по умолчанию и не больше GROUP_N). */
 export interface OrganizerOptions { chains: Did[]; batch?: number; quote_ttl_ms?: number; log?: (s: string) => void }
 /** joined — допущенные взносы (сумма и соль); proof — сделки доказательства, принятого сетью. */
@@ -23,12 +24,14 @@ export class Organizer {
 
   /** Новый сбор: группа сети по сумме с моментом решения; в каталог — если указан индексатор. */
   async addCampaign(s: CampaignSpec, indexer?: Did): Promise<Campaign> {
-    const c: Campaign = { code: s.code, title: s.title, target: s.target, min_pledge: s.min_pledge, decide_at: Date.now() + s.decide_in_ms };
+    const decide_at = Date.now() + s.decide_in_ms;
+    const c: Campaign = { code: s.code, title: s.title, target: s.target, min_pledge: s.min_pledge, withdraw_until: decide_at - s.withdraw_before_ms, decide_at };
+    if (!(Date.now() < c.withdraw_until && c.withdraw_until < c.decide_at)) throw new Error('срок отзыва — между сейчас и решением');
     const r = await this.node.party!.openGroup(`fund:${s.code}`, { min: 1, max: s.max_backers ?? 10_000, decide_at: c.decide_at, target: s.target.amount, currency: s.target.currency });
     if (!r.ok) throw new Error(`группа не открыта: ${r.error}`);
     this.campaigns.set(s.code, { campaign: c, group: r.group, joined: new Map(), proof: null, proving: false, again: false, outcome: null });
     if (indexer) await this.node.publish(indexer, 'fund', 'fund.campaign', { code: c.code, title: c.title, target: c.target,
-      min_pledge: { amount: c.min_pledge, currency: c.target.currency }, decide_at: new Date(c.decide_at).toISOString() } as unknown as Json);
+      min_pledge: { amount: c.min_pledge, currency: c.target.currency }, withdraw_until: new Date(c.withdraw_until).toISOString(), decide_at: new Date(c.decide_at).toISOString() } as unknown as Json);
     return c;
   }
   /** Карточка организатора — в каталог индексатора (схема fund). */
@@ -54,7 +57,7 @@ export class Organizer {
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть');
         if (p.currency !== t.campaign.target.currency) throw new AoxError('forbidden', 'взнос — в валюте сбора');
         if (!pl || !Number.isSafeInteger(pl.amount) || pl.amount < t.campaign.min_pledge || !isFieldHex(pl.salt)) throw new AoxError('forbidden', `взнос — не меньше ${t.campaign.min_pledge}, с солью`);
-        if (!samePlan(p.plan, pledgePlan(t.group))) throw new AoxError('forbidden', `план оплаты не по профилю ${PROFILE}`);
+        if (!samePlan(p.plan, pledgePlan(t.group, t.campaign.withdraw_until))) throw new AoxError('forbidden', `план оплаты не по профилю ${PROFILE}`);
         if (p.keys?.organizer !== t.deal_key) throw new AoxError('forbidden', 'ключ организатора — из нашей котировки');
       },
       escrow: async (e: DealEvent) => {

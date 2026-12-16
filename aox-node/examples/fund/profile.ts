@@ -8,14 +8,17 @@ import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.t
 export const PROFILE = 'fund/v0';
 export interface Money { amount: number; currency: string }
 
-/** Сбор: цель (сумма и валюта), наименьший взнос, момент решения по часам сети (мс от эпохи). */
-export interface Campaign { code: string; title: string; target: Money; min_pledge: number; decide_at: number }
+/**
+ * Сбор: цель (сумма и валюта), наименьший взнос, момент решения по часам сети (мс от эпохи). withdraw_until — до
+ * какого момента отказ возвращает взнос: позже — нет, чтобы организатор успел доказать цель заново до решения.
+ */
+export interface Campaign { code: string; title: string; target: Money; min_pledge: number; withdraw_until: number; decide_at: number }
 
-/** План взноса: набралось — организатору; не набралось (или взнос не допущен) — назад; отказ до решения — назад. */
-export function pledgePlan(group: string): PlanPublic {
+/** План взноса: набралось — организатору; не набралось (или взнос не допущен) — назад; отказ до withdraw_until — назад. */
+export function pledgePlan(group: string, withdraw_until: number): PlanPublic {
   const reached: Cond = { group: { id: group, outcome: 'reached' } }, failed: Cond = { group: { id: group, outcome: 'failed' } };
   return { payer: 'backer', payouts: [{ to: 'organizer', release: reached }],
-    refund_all: { any: [failed, { all: [{ fact: 'cancel', by: 'backer' }, { not: reached }, { not: failed }] }] } };
+    refund_all: { any: [failed, { all: [{ fact: 'cancel', by: 'backer' }, { not: { time: { at: withdraw_until } } }, { not: reached }, { not: failed }] }] } };
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
