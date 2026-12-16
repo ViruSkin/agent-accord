@@ -29,7 +29,7 @@ export class Venue {
   private readonly periods = new Map<string, Period>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   /** Расчёты: сделка расчёта → её исполнение (кто покупатель, кто продавец). */
-  private readonly settles = new Map<string, { market: string; buy: string; sell: string }>();
+  private readonly settles = new Map<string, { market: string; buy: string; sell: string; decided?: { buyerOk: boolean; sellerOk: boolean } }>();
   private readonly resultFns: ((r: CallResult) => void)[] = [];
   private readonly disputes = new Set<string>();
   constructor(readonly node: Node, readonly opts: VenueOptions) {}
@@ -89,40 +89,42 @@ export class Venue {
     for (const o of result.orders) {
       if (!o.order) continue;
       const mine = legs[o.deal];
-      const f = await this.node.fact(o.deal as HashId, mine ? 'filled' : 'unfilled', mine ? { result: result as unknown as Json, legs: mine as unknown as Json } : { result: result as unknown as Json }, 'venue');
+      const f = await this.node.fact(o.deal as HashId, mine ? 'filled' : 'unfilled', mine ? { result: result as unknown as Json, legs: this.legsFor(o.deal, mine) as unknown as Json } : { result: result as unknown as Json }, 'venue');
       if (!f.ok) this.opts.log?.(`итог ${market}: отметка ${o.deal}: ${f.error}`);
     }
     this.opts.log?.(`итог ${market}: цена ${result.price}, исполнений ${result.fills.length}`);
     for (const fn of this.resultFns) fn(result);
-    // покупатель блокирует к settle_ms, продавец вносит к settle_ms от блокировки: исход виден к 2 · settle_ms
-    this.once(Date.now() + 2 * this.opts.settle_ms + (this.opts.tolerance_ms ?? 2000), () => this.check(market));
+    // покупатель блокирует к settle_ms после итога; дальше исход каждого исполнения — по событиям его сделки расчёта
+    this.once(Date.now() + this.opts.settle_ms + (this.opts.tolerance_ms ?? 2000), () => this.buyerLate(market));
   }
 
   /**
-   * Исход расчётов периода. Покупатель исполнил, если заблокировал деньги к сроку; продавец — если сделка расчёта
-   * закрылась выплатой или покупатель опоздал (тогда вина не продавца). Заявка, у которой все исполнения в порядке, —
-   * «settled» (задаток назад); остальные теряют задаток по сроку плана.
+   * Исход исполнения — по событиям сделки расчёта, не по часам: закрылась выплатой — исполнили оба; возвратом —
+   * продавец не внёс бумаги. Покупатель, не заблокировавший деньги к сроку, — разовым триггером (buyerLate); тогда
+   * продавец не виноват. Заявке, у которой исход всех исполнений решён и хорош, — «settled».
    */
-  async check(market: string) {
-    const p = this.periods.get(market);
-    if (!p?.result || p.checked) return;
-    p.checked = true;
-    const okBy = new Map<string, boolean>(), resultAt = Date.parse(p.result.closed_at);
-    for (const f of p.result.fills) {
-      const d = this.node.party!.deal(settleId(market, f));
-      const buyerOk = !!d && (d.funded_at === undefined || d.funded_at <= resultAt + this.opts.settle_ms + (this.opts.tolerance_ms ?? 2000));
-      const released = !!d?.closed && !(d.closure as { refunded?: boolean } | null)?.refunded;
-      const sellerOk = released || !buyerOk;
-      okBy.set(f.buy, (okBy.get(f.buy) ?? true) && buyerOk);
-      okBy.set(f.sell, (okBy.get(f.sell) ?? true) && sellerOk);
-    }
-    for (const [deal, ok] of okBy) {
-      if (!ok) { this.opts.log?.(`расчёт ${market}: ${deal} не рассчитался — задаток по сроку`); continue; }
+  private async judge(id: string, buyerOk: boolean, sellerOk: boolean) {
+    const st = this.settles.get(id);
+    if (!st || st.decided) return;
+    st.decided = { buyerOk, sellerOk };
+    const p = this.periods.get(st.market)!;
+    for (const deal of [st.buy, st.sell]) {
+      const legs = p.legs?.[deal] ?? [];
+      const ok = legs.every(l => { const d = this.settles.get(l.settle)?.decided; return d && (l.side === 'buy' ? d.buyerOk : d.sellerOk); });
+      const decided = legs.every(l => this.settles.get(l.settle)?.decided);
+      if (!decided) continue;
+      if (!ok) { this.opts.log?.(`расчёт ${st.market}: ${deal} не рассчитался — задаток по сроку`); continue; }
       const r = await this.markSettled(deal as HashId);
-      if (!r) continue;
-      if (!r.ok) this.opts.log?.(`расчёт ${market}: settled ${deal}: ${r.error}`);
+      if (r && !r.ok) this.opts.log?.(`расчёт ${st.market}: settled ${deal}: ${r.error}`);
     }
   }
+  /** Срок блокировки покупателя вышел: исполнения без сделки расчёта — вина покупателя. */
+  private async buyerLate(market: string) {
+    for (const [id, st] of this.settles) if (st.market === market && !st.decided && !this.node.party!.deal(id)) await this.judge(id, false, true);
+  }
+
+  /** Исполнения в отметке «filled». Переопределяется только в тестах — площадка, которая искажает отметку. */
+  protected legsFor(_deal: string, legs: Leg[]): Leg[] { return legs; }
 
   /** Отметить «settled». Переопределяется только в тестах — площадка, которая «забыла» отметить. */
   protected markSettled(deal: HashId): Promise<{ ok: boolean; error?: string | null }> | null { return this.node.fact(deal, 'settled', {}, 'venue'); }
@@ -181,7 +183,17 @@ export class Venue {
       },
       escrow: async (e: DealEvent) => {
         const st = this.settles.get(e.escrow);
-        if (st) return;                                                    // сделка расчёта: исход смотрим в check
+        if (st) {
+          // сделка расчёта: закрылась — исход исполнения решён
+          if (e.kind === 'closed') {
+            const refunded = !!(e.change.closure as { refunded?: boolean } | null)?.refunded;
+            const p = this.periods.get(st.market)!, funded = this.node.party!.deal(e.escrow)?.funded_at;
+            const late = funded !== undefined && funded > Date.parse(p.result!.closed_at) + this.opts.settle_ms + (this.opts.tolerance_ms ?? 2000);
+            // возврат после опоздания покупателя — вина покупателя, не продавца
+            await this.judge(e.escrow, !(refunded && late), !refunded || late);
+          }
+          return;
+        }
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d || d.agreement.offer.profile !== PROFILE) return;
         const t = d.agreement.offer.terms as unknown as OrderTerms, p = this.periods.get(t.market), o = p?.orders[e.escrow];
