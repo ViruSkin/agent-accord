@@ -7,7 +7,7 @@ setDefaultTimeout(240_000);
 import { proximityPair } from '../../aox-core/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import { quoteTrip, bookTrip, cancelBooking, arrive, moveBooking } from '../../aox-agent/examples/tours/tour.ts';
-import type { Guide, TripSpec } from '../../aox-node/examples/tours/guide-service.ts';
+import { Guide, type TripSpec } from '../../aox-node/examples/tours/guide-service.ts';
 import { startToursWorld, CUR, type ToursWorld } from '../src/tours-world.ts';
 import { seal, selectDisclosures, type Json } from '../../aox-core/src/index.ts';
 import { PROFILE, tourPlan } from '../../aox-agent/examples/tours/profile.ts';
@@ -41,6 +41,10 @@ describe('групповые туры', () => {
     await expect(book(boris, 'KRB-ISL', [], MASK)).rejects.toThrow('больше нет');
     const [b, gl] = [await book(boris, 'KRB-ISL', MASK), await book(gleb, 'KRB-ISL', MASK)];
     expect(guide.rentals('KRB-ISL')).toEqual({ [MASK[0]!]: 2 });
+    // перезапуск службы гида: туры и обещанный прокат — из файла узла
+    const again = new Guide(guide.node, guide.opts);
+    expect(again.trips.get('KRB-ISL')?.group).toBe(guide.trips.get('KRB-ISL')!.group);
+    expect(again.rentals('KRB-ISL')).toEqual({ [MASK[0]!]: 2 });
     for (const x of [a, b, v, gl]) expect(await x.outcome).toEqual({ result: 'reached', count: 4 });
     // Глеб передумал после решения: неустойка гиду, остальное назад сразу, не дожидаясь конца тура
     expect((await cancelBooking(gleb, gl.id)).ok).toBe(true);
