@@ -6,9 +6,9 @@ import { AoxError, type Did, type Json, type HashId, type ProximityLink } from '
 import { Party, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, tourPlan, samePlan, type Trip, type Money, type TourQuoteTerms, type TourPayment } from './profile.ts';
+import { PROFILE, tourPlan, tourLines, samePlan, type Trip, type Money, type TourQuoteTerms, type TourPayment } from './profile.ts';
 
-export interface TripSpec { code: string; title: string; place: string; starts_in_ms: number; duration_ms: number; decide_before_ms: number; price: Money; min: number; max: number }
+export interface TripSpec { code: string; title: string; place: string; starts_in_ms: number; duration_ms: number; decide_before_ms: number; price: Money; no_show?: number; min: number; max: number }
 export interface GuideOptions { chains: Did[]; quote_ttl_ms?: number; log?: (s: string) => void }
 interface TripState { trip: Trip; group: string; joined: Set<string>; outcome: 'reached' | 'failed' | null }
 
@@ -16,6 +16,8 @@ export class Guide {
   readonly trips = new Map<string, TripState>();
   private holds = new Map<string, { code: string; until: number }>();
   private joining = new Set<string>();
+  /** Проверенные строки оплаты по сделке: допускаем, когда пришли все. */
+  private paidLines = new Map<string, Set<number>>();
   private outcomeListeners = new Set<(code: string, outcome: 'reached' | 'failed', count: number) => void>();
   constructor(readonly node: Node, readonly opts: GuideOptions) {}
   get did(): Did { return this.node.did; }
@@ -24,13 +26,14 @@ export class Guide {
   async addTrip(s: TripSpec, indexer?: Did): Promise<Trip> {
     const now = Date.now();
     const trip: Trip = { code: s.code, title: s.title, place: s.place, starts_at: now + s.starts_in_ms, ends_at: now + s.starts_in_ms + s.duration_ms,
-      decide_at: now + s.starts_in_ms - s.decide_before_ms, price: s.price, min: s.min, max: s.max };
+      decide_at: now + s.starts_in_ms - s.decide_before_ms, price: s.price, no_show: s.no_show ?? 0, min: s.min, max: s.max };
+    if (!Number.isSafeInteger(trip.no_show) || trip.no_show < 0 || trip.no_show >= trip.price.amount) throw new Error('неустойка — меньше цены');
     if (trip.decide_at <= now) throw new Error('решение должно быть позже, чем сейчас');
     const r = await this.node.party!.openGroup(`trip:${s.code}`, { min: s.min, max: s.max, decide_at: trip.decide_at });
     if (!r.ok) throw new Error(`группа не открыта: ${r.error}`);
     this.trips.set(s.code, { trip, group: r.group, joined: new Set(), outcome: null });
     if (indexer) await this.node.publish(indexer, 'tours', 'tour.trip', { code: trip.code, title: trip.title, place: trip.place,
-      starts_at: new Date(trip.starts_at).toISOString(), duration_min: Math.max(1, Math.round(s.duration_ms / 60_000)), price: trip.price, min: trip.min, max: trip.max } as unknown as Json);
+      starts_at: new Date(trip.starts_at).toISOString(), duration_min: Math.max(1, Math.round(s.duration_ms / 60_000)), price: trip.price, no_show: { amount: trip.no_show, currency: trip.price.currency }, min: trip.min, max: trip.max } as unknown as Json);
     return trip;
   }
   /** Карточка гида — в каталог индексатора (схема tours). */
@@ -64,7 +67,7 @@ export class Guide {
         const p = (offer.terms as Record<string, Json>).payment as unknown as TourPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть');
         if (p.currency !== t.trip.price.currency) throw new AoxError('forbidden', 'оплата — в валюте тура');
-        if (!samePlan(p.plan, tourPlan({ group: t.group, end_at: t.trip.ends_at }))) throw new AoxError('forbidden', `план оплаты не по профилю ${PROFILE}`);
+        if (!samePlan(p.plan, tourPlan({ group: t.group, end_at: t.trip.ends_at, no_show: t.trip.no_show > 0 }))) throw new AoxError('forbidden', `план оплаты не по профилю ${PROFILE}`);
         if (p.keys?.guide !== t.deal_key) throw new AoxError('forbidden', 'ключ гида — из нашей котировки');
       },
       escrow: async (e: DealEvent) => {
@@ -79,9 +82,13 @@ export class Guide {
           return;
         }
         if (e.kind === 'closed') { st.joined.delete(e.escrow); return; }
-        if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        const caps = tourLines(qt.trip);
+        if (e.kind !== 'line' || !e.line || e.line.payout >= caps.length || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const op = e.line.opening;
-        if (op.currency !== qt.trip.price.currency || op.cap !== qt.trip.price.amount) { this.opts.log?.(`оплата по ${e.escrow} не та — в группу не допускаем`); return; }
+        if (op.currency !== qt.trip.price.currency || op.cap !== caps[e.line.payout]) { this.opts.log?.(`оплата по ${e.escrow} не та — в группу не допускаем`); return; }
+        const seen = this.paidLines.get(e.escrow) ?? new Set<number>();
+        seen.add(e.line.payout); this.paidLines.set(e.escrow, seen);
+        if (seen.size < caps.length) return;
         // повтор события (снимок после подключения): уже допущена или допускается — второй раз не просим
         if (st.joined.has(e.escrow) || this.joining.has(e.escrow)) return;
         this.joining.add(e.escrow);
