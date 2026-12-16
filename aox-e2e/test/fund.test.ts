@@ -19,7 +19,8 @@ const give = async (a: Agent, code: string, amount: number) => pledge(a, await q
 
 beforeAll(async () => {
   w = await startFundWorld({ dir: new URL('../.test-data/fund/', import.meta.url).pathname });
-  org = await w.addOrganizer('Patong Reef Restoration');
+  // по одному взносу в пачке: доказательство цели — несколькими пачками (как у сбора больше чем на GROUP_N взносов)
+  org = await w.addOrganizer('Patong Reef Restoration', { batch: 1 });
   anna = await w.addBacker('Анна', FUNDS); boris = await w.addBacker('Борис', FUNDS); vera = await w.addBacker('Вера', FUNDS);
 }, 300_000);
 afterAll(() => { w?.stop(); });

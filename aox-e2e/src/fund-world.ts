@@ -26,7 +26,7 @@ export interface FundWorld {
   dir: string; chain: { did: Did; url: string; chain: string };
   registry: Verifier; accreditor: Accreditor; indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  addOrganizer(name: string): Promise<Organizer>;
+  addOrganizer(name: string, o?: { batch?: number }): Promise<Organizer>;
   addBacker(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -76,11 +76,11 @@ export async function startFundWorld(o: { dir: string }): Promise<FundWorld> {
 
   return {
     dir: o.dir, chain, registry, accreditor, indexer: { ix, url: url(is) }, mint: (to, n) => mint(to, n, CUR),
-    async addOrganizer(name) {
+    async addOrganizer(name, oo = {}) {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
       await node.awaitCredential();
-      const g = new Organizer(node, { chains: [chain.did] });
+      const g = new Organizer(node, { chains: [chain.did], ...oo });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: g.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
