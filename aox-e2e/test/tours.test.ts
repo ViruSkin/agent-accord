@@ -6,7 +6,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(240_000);
 import { proximityPair } from '../../aox-core/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
-import { quoteTrip, bookTrip, cancelBooking, arrive, moveBooking } from '../../aox-agent/examples/tours/tour.ts';
+import { quoteTrip, bookTrip, cancelBooking, arrive, moveBooking, onTurnedAway } from '../../aox-agent/examples/tours/tour.ts';
 import { Guide, type TripSpec } from '../../aox-node/examples/tours/guide-service.ts';
 import { startToursWorld, CUR, type ToursWorld } from '../src/tours-world.ts';
 import { seal, selectDisclosures, type Json } from '../../aox-core/src/index.ts';
@@ -33,7 +33,7 @@ beforeAll(async () => {
 afterAll(() => { w?.stop(); });
 
 describe('групповые туры', () => {
-  test('группа набралась в момент решения; явка встречей — оплата гиду; не пришла — к концу тура неустойка гиду, остальное ей', async () => {
+  test('группа набралась: явка — оплата гиду; не пришла, поздний отказ, не взят без снаряжения — неустойка гиду, остальное назад', async () => {
     await guide.addTrip(spec('KRB-ISL', { no_show: FEE, gear: MASK, rent: [{ item: MASK[0]!, price: RENT, stock: 2 }] }), w.indexer.ix.did);
     const g0 = guide.node.party!.wallet.balance(CUR);
     // маски напрокат — две: Анна и Вера взяли, Борису не хватило — берёт свою
@@ -49,18 +49,22 @@ describe('групповые туры', () => {
     // Глеб передумал после решения: неустойка гиду, остальное назад сразу, не дожидаясь конца тура
     expect((await cancelBooking(gleb, gl.id)).ok).toBe(true);
     await gleb.party!.wallet.waitBalance(CUR, FUNDS - FEE);
-    for (const [t, x] of [[anna, a], [boris, b]] as const) {
-      const [door, phone] = proximityPair();
-      const [r] = await Promise.all([guide.checkIn(x.id, door), arrive(t, x.id, phone)]);
-      expect(r.ok).toBe(true);
-    }
+    // Борис пришёл без маски, а подтвердил, что возьмёт свою: гид не взял — неустойка гиду, остальное назад сразу
+    const told = new Promise<string[]>(r => onTurnedAway(boris, b.id, r));
+    expect((await guide.turnAway(b.id, MASK)).ok).toBe(true);
+    expect(await told).toEqual(MASK);
+    await boris.party!.wallet.waitBalance(CUR, FUNDS - FEE);
+    await expect(guide.turnAway(a.id, MASK)).rejects.toThrow('своё снаряжение');
+    const [door, phone] = proximityPair();
+    const [r] = await Promise.all([guide.checkIn(a.id, door), arrive(anna, a.id, phone)]);
+    expect(r.ok).toBe(true);
     // Вера не пришла: к концу тура неустойка — гиду, остальное вернулось ей само
     await vera.party!.wallet.waitBalance(CUR, FUNDS - FEE);
-    await guide.node.party!.wallet.waitBalance(CUR, g0 + 2 * PRICE + 2 * FEE + RENT);
+    await guide.node.party!.wallet.waitBalance(CUR, g0 + PRICE + 3 * FEE + RENT);
     await settle(anna, boris, vera, gleb);
     // прокат Анны — гиду (пришла), Веры — назад вместе с ценой (не пришла)
-    expect([bal(anna), bal(boris), bal(vera), bal(gleb)]).toEqual([FUNDS - PRICE - RENT, FUNDS - PRICE, FUNDS - FEE, FUNDS - FEE]);
-    expect(guide.node.party!.wallet.balance(CUR)).toBe(g0 + 2 * PRICE + 2 * FEE + RENT);
+    expect([bal(anna), bal(boris), bal(vera), bal(gleb)]).toEqual([FUNDS - PRICE - RENT, FUNDS - FEE, FUNDS - FEE, FUNDS - FEE]);
+    expect(guide.node.party!.wallet.balance(CUR)).toBe(g0 + PRICE + 3 * FEE + RENT);
   });
 
   test('тур 18+ со снаряжением: младше — не записать, без согласия на список — не записать; не набралась — всем назад', async () => {
