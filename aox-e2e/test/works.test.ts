@@ -9,7 +9,7 @@ import { utf8, proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Contractor, Estimate } from '../../aox-node/examples/works/contractor-service.ts';
-import { quoteWorks, orderWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite, payWorksRest } from '../../aox-agent/examples/works/order.ts';
+import { quoteWorks, orderWorks, continueWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite, payWorksRest } from '../../aox-agent/examples/works/order.ts';
 import { worksPlan } from '../../aox-node/examples/works/profile.ts';
 import { startWorksWorld, CUR, type WorksWorld } from '../src/works-world.ts';
 import { createMessageServer, type BidOutcome } from '../../aox-core/src/index.ts';
@@ -17,7 +17,7 @@ import { openTender, tenderBehavior, tenderWinner, settleTender } from '../../ao
 
 const timing = { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
-let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor, build: Contractor;
+let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor, build: Contractor, lab: Contractor;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
@@ -35,6 +35,8 @@ const wiring: Estimate = ({ trade }) => trade === 'electric' ? [{ title: 'Про
 const painting: Estimate = ({ trade, job }) => trade === 'painting' ? (job.startsWith('Ещё') ? [{ title: 'Покраска потолка', price: rub(5_000_00), days: 1 }]
   : [{ title: 'Подготовка стен', price: rub(6_000_00), days: 1 }, { title: 'Покраска', price: rub(14_000_00), days: 1 }]) : null;
 const kitchen: Estimate = ({ trade }) => trade === 'tiling' ? [{ title: 'Демонтаж и черновые работы', price: rub(20_000_00), days: 1 }, { title: 'Чистовая отделка', price: rub(40_000_00), days: 1 }] : null;
+/** Длинная работа: пять этапов — три в первой сделке, два в продолжении. */
+const webapp: Estimate = ({ trade }) => trade === 'code' ? ['Прототип', 'Каталог', 'Корзина', 'Оплата', 'Запуск'].map((title, i) => ({ title, price: rub((i + 1) * 1_000_00), days: 1 })) : null;
 const design: Estimate = ({ trade }) => trade === 'design' ? [{ title: 'Три варианта логотипа', price: rub(20_000_00), days: 1 }, { title: 'Логотип и фирменный стиль', price: rub(30_000_00), days: 1 }] : null;
 
 async function find(q: QueryTemplate, who: Contractor): Promise<Hit> {
@@ -72,6 +74,7 @@ beforeAll(async () => {
     { trade: 'electric', title: 'Электрика недорого', price_from: rub(500_00), location: { lat_e6: 7_891_000, lon_e6: 98_301_000 }, radius_m: 5_000, remote: false }] });
   pixel = await w.addContractor('Pixel Studio', { kind: 'company', estimate: design, services: [
     { trade: 'design', title: 'Логотипы и фирменный стиль', price_from: rub(10_000_00), remote: true }] });
+  lab = await w.addContractor('Code Lab', { kind: 'company', estimate: webapp, services: [{ trade: 'code', title: 'Веб-приложения', price_from: rub(10_000_00), remote: true }] });
   // маляр с гарантией: 2 «дня», на исправление — 1, удержание 10% с последнего этапа
   paint = await w.addContractor('Kittisak Painting', { kind: 'private', estimate: painting, warranty: { days: 2, fix_days: 1, bp: 1_000 }, services: [
     { trade: 'painting', title: 'Покраска стен', price_from: rub(2_000_00), location: { lat_e6: 7_893_000, lon_e6: 98_303_000 }, radius_m: 15_000, remote: false }] });
@@ -389,4 +392,29 @@ describe('перезапуск исполнителя', () => {
     expect(own(again)).toHaveLength(1);
     expect(somsak.funded(id)).toBe(true);
   });
+});
+
+describe('длинная работа: больше четырёх этапов (ADR 0094)', () => {
+  test('вся сумма заблокирована сразу; после трёх этапов строка продолжения переносится в сделку продолжения, минуя заказчика', async () => {
+    const coders: QueryTemplate = { schema: 'works', type: 'works.service', filters: [{ path: 'trade', op: 'eq', value: 'code' }, { path: 'remote', op: 'eq', value: true }] };
+    const l0 = bal(lab.node.party!);
+    const mine = (deal: string) => (me.party!.deal(deal)?.lines ?? []).filter(l => l?.funder === 'client' && l.opening);
+    const q = await quoteWorks(me, await find(coders, lab), { trade: 'code', job: 'Интернет-магазин: каталог, корзина, оплата', arbiters: w.arbiters });
+    expect(q.terms.stages).toHaveLength(3);
+    expect(q.terms.next).toHaveLength(2);
+    expect(q.price.next?.map(m => m.amount)).toEqual([4_000_00, 5_000_00]);
+    const id = await orderWorks(me, q, { chain: w.chain });
+    await lab.whenFunded(id);
+    // вся сумма — у сети с самого начала: три этапа и строка продолжения
+    expect(mine(id).map(l => l.opening!.cap)).toEqual([1_000_00, 2_000_00, 3_000_00, 9_000_00]);
+    for (const k of [0, 1, 2]) { await doStage(lab, id, k); await acceptStage(me, id, k); }
+    const next = await continueWorks(me, id, { arbiters: w.arbiters, chain: w.chain });
+    await lab.whenFunded(next);
+    // продолжение оплачено переносом из строки продолжения: заказчик ничего не блокировал заново
+    expect(mine(id)[3]!.state).toBe('claimed');
+    expect(mine(next).map(l => l.opening!.cap)).toEqual([4_000_00, 5_000_00]);
+    for (const k of [0, 1]) { await doStage(lab, next, k); await acceptStage(me, next, k); }
+    await Promise.all([closed(lab.node.party!, id), closed(lab.node.party!, next)]);
+    await balanceIs(lab.node.party!, l0 + 15_000_00);
+  }, 300_000);
 });
