@@ -279,14 +279,14 @@ export class Agent {
   /** Подключиться к сети AOX. Справки о закрытии сделок сохраняются сами (для отзывов). */
   async connectChain(o: { url: string; chain: string }): Promise<Party> {
     if (this.party) return this.party;
-    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain });
+    // сделки, принятые без связи с сетью, — ключи наших ролей и их условия: до снимка, чтобы чужой план не прошёл
+    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain, prepare: x => this.provided().bindAll(x) });
     this.party = p;
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
       for (const fn of this.dealListeners.keys()) { try { fn(e); } catch { /* */ } }
     });
-    // сделки, принятые без связи с сетью, — ключи наших ролей; пропущенное — тем, кто переносит повтор
-    this.provided().bindAll();
+    // пропущенное — тем, кто переносит повтор
     for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(fn);
     return p;
   }
