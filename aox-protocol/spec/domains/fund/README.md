@@ -49,16 +49,19 @@ payout → organizer: release all[reached, fact release by backer]      — то
                     move    fact award by organizer                  — перенос в договор (spec 12 §Перенос строки)
 refund_all: как без подряда
 ```
-Набралось — организатор в каждой сделке взноса отмечает `award { executor: { did, key, pay_to, credential },
-organizer_key, moves }`, `moves = [{ escrow: contractId(группа), terms: hashId({ plan: contractPlan(finish_by), keys }) }]`,
-`contractId = hashId({ award: группа })`, `keys = { organizer: organizer_key, executor }`. Договор — **общая сделка**
-сбора (spec 12 §Перенос строки): взносы всех участников переносятся в одну, первый перенос её открывает.
+Набралось — организатор в каждой сделке взноса отмечает `award { moves: [{ commit }], sealed }`. Перенос —
+**скрытый** (spec 12 §Скрытый перенос): выплата взноса — `move: { fact: award, by: organizer, hidden: { within: move_ms } }`.
+Сети видно только `commit = H(договор, terms, соль)`; `sealed` — зашифрованное ключом участника в сделке взноса
+`{ executor: { did, key, pay_to, credential }, organizer_key, escrow, terms, salt }`, где `escrow = contractId(группа)`,
+`contractId = hashId({ award: группа })`, `terms = hashId({ plan: contractPlan(finish_by), keys })`,
+`keys = { organizer: organizer_key, executor }`. Договор — **общая сделка** сбора: взносы всех участников переносятся в
+одну, первый перенос её открывает; сеть не видит, из каких взносов она собрана.
 ```
 payout → executor (pool): accepted by organizer     — все взносы
 refund_all: any[ failed by organizer, all[time{ at: finish_by }, not accepted] ]   — каждому свой
 ```
-Агент участника ДОЛЖЕН до переноса проверить: сбор набрал цель; срок `until` не прошёл; паспорт исполнителя —
-организация от доверенного реестра, адрес выплаты — его; договор — общий договор этого сбора (`contractId` от его
-группы), хеш плана и ключей — как у него. Сходится — переносит взнос целиком; нет — не переносит, к `until` взнос
-вернётся сам. Организатор принимает работу одним фактом `accepted`; не принял к `finish_by` или отметил `failed` —
-каждому участнику его взнос.
+Агент участника ДОЛЖЕН до переноса проверить: сбор набрал цель; срок `until` не прошёл; `sealed` расшифровывается его
+ключом; паспорт исполнителя — организация от доверенного реестра, адрес выплаты — его; договор — общий договор этого
+сбора, хеш плана и ключей — как у него; `commit` факта — от этого договора, условий и соли. Сходится — переносит взнос
+целиком; нет — не переносит и в срок переноса (`move_ms` после award) забирает взнос себе записью кошелька. Организатор
+принимает работу одним фактом `accepted`; не принял к `finish_by` или отметил `failed` — каждому участнику его взнос.
