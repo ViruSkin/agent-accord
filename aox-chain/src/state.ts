@@ -3,7 +3,7 @@
 // время — только часы сети (время блока), никаких Date.now() и случайностей.
 import {
   verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
-   planTotal, verifyFact, evalCond, payoutAmount, forfeitedRoles, amountFieldErrors, rolesOf, isDid, hashId,
+   planTotal, verifyFact, evalCond, groupRefs, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, rolesOf, isDid, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotationTimes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'aox-core';
@@ -151,6 +151,12 @@ export interface State {
   equivocations?: Record<string, { validator: Did; height: number; round: number; kind: string; at: number; by: Did; slashed: number }>;
   /** Закрытые кошельки: дерево записей (хранится только край), известные корни, метки траты. */
   pescrows: Record<string, PEscrow>;
+  /**
+   * Группы с порогом (spec 12 §Группы, ADR 0088): организатор (одноразовый ключ owner) открывает группу и допускает в неё
+   * закрытые сделки, чей план на неё ссылается; в момент decide_at сеть считает допущенные и не возвращённые сделки:
+   * не меньше min — reached, иначе failed. Поле появляется с первой группой.
+   */
+  groups?: Record<string, Group>;
   /** Список участников с паспортом для анонимного лимита: дерево листов H(H(secret), quota). */
   /**
    * Хранятся все листы: при отзыве или истечении паспорта лист обнуляется, корень пересчитывается,
@@ -306,6 +312,15 @@ export class Machine {
    * паспорта, а сделке нужно несколько фактов и получений. true — операция оплачена запасом сделки.
    */
   private chargeDeal(tx: Tx): boolean {
+    // допуск сделки в группу (организатор — своим ключом): из запаса сделки, которую допускает
+    if (tx.type === 'group.join') {
+      const b = tx.body as { group?: unknown; escrow?: unknown } | null;
+      const g = typeof b?.group === 'string' ? this.s.groups?.[b.group] : undefined;
+      const e = typeof b?.escrow === 'string' ? this.s.pescrows[b.escrow] : undefined;
+      if (!g || !e || g.owner !== tx.from || !planGroups(e.plan).includes(b!.group as string) || e.ops >= PESCROW_OPS) return false;
+      e.ops++;
+      return true;
+    }
     if (tx.type !== 'shield.escrow.fact' && tx.type !== 'shield.escrow.claim' && tx.type !== 'shield.escrow.deposit' && tx.type !== 'review.ticket') return false;
     const b = tx.body as { escrow?: unknown; fact?: { agreement?: unknown } } | null;
     const id = tx.type === 'shield.escrow.fact' ? b?.fact?.agreement : b?.escrow;
@@ -382,6 +397,7 @@ export class Machine {
     // и паспорта верификатора, который больше не аккредитован (ключ — «верификатор#id»)
     for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time || !hasRole(this.s, key.slice(0, key.indexOf('#')), 'verifier', this.time)) this.dropMember(key);
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
+    this.decideGroups();
     for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') this.evaluateP(e);
   }
 
@@ -393,7 +409,7 @@ export class Machine {
     if (!errs.length) { const e = this.learnKeys(tx.from, tx.sig); if (e) errs.push(e); }
     // итог анонимной операции и операций закрытых сделок (их подписывают одноразовые ключи) — всем
     const anon = !!(tx.body as { rl?: unknown } | null)?.rl;
-    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'review.ticket'));
+    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'review.ticket' || tx.type.startsWith('group.')));
     const done = (ok: boolean, code: string | null, error: string | null) => {
       // итог анонимной операции — всем: отправитель не назван, узнать свой итог он может только так
       this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from], ...(broadcast ? { all: true as const } : {}) });
@@ -691,6 +707,8 @@ export class Machine {
         return;
       }
       case 'shield.escrow.open': return this.audited(tx, id, () => this.openP(tx, id));
+      case 'group.open': return this.openGroup(tx);
+      case 'group.join': return this.joinGroup(tx);
       case 'shield.escrow.fact': return this.factP(tx);
       case 'shield.escrow.deposit': return this.audited(tx, id, () => this.depositP(tx, id));
       case 'shield.escrow.claim': return this.audited(tx, id, () => this.claimP(tx, id));
@@ -892,6 +910,10 @@ export class Machine {
       ...(plan.forfeit_from ? { forfeit_from: plan.forfeit_from } : {}) } as EscrowPlan, { roles: keys } as unknown as Offer);
     if (pe.length) fail('bad_request', `план: ${pe.join('; ')}`);
     if (tx.from !== keys[plan.payer]) fail('forbidden', 'блокирует ключ плательщика сделки');
+    // группа, на которую ссылается план: есть и ещё не решена (допускает в неё организатор, group.join)
+    const refs = planGroups(plan);
+    if (refs.length > 1) fail('bad_request', 'план ссылается больше чем на одну группу');
+    for (const g of refs) { const x = this.s.groups?.[g]; if (!x) fail('not_found', 'нет такой группы'); if (x!.outcome !== null || x!.decide_at <= this.time) fail('conflict', 'группа уже решена'); }
     // при открытии плательщик блокирует свои выплаты; выплаты из залогов (в том числе его собственного) вносятся залогом позже
     const mine = plan.payouts.map((_, i) => i).filter(i => !plan.payouts[i]!.from_deposit && !plan.payouts[i]!.from_deposits);
     const { lines } = this.lockLines(tx, id, { id: b.escrow as string, plan }, plan.payer, [], used => {
@@ -1000,16 +1022,62 @@ export class Machine {
    * Выплату из залогов делает одна строка: залог роли из forfeit_from (проигравшей), иначе первый внесённый;
    * остальные строки этой выплаты возвращаются внёсшим.
    */
+  // ---------- группы с порогом (spec 12 §Группы, ADR 0088) ----------
+  private openGroup(tx: Tx) {
+    const b = tx.body as { group?: unknown; min?: unknown; max?: unknown; decide_at?: unknown };
+    if (typeof b.group !== 'string' || !HASH_ID_RE.test(b.group)) fail('bad_request', 'group: id');
+    if (this.s.groups?.[b.group as string]) fail('conflict', 'такая группа уже есть');
+    if (!Number.isSafeInteger(b.min) || !Number.isSafeInteger(b.max) || (b.min as number) < 1 || (b.max as number) < (b.min as number) || (b.max as number) > 1000) fail('bad_request', '{ min, max }: 1 ≤ min ≤ max ≤ 1000');
+    if (!Number.isSafeInteger(b.decide_at) || (b.decide_at as number) <= this.time) fail('bad_request', 'decide_at: позже времени сети');
+    (this.s.groups ??= {})[b.group as string] = { owner: tx.from, min: b.min as number, max: b.max as number, decide_at: b.decide_at as number, members: [], outcome: null, count: null, at: this.time };
+  }
+  /** Сделка в счёт группы — сейчас (не возвращена, ничего не выплачено назад). */
+  private active(id: string) { const e = this.s.pescrows[id]; return !!e && !Object.values(e.done).includes('refunded'); }
+  private joinGroup(tx: Tx) {
+    const b = tx.body as { group?: unknown; escrow?: unknown };
+    const g = typeof b.group === 'string' ? this.s.groups?.[b.group] : undefined;
+    if (!g) fail('not_found', 'нет такой группы');
+    if (tx.from !== g!.owner) fail('forbidden', 'в группу допускает её организатор');
+    if (g!.outcome !== null || g!.decide_at <= this.time) fail('conflict', 'группа уже решена');
+    const e = typeof b.escrow === 'string' ? this.s.pescrows[b.escrow] : undefined;
+    if (!e) fail('not_found', 'нет такого закрытого эскроу');
+    if (!planGroups(e!.plan).includes(b.group as string)) fail('bad_request', 'план сделки не ссылается на эту группу');
+    if (g!.members.includes(e!.id)) fail('conflict', 'сделка уже в группе');
+    if (e!.state !== 'locked' || !this.active(e!.id)) fail('conflict', 'сделка уже возвращена');
+    const count = g!.members.filter(m => this.active(m)).length;
+    if (count >= g!.max) fail('conflict', 'группа полная');
+    g!.members.push(e!.id);
+    this.changeP(e!, { kind: 'joined', group: b.group as string, count: count + 1 });
+  }
+  /** В момент решения: сколько допущенных сделок в счёт группы — итог фиксируется и сообщается в каждую. */
+  private decideGroups() {
+    for (const [id, g] of Object.entries(this.s.groups ?? {})) {
+      if (g.outcome !== null || g.decide_at > this.time) continue;
+      const count = g.members.filter(m => this.active(m)).length;
+      g.outcome = count >= g.min ? 'reached' : 'failed'; g.count = count;
+      for (const m of g.members) { const e = this.s.pescrows[m]; if (e) this.changeP(e, { kind: 'group', group: id, outcome: g.outcome, count }); }
+    }
+  }
+  /** Итоги групп для этой сделки: reached — только если она допущена и в счёт; решена без неё — failed. */
+  private groupsFor(e: PEscrow): GroupOutcomes {
+    const out: GroupOutcomes = {};
+    for (const id of planGroups(e.plan)) {
+      const g = this.s.groups?.[id];
+      out[id] = !g || g.outcome === null ? null : g.outcome === 'reached' && g.members.includes(e.id) ? 'reached' : 'failed';
+    }
+    return out;
+  }
+
   evaluateP(e: PEscrow) {
     if (e.state !== 'locked') return;
-    const now = this.time, deps = e.deposits.map(d => ({ role: d.role, amount: d.amount, ...(d.cond ? { cond: d.cond } : {}) }));
-    if (!Object.values(e.done).includes('released') && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, deps)) {
+    const now = this.time, deps = e.deposits.map(d => ({ role: d.role, amount: d.amount, ...(d.cond ? { cond: d.cond } : {}) })), groups = this.groupsFor(e);
+    if (!Object.values(e.done).includes('released') && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, deps, groups)) {
       e.plan.payouts.forEach((_, i) => { if (!e.done[i]) e.done[i] = 'refunded'; });
     } else {
       e.plan.payouts.forEach((po, i) => {
         if (e.done[i]) return;
-        if (evalCond(po.release, e.facts, e.funded_at, now, deps)) e.done[i] = 'released';
-        else if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, deps)) e.done[i] = 'cancelled';
+        if (evalCond(po.release, e.facts, e.funded_at, now, deps, groups)) e.done[i] = 'released';
+        else if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, deps, groups)) e.done[i] = 'cancelled';
       });
     }
     const forfeit = e.plan.forfeit_from ? forfeitedRoles(e.plan as unknown as EscrowPlan, e.facts) : [];
@@ -1190,6 +1258,16 @@ export class Machine {
   }
 }
 
+/** Группа с порогом (spec 12 §Группы). count — сколько сделок было в счёт в момент решения. */
+export interface Group { owner: Did; min: number; max: number; decide_at: number; members: string[]; outcome: 'reached' | 'failed' | null; count: number | null; at: number }
+/** Группы, на которые ссылается открытая часть плана. */
+export function planGroups(plan: PlanPublic): string[] {
+  const s = new Set<string>();
+  groupRefs(plan.refund_all as Cond, s);
+  for (const po of plan.payouts) { groupRefs(po.release as Cond, s); if (po.cancel) groupRefs(po.cancel as Cond, s); }
+  return [...s];
+}
+
 /** Ближайший срок, когда по времени может измениться какое-то эскроу. null — сроков нет. */
 export function nextDeadline(s: State): number | null {
   let next: number | null = null;
@@ -1200,7 +1278,9 @@ export function nextDeadline(s: State): number | null {
     else if ('not' in c) visit(c.not, e);
     else if ('after' in c) { const f = e.facts.find(x => x.fact.event === c.after.fact && x.fact.role === c.after.by); if (f) consider(f.received_at + c.after.ms); }
     else if ('deadline' in c) consider(e.funded_at + c.deadline.ms);
+    else if ('time' in c) consider(c.time.at);
   };
+  for (const g of Object.values(s.groups ?? {})) if (g.outcome === null) consider(g.decide_at);
   for (const e of Object.values(s.escrows)) {
     if (e.state !== 'locked') continue;
     if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);

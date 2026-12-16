@@ -4,7 +4,7 @@
 // ADR 0009 п. 21, ADR 0010.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPairFromSeed, toB64u, fromB64u, signFact, canonicalString, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'aox-core';
+import { keyPairFromSeed, toB64u, fromB64u, signFact, canonicalString, hashId, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'aox-core';
 import { ChainClient, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
@@ -168,6 +168,24 @@ export class Party {
     this.persist();
     const fact = signFact(key, { agreement: escrow as never, role, event, data: d as Json });
     return this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'shield.escrow.fact', body: { fact, openings } as unknown as Json }));
+  }
+
+  // ---------- группы с порогом (spec 12 §Группы, ADR 0088) ----------
+
+  /**
+   * Открыть группу своим ключом (организатор — организация с паспортом: сеть видит, чья группа и сколько в ней сделок,
+   * но не участников и не суммы). id — от нашего ключа и ref: повтор с тем же ref — та же группа. В момент decide_at
+   * сеть решит итог.
+   */
+  async openGroup(ref: string, o: { min: number; max: number; decide_at: number }): Promise<TxResult & { group: string }> {
+    const group = Party.groupId(this.did, ref);
+    const r = await this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.open', body: { group, ...o } as unknown as Json }));
+    return { ...r, group };
+  }
+  static groupId(owner: Did, ref: string): string { return hashId({ group: ref, owner }); }
+  /** Допустить сделку в группу (только организатор): после проверки оплаты. Операция — из запаса этой сделки. */
+  joinGroup(group: string, escrow: string): Promise<TxResult> {
+    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.join', body: { group, escrow } as unknown as Json }));
   }
 
   // ---------- скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064) ----------
