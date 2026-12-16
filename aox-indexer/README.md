@@ -44,6 +44,33 @@
 | `indexer.watch` (WebSocket) | зарегистрированный узел | его квитанции в момент выдачи |
 | `indexer.remove` | кто угодно с ордером суда | `indexer.removed` — запись об исполнении в журнале индексатора |
 
+## Примеры
+Каждый пример — участник сферы на этом фреймворке (второй слой); сферы — `aox-project/docs/domains.md`.
+
+- [examples/board](examples/board/board-service.ts) — площадка объявлений (ADR 0018).
+- [examples/bond](examples/bond/bond-desk.ts) — залог автора площадке с жалобой через арбитра (bond/v0).
+- [examples/clinic-indexer](examples/clinic-indexer/schema.json) — схема индексатора клиник: карточка клиники и услуги.
+- [examples/events-indexer](examples/events-indexer/schema.json) — схема индексатора мероприятий: площадки и сеансы.
+- [examples/exchange-indexer](examples/exchange-indexer/README.md) — профиль `exchange/v0` (`aox-protocol/spec/domains/exchange`, ADR 0087).
+- [examples/food-indexer](examples/food-indexer/README.md) — своя схема `food`, строже общей `goods`.
+- [examples/fund-indexer](examples/fund-indexer/README.md) — профиль `fund/v0` (`aox-protocol/spec/domains/fund`, ADR 0089).
+- [examples/goods-indexer](examples/goods-indexer/README.md) — конкретный индексатор на фреймворке `aox-indexer`.
+- [examples/gov-indexer](examples/gov-indexer/README.md) — профиль `gov/v0` (`aox-protocol/spec/domains/gov`, ADR 0039).
+- [examples/jobs-indexer](examples/jobs-indexer/README.md) — профиль `hire/v0` (`aox-protocol/spec/domains/hire`, ADR 0040).
+- [examples/lease-indexer](examples/lease-indexer/README.md) — профиль `lease/v0` (`aox-protocol/spec/domains/lease`, ADR 0037).
+- [examples/meals-indexer](examples/meals-indexer/README.md) — профиль `food/v0` (`aox-protocol/spec/domains/food`, ADR 0038).
+- [examples/media-indexer](examples/media-indexer/schema.json) — схема индексатора цифровых сервисов: сервисы с подписками и вещи (фильмы, треки).
+- [examples/news](examples/news/news-service.ts) — индексатор новостей (ADR 0020).
+- [examples/property-indexer](examples/property-indexer/README.md) — сфера «переход права» (ADR 0078, профиль `property/v0`).
+- [examples/rental-indexer](examples/rental-indexer/README.md) — каталог арендодателей (прокаты и частники).
+- [examples/search-pass](examples/search-pass/pass-desk.ts) — приём оплаты подписки на поиск через эскроу сети (профиль search-pass/v0, ADR 0055).
+- [examples/stay-indexer](examples/stay-indexer/README.md) — схема `stay` гостиниц (ADR 0077): карточка хозяина и категории номеров; свободные номера — в котировке.
+- [examples/stocks-indexer](examples/stocks-indexer/README.md) — схема `stocks` (ADR 0093): карточка площадки `stocks.venue` и бумаги `stocks.listing` (ISIN, название, валюта).
+- [examples/taxi-indexer](examples/taxi-indexer/service.ts) — индексатор такси с живым присутствием машин по сокету (ADR 0012).
+- [examples/telecom-indexer](examples/telecom-indexer/README.md) — профиль `telecom/v0` (`aox-protocol/spec/domains/telecom`, ADR 0075).
+- [examples/tours-indexer](examples/tours-indexer/README.md) — профиль `tours/v0` (`aox-protocol/spec/domains/tours`, ADR 0088).
+- [examples/works-indexer](examples/works-indexer/README.md) — схема `works` (ADR 0036, профиль `works/v0`): карточка исполнителя (`works.contractor`).
+
 ## Запуск
 См. [examples/goods-indexer](examples/goods-indexer/README.md) и `bun run cli --help`.
 
