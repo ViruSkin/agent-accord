@@ -57,7 +57,10 @@ export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRe
   return { id, outcome };
 }
 
-/** Передумать до решения: всё назад, место в группе освобождается. После решения — уже нельзя. */
+/**
+ * Отказаться. До решения — всё назад, место в группе освобождается. После решения, до встречи — неустойка гиду,
+ * остальное назад сразу (без неустойки — всё).
+ */
 export const cancelBooking = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel', {}, 'tourist');
 /** На месте сбора: гид вызывает встречу по ближнему каналу (ADR 0026), устройство туриста подтверждает «пришёл». */
 export const arrive = (agent: Agent, id: HashId, link: ProximityLink) => agent.answerMeeting(link, r => r.escrow === id && r.peerRole === 'guide');
