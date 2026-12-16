@@ -115,8 +115,8 @@ export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(3
 export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum';
 /** Взносов в одном доказательстве суммы группы (схема groupsum). */
 export const GROUP_N = 32;
-/** Открытые значения суммы группы: хеши скрытых условий (ноль — пусто), валюта, цель. */
-export interface GroupSumInputs { cond: string[]; asset: string; target: number }
+/** Открытые значения суммы пачки группы: хеши скрытых условий (ноль — пусто), валюта, порог пачки. */
+export interface GroupSumInputs { cond: string[]; asset: string; floor: number }
 export interface RateInputs { root: string; epoch: number; nf: string; msg: string }
 export interface PersonInputs { root: string; scope: number; nf: string; msg: string }
 export interface PublicInputs { root: string; nf: [string, string]; cm: [string, string]; pub_in: number; pub_out: number; asset: string; binding: string }
@@ -148,15 +148,15 @@ export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epo
 export const personPublic = (p: PersonInputs): string[] => [p.root, hex(BigInt(p.scope)), p.nf, p.msg];
 export const groupSumPublic = (p: GroupSumInputs): string[] => {
   if (!Array.isArray(p.cond) || p.cond.length !== GROUP_N) throw new Error(`cond: ${GROUP_N} значений`);
-  return [...p.cond, p.asset, hex(BigInt(p.target))];
+  return [...p.cond, p.asset, hex(BigInt(p.floor))];
 };
-/** Доказать сумму группы: взносы (наименьшая сумма и соль скрытого условия каждого) — не меньше цели. */
-export async function proveGroupSum(items: { min: number; salt: string }[], currency: string, target: number): Promise<{ proof: string; inputs: GroupSumInputs }> {
+/** Доказать сумму пачки группы: взносы (наименьшая сумма и соль скрытого условия каждого) — не меньше порога floor. */
+export async function proveGroupSum(items: { min: number; salt: string }[], currency: string, floor: number): Promise<{ proof: string; inputs: GroupSumInputs }> {
   if (!items.length || items.length > GROUP_N) throw new Error(`от 1 до ${GROUP_N} взносов`);
   const asset = assetField(currency);
   const pad = <T>(xs: T[], z: T) => [...xs, ...Array(GROUP_N - xs.length).fill(z)] as T[];
-  const inputs: GroupSumInputs = { cond: pad(items.map(i => hex(condCommitment(BigInt(i.min), asset, unhex(i.salt)))), hex(0n)), asset: hex(asset), target };
-  const proof = await proveWith('groupsum', { min: pad(items.map(i => String(i.min)), '0'), salt: pad(items.map(i => i.salt), hex(0n)), cond: inputs.cond, asset: inputs.asset, target: String(target) }, groupSumPublic(inputs));
+  const inputs: GroupSumInputs = { cond: pad(items.map(i => hex(condCommitment(BigInt(i.min), asset, unhex(i.salt)))), hex(0n)), asset: hex(asset), floor };
+  const proof = await proveWith('groupsum', { min: pad(items.map(i => String(i.min)), '0'), salt: pad(items.map(i => i.salt), hex(0n)), cond: inputs.cond, asset: inputs.asset, target: String(floor) }, groupSumPublic(inputs));
   return { proof, inputs };
 }
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];

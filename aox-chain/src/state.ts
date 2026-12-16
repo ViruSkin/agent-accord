@@ -1037,7 +1037,7 @@ export class Machine {
     if (b.target !== undefined && (!Number.isSafeInteger(b.target) || (b.target as number) < 1 || typeof b.currency !== 'string' || !/^[A-Z]{3}$/.test(b.currency))) fail('bad_request', '{ target, currency }: сумма ≥ 1 и валюта');
     if (!Number.isSafeInteger(b.decide_at) || (b.decide_at as number) <= this.time) fail('bad_request', 'decide_at: позже времени сети');
     (this.s.groups ??= {})[b.group as string] = { owner: tx.from, min: b.min as number, max: b.max as number, decide_at: b.decide_at as number, members: [], outcome: null, count: null, at: this.time,
-      ...(b.target !== undefined ? { target: b.target as number, currency: b.currency as string, proof: null } : {}) };
+      ...(b.target !== undefined ? { target: b.target as number, currency: b.currency as string, proofs: {} } : {}) };
   }
   /** Сделка в счёт группы — сейчас (не возвращена, ничего не выплачено назад). */
   private active(id: string) { const e = this.s.pescrows[id]; return !!e && !Object.values(e.done).includes('refunded'); }
@@ -1060,12 +1060,14 @@ export class Machine {
     this.changeP(e!, { kind: 'joined', group: b.group as string, count: count + 1 });
   }
   /**
-   * Доказательство суммы группы: у перечисленных сделок группы скрытые условия блокировки — в валюте группы, и сумма
-   * их наименьших сумм не меньше цели (схема groupsum). Сеть не узнаёт ни сумм, ни их суммы. Новое доказательство
-   * заменяет прежнее; если до решения хоть одна из его сделок возвращена, оно не в счёт.
+   * Доказательство суммы пачки группы: у перечисленных сделок группы скрытые условия блокировки — в валюте группы, и
+   * сумма их наименьших сумм не меньше порога пачки floor (схема groupsum). Пачек сколько угодно, сделки в них не
+   * повторяются; цель набрана, если сумма порогов пачек в силе не меньше цели. Сеть не узнаёт ни сумм взносов, ни
+   * сумм пачек — только пороги. Новое доказательство пачки заменяет прежнее и снимает пачки с теми же сделками;
+   * возврат сделки лишает силы её пачку.
    */
   private sumGroup(tx: Tx, id: HashId) {
-    const b = tx.body as { group?: unknown; members?: unknown; inputs?: { cond?: unknown; asset?: unknown; target?: unknown } };
+    const b = tx.body as { group?: unknown; batch?: unknown; members?: unknown; inputs?: { cond?: unknown; asset?: unknown; floor?: unknown } };
     const g = typeof b.group === 'string' ? this.s.groups?.[b.group] : undefined;
     if (!g) fail('not_found', 'нет такой группы');
     if (tx.from !== g!.owner) fail('forbidden', 'сумму доказывает организатор группы');
@@ -1074,12 +1076,17 @@ export class Machine {
     const m = b.members;
     if (!Array.isArray(m) || m.length < 1 || m.length > GROUP_N || new Set(m).size !== m.length) fail('bad_request', `members: от 1 до ${GROUP_N} разных сделок`);
     const ms = m as string[];
+    if (!Number.isSafeInteger(b.batch) || (b.batch as number) < 0 || (b.batch as number) >= 1000) fail('bad_request', 'batch: номер пачки 0…999');
+    const batch = String(b.batch);
     for (const x of ms) if (typeof x !== 'string' || !g!.members.includes(x) || !this.active(x)) fail('conflict', 'сделка не в счёт группы');
     const cond = b.inputs?.cond;
     if (!Array.isArray(cond) || cond.length !== GROUP_N || !ms.every((x, i) => cond[i] === this.s.pescrows[x]!.lock_cond) || cond.slice(ms.length).some(c => c !== hex(0n))) fail('bad_request', 'inputs.cond: условия сделок по порядку, остальное — ноль');
-    if (b.inputs?.asset !== hex(assetField(g!.currency!)) || b.inputs?.target !== g!.target) fail('bad_request', 'inputs: валюта и цель группы');
+    if (b.inputs?.asset !== hex(assetField(g!.currency!))) fail('bad_request', 'inputs.asset: валюта группы');
+    if (!Number.isSafeInteger(b.inputs?.floor) || (b.inputs!.floor as number) < 1 || (b.inputs!.floor as number) > g!.target!) fail('bad_request', 'inputs.floor: порог пачки от 1 до цели');
     if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
-    g!.proof = ms;
+    // прежние пачки с теми же сделками снимаются: сделка — не больше чем в одной пачке (организатор перестраивает пачки)
+    for (const [k, x] of Object.entries(g!.proofs ?? {})) if (k !== batch && x.members.some(y => ms.includes(y))) delete g!.proofs![k];
+    (g!.proofs ??= {})[batch] = { members: ms, floor: b.inputs!.floor as number };
   }
 
   /** В момент решения: сколько допущенных сделок в счёт группы — итог фиксируется и сообщается в каждую. */
@@ -1087,8 +1094,8 @@ export class Machine {
     for (const [id, g] of Object.entries(this.s.groups ?? {})) {
       if (g.outcome !== null || g.decide_at > this.time) continue;
       const count = g.members.filter(m => this.active(m)).length;
-      // по сумме: есть доказательство, и все его сделки ещё в счёт
-      const summed = g.target === undefined || (!!g.proof && g.proof.every(m => this.active(m)));
+      // по сумме: пороги пачек, все сделки которых ещё в счёт, в сумме не меньше цели
+      const summed = g.target === undefined || Object.values(g.proofs ?? {}).filter(p => p.members.every(m => this.active(m))).reduce((s, p) => s + p.floor, 0) >= g.target;
       g.outcome = count >= g.min && summed ? 'reached' : 'failed'; g.count = count;
       for (const m of g.members) { const e = this.s.pescrows[m]; if (e) this.changeP(e, { kind: 'group', group: id, outcome: g.outcome, count }); }
     }
@@ -1295,8 +1302,8 @@ export class Machine {
 
 /** Группа с порогом (spec 12 §Группы). count — сколько сделок было в счёт в момент решения. */
 export interface Group { owner: Did; min: number; max: number; decide_at: number; members: string[]; outcome: 'reached' | 'failed' | null; count: number | null; at: number;
-  /** Группа по сумме: цель в валюте; proof — сделки последнего доказательства суммы (group.sum). */
-  target?: number; currency?: string; proof?: string[] | null }
+  /** Группа по сумме: цель в валюте; proofs — пачки доказательств суммы (group.sum): сделки и порог пачки. */
+  target?: number; currency?: string; proofs?: Record<string, { members: string[]; floor: number }> }
 /** Группы, на которые ссылается открытая часть плана. */
 export function planGroups(plan: PlanPublic): string[] {
   const s = new Set<string>();

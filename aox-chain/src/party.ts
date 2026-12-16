@@ -189,12 +189,12 @@ export class Party {
     return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.join', body: { group, escrow } as unknown as Json }));
   }
   /**
-   * Доказать сумму группы (группа по сумме): взносы — сделки группы с наименьшей суммой и солью скрытого условия их
-   * блокировки; сумма не меньше цели. Сеть видит только хеши условий и цель (схема groupsum).
+   * Доказать сумму пачки группы (группа по сумме): взносы — сделки группы с наименьшей суммой и солью скрытого условия
+   * их блокировки (до GROUP_N); сумма не меньше порога пачки floor. Сеть видит только хеши условий и порог.
    */
-  async proveGroupSum(group: string, items: { escrow: string; min: number; salt: string }[], currency: string, target: number): Promise<TxResult> {
-    const { proof, inputs } = await proveGroupSum(items, currency, target);
-    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.sum', body: { group, members: items.map(i => i.escrow), proof, inputs } as unknown as Json }));
+  async proveGroupSum(group: string, items: { escrow: string; min: number; salt: string }[], currency: string, floor: number, batch = 0): Promise<TxResult> {
+    const { proof, inputs } = await proveGroupSum(items, currency, floor);
+    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.sum', body: { group, batch, members: items.map(i => i.escrow), proof, inputs } as unknown as Json }));
   }
 
   // ---------- скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064) ----------

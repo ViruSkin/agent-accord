@@ -82,7 +82,7 @@ describe('группа с порогом', () => {
     expect(t.wallet.balance('THB')).toBe(500_00);
   }, 120_000);
 
-  test('группа по сумме: доказательство суммы без сумм; меньше цели не доказать; отказ из доказательства — нужно новое', async () => {
+  test('группа по сумме: доказательство без сумм, пачками; меньше порога не доказать; отказ из пачки — нужна новая', async () => {
     const issuer = await issuerOf();
     const G = await open(generateKeyPair(), 'fund-owner');
     const T = await Promise.all(['x', 'y', 'z'].map(n => open(generateKeyPair(), 'fund-' + n)));
@@ -111,9 +111,12 @@ describe('группа с порогом', () => {
     expect((await T[2]!.fact(z.escrow, 'backer', 'cancel')).ok).toBe(true);
     await zBack;
     expect((await G.proveGroupSum(g.group, [x, z], 'THB', 100_00)).error).toContain('не в счёт');
-    // своя цель вместо цели группы — не проходит
-    expect((await G.proveGroupSum(g.group, [x, y], 'THB', 100_00)).error).toContain('цель');
-    expect((await G.proveGroupSum(g.group, [x, y], 'THB', 500_00)).error).toBe(null);
+    // порог пачки — от 1 до цели
+    expect((await G.proveGroupSum(g.group, [x], 'THB', 0)).error).toContain('floor');
+    // пачками: [x, y] ≥ 500; потом пачка 1 [y] ≥ 200 снимает пачку 0 (общая сделка) — в силе 200; пачка 0 [x] ≥ 300 — 500
+    expect((await G.proveGroupSum(g.group, [x, y], 'THB', 500_00, 0)).error).toBe(null);
+    expect((await G.proveGroupSum(g.group, [y], 'THB', 200_00, 1)).error).toBe(null);
+    expect((await G.proveGroupSum(g.group, [x], 'THB', 300_00, 0)).error).toBe(null);
     const decided = await when(T[0]!, e => e.escrow === x.escrow && e.kind === 'group');
     expect(decided.change).toMatchObject({ outcome: 'reached', count: 2 });
     expect(decided.change.sum).toBeUndefined();
