@@ -1,16 +1,18 @@
 // Пример: организатор сбора средств (профиль fund/v0, ADR 0089). Сборы — в каталоге индексатора; на каждый — группа
 // сети по сумме. Участник блокирует взнос в свою сделку со скрытым условием «не меньше суммы взноса в валюте сбора»;
-// организатор, увидев строку (сумма как в условиях), допускает сделку в группу, открывая сети сумму и соль. В момент
-// решения сеть складывает допущенные взносы: набралось — деньги организатору, нет — всем назад само.
+// организатор, увидев строку (сумма как в условиях), допускает сделку в группу. Когда допущенные взносы набирают цель,
+// он доказывает сети «сумма не меньше цели» (схема groupsum), не открывая сумм; отозвали взнос из доказательства —
+// доказывает заново из оставшихся. В момент решения: доказательство в силе — деньги организатору, нет — всем назад.
 import { AoxError, type Did, type Json, type HashId } from 'aox-core';
-import { isFieldHex, type DealEvent } from '../../../aox-chain/src/index.ts';
+import { isFieldHex, GROUP_N, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, pledgePlan, samePlan, type Campaign, type Money, type FundQuoteTerms, type FundPayment, type Pledge } from './profile.ts';
 
 export interface CampaignSpec { code: string; title: string; target: Money; min_pledge: number; decide_in_ms: number; max_backers?: number }
 export interface OrganizerOptions { chains: Did[]; quote_ttl_ms?: number; log?: (s: string) => void }
-interface CampaignState { campaign: Campaign; group: string; joined: Set<string>; sum: number; outcome: 'reached' | 'failed' | null }
+/** joined — допущенные взносы (сумма и соль); proof — сделки доказательства, принятого сетью. */
+interface CampaignState { campaign: Campaign; group: string; joined: Map<string, Pledge>; proof: string[] | null; proving: boolean; again: boolean; outcome: 'reached' | 'failed' | null }
 
 export class Organizer {
   readonly campaigns = new Map<string, CampaignState>();
@@ -23,7 +25,7 @@ export class Organizer {
     const c: Campaign = { code: s.code, title: s.title, target: s.target, min_pledge: s.min_pledge, decide_at: Date.now() + s.decide_in_ms };
     const r = await this.node.party!.openGroup(`fund:${s.code}`, { min: 1, max: s.max_backers ?? 10_000, decide_at: c.decide_at, target: s.target.amount, currency: s.target.currency });
     if (!r.ok) throw new Error(`группа не открыта: ${r.error}`);
-    this.campaigns.set(s.code, { campaign: c, group: r.group, joined: new Set(), sum: 0, outcome: null });
+    this.campaigns.set(s.code, { campaign: c, group: r.group, joined: new Map(), proof: null, proving: false, again: false, outcome: null });
     if (indexer) await this.node.publish(indexer, 'fund', 'fund.campaign', { code: c.code, title: c.title, target: c.target,
       min_pledge: { amount: c.min_pledge, currency: c.target.currency }, decide_at: new Date(c.decide_at).toISOString() } as unknown as Json);
     return c;
@@ -60,21 +62,57 @@ export class Organizer {
         if (!d || !q) return;
         const qt = q.terms as unknown as FundQuoteTerms, st = this.campaigns.get(qt.campaign.code);
         if (!st) return;
-        if (e.kind === 'joined') { st.joined.add(e.escrow); st.sum = Number(e.change.sum); return; }
-        if (e.kind === 'group') { if (st.outcome === null) { st.outcome = e.change.outcome as 'reached' | 'failed'; st.sum = Number(e.change.sum); } return; }
-        if (e.kind === 'closed') { st.joined.delete(e.escrow); return; }
+        const pl0 = (d.agreement.offer.terms as Record<string, Json>).pledge as unknown as Pledge;
+        if (e.kind === 'joined') { st.joined.set(e.escrow, pl0); return this.prove(st); }
+        if (e.kind === 'group') { if (st.outcome === null) st.outcome = e.change.outcome as 'reached' | 'failed'; return; }
+        if (e.kind === 'closed') {
+          // возвращён — из собранного вон; был в доказательстве — доказываем заново из оставшихся
+          if (!(e.change.closure as { refunded?: boolean } | null)?.refunded) return;
+          if (st.joined.delete(e.escrow) && st.proof?.includes(e.escrow)) { st.proof = null; return this.prove(st); }
+          return;
+        }
         if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const op = e.line.opening, pl = (d.agreement.offer.terms as Record<string, Json>).pledge as unknown as Pledge;
         if (op.currency !== qt.campaign.target.currency || op.cap !== pl.amount) { this.opts.log?.(`взнос по ${e.escrow} не тот — в сбор не допускаем`); return; }
         if (st.joined.has(e.escrow) || this.joining.has(e.escrow)) return;
         this.joining.add(e.escrow);
         try {
-          const r = await this.node.party!.joinGroup(st.group, e.escrow, { min: pl.amount, salt: pl.salt });
-          if (r.ok || /уже в группе/.test(r.error ?? '')) st.joined.add(e.escrow);
+          const r = await this.node.party!.joinGroup(st.group, e.escrow);
+          if (r.ok || /уже в группе/.test(r.error ?? '')) { st.joined.set(e.escrow, pl); await this.prove(st); }
           this.opts.log?.(r.ok ? `${qt.campaign.code}: взнос ${pl.amount}` : `${e.escrow} не допущена: ${r.error}`);
         } finally { this.joining.delete(e.escrow); }
       },
       replay: true,
     };
+  }
+
+  /** Собрано (допущенные взносы) — знает только организатор. */
+  raised(code: string): number { return [...(this.campaigns.get(code)?.joined.values() ?? [])].reduce((s, p) => s + p.amount, 0); }
+
+  /**
+   * Доказать сети «не меньше цели»: если доказательства в силе нет, а допущенные взносы набирают цель — крупные
+   * вперёд, пока не наберётся (не больше GROUP_N). Вызывается по событиям допуска и отзыва, не по таймеру.
+   */
+  private async prove(st: CampaignState) {
+    if (st.proof || st.outcome !== null) return;
+    if (st.proving) { st.again = true; return; }
+    st.proving = true;
+    try {
+      do {
+        st.again = false;
+        const pick: { escrow: string; min: number; salt: string }[] = [];
+        let sum = 0;
+        for (const [escrow, p] of [...st.joined].sort((a, b) => b[1].amount - a[1].amount)) {
+          if (sum >= st.campaign.target.amount || pick.length >= GROUP_N) break;
+          pick.push({ escrow, min: p.amount, salt: p.salt }); sum += p.amount;
+        }
+        if (sum < st.campaign.target.amount) return;
+        const r = await this.node.party!.proveGroupSum(st.group, pick, st.campaign.target.currency, st.campaign.target.amount);
+        if (r.ok) { st.proof = pick.map(p => p.escrow); this.opts.log?.(`${st.campaign.code}: цель доказана`); }
+        else this.opts.log?.(`${st.campaign.code}: доказательство не принято: ${r.error}`);
+        // взнос из выбранных отозвали, пока строили — строим заново
+        if (st.proof && st.proof.some(x => !st.joined.has(x))) { st.proof = null; st.again = true; }
+      } while (st.again);
+    } finally { st.proving = false; }
   }
 }
