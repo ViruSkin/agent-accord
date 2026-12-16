@@ -6,7 +6,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(240_000);
 import { proximityPair } from '../../aox-core/src/index.ts';
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
-import { quoteTrip, bookTrip, cancelBooking, arrive } from '../../aox-agent/examples/tours/tour.ts';
+import { quoteTrip, bookTrip, cancelBooking, arrive, moveBooking } from '../../aox-agent/examples/tours/tour.ts';
 import type { Guide, TripSpec } from '../../aox-node/examples/tours/guide-service.ts';
 import { startToursWorld, CUR, type ToursWorld } from '../src/tours-world.ts';
 
@@ -59,9 +59,24 @@ describe('групповые туры', () => {
     await gleb.party!.wallet.waitBalance(CUR, gl0); await vera.party!.wallet.waitBalance(CUR, v0);
   });
 
+  test('перенос в другую группу: сначала допуск в новую, потом отказ от старой — без потерь', async () => {
+    await guide.addTrip(spec('KRB-SUN-1', { title: 'Закат на лонгтейле', no_show: FEE, min: 1, max: 4, starts_in_ms: 45_000, decide_before_ms: 15_000 }), w.indexer.ix.did);
+    await guide.addTrip(spec('KRB-SUN-2', { title: 'Закат на лонгтейле', no_show: FEE, min: 1, max: 4, starts_in_ms: 50_000, decide_before_ms: 15_000 }), w.indexer.ix.did);
+    const b0 = bal(boris);
+    const old = await book(boris, 'KRB-SUN-1');
+    await old.joined;
+    const next = await moveBooking(boris, old, await quoteTrip(boris, await hit('KRB-SUN-2')), { chain: w.chain });
+    expect(await old.outcome).toEqual({ result: 'refunded', reason: 'отказ до решения' });
+    expect(await next.outcome).toEqual({ result: 'reached', count: 1 });
+    await boris.party!.wallet.waitBalance(CUR, b0 - PRICE);
+    // в старой группе Бориса нет: она не набралась
+    await guide.node.party!.idle();
+    expect(guide.trips.get('KRB-SUN-1')!.outcome).toBe('failed');
+  });
+
   test('полная группа — котировки нет; отказ до решения — назад и место свободно; отмена гидом — всем назад', async () => {
     await guide.addTrip(spec('KRB-CAVE', { title: 'Пещеры на лодке', no_show: FEE, min: 2, max: 2, starts_in_ms: 60_000, decide_before_ms: 20_000 }), w.indexer.ix.did);
-    const a0 = bal(anna), gl1 = bal(gleb);
+    const a0 = bal(anna), gl1 = bal(gleb), b1 = bal(boris);
     const a = await book(anna, 'KRB-CAVE'), b = await book(boris, 'KRB-CAVE');
     await settle(anna, boris); await guide.node.party!.idle();
     await expect(quoteTrip(gleb, await hit('KRB-CAVE'))).rejects.toThrow('мест');
@@ -73,6 +88,6 @@ describe('групповые туры', () => {
     // гид отменил после решения, до встречи — всем всё назад, без неустойки
     expect(await guide.cancelTrip('KRB-CAVE')).toBe(3);
     await anna.party!.wallet.waitBalance(CUR, a0); await gleb.party!.wallet.waitBalance(CUR, gl1);
-    await boris.party!.wallet.waitBalance(CUR, FUNDS - PRICE);
+    await boris.party!.wallet.waitBalance(CUR, b1);
   });
 });
