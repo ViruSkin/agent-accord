@@ -10,7 +10,8 @@ import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, pledgePlan, samePlan, type Campaign, type Money, type FundQuoteTerms, type FundPayment, type Pledge } from './profile.ts';
 
 export interface CampaignSpec { code: string; title: string; target: Money; min_pledge: number; decide_in_ms: number; max_backers?: number }
-export interface OrganizerOptions { chains: Did[]; quote_ttl_ms?: number; log?: (s: string) => void }
+/** batch — взносов в одной пачке доказательства суммы (по умолчанию и не больше GROUP_N). */
+export interface OrganizerOptions { chains: Did[]; batch?: number; quote_ttl_ms?: number; log?: (s: string) => void }
 /** joined — допущенные взносы (сумма и соль); proof — сделки доказательства, принятого сетью. */
 interface CampaignState { campaign: Campaign; group: string; joined: Map<string, Pledge>; proof: string[] | null; proving: boolean; again: boolean; outcome: 'reached' | 'failed' | null }
 
@@ -90,26 +91,34 @@ export class Organizer {
   raised(code: string): number { return [...(this.campaigns.get(code)?.joined.values() ?? [])].reduce((s, p) => s + p.amount, 0); }
 
   /**
-   * Доказать сети «не меньше цели»: если доказательства в силе нет, а допущенные взносы набирают цель — крупные
-   * вперёд, пока не наберётся (не больше GROUP_N). Вызывается по событиям допуска и отзыва, не по таймеру.
+   * Доказать сети «не меньше цели»: если доказательств в силе нет, а допущенные взносы набирают цель — крупные вперёд,
+   * пока не наберётся, пачками по batch (не больше GROUP_N). Порог пачки — её доля цели, пропорционально её сумме:
+   * сеть узнаёт только, как цель поделена между пачками. Вызывается по событиям допуска и отзыва, не по таймеру.
    */
   private async prove(st: CampaignState) {
     if (st.proof || st.outcome !== null) return;
     if (st.proving) { st.again = true; return; }
     st.proving = true;
+    const size = Math.min(this.opts.batch ?? GROUP_N, GROUP_N), target = st.campaign.target.amount;
     try {
       do {
         st.again = false;
         const pick: { escrow: string; min: number; salt: string }[] = [];
         let sum = 0;
         for (const [escrow, p] of [...st.joined].sort((a, b) => b[1].amount - a[1].amount)) {
-          if (sum >= st.campaign.target.amount || pick.length >= GROUP_N) break;
+          if (sum >= target) break;
           pick.push({ escrow, min: p.amount, salt: p.salt }); sum += p.amount;
         }
-        if (sum < st.campaign.target.amount) return;
-        const r = await this.node.party!.proveGroupSum(st.group, pick, st.campaign.target.currency, st.campaign.target.amount);
-        if (r.ok) { st.proof = pick.map(p => p.escrow); this.opts.log?.(`${st.campaign.code}: цель доказана`); }
-        else this.opts.log?.(`${st.campaign.code}: доказательство не принято: ${r.error}`);
+        if (sum < target) return;
+        const batches: (typeof pick)[] = [];
+        for (let i = 0; i < pick.length; i += size) batches.push(pick.slice(i, i + size));
+        let ok = true;
+        for (const [k, b] of batches.entries()) {
+          const s = b.reduce((x, i) => x + i.min, 0), floor = Math.min(s, Math.ceil(target * s / sum));
+          const r = await this.node.party!.proveGroupSum(st.group, b, st.campaign.target.currency, floor, k);
+          if (!r.ok) { ok = false; this.opts.log?.(`${st.campaign.code}: пачка ${k} не принята: ${r.error}`); break; }
+        }
+        if (ok) { st.proof = pick.map(p => p.escrow); this.opts.log?.(`${st.campaign.code}: цель доказана (${batches.length} пачек)`); }
         // взнос из выбранных отозвали, пока строили — строим заново
         if (st.proof && st.proof.some(x => !st.joined.has(x))) { st.proof = null; st.again = true; }
       } while (st.again);
