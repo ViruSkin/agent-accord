@@ -13,25 +13,26 @@ export type PledgeOutcome = { result: 'reached' } | { result: 'refunded'; reason
 /** Котировка по находке (fund.campaign): цель, наименьший взнос и срок — как в каталоге. */
 export async function quoteCampaign(agent: Agent, hit: Hit): Promise<CheckedCampaign> {
   if (!hit.url) throw new Error('у организатора неизвестен адрес');
-  const listed = hit.record.body as unknown as { code: string; target: Money; min_pledge: Money; decide_at: string };
+  const listed = hit.record.body as unknown as { code: string; target: Money; min_pledge: Money; withdraw_until: string; decide_at: string };
   const quote = await agent.deals.requestQuote(hit.author, hit.url, { campaign: listed.code } as unknown as Json);
   const t = quote.terms as unknown as FundQuoteTerms, c = t.campaign;
   if (c.code !== listed.code || c.target.amount !== listed.target.amount || c.target.currency !== listed.target.currency) throw new Error('котировка — не на этот сбор или не с той целью');
   if (c.min_pledge !== listed.min_pledge.amount) throw new Error('наименьший взнос не как в каталоге');
   if (Math.abs(c.decide_at - Date.parse(listed.decide_at)) > 60_000 || c.decide_at <= Date.now()) throw new Error('срок сбора не как в каталоге');
+  if (Math.abs(c.withdraw_until - Date.parse(listed.withdraw_until)) > 60_000 || !(c.withdraw_until < c.decide_at)) throw new Error('срок отзыва не как в каталоге');
   if (!/^sha256:[0-9a-f]{64}$/.test(t.group)) throw new Error('в котировке нет группы сети');
   return { organizer: hit.author, url: hit.url, quote, terms: t };
 }
 
 /** Внести: соглашение и блокировка взноса со скрытым условием. outcome — итог сбора для этого взноса. */
-export async function pledge(agent: Agent, c: CheckedCampaign, o: { amount: number; chain: ChainRef }): Promise<{ id: HashId; outcome: Promise<PledgeOutcome> }> {
+export async function pledge(agent: Agent, c: CheckedCampaign, o: { amount: number; chain: ChainRef }): Promise<{ id: HashId; withdraw_until: number; outcome: Promise<PledgeOutcome> }> {
   const cp = c.terms.campaign;
   if (!Number.isSafeInteger(o.amount) || o.amount < cp.min_pledge) throw new Error(`взнос — не меньше ${cp.min_pledge}`);
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `fund:${c.quote.id}`, salt = hex(randomField());
   const terms = {
     campaign: cp.code, organizer_url: c.url, pledge: { amount: o.amount, salt },
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: cp.target.currency, plan: pledgePlan(c.terms.group),
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: cp.target.currency, plan: pledgePlan(c.terms.group, cp.withdraw_until),
       keys: { backer: agent.dealKey(ref), organizer: c.terms.deal_key }, pay_to: { backer: agent.payTo(), organizer: c.terms.pay_to } },
   } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles: { backer: agent.did, organizer: c.organizer }, terms, quotes: [c.quote], urls: { [c.organizer]: c.url } });
@@ -49,8 +50,11 @@ export async function pledge(agent: Agent, c: CheckedCampaign, o: { amount: numb
   });
   const f = await agent.deals.fund(id, [{ cap: o.amount, to: c.terms.pay_to }], { min: o.amount, salt });
   if (!f.ok) throw new Error(`взнос не заблокирован: ${f.error}`);
-  return { id, outcome };
+  return { id, withdraw_until: cp.withdraw_until, outcome };
 }
 
-/** Передумать до решения: взнос назад, из суммы сбора вычитается. */
-export const withdrawPledge = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel', {}, 'backer');
+/** Передумать до срока отзыва: взнос назад. Позже отказ взнос не вернёт — агент его и не отправляет. */
+export async function withdrawPledge(agent: Agent, id: HashId, until: number) {
+  if (Date.now() >= until) throw new Error('срок отзыва прошёл');
+  return agent.deals.fact(id, 'cancel', {}, 'backer');
+}
