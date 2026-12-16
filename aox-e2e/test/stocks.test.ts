@@ -3,13 +3,16 @@
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
 import { shutdownZk } from '../../aox-chain/src/index.ts';
 import { quotePeriod, placeOrder } from '../../aox-agent/examples/stocks/invest.ts';
+import { settleFindings, type Leg } from '../../aox-agent/examples/stocks/profile.ts';
+import { Venue } from '../../aox-node/examples/stocks/venue-service.ts';
+import type { HashId } from '../../aox-core/src/index.ts';
 import { startStocksWorld, CUR, type StocksWorld } from '../src/stocks-world.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 
 const A = 'TH0000AAA018', B = 'TH0000BBB020';
 let w: StocksWorld, venue: Awaited<ReturnType<StocksWorld['addVenue']>>;
 beforeAll(async () => {
-  w = await startStocksWorld({ dir: new URL('../.test-data/stocks/', import.meta.url).pathname, assets: [A, B] });
+  w = await startStocksWorld({ dir: new URL('../.test-data/stocks/', import.meta.url).pathname, assets: [A, B, 'US0378331005'] });
   venue = await w.addVenue('Phuket Exchange', { reveal_window_ms: 6_000, settle_ms: 15_000, margin_bp: 1_000, min_deposit: 100_00, listings: [{ asset: A, name: 'Andaman Ports' }, { asset: B, name: 'Bay Energy' }] });
 }, 120_000);
 afterAll(async () => { w?.stop(); await shutdownZk(); });
@@ -56,4 +59,37 @@ describe('ценные бумаги: сведение заявок по расп
     await balanceIs(s3, CUR, 10_000_00 - 100_00);
     await balanceIs(s3, B, 40);
   }, 240_000);
+
+  test('площадка не отметила расчёт — агенты оспаривают до срока задатка со справками сети; арбитр: задаток назад, плата — с площадки', async () => {
+    class Forgetful extends Venue { protected override markSettled() { return null; } }
+    const C = 'US0378331005';
+    const bad = await w.addVenue('Forgetful Exchange', { reveal_window_ms: 6_000, settle_ms: 15_000, margin_bp: 1_000, min_deposit: 100_00, listings: [{ asset: C, name: 'Cupertino Fruit' }], make: (n, o) => new Forgetful(n, o) });
+    const M = 1_000_000_00;
+    const [b, s] = await Promise.all([w.addInvestor('fb', { money: M }), w.addInvestor('fs', { money: 10_000_00, shares: { [C]: 20 } })]);
+    bad.venue.openPeriod(C, CUR, Date.now() + 20_000);
+    const go = async (a: Agent, side: 'buy' | 'sell', qty: number, limit: number) => placeOrder(a, await quotePeriod(a, { venue: bad.venue.did, url: bad.url, asset: C }), { order: { side, qty, limit }, chain: w.chain, arbiters: w.arbiters });
+    const [ob, os] = await Promise.all([go(b, 'buy', 10, 80_00), go(s, 'sell', 10, 70_00)]);
+    const arb = w.arbiter.a, ap = arb.node.party!;
+    const a0 = ap.wallet.balance(CUR), v0 = bad.venue.node.party!.wallet.balance(CUR);
+    for (const o of [ob, os]) {
+      // спор пришёл, гарантия площадки внесена, доказательства — у арбитра
+      const hasEvidence = () => (arb.case(o.id as HashId)?.evidence.length ?? 0) > 0;
+      if (!hasEvidence()) await new Promise<void>(r => { const off = arb.onCase(() => { if (hasEvidence()) { off(); r(); } }); if (hasEvidence()) { off(); r(); } });
+      await ap.wallet.waitUntil(() => (ap.deal(o.id)?.facts ?? []).some(f => f.event === 'disputed') && (ap.deal(o.id)?.lines ?? []).filter(l => l?.payout === 1).length === 2);
+      const ev = arb.case(o.id as HashId)!.evidence[0]!.data as unknown as { legs: Leg[]; certs: unknown[] };
+      expect(settleFindings({ legs: ev.legs, certs: ev.certs, trusted: w.trusted })).toEqual([]);
+      expect((await arb.rule(o.id as HashId, { amounts: { deposit: 0 }, forfeit: ['venue'], reason: 'расчёт исполнен: справки сети' })).ok).toBe(true);
+    }
+    const [rb, rs] = await Promise.all([ob.done, os.done]);
+    expect(rb).toMatchObject({ result: 'filled', qty: 10, price: 70_00, settled: false, disputed: true });
+    expect(rs).toMatchObject({ result: 'filled', qty: 10, disputed: true });
+    // сделка состоялась; задатки и гарантии инвесторов — назад; плата арбитру — с площадки
+    await balanceIs(b, C, 10); await balanceIs(s, C, 10);
+    // спрос и предложение равны — цена периода наименьшая из равных, 70.00
+    await balanceIs(b, CUR, M - 10 * 70_00);
+    await balanceIs(s, CUR, 10_000_00 + 10 * 70_00);
+    await ap.wallet.waitUntil(() => ap.wallet.balance(CUR) === a0 + 2 * 1_000);
+    expect(ap.wallet.balance(CUR)).toBe(a0 + 2 * 1_000);
+    expect(bad.venue.node.party!.wallet.balance(CUR)).toBe(v0 - 2 * 1_000);
+  }, 300_000);
 });

@@ -25,7 +25,10 @@ export interface StocksWorld {
   dir: string; chain: { did: Did; url: string; chain: string };
   arbiter: { a: Arbiter; url: string }; arbiters: { trusted: { did: Did; url: string }[] };
   indexer: { ix: Indexer; url: string };
-  addVenue(name: string, o: Omit<VenueOptions, 'chains' | 'arbiters'> & { listings: { asset: string; name: string }[]; licensed?: boolean }): Promise<{ venue: Venue; url: string }>;
+  /** Сеть, которой верят (для справок о закрытии). */
+  trusted: { chain: Did; validators: Did[] }[];
+  addVenue(name: string, o: Omit<VenueOptions, 'chains' | 'arbiters'> & { listings: { asset: string; name: string }[]; licensed?: boolean;
+    make?: (node: Node, opts: VenueOptions) => Venue }): Promise<{ venue: Venue; url: string }>;
   /** Инвестор с деньгами и бумагами (бумаги выпускает депозитарий под запись в реестре). */
   addInvestor(name: string, o: { money?: number; shares?: Record<string, number> }): Promise<Agent>;
   stop(): void;
@@ -88,13 +91,14 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
   const arbiters = { trusted: [{ did: arbiter.did, url: url(ars) }] };
 
   return {
-    dir: o.dir, chain, arbiter: { a: arbiter, url: url(ars) }, arbiters, indexer: { ix, url: url(is) },
+    dir: o.dir, chain, arbiter: { a: arbiter, url: url(ars) }, arbiters, indexer: { ix, url: url(is) }, trusted: trustedChains,
     async addVenue(name, c) {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, ...(c.licensed === false ? {} : { venue_license: true }) }, 'organization');
       await node.awaitCredential();
-      const { listings, licensed: _l, ...rest } = c;
-      const v = new Venue(node, { ...rest, chains: [chain.did], arbiters: [arbiter.did] });
+      const { listings, licensed: _l, make, ...rest } = c;
+      const vo: VenueOptions = { ...rest, chains: [chain.did], arbiters: [arbiter.did] };
+      const v = make ? make(node, vo) : new Venue(node, vo);
       venues.push(v);
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: v.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
