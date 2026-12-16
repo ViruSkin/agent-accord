@@ -108,6 +108,19 @@ bun run cli review <id> --role <роль> --rating 1..5 --text "…" --data data
   отклика, договор с паспортом человека, отзыв лицензии — событием.
 
 Спецификация: `aox-protocol/spec/02`, `03`, `04`, `05`, `09`, профиль `commerce`. Общий код — `aox-core`, сеть — `aox-chain`.
+- [examples/cinema](examples/cinema/cinema-service.ts) — кинотеатр (профиль tickets/v0, ADR 0016).
+- [examples/clinic](examples/clinic/clinic-service.ts) — клиника выдаёт пациентам документы — записи медкарты (рецепт, аллергия, приём).
+- [examples/customs](examples/customs/customs-service.ts) — узел таможни (ADR 0048, профиль customs/v0): декларация — счёт магазина, пошлина до выдачи.
+- [examples/exchange](examples/exchange/exchanger-service.ts) — обменник валют (профиль exchange/v0, ADR 0087).
+- [examples/fund](examples/fund/organizer-service.ts) — организатор сбора средств (профиль fund/v0, ADR 0089).
+- [examples/media](examples/media/media-service.ts) — цифровой сервис по подписке и с покупками (профиль media/v0, ADR 0017).
+- [examples/news](examples/news/newsroom.ts) — источник новостей на узле организации (ADR 0020).
+- [examples/pharmacy](examples/pharmacy/pharmacy-service.ts) — аптека — магазин торговли (commerce/v1), у которого часть позиций продаётся только по рецепту.
+- [examples/property](examples/property/) — переход права (профиль property/v0, ADR 0078–0085): продавец, банк-залогодержатель, торги.
+- [examples/stay](examples/stay/host-service.ts) — узел хозяина гостиницы (ADR 0077, профиль stay/v0).
+- [examples/stocks](examples/stocks/venue-service.ts) — площадка торгов ценными бумагами (профиль stocks/v0, ADR 0093).
+- [examples/telecom](examples/telecom/operator-service.ts) — узел оператора связи (ADR 0075, профиль telecom/v0).
+- [examples/tours](examples/tours/guide-service.ts) — гид или турбюро (профиль tours/v0, ADR 0088).
 
 ## Лицензия
 [Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
