@@ -80,26 +80,21 @@ function follow(agent: Agent, o: { id: HashId; ref: string; amount: number; awar
       // по award сеть увела строку взноса в дерево записей: перенести в договор или, если award не по профилю, забрать себе
       if (e.kind !== 'hidden' || !e.line?.hidden || busy) return;
       busy = true;
-      const line = e.line.index, until = e.line.hidden.until;
+      const line = e.line.index;
       void (async () => {
         const secret = award?.sealed ? await decryptFor<AwardSecret>(award.sealed, party.keyFor(o.id)) : null;
         const errs = !reached ? ['сбор не набрал цель'] : !secret ? ['award не для нас'] : await awardErrors(agent, o, secret, award!.moves?.[0]?.commit);
-        if (errs.length) { off(); takeBack(agent, o.id, line, until); return resolve({ result: 'rejected', errors: errs }); }
+        // не переносим: в срок переноса сторона сама заберёт взнос себе (Party, переживает перезапуск)
+        if (errs.length) { off(); return resolve({ result: 'rejected', errors: errs }); }
         const x = secret!.executor;
         party.bind(o.ref, secret!.escrow);
         const r = await party.moveHidden({ escrow: o.id, line }, { escrow: secret!.escrow, terms: secret!.terms, salt: secret!.salt, plan: contractPlan(o.award.finish_by), keys: contractKeys(secret!.organizer_key, x.key) },
           [{ payout: 0, cap: o.amount, to: x.pay_to }]);
         off();
-        if (!r.ok) takeBack(agent, o.id, line, until);
         resolve(r.ok ? { result: 'moved', contract: secret!.escrow, executor: x.did } : { result: 'rejected', errors: [`перенос: ${r.error}`] });
       })();
     }, { replay: true });
   });
-}
-
-/** Не перенесли — ровно в срок переноса (разовый триггер) забрать взнос себе записью кошелька. */
-function takeBack(agent: Agent, id: HashId, line: number, until: number) {
-  setTimeout(() => { void agent.party!.moveHidden({ escrow: id, line }, null, [], { back: true }); }, Math.max(0, until - Date.now()) + 1500);
 }
 
 /** Award по профилю: паспорт исполнителя (организация), договор — общий договор сбора, хеш условий и назначения сходятся, срок не прошёл. */
