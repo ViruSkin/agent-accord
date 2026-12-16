@@ -57,3 +57,30 @@ test('перенос строки: только после факта, толь�
   // строку повторно не перенести
   expect((await A.move({ escrow: S, line: 0 }, to, lines).catch(e => ({ error: (e as Error).message }))).error).toBeTruthy();
 }, 300_000);
+
+test('общая сделка: строки разных плательщиков переносятся в одну; открывает первый перенос, остальные — залогом без роли', async () => {
+  const issuer = await open(W.issuerA, 'issuer2'), verifier = await open(W.verifier, 'verifier2');
+  await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000, until: Date.now() + 3600_000 });
+  const [A, B, V, C, O] = await Promise.all(['pa', 'pb', 'pv', 'pc', 'po'].map(n => open(generateKeyPair(), n))) as [Party, Party, Party, Party, Party];
+  for (const p of [A, B]) { expect((await issuer.wallet.mintTo(p.address, 500, 'THB')).ok).toBe(true); await p.wallet.waitBalance('THB', 500); }
+  // общая сделка: исполнителю — из залогов любого, по факту организатора; плательщика с выплатами нет
+  const D = hashId({ deal: crypto.randomUUID() });
+  O.bind('d', D); C.bind('d', D);
+  const dplan: PlanPublic = { payer: 'o', payouts: [{ to: 'c', pool: true, release: { fact: 'accepted', by: 'o' } }], refund_all: { fact: 'failed', by: 'o' } };
+  const dkeys = { o: O.dealKey('d').did, c: C.dealKey('d').did };
+  const terms = hashId({ plan: dplan, keys: dkeys } as unknown as Json);
+  // два взноса: у каждого своя сделка с V, перенос — после факта award
+  for (const [P, cap] of [[A, 300], [B, 450]] as const) {
+    const S = hashId({ deal: crypto.randomUUID() });
+    P.bind('s', S); V.bind('s', S);
+    const splan: PlanPublic = { payer: 'p', payouts: [{ to: 'v', release: { fact: 'take', by: 'v' }, cancel: { fact: 'back', by: 'v' }, move: { fact: 'award', by: 'v' } }], refund_all: { fact: 'refund', by: 'v' } };
+    expect((await P.lock(S, { plan: splan, keys: { p: P.dealKey('s').did, v: V.dealKey('s').did }, currency: 'THB', lines: [{ cap, to: V.address }] })).ok).toBe(true);
+    expect((await V.fact(S, 'v', 'award', { moves: [{ escrow: D, terms }] })).ok).toBe(true);
+    P.bind('d', D);
+    expect((await P.move({ escrow: S, line: 0 }, { escrow: D, plan: dplan, keys: dkeys }, [{ payout: 0, cap, to: C.address }])).error).toBe(null);
+  }
+  await new Promise<void>(r => { const ok = () => (O.deal(D)?.lines.length ?? 0) === 2; const off = O.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+  expect((await O.fact(D, 'o', 'accepted')).ok).toBe(true);
+  await C.wallet.waitBalance('THB', 750);
+  expect(C.wallet.balance('THB')).toBe(750);
+}, 300_000);

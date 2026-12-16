@@ -85,7 +85,12 @@ export interface PlanPublic {
      * Перенос строки (ADR 0094): после факта `fact` роли `by` плательщик строки МОЖЕТ перенести её (целиком или часть) в
      * сделку из `data.moves` этого факта — `[{ escrow, terms }]`, где terms = hashId({ plan, keys }) сделки назначения.
      */
-    move?: { fact: string; by: string } }[];
+    move?: { fact: string; by: string };
+    /**
+     * Общая сделка (ADR 0094): выплату обеспечивают строки, перенесённые из других сделок любым плательщиком (по факту
+     * исходной сделки); при выплате получателю идут все её строки, при отмене — все назад своим плательщикам.
+     */
+    pool?: boolean }[];
   refund_all: Cond;
   /** Поле решения со списком ролей, чей залог идёт на выплату (проигравшая сторона платит арбитру). */
   forfeit_from?: AmountSource;
@@ -121,7 +126,7 @@ export interface PEscrow {
 /** Запас операций одноразовых ключей одной закрытой сделки: факты, залоги, получение строк. */
 export const PESCROW_OPS = 32;
 const NO_LINE = 99;
-const funderOf = (plan: PlanPublic, i: number): string => { const po = plan.payouts[i]!; return po.from_deposit ?? (po.from_deposits ? '*' : plan.payer); };
+const funderOf = (plan: PlanPublic, i: number): string => { const po = plan.payouts[i]!; return po.from_deposit ?? (po.from_deposits || po.pool ? '*' : plan.payer); };
 
 export interface Stake { id: string; party: Did; beneficiary: Did; amount: number; currency: string; purpose: string; at: number; state: 'locked' | 'released' | 'slashed' }
 
@@ -922,19 +927,22 @@ export class Machine {
   }
 
   /** План новой сделки: строение, роли, группы; подписал ключ плательщика. Возвращает выплаты, которые блокирует плательщик. */
-  private checkPlan(tx: Tx, plan: PlanPublic, keys: Record<string, Did>): number[] {
+  private checkPlan(tx: Tx, plan: PlanPublic, keys: Record<string, Did>, o: { anyOpener?: boolean } = {}): number[] {
     if (!plan || !Array.isArray(plan.payouts) || plan.payouts.length < 1 || plan.payouts.length > 8) fail('bad_request', 'plan: от 1 до 8 выплат');
     const pe = planErrors({ mode: 'escrow', ledger: this.s.ledger, payer: plan.payer, currency: 'XXX', payouts: plan.payouts.map(x => ({ ...x, cap: 0 })), refund_all: plan.refund_all,
       ...(plan.forfeit_from ? { forfeit_from: plan.forfeit_from } : {}) } as EscrowPlan, { roles: keys } as unknown as Offer);
     if (pe.length) fail('bad_request', `план: ${pe.join('; ')}`);
     for (const po of plan.payouts) if (po.move !== undefined && (typeof po.move?.fact !== 'string' || typeof po.move.by !== 'string' || !keys[po.move.by])) fail('bad_request', 'move: { fact, by } — факт роли этой сделки');
-    if (tx.from !== keys[plan.payer]) fail('forbidden', 'блокирует ключ плательщика сделки');
+    // общая сделка (все выплаты — из залогов любого) открывается переносом: право дал факт исходной сделки (ADR 0094)
+    const pooled = plan.payouts.every(p => p.pool);
+    for (const p of plan.payouts) if (p.pool !== undefined && (p.pool !== true || p.from_deposit || p.from_deposits || p.amount_from)) fail('bad_request', 'pool: true — без залогов и сумм из факта');
+    if (!(o.anyOpener && pooled) && tx.from !== keys[plan.payer]) fail('forbidden', 'блокирует ключ плательщика сделки');
     // группа, на которую ссылается план: есть и ещё не решена (допускает в неё организатор, group.join)
     const refs = planGroups(plan);
     if (refs.length > 1) fail('bad_request', 'план ссылается больше чем на одну группу');
     for (const g of refs) { const x = this.s.groups?.[g]; if (!x) fail('not_found', 'нет такой группы'); if (x!.outcome !== null || x!.decide_at <= this.time) fail('conflict', 'группа уже решена'); }
     // при открытии плательщик блокирует свои выплаты; выплаты из залогов (в том числе его собственного) вносятся залогом позже
-    return plan.payouts.map((_, i) => i).filter(i => !plan.payouts[i]!.from_deposit && !plan.payouts[i]!.from_deposits);
+    return plan.payouts.map((_, i) => i).filter(i => !plan.payouts[i]!.from_deposit && !plan.payouts[i]!.from_deposits && !plan.payouts[i]!.pool);
   }
 
   /**
@@ -976,13 +984,16 @@ export class Machine {
       if (this.s.escrows[b.escrow as string]) fail('conflict', 'по этой сделке эскроу уже есть');
       if (!b.keys || typeof b.keys !== 'object' || !Object.values(b.keys).every(isDid)) fail('bad_request', 'keys: { роль: did }');
       if (hashId({ plan: b.plan, keys: b.keys } as unknown as Json) !== m!.terms) fail('forbidden', 'план и ключи сделки назначения — не те, что назвал факт');
-      mine = this.checkPlan(tx, b.plan as PlanPublic, b.keys as Record<string, Did>);
-      funder = (b.plan as PlanPublic).payer;
+      const pp = b.plan as PlanPublic;
+      mine = this.checkPlan(tx, pp, b.keys as Record<string, Did>, { anyOpener: true });
+      // общая сделка: строки — в выплаты из залогов любого, плательщика нет
+      if (pp.payouts.every(p => p.pool)) { mine = null; funder = '*'; } else funder = pp.payer;
     } else {
       if (dst!.state !== 'locked') fail('conflict', 'сделка назначения закрыта');
       if (hashId({ plan: dst!.plan, keys: dst!.keys } as unknown as Json) !== m!.terms) fail('forbidden', 'сделка назначения — не та, что назвал факт');
-      if (typeof b.role !== 'string' || dst!.keys[b.role] !== tx.from) fail('forbidden', 'залог вносит ключ своей роли');
-      funder = b.role as string;
+      // без роли — залог в выплаты из залогов любого (общая сделка): право дал факт исходной сделки
+      if (b.role === undefined) funder = '*';
+      else { if (typeof b.role !== 'string' || dst!.keys[b.role] !== tx.from) fail('forbidden', 'залог вносит ключ своей роли'); funder = b.role as string; }
     }
     const plan = opening ? b.plan as PlanPublic : dst!.plan;
     const used = p.line_index.filter(x => x !== NO_LINE);
@@ -991,7 +1002,7 @@ export class Machine {
       const fd = plan.payouts[i] ? funderOf(plan, i) : null;
       if (fd === null) fail('bad_request', `нет выплаты ${i}`);
       if (fd !== funder && fd !== '*') fail('forbidden', `выплату ${i} обеспечивает другая роль`);
-      if (!opening && dst!.lines.some(l => l.payout === i && l.funder === funder)) fail('conflict', `выплата ${i} уже обеспечена этой ролью`);
+      if (funder !== '*' && !opening && dst!.lines.some(l => l.payout === i && l.funder === funder)) fail('conflict', `выплата ${i} уже обеспечена этой ролью`);
     }
     if (mine && (used.length !== mine.length || !mine.every(i => used.includes(i)))) fail('bad_request', 'плательщик блокирует ровно свои выплаты');
     const openings = b.openings ?? [];
@@ -1235,7 +1246,9 @@ export class Machine {
       const mine = e.lines.filter(l => l.payout === i);
       const open = mine.filter(l => l.state === 'locked');
       if (!open.length) return;
-      if (d === 'released' && !mine.some(l => l.mode === 0)) {
+      // общая выплата: получателю все строки
+      if (d === 'released' && po.pool) for (const l of open) this.mark(e, l, 0);
+      else if (d === 'released' && !mine.some(l => l.mode === 0)) {
         const payer = open.find(l => forfeit.includes(l.funder)) ?? open[0]!;
         this.mark(e, payer, 0, this.sourceCm(e, po.amount_from));
         for (const l of open) if (l !== payer) this.mark(e, l, 1);
