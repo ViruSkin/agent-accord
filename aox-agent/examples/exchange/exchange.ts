@@ -1,11 +1,11 @@
 // Обмен валют у агента клиента (профиль exchange/v0, ADR 0087): пары — в каталоге, курс — в котировке обменника
-// (с паспортом и лицензией на обмен). Агент блокирует свою валюту строкой обменнику и ждёт его залог; увидев открытие
-// своей строки — валюта и сумма как в котировке, — сразу подписывает confirmed: сеть освобождает обе строки разом.
-// Не та валюта или сумма — не подтверждает: к сроку каждому его внесённое назад.
+// (с паспортом и лицензией на обмен). Агент блокирует свою валюту строкой обменнику; в плане — скрытое условие залога
+// обменника (валюта и сумма к выдаче), его проверяет сеть: залог отвечает ему — обе строки к выплате разом, без
+// действий клиента; нет — к сроку каждому его внесённое назад.
 import { verifyCredentialBundle, type Did, type Json, type Quote, type HashId } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, FX_CLAIM, PAYOUT, MAX_CONFIRM_MS, exchangePlan, getAmount, type Money, type ExchangeQuoteTerms } from './profile.ts';
+import { PROFILE, FX_CLAIM, PAYOUT, MAX_DEPOSIT_MS, exchangePlan, exchangeCommit, getAmount, type Money, type ExchangeQuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface CheckedExchange { exchanger: Did; url: string; quote: Quote; terms: ExchangeQuoteTerms }
@@ -27,7 +27,8 @@ export async function quoteExchange(agent: Agent, hit: Hit, o: { give: Money; ge
   if (t.give.amount !== o.give.amount || t.give.currency !== o.give.currency || t.get.currency !== o.get) throw new Error('котировка — не на эту сумму или пару');
   if (t.get.amount !== getAmount(t.give.amount, t.rate_e6)) throw new Error('сумма к выдаче не сходится с курсом');
   if (o.min_get !== undefined && t.get.amount < o.min_get) throw new Error(`по курсу обменника выйдет ${t.get.amount}, меньше ${o.min_get}`);
-  if (!(t.plan.confirm_ms > 0 && t.plan.confirm_ms <= MAX_CONFIRM_MS)) throw new Error('срок подтверждения обмена — слишком долгий');
+  if (!(t.plan.deposit_ms > 0 && t.plan.deposit_ms <= MAX_DEPOSIT_MS)) throw new Error('срок залога обменника — слишком долгий');
+  if (!/^0x[0-9a-f]{64}$/.test(t.salt) || /^0x0+$/.test(t.salt)) throw new Error('в котировке нет соли скрытого условия');
   return { exchanger: hit.author, url: hit.url, quote, terms: t };
 }
 
@@ -36,7 +37,7 @@ export const bestExchange = (cs: CheckedExchange[]) => cs.reduce<CheckedExchange
 
 /**
  * Обменять: соглашение, блокировка своей строки обменнику. done — итог, когда сделка закрыта: обменяно (каждому
- * своя валюта) или всё назад (залог обменника не тот или не пришёл к сроку).
+ * своя валюта) или всё назад (залога, отвечающего условию, к сроку нет).
  */
 export async function exchange(agent: Agent, c: CheckedExchange, o: { chain: ChainRef }): Promise<{ id: HashId; done: Promise<ExchangeOutcome> }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
@@ -45,28 +46,26 @@ export async function exchange(agent: Agent, c: CheckedExchange, o: { chain: Cha
   const t = c.terms;
   const terms = {
     give: t.give, get: t.get, rate_e6: t.rate_e6, exchanger_url: c.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.give.currency, plan: exchangePlan(t.plan),
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.give.currency, plan: exchangePlan({ ...t.plan, commit: exchangeCommit(t.get, t.salt) }),
       keys: { client: me, exchanger: t.deal_key }, pay_to: { client: agent.payTo(), exchanger: t.pay_to } },
   } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles: { client: agent.did, exchanger: c.exchanger }, terms, quotes: [c.quote], urls: { [c.exchanger]: c.url } });
   if (!res.ok) throw new Error(`обмен не принят: ${res.refusals.map(x => x.reason).join('; ')}`);
   const id = res.id;
   agent.party!.bind(ref, id);
-  let wrong: string | null = null, confirming = false;
+  let seen: string | null = null;
   const done = new Promise<ExchangeOutcome>(resolve => {
     const off = agent.onDeals((e: DealEvent) => {
       if (e.escrow !== id) return;
-      if (e.kind === 'line' && e.line?.payout === PAYOUT.client && e.line.opening?.recipient.owner === agent.payTo().owner && !confirming) {
+      // своя строка — для объяснения итога; освобождает её сеть по скрытому условию, не агент
+      if (e.kind === 'line' && e.line?.payout === PAYOUT.client && e.line.opening?.recipient.owner === agent.payTo().owner) {
         const op = e.line.opening;
-        // своя строка: валюта и сумма — как в котировке; иначе не подтверждаем, к сроку всё вернётся
-        if (op.currency !== t.get.currency || op.cap !== t.get.amount) { wrong = `обменник внёс ${op.cap} ${op.currency} вместо ${t.get.amount} ${t.get.currency}`; return; }
-        confirming = true;
-        void agent.deals.fact(id, 'confirmed', {}, 'client');
+        if (op.currency !== t.get.currency || op.cap < t.get.amount) seen = `обменник внёс ${op.cap} ${op.currency} вместо ${t.get.amount} ${t.get.currency}`;
       }
       if (e.kind === 'closed') {
         off();
         const refunded = (e.change.closure as { refunded?: boolean } | null)?.refunded;
-        resolve(refunded ? { result: 'refunded', reason: wrong ?? 'залог обменника не пришёл к сроку' } : { result: 'exchanged', got: t.get });
+        resolve(refunded ? { result: 'refunded', reason: seen ?? 'залог обменника не пришёл к сроку' } : { result: 'exchanged', got: t.get });
       }
     }, { replay: true });
   });
