@@ -6,8 +6,10 @@ import { signBytes, verifyBytes, isDid, type Did, type KeyPair } from './identit
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 
 export const MEETING_SIG_DOMAIN = 'aox/meeting/v0\n';
-/** Сколько живёт токен: показал — отсканировали — отправили в сеть. */
+/** Сколько живёт токен без вызова (строка, картинка): показал — отсканировали — отправили в сеть. */
 export const MEETING_MAX_AGE_MS = 5 * 60_000;
+/** Расхождение часов устройств и сети, которое прощается. */
+export const MEETING_CLOCK_SKEW_MS = 60_000;
 const QR_PREFIX = 'aoxmeet:';
 
 /**
@@ -27,18 +29,23 @@ export function signMeeting(key: KeyPair, input: { role: string; escrow: string;
   return { ...t, sig: toB64u(signBytes(key, bytes(t))) };
 }
 
-/** Проверка токена: подпись ключом роли, та же сделка, не старше MEETING_MAX_AGE_MS. */
+/**
+ * Проверка токена: подпись ключом роли, та же сделка. Токен без вызова — не старше MEETING_MAX_AGE_MS. Токен ближнего
+ * канала (challenge и peer) заранее не подписать, поэтому срока у него нет: подписан не раньше since (блокировки
+ * сделки) — встреча без связи уходит в сеть, когда связь появится (ADR 0090).
+ */
 /** about — что подтверждено фактом (поле about факта): токен с about годится только для факта с тем же about. */
 /** peer — ключ роли, которая несёт токен в своём факте: токен с peer годится только ей. */
-export function meetingErrors(raw: unknown, input: { key: Did | undefined; escrow: string; now: number; about?: unknown; peer?: Did; challenge?: string }): string[] {
+export function meetingErrors(raw: unknown, input: { key: Did | undefined; escrow: string; now: number; since?: number; about?: unknown; peer?: Did; challenge?: string }): string[] {
   const t = raw as MeetingToken;
   if (!t || typeof t !== 'object' || typeof t.role !== 'string' || typeof t.escrow !== 'string' || typeof t.nonce !== 'string' || !Number.isSafeInteger(t.at) || typeof t.sig !== 'string') return ['токен встречи: { role, escrow, nonce, at, sig }'];
   if (!input.key || !isDid(input.key)) return [`у роли ${t.role} нет ключа в сделке`];
   if (t.escrow !== input.escrow) return ['токен встречи — о другой сделке'];
   // акт в факте и акт в подписи — одно и то же: без акта в подписи факт с актом не подтверждён, и наоборот
   if ((t.about ?? undefined) !== (input.about ?? undefined)) return [t.about === undefined ? 'подтверждение встречи не покрывает акт факта' : 'подтверждение встречи — о другом акте'];
-  if (t.at > input.now + 60_000 || input.now - t.at > MEETING_MAX_AGE_MS) return ['токен встречи устарел'];
   if ((t.challenge === undefined) !== (t.peer === undefined) || (t.challenge !== undefined && typeof t.challenge !== 'string') || (t.peer !== undefined && !isDid(t.peer))) return ['токен встречи: challenge и peer — вместе'];
+  if (t.at > input.now + MEETING_CLOCK_SKEW_MS) return ['токен встречи — из будущего'];
+  if (t.challenge === undefined ? input.now - t.at > MEETING_MAX_AGE_MS : input.since !== undefined && t.at < input.since - MEETING_CLOCK_SKEW_MS) return ['токен встречи устарел'];
   if (t.peer !== undefined && input.peer !== undefined && t.peer !== input.peer) return ['подтверждение встречи выдано другой стороне'];
   if (input.challenge !== undefined && t.challenge !== input.challenge) return ['подтверждение встречи — не на наш вызов'];
   let sig: Uint8Array;

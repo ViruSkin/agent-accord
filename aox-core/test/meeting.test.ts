@@ -11,6 +11,19 @@ describe('подтверждение встречи (ADR 0012)', () => {
     expect(meetingErrors(t, { key: k.did, escrow: 'sha256:' + '1'.repeat(64), now: Date.now() })[0]).toMatch(/другой сделке/);
     expect(meetingErrors(t, { key: k.did, escrow, now: Date.now() + 10 * 60_000 })[0]).toMatch(/устарел/);
   });
+  test('встреча без связи (ADR 0090): токен ближнего канала уходит в сеть позже — срока нет, но не раньше блокировки', () => {
+    const peer = generateKeyPair().did, now = Date.now(), funded = now - 3 * 3600_000;
+    const t = signMeeting(k, { role: 'buyer', escrow, challenge: 'AAAAAAAAAAAAAAAAAAAAAA', peer, now: now - 2 * 3600_000 });
+    expect(meetingErrors(t, { key: k.did, escrow, now, since: funded, peer })).toEqual([]);
+    // подписан раньше, чем сделка заблокирована, — не годится
+    expect(meetingErrors(t, { key: k.did, escrow, now, since: now - 3600_000, peer })[0]).toMatch(/устарел/);
+    // из будущего — не годится
+    const f = signMeeting(k, { role: 'buyer', escrow, challenge: 'AAAAAAAAAAAAAAAAAAAAAA', peer, now: now + 10 * 60_000 });
+    expect(meetingErrors(f, { key: k.did, escrow, now, since: funded, peer })[0]).toMatch(/будущего/);
+    // токен без вызова (строка) по-прежнему живёт 5 минут
+    const s = signMeeting(k, { role: 'buyer', escrow, now: now - 10 * 60_000 });
+    expect(meetingErrors(s, { key: k.did, escrow, now, since: funded })[0]).toMatch(/устарел/);
+  });
   test('подтверждение с актом (about): годится только для факта с тем же актом', () => {
     const t = signMeeting(k, { role: 'renter', escrow, about: 'sha256:' + 'a'.repeat(64) });
     expect(meetingErrors(t, { key: k.did, escrow, now: Date.now(), about: 'sha256:' + 'a'.repeat(64) })).toEqual([]);
