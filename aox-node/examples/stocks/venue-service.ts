@@ -1,0 +1,203 @@
+// Пример: площадка торгов ценными бумагами (профиль stocks/v0, ADR 0093) на сведении заявок по расписанию
+// (call-auction/v0, ADR 0092). Площадка не держит ни денег, ни бумаг: она принимает запечатанные заявки с задатком,
+// после закрытия сводит раскрытые заявки по одной цене, подписывает итог и отмечает в каждой заявке её исполнения.
+// Рассчитываются покупатель и продавец напрямую — сделкой «бумаги против денег»; площадка в ней только наблюдатель.
+// Кто не рассчитался, теряет задаток: площадка получает его по плану и передаёт пострадавшим контрагентам.
+import { AoxError, offerId, selectDisclosures, signCallResult, orderCommit, isIsin, type Did, type Json, type HashId, type PresentationBody, type CallResult, type CallOrder, type RevealedOrder } from 'aox-core';
+import type { DealEvent } from '../../../aox-chain/src/index.ts';
+import type { Node } from '../../src/node.ts';
+import type { DealBehavior } from '../../src/deals.ts';
+import { PROFILE, VENUE_CLAIM, ORDER_PAYOUT, SETTLE_PAYOUT, orderPlan, depositNeeded, settleId, samePlan, type PeriodTerms, type SettleTo, type Leg } from './profile.ts';
+
+export interface VenueOptions {
+  chains: Did[];
+  arbiters: Did[];
+  reveal_window_ms: number;
+  settle_ms: number;
+  margin_bp: number;
+  min_deposit: number;
+  /** Допуск расхождения часов инвестора при сроке раскрытия. */
+  tolerance_ms?: number;
+  log?: (s: string) => void;
+}
+/** Сделка заявки: отпечаток, куда рассчитываться, срок раскрытия; задаток (из строки), раскрытие (из факта). */
+interface Order { commit: string; settle: SettleTo; deposit?: number; order?: CallOrder; salt?: string }
+interface Period { market: string; asset: string; currency: string; closes_at: string; orders: Record<string, Order>; result?: CallResult; legs?: Record<string, Leg[]>; checked?: boolean }
+interface OrderTerms { market: string; commit: string; reveal_ms: number; settle: SettleTo; payment: { chain: Did; currency: string; plan: Json; keys: Record<string, Did>; pay_to: Record<string, Json> } }
+
+export class Venue {
+  private readonly periods = new Map<string, Period>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  /** Расчёты: сделка расчёта → её исполнение (кто покупатель, кто продавец). */
+  private readonly settles = new Map<string, { market: string; buy: string; sell: string }>();
+  private readonly resultFns: ((r: CallResult) => void)[] = [];
+  constructor(readonly node: Node, readonly opts: VenueOptions) {}
+  get did(): Did { return this.node.did; }
+  onResult(fn: (r: CallResult) => void) { this.resultFns.push(fn); }
+  stop() { for (const t of this.timers) clearTimeout(t); this.timers.clear(); }
+  period(market: string) { return this.periods.get(market) ?? null; }
+
+  private once(at: number, fn: () => Promise<void>) {
+    const t = setTimeout(() => { this.timers.delete(t); void fn().catch(e => this.opts.log?.(`площадка: ${(e as Error).message}`)); }, Math.max(0, at - Date.now()));
+    this.timers.add(t);
+  }
+
+  /** Открыть период по бумаге: приём заявок до closes_at; итог — разовым триггером после окна раскрытия. */
+  openPeriod(asset: string, currency: string, closes_at: number): string {
+    if (!isIsin(asset)) throw new Error('бумага — код ISIN');
+    if (!(closes_at > Date.now())) throw new Error('закрытие — в будущем');
+    const market = `${asset}@${new Date(closes_at).toISOString()}`;
+    this.periods.set(market, { market, asset, currency, closes_at: new Date(closes_at).toISOString(), orders: {} });
+    this.once(closes_at + this.opts.reveal_window_ms + (this.opts.tolerance_ms ?? 2000), () => this.close(market));
+    return market;
+  }
+  /** Ближайший открытый период по бумаге. */
+  private current(asset: string): Period | null {
+    let best: Period | null = null;
+    for (const p of this.periods.values()) if (p.asset === asset && Date.parse(p.closes_at) > Date.now() && (!best || p.closes_at < best.closes_at)) best = p;
+    return best;
+  }
+  private passport(): PresentationBody {
+    const c = this.node.credentialState();
+    if (!c?.credential || !c.disclosures) throw new Error('у площадки нет паспорта');
+    return { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['legal_name', 'organization', VENUE_CLAIM]) };
+  }
+
+  /**
+   * Закрытие периода: раскрытые заявки, чей задаток покрывает заявку, — в сведение; остальные — нераскрытыми. Итог
+   * подписан; каждой раскрытой заявке — «filled» с исполнениями или «unfilled».
+   */
+  async close(market: string) {
+    const p = this.periods.get(market);
+    if (!p || p.result) return;
+    const orders: RevealedOrder[] = Object.entries(p.orders).filter(([, o]) => o.deposit !== undefined).map(([deal, o]) => {
+      const ok = o.order && o.salt && o.deposit! >= depositNeeded(this.opts, o.order);
+      return { deal, commit: o.commit, order: ok ? o.order! : null, salt: ok ? o.salt! : null };
+    });
+    const result = signCallResult(this.node.keys, { market, asset: p.asset, currency: p.currency, orders });
+    const legs: Record<string, Leg[]> = {};
+    for (const f of result.fills) {
+      const id = settleId(market, f), watch = this.node.dealKey(`watch:${id}`);
+      this.node.party!.bind(`watch:${id}`, id);
+      this.settles.set(id, { market, buy: f.buy, sell: f.sell });
+      const B = p.orders[f.buy]!, S = p.orders[f.sell]!;
+      (legs[f.buy] ??= []).push({ settle: id, side: 'buy', qty: f.qty, counter: S.settle, me: B.settle, watch });
+      (legs[f.sell] ??= []).push({ settle: id, side: 'sell', qty: f.qty, counter: B.settle, me: S.settle, watch });
+    }
+    p.result = result; p.legs = legs;
+    for (const o of result.orders) {
+      if (!o.order) continue;
+      const mine = legs[o.deal];
+      const f = await this.node.fact(o.deal as HashId, mine ? 'filled' : 'unfilled', mine ? { result: result as unknown as Json, legs: mine as unknown as Json } : { result: result as unknown as Json }, 'venue');
+      if (!f.ok) this.opts.log?.(`итог ${market}: отметка ${o.deal}: ${f.error}`);
+    }
+    this.opts.log?.(`итог ${market}: цена ${result.price}, исполнений ${result.fills.length}`);
+    for (const fn of this.resultFns) fn(result);
+    // покупатель блокирует к settle_ms, продавец вносит к settle_ms от блокировки: исход виден к 2 · settle_ms
+    this.once(Date.now() + 2 * this.opts.settle_ms + (this.opts.tolerance_ms ?? 2000), () => this.check(market));
+  }
+
+  /**
+   * Исход расчётов периода. Покупатель исполнил, если заблокировал деньги к сроку; продавец — если сделка расчёта
+   * закрылась выплатой или покупатель опоздал (тогда вина не продавца). Заявка, у которой все исполнения в порядке, —
+   * «settled» (задаток назад); остальные теряют задаток по сроку плана.
+   */
+  async check(market: string) {
+    const p = this.periods.get(market);
+    if (!p?.result || p.checked) return;
+    p.checked = true;
+    const okBy = new Map<string, boolean>(), resultAt = Date.parse(p.result.closed_at);
+    for (const f of p.result.fills) {
+      const d = this.node.party!.deal(settleId(market, f));
+      const buyerOk = !!d && (d.funded_at === undefined || d.funded_at <= resultAt + this.opts.settle_ms + (this.opts.tolerance_ms ?? 2000));
+      const released = !!d?.closed && !(d.closure as { refunded?: boolean } | null)?.refunded;
+      const sellerOk = released || !buyerOk;
+      okBy.set(f.buy, (okBy.get(f.buy) ?? true) && buyerOk);
+      okBy.set(f.sell, (okBy.get(f.sell) ?? true) && sellerOk);
+    }
+    for (const [deal, ok] of okBy) {
+      if (!ok) { this.opts.log?.(`расчёт ${market}: ${deal} не рассчитался — задаток по сроку`); continue; }
+      const r = await this.node.fact(deal as HashId, 'settled', {}, 'venue');
+      if (!r.ok) this.opts.log?.(`расчёт ${market}: settled ${deal}: ${r.error}`);
+    }
+  }
+
+  /** Задаток сорвавшего расчёт пришёл к нам — передать его контрагентам по исполнениям, пропорционально количеству. */
+  private async compensate(deal: string, amount: number) {
+    for (const p of this.periods.values()) {
+      const legs = p.legs?.[deal];
+      if (!legs) continue;
+      const total = legs.reduce((s, l) => s + l.qty, 0);
+      let left = amount;
+      for (const [i, l] of legs.entries()) {
+        const part = i === legs.length - 1 ? left : Math.floor(amount * l.qty / total);
+        left -= part;
+        if (part > 0) {
+          const r = await this.node.party!.wallet.send(l.counter.pay_to, part, p.currency);
+          this.opts.log?.(`задаток ${deal}: ${part} ${p.currency} контрагенту — ${r.ok ? 'передано' : r.error}`);
+        }
+      }
+    }
+  }
+
+  behavior(): DealBehavior {
+    return {
+      quote: async req => {
+        const b = (req.body ?? {}) as { call?: unknown };
+        if (typeof b.call !== 'string') throw new AoxError('bad_request', '{ call: "ISIN" }');
+        const p = this.current(b.call);
+        if (!p) throw new AoxError('not_found', 'по этой бумаге нет открытого периода');
+        const terms: PeriodTerms = { market: p.market, asset: p.asset, currency: p.currency, closes_at: p.closes_at, reveal_window_ms: this.opts.reveal_window_ms,
+          settle_ms: this.opts.settle_ms, margin_bp: this.opts.margin_bp, min_deposit: this.opts.min_deposit, arbiters: this.opts.arbiters,
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), credential: this.passport() as unknown as Json };
+        return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: Math.max(1000, Date.parse(p.closes_at) - Date.now()) };
+      },
+      accept: async (offer, ctx) => {
+        const q = ctx.myQuotes[0];
+        if (!q || !ctx.roles.includes('venue')) throw new AoxError('forbidden', 'в заявке нет нашей котировки');
+        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,investor,venue') throw new AoxError('forbidden', 'в заявке роли investor, venue, arbiter');
+        if (!this.opts.arbiters.includes(offer.roles.arbiter!)) throw new AoxError('forbidden', 'арбитр — не из нашего списка');
+        const qt = q.terms as unknown as PeriodTerms, t = offer.terms as unknown as OrderTerms;
+        const p = this.periods.get(qt.market);
+        if (!p || t.market !== qt.market) throw new AoxError('forbidden', 'заявка — не на этот период');
+        const left = Date.parse(p.closes_at) - Date.now();
+        if (left <= 0) throw new AoxError('expired', 'приём заявок закрыт');
+        if (!/^sha256:[0-9a-f]{64}$/.test(t.commit) || Object.values(p.orders).some(o => o.commit === t.commit)) throw new AoxError('forbidden', 'отпечаток заявки — новый sha256');
+        if (Math.abs(t.reveal_ms - (left + this.opts.reveal_window_ms)) > (this.opts.tolerance_ms ?? 2000)) throw new AoxError('forbidden', 'срок раскрытия — закрытие плюс окно');
+        const pay = t.payment;
+        if (!pay || !this.opts.chains.includes(pay.chain) || pay.currency !== p.currency) throw new AoxError('forbidden', 'задаток — в валюте периода через доверенную сеть');
+        if (!samePlan(pay.plan, orderPlan({ reveal_ms: t.reveal_ms, settle_ms: this.opts.settle_ms }))) throw new AoxError('forbidden', `план заявки не по профилю ${PROFILE}`);
+        if (pay.keys?.venue !== qt.deal_key || !t.settle?.key || !t.settle.pay_to) throw new AoxError('forbidden', 'ключ площадки — из котировки; куда рассчитываться — в заявке');
+      },
+      concluded: async a => {
+        const t = a.offer.terms as unknown as OrderTerms;
+        const p = this.periods.get(t.market);
+        if (p) p.orders[offerId(a.offer)] = { commit: t.commit, settle: t.settle };
+      },
+      escrow: async (e: DealEvent) => {
+        const st = this.settles.get(e.escrow);
+        if (st) return;                                                    // сделка расчёта: исход смотрим в check
+        const d = this.node.deals().deal(e.escrow as HashId);
+        if (!d || d.agreement.offer.profile !== PROFILE) return;
+        const t = d.agreement.offer.terms as unknown as OrderTerms, p = this.periods.get(t.market), o = p?.orders[e.escrow];
+        if (!p || !o) return;
+        if (e.kind === 'line' && e.line?.payout === ORDER_PAYOUT.venue && e.line.opening?.recipient.owner === this.node.payTo().owner && e.line.opening.currency === p.currency) o.deposit = e.line.opening.cap;
+        const f = e.change.fact as { event?: string; role?: string; data?: { order?: CallOrder; salt?: string } } | undefined;
+        if (e.kind === 'fact' && f?.event === 'reveal' && f.role === 'investor' && !p.result && Date.parse(p.closes_at) <= Date.now()) {
+          const ord = f.data?.order, salt = f.data?.salt;
+          if (ord && typeof salt === 'string' && orderCommit({ market: p.market, ...ord, salt }) === o.commit) { o.order = { side: ord.side, qty: ord.qty, limit: ord.limit }; o.salt = salt; }
+        }
+        // задаток не рассчитавшегося — нам по плану: передать пострадавшим
+        if (e.kind === 'released' && e.line?.payout === ORDER_PAYOUT.venue && e.line.opening?.recipient.owner === this.node.payTo().owner) await this.compensate(e.escrow, e.line.opening.cap);
+      },
+      replay: true,
+    };
+  }
+}
+
+/** Карточка площадки и бумаги — в каталог индексатора (схема stocks). Цен в каталоге нет: цена — итог периода. */
+export async function publishListings(v: Venue, indexer: Did, card: { name: string }, listings: { asset: string; name: string; currency: string }[]) {
+  await v.node.publish(indexer, 'stocks', 'stocks.venue', card as unknown as Json);
+  for (const l of listings) await v.node.publish(indexer, 'stocks', 'stocks.listing', l as unknown as Json);
+}
+export { SETTLE_PAYOUT };
