@@ -971,7 +971,7 @@ export class Machine {
     if (cosign !== undefined) {
       const role = typeof cosign?.role === 'string' ? cosign.role : '';
       if (role === f!.role) fail('bad_request', 'встречу подтверждает другая сторона');
-      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party });
+      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, since: e!.funded_at, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
     e!.facts.push({ fact: f!, received_at: this.time });
@@ -1193,7 +1193,7 @@ export class Machine {
     if (cosign !== undefined) {
       const role = typeof cosign?.role === 'string' ? cosign.role : '';
       if (role === ff.role) fail('bad_request', 'встречу подтверждает другая сторона');
-      const errs = meetingErrors(cosign, { key: e!.agreement.offer.roles[role] as Did | undefined, escrow: e!.id, now: this.time, about: (ff.data as { about?: unknown } | null)?.about, peer: ff.party });
+      const errs = meetingErrors(cosign, { key: e!.agreement.offer.roles[role] as Did | undefined, escrow: e!.id, now: this.time, since: e!.funded_at, about: (ff.data as { about?: unknown } | null)?.about, peer: ff.party });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
     e!.facts.push({ fact: ff, received_at: this.time });
