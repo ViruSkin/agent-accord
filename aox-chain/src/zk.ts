@@ -112,7 +112,7 @@ export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- доказательства ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move';
 /** Взносов в одном доказательстве суммы группы (схема groupsum). */
 export const GROUP_N = 32;
 /** Открытые значения суммы пачки группы: хеши скрытых условий (ноль — пусто), валюта, порог пачки. */
@@ -127,10 +127,13 @@ export interface LockInputs { root: string; nf: [string, string]; cm_change: str
   total_min: number;
   /** Скрытое условие залога (condCommitment) или ноль. */
   cond: string }
+/** Перенос строки (схема move): исходная строка, остаток в исходной сделке, строки в сделке назначения. */
+export interface MoveInputs { src_escrow: string; src_index: number; src_line_cm: string; rem_cm: string; escrow: string; line_cm: [string, string, string, string];
+  line_index: [number, number, number, number]; total_min: number; cond: string }
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // с нулевым разглашением
@@ -159,6 +162,7 @@ export async function proveGroupSum(items: { min: number; salt: string }[], curr
   const proof = await proveWith('groupsum', { min: pad(items.map(i => String(i.min)), '0'), salt: pad(items.map(i => i.salt), hex(0n)), cond: inputs.cond, asset: inputs.asset, target: String(floor) }, groupSumPublic(inputs));
   return { proof, inputs };
 }
+export const movePublic = (p: MoveInputs): string[] => [p.src_escrow, hex(BigInt(p.src_index)), p.src_line_cm, p.rem_cm, p.escrow, ...p.line_cm, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond];
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 
 /**

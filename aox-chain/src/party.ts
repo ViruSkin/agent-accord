@@ -144,6 +144,17 @@ export class Party {
     if (r.ok) this.keepOpenings(escrow, r.openings);
     return r;
   }
+  /**
+   * Перенести нашу строку исходной сделки в сделку назначения (ADR 0094): открыть её (план, ключи) или внести залог роли.
+   * Подписывает наш ключ роли в сделке назначения (bind до вызова).
+   */
+  async move(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+    const d = this.deals.get(from.escrow), l = d?.lines[from.line];
+    if (!l?.opening) throw new Error('у нас нет открытия этой строки');
+    const r = await this.wallet.moveLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
+    if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
+    return r;
+  }
   private keepOpenings(escrow: string, ops: LineOpening[]) {
     (this.saved.openings[escrow] ??= []).push(...ops);
     this.persist();
@@ -252,6 +263,11 @@ export class Party {
       this.deals.set(escrow, d);
       await addLines(ch.lines as never);
     } else if (!d) return;
+    else if (kind === 'moved') {
+      const l = d.lines[ch.index as number];
+      if (l) l.state = 'claimed';
+      await addLines(ch.lines as never);
+    }
     else if (kind === 'deposit') { await addLines(ch.lines as never); (d.deposits ??= []).push({ role: String(ch.role), min: Number(ch.min ?? 0) }); }
     else if (kind === 'fact') {
       const f = ch.fact as unknown as Fact;

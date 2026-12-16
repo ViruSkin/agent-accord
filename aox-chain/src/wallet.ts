@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { MemberTree } from './members.ts';
-import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
+import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, lockPublic, claimPublic, ratePublic, movePublic, type MoveInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS } from './state.ts';
 import type { PlanPublic } from './state.ts';
@@ -372,6 +372,41 @@ export class Wallet {
   /** cond — скрытое условие залога из плана (сумма не меньше, валюта, соль): доказательство показывает, что залог ему отвечает. */
   depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }) {
     return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0), ...(o.cond ? { cond: o.cond } : {}) });
+  }
+
+  /**
+   * Перенести строку, которую мы внесли, в другую сделку (ADR 0094): до четырёх строк назначения (открыть сделку — с
+   * планом и ключами, или залог роли), остаток — строкой в исходной. signer — ключ роли в сделке назначения.
+   */
+  async moveLine(signer: KeyPair, o: { from: { escrow: string; line: number; opening: LineOpening }; to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
+    lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
+    if (!this.client) throw new Error('кошелёк не подключён');
+    if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
+    const op = o.from.opening;
+    if (op.payer.owner !== hex(this.owner)) throw new Error('переносить строку может только тот, кто её внёс');
+    const moved = o.lines.reduce((s, l) => s + l.cap, 0);
+    if (moved > op.cap) throw new Error(`в строке ${op.cap}, перенести ${moved} нельзя`);
+    const asset = assetField(op.currency), esc = escrowField(o.to.escrow), srcEsc = escrowField(op.escrow);
+    const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
+    const blinds = lines.map(() => rand()), remBlind = rand(), rem = op.cap - moved;
+    const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
+    const remCm = lineCommitment(BigInt(rem), asset, srcEsc, op.index, unhex(op.recipient.owner), this.owner, remBlind);
+    const pub: MoveInputs = { src_escrow: hex(srcEsc), src_index: op.index, src_line_cm: op.cm, rem_cm: hex(remCm), escrow: hex(esc), line_cm: lineCm.map(hex) as MoveInputs['line_cm'],
+      line_index: lines.map(l => l.payout) as MoveInputs['line_index'], total_min: moved, cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n) };
+    const proof = await proveWith('move', {
+      sk: hex(this.sk), asset: hex(asset), cap: String(op.cap), recipient: op.recipient.owner, blind: op.blind, rem_blind: hex(remBlind),
+      line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex), cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n),
+      src_escrow: pub.src_escrow, src_index: String(pub.src_index), src_line_cm: pub.src_line_cm, rem_cm: pub.rem_cm, escrow: pub.escrow, line_cm: pub.line_cm,
+      line_index: pub.line_index.map(String), total_min: String(pub.total_min), cond: pub.cond,
+    }, movePublic(pub));
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
+    const remOp: LineOpening = { escrow: op.escrow, index: op.index, cap: rem, currency: op.currency, blind: hex(remBlind), recipient: op.recipient, payer: this.address, cm: hex(remCm) };
+    const audit = await this.auditOf({ v: 0, kind: 'move', by: this.keys.did, owner: hex(this.owner), currency: op.currency, escrow: o.to.escrow, from: { escrow: op.escrow, cm: op.cm },
+      rem: { value: rem, blind: hex(remBlind) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) } as unknown as AuditPayload);
+    const body = { from: { escrow: op.escrow, line: o.from.line }, escrow: o.to.escrow, ...(o.to.plan ? { plan: o.to.plan, keys: o.to.keys } : { role: o.to.role }), proof, inputs: pub,
+      openings: await Promise.all(openings.map(x => encryptFor(x, x.recipient.did))), rem_opening: await encryptFor(remOp, remOp.recipient.did), ...audit };
+    const r = await this.client.sendTx(signTx(signer, { chain: this.client.chain, type: 'shield.escrow.move', body: body as unknown as Json }));
+    return { ...r, openings, rem: remOp };
   }
 
   /** Получатель проверяет до отгрузки: открытие сходится со строкой в сети — деньги действительно заблокированы для него. */
