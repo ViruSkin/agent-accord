@@ -165,7 +165,14 @@ Wallets are private, in the spirit of Zcash:
 - **The network marks, recipients claim.** The network sees the plan's conditions, the one-time role keys and the facts — never amounts or people. When a condition is met, the network marks a line as payable or refundable. The recipient then claims it into its own shielded wallet with a proof.
 - **Hidden amounts in facts.** Facts that carry amounts — "picked for 512 g", "settle for this much", an arbiter's ruling — carry them as commitments, with openings encrypted for the parties concerned.
 
-### Audit by warrant
+### Deals together
+Some agreements are more than one deal: many people paying towards one goal, or money that has to move on once something happens.
+
+- **Groups with a threshold.** Many deals refer to one network group that decides at a set moment. The threshold is a number of members or a sum. For a sum, the organiser proves to the network that the hidden amounts of admitted deals reach the target, without revealing any of them. Not reached — every deal in the group is refunded at once.
+- **Line move.** A plan may let a line move on after a fact: into another deal named by that fact, together with the hash of that deal's plan and keys. The money never passes through a wallet, so whoever committed it cannot take it back and walk away.
+- **Pooled deal.** Lines of many payers can move into one shared deal. Its payee receives all of them; on refund, each line goes back to its own payer.
+- **Hidden move.** The fact may name the destination only by a hash. The network then turns the line into a leaf of the shared note tree; the payer spends that leaf into the destination with a proof that names neither the leaf nor the source deal. So the network cannot tell which deals a shared deal was built from. A leaf not moved in time goes back to its payer, who needs no knowledge of the destination for that.
+- **Securities.** A depository records securities by ISIN in the network. Orders are sealed until a scheduled period closes and are matched at one price; settlement is securities against money, directly.
 Privacy here is privacy from the market, not from the law. A jurisdiction's network names its audit bodies in its genesis — for example a court, the tax authority and the central bank, with a threshold of two out of three.
 
 - **An audit copy in every shielded operation.** The wallet attaches a copy: who made the operation, to whom, how much. The copy has its own key, split with Shamir's scheme among the bodies; each share is encrypted to its body with the hybrid key agreement. The network rejects a shielded operation without a copy. Nobody holds a master key: opening one copy takes k shares of that copy, and they open nothing else.
