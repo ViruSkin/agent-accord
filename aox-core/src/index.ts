@@ -18,6 +18,7 @@ export * from './quote.ts';
 export * from './agreement.ts';
 export * from './fulfillment.ts';
 export * from './asset.ts';
+export * from './call-auction.ts';
 export * from './ledger.ts';
 export * from './ws.ts';
 export * from './discovery.ts';
