@@ -10,16 +10,17 @@ import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, ty
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, type MoveInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
+import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
-const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'group.sum']);
+const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.move.out', 'group.sum']);
 
 /** Какая схема и какие открытые значения у закрытой операции. */
-function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move'; list: string[]; proof: string } | null {
+function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout'; list: string[]; proof: string } | null {
   const b = tx.body as { proof?: unknown; inputs?: unknown };
   if (typeof b?.proof !== 'string' || !b.inputs || typeof b.inputs !== 'object') return null;
   try {
+    if (tx.type === 'shield.move.out') return { circuit: 'moveout', list: moveOutPublic(b.inputs as MoveOutInputs), proof: b.proof };
     if (tx.type === 'shield.escrow.move') return { circuit: 'move', list: movePublic(b.inputs as MoveInputs), proof: b.proof };
     if (tx.type === 'shield.escrow.open' || tx.type === 'shield.escrow.deposit') return { circuit: 'lock', list: lockPublic(b.inputs as LockInputs), proof: b.proof };
     if (tx.type === 'shield.escrow.claim') return { circuit: 'claim', list: claimPublic(b.inputs as ClaimInputs), proof: b.proof };
@@ -95,7 +96,7 @@ export class ChainNode {
   private verified = new Set<HashId>();
   private proofOk = (id: HashId) => this.verified.has(id);
   /** Закрытые записи и метки траты — для снимка кошелькам. */
-  private outputs: { index: number; cm: string; note: NoteCipher }[] = [];
+  private outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
   private nullifiers: string[] = [];
   private members: { index: number; leaf: string }[] = [];
   /** Подписи валидаторов под справками о закрытии сделок (spec 07). */

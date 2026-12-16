@@ -4,7 +4,7 @@
 // ADR 0009 п. 21, ADR 0010.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPairFromSeed, toB64u, fromB64u, signFact, canonicalString, hashId, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'aox-core';
+import { keyPairFromSeed, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'aox-core';
 import { ChainClient, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
@@ -13,7 +13,9 @@ import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
 import { hex, proveGroupSum } from './zk.ts';
 import type { LineState, PlanPublic } from './state.ts';
 
-export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null }
+export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null;
+  /** Строка ушла скрытым переносом (ADR 0095): лист в дереве записей, его номер, срок, назначение (commit). */
+  hidden?: { leaf: string; pool_index: number; until: number; commit: string } }
 export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null;
   /** Залоги ролей: доказанная сетью нижняя граница суммы (сама сумма скрыта). */ deposits?: { role: string; min: number }[]; /** Время блокировки (от него считаются сроки плана). */ funded_at?: number }
 /** Событие сделки для приложения стороны: изменение в сети и, если оно про строку, сама строка. */
@@ -167,6 +169,21 @@ export class Party {
     if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
     return r;
   }
+  /**
+   * Скрытый перенос нашей строки (ADR 0095): факт исходной сделки увёл её в дерево записей; переносим в сделку
+   * назначения, которую знаем от стороны (escrow, terms, salt — их хеш назвал факт). back — после срока: всё себе.
+   * Подписывает наш ключ в сделке назначения (bind до вызова); назад — одноразовый ключ.
+   */
+  async moveHidden(from: { escrow: string; line: number }, to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string },
+    lines: { payout: number; cap: number; to: ShieldedAddress }[], o: { cond?: { min: number; salt: string }; back?: boolean } = {}): Promise<TxResult> {
+    const l = this.deals.get(from.escrow)?.lines[from.line];
+    if (!l?.opening) throw new Error('у нас нет открытия этой строки');
+    if (!l.hidden) throw new Error('строка не уведена скрытым переносом');
+    const signer = o.back ? generateKeyPair() : this.keyFor(to.escrow);
+    const r = await this.wallet.moveHidden(signer, { opening: l.opening, leaf: { index: l.hidden.pool_index, until: l.hidden.until }, to, lines, ...(o.cond ? { cond: o.cond } : {}), ...(o.back ? { back: true } : {}) });
+    if (r.ok && r.openings.length) this.keepOpenings(to.escrow, r.openings);
+    return r;
+  }
   private keepOpenings(escrow: string, ops: LineOpening[]) {
     (this.saved.openings[escrow] ??= []).push(...ops);
     this.persist();
@@ -279,6 +296,15 @@ export class Party {
       const l = d.lines[ch.index as number];
       if (l) l.state = 'claimed';
       await addLines(ch.lines as never);
+    }
+    else if (kind === 'hidden') {
+      for (const x of (ch.lines ?? []) as unknown as { index: number; leaf: string; pool_index: number }[]) {
+        const l = d.lines[x.index];
+        if (!l) continue;
+        l.state = 'claimed'; l.hidden = { leaf: x.leaf, pool_index: x.pool_index, until: Number(ch.until), commit: String(ch.commit) };
+        this.emit({ escrow, kind, change: ch, line: l });
+      }
+      return;
     }
     else if (kind === 'deposit') { await addLines(ch.lines as never); (d.deposits ??= []).push({ role: String(ch.role), min: Number(ch.min ?? 0) }); }
     else if (kind === 'fact') {

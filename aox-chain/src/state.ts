@@ -9,7 +9,7 @@ import {
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, MemberTree } from './members.ts';
-import { appendLeaf, merklePath, GROUP_N, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs } from './zk.ts';
+import { appendLeaf, merklePath, GROUP_N, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
 import { trackState } from './merkle.ts';
@@ -85,7 +85,13 @@ export interface PlanPublic {
      * Перенос строки (ADR 0094): после факта `fact` роли `by` плательщик строки МОЖЕТ перенести её (целиком или часть) в
      * сделку из `data.moves` этого факта — `[{ escrow, terms }]`, где terms = hashId({ plan, keys }) сделки назначения.
      */
-    move?: { fact: string; by: string };
+    move?: { fact: string; by: string;
+      /**
+       * Скрытый перенос (ADR 0095): факт называет назначение только хешем — `data.moves: [{ commit }]`,
+       * commit = moveCommit(сделка, terms, соль); строки выплаты сразу уходят из сделки записями дерева записей, плательщик
+       * переносит их в течение within мс, не называя исходную сделку; не перенёс — забирает себе.
+       */
+      hidden?: { within: number } };
     /**
      * Общая сделка (ADR 0094): выплату обеспечивают строки, перенесённые из других сделок любым плательщиком (по факту
      * исходной сделки); при выплате получателю идут все её строки, при отмене — все назад своим плательщикам.
@@ -116,7 +122,7 @@ export interface PEscrow {
   /** Скрытое условие блокировки плательщика (не ноль): по нему сделка получает вес в группе по сумме. */
   lock_cond?: string;
   /** Чем закончилась каждая выплата плана. */
-  done: Record<string, 'released' | 'cancelled' | 'refunded'>;
+  done: Record<string, 'released' | 'cancelled' | 'refunded' | 'moved'>;
   state: 'locked' | 'closed';
   closure: Json | null;
   /** Сколько операций ключи ролей уже сделали по этой сделке. */
@@ -218,7 +224,7 @@ export type ChainEvent =
   /** Новые закрытые записи и метки траты — всем подписчикам: кошелёк сам узнаёт свои записи. */
   /** События закрытых сделок — всем подписчикам: в них только одноразовые ключи и хеши, без сумм и людей. */
   | { kind: 'pescrow'; id: string; change: Record<string, Json>; to: Did[]; all: true }
-  | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher }[]; nullifiers: string[]; to: Did[]; all: true }
+  | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher | null }[]; nullifiers: string[]; to: Did[]; all: true }
   /** Отзыв документа — всем подписчикам: в событии только метка (по ней узнаёт лишь тот, у кого документ) и кто отозвал. */
   | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true };
 
@@ -346,6 +352,14 @@ export class Machine {
       e.ops++;
       return true;
     }
+    // скрытый перенос — операция сделки назначения, если она уже открыта (исходную сеть не знает)
+    if (tx.type === 'shield.move.out') {
+      const d = (tx.body as { escrow?: unknown } | null)?.escrow;
+      const e = typeof d === 'string' ? this.s.pescrows[d] : undefined;
+      if (!e || e.ops >= PESCROW_OPS) return false;
+      e.ops++;
+      return true;
+    }
     if (tx.type !== 'shield.escrow.fact' && tx.type !== 'shield.escrow.claim' && tx.type !== 'shield.escrow.deposit' && tx.type !== 'review.ticket') return false;
     const b = tx.body as { escrow?: unknown; fact?: { agreement?: unknown } } | null;
     const id = tx.type === 'shield.escrow.fact' ? b?.fact?.agreement : b?.escrow;
@@ -434,7 +448,7 @@ export class Machine {
     if (!errs.length) { const e = this.learnKeys(tx.from, tx.sig); if (e) errs.push(e); }
     // итог анонимной операции и операций закрытых сделок (их подписывают одноразовые ключи) — всем
     const anon = !!(tx.body as { rl?: unknown } | null)?.rl;
-    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'review.ticket' || tx.type.startsWith('group.')));
+    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.')));
     const done = (ok: boolean, code: string | null, error: string | null) => {
       // итог анонимной операции — всем: отправитель не назван, узнать свой итог он может только так
       this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from], ...(broadcast ? { all: true as const } : {}) });
@@ -739,6 +753,7 @@ export class Machine {
       case 'shield.escrow.deposit': return this.audited(tx, id, () => this.depositP(tx, id));
       case 'shield.escrow.claim': return this.audited(tx, id, () => this.claimP(tx, id));
       case 'shield.escrow.move': return this.audited(tx, id, () => this.moveP(tx, id));
+      case 'shield.move.out': return this.audited(tx, id, () => this.moveOutP(tx, id));
       case 'shield.mint': case 'shield.deposit': case 'shield.transfer': case 'shield.withdraw': case 'shield.redeem':
         return this.audited(tx, id, () => this.shielded(tx, id));
       default: fail('bad_request', `неизвестная операция ${String(tx.type)}`);
@@ -778,7 +793,7 @@ export class Machine {
     if (!a) return;
     const p = b?.inputs ?? {};
     const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest]
-      : tx.type === 'shield.escrow.move' ? [p.rem_cm, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)]
+      : tx.type === 'shield.escrow.move' || tx.type === 'shield.move.out' ? [p.rem_cm, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)]
       // у блокировки — сдача и только настоящие строки (пустые места доказательства в копию не входят)
       : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)] : ((p.cm as unknown[]) ?? []);
     (this.s.audits ??= {})[id] = { tx: id, type: tx.type, escrow: typeof b?.escrow === 'string' ? b.escrow : null, cms: cms.map(String), sealed: sealed as Record<string, AuditSealed>, at: tx.at, tag: tags as Record<string, AuditTag> };
@@ -862,7 +877,7 @@ export class Machine {
     }
     for (const nf of p.nf) pool.nullifiers[nf] = true;
     const frontier = pool.frontier.map(unhex);
-    const outputs: { index: number; cm: string; note: NoteCipher }[] = [];
+    const outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
     p.cm.forEach((cm, i) => {
       const root = appendLeaf(frontier, pool.size, unhex(cm));
       outputs.push({ index: pool.size, cm, note: b.notes![i] as NoteCipher });
@@ -879,11 +894,11 @@ export class Machine {
     if (new Set(nfs).size !== nfs.length) fail('double_spend', 'одна запись дважды');
     for (const nf of nfs) if (pool.nullifiers[nf]) fail('double_spend', 'запись уже потрачена');
   }
-  private poolAppend(nfs: string[], cms: string[], notes: NoteCipher[]) {
+  private poolAppend(nfs: string[], cms: string[], notes: (NoteCipher | null)[]) {
     const pool = this.s.pool;
     for (const nf of nfs) pool.nullifiers[nf] = true;
     const frontier = pool.frontier.map(unhex);
-    const outputs: { index: number; cm: string; note: NoteCipher }[] = [];
+    const outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
     cms.forEach((cm, i) => {
       const root = appendLeaf(frontier, pool.size, unhex(cm));
       outputs.push({ index: pool.size, cm, note: notes[i]! });
@@ -933,6 +948,7 @@ export class Machine {
       ...(plan.forfeit_from ? { forfeit_from: plan.forfeit_from } : {}) } as EscrowPlan, { roles: keys } as unknown as Offer);
     if (pe.length) fail('bad_request', `план: ${pe.join('; ')}`);
     for (const po of plan.payouts) if (po.move !== undefined && (typeof po.move?.fact !== 'string' || typeof po.move.by !== 'string' || !keys[po.move.by])) fail('bad_request', 'move: { fact, by } — факт роли этой сделки');
+    for (const po of plan.payouts) if (po.move?.hidden !== undefined && (!Number.isSafeInteger(po.move.hidden?.within) || po.move.hidden.within <= 0)) fail('bad_request', 'move.hidden: { within: мс > 0 }');
     // общая сделка (все выплаты — из залогов любого) открывается переносом: право дал факт исходной сделки (ADR 0094)
     const pooled = plan.payouts.every(p => p.pool);
     for (const p of plan.payouts) if (p.pool !== undefined && (p.pool !== true || p.from_deposit || p.from_deposits || p.amount_from)) fail('bad_request', 'pool: true — без залогов и сумм из факта');
@@ -968,29 +984,47 @@ export class Machine {
     if (line!.state !== 'locked' || src!.done[line!.payout]) fail('conflict', 'строка уже не заблокирована');
     const po = src!.plan.payouts[line!.payout]!;
     if (!po.move) fail('forbidden', 'выплата не допускает перенос');
+    if (po.move!.hidden) fail('forbidden', 'перенос этой выплаты — скрытый (shield.move.out)');
     const f = src!.facts.filter(x => x.fact.event === po.move!.fact && x.fact.role === po.move!.by).at(-1);
     if (!f) fail('conflict', `переносить можно после факта ${po.move!.fact}`);
     const moves = (f!.fact.data as { moves?: unknown } | null)?.moves;
     const m = Array.isArray(moves) ? (moves as { escrow?: unknown; terms?: unknown }[]).find(x => x?.escrow === b.escrow) : undefined;
     if (!m || typeof m.terms !== 'string') fail('forbidden', 'сделки назначения нет в факте исходной сделки');
     if (unhex(p.src_escrow) !== escrowField(src!.id) || p.src_index !== line!.payout || p.src_line_cm !== line!.cm) fail('bad_request', 'доказательство о другой строке');
+    const into = this.destOf(tx, b, p, t => t === m!.terms);
+    const openings = b.openings ?? [];
+    if (!Array.isArray(openings) || openings.length > into.used.length || !openings.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'openings: по одному на строку');
+    if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+    // исходная: строка перенесена, остаток — новой строкой той же выплаты
+    line!.state = 'claimed'; line!.at = this.time;
+    src!.lines.push({ payout: line!.payout, funder: line!.funder, cm: p.rem_cm, state: 'locked', src_cm: hex(0n), at: null, mode: null, opening: (b.rem_opening as NoteCipher | null | undefined) ?? null, pay: null });
+    this.changeP(src!, { kind: 'moved', index: b.from!.line as number, to: b.escrow as string, lines: this.linesView(src!, src!.lines.length - 1) });
+    this.intoDest(into, b.escrow as string, b, p, openings);
+    this.evaluateP(src!);
+  }
+
+  /**
+   * Сделка назначения переноса: открыть с планом, названным фактом (termsOk — хеш плана и ключей тот), или залог роли
+   * (без роли — в общую сделку) в открытой. Проверки — до изменения состояния.
+   */
+  private destOf(tx: Tx, b: { escrow?: unknown; plan?: PlanPublic; keys?: Record<string, unknown>; role?: unknown }, p: { escrow: string; line_index: number[] }, termsOk: (terms: string) => boolean) {
     // сделка назначения: открыть с планом, названным фактом, или залог роли в открытой с таким планом
     if (typeof b.escrow !== 'string' || !HASH_ID_RE.test(b.escrow)) fail('bad_request', 'escrow: id сделки назначения');
     if (unhex(p.escrow) !== escrowField(b.escrow as string)) fail('bad_request', 'доказательство о другой сделке назначения');
-    let dst = this.s.pescrows[b.escrow as string];
+    const dst = this.s.pescrows[b.escrow as string];
     const opening = !dst;
     let funder: string, mine: number[] | null = null;
     if (opening) {
       if (this.s.escrows[b.escrow as string]) fail('conflict', 'по этой сделке эскроу уже есть');
       if (!b.keys || typeof b.keys !== 'object' || !Object.values(b.keys).every(isDid)) fail('bad_request', 'keys: { роль: did }');
-      if (hashId({ plan: b.plan, keys: b.keys } as unknown as Json) !== m!.terms) fail('forbidden', 'план и ключи сделки назначения — не те, что назвал факт');
+      if (!termsOk(hashId({ plan: b.plan, keys: b.keys } as unknown as Json))) fail('forbidden', 'план и ключи сделки назначения — не те, что назвал факт');
       const pp = b.plan as PlanPublic;
       mine = this.checkPlan(tx, pp, b.keys as Record<string, Did>, { anyOpener: true });
       // общая сделка: строки — в выплаты из залогов любого, плательщика нет
       if (pp.payouts.every(p => p.pool)) { mine = null; funder = '*'; } else funder = pp.payer;
     } else {
       if (dst!.state !== 'locked') fail('conflict', 'сделка назначения закрыта');
-      if (hashId({ plan: dst!.plan, keys: dst!.keys } as unknown as Json) !== m!.terms) fail('forbidden', 'сделка назначения — не та, что назвал факт');
+      if (!termsOk(hashId({ plan: dst!.plan, keys: dst!.keys } as unknown as Json))) fail('forbidden', 'сделка назначения — не та, что назвал факт');
       // без роли — залог в выплаты из залогов любого (общая сделка): право дал факт исходной сделки
       if (b.role === undefined) funder = '*';
       else { if (typeof b.role !== 'string' || dst!.keys[b.role] !== tx.from) fail('forbidden', 'залог вносит ключ своей роли'); funder = b.role as string; }
@@ -1005,18 +1039,16 @@ export class Machine {
       if (funder !== '*' && !opening && dst!.lines.some(l => l.payout === i && l.funder === funder)) fail('conflict', `выплата ${i} уже обеспечена этой ролью`);
     }
     if (mine && (used.length !== mine.length || !mine.every(i => used.includes(i)))) fail('bad_request', 'плательщик блокирует ровно свои выплаты');
-    const openings = b.openings ?? [];
-    if (!Array.isArray(openings) || openings.length > used.length || !openings.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'openings: по одному на строку');
-    if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
-    // исходная: строка перенесена, остаток — новой строкой той же выплаты
-    line!.state = 'claimed'; line!.at = this.time;
-    src!.lines.push({ payout: line!.payout, funder: line!.funder, cm: p.rem_cm, state: 'locked', src_cm: hex(0n), at: null, mode: null, opening: (b.rem_opening as NoteCipher | null | undefined) ?? null, pay: null });
-    this.changeP(src!, { kind: 'moved', index: b.from!.line as number, to: b.escrow as string, lines: this.linesView(src!, src!.lines.length - 1) });
+    return { opening, funder: funder!, used, plan, dst };
+  }
+  private intoDest(into: ReturnType<Machine['destOf']>, escrow: string, b: { keys?: Record<string, unknown> }, p: { line_cm: string[]; line_index: number[]; total_min: number; cond: string }, openings: unknown[]) {
+    const { opening, funder, plan } = into;
+    let dst = into.dst;
     let n = 0;
     const lines: PLine[] = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: hex(0n), at: null, mode: null, opening: (openings[n++] as NoteCipher | null | undefined) ?? null, pay: null }]);
     const hidden = unhex(p.cond) !== 0n;
     if (opening) {
-      dst = { id: b.escrow as string, plan, keys: b.keys as Record<string, Did>, funded_at: this.time, facts: [], lines, deposits: [], done: {}, state: 'locked', closure: null, ops: 0,
+      dst = { id: escrow, plan, keys: b.keys as Record<string, Did>, funded_at: this.time, facts: [], lines, deposits: [], done: {}, state: 'locked', closure: null, ops: 0,
         ...(hidden ? { lock_cond: p.cond } : {}) };
       this.s.pescrows[dst.id] = dst;
       this.changeP(dst, { kind: 'opened', plan, keys: dst.keys, funded_at: dst.funded_at, lines: this.linesView(dst, 0) });
@@ -1027,7 +1059,6 @@ export class Machine {
       this.changeP(dst!, { kind: 'deposit', role: funder, min: p.total_min, ...(hidden ? { cond: p.cond } : {}), lines: this.linesView(dst!, from) });
     }
     this.evaluateP(dst!);
-    this.evaluateP(src!);
   }
 
   private openP(tx: Tx, id: HashId) {
@@ -1091,9 +1122,60 @@ export class Machine {
       const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, since: e!.funded_at, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
+    const hide = this.hiddenMoves(e!, f!);
     e!.facts.push({ fact: f!, received_at: this.time });
     this.changeP(e!, { kind: 'fact', fact: f, openings: op });
+    if (hide) this.hideLines(e!, hide.payouts, hide.commit, hide.until);
     this.evaluateP(e!);
+  }
+
+  /** Факт скрытого переноса (ADR 0095): какие выплаты он уводит из сделки и куда (commit). Ошибка — до приёма факта. */
+  private hiddenMoves(e: PEscrow, f: Fact): { payouts: number[]; commit: string; until: number } | null {
+    const payouts = e.plan.payouts.map((po, i) => ({ po, i })).filter(x => x.po.move?.hidden && x.po.move.fact === f.event && x.po.move.by === f.role && !e.done[x.i]).map(x => x.i);
+    if (!payouts.length) return null;
+    const moves = (f.data as { moves?: unknown } | null)?.moves;
+    const commit = Array.isArray(moves) && moves.length === 1 ? (moves[0] as { commit?: unknown } | null)?.commit : undefined;
+    if (!isFieldHex(commit)) fail('bad_request', 'скрытый перенос: data.moves = [{ commit }]');
+    return { payouts, commit: commit as string, until: this.time + Math.max(...payouts.map(i => e.plan.payouts[i]!.move!.hidden!.within)) };
+  }
+  /** Строки выплат уходят из сделки: каждая — листом дерева записей (строка, назначение, срок); выплата — «перенесена». */
+  private hideLines(e: PEscrow, payouts: number[], commit: string, until: number) {
+    const lines = e.lines.map((l, index) => ({ l, index })).filter(x => payouts.includes(x.l.payout) && x.l.state === 'locked');
+    const leaves = lines.map(x => hex(moveLeaf(unhex(x.l.cm), unhex(commit), until)));
+    for (const x of lines) { x.l.state = 'claimed'; x.l.at = this.time; }
+    for (const i of payouts) e.done[i] = 'moved';
+    const at = this.s.pool.size;
+    this.poolAppend([], leaves, leaves.map(() => null));
+    this.changeP(e, { kind: 'hidden', commit, until, lines: lines.map((x, k) => ({ index: x.index, cm: x.l.cm, leaf: leaves[k], pool_index: at + k })) });
+  }
+
+  /**
+   * Скрытый перенос (ADR 0095): плательщик тратит лист дерева записей (схема moveout) — не называя ни лист, ни
+   * исходную сделку. До срока — строки в сделку назначения (её условия — те, что в листе), остаток — запись себе;
+   * после срока (back) — всё записью себе.
+   */
+  private moveOutP(tx: Tx, id: HashId) {
+    const b = tx.body as { escrow?: unknown; plan?: PlanPublic; keys?: Record<string, unknown>; role?: unknown; proof?: unknown; inputs?: MoveOutInputs; openings?: unknown[]; rem_note?: unknown };
+    const p = b.inputs as MoveOutInputs;
+    if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.escrow) || !isFieldHex(p.terms) || !Number.isSafeInteger(p.until) || (p.back !== 0 && p.back !== 1)
+      || !Array.isArray(p.line_cm) || p.line_cm.length !== 4 || !p.line_cm.every(isFieldHex) || !Array.isArray(p.line_index) || p.line_index.length !== 4 || !p.line_index.every(x => Number.isSafeInteger(x))
+      || !Number.isSafeInteger(p.total_min) || p.total_min < 0 || !isFieldHex(p.cond) || !isFieldHex(p.rem_cm) || !isNoteCipher(b.rem_note)) fail('bad_request', '{ escrow, proof, inputs, rem_note }');
+    this.poolSpend([p.nf], p.root);
+    if (typeof b.escrow !== 'string' || !HASH_ID_RE.test(b.escrow) || unhex(p.escrow) !== escrowField(b.escrow)) fail('bad_request', 'escrow: id сделки назначения, как в доказательстве');
+    if (p.back === 1) {
+      if (this.time < p.until) fail('conflict', 'забрать себе можно после срока переноса');
+      if (p.line_index.some(x => x !== NO_LINE)) fail('bad_request', 'назад — без строк назначения');
+      if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+      this.poolAppend([p.nf], [p.rem_cm], [b.rem_note as NoteCipher]);
+      return;
+    }
+    if (this.time >= p.until) fail('conflict', 'срок переноса прошёл: забрать себе (back)');
+    const into = this.destOf(tx, b, p, t => escrowField(t) === unhex(p.terms));
+    const openings = b.openings ?? [];
+    if (!Array.isArray(openings) || openings.length > into.used.length || !openings.every(o => o === null || isNoteCipher(o))) fail('bad_request', 'openings: по одному на строку');
+    if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+    this.poolAppend([p.nf], [p.rem_cm], [b.rem_note as NoteCipher]);
+    this.intoDest(into, b.escrow as string, b, p, openings);
   }
 
   private claimP(tx: Tx, id: HashId) {

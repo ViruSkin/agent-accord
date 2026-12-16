@@ -4,6 +4,7 @@ import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, hashId, type KeyPair, type Json } from 'aox-core';
 import { ChainNode, Party, shutdownZk, type PlanPublic } from '../src/index.ts';
+import { moveCommit, hex, randomField } from '../src/zk.ts';
 import { world } from './helpers.ts';
 
 const dir = new URL('../.test-data/move/', import.meta.url).pathname;
@@ -26,6 +27,8 @@ test('перенос строки: только после факта, толь�
   A.bind('s', S); V.bind('s', S);
   const splan: PlanPublic = { payer: 'a', payouts: [{ to: 'v', release: { fact: 'forfeit', by: 'v' }, cancel: { fact: 'back', by: 'v' }, move: { fact: 'filled', by: 'v' } }], refund_all: { fact: 'refund', by: 'v' } };
   expect((await A.lock(S, { plan: splan, keys: { a: A.dealKey('s').did, v: V.dealKey('s').did }, currency: 'THB', lines: [{ cap: 1000, to: V.address }] })).ok).toBe(true);
+  // сторона видит сделку по событию сети — дождаться
+  await new Promise<void>(r => { const ok = () => !!A.deal(S)?.lines[0]?.opening; const off = A.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
 
   // сделка назначения: строка A → B
   const D = hashId({ deal: crypto.randomUUID() }), X = hashId({ deal: crypto.randomUUID() });
@@ -83,4 +86,50 @@ test('общая сделка: строки разных плательщико�
   expect((await O.fact(D, 'o', 'accepted')).ok).toBe(true);
   await C.wallet.waitBalance('THB', 750);
   expect(C.wallet.balance('THB')).toBe(750);
+}, 300_000);
+
+test('скрытый перенос: факт называет назначение хешем, строка уходит в дерево записей; перенос не называет исходную сделку; не перенёс — назад себе после срока', async () => {
+  const issuer = await open(W.issuerA, 'issuer3'), verifier = await open(W.verifier, 'verifier3');
+  await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000, until: Date.now() + 3600_000 });
+  const [A, B, X, V, C, O] = await Promise.all(['ha', 'hb', 'hx', 'hv', 'hc', 'ho'].map(n => open(generateKeyPair(), n))) as [Party, Party, Party, Party, Party, Party];
+  for (const [p, v] of [[A, 300], [B, 450], [X, 200]] as const) { expect((await issuer.wallet.mintTo(p.address, v, 'THB')).ok).toBe(true); await p.wallet.waitBalance('THB', v); }
+  const D = hashId({ deal: crypto.randomUUID() });
+  O.bind('d', D); C.bind('d', D);
+  const dplan: PlanPublic = { payer: 'o', payouts: [{ to: 'c', pool: true, release: { fact: 'accepted', by: 'o' } }], refund_all: { fact: 'failed', by: 'o' } };
+  const dkeys = { o: O.dealKey('d').did, c: C.dealKey('d').did };
+  const terms = hashId({ plan: dplan, keys: dkeys } as unknown as Json), salt = hex(randomField());
+  const commit = hex(moveCommit(D, terms, BigInt(salt)));
+  // X — с коротким сроком: не перенесёт, заберёт себе
+  const splan = (within: number): PlanPublic => ({ payer: 'p', payouts: [{ to: 'v', release: { fact: 'take', by: 'v' }, cancel: { fact: 'back', by: 'v' }, move: { fact: 'award', by: 'v', hidden: { within } } }], refund_all: { fact: 'refund', by: 'v' } });
+  const src = new Map<Party, string>();
+  for (const [P, cap] of [[A, 300], [B, 450], [X, 200]] as const) {
+    const S = hashId({ deal: crypto.randomUUID() });
+    src.set(P, S);
+    P.bind('s', S); V.bind('s', S);
+    expect((await P.lock(S, { plan: splan(P === X ? 20_000 : 600_000), keys: { p: P.dealKey('s').did, v: V.dealKey('s').did }, currency: 'THB', lines: [{ cap, to: V.address }] })).ok).toBe(true);
+    // факт без commit — не принимается; явный перенос скрытой выплаты — нельзя
+    expect((await V.fact(S, 'v', 'award', { moves: [{ escrow: D, terms }] })).error).toContain('commit');
+    expect((await V.fact(S, 'v', 'award', { moves: [{ commit }] })).ok).toBe(true);
+    await new Promise<void>(r => { const ok = () => !!P.deal(S)?.lines[0]?.hidden; const off = P.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+    expect(P.deal(S)!.lines[0]!.state).toBe('claimed');
+    // до срока назад — нельзя
+    if (P === X) expect((await X.moveHidden({ escrow: S, line: 0 }, { escrow: D, terms, salt }, [], { back: true })).error).toContain('после срока');
+  }
+  const to = { escrow: D, terms, salt, plan: dplan, keys: dkeys };
+  for (const [P, cap] of [[A, 300], [B, 450]] as const) {
+    P.bind('d', D);
+    expect((await P.moveHidden({ escrow: src.get(P)!, line: 0 }, to, [{ payout: 0, cap, to: C.address }])).error).toBe(null);
+  }
+  // повторно ту же строку — нельзя (метка траты)
+  expect((await A.moveHidden({ escrow: src.get(A)!, line: 0 }, to, [{ payout: 0, cap: 300, to: C.address }])).error).toContain('потрачена');
+  // в общей сделке две строки; перенос не называет исходную сделку
+  await new Promise<void>(r => { const ok = () => (O.deal(D)?.lines.length ?? 0) === 2; const off = O.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+  for (const S of src.values()) expect(JSON.stringify(O.deal(D))).not.toContain(S);
+  expect((await O.fact(D, 'o', 'accepted')).ok).toBe(true);
+  await C.wallet.waitBalance('THB', 750);
+  expect(C.wallet.balance('THB')).toBe(750);
+  // X не перенёс: после срока — себе
+  await new Promise(r => setTimeout(r, X.deal(src.get(X)!)!.lines[0]!.hidden!.until - Date.now() + 2500));
+  expect((await X.moveHidden({ escrow: src.get(X)!, line: 0 }, to, [], { back: true })).error).toBe(null);
+  await X.wallet.waitBalance('THB', 200);
 }, 300_000);

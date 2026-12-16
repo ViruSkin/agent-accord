@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // модуль поля BN254 (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -112,7 +112,7 @@ export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- доказательства ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout';
 /** Взносов в одном доказательстве суммы группы (схема groupsum). */
 export const GROUP_N = 32;
 /** Открытые значения суммы пачки группы: хеши скрытых условий (ноль — пусто), валюта, порог пачки. */
@@ -130,10 +130,16 @@ export interface LockInputs { root: string; nf: [string, string]; cm_change: str
 /** Перенос строки (схема move): исходная строка, остаток в исходной сделке, строки в сделке назначения. */
 export interface MoveInputs { src_escrow: string; src_index: number; src_line_cm: string; rem_cm: string; escrow: string; line_cm: [string, string, string, string];
   line_index: [number, number, number, number]; total_min: number; cond: string }
+/**
+ * Скрытый перенос (схема moveout, ADR 0095): корень дерева, метка траты листа, сделка назначения и хеш её условий,
+ * срок, back (0 — в сделку, 1 — назад себе), строки назначения, остаток — запись себе.
+ */
+export interface MoveOutInputs { root: string; nf: string; escrow: string; terms: string; until: number; back: 0 | 1; line_cm: [string, string, string, string];
+  line_index: [number, number, number, number]; total_min: number; cond: string; rem_cm: string }
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // с нулевым разглашением
@@ -163,6 +169,13 @@ export async function proveGroupSum(items: { min: number; salt: string }[], curr
   return { proof, inputs };
 }
 export const movePublic = (p: MoveInputs): string[] => [p.src_escrow, hex(BigInt(p.src_index)), p.src_line_cm, p.rem_cm, p.escrow, ...p.line_cm, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond];
+export const moveOutPublic = (p: MoveOutInputs): string[] => [p.root, p.nf, p.escrow, p.terms, hex(BigInt(p.until)), hex(BigInt(p.back)), ...p.line_cm, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond, p.rem_cm];
+/** Назначение скрытого переноса, как его называет факт: сделка назначения, хеш её условий (hashId → поле), соль. */
+export const moveCommit = (escrow: string, terms: string, salt: bigint) => hash([escrowField(escrow), escrowField(terms), salt], TAG.MCOMMIT);
+/** Лист скрытого переноса в дереве записей: строка, назначение (commit), срок. */
+export const moveLeaf = (lineCm: bigint, commit: bigint, until: number) => hash([lineCm, commit, BigInt(until)], TAG.MLEAF);
+/** Метка траты листа скрытого переноса: от секрета плательщика и строки — у всех листов одной строки одна. */
+export const moveNullifier = (sk: bigint, lineCm: bigint) => hash([sk, lineCm], TAG.MNF);
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 
 /**
