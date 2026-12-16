@@ -2,7 +2,7 @@
 // заявка — сделка с площадкой и арбитром: в условиях только отпечаток, задаток — по пределу заявки. Раскрытие — разовым
 // триггером в момент закрытия. По «filled» агент сам проверяет итог (подпись, пересчёт цены, своя заявка) и
 // рассчитывается с контрагентом напрямую: покупатель блокирует деньги, продавец вносит бумаги со скрытым условием.
-import { verifyCredentialBundle, verifyCallResult, orderCommit, commonArbiters, toB64u, type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult } from 'aox-core';
+import { verifyCredentialBundle, verifyCallResult, orderCommit, commonArbiters, arbiterQuoteFee, openDispute, sendEvidence, HttpChannel, toB64u, type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, VENUE_CLAIM, SETTLE_PAYOUT, orderPlan, depositNeeded, settleId, settleSalt, settleCommit, settlePlan, samePlan, type PeriodTerms, type FilledData, type Leg } from './profile.ts';
@@ -10,7 +10,7 @@ import { PROFILE, VENUE_CLAIM, SETTLE_PAYOUT, orderPlan, depositNeeded, settleId
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface CheckedPeriod { venue: Did; url: string; quote: Quote; terms: PeriodTerms }
 /** Исход заявки: не исполнена; исполнена и рассчитана (сколько бумаг и по какой цене); итог не сошёлся — к арбитру. */
-export type OrderOutcome = { result: 'unfilled'; price: number | null } | { result: 'filled'; qty: number; price: number; settled: boolean }
+export type OrderOutcome = { result: 'unfilled'; price: number | null } | { result: 'filled'; qty: number; price: number; settled: boolean; disputed?: true }
   | { result: 'disputed'; errors: string[] } | { result: 'unrevealed' };
 
 /** Котировка периода по бумаге: площадка с лицензией, период открыт, бумага та. */
@@ -53,7 +53,15 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
   const id = res.id;
   party.bind(ref, id);
 
-  let legs: Leg[] = [], result: CallResult | null = null;
+  let legs: Leg[] = [], result: CallResult | null = null, disputed = false;
+  const guard = async () => {
+    const d = party.deal(id);
+    if (!d || d.closed || d.facts.some(x => x.event === 'settled' && x.role === 'venue')) return;
+    if (!legs.every(l => { const s = party.deal(l.settle); return !!s?.closed && !(s.closure as { refunded?: boolean } | null)?.refunded; })) return;
+    const certs = await Promise.all(legs.map(l => party.closureCert(l.settle)));
+    disputed = true;
+    await disputeOrder(agent, id, 'рассчитался по всем исполнениям, а площадка не отметила «settled»', { legs, certs } as unknown as Json);
+  };
   const done = new Promise<OrderOutcome>(resolve => {
     const off = agent.onDeals((e: DealEvent) => {
       // сделка заявки
@@ -70,14 +78,19 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
           const errs = legErrors(t.market, v.result, id, f.data?.legs ?? [], v.mine?.fills ?? []);
           if (errs.length) { off(); resolve({ result: 'disputed', errors: errs }); return; }
           legs = f.data!.legs!;
-          if (o.settle !== false) void settleLegs(agent, sref, t, v.result, legs).catch(err => console.error(`расчёт ${id}: ${(err as Error).message}`));
+          if (o.settle !== false) {
+            void settleLegs(agent, sref, t, v.result, legs).catch(err => console.error(`расчёт ${id}: ${(err as Error).message}`));
+            // разовый триггер до срока задатка: рассчитались, а площадка не отметила — спор, пока задаток не ушёл
+            const P = (party.deal(id)?.funded_at ?? Date.now()) + reveal_ms + 3 * t.settle_ms;
+            setTimeout(() => void guard().catch(err => console.error(`спор ${id}: ${(err as Error).message}`)), Math.max(0, P - t.settle_ms / 2 - Date.now()));
+          }
         }
         if (e.kind === 'closed') {
           off();
           const settled = (party.deal(id)?.facts ?? []).some(x => x.event === 'settled' && x.role === 'venue');
           if (!result) resolve({ result: 'unrevealed' });
           else if (!legs.length) resolve({ result: 'unfilled', price: result.price });
-          else resolve({ result: 'filled', qty: legs.reduce((s, l) => s + l.qty, 0), price: result.price!, settled });
+          else resolve({ result: 'filled', qty: legs.reduce((s, l) => s + l.qty, 0), price: result.price!, settled, ...(disputed ? { disputed: true as const } : {}) });
         }
         return;
       }
@@ -132,4 +145,23 @@ async function sellerDeposit(agent: Agent, t: PeriodTerms, r: CallResult, l: Leg
   if ((d.lines ?? []).some(x => x?.payout === SETTLE_PAYOUT.buyer)) return;           // уже внесли (повтор события)
   const res = await party.deposit(l.settle, 'seller', t.asset, [{ payout: SETTLE_PAYOUT.buyer, cap: l.qty, to: l.counter.pay_to }], { min: l.qty, salt });
   if (!res.ok) throw new Error(`бумаги не внесены: ${res.error}`);
+}
+
+/**
+ * Спор по заявке: факт «disputed» останавливает выплату задатка; вносим гарантию платы арбитру (платит проигравший) и
+ * подаём заявление. evidence — например, исполнения и справки сети о закрытии сделок расчёта.
+ */
+export async function disputeOrder(agent: Agent, id: HashId, reason: string, evidence: Json = null) {
+  const a = agent.deals.agreement(id);
+  const arb = a?.offer.roles.arbiter;
+  if (!a || a.offer.profile !== PROFILE || !arb) throw new Error('нет такой заявки');
+  const t = a.offer.terms as unknown as { arbiter_url: string; payment: { pay_to: Record<string, Json> } };
+  const fee = arbiterQuoteFee(a.offer.quotes.find(q => q.issuer === arb)!);
+  const f = await agent.deals.fact(id, 'disputed', { reason }, 'investor') as { ok: boolean; error?: string | null };
+  if (!f.ok) throw new Error(f.error ?? 'сеть не приняла спор');
+  const d = await agent.deals.deposit(id, [{ payout: 1, cap: fee, to: t.payment.pay_to.arbiter as never }], 'investor') as { ok: boolean; error?: string | null };
+  if (!d.ok) throw new Error(`плата арбитру не внесена: ${d.error}`);
+  const ch = new HttpChannel(t.arbiter_url);
+  const c = await openDispute(ch, agent.keys, arb, id, reason);
+  return evidence === null ? c : sendEvidence(ch, agent.keys, arb, id, 'доказательства', evidence);
 }

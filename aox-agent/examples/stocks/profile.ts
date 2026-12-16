@@ -3,7 +3,7 @@
 // задаток — гарантия расчёта. После итога каждое исполнение рассчитывается своей сделкой «бумаги против денег»: покупатель
 // блокирует деньги продавцу, продавец вносит бумаги залогом со скрытым условием (ADR 0087); обе выплаты — разом.
 // Одинаков у обеих сторон: копии в aox-node/examples/stocks и aox-agent/examples/stocks.
-import { canonicalBytes, toB64u, hashId, type Did, type Json, type Cond, type Fill, type CallResult } from 'aox-core';
+import { canonicalBytes, toB64u, hashId, verifyClosureCert, type Did, type Json, type Cond, type Fill, type CallResult, type TrustedChain } from 'aox-core';
 import { condCommitment, assetField, bindField, hex, type PlanPublic, type ShieldedAddress } from '../../../aox-chain/src/index.ts';
 
 export const PROFILE = 'stocks/v0';
@@ -81,3 +81,19 @@ export interface Leg { settle: string; side: 'buy' | 'sell'; qty: number; counte
 export interface FilledData { result: CallResult; legs: Leg[] }
 
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
+
+/**
+ * Для арбитра: исполнил ли инвестор свои исполнения — по справкам сети о закрытии сделок расчёта (подписаны
+ * валидаторами). Пусто — всё исполнено; иначе — чего не хватает.
+ */
+export function settleFindings(o: { legs: Leg[]; certs: unknown[]; trusted: TrustedChain[] }): string[] {
+  const out: string[] = [];
+  for (const l of o.legs) {
+    const v = o.certs.map(c => verifyClosureCert(c, o.trusted)).find(x => x.ok && x.closure.agreement === l.settle);
+    if (!v || !v.ok) { out.push(`по расчёту ${l.settle} нет справки сети о закрытии`); continue; }
+    const c = v.closure;
+    if (c.keys[l.side === 'buy' ? 'buyer' : 'seller'] !== l.me.key || c.keys[l.side === 'buy' ? 'seller' : 'buyer'] !== l.counter.key) out.push(`расчёт ${l.settle}: ключи сторон — не из отметки площадки`);
+    else if (c.refunded) out.push(`расчёт ${l.settle} закрыт возвратом`);
+  }
+  return out;
+}
