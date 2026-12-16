@@ -2,7 +2,7 @@
 // группа сети в котировке; взнос — своя сделка со скрытым условием «не меньше суммы взноса в валюте сбора». Итог
 // приходит из сети: набралось — деньги организатору; нет — всё назад само. До решения можно передумать.
 // Подряд после сбора: когда набралось и организатор назвал исполнителя (award), агент сам сверяет его паспорт и
-// договор (план и ключи — по профилю) и переносит взнос прямо в договор (ADR 0094); организатору деньги не приходят.
+// общий договор сбора (план и ключи — по профилю) и переносит взнос туда (ADR 0094); организатору деньги не приходят.
 import { verifyCredentialBundle, type Did, type Json, type Quote, type HashId } from 'aox-core';
 import { hex, randomField, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
@@ -55,8 +55,7 @@ export async function pledge(agent: Agent, c: CheckedCampaign, o: { amount: numb
       else if (e.kind === 'closed' && (e.change.closure as { refunded?: boolean } | null)?.refunded) { off(); resolve({ result: 'refunded', reason: cancelled ? 'отказ до решения' : 'возврат' }); }
     }, { replay: true });
   });
-  const keys = { backer: agent.dealKey(ref), organizer: c.terms.deal_key };
-  const contract = cp.award ? follow(agent, { id, ref, amount: o.amount, award: cp.award, keys, organizer: c.organizer }) : null;
+  const contract = cp.award ? follow(agent, { id, ref, amount: o.amount, award: cp.award, group: c.terms.group }) : null;
   const f = await agent.deals.fund(id, [{ cap: o.amount, to: c.terms.pay_to }], { min: o.amount, salt });
   if (!f.ok) throw new Error(`взнос не заблокирован: ${f.error}`);
   return { id, withdraw_until: cp.withdraw_until, outcome, contract };
@@ -67,7 +66,7 @@ export async function pledge(agent: Agent, c: CheckedCampaign, o: { amount: numb
  * договор (id, план и ключи — по профилю, хеш — как в award); переносим взнос целиком в договор. Не сходится — не
  * переносим: к сроку award.until взнос вернётся сам.
  */
-function follow(agent: Agent, o: { id: HashId; ref: string; amount: number; award: { until: number; finish_by: number }; keys: Record<string, Did>; organizer: Did }): Promise<ContractOutcome> {
+function follow(agent: Agent, o: { id: HashId; ref: string; amount: number; award: { until: number; finish_by: number }; group: string }): Promise<ContractOutcome> {
   const party = agent.party!;
   return new Promise<ContractOutcome>(resolve => {
     let reached = false, award: AwardData | null = null, busy = false;
@@ -85,7 +84,7 @@ function follow(agent: Agent, o: { id: HashId; ref: string; amount: number; awar
         const x = award!.executor, dest = award!.moves[0]!.escrow;
         party.bind(o.ref, dest);
         const line = (party.deal(o.id)?.lines ?? []).findIndex(l => l?.payout === 0 && l.state === 'locked' && !!l.opening);
-        const r = line < 0 ? { ok: false, error: 'нет строки взноса' } : await party.move({ escrow: o.id, line }, { escrow: dest, plan: contractPlan(o.award.finish_by), keys: contractKeys(o.keys, x.key) },
+        const r = line < 0 ? { ok: false, error: 'нет строки взноса' } : await party.move({ escrow: o.id, line }, { escrow: dest, plan: contractPlan(o.award.finish_by), keys: contractKeys(award!.organizer_key, x.key) },
           [{ payout: 0, cap: o.amount, to: x.pay_to }]);
         off();
         resolve(r.ok ? { result: 'moved', contract: dest, executor: x.did } : { result: 'rejected', errors: [`перенос: ${r.error}`] });
@@ -95,7 +94,7 @@ function follow(agent: Agent, o: { id: HashId; ref: string; amount: number; awar
 }
 
 /** Award по профилю: паспорт исполнителя (организация), один договор — наш, хеш плана и ключей — как у нас, срок не прошёл. */
-async function awardErrors(agent: Agent, o: { id: HashId; award: { until: number; finish_by: number }; keys: Record<string, Did> }, a: AwardData): Promise<string[]> {
+async function awardErrors(agent: Agent, o: { id: HashId; award: { until: number; finish_by: number }; group: string }, a: AwardData): Promise<string[]> {
   const errs: string[] = [];
   if (Date.now() >= o.award.until) errs.push('срок выбора исполнителя прошёл');
   const x = a?.executor;
@@ -105,8 +104,8 @@ async function awardErrors(agent: Agent, o: { id: HashId; award: { until: number
   else if (typeof v.claims.legal_name !== 'string') errs.push('исполнитель — не организация');
   if (x.pay_to.did !== x.did) errs.push('адрес выплаты — не исполнителя');
   const m = a.moves;
-  if (!Array.isArray(m) || m.length !== 1 || m[0]!.escrow !== contractId(o.id)) errs.push('договор в award — не наш');
-  else if (m[0]!.terms !== contractTerms(o.award.finish_by, contractKeys(o.keys, x.key))) errs.push('план или ключи договора — не по профилю');
+  if (!Array.isArray(m) || m.length !== 1 || m[0]!.escrow !== contractId(o.group)) errs.push('договор в award — не общий договор этого сбора');
+  else if (!a.organizer_key || m[0]!.terms !== contractTerms(o.award.finish_by, contractKeys(a.organizer_key, x.key))) errs.push('план или ключи договора — не по профилю');
   return errs;
 }
 
