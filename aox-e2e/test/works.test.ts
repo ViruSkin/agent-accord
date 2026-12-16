@@ -9,7 +9,7 @@ import { utf8, proximityPair, type HashId } from '../../aox-core/src/index.ts';
 import type { Party, DealEvent } from '../../aox-chain/src/index.ts';
 import type { Agent, Hit, QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { Contractor, Estimate } from '../../aox-node/examples/works/contractor-service.ts';
-import { quoteWorks, orderWorks, continueWorks, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite, payWorksRest } from '../../aox-agent/examples/works/order.ts';
+import { quoteWorks, orderWorks, continueWorks, payWorksRest as payRest, acceptStage, stopWorks, disputeWorks, reported, claimDefect, acceptFix, acceptOnSite, payWorksRest } from '../../aox-agent/examples/works/order.ts';
 import { worksPlan } from '../../aox-node/examples/works/profile.ts';
 import { startWorksWorld, CUR, type WorksWorld } from '../src/works-world.ts';
 import { createMessageServer, type BidOutcome } from '../../aox-core/src/index.ts';
@@ -17,7 +17,7 @@ import { openTender, tenderBehavior, tenderWinner, settleTender } from '../../ao
 
 const timing = { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
-let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor, build: Contractor, lab: Contractor;
+let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor, build: Contractor, lab: Contractor, labPro: Contractor;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
@@ -74,6 +74,9 @@ beforeAll(async () => {
     { trade: 'electric', title: 'Электрика недорого', price_from: rub(500_00), location: { lat_e6: 7_891_000, lon_e6: 98_301_000 }, radius_m: 5_000, remote: false }] });
   pixel = await w.addContractor('Pixel Studio', { kind: 'company', estimate: design, services: [
     { trade: 'design', title: 'Логотипы и фирменный стиль', price_from: rub(10_000_00), remote: true }] });
+  // длинная работа с гарантией (удержание 10 %, в продолжении) и предварительным договором (задаток 20 % первого этапа)
+  labPro = await w.addContractor('Code Lab Pro', { kind: 'company', estimate: webapp, warranty: { days: 2, fix_days: 1, bp: 1_000 }, earnest: { bp: 2_000, due_days: 2, counter_days: 1 }, funds: 2_000_000,
+    services: [{ trade: 'code', title: 'Веб-приложения с гарантией', price_from: rub(10_000_00), remote: true }] });
   lab = await w.addContractor('Code Lab', { kind: 'company', estimate: webapp, services: [{ trade: 'code', title: 'Веб-приложения', price_from: rub(10_000_00), remote: true }] });
   // маляр с гарантией: 2 «дня», на исправление — 1, удержание 10% с последнего этапа
   paint = await w.addContractor('Kittisak Painting', { kind: 'private', estimate: painting, warranty: { days: 2, fix_days: 1, bp: 1_000 }, services: [
@@ -416,5 +419,31 @@ describe('длинная работа: больше четырёх этапов 
     for (const k of [0, 1]) { await doStage(lab, next, k); await acceptStage(me, next, k); }
     await Promise.all([closed(lab.node.party!, id), closed(lab.node.party!, next)]);
     await balanceIs(lab.node.party!, l0 + 15_000_00);
+  }, 300_000);
+
+  test('с задатком и гарантией: задаток — в первой сделке, удержание едет в продолжение со строкой и выплачивается после срока гарантии', async () => {
+    const coders: QueryTemplate = { schema: 'works', type: 'works.service', filters: [{ path: 'trade', op: 'eq', value: 'code' }, { path: 'remote', op: 'eq', value: true }] };
+    const l0 = bal(labPro.node.party!);
+    const q = await quoteWorks(me, await find(coders, labPro), { trade: 'code', job: 'Интернет-магазин с гарантией', arbiters: w.arbiters, preliminary: true });
+    expect([q.terms.stages.length, q.terms.next?.length]).toEqual([3, 2]);
+    expect(q.price.retention?.amount).toBe(1_500_00);
+    expect(q.terms.earnest?.amount).toBe(200_00);
+    const counter = when(me.party!, e => e.kind === 'deposit' && e.change.role === 'contractor');
+    const id = await orderWorks(me, q, { chain: w.chain });
+    await counter;
+    await payRest(me, id);
+    await labPro.whenFunded(id);
+    const mine = (deal: string) => (me.party!.deal(deal)?.lines ?? []).filter(l => l?.funder === 'client' && l.opening).map(l => l.opening!.cap);
+    // задаток, остаток первого этапа, два этапа и строка продолжения: этапы 4 и 5 с удержанием (4 000 + 5 000 − 1 500 + 1 500)
+    expect(mine(id).sort((a, b) => a - b)).toEqual([200_00, 800_00, 2_000_00, 3_000_00, 9_000_00]);
+    for (const k of [0, 1, 2]) { await doStage(labPro, id, k); await acceptStage(me, id, k); }
+    const next = await continueWorks(me, id, { arbiters: w.arbiters, chain: w.chain });
+    await labPro.whenFunded(next);
+    // в продолжении — этапы и удержание на гарантию
+    expect(mine(next)).toEqual([4_000_00, 3_500_00, 1_500_00]);
+    for (const k of [0, 1]) { await doStage(labPro, next, k); await acceptStage(me, next, k); }
+    // претензий нет — после срока гарантии удержание исполнителю, сделки закрыты
+    await Promise.all([closed(labPro.node.party!, id), closed(labPro.node.party!, next)]);
+    await balanceIs(labPro.node.party!, l0 + 15_000_00);
   }, 300_000);
 });
