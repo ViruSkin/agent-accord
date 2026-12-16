@@ -157,6 +157,20 @@ export class Guide {
     const cosign = await this.node.meet(id, link, { with: 'tourist', role: 'guide' });
     return this.node.fact(id, 'checked_in', { cosign: cosign as unknown as Json });
   }
+  /**
+   * Не взять туриста на месте: нет своего снаряжения из списка (то, что он подтвердил, что возьмёт). Для денег — как
+   * неявка, но сразу: неустойка гиду, остальное назад. Только после набора группы и до встречи.
+   */
+  async turnAway(id: HashId, missing: string[]) {
+    const d = this.node.deals().deal(id);
+    const q = d?.agreement.offer.quotes.find(x => x.issuer === this.did);
+    if (!d || !q) throw new Error('нет такой сделки');
+    const qt = q.terms as unknown as TourQuoteTerms;
+    if (this.trips.get(qt.trip.code)?.outcome !== 'reached') throw new Error('группа ещё не набралась');
+    const own = ((d.agreement.offer.terms as Record<string, Json>).gear_ack ?? []) as string[];
+    if (!missing.length || missing.some(m => !own.includes(m))) throw new Error('не взять можно только за своё снаряжение из списка');
+    return this.node.fact(id, 'turned_away', { missing: missing as Json[] }, 'guide');
+  }
   /** Отменить тур: по каждой сделке — «отменено», всем, кто ещё не встретился с гидом, всё назад. */
   async cancelTrip(code: string) {
     const ids = this.dealsOf(code);

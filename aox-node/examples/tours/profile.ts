@@ -25,19 +25,21 @@ export interface RentItem { item: string; price: number; stock: number }
  * Неустойка (no_show) — вторая строка: гиду, если группа набралась и турист пришёл или тур кончился; первая строка
  * (цена без неустойки) к концу тура без встречи отменяется — назад туристу. Без неустойки к концу тура без встречи
  * назад всё. Поздний отказ туриста (после решения, до встречи) — как неявка, но сразу: неустойка гиду, остальное назад;
- * без неустойки — назад всё. Строки: [price − no_show, no_show].
+ * без неустойки — назад всё. Гид не взял туриста на месте (turned_away: нет своего снаряжения из списка) — так же, только
+ * если группа набралась и встречи не было. Строки: [price − no_show, no_show].
  */
 export function tourPlan(p: { group: string; end_at: number; no_show: boolean }): PlanPublic {
   const reached: Cond = { group: { id: p.group, outcome: 'reached' } }, failed: Cond = { group: { id: p.group, outcome: 'failed' } };
   const met: Cond = { cosigned: { fact: 'checked_in', by: 'guide', with: 'tourist', near: true } };
   const end: Cond = { time: { at: p.end_at } }, quit: Cond = { fact: 'cancel', by: 'tourist' };
+  const off: Cond = { any: [quit, { all: [{ fact: 'turned_away', by: 'guide' }, reached] }] };
   const early: Cond[] = [failed,
     { all: [{ fact: 'cancelled', by: 'guide' }, { not: met }] },
     { all: [quit, { not: reached }, { not: failed }] }];
-  if (!p.no_show) return { payer: 'tourist', payouts: [{ to: 'guide', release: { all: [reached, met] } }], refund_all: { any: [...early, { all: [{ any: [end, quit] }, { not: met }] }] } };
+  if (!p.no_show) return { payer: 'tourist', payouts: [{ to: 'guide', release: { all: [reached, met] } }], refund_all: { any: [...early, { all: [{ any: [end, off] }, { not: met }] }] } };
   return { payer: 'tourist',
-    payouts: [{ to: 'guide', release: { all: [reached, met] }, cancel: { all: [{ any: [end, quit] }, { not: met }] } },
-      { to: 'guide', release: { all: [reached, { any: [met, end, quit] }] } }],
+    payouts: [{ to: 'guide', release: { all: [reached, met] }, cancel: { all: [{ any: [end, off] }, { not: met }] } },
+      { to: 'guide', release: { all: [reached, { any: [met, end, off] }] } }],
     refund_all: { any: early } };
 }
 /** Сумма проката выбранных вещей; null — вещи нет в прокате или она выбрана дважды. */
