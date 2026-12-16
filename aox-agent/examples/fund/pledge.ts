@@ -76,7 +76,8 @@ function follow(agent: Agent, o: { id: HashId; ref: string; amount: number; awar
       const f = e.change.fact as { event?: string; role?: string; data?: unknown } | undefined;
       if (e.kind === 'group' && e.change.outcome === 'reached') reached = true;
       if (e.kind === 'fact' && f?.event === 'award' && f.role === 'organizer') award = f.data as AwardData;
-      if (e.kind === 'closed') { off(); if (!busy) resolve({ result: 'refunded' }); return; }
+      // закрылась возвратом (в том числе пока нас не было); закрытие после ухода строки в дерево — не возврат: её ведёт сторона
+      if (e.kind === 'closed') { if (busy) return; off(); return resolve((e.change.closure as { refunded?: boolean } | null)?.refunded ? { result: 'refunded' } : { result: 'rejected', errors: ['сделка закрыта без переноса'] }); }
       // по award сеть увела строку взноса в дерево записей: перенести в договор или, если award не по профилю, забрать себе
       if (e.kind !== 'hidden' || !e.line?.hidden || busy) return;
       busy = true;
