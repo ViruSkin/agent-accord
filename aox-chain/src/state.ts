@@ -207,6 +207,8 @@ export interface State {
   holdings?: Record<string, { holder: Did; hops: number; max: number; issuer: Did; at: number }>;
   /** Отзывы документов (ADR 0039): метка статуса → кто отозвал → когда. Действует отзыв подписавшего документ — это проверяет тот, у кого документ. */
   doc_revoked?: Record<string, Record<string, number>>;
+  /** Скрытый перенос (ADR 0095): строка → номер её листа в дереве записей, срок, назначение (commit). */
+  hidden_lines?: Record<string, { commit: string; until: number; pool_index: number }>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
     /** Сколько денег в закрытых кошельках по валютам: вход и выход открыты, поэтому сумма известна (как «турникет»). */
     supply: Record<string, number> };
@@ -1143,6 +1145,9 @@ export class Machine {
     const lines = e.lines.map((l, index) => ({ l, index })).filter(x => payouts.includes(x.l.payout) && x.l.state === 'locked');
     const leaves = lines.map(x => hex(moveLeaf(unhex(x.l.cm), unhex(commit), until)));
     for (const x of lines) { x.l.state = 'claimed'; x.l.at = this.time; }
+    // строка → лист, срок, назначение: плательщик, пропустивший событие (был выключен), найдёт свой лист по строке
+    const at0 = this.s.pool.size;
+    lines.forEach((x, k) => { (this.s.hidden_lines ??= {})[x.l.cm] = { commit, until, pool_index: at0 + k }; });
     for (const i of payouts) e.done[i] = 'moved';
     const at = this.s.pool.size;
     this.poolAppend([], leaves, leaves.map(() => null));

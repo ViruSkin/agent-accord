@@ -91,7 +91,8 @@ test('общая сделка: строки разных плательщико�
 test('скрытый перенос: факт называет назначение хешем, строка уходит в дерево записей; перенос не называет исходную сделку; не перенёс — назад себе после срока', async () => {
   const issuer = await open(W.issuerA, 'issuer3'), verifier = await open(W.verifier, 'verifier3');
   await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000, until: Date.now() + 3600_000 });
-  const [A, B, X, V, C, O] = await Promise.all(['ha', 'hb', 'hx', 'hv', 'hc', 'ho'].map(n => open(generateKeyPair(), n))) as [Party, Party, Party, Party, Party, Party];
+  const kx = generateKeyPair();
+  const [A, B, X, V, C, O] = await Promise.all(['ha', 'hb', 'hx', 'hv', 'hc', 'ho'].map(n => open(n === 'hx' ? kx : generateKeyPair(), n))) as [Party, Party, Party, Party, Party, Party];
   for (const [p, v] of [[A, 300], [B, 450], [X, 200]] as const) { expect((await issuer.wallet.mintTo(p.address, v, 'THB')).ok).toBe(true); await p.wallet.waitBalance('THB', v); }
   const D = hashId({ deal: crypto.randomUUID() });
   O.bind('d', D); C.bind('d', D);
@@ -128,8 +129,11 @@ test('скрытый перенос: факт называет назначен�
   expect((await O.fact(D, 'o', 'accepted')).ok).toBe(true);
   await C.wallet.waitBalance('THB', 750);
   expect(C.wallet.balance('THB')).toBe(750);
-  // X не перенёс: после срока — себе
-  await new Promise(r => setTimeout(r, X.deal(src.get(X)!)!.lines[0]!.hidden!.until - Date.now() + 2500));
-  expect((await X.moveHidden({ escrow: src.get(X)!, line: 0 }, null, [], { back: true })).error).toBe(null);
-  await X.wallet.waitBalance('THB', 200);
+  // X не перенёс и выключен до срока: после запуска сторона сама находит строку и в срок забирает взнос себе
+  const until = X.deal(src.get(X)!)!.lines[0]!.hidden!.until;
+  X.close();
+  await new Promise(r => setTimeout(r, Math.max(0, until - Date.now()) + 1000));
+  const X2 = await Party.open({ dir: dir + 'hx', keys: kx, url: node.url, chain: W.g.chain });
+  parties.push(X2);
+  await X2.wallet.waitBalance('THB', 200);
 }, 300_000);

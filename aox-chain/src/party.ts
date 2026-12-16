@@ -26,7 +26,11 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   /** Условия оплаты из соглашения (канонический { plan, keys }): по ним сверяется открытие сделки в сети. */
   expect?: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }>;
   /** Билеты скрытого отзыва: сделка → секрет и о ком (spec 07 §Скрытый отзыв). */
-  tickets?: Record<string, { secret: string; subject: Did; role: string }> }
+  tickets?: Record<string, { secret: string; subject: Did; role: string }>;
+  /** Наши строки, уведённые скрытым переносом и ещё не перенесённые: к сроку — назад себе (переживает перезапуск). */
+  hidden?: Record<string, { escrow: string; opening: LineOpening; pool_index: number; until: number; commit: string }>;
+  /** Строки, чей лист уже потрачен (перенесён или возвращён). */
+  hidden_done?: Record<string, true> }
 
 export class Party {
   private saved: Saved = { keys: {}, bind: {}, openings: {}, amounts: {} };
@@ -63,6 +67,7 @@ export class Party {
       s.lines.forEach((l, index) => { if (l.state !== 'locked') p.enqueue(s.id, { kind: l.state, index, cm: l.cm, src_cm: l.src_cm }); });
     }
     await p.queue;
+    await p.recoverHidden();
     return p;
   }
 
@@ -183,8 +188,56 @@ export class Party {
     const signer = o.back || !to ? generateKeyPair() : this.keyFor(to.escrow);
     const r = await this.wallet.moveHidden(signer, { opening: l.opening, leaf: { index: l.hidden.pool_index, until: l.hidden.until, commit: l.hidden.commit }, to, lines, ...(o.cond ? { cond: o.cond } : {}), ...(o.back ? { back: true } : {}) });
     if (r.ok && to && r.openings.length) this.keepOpenings(to.escrow, r.openings);
+    if (r.ok || /потрачена/.test(r.error ?? '')) this.hiddenDone(l.opening.cm);
     return r;
   }
+  // ---------- скрытый перенос: возврат к сроку (ADR 0095) ----------
+  private backTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Наша строка ушла в дерево: запомнить и поставить разовый триггер на срок — не перенесли, значит назад себе. */
+  private keepHidden(escrow: string, op: LineOpening, h: { pool_index: number; until: number; commit: string }) {
+    if (op.payer.owner !== this.wallet.address.owner || this.saved.hidden_done?.[op.cm]) return;
+    (this.saved.hidden ??= {})[op.cm] = { escrow, opening: op, ...h };
+    this.persist();
+    this.armBack(op.cm);
+  }
+  private armBack(cm: string, delay?: number) {
+    const h = this.saved.hidden?.[cm];
+    if (!h || this.closed) return;
+    clearTimeout(this.backTimers.get(cm));
+    this.backTimers.set(cm, setTimeout(() => void this.takeBack(cm), delay ?? Math.max(0, h.until - Date.now()) + 1500));
+  }
+  private hiddenDone(cm: string) {
+    clearTimeout(this.backTimers.get(cm)); this.backTimers.delete(cm);
+    delete this.saved.hidden?.[cm]; (this.saved.hidden_done ??= {})[cm] = true; this.persist();
+  }
+  private backTries = new Map<string, number>();
+  private async takeBack(cm: string) {
+    const h = this.saved.hidden?.[cm];
+    if (!h) return;
+    const r = await this.wallet.moveHidden(generateKeyPair(), { opening: h.opening, leaf: { index: h.pool_index, until: h.until, commit: h.commit }, to: null, lines: [], back: true })
+      .catch(e => ({ ok: false, error: (e as Error).message }));
+    if (r.ok || /потрачена/.test(r.error ?? '')) { this.hiddenDone(cm); if (r.ok) this.emit({ escrow: h.escrow, kind: 'taken_back', change: { cm } }); return; }
+    // часы сети чуть позади наших: срок ещё не наступил по её времени — ещё раз, немного позже (не больше пяти раз)
+    const n = (this.backTries.get(cm) ?? 0) + 1;
+    this.backTries.set(cm, n);
+    if (n < 5 && /после срока/.test(r.error ?? '')) this.armBack(cm, 2000 * n);
+  }
+  /**
+   * После запуска: строки, уведённые, пока нас не было (сделка уже закрыта — события не будет), находим по хешам своих
+   * строк одним запросом к сети; уже известные — снова ставим на срок.
+   */
+  private async recoverHidden() {
+    const mine = Object.entries(this.saved.openings).flatMap(([escrow, ops]) => ops.filter(o => o.payer.owner === this.wallet.address.owner && !this.saved.hidden?.[o.cm] && !this.saved.hidden_done?.[o.cm]).map(o => ({ escrow, o })));
+    for (let i = 0; i < mine.length; i += 100) {
+      const part = mine.slice(i, i + 100);
+      const u = new URL('/hidden', this.client.url); u.searchParams.set('cm', part.map(x => x.o.cm).join(','));
+      const got = await fetch(u).then(r => r.json() as Promise<Record<string, { commit: string; until: number; pool_index: number } | null>>).catch(() => ({} as Record<string, null>));
+      for (const x of part) { const h = got[x.o.cm]; if (h) (this.saved.hidden ??= {})[x.o.cm] = { escrow: x.escrow, opening: x.o, ...h }; }
+    }
+    this.persist();
+    for (const cm of Object.keys(this.saved.hidden ?? {})) this.armBack(cm);
+  }
+
   private keepOpenings(escrow: string, ops: LineOpening[]) {
     (this.saved.openings[escrow] ??= []).push(...ops);
     this.persist();
@@ -303,6 +356,7 @@ export class Party {
         const l = d.lines[x.index];
         if (!l) continue;
         l.state = 'claimed'; l.hidden = { leaf: x.leaf, pool_index: x.pool_index, until: Number(ch.until), commit: String(ch.commit) };
+        if (l.opening) this.keepHidden(escrow, l.opening, l.hidden);
         this.emit({ escrow, kind, change: ch, line: l });
       }
       return;
@@ -389,7 +443,8 @@ export class Party {
   private idleChecks = new Set<() => void>();
   private inFlight = 0;
 
-  close() { this.client.close(); }
+  private closed = false;
+  close() { this.closed = true; for (const t of this.backTimers.values()) clearTimeout(t); this.backTimers.clear(); this.client.close(); }
 
   // ---------- одноразовый кошелёк (spec 12 §Закрытые кошельки, ADR 0066) ----------
   /**

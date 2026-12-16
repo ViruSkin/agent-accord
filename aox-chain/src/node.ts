@@ -412,6 +412,8 @@ export class ChainNode {
           const t = s.ticket_trees?.[subject], m = s.ticket_leaves?.[subject] ?? {};
           return Response.json({ size: t?.size ?? 0, root: t?.root ?? null, leaves: Array.from({ length: t?.size ?? 0 }, (_, i) => m[String(i)] ?? null) });
         }
+        // скрытый перенос: по хешам своих строк — листы, сроки, назначения (для того, кто пропустил событие)
+        if (url.pathname === '/hidden') return Response.json(Object.fromEntries((url.searchParams.get('cm') ?? '').split(',').filter(Boolean).slice(0, 100).map(c => [c, node.state.hidden_lines?.[c] ?? null])));
         if (url.pathname === '/holding') return Response.json(node.state.holdings?.[`${url.searchParams.get('issuer') ?? ''}#${url.searchParams.get('tag') ?? ''}`] ?? null);
         // маяк (spec 12 §Маяк): первый решённый блок со временем не раньше at и блок перед ним — случайность, которую
         // никто не знал до срока; wait=1 — дождаться такого блока (по событию решения, не опросом)
