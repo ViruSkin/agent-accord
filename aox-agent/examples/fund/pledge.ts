@@ -8,7 +8,7 @@ import { PROFILE, pledgePlan, type FundQuoteTerms, type Money } from './profile.
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface CheckedCampaign { organizer: Did; url: string; quote: Quote; terms: FundQuoteTerms }
-export type PledgeOutcome = { result: 'reached'; sum: number } | { result: 'refunded'; reason: string };
+export type PledgeOutcome = { result: 'reached' } | { result: 'refunded'; reason: string };
 
 /** Котировка по находке (fund.campaign): цель, наименьший взнос и срок — как в каталоге. */
 export async function quoteCampaign(agent: Agent, hit: Hit): Promise<CheckedCampaign> {
@@ -43,7 +43,7 @@ export async function pledge(agent: Agent, c: CheckedCampaign, o: { amount: numb
     const off = agent.onDeals((e: DealEvent) => {
       if (e.escrow !== id) return;
       if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'cancel') cancelled = true;
-      if (e.kind === 'group') { off(); const s = Number(e.change.sum); resolve(e.change.outcome === 'reached' ? { result: 'reached', sum: s } : { result: 'refunded', reason: `не набралось: ${s} из ${cp.target.amount}` }); }
+      if (e.kind === 'group') { off(); resolve(e.change.outcome === 'reached' ? { result: 'reached' } : { result: 'refunded', reason: 'не набралось' }); }
       else if (e.kind === 'closed' && (e.change.closure as { refunded?: boolean } | null)?.refunded) { off(); resolve({ result: 'refunded', reason: cancelled ? 'отказ до решения' : 'возврат' }); }
     }, { replay: true });
   });

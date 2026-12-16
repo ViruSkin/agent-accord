@@ -22,8 +22,8 @@ export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as J
 /** Котировка организатора: сбор, группа сети, ключ сделки и адрес. */
 export interface FundQuoteTerms { campaign: Campaign; group: string; deal_key: Did; pay_to: ShieldedAddress }
 /**
- * Взнос в условиях сделки: сумма и соль скрытого условия блокировки. Организатор открывает их сети при допуске —
- * сеть сверяет с доказательством и засчитывает сумму в группу (spec 12 §Группы).
+ * Взнос в условиях сделки: сумма и соль скрытого условия блокировки. Их знает только организатор: из них он строит
+ * доказательство суммы группы (spec 12 §Группы) — сеть сумм не видит.
  */
 export interface Pledge { amount: number; salt: string }
 export interface FundPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
