@@ -2,6 +2,8 @@
 // с порогом. Турист платит в свою сделку; гид, увидев оплату (сумма как в котировке), допускает сделку в группу. В
 // момент решения сеть считает допущенные оплаты: набралось — тур состоится, деньги гиду по явке каждого (встреча по
 // ближнему каналу); не набралось — всем всё назад само. Мест не больше max: группа полная — котировок нет.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AoxError, offerId, unseal, verifyCredentialBundle, TrustFeed, type Credential, type Disclosure, type Did, type Json, type HashId, type ProximityLink } from 'aox-core';
 import { Party, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
@@ -29,7 +31,21 @@ export class Guide {
   /** Проверенные строки оплаты по сделке: допускаем, когда пришли все. */
   private paidLines = new Map<string, Set<number>>();
   private outcomeListeners = new Set<(code: string, outcome: 'reached' | 'failed', count: number) => void>();
-  constructor(readonly node: Node, readonly opts: GuideOptions) {}
+  /**
+   * Туры (с группой и итогом) и обещанный прокат — в файле узла: после перезапуска гид их помнит. Кто допущен в
+   * группу, заново узнаётся из снимка сделок сети (повтор событий).
+   */
+  constructor(readonly node: Node, readonly opts: GuideOptions) {
+    if (!existsSync(this.stateFile)) return;
+    const s = JSON.parse(readFileSync(this.stateFile, 'utf8')) as { trips: Record<string, Omit<TripState, 'joined'>>; rented: Record<string, { code: string; items: string[] }> };
+    for (const [code, t] of Object.entries(s.trips)) this.trips.set(code, { ...t, joined: new Set() });
+    for (const [id, r] of Object.entries(s.rented)) this.rented.set(id, r);
+  }
+  private get stateFile() { return join(this.node.dir, 'tours.json'); }
+  private save() {
+    const trips = Object.fromEntries([...this.trips].map(([c, t]) => [c, { trip: t.trip, group: t.group, outcome: t.outcome }]));
+    writeFileSync(this.stateFile, JSON.stringify({ trips, rented: Object.fromEntries(this.rented) }, null, 2) + '\n');
+  }
   get did(): Did { return this.node.did; }
 
   /** Новый тур: группа сети с порогом и моментом решения; в каталог — если указан индексатор. */
@@ -43,6 +59,7 @@ export class Guide {
     const r = await this.node.party!.openGroup(`trip:${s.code}`, { min: s.min, max: s.max, decide_at: trip.decide_at });
     if (!r.ok) throw new Error(`группа не открыта: ${r.error}`);
     this.trips.set(s.code, { trip, group: r.group, joined: new Set(), outcome: null });
+    this.save();
     if (indexer) await this.node.publish(indexer, 'tours', 'tour.trip', { code: trip.code, title: trip.title, place: trip.place,
       starts_at: new Date(trip.starts_at).toISOString(), duration_min: Math.max(1, Math.round(s.duration_ms / 60_000)), price: trip.price, no_show: { amount: trip.no_show, currency: trip.price.currency }, min: trip.min, max: trip.max,
       ...(trip.requires.length ? { requires: trip.requires } : {}), ...(trip.gear.length ? { gear: trip.gear } : {}),
@@ -101,7 +118,7 @@ export class Guide {
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did);
         const rent = ((a.offer.terms as Record<string, Json>).rent ?? []) as string[];
-        if (q && rent.length) this.rented.set(offerId(a.offer), { code: (q.terms as unknown as TourQuoteTerms).trip.code, items: rent });
+        if (q && rent.length) { this.rented.set(offerId(a.offer), { code: (q.terms as unknown as TourQuoteTerms).trip.code, items: rent }); this.save(); }
       },
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -111,10 +128,10 @@ export class Guide {
         if (!st) return;
         if (e.kind === 'joined') { st.joined.add(e.escrow); this.holds.delete(qt.hold); return; }
         if (e.kind === 'group') {
-          if (st.outcome === null) { st.outcome = e.change.outcome as 'reached' | 'failed'; for (const fn of this.outcomeListeners) fn(qt.trip.code, st.outcome, Number(e.change.count)); }
+          if (st.outcome === null) { st.outcome = e.change.outcome as 'reached' | 'failed'; this.save(); for (const fn of this.outcomeListeners) fn(qt.trip.code, st.outcome, Number(e.change.count)); }
           return;
         }
-        if (e.kind === 'closed') { st.joined.delete(e.escrow); if ((e.change.closure as { refunded?: boolean } | null)?.refunded) this.rented.delete(e.escrow); return; }
+        if (e.kind === 'closed') { st.joined.delete(e.escrow); if ((e.change.closure as { refunded?: boolean } | null)?.refunded && this.rented.delete(e.escrow)) this.save(); return; }
         const caps = tourLines(qt.trip, ((d!.agreement.offer.terms as Record<string, Json>).rent ?? []) as string[]);
         if (e.kind !== 'line' || !e.line || e.line.payout >= caps.length || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const op = e.line.opening;
