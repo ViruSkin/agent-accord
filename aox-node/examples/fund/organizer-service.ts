@@ -4,7 +4,7 @@
 // он доказывает сети «сумма не меньше цели» (схема groupsum), не открывая сумм; отозвали взнос из доказательства —
 // доказывает заново из оставшихся. В момент решения: доказательство в силе — деньги организатору, нет — всем назад.
 // Подряд после сбора: когда набралось, организатор называет исполнителя фактом award в каждой сделке взноса — участники
-// переносят взносы прямо в договоры с исполнителем (ADR 0094); работу принимает организатор, деньги ему не приходят.
+// переносят взносы прямо в общий договор с исполнителем (ADR 0094); работу принимает организатор, деньги ему не приходят.
 import { AoxError, type Did, type Json, type HashId } from 'aox-core';
 import { isFieldHex, GROUP_N, type DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
@@ -19,8 +19,8 @@ export interface CampaignSpec { code: string; title: string; target: Money; min_
 export interface OrganizerOptions { chains: Did[]; batch?: number; quote_ttl_ms?: number; log?: (s: string) => void }
 /** joined — допущенные взносы (сумма и соль); proof — сделки доказательства, принятого сетью. */
 interface CampaignState { campaign: Campaign; group: string; joined: Map<string, Pledge>; proof: string[] | null; proving: boolean; again: boolean; outcome: 'reached' | 'failed' | null;
-  /** договоры с исполнителем: договор → взнос */
-  contracts: Map<string, string> }
+  /** общий договор с исполнителем */
+  contract: string | null }
 
 export class Organizer {
   readonly campaigns = new Map<string, CampaignState>();
@@ -36,7 +36,7 @@ export class Organizer {
     if (!(Date.now() < c.withdraw_until && c.withdraw_until < c.decide_at)) throw new Error('срок отзыва — между сейчас и решением');
     const r = await this.node.party!.openGroup(`fund:${s.code}`, { min: 1, max: s.max_backers ?? 10_000, decide_at: c.decide_at, target: s.target.amount, currency: s.target.currency });
     if (!r.ok) throw new Error(`группа не открыта: ${r.error}`);
-    this.campaigns.set(s.code, { campaign: c, group: r.group, joined: new Map(), proof: null, proving: false, again: false, outcome: null, contracts: new Map() });
+    this.campaigns.set(s.code, { campaign: c, group: r.group, joined: new Map(), proof: null, proving: false, again: false, outcome: null, contract: null });
     if (indexer) await this.node.publish(indexer, 'fund', 'fund.campaign', { code: c.code, title: c.title, target: c.target,
       min_pledge: { amount: c.min_pledge, currency: c.target.currency }, withdraw_until: new Date(c.withdraw_until).toISOString(), decide_at: new Date(c.decide_at).toISOString(),
       ...(c.award ? { award_until: new Date(c.award.until).toISOString(), finish_by: new Date(c.award.finish_by).toISOString() } : {}) } as unknown as Json);
@@ -99,33 +99,30 @@ export class Organizer {
   }
 
   /**
-   * Подряд после сбора: набралось — назвать исполнителя в каждой сделке взноса (award): договор взноса, хеш его плана и
-   * ключей. Участники переносят взносы туда сами. Возвращает договоры — их исполнитель берёт под наблюдение.
+   * Подряд после сбора: набралось — назвать исполнителя в каждой сделке взноса (award): общий договор сбора, хеш его
+   * плана и ключей. Участники переносят взносы туда сами; первый перенос договор открывает. Возвращает договор — его
+   * исполнитель берёт под наблюдение.
    */
-  async award(code: string, executor: AwardData['executor']): Promise<string[]> {
+  async award(code: string, executor: AwardData['executor']): Promise<string> {
     const st = this.campaigns.get(code), a = st?.campaign.award;
     if (!st || !a) throw new Error('у сбора нет подряда');
     if (st.outcome !== 'reached') throw new Error('сбор ещё не набрал цель');
     if (Date.now() >= a.until) throw new Error('срок выбора исполнителя прошёл');
-    const out: string[] = [];
+    const dest = contractId(st.group), organizer_key = this.node.dealKey(`award:${code}`);
+    this.node.party!.bind(`award:${code}`, dest);
+    const data: AwardData = { executor, organizer_key, moves: [{ escrow: dest, terms: contractTerms(a.finish_by, contractKeys(organizer_key, executor.key)) }] };
     for (const pledge of st.joined.keys()) {
-      const d = this.node.deals().deal(pledge as HashId);
-      if (!d) continue;
-      const keys = contractKeys((d.agreement.offer.terms as unknown as { payment: FundPayment }).payment.keys, executor.key), dest = contractId(pledge);
-      // наш ключ в договоре — тот же, что во взносе
-      if (!this.node.party!.bindKey(keys.organizer, dest)) continue;
-      const data: AwardData = { executor, moves: [{ escrow: dest, terms: contractTerms(a.finish_by, keys) }] };
       const r = await this.node.fact(pledge as HashId, 'award', data as unknown as Record<string, Json>, 'organizer');
-      if (!r.ok) { this.opts.log?.(`${code}: award ${pledge}: ${r.error}`); continue; }
-      st.contracts.set(dest, pledge); out.push(dest);
+      if (!r.ok) this.opts.log?.(`${code}: award ${pledge}: ${r.error}`);
     }
-    return out;
+    st.contract = dest;
+    return dest;
   }
-  /** Работа принята: исполнителю — по каждому договору сбора. */
+  /** Работа принята: исполнителю — все взносы общего договора. */
   async acceptWork(code: string) {
     const st = this.campaigns.get(code);
-    if (!st) throw new Error('такого сбора нет');
-    return Promise.all([...st.contracts.keys()].map(dest => this.node.party!.fact(dest, 'organizer', 'accepted')));
+    if (!st?.contract) throw new Error('исполнитель не назван');
+    return this.node.party!.fact(st.contract, 'organizer', 'accepted');
   }
 
   /** Собрано (допущенные взносы) — знает только организатор. */

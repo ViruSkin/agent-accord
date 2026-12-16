@@ -1,5 +1,5 @@
 // Исполнитель подряда после сбора (профиль fund/v0, ADR 0089, перенос — ADR 0094): организация с паспортом. Даёт
-// организатору ключ договора, адрес и паспорт; договоры, которые назвал организатор, берёт под наблюдение — деньги
+// организатору ключ договора, адрес и паспорт; общий договор, который назвал организатор, берёт под наблюдение — деньги
 // придут по факту «работа принята».
 import { selectDisclosures, type Json } from 'aox-core';
 import type { Node } from '../../src/node.ts';
@@ -11,5 +11,5 @@ export function executorOffer(node: Node, code: string): AwardData['executor'] {
   if (!c?.credential || !c.disclosures) throw new Error('у исполнителя нет паспорта');
   return { did: node.did, key: node.dealKey(`award:${code}`), pay_to: node.payTo(), credential: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['legal_name', 'organization']) } as unknown as Json };
 }
-/** Договоры сбора — под наблюдение ключом договора: строки и выплаты придут событиями. */
-export function watchContracts(node: Node, code: string, contracts: string[]) { for (const d of contracts) node.party!.bind(`award:${code}`, d); }
+/** Общий договор сбора — под наблюдение ключом договора: строки и выплата придут событиями. */
+export function watchContract(node: Node, code: string, contract: string) { node.party!.bind(`award:${code}`, contract); }
