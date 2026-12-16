@@ -8,6 +8,13 @@ import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.t
 export const PROFILE = 'works/v0';
 /** Плательщик блокирует свои выплаты одной операцией — до 4 строк (spec 12 §Закрытое эскроу): до 4 этапов. */
 export const MAX_STAGES = 4;
+/**
+ * Длинная работа (ADR 0036, перенос строки — ADR 0094): больше MAX_STAGES этапов. Первая сделка — LONG_HEAD этапов и
+ * строка продолжения на сумму остальных; остальные (до MAX_STAGES) — сделка продолжения, куда строка переносится
+ * прямо из первой. Вся сумма заблокирована с начала работы.
+ */
+export const LONG_HEAD = MAX_STAGES - 1;
+export const MAX_LONG = LONG_HEAD + MAX_STAGES;
 export const TRADES = ['plumbing', 'electric', 'gas', 'tiling', 'painting', 'design', 'code', 'text', 'translation'] as const;
 export type Trade = typeof TRADES[number];
 /** Работы по допуску: в паспорте исполнителя должно быть это утверждение, агент заказчика его проверяет. */
@@ -52,10 +59,17 @@ function worksConds(stages: Stage[]) {
   const dropped = (k: number) => ({ all: [{ not: done(k) }, { not: disputed }, { any: [stopped, overdue(k)] }] });
   return { disputed, stopped, done, accepted, overdue, dropped };
 }
-export function worksPlan(stages: Stage[], warranty?: Warranty): PlanPublic {
-  const max = MAX_STAGES - (warranty ? 1 : 0);
-  if (stages.length < 1 || stages.length > max) throw new Error(`этапов от 1 до ${max}`);
-  const { disputed, done, accepted, dropped } = worksConds(stages);
+/**
+ * Строка продолжения (длинная работа): переносится в сделку продолжения после факта `continue` исполнителя (он
+ * называет её с хешем плана и ключей). Отменяется — работу остановили, последний этап первой сделки не сдан к сроку,
+ * или заказчик не продолжил к сроку `continueBy` (срок сдачи последнего этапа плюс две проверки). Выплата исполнителю —
+ * только решением арбитра.
+ */
+export const continueBy = (stages: Stage[]) => stages.at(-1)!.due_ms + 2 * stages.at(-1)!.accept_ms;
+export function worksPlan(stages: Stage[], warranty?: Warranty, next?: boolean): PlanPublic {
+  const max = MAX_STAGES - (warranty || next ? 1 : 0);
+  if (stages.length < 1 || stages.length > max || (next && warranty)) throw new Error(`этапов от 1 до ${max}`);
+  const { disputed, stopped, done, accepted, dropped } = worksConds(stages);
   const ruling = { fact: 'ruling', by: 'arbiter' };
   // удержание на гарантию: после принятия последнего этапа и срока гарантии без претензии; или претензия, исправлено и
   // исправление принято (или молчание после исправления). Не исправил к сроку — заказчику. Последний этап не сдан
@@ -69,15 +83,18 @@ export function worksPlan(stages: Stage[], warranty?: Warranty): PlanPublic {
     ] },
     cancel: { any: [dropped(L), { all: [{ after: { fact: 'defect', by: 'client', ms: warranty.fix_ms } }, { not: fixed }, { not: disputed }] }] },
   } : null;
+  const contCancel = { any: [{ all: [stopped, { not: disputed }] }, dropped(L), { all: [{ deadline: { ms: continueBy(stages) } }, { not: disputed }] }] };
+  const cont = next ? [{ to: 'contractor', amount_from: { fact: 'ruling', by: 'arbiter', field: 'next' }, release: ruling, cancel: contCancel, move: { fact: 'continue', by: 'contractor' } }] : [];
   const retention = keep ? [{ to: 'contractor', amount_from: { fact: 'ruling', by: 'arbiter', field: 'retention' }, release: { any: [keep.release, ruling] }, cancel: keep.cancel }] : [];
   return {
     payer: 'client',
     payouts: [
       ...stages.map((_, k) => ({ to: 'contractor', amount_from: { fact: 'ruling', by: 'arbiter', field: ev('stage', k) }, release: { any: [accepted(k), ruling] }, cancel: dropped(k) })),
       ...retention,
+      ...cont,
       // плата арбитру — из залогов: исполнитель вносит гарантию сразу, заказчик — открывая спор; без спора отменяется,
       // когда каждый этап (и удержание на гарантию) оплачен или отменён
-      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, ...stages.map((_, k) => ({ any: [accepted(k), dropped(k)] })), ...(keep ? [{ any: [keep.release, keep.cancel] }] : [])] } },
+      { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, ...stages.map((_, k) => ({ any: [accepted(k), dropped(k)] })), ...(keep ? [{ any: [keep.release, keep.cancel] }] : []), ...(next ? [contCancel] : [])] } },
     ],
     refund_all: dropped(0),
     dispute_event: 'disputed',
@@ -85,7 +102,7 @@ export function worksPlan(stages: Stage[], warranty?: Warranty): PlanPublic {
   } as PlanPublic;
 }
 /** Выплата арбитру — последняя в плане этапов (с задатком за ней идут задаток и встречный задаток). */
-export const arbiterPayout = (t: { stages: Stage[]; warranty?: Warranty }) => t.stages.length + (t.warranty ? 1 : 0);
+export const arbiterPayout = (t: { stages: Stage[]; warranty?: Warranty; next?: Stage[] }) => t.stages.length + (t.warranty ? 1 : 0) + (t.next ? 1 : 0);
 /** Предварительный договор (ADR 0079): задаток в счёт первого этапа, остаток к сроку, встречный задаток исполнителя. */
 export interface EarnestOffer { amount: number; due_ms: number; counter_ms: number }
 export function earnestOk(t: { earnest?: EarnestOffer }, p: PricePart): boolean {
@@ -96,16 +113,18 @@ export function earnestOk(t: { earnest?: EarnestOffer }, p: PricePart): boolean 
  * План заказа. С задатком — предварительный договор: исполнено для исполнителя — принят первый этап; отказ по его вине —
  * остановил работу, не сдав первый этап. Остаток — итог без задатка; первый этап платится за вычетом задатка.
  */
-export function contractPlan(t: { stages: Stage[]; warranty?: Warranty; earnest?: EarnestOffer }, total: number): PlanPublic {
-  const base = worksPlan(t.stages, t.warranty);
+export function contractPlan(t: { stages: Stage[]; warranty?: Warranty; earnest?: EarnestOffer; next?: Stage[] }, total: number): PlanPublic {
+  const base = worksPlan(t.stages, t.warranty, !!t.next);
   if (!t.earnest) return base;
   const c = worksConds(t.stages);
   return withEarnest(base as never, { to: 'contractor', due_ms: t.earnest.due_ms, counter_ms: t.earnest.counter_ms, rest: total - t.earnest.amount, counter: t.earnest.amount,
     success: c.accepted(0) as never, fault: { all: [{ fact: 'stop', by: 'contractor' }, { not: c.done(0) }] } as never }) as unknown as PlanPublic;
 }
-/** Строки оплаты этапов (и удержания): первый — за вычетом задатка. */
+/** Строки оплаты этапов (и удержания, и продолжения длинной работы): первый — за вычетом задатка. */
 export const stageLines = (p: PricePart, earnest?: EarnestOffer) =>
-  [...p.stages.map((m, k) => k === 0 ? m.amount - (earnest?.amount ?? 0) : m.amount), ...(p.retention ? [p.retention.amount] : [])];
+  [...p.stages.map((m, k) => k === 0 ? m.amount - (earnest?.amount ?? 0) : m.amount), ...(p.retention ? [p.retention.amount] : []), ...(p.next ? [p.next.reduce((s, m) => s + m.amount, 0)] : [])];
+/** Сделка продолжения длинной работы: id задаёт исполнитель соглашением; хеш её плана и ключей — в факте continue. */
+export const continueTerms = (payment: { plan: unknown; keys: Record<string, Did> }) => hashId({ plan: payment.plan, keys: payment.keys } as unknown as Json);
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
 // ---------- котировка исполнителя ----------
@@ -121,10 +140,14 @@ export interface ContractorQuoteTerms {
   tender?: string;
   /** Доп. смета к начатой работе (ADR 0042): та же пара сторон и тот же арбитр. */
   change_of?: HashId;
+  /** Длинная работа: этапы сделки продолжения (сроки — от её оплаты); цены — в prices.next. */
+  next?: Stage[];
+  /** Смета сделки продолжения длинной работы: этапы и цены — из первой сделки, арбитр тот же. */
+  continues?: HashId;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
 }
-export interface PricePart { stages: Money[]; total: Money; retention?: Money }
+export interface PricePart { stages: Money[]; total: Money; retention?: Money; next?: Money[] }
 /**
  * Обратные торги (ADR 0084): лот заказчика — что сделать (about), ставка исполнителя — цена всей работы. Цены этапов
  * сметы приводятся к ставке пропорционально; остаток округления — последнему этапу.
@@ -139,10 +162,11 @@ export function scaleTo(prices: Money[], total: number): Money[] {
 export interface WorksPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
 /** Цены сходятся: по одной на этап, одна валюта, итог — сумма (с удержанием на гарантию, если есть). */
-export function pricesOk(p: PricePart, stages: Stage[]): boolean {
+export function pricesOk(p: PricePart, stages: Stage[], next?: Stage[]): boolean {
+  if (!!p?.next !== !!next || (next && !(p.next!.length === next.length && p.next!.every(m => Number.isSafeInteger(m.amount) && m.amount > 0 && m.currency === p.total.currency)))) return false;
   if (p?.retention && !(Number.isSafeInteger(p.retention.amount) && p.retention.amount > 0 && p.retention.currency === p.total.currency)) return false;
   return Array.isArray(p?.stages) && p.stages.length === stages.length && p.stages.every(m => Number.isSafeInteger(m.amount) && m.amount > 0 && m.currency === p.total.currency)
-    && p.stages.reduce((s, m) => s + m.amount, 0) + (p.retention?.amount ?? 0) === p.total.amount;
+    && p.stages.reduce((s, m) => s + m.amount, 0) + (p.retention?.amount ?? 0) + (p.next ?? []).reduce((s, m) => s + m.amount, 0) === p.total.amount;
 }
 
 // ---------- арбитр (обязателен) ----------

@@ -1,9 +1,10 @@
 // Заказчик работ (ADR 0036, профиль works/v0): смета исполнителя с проверкой допуска, арбитр жребием, оплата этапов в
-// эскроу сети, проверка акта и файлов результата до принятия этапа, остановка работы, спор по этапу.
+// эскроу сети, проверка акта и файлов результата до принятия этапа, остановка работы, спор по этапу. Длинная работа
+// (больше 4 этапов): вся сумма заблокирована сразу; продолжение — своя сделка, строка переносится туда (ADR 0094).
 import { seal, unseal, arbiterQuoteFee, commonArbiters, openDispute, verifyCredentialBundle, request, createEnvelope, HttpChannel, fromB64u,
   type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink } from 'aox-core';
 import type { Agent } from '../../src/index.ts';
-import { PROFILE, MAX_STAGES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, drawArbiter, actHash, fileOk, ev, pricesOk,
+import { PROFILE, MAX_STAGES, LONG_HEAD, continueTerms, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, drawArbiter, actHash, fileOk, ev, pricesOk,
   type Trade, type Act, type Money, type ContractorQuoteTerms, type PricePart } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -14,24 +15,27 @@ export interface CheckedWorks {
 }
 
 /** Смета исполнителя: этапы, цены (запечатаны для нас), паспорт исполнителя с допуском; арбитр — жребием из общих. */
-export async function quoteWorks(agent: Agent, c: { author: Did; url: string | null }, o: { trade: Trade; job: string; arbiters: ArbiterChoice; change_of?: HashId; preliminary?: boolean; tender?: { lot: string; price: number } }): Promise<CheckedWorks> {
+export async function quoteWorks(agent: Agent, c: { author: Did; url: string | null }, o: { trade: Trade; job: string; arbiters: ArbiterChoice; change_of?: HashId; continues?: HashId; preliminary?: boolean; tender?: { lot: string; price: number } }): Promise<CheckedWorks> {
   if (!c.url) throw new Error('у исполнителя неизвестен адрес');
-  const parent = o.change_of ? agent.deals.agreement(o.change_of) : null;
-  if (o.change_of && (!parent || parent.offer.roles.contractor !== c.author)) throw new Error('доп. смета — только к своей работе у этого исполнителя');
-  const quote = await agent.deals.requestQuote(c.author, c.url, { trade: o.trade, job: o.job, ...(o.change_of ? { change_of: o.change_of } : {}), ...(o.preliminary ? { preliminary: true } : {}), ...(o.tender ? { lot: o.tender.lot } : {}) });
+  const pid = o.change_of ?? o.continues, parent = pid ? agent.deals.agreement(pid) : null;
+  if (pid && (!parent || parent.offer.roles.contractor !== c.author)) throw new Error('доп. смета и продолжение — только к своей работе у этого исполнителя');
+  const quote = await agent.deals.requestQuote(c.author, c.url, { trade: o.trade, job: o.job, ...(o.change_of ? { change_of: o.change_of } : {}), ...(o.continues ? { continues: o.continues } : {}),
+    ...(o.preliminary ? { preliminary: true } : {}), ...(o.tender ? { lot: o.tender.lot } : {}) });
   const t = quote.terms as unknown as ContractorQuoteTerms;
   if ((t.tender ?? null) !== (o.tender?.lot ?? null)) throw new Error('смета — не по нашему тендеру');
-  if (t.trade !== o.trade || !Array.isArray(t.stages) || t.stages.length < 1 || t.stages.length > MAX_STAGES - (t.warranty ? 1 : 0)) throw new Error('смета не на эту работу');
-  if ((t.change_of ?? null) !== (o.change_of ?? null)) throw new Error('смета не к той работе');
+  const head = t.next ? LONG_HEAD : MAX_STAGES - (t.warranty ? 1 : 0);
+  if (t.trade !== o.trade || !Array.isArray(t.stages) || t.stages.length < 1 || t.stages.length > head) throw new Error('смета не на эту работу');
+  if (t.next && (!Array.isArray(t.next) || t.next.length < 1 || t.next.length > MAX_STAGES || t.warranty || t.earnest || t.tender || t.change_of)) throw new Error('длинная работа — только простая, до 4 этапов продолжения');
+  if ((t.change_of ?? null) !== (o.change_of ?? null) || (t.continues ?? null) !== (o.continues ?? null)) throw new Error('смета не к той работе');
   const v = verifyCredentialBundle(t.credential, c.author, (await agent.trust()).view);
   if (!v.ok) throw new Error(`паспорт исполнителя: ${v.errors.join('; ')}`);
   const permit = PERMIT[o.trade];
   if (permit && v.claims[permit] !== true) throw new Error('у исполнителя нет допуска к этим работам');
   const price = await unseal(t.prices as never, agent.keys) as unknown as PricePart;
-  if (!pricesOk(price, t.stages)) throw new Error('цены этапов не сходятся с итогом');
+  if (!pricesOk(price, t.stages, t.next)) throw new Error('цены этапов не сходятся с итогом');
   if (o.tender && price.total.amount !== o.tender.price) throw new Error('итог сметы — не цена победившей ставки');
   if (!!o.preliminary !== !!t.earnest || !earnestOk(t, price)) throw new Error(o.preliminary ? 'исполнитель не предложил предварительный договор с понятным задатком' : 'задатка не просили');
-  for (let k = 1; k < t.stages.length; k++) if (t.stages[k]!.due_ms <= t.stages[k - 1]!.due_ms) throw new Error('сроки этапов должны расти');
+  for (const ss of [t.stages, t.next ?? []]) for (let k = 1; k < ss.length; k++) if (ss[k]!.due_ms <= ss[k - 1]!.due_ms) throw new Error('сроки этапов должны расти');
   const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
   const arbiter_quotes: Quote[] = [];
   for (const d of commonArbiters(t.arbiters, mine)) {
@@ -39,7 +43,7 @@ export async function quoteWorks(agent: Agent, c: { author: Did; url: string | n
     try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, price.total)); } catch { /* недоступен — без него */ }
   }
   const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q, price.total.amount)] as const));
-  // доп. смета — у того же арбитра, что и основная работа
+  // доп. смета и продолжение — у того же арбитра, что и основная работа
   const pick = parent ? (fees.has(parent.offer.roles.arbiter!) ? parent.offer.roles.arbiter! : null) : drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id }).pick;
   if (!pick) throw new Error('нет общего арбитра с подходящей платой — без арбитра работа невозможна');
   return { contractor: c.author, url: c.url, quote, terms: t, price, claims: v.claims,
@@ -49,11 +53,50 @@ export async function quoteWorks(agent: Agent, c: { author: Did; url: string | n
 
 /** Заказ: соглашение по плану этапов, оплата всех этапов блокируется в эскроу сети сразу. */
 export async function orderWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef }): Promise<HashId> {
+  const { id } = await proposeWorks(agent, w, o);
+  // предварительный договор — сразу только задаток, этапы — остатком к сроку
+  const f = await agent.deals.fund(id, w.terms.earnest ? [{ cap: w.terms.earnest.amount, to: w.terms.pay_to }] : stageLines(w.price).map(cap => ({ cap, to: w.terms.pay_to })));
+  if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
+  return id;
+}
+
+/**
+ * Продолжение длинной работы: смета продолжения у исполнителя — те же этапы и цены, что в первой сделке; соглашение;
+ * исполнитель называет его фактом continue в первой сделке — сверяем хеш плана и ключей и переносим строку
+ * продолжения туда целиком (ADR 0094). Деньги не выходят из эскроу.
+ */
+export async function continueWorks(agent: Agent, id: HashId, o: { arbiters: ArbiterChoice; chain: ChainRef }): Promise<HashId> {
+  const a = agent.deals.agreement(id);
+  if (!a) throw new Error('нет такого заказа');
+  const pt = a.offer.quotes.find(q => q.issuer === a.offer.roles.contractor)!.terms as unknown as ContractorQuoteTerms;
+  if (!pt.next) throw new Error('у этой работы нет продолжения');
+  const pp = await unseal((a.offer.terms as Record<string, Json>).prices as never, agent.keys) as unknown as PricePart;
+  const w = await quoteWorks(agent, { author: a.offer.roles.contractor!, url: String((a.offer.terms as Record<string, Json>).contractor_url) }, { trade: pt.trade, job: pt.job, arbiters: o.arbiters, continues: id });
+  if (JSON.stringify(w.terms.stages) !== JSON.stringify(pt.next) || JSON.stringify(w.price.stages) !== JSON.stringify(pp.next)) throw new Error('смета продолжения — не те этапы и цены, что в первой сделке');
+  const party = agent.party!;
+  const line = (party.deal(id)?.lines ?? []).findIndex(l => l?.payout === arbiterPayout(pt) - 1 && l.state === 'locked' && !!l.opening);
+  if (line < 0) throw new Error('строки продолжения нет');
+  const { id: next, payment } = await proposeWorks(agent, w, o);
+  // исполнитель называет продолжение фактом continue (событие сети; мог успеть до нашей подписки — смотрим и сразу)
+  const m = await new Promise<{ escrow: string; terms: string }>(resolve => {
+    const find = () => ((party.deal(id)?.facts ?? []).filter(x => x.event === 'continue' && x.role === 'contractor').at(-1)?.data as { moves?: { escrow: string; terms: string }[] } | undefined)?.moves?.[0];
+    const off = agent.onDeals(e => { if (e.escrow !== id || e.kind !== 'fact') return; const x = find(); if (x) { off(); resolve(x); } });
+    const x = find(); if (x) { off(); resolve(x); }
+  });
+  if (m.escrow !== next) throw new Error('исполнитель назвал не ту сделку продолжения');
+  if (m.terms !== continueTerms(payment)) throw new Error('план или ключи продолжения в факте — не наши');
+  const r = await party.move({ escrow: id, line }, { escrow: next, plan: payment.plan as never, keys: payment.keys }, stageLines(w.price).map((cap, k) => ({ payout: k, cap, to: w.terms.pay_to })));
+  if (!r.ok) throw new Error(`перенос в продолжение: ${r.error}`);
+  return next;
+}
+
+/** Соглашение по смете (без оплаты): ключ заказчика по ссылке на котировку. */
+async function proposeWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef }): Promise<{ id: HashId; ref: string; payment: { plan: unknown; keys: Record<string, Did> } }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `works:${w.quote.id}`;
   const at = w.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: ContractorQuoteTerms['pay_to'] };
   const terms = {
-    trade: w.terms.trade, job: w.terms.job, contractor_url: w.url, ...(w.terms.change_of ? { change_of: w.terms.change_of } : {}),
+    trade: w.terms.trade, job: w.terms.job, contractor_url: w.url, ...(w.terms.change_of ? { change_of: w.terms.change_of } : {}), ...(w.terms.continues ? { continues: w.terms.continues } : {}),
     prices: await seal(w.price as unknown as Json, [agent.did, w.contractor]),
     arbiter_pool: w.arbiter_pool, arbiter_quotes: w.arbiter_quotes as unknown as Json, arbiter_fee_cap: w.arbiter_fee_cap as unknown as Json, arbiter_url: w.arbiter.url,
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: w.price.total.currency, plan: contractPlan(w.terms, w.price.total.amount),
@@ -63,10 +106,8 @@ export async function orderWorks(agent: Agent, w: CheckedWorks, o: { chain: Chai
     quotes: [w.quote, w.arbiter.quote], urls: { [w.contractor]: w.url, [w.arbiter.did]: w.arbiter.url } });
   if (!res.ok) throw new Error(`исполнитель не согласился: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  // предварительный договор — сразу только задаток, этапы — остатком к сроку
-  const f = await agent.deals.fund(res.id, w.terms.earnest ? [{ cap: w.terms.earnest.amount, to: w.terms.pay_to }] : stageLines(w.price).map(cap => ({ cap, to: w.terms.pay_to })));
-  if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
-  return res.id;
+  const pay = (terms as unknown as { payment: { plan: unknown; keys: Record<string, Did> } }).payment;
+  return { id: res.id, ref, payment: { plan: pay.plan, keys: pay.keys } };
 }
 
 /** Предварительный договор: внести остаток — этапы (первый за вычетом задатка) и удержание, к сроку из сметы. */
