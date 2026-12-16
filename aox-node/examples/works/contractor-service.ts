@@ -11,7 +11,7 @@ import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeBidder } from '../../src/auction.ts';
 import type { Bidder } from 'aox-core';
-import { PROFILE, MAX_STAGES, LONG_HEAD, MAX_LONG, continueTerms, TRADES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, samePlan, checkWorksArbiter, actHash, ev, pricesOk, scaleTo, type TenderAbout,
+import { PROFILE, MAX_STAGES, LONG_HEAD, nextMax, continueTerms, TRADES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, samePlan, checkWorksArbiter, actHash, ev, pricesOk, scaleTo, type TenderAbout,
   type Trade, type Stage, type Act, type Money, type ContractorQuoteTerms, type PricePart, type WorksPayment } from './profile.ts';
 
 /** Смета: этапы с ценой и сроком в днях. null — такую работу не берём. Своя у каждого исполнителя (пример — в тестах). */
@@ -113,10 +113,9 @@ export class Contractor {
         const scaled = tender ? scaleTo(est0.map(s => s.price), tender.price) : null;
         const est = scaled ? est0.map((s, i) => ({ ...s, price: scaled[i]! })) : est0;
         const wr = this.opts.warranty;
-        // длинная работа: больше MAX_STAGES этапов — первая сделка и продолжение (без гарантии, задатка, тендера и доп. сметы)
-        const long = est.length > MAX_STAGES;
-        if (long && (wr || tender || b.preliminary === true || b.change_of !== undefined || est.length > MAX_LONG)) throw new AoxError('internal', `смета больше ${MAX_STAGES} этапов — только простая работа до ${MAX_LONG} этапов`);
-        if (!long && est.length > MAX_STAGES - (wr ? 1 : 0)) throw new AoxError('internal', `смета больше ${MAX_STAGES - (wr ? 1 : 0)} этапов`);
+        // длинная работа: больше MAX_STAGES этапов — первая сделка и продолжение (гарантия — в продолжении; не по тендеру и не доп. смета)
+        const long = est.length > MAX_STAGES - (wr ? 1 : 0);
+        if (long && (tender || b.change_of !== undefined || est.length > LONG_HEAD + nextMax(wr))) throw new AoxError('internal', `смета больше ${LONG_HEAD + nextMax(wr)} этапов или длинная работа по тендеру`);
         const toStages = (xs: typeof est) => { let due = 0; return xs.map(s => { due += s.days * this.day; return { title: s.title, due_ms: due + (this.opts.grace_ms ?? this.day), accept_ms: this.opts.accept_ms ?? 3 * this.day, ...(s.on_site ? { on_site: true as const } : {}) }; }); };
         const stages: Stage[] = toStages(long ? est.slice(0, LONG_HEAD) : est), next = long ? toStages(est.slice(LONG_HEAD)) : undefined;
         const total = est.reduce((s, x) => s + x.price.amount, 0), cur = est[0]!.price.currency;
@@ -207,8 +206,9 @@ export class Contractor {
     const pq = pd.agreement.offer.quotes.find(x => x.issuer === this.did)!, pt = pq.terms as unknown as ContractorQuoteTerms;
     if (!pt.next) throw new AoxError('forbidden', 'у этой работы нет продолжения');
     const pp = await unseal(pt.prices as never, this.node.keys) as unknown as PricePart;
-    const price: PricePart = { stages: pp.next!, total: { amount: pp.next!.reduce((s, m) => s + m.amount, 0), currency: pp.total.currency } };
-    const terms: ContractorQuoteTerms = { trade: pt.trade, job: pt.job, stages: pt.next, prices: await seal(price as unknown as Json, [from, this.did]) as unknown as Json,
+    const keep = pp.retention?.amount ?? 0;
+    const price: PricePart = { stages: pp.next!, total: { amount: pp.next!.reduce((s, m) => s + m.amount, 0) + keep, currency: pp.total.currency }, ...(pp.retention ? { retention: pp.retention } : {}) };
+    const terms: ContractorQuoteTerms = { ...(pt.warranty ? { warranty: pt.warranty } : {}), trade: pt.trade, job: pt.job, stages: pt.next, prices: await seal(price as unknown as Json, [from, this.did]) as unknown as Json,
       credential: pt.credential, arbiters: pt.arbiters, arbiter_fee_cap: pt.arbiter_fee_cap, require_arbiter: true,
       deal_key: this.node.dealKey(`quote:${reqId}`), pay_to: this.node.payTo(), continues: pd.id };
     return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };

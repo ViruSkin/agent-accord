@@ -15,6 +15,11 @@ export const MAX_STAGES = 4;
  */
 export const LONG_HEAD = MAX_STAGES - 1;
 export const MAX_LONG = LONG_HEAD + MAX_STAGES;
+/**
+ * Гарантия длинной работы — у последнего этапа, то есть в продолжении: удержание едет туда в строке продолжения, этапов
+ * продолжения с гарантией — не больше MAX_STAGES - 1. Задаток — в первой сделке, в счёт её первого этапа.
+ */
+export const nextMax = (warranty?: unknown) => MAX_STAGES - (warranty ? 1 : 0);
 export const TRADES = ['plumbing', 'electric', 'gas', 'tiling', 'painting', 'design', 'code', 'text', 'translation'] as const;
 export type Trade = typeof TRADES[number];
 /** Работы по допуску: в паспорте исполнителя должно быть это утверждение, агент заказчика его проверяет. */
@@ -102,7 +107,7 @@ export function worksPlan(stages: Stage[], warranty?: Warranty, next?: boolean):
   } as PlanPublic;
 }
 /** Выплата арбитру — последняя в плане этапов (с задатком за ней идут задаток и встречный задаток). */
-export const arbiterPayout = (t: { stages: Stage[]; warranty?: Warranty; next?: Stage[] }) => t.stages.length + (t.warranty ? 1 : 0) + (t.next ? 1 : 0);
+export const arbiterPayout = (t: { stages: Stage[]; warranty?: Warranty; next?: Stage[] }) => t.stages.length + (t.next ? 1 : t.warranty ? 1 : 0);
 /** Предварительный договор (ADR 0079): задаток в счёт первого этапа, остаток к сроку, встречный задаток исполнителя. */
 export interface EarnestOffer { amount: number; due_ms: number; counter_ms: number }
 export function earnestOk(t: { earnest?: EarnestOffer }, p: PricePart): boolean {
@@ -114,15 +119,17 @@ export function earnestOk(t: { earnest?: EarnestOffer }, p: PricePart): boolean 
  * остановил работу, не сдав первый этап. Остаток — итог без задатка; первый этап платится за вычетом задатка.
  */
 export function contractPlan(t: { stages: Stage[]; warranty?: Warranty; earnest?: EarnestOffer; next?: Stage[] }, total: number): PlanPublic {
-  const base = worksPlan(t.stages, t.warranty, !!t.next);
+  // длинная работа: гарантия — в продолжении, в первой сделке её нет
+  const base = worksPlan(t.stages, t.next ? undefined : t.warranty, !!t.next);
   if (!t.earnest) return base;
   const c = worksConds(t.stages);
   return withEarnest(base as never, { to: 'contractor', due_ms: t.earnest.due_ms, counter_ms: t.earnest.counter_ms, rest: total - t.earnest.amount, counter: t.earnest.amount,
     success: c.accepted(0) as never, fault: { all: [{ fact: 'stop', by: 'contractor' }, { not: c.done(0) }] } as never }) as unknown as PlanPublic;
 }
-/** Строки оплаты этапов (и удержания, и продолжения длинной работы): первый — за вычетом задатка. */
+/** Строки оплаты этапов (и удержания; у длинной работы — строка продолжения с удержанием): первый — за вычетом задатка. */
 export const stageLines = (p: PricePart, earnest?: EarnestOffer) =>
-  [...p.stages.map((m, k) => k === 0 ? m.amount - (earnest?.amount ?? 0) : m.amount), ...(p.retention ? [p.retention.amount] : []), ...(p.next ? [p.next.reduce((s, m) => s + m.amount, 0)] : [])];
+  p.next ? [...p.stages.map((m, k) => k === 0 ? m.amount - (earnest?.amount ?? 0) : m.amount), p.next.reduce((s, m) => s + m.amount, 0) + (p.retention?.amount ?? 0)]
+    : [...p.stages.map((m, k) => k === 0 ? m.amount - (earnest?.amount ?? 0) : m.amount), ...(p.retention ? [p.retention.amount] : [])];
 /** Сделка продолжения длинной работы: id задаёт исполнитель соглашением; хеш её плана и ключей — в факте continue. */
 export const continueTerms = (payment: { plan: unknown; keys: Record<string, Did> }) => hashId({ plan: payment.plan, keys: payment.keys } as unknown as Json);
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
