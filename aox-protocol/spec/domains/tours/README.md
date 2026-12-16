@@ -38,7 +38,9 @@ ADR 0088. Реализация: `aox-node/examples/tours/` (гид), `aox-agent/
   запись, если паспорт отметку не подтверждает.
 - `gear` — список снаряжения. Агент ДОЛЖЕН показать его человеку; в условиях `gear_ack` — подтверждённый
   список, гид ДОЛЖЕН требовать совпадения со своим. Проверить, что турист взял снаряжение, сеть не может: это
-  согласие, а не факт.
+  согласие, а не факт. Пришёл без своего снаряжения — гид МОЖЕТ не взять: факт `turned_away { missing }` (только
+  вещи из `gear_ack`, только после набора группы и до встречи). Для денег — как неявка, но сразу. Злоупотребить
+  гид не может: без встречи он и так получил бы неустойку к концу тура.
 - `rent` — прокат у гида. Турист выбирает вещи (`rent` в условиях); `gear_ack` — список без них. Сумма проката
   входит в первую строку оплаты (`цена − no_show + прокат`): гиду по явке, при неявке, отказе, отмене или
   ненаборе — назад вместе с ценой. Гид НЕ ДОЛЖЕН принимать прокат сверх `stock` по незакрытым сделкам тура — и после перезапуска: туры и
@@ -58,12 +60,13 @@ refund_all: any[ failed,
 ```
 end = time { at: ends_at }
 quit = fact cancel by tourist
-payout 0 → guide (цена − no_show): release all[reached, met];  cancel all[any[end, quit], not met]
-payout 1 → guide (no_show):        release all[reached, any[met, end, quit]]
+off  = any[quit, all[fact turned_away by guide, reached]]
+payout 0 → guide (цена − no_show): release all[reached, met];  cancel all[any[end, off], not met]
+payout 1 → guide (no_show):        release all[reached, any[met, end, off]]
 refund_all: any[ failed, all[fact cancelled by guide, not met], all[fact cancel by tourist, not reached, not failed] ]
 ```
 Не пришёл — к концу тура неустойка гиду, остальное назад. Отказался после решения, до встречи — то же сразу.
-Без неустойки поздний отказ до встречи возвращает всё: в `refund_all` вместо `all[end, not met]` — `all[any[end, quit], not met]`. Гид отменил до встречи — назад всё: `refund_all` действует,
+Без неустойки поздний отказ до встречи возвращает всё: в `refund_all` вместо `all[end, not met]` — `all[any[end, off], not met]`. Гид отменил до встречи — назад всё: `refund_all` действует,
 пока ничего не выплачено.
 
 Гид ДОЛЖЕН принимать только этот план (с группой, `ends_at` и неустойкой своей котировки). Агент ДОЛЖЕН сверить
@@ -85,4 +88,4 @@ refund_all: any[ failed, all[fact cancelled by guide, not met], all[fact cancel 
 7. Гид МОЖЕТ отменить тур фактом `cancelled` в каждой сделке: назад всем, кто ещё не встретился.
 
 ## Отложено
-Проверка снаряжения на месте как факт сделки.
+Спор о снаряжении (турист пришёл с ним, а гид не взял) — нужен арбитр; в v0 его нет.
