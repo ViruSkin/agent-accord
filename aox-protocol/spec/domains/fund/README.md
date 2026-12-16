@@ -49,15 +49,16 @@ payout → organizer: release all[reached, fact release by backer]      — то
                     move    fact award by organizer                  — перенос в договор (spec 12 §Перенос строки)
 refund_all: как без подряда
 ```
-Набралось — организатор в каждой сделке взноса отмечает `award { executor: { did, key, pay_to, credential }, moves }`,
-`moves = [{ escrow: contractId(взнос), terms: hashId({ plan: contractPlan(finish_by), keys }) }]`, `contractId =
-hashId({ award: взнос })`, `keys = { backer, executor, organizer }` — ключи участника и организатора из взноса,
-исполнителя — из award. Договор:
+Набралось — организатор в каждой сделке взноса отмечает `award { executor: { did, key, pay_to, credential },
+organizer_key, moves }`, `moves = [{ escrow: contractId(группа), terms: hashId({ plan: contractPlan(finish_by), keys }) }]`,
+`contractId = hashId({ award: группа })`, `keys = { organizer: organizer_key, executor }`. Договор — **общая сделка**
+сбора (spec 12 §Перенос строки): взносы всех участников переносятся в одну, первый перенос её открывает.
 ```
-payout → executor: accepted by organizer
-refund_all: any[ failed by organizer, all[time{ at: finish_by }, not accepted] ]
+payout → executor (pool): accepted by organizer     — все взносы
+refund_all: any[ failed by organizer, all[time{ at: finish_by }, not accepted] ]   — каждому свой
 ```
 Агент участника ДОЛЖЕН до переноса проверить: сбор набрал цель; срок `until` не прошёл; паспорт исполнителя —
-организация от доверенного реестра, адрес выплаты — его; договор — свой (`contractId`), хеш плана и ключей — как у
-него. Сходится — переносит взнос целиком; нет — не переносит, к `until` взнос вернётся сам. Организатор принимает
-работу фактом `accepted` в каждом договоре; не принял к `finish_by` или отметил `failed` — деньги участнику.
+организация от доверенного реестра, адрес выплаты — его; договор — общий договор этого сбора (`contractId` от его
+группы), хеш плана и ключей — как у него. Сходится — переносит взнос целиком; нет — не переносит, к `until` взнос
+вернётся сам. Организатор принимает работу одним фактом `accepted`; не принял к `finish_by` или отметил `failed` —
+каждому участнику его взнос.
