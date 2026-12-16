@@ -97,7 +97,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
       await node.applyCredential(registry.did, url(rs), { legal_name: name, ...(c.licensed === false ? {} : { venue_license: true }) }, 'organization');
       await node.awaitCredential();
       const { listings, licensed: _l, make, ...rest } = c;
-      const vo: VenueOptions = { ...rest, chains: [chain.did], arbiters: [arbiter.did] };
+      const vo: VenueOptions = { ...(process.env.STOCKS_LOG ? { log: (s: string) => console.error(`[${name}] ${s}`) } : {}), ...rest, chains: [chain.did], arbiters: [arbiter.did] };
       const v = make ? make(node, vo) : new Venue(node, vo);
       venues.push(v);
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: v.behavior() }); stops.push(s);

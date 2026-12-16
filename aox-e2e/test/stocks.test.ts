@@ -1,5 +1,5 @@
-// Сфера «ценные бумаги» (ADR 0091–0093): запечатанные заявки с задатком, одна цена периода, расчёт «бумаги против
-// денег» напрямую между покупателем и продавцом; сорвавший расчёт теряет задаток в пользу контрагента.
+// Сфера «ценные бумаги» (ADR 0091–0094): запечатанные заявки с покрытием, одна цена периода, покрытие переносится в
+// расчёт «бумаги против денег» напрямую между покупателем и продавцом; сорвавший расчёт платит штраф из покрытия контрагенту.
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
 import { shutdownZk } from '../../aox-chain/src/index.ts';
 import { quotePeriod, placeOrder } from '../../aox-agent/examples/stocks/invest.ts';
@@ -14,7 +14,7 @@ const A = 'TH0000AAA018', B = 'TH0000BBB020';
 let w: StocksWorld, venue: Awaited<ReturnType<StocksWorld['addVenue']>>;
 beforeAll(async () => {
   w = await startStocksWorld({ dir: new URL('../.test-data/stocks/', import.meta.url).pathname, assets: [A, B, 'US0378331005'] });
-  venue = await w.addVenue('Phuket Exchange', { reveal_window_ms: 6_000, settle_ms: 30_000, margin_bp: 1_000, min_deposit: 100_00, listings: [{ asset: A, name: 'Andaman Ports' }, { asset: B, name: 'Bay Energy' }] });
+  venue = await w.addVenue('Phuket Exchange', { reveal_window_ms: 6_000, settle_ms: 30_000, margin_bp: 1_000, listings: [{ asset: A, name: 'Andaman Ports' }, { asset: B, name: 'Bay Energy' }] });
 }, 120_000);
 afterAll(async () => { w?.stop(); await shutdownZk(); });
 
@@ -22,7 +22,7 @@ const bal = (a: Agent, asset: string) => a.party!.wallet.balance(asset);
 async function balanceIs(a: Agent, asset: string, v: number, ms = 60_000) { await Promise.race([a.party!.wallet.waitUntil(() => bal(a, asset) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(a, asset)).toBe(v); }
 
 describe('ценные бумаги: сведение заявок по расписанию', () => {
-  test('одна цена периода, расчёт бумаги против денег; сорвавший расчёт продавец теряет задаток — покупателю', async () => {
+  test('одна цена периода, расчёт бумаги против денег; сорвавший расчёт продавец платит штраф из покрытия — покупателю', async () => {
     const M = 1_000_000_00;
     const [b1, b2, s1, s2, b3, s3] = await Promise.all([
       w.addInvestor('b1', { money: M }), w.addInvestor('b2', { money: M }),
@@ -40,8 +40,9 @@ describe('ценные бумаги: сведение заявок по расп
       go(b1, A, 'buy', 30, 110_00), go(b2, A, 'buy', 20, 100_00), go(s1, A, 'sell', 25, 90_00), go(s2, A, 'sell', 15, 100_00),
       go(b3, B, 'buy', 10, 50_00), go(s3, B, 'sell', 10, 45_00, { settle: false }),
     ]);
-    // задаток — 10% от предела заявки
-    expect(o1.deposit).toBe(33_000);
+    // покрытие: покупатель — деньги по пределу, продавец — бумаги
+    expect(o1.cover).toEqual({ currency: CUR, cap: 30 * 110_00 });
+    expect(o3.cover).toEqual({ currency: A, cap: 25 });
     const [r1, r2, r3, r4, r5, r6] = await Promise.all([o1.done, o2.done, o3.done, o4.done, o5.done, o6.done]);
     // цена периода A — 100.00: b1 исполнена целиком (30), b2 — 10 из 20; продажи s1 и s2 — целиком
     expect(r1).toEqual({ result: 'filled', qty: 30, price: 100_00, settled: true });
@@ -52,19 +53,19 @@ describe('ценные бумаги: сведение заявок по расп
     await balanceIs(s1, A, 75); await balanceIs(s2, A, 35);
     await balanceIs(b1, CUR, M - 30 * 100_00); await balanceIs(b2, CUR, M - 10 * 100_00);
     await balanceIs(s1, CUR, 10_000_00 + 25 * 100_00); await balanceIs(s2, CUR, 10_000_00 + 15 * 100_00);
-    // период B: s3 не внёс бумаги — деньги b3 назад, задаток s3 (по пределу 10 × 45.00 → минимум 100.00) — b3
+    // период B: s3 не перенёс бумаги — деньги b3 назад, штраф s3 (10% покрытия — 1 бумага) — b3 через площадку
     expect(r5).toMatchObject({ result: 'filled', qty: 10, settled: true });
     expect(r6).toMatchObject({ result: 'filled', qty: 10, settled: false });
-    await balanceIs(b3, B, 0);
-    await balanceIs(b3, CUR, M + 100_00);
-    await balanceIs(s3, CUR, 10_000_00 - 100_00);
-    await balanceIs(s3, B, 40);
+    await balanceIs(b3, CUR, M);
+    await balanceIs(b3, B, 1);
+    await balanceIs(s3, B, 39);
+    await balanceIs(s3, CUR, 10_000_00);
   }, 240_000);
 
-  test('площадка не отметила расчёт — агенты оспаривают до срока задатка со справками сети; арбитр: задаток назад, плата — с площадки', async () => {
+  test('площадка не отметила расчёт — агенты оспаривают до срока штрафа со справками сети; арбитр: покрытие назад, плата — с площадки', async () => {
     class Forgetful extends Venue { protected override markSettled() { return null; } }
     const C = 'US0378331005';
-    const bad = await w.addVenue('Forgetful Exchange', { reveal_window_ms: 6_000, settle_ms: 15_000, margin_bp: 1_000, min_deposit: 100_00, listings: [{ asset: C, name: 'Cupertino Fruit' }], make: (n, o) => new Forgetful(n, o) });
+    const bad = await w.addVenue('Forgetful Exchange', { reveal_window_ms: 6_000, settle_ms: 15_000, margin_bp: 1_000, listings: [{ asset: C, name: 'Cupertino Fruit' }], make: (n, o) => new Forgetful(n, o) });
     const M = 1_000_000_00;
     const [b, s] = await Promise.all([w.addInvestor('fb', { money: M }), w.addInvestor('fs', { money: 10_000_00, shares: { [C]: 20 } })]);
     bad.venue.openPeriod(C, CUR, Date.now() + 20_000);
@@ -84,7 +85,7 @@ describe('ценные бумаги: сведение заявок по расп
     const [rb, rs] = await Promise.all([ob.done, os.done]);
     expect(rb).toMatchObject({ result: 'filled', qty: 10, price: 70_00, settled: false, disputed: true });
     expect(rs).toMatchObject({ result: 'filled', qty: 10, disputed: true });
-    // сделка состоялась; задатки и гарантии инвесторов — назад; плата арбитру — с площадки
+    // сделка состоялась; остатки покрытия и гарантии инвесторов — назад; плата арбитру — с площадки
     await balanceIs(b, C, 10); await balanceIs(s, C, 10);
     // спрос и предложение равны — цена периода наименьшая из равных, 70.00
     await balanceIs(b, CUR, M - 10 * 70_00);
@@ -97,7 +98,7 @@ describe('ценные бумаги: сведение заявок по расп
   test('площадка исказила отметку — агент не рассчитывается и сразу оспаривает; арбитр пересчитывает итог: задаток назад', async () => {
     class Inflating extends Venue { protected override legsFor(_d: string, legs: Leg[]) { return legs.map(l => l.side === 'buy' ? { ...l, qty: l.qty * 2 } : l); } }
     const C = 'US0378331005';
-    const bad = await w.addVenue('Inflating Exchange', { reveal_window_ms: 6_000, settle_ms: 15_000, margin_bp: 1_000, min_deposit: 100_00, listings: [{ asset: C, name: 'Cupertino Fruit' }], make: (n, o) => new Inflating(n, o) });
+    const bad = await w.addVenue('Inflating Exchange', { reveal_window_ms: 6_000, settle_ms: 15_000, margin_bp: 1_000, listings: [{ asset: C, name: 'Cupertino Fruit' }], make: (n, o) => new Inflating(n, o) });
     const M = 1_000_000_00;
     const [b, s] = await Promise.all([w.addInvestor('ib', { money: M }), w.addInvestor('is', { money: 10_000_00, shares: { [C]: 20 } })]);
     bad.venue.openPeriod(C, CUR, Date.now() + 20_000);
@@ -117,7 +118,7 @@ describe('ценные бумаги: сведение заявок по расп
     expect((await arb.rule(ob.id as HashId, { amounts: { deposit: 0 }, forfeit: ['venue'], reason: findings.join('; ') })).ok).toBe(true);
     const [rb, rs] = await Promise.all([ob.done, os.done]);
     expect(rb).toEqual({ result: 'disputed', errors: ['исполнение в отметке — не по итогу'] });
-    // продавец не виноват, что покупатель не заплатил: его задаток назад, бумаги при нём
+    // продавец не виноват, что покупатель не заплатил: его покрытие назад, бумаги при нём
     expect(rs).toMatchObject({ result: 'filled', qty: 10, settled: true });
     await balanceIs(b, CUR, M); await balanceIs(b, C, 0);
     await balanceIs(s, CUR, 10_000_00); await balanceIs(s, C, 20);
