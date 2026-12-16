@@ -62,7 +62,17 @@ export type Cond =
   /** Роль внесла в сделку залог не меньше min; commit — скрытое условие (хеш суммы, валюты и соли): засчитываются только залоги, доказанно ему отвечающие (ADR 0087). */
   | { deposited: { by: string; min: number; commit?: string } }
   /** Факт роли by с подтверждением встречи от роли with (сеть проверила подпись при приёме). near — только полученное по ближнему каналу (ADR 0026). */
-  | { cosigned: { fact: string; by: string; with: string; near?: boolean } };
+  | { cosigned: { fact: string; by: string; with: string; near?: boolean } }
+  /**
+   * Итог группы сети (spec 12 §Группы, ADR 0088): reached — к моменту решения в группе не меньше min сделок, допущенных
+   * её организатором, и эта сделка среди них; failed — группа решена, а порог не набран или сделка в неё не допущена.
+   */
+  | { group: { id: string; outcome: 'reached' | 'failed' } }
+  /** Наступило время at по часам сети (мс от эпохи): общий для всех сделок срок, например конец тура. */
+  | { time: { at: number } };
+
+/** Итоги групп, на которые ссылается план, для этой сделки: id → reached, failed или null (ещё не решена). */
+export type GroupOutcomes = Record<string, 'reached' | 'failed' | null>;
 
 export interface AmountSource { fact: string; by: string; field: string }
 
@@ -151,6 +161,16 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
     role(v?.by); role(v?.with);
     return;
   }
+  if (keys === 'group') {
+    const v = o.group as Record<string, unknown> | null;
+    if (typeof v?.id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(v.id) || (v.outcome !== 'reached' && v.outcome !== 'failed')) out.push(`${path}.group: { id, outcome: reached | failed }`);
+    return;
+  }
+  if (keys === 'time') {
+    const v = o.time as Record<string, unknown> | null;
+    if (!Number.isSafeInteger(v?.at) || (v!.at as number) <= 0) out.push(`${path}.time: { at }`);
+    return;
+  }
   if (keys === 'deadline') {
     const v = o.deadline as Record<string, unknown> | null;
     if (!Number.isSafeInteger(v?.ms) || (v!.ms as number) < 0) out.push(`${path}.deadline: { ms }`);
@@ -198,17 +218,29 @@ function firstFact(facts: ReceivedFact[], event: string, role: string): Received
   return facts.find(f => f.fact.event === event && f.fact.role === role);
 }
 
+/** Группы, на которые ссылаются условия (spec 12 §Группы). */
+export function groupRefs(c: Cond | undefined, out = new Set<string>()): Set<string> {
+  if (!c) return out;
+  if ('all' in c) c.all.forEach(x => groupRefs(x, out));
+  else if ('any' in c) c.any.forEach(x => groupRefs(x, out));
+  else if ('not' in c) groupRefs(c.not, out);
+  else if ('group' in c) out.add(c.group.id);
+  return out;
+}
+
 /** Залог стороны в сделке (для условия deposited). */
 export interface DepositInfo { role: string; amount: number; /** Скрытое условие, которому залог доказанно отвечает. */ cond?: string }
 
-export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = []): boolean {
+export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = [], groups: GroupOutcomes = {}): boolean {
   if ('fact' in c && 'by' in c) return !!firstFact(facts, c.fact, c.by);
-  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits));
-  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits));
-  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits);
+  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits, groups));
+  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits, groups));
+  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits, groups);
   if ('deposited' in c) return deposits.filter(d => d.role === c.deposited.by && (c.deposited.commit === undefined || d.cond === c.deposited.commit)).reduce((s, d) => s + d.amount, 0) >= c.deposited.min;
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
+  if ('group' in c) return groups[c.group.id] === c.group.outcome;
+  if ('time' in c) return now >= c.time.at;
   if ('cosigned' in c) return facts.some(f => f.fact.event === c.cosigned.fact && f.fact.role === c.cosigned.by
     && ((f.fact.data as { cosign?: { role?: unknown } } | null)?.cosign?.role === c.cosigned.with)
     && (!c.cosigned.near || typeof (f.fact.data as { cosign?: { challenge?: unknown } }).cosign?.challenge === 'string'));
