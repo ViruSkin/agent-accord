@@ -5,6 +5,8 @@
 // Строка — хеш (сумма, валюта, сделка, номер, владелец-получатель, владелец-плательщик, случайное).
 // Владелец-плательщик в строке — ключ того, кто блокирует: остаток и возврат идут только ему.
 // Сеть видит хеши строк, но не суммы и не получателей.
+// cond — скрытое условие залога (ADR 0087): хеш (наименьшая сумма, валюта, соль). Не ноль — доказательство
+// показывает, что строки в этой валюте и их сумма не меньше этой суммы; сеть видит только хеш.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
@@ -12,6 +14,7 @@ global TAG_NODE: Field = 3;
 global TAG_OWNER: Field = 4;
 global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
+global TAG_COND: Field = 11;
 
 /// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
@@ -51,6 +54,8 @@ fn main(
     line_cap: [u64; 4],
     line_owner: [Field; 4],
     line_blind: [Field; 4],
+    cond_min: u64,
+    cond_salt: Field,
     root: pub Field,
     nf: pub [Field; 2],
     cm_change: pub Field,
@@ -58,6 +63,7 @@ fn main(
     escrow: pub Field,
     line_index: pub [Field; 4],
     total_min: pub u64,
+    cond: pub Field,
 ) {
     let owner = hash([sk], TAG_OWNER);
     let mut total_in: Field = 0;
@@ -81,4 +87,8 @@ fn main(
         caps += line_cap[i];
     }
     assert(caps >= total_min);
+    if cond != 0 {
+        assert(hash([cond_min as Field, asset, cond_salt], TAG_COND) == cond);
+        assert(caps >= cond_min);
+    }
 }

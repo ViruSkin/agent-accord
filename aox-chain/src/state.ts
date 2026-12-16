@@ -101,8 +101,8 @@ export interface PEscrow {
   facts: ReceivedFact[];
   /** Строки плательщика и залогов. Остаток и возврат строки — тому, кто её внёс. */
   lines: PLine[];
-  /** Залоги: роль и открытая нижняя граница суммы (для условия deposited). */
-  deposits: { role: string; amount: number; at: number }[];
+  /** Залоги: роль, открытая нижняя граница суммы и скрытое условие, которому залог отвечает (для условия deposited). */
+  deposits: { role: string; amount: number; at: number; cond?: string }[];
   /** Чем закончилась каждая выплата плана. */
   done: Record<string, 'released' | 'cancelled' | 'refunded'>;
   state: 'locked' | 'closed';
@@ -851,12 +851,12 @@ export class Machine {
   }
 
   /** Проверить доказательство блокировки строк и принять их. Общая часть открытия и залога. */
-  private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[], check?: (used: number[]) => void): { lines: PLine[]; min: number } {
+  private lockLines(tx: Tx, id: HashId, e: { id: string; plan: PlanPublic }, funder: string, already: PLine[], check?: (used: number[]) => void): { lines: PLine[]; min: number; cond: string } {
     const b = tx.body as { proof?: unknown; inputs?: LockInputs; notes?: unknown[]; openings?: unknown[] };
     const p = b.inputs as LockInputs;
     if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 2 || !p.nf.every(isFieldHex) || !isFieldHex(p.cm_change)
       || !Array.isArray(p.line_cm) || p.line_cm.length !== 4 || !p.line_cm.every(isFieldHex) || !isFieldHex(p.escrow)
-      || !Array.isArray(p.line_index) || p.line_index.length !== 4 || !p.line_index.every(x => Number.isSafeInteger(x)) || !Number.isSafeInteger(p.total_min) || p.total_min < 0) fail('bad_request', '{ proof, inputs }');
+      || !Array.isArray(p.line_index) || p.line_index.length !== 4 || !p.line_index.every(x => Number.isSafeInteger(x)) || !Number.isSafeInteger(p.total_min) || p.total_min < 0 || !isFieldHex(p.cond)) fail('bad_request', '{ proof, inputs }');
     if (!Array.isArray(b.notes) || b.notes.length !== 1 || !isNoteCipher(b.notes[0])) fail('bad_request', 'notes: [сдача]');
     if (unhex(p.escrow) !== escrowField(e.id)) fail('bad_request', 'доказательство о другой сделке');
     const used = p.line_index.filter(x => x !== NO_LINE);
@@ -877,7 +877,7 @@ export class Machine {
     const zero = hex(0n);
     let n = 0;
     const lines = p.line_index.flatMap((i, k) => i === NO_LINE ? [] : [{ payout: i, funder, cm: p.line_cm[k]!, state: 'locked' as LineState, src_cm: zero, at: null, mode: null, opening: (openings[n++] as NoteCipher | null | undefined) ?? null, pay: null }]);
-    return { lines, min: p.total_min };
+    return { lines, min: p.total_min, cond: p.cond };
   }
 
   private openP(tx: Tx, id: HashId) {
@@ -910,12 +910,14 @@ export class Machine {
     if (!e) fail('not_found', 'нет такого закрытого эскроу');
     if (e!.state !== 'locked') fail('conflict', 'сделка закрыта');
     if (typeof b.role !== 'string' || e!.keys[b.role] !== tx.from) fail('forbidden', 'залог вносит ключ своей роли');
-    const { lines, min } = this.lockLines(tx, id, e!, b.role as string, e!.lines, used => { if (!used.length) fail('bad_request', 'залог без строк'); });
+    const { lines, min, cond } = this.lockLines(tx, id, e!, b.role as string, e!.lines, used => { if (!used.length) fail('bad_request', 'залог без строк'); });
     const from = e!.lines.length;
     e!.lines.push(...lines);
-    e!.deposits.push({ role: b.role as string, amount: min, at: this.time });
-    // доказанная нижняя граница суммы залога видна сторонам: по ней сверяют условие deposited до действия (ADR 0083)
-    this.changeP(e!, { kind: 'deposit', role: b.role as string, min, lines: this.linesView(e!, from) });
+    const hidden = unhex(cond) !== 0n;
+    e!.deposits.push({ role: b.role as string, amount: min, at: this.time, ...(hidden ? { cond } : {}) });
+    // доказанная нижняя граница суммы залога видна сторонам: по ней сверяют условие deposited до действия (ADR 0083);
+    // скрытое условие — хеш, которому залог доказанно отвечает (ADR 0087)
+    this.changeP(e!, { kind: 'deposit', role: b.role as string, min, ...(hidden ? { cond } : {}), lines: this.linesView(e!, from) });
     this.evaluateP(e!);
   }
 
@@ -1000,7 +1002,7 @@ export class Machine {
    */
   evaluateP(e: PEscrow) {
     if (e.state !== 'locked') return;
-    const now = this.time, deps = e.deposits.map(d => ({ role: d.role, amount: d.amount }));
+    const now = this.time, deps = e.deposits.map(d => ({ role: d.role, amount: d.amount, ...(d.cond ? { cond: d.cond } : {}) }));
     if (!Object.values(e.done).includes('released') && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, deps)) {
       e.plan.payouts.forEach((_, i) => { if (!e.done[i]) e.done[i] = 'refunded'; });
     } else {

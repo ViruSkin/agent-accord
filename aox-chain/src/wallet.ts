@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { MemberTree } from './members.ts';
-import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
+import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, lockPublic, claimPublic, ratePublic, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS } from './state.ts';
 import type { PlanPublic } from './state.ts';
@@ -315,14 +315,14 @@ export class Wallet {
   // ---------- закрытое эскроу ----------
   /** Заблокировать строки: общая часть блокировки плательщика и залога стороны. */
   private async lockLines(signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
-    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number }): Promise<TxResult & { openings: LineOpening[] }> {
+    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
     const picked = await this.pick(total, o.currency);
     return this.withReserved(picked, () => this.lockWith(picked, signer, type, extra, o));
   }
   private async lockWith(picked: OwnNote[], signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
-    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number }): Promise<TxResult & { openings: LineOpening[] }> {
+    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[] }> {
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
     const ins = [...picked];
     const asset = assetField(o.currency), esc = escrowField(o.escrow);
@@ -334,11 +334,13 @@ export class Wallet {
     const blinds = lines.map(() => rand());
     const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
     const pub: LockInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm_change: hex(noteCommitment(BigInt(change), asset, this.owner, changeRho)),
-      line_cm: lineCm.map(hex) as LockInputs['line_cm'], escrow: hex(esc), line_index: lines.map(l => l.payout) as LockInputs['line_index'], total_min: o.min ?? 0 };
+      line_cm: lineCm.map(hex) as LockInputs['line_cm'], escrow: hex(esc), line_index: lines.map(l => l.payout) as LockInputs['line_index'], total_min: o.min ?? 0,
+      cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n) };
     const proof = await proveWith('lock', {
       sk: hex(this.sk), asset: hex(asset), in_value: ins.map(n => String(n.value)), in_rho: ins.map(n => hex(n.rho)), in_index: inData.map(d => String(d.index)), in_path: inData.map(d => d.path.map(hex)),
       change_value: String(change), change_rho: hex(changeRho), line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex),
-      root: pub.root, nf: pub.nf, cm_change: pub.cm_change, line_cm: pub.line_cm, escrow: pub.escrow, line_index: pub.line_index.map(String), total_min: String(pub.total_min),
+      cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n),
+      root: pub.root, nf: pub.nf, cm_change: pub.cm_change, line_cm: pub.line_cm, escrow: pub.escrow, line_index: pub.line_index.map(String), total_min: String(pub.total_min), cond: pub.cond,
     }, lockPublic(pub));
     const notes = [await encryptNote({ value: change, currency: o.currency, rho: hex(changeRho), owner: hex(this.owner) }, this.keys.did)];
     const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
@@ -367,8 +369,9 @@ export class Wallet {
   }
 
   /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, страховой взнос, покрытие). */
-  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[] }) {
-    return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0) });
+  /** cond — скрытое условие залога из плана (сумма не меньше, валюта, соль): доказательство показывает, что залог ему отвечает. */
+  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }) {
+    return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0), ...(o.cond ? { cond: o.cond } : {}) });
   }
 
   /** Получатель проверяет до отгрузки: открытие сходится со строкой в сети — деньги действительно заблокированы для него. */

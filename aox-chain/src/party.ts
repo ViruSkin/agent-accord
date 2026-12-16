@@ -137,8 +137,9 @@ export class Party {
     return r;
   }
   /** Залог роли: строки под выплаты, которые она обеспечивает. */
-  async deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[]): Promise<TxResult> {
-    const r = await this.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines });
+  /** cond — скрытое условие залога из плана (ADR 0087): сумма не меньше min, валюта залога, соль из соглашения. */
+  async deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+    const r = await this.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}) });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     return r;
   }

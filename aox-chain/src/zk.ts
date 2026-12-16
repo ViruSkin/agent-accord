@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // модуль поля BN254 (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -92,6 +92,11 @@ export function merklePath(leaves: bigint[], index: number): { path: bigint[]; r
 /** Строка закрытого эскроу: сумма, валюта, сделка, номер, получатель, плательщик, случайное. */
 export const lineCommitment = (cap: bigint, asset: bigint, escrow: bigint, index: number, recipient: bigint, payer: bigint, blind: bigint) =>
   hash([cap, asset, escrow, BigInt(index), recipient, payer, blind], TAG.LINE);
+/**
+ * Скрытое условие залога (ADR 0087): наименьшая сумма, валюта и соль. Доказательство залога с этим хешем показывает,
+ * что строки — в этой валюте и их сумма не меньше; сеть видит только хеш.
+ */
+export const condCommitment = (min: bigint, asset: bigint, salt: bigint) => hash([min, asset, salt], TAG.COND);
 /** Скрытая сумма в факте (например, фактическая сумма сборки или доля в решении арбитра). */
 export const amountCommitment = (value: bigint, blind: bigint) => hash([value, blind], TAG.AMOUNT);
 /** Сделка как поле. */
@@ -115,7 +120,9 @@ export interface LockInputs { root: string; nf: [string, string]; cm_change: str
   /** Номер выплаты плана для каждой строки (99 — пустая строка). */
   line_index: [number, number, number, number];
   /** Открытая нижняя граница суммы строк. */
-  total_min: number }
+  total_min: number;
+  /** Скрытое условие залога (condCommitment) или ноль. */
+  cond: string }
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
@@ -132,7 +139,7 @@ function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
 }
 
 export const transferPublic = (p: PublicInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, p.binding];
-export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min))];
+export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond];
 export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
 export const personPublic = (p: PersonInputs): string[] => [p.root, hex(BigInt(p.scope)), p.nf, p.msg];
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];

@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, hashId, type KeyPair } from 'aox-core';
-import { ChainNode, Party, shutdownZk, type PlanPublic, type DealEvent } from '../src/index.ts';
+import { ChainNode, Party, shutdownZk, hex, unhex, randomField, condCommitment, assetField, type PlanPublic, type DealEvent } from '../src/index.ts';
 import { world } from './helpers.ts';
 
 const dir = new URL('../.test-data/party/', import.meta.url).pathname;
@@ -51,7 +51,7 @@ describe('сторона сделки: сама забирает своё', () =
     expect(B.wallet.balance('THB')).toBe(500_00);
   }, 120_000);
 
-  test('обмен валют: строки двух валют в одной сделке, обе выплаты — по подтверждению клиента', async () => {
+  test('обмен валют: строки двух валют в одной сделке; сеть сама проверяет валюту и сумму залога по скрытому условию', async () => {
     const issuerA = parties.find(p => p.did === W.issuerA.did) ?? await open(W.issuerA, 'issuer'), verifier = parties.find(p => p.did === W.verifier.did) ?? await open(W.verifier, 'verifier');
     await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
     const issuerB = await open(W.issuerB, 'issuerB');
@@ -59,42 +59,42 @@ describe('сторона сделки: сама забирает своё', () =
     const C = await open(generateKeyPair(), 'fx-client'), X = await open(generateKeyPair(), 'fx-exchanger');
     expect((await issuerA.wallet.mintTo(C.address, 2_000_00, 'THB')).ok).toBe(true);
     expect((await issuerB.wallet.mintTo(X.address, 5_000_00, 'RUB')).ok).toBe(true);
-    await C.wallet.waitBalance('THB', 2_000_00); await X.wallet.waitBalance('RUB', 5_000_00);
-    const deal = async (confirm: 'after' | 'never' | 'early') => {
-      const kc = C.dealKey(`c-${confirm}`), kx = X.dealKey(`x-${confirm}`), id = hashId({ deal: crypto.randomUUID() });
-      C.bind(`c-${confirm}`, id); X.bind(`x-${confirm}`, id);
-      const confirmed = { fact: 'confirmed', by: 'client' };
-      const release = { all: [confirmed, { deposited: { by: 'exchanger', min: 2_400_00 } }] };
-      const plan: PlanPublic = { payer: 'client', payouts: [{ to: 'exchanger', release }, { to: 'client', from_deposit: 'exchanger', release }],
-        refund_all: { all: [{ deadline: { ms: 4000 } }, { not: release }] } };
-      const xLine = when(X, e => e.escrow === id && e.kind === 'line');
+    expect((await issuerA.wallet.mintTo(X.address, 5_000_00, 'THB')).ok).toBe(true);
+    await C.wallet.waitBalance('THB', 2_000_00); await X.wallet.waitBalance('RUB', 5_000_00); await X.wallet.waitBalance('THB', 5_000_00);
+    const deal = async (how: 'right' | 'less' | 'currency') => {
+      const kc = C.dealKey(`c-${how}`), kx = X.dealKey(`x-${how}`), id = hashId({ deal: crypto.randomUUID() });
+      C.bind(`c-${how}`, id); X.bind(`x-${how}`, id);
+      // условие залога знают только стороны: не меньше 2 400 ¤RUB; сеть видит хеш
+      const salt = hex(randomField()), commit = hex(condCommitment(2_400_00n, assetField('RUB'), unhex(salt)));
+      const done = { deposited: { by: 'exchanger', min: 1, commit } };
+      const plan: PlanPublic = { payer: 'client', payouts: [{ to: 'exchanger', release: done }, { to: 'client', from_deposit: 'exchanger', release: done }],
+        refund_all: { all: [{ deadline: { ms: 4000 } }, { not: done }] } };
       expect((await C.lock(id, { plan, keys: { client: kc.did, exchanger: kx.did }, currency: 'THB', lines: [{ cap: 600_00, to: X.address }] })).ok).toBe(true);
-      // обменник видит открытие своей строки: валюта и сумма — те, что в котировке
-      const xo = (await xLine).line!.opening!;
-      expect([xo.currency, xo.cap]).toEqual(['THB', 600_00]);
-      if (confirm === 'early') expect((await C.fact(id, 'client', 'confirmed')).ok).toBe(true);
-      const cLine = when(C, e => e.escrow === id && e.kind === 'line');
-      expect((await X.deposit(id, 'exchanger', 'RUB', [{ payout: 1, cap: 2_400_00, to: C.address }])).ok).toBe(true);
-      const co = (await cLine).line!.opening!;
-      expect([co.currency, co.cap]).toEqual(['RUB', 2_400_00]);
-      const done = when(C, e => e.escrow === id && e.kind === 'closed');
-      if (confirm === 'after') expect((await C.fact(id, 'client', 'confirmed')).ok).toBe(true);
-      await done;
+      const closed = when(C, e => e.escrow === id && e.kind === 'closed');
+      if (how === 'right') expect((await X.deposit(id, 'exchanger', 'RUB', [{ payout: 1, cap: 2_400_00, to: C.address }], { min: 2_400_00, salt })).ok).toBe(true);
+      if (how === 'less') {
+        // доказательства на меньшую сумму под это условие не построить; без условия залог не засчитывается
+        await expect(X.deposit(id, 'exchanger', 'RUB', [{ payout: 1, cap: 2_300_00, to: C.address }], { min: 2_400_00, salt })).rejects.toThrow();
+        expect((await X.deposit(id, 'exchanger', 'RUB', [{ payout: 1, cap: 2_300_00, to: C.address }])).ok).toBe(true);
+      }
+      // другая валюта: хеш условия с валютой залога не совпадает с хешем плана
+      if (how === 'currency') expect((await X.deposit(id, 'exchanger', 'THB', [{ payout: 1, cap: 2_400_00, to: C.address }], { min: 2_400_00, salt })).ok).toBe(true);
+      const r = await closed;
       await Promise.all([C.idle(), X.idle()]);
+      return (r.change.closure as { refunded?: boolean }).refunded;
     };
-    // подтвердил после залога обменника — каждому своя валюта
-    await deal('after');
-    await C.wallet.waitBalance('RUB', 2_400_00); await X.wallet.waitBalance('THB', 600_00);
-    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([1_400_00, 2_400_00, 600_00, 2_600_00]);
-    // не подтвердил к сроку — оба внесённого назад
-    await deal('never');
+    // верный залог — обе строки к выплате сразу, без факта клиента
+    expect(await deal('right')).toBe(false);
+    await C.wallet.waitBalance('RUB', 2_400_00); await X.wallet.waitBalance('THB', 5_600_00);
+    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([1_400_00, 2_400_00, 5_600_00, 2_600_00]);
+    // меньше — к сроку всё назад
+    expect(await deal('less')).toBe(true);
     await C.wallet.waitBalance('THB', 1_400_00); await X.wallet.waitBalance('RUB', 2_600_00);
-    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([1_400_00, 2_400_00, 600_00, 2_600_00]);
-    // подтверждение до залога выплат не освобождает: нужен и залог; пришёл залог — обмен состоялся
-    await deal('early');
-    await C.wallet.waitBalance('RUB', 4_800_00); await X.wallet.waitBalance('THB', 1_200_00);
-    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([800_00, 4_800_00, 1_200_00, 200_00]);
-  }, 180_000);
+    // не та валюта — к сроку всё назад
+    expect(await deal('currency')).toBe(true);
+    await C.wallet.waitBalance('THB', 1_400_00); await X.wallet.waitBalance('THB', 5_600_00);
+    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([1_400_00, 2_400_00, 5_600_00, 2_600_00]);
+  }, 240_000);
 
   test('сделка с чужим планом, открытая, пока стороны не было, — не признаётся', async () => {
     const issuer = parties.find(p => p.did === W.issuerA.did)!;
