@@ -51,6 +51,51 @@ describe('сторона сделки: сама забирает своё', () =
     expect(B.wallet.balance('THB')).toBe(500_00);
   }, 120_000);
 
+  test('обмен валют: строки двух валют в одной сделке, обе выплаты — по подтверждению клиента', async () => {
+    const issuerA = parties.find(p => p.did === W.issuerA.did) ?? await open(W.issuerA, 'issuer'), verifier = parties.find(p => p.did === W.verifier.did) ?? await open(W.verifier, 'verifier');
+    await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+    const issuerB = await open(W.issuerB, 'issuerB');
+    await verifier.client.send('reserve.attest', { issuer: W.issuerB.did, currency: 'RUB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+    const C = await open(generateKeyPair(), 'fx-client'), X = await open(generateKeyPair(), 'fx-exchanger');
+    expect((await issuerA.wallet.mintTo(C.address, 2_000_00, 'THB')).ok).toBe(true);
+    expect((await issuerB.wallet.mintTo(X.address, 5_000_00, 'RUB')).ok).toBe(true);
+    await C.wallet.waitBalance('THB', 2_000_00); await X.wallet.waitBalance('RUB', 5_000_00);
+    const deal = async (confirm: 'after' | 'never' | 'early') => {
+      const kc = C.dealKey(`c-${confirm}`), kx = X.dealKey(`x-${confirm}`), id = hashId({ deal: crypto.randomUUID() });
+      C.bind(`c-${confirm}`, id); X.bind(`x-${confirm}`, id);
+      const confirmed = { fact: 'confirmed', by: 'client' };
+      const release = { all: [confirmed, { deposited: { by: 'exchanger', min: 2_400_00 } }] };
+      const plan: PlanPublic = { payer: 'client', payouts: [{ to: 'exchanger', release }, { to: 'client', from_deposit: 'exchanger', release }],
+        refund_all: { all: [{ deadline: { ms: 4000 } }, { not: release }] } };
+      const xLine = when(X, e => e.escrow === id && e.kind === 'line');
+      expect((await C.lock(id, { plan, keys: { client: kc.did, exchanger: kx.did }, currency: 'THB', lines: [{ cap: 600_00, to: X.address }] })).ok).toBe(true);
+      // обменник видит открытие своей строки: валюта и сумма — те, что в котировке
+      const xo = (await xLine).line!.opening!;
+      expect([xo.currency, xo.cap]).toEqual(['THB', 600_00]);
+      if (confirm === 'early') expect((await C.fact(id, 'client', 'confirmed')).ok).toBe(true);
+      const cLine = when(C, e => e.escrow === id && e.kind === 'line');
+      expect((await X.deposit(id, 'exchanger', 'RUB', [{ payout: 1, cap: 2_400_00, to: C.address }])).ok).toBe(true);
+      const co = (await cLine).line!.opening!;
+      expect([co.currency, co.cap]).toEqual(['RUB', 2_400_00]);
+      const done = when(C, e => e.escrow === id && e.kind === 'closed');
+      if (confirm === 'after') expect((await C.fact(id, 'client', 'confirmed')).ok).toBe(true);
+      await done;
+      await Promise.all([C.idle(), X.idle()]);
+    };
+    // подтвердил после залога обменника — каждому своя валюта
+    await deal('after');
+    await C.wallet.waitBalance('RUB', 2_400_00); await X.wallet.waitBalance('THB', 600_00);
+    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([1_400_00, 2_400_00, 600_00, 2_600_00]);
+    // не подтвердил к сроку — оба внесённого назад
+    await deal('never');
+    await C.wallet.waitBalance('THB', 1_400_00); await X.wallet.waitBalance('RUB', 2_600_00);
+    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([1_400_00, 2_400_00, 600_00, 2_600_00]);
+    // подтверждение до залога выплат не освобождает: нужен и залог; пришёл залог — обмен состоялся
+    await deal('early');
+    await C.wallet.waitBalance('RUB', 4_800_00); await X.wallet.waitBalance('THB', 1_200_00);
+    expect([C.wallet.balance('THB'), C.wallet.balance('RUB'), X.wallet.balance('THB'), X.wallet.balance('RUB')]).toEqual([800_00, 4_800_00, 1_200_00, 200_00]);
+  }, 180_000);
+
   test('сделка с чужим планом, открытая, пока стороны не было, — не признаётся', async () => {
     const issuer = parties.find(p => p.did === W.issuerA.did)!;
     const B = await open(generateKeyPair(), 'buyer2'), sk = generateKeyPair();
