@@ -9,8 +9,10 @@ import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import { quoteTrip, bookTrip, cancelBooking, arrive, moveBooking } from '../../aox-agent/examples/tours/tour.ts';
 import type { Guide, TripSpec } from '../../aox-node/examples/tours/guide-service.ts';
 import { startToursWorld, CUR, type ToursWorld } from '../src/tours-world.ts';
+import { seal, selectDisclosures, type Json } from '../../aox-core/src/index.ts';
+import { PROFILE, tourPlan } from '../../aox-agent/examples/tours/profile.ts';
 
-let w: ToursWorld, guide: Guide, anna: Agent, boris: Agent, vera: Agent, gleb: Agent;
+let w: ToursWorld, guide: Guide, anna: Agent, boris: Agent, vera: Agent, gleb: Agent, dina: Agent;
 const PRICE = 30_000, FUNDS = 100_000, FEE = 5_000;
 const spec = (code: string, x: Partial<TripSpec>): TripSpec => ({ code, title: 'Каяки среди скал залива', place: 'Krabi', starts_in_ms: 50_000, duration_ms: 15_000, decide_before_ms: 15_000,
   price: { amount: PRICE, currency: CUR }, min: 3, max: 5, ...x });
@@ -19,13 +21,14 @@ async function hit(code: string): Promise<Hit> {
   const { hits } = await anna.searchEverywhere({ schema: 'tours', type: 'tour.trip', filters: [{ path: 'place', op: 'eq', value: 'Krabi' }] });
   return hits.find(h => (h.record.body as { code: string }).code === code)!;
 }
-const book = async (a: Agent, code: string) => bookTrip(a, await quoteTrip(a, await hit(code)), { chain: w.chain });
+const book = async (a: Agent, code: string, gear?: string[]) => bookTrip(a, await quoteTrip(a, await hit(code)), { chain: w.chain, gear });
 const settle = (...as: Agent[]) => Promise.all(as.map(a => a.party!.idle()));
 
 beforeAll(async () => {
   w = await startToursWorld({ dir: new URL('../.test-data/tours/', import.meta.url).pathname });
   guide = await w.addGuide('Krabi Kayak Tours');
   anna = await w.addTourist('Анна', FUNDS); boris = await w.addTourist('Борис', FUNDS); vera = await w.addTourist('Вера', FUNDS); gleb = await w.addTourist('Глеб', FUNDS);
+  dina = await w.addTourist('Дина', FUNDS, '2012-03-01');
 }, 300_000);
 afterAll(() => { w?.stop(); });
 
@@ -51,10 +54,22 @@ describe('групповые туры', () => {
     expect(guide.node.party!.wallet.balance(CUR)).toBe(g0 + 2 * PRICE + 2 * FEE);
   });
 
-  test('группа не набралась к сроку — всем всё назад в момент решения', async () => {
-    await guide.addTrip(spec('KRB-NIGHT', { title: 'Ночной планктон', starts_in_ms: 40_000 }), w.indexer.ix.did);
+  test('тур 18+ со снаряжением: младше — не записать, без согласия на список — не записать; не набралась — всем назад', async () => {
+    const GEAR = ['фонарик', 'обувь для мокрых камней'];
+    await guide.addTrip(spec('KRB-NIGHT', { title: 'Ночной планктон', starts_in_ms: 40_000, requires: ['age_over_18'], gear: GEAR }), w.indexer.ix.did);
     const v0 = bal(vera), gl0 = bal(gleb);
-    const [g, v] = [await book(gleb, 'KRB-NIGHT'), await book(vera, 'KRB-NIGHT')];
+    // Дине 14: паспорт показывает только age_over_18 = false — агент не предлагает, гид тоже не принял бы
+    await expect(book(dina, 'KRB-NIGHT', GEAR)).rejects.toThrow('age_over_18');
+    await expect(book(gleb, 'KRB-NIGHT')).rejects.toThrow('снаряжения');
+    // в обход своего агента: гид сам вскрывает паспорт и отказывает
+    const c = await quoteTrip(dina, await hit('KRB-NIGHT')), t = c.terms, cred = dina.credentialState()!;
+    const res = await dina.deals.propose({ profile: PROFILE, roles: { tourist: dina.did, guide: c.guide }, quotes: [c.quote], urls: { [c.guide]: c.url },
+      terms: { trip: t.trip.code, gear_ack: GEAR, tourist_credential: await seal({ credential: cred.credential, disclosures: selectDisclosures(cred.disclosures!, ['age_over_18']) } as unknown as Json, [c.guide]),
+        payment: { mode: 'chain-escrow', chain: w.chain.did, chain_url: w.chain.url, currency: CUR, plan: tourPlan({ group: t.group, end_at: t.trip.ends_at, no_show: false }),
+          keys: { tourist: dina.dealKey('x'), guide: t.deal_key }, pay_to: { tourist: dina.payTo(), guide: t.pay_to } } } as unknown as Json });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.refusals.map(r => r.reason).join()).toContain('age_over_18');
+    const [g, v] = [await book(gleb, 'KRB-NIGHT', GEAR), await book(vera, 'KRB-NIGHT', GEAR)];
     for (const x of [g, v]) expect(await x.outcome).toEqual({ result: 'refunded', reason: 'группа не набралась: 2 из 3' });
     await gleb.party!.wallet.waitBalance(CUR, gl0); await vera.party!.wallet.waitBalance(CUR, v0);
   });
