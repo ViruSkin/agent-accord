@@ -11,7 +11,7 @@ import type { Guide, TripSpec } from '../../aox-node/examples/tours/guide-servic
 import { startToursWorld, CUR, type ToursWorld } from '../src/tours-world.ts';
 
 let w: ToursWorld, guide: Guide, anna: Agent, boris: Agent, vera: Agent, gleb: Agent;
-const PRICE = 30_000, FUNDS = 100_000;
+const PRICE = 30_000, FUNDS = 100_000, FEE = 5_000;
 const spec = (code: string, x: Partial<TripSpec>): TripSpec => ({ code, title: 'Каяки среди скал залива', place: 'Krabi', starts_in_ms: 50_000, duration_ms: 15_000, decide_before_ms: 15_000,
   price: { amount: PRICE, currency: CUR }, min: 3, max: 5, ...x });
 const bal = (a: Agent) => a.party!.wallet.balance(CUR);
@@ -30,8 +30,8 @@ beforeAll(async () => {
 afterAll(() => { w?.stop(); });
 
 describe('групповые туры', () => {
-  test('группа набралась в момент решения; явка встречей — оплата гиду; не пришла — к концу тура ей назад', async () => {
-    await guide.addTrip(spec('KRB-ISL', {}), w.indexer.ix.did);
+  test('группа набралась в момент решения; явка встречей — оплата гиду; не пришла — к концу тура неустойка гиду, остальное ей', async () => {
+    await guide.addTrip(spec('KRB-ISL', { no_show: FEE }), w.indexer.ix.did);
     const g0 = guide.node.party!.wallet.balance(CUR);
     const [a, b, v] = [await book(anna, 'KRB-ISL'), await book(boris, 'KRB-ISL'), await book(vera, 'KRB-ISL')];
     for (const x of [a, b, v]) expect(await x.outcome).toEqual({ result: 'reached', count: 3 });
@@ -40,23 +40,24 @@ describe('групповые туры', () => {
       const [r] = await Promise.all([guide.checkIn(x.id, door), arrive(t, x.id, phone)]);
       expect(r.ok).toBe(true);
     }
-    await guide.node.party!.wallet.waitBalance(CUR, g0 + 2 * PRICE);
-    // Вера не пришла: к концу тура её оплата вернулась сама
-    await vera.party!.wallet.waitBalance(CUR, FUNDS);
+    // Вера не пришла: к концу тура неустойка — гиду, остальное вернулось ей само
+    await vera.party!.wallet.waitBalance(CUR, FUNDS - FEE);
+    await guide.node.party!.wallet.waitBalance(CUR, g0 + 2 * PRICE + FEE);
     await settle(anna, boris, vera);
-    expect([bal(anna), bal(boris), bal(vera)]).toEqual([FUNDS - PRICE, FUNDS - PRICE, FUNDS]);
-    expect(guide.node.party!.wallet.balance(CUR)).toBe(g0 + 2 * PRICE);
+    expect([bal(anna), bal(boris), bal(vera)]).toEqual([FUNDS - PRICE, FUNDS - PRICE, FUNDS - FEE]);
+    expect(guide.node.party!.wallet.balance(CUR)).toBe(g0 + 2 * PRICE + FEE);
   });
 
   test('группа не набралась к сроку — всем всё назад в момент решения', async () => {
     await guide.addTrip(spec('KRB-NIGHT', { title: 'Ночной планктон', starts_in_ms: 40_000 }), w.indexer.ix.did);
+    const v0 = bal(vera);
     const [g, v] = [await book(gleb, 'KRB-NIGHT'), await book(vera, 'KRB-NIGHT')];
     for (const x of [g, v]) expect(await x.outcome).toEqual({ result: 'refunded', reason: 'группа не набралась: 2 из 3' });
-    await gleb.party!.wallet.waitBalance(CUR, FUNDS); await vera.party!.wallet.waitBalance(CUR, FUNDS);
+    await gleb.party!.wallet.waitBalance(CUR, FUNDS); await vera.party!.wallet.waitBalance(CUR, v0);
   });
 
   test('полная группа — котировки нет; отказ до решения — назад и место свободно; отмена гидом — всем назад', async () => {
-    await guide.addTrip(spec('KRB-CAVE', { title: 'Пещеры на лодке', min: 2, max: 2, starts_in_ms: 60_000, decide_before_ms: 20_000 }), w.indexer.ix.did);
+    await guide.addTrip(spec('KRB-CAVE', { title: 'Пещеры на лодке', no_show: FEE, min: 2, max: 2, starts_in_ms: 60_000, decide_before_ms: 20_000 }), w.indexer.ix.did);
     const a0 = bal(anna);
     const a = await book(anna, 'KRB-CAVE'), b = await book(boris, 'KRB-CAVE');
     await settle(anna, boris); await guide.node.party!.idle();
