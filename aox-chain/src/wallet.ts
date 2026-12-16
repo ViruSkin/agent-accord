@@ -362,10 +362,10 @@ export class Wallet {
    * (client подключён с ним). Строки — по выплатам, которые обеспечивает плательщик (lines[i] — выплата i
    * среди них, по порядку плана). Возвращает открытия строк — их получают получатели.
    */
-  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[] }): Promise<TxResult & { openings: LineOpening[] }> {
+  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[] }> {
     const mine = o.plan.payouts.map((po, i) => ({ po, i })).filter(x => !x.po.from_deposit && !x.po.from_deposits).map(x => x.i);
     if (mine.length !== o.lines.length) throw new Error('строк столько же, сколько выплат плательщика');
-    return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })) });
+    return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })), ...(o.cond ? { cond: o.cond } : {}) });
   }
 
   /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, страховой взнос, покрытие). */

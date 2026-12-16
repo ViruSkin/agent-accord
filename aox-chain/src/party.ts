@@ -131,7 +131,8 @@ export class Party {
 
   // ---------- деньги в сделку ----------
   /** Плательщик блокирует свои выплаты (строки получателям). Открытия едут получателям в самой операции. */
-  async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[] }): Promise<TxResult> {
+  /** cond — скрытое условие блокировки (сумма не меньше, валюта, соль): вес сделки в группе по сумме (spec 12 §Группы). */
+  async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult> {
     const r = await this.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     return r;
@@ -177,15 +178,15 @@ export class Party {
    * но не участников и не суммы). id — от нашего ключа и ref: повтор с тем же ref — та же группа. В момент decide_at
    * сеть решит итог.
    */
-  async openGroup(ref: string, o: { min: number; max: number; decide_at: number }): Promise<TxResult & { group: string }> {
+  async openGroup(ref: string, o: { min: number; max: number; decide_at: number; target?: number; currency?: string }): Promise<TxResult & { group: string }> {
     const group = Party.groupId(this.did, ref);
     const r = await this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.open', body: { group, ...o } as unknown as Json }));
     return { ...r, group };
   }
   static groupId(owner: Did, ref: string): string { return hashId({ group: ref, owner }); }
   /** Допустить сделку в группу (только организатор): после проверки оплаты. Операция — из запаса этой сделки. */
-  joinGroup(group: string, escrow: string): Promise<TxResult> {
-    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.join', body: { group, escrow } as unknown as Json }));
+  joinGroup(group: string, escrow: string, weight?: { min: number; salt: string }): Promise<TxResult> {
+    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.join', body: { group, escrow, ...(weight ?? {}) } as unknown as Json }));
   }
 
   // ---------- скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064) ----------
