@@ -21,7 +21,7 @@
       }
     },
     "fund.campaign": {
-      "description": "Сбор: цель, наименьший взнос, срок решения",
+      "description": "Сбор: цель, наименьший взнос, срок отзыва, срок решения",
       "key": "code",
       "fields": {
         "code": {
@@ -42,6 +42,10 @@
         },
         "min_pledge": {
           "type": "money",
+          "required": true
+        },
+        "withdraw_until": {
+          "type": "datetime",
           "required": true
         },
         "decide_at": {
