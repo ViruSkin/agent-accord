@@ -9,7 +9,7 @@ import {
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, MemberTree } from './members.ts';
-import { appendLeaf, merklePath, condCommitment, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
+import { appendLeaf, merklePath, GROUP_N, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
 import { trackState } from './merkle.ts';
@@ -314,9 +314,11 @@ export class Machine {
    * паспорта, а сделке нужно несколько фактов и получений. true — операция оплачена запасом сделки.
    */
   private chargeDeal(tx: Tx): boolean {
-    // допуск сделки в группу (организатор — своим ключом): из запаса сделки, которую допускает
-    if (tx.type === 'group.join') {
-      const b = tx.body as { group?: unknown; escrow?: unknown } | null;
+    // допуск сделки в группу и доказательство суммы (организатор — своим ключом): из запаса сделки, которую допускает
+    // (у доказательства — первой из его сделок)
+    if (tx.type === 'group.join' || tx.type === 'group.sum') {
+      const raw = tx.body as { group?: unknown; escrow?: unknown; members?: unknown } | null;
+      const b = { group: raw?.group, escrow: tx.type === 'group.sum' ? (Array.isArray(raw?.members) ? raw!.members[0] : undefined) : raw?.escrow };
       const g = typeof b?.group === 'string' ? this.s.groups?.[b.group] : undefined;
       const e = typeof b?.escrow === 'string' ? this.s.pescrows[b.escrow] : undefined;
       if (!g || !e || g.owner !== tx.from || !planGroups(e.plan).includes(b!.group as string) || e.ops >= PESCROW_OPS) return false;
@@ -711,6 +713,7 @@ export class Machine {
       case 'shield.escrow.open': return this.audited(tx, id, () => this.openP(tx, id));
       case 'group.open': return this.openGroup(tx);
       case 'group.join': return this.joinGroup(tx);
+      case 'group.sum': return this.sumGroup(tx, id);
       case 'shield.escrow.fact': return this.factP(tx);
       case 'shield.escrow.deposit': return this.audited(tx, id, () => this.depositP(tx, id));
       case 'shield.escrow.claim': return this.audited(tx, id, () => this.claimP(tx, id));
@@ -1034,12 +1037,12 @@ export class Machine {
     if (b.target !== undefined && (!Number.isSafeInteger(b.target) || (b.target as number) < 1 || typeof b.currency !== 'string' || !/^[A-Z]{3}$/.test(b.currency))) fail('bad_request', '{ target, currency }: сумма ≥ 1 и валюта');
     if (!Number.isSafeInteger(b.decide_at) || (b.decide_at as number) <= this.time) fail('bad_request', 'decide_at: позже времени сети');
     (this.s.groups ??= {})[b.group as string] = { owner: tx.from, min: b.min as number, max: b.max as number, decide_at: b.decide_at as number, members: [], outcome: null, count: null, at: this.time,
-      ...(b.target !== undefined ? { target: b.target as number, currency: b.currency as string, weights: {}, sum: null } : {}) };
+      ...(b.target !== undefined ? { target: b.target as number, currency: b.currency as string, proof: null } : {}) };
   }
   /** Сделка в счёт группы — сейчас (не возвращена, ничего не выплачено назад). */
   private active(id: string) { const e = this.s.pescrows[id]; return !!e && !Object.values(e.done).includes('refunded'); }
   private joinGroup(tx: Tx) {
-    const b = tx.body as { group?: unknown; escrow?: unknown; min?: unknown; salt?: unknown };
+    const b = tx.body as { group?: unknown; escrow?: unknown };
     const g = typeof b.group === 'string' ? this.s.groups?.[b.group] : undefined;
     if (!g) fail('not_found', 'нет такой группы');
     if (tx.from !== g!.owner) fail('forbidden', 'в группу допускает её организатор');
@@ -1051,30 +1054,45 @@ export class Machine {
     if (e!.state !== 'locked' || !this.active(e!.id)) fail('conflict', 'сделка уже возвращена');
     const count = g!.members.filter(m => this.active(m)).length;
     if (count >= g!.max) fail('conflict', 'группа полная');
-    // группа по сумме: вес сделки — наименьшая сумма из скрытого условия её блокировки; организатор открывает её
-    // сети (min и соль), сеть сверяет с хешем из доказательства — сумма и валюта взноса проверены, плательщик скрыт
-    let weight: number | undefined;
-    if (g!.target !== undefined) {
-      if (!Number.isSafeInteger(b.min) || (b.min as number) < 1 || !isFieldHex(b.salt)) fail('bad_request', '{ min, salt }: вес сделки');
-      if (!e!.lock_cond || hex(condCommitment(BigInt(b.min as number), assetField(g!.currency!), unhex(b.salt as string))) !== e!.lock_cond) fail('forbidden', 'вес не отвечает скрытому условию блокировки');
-      weight = b.min as number;
-      g!.weights![e!.id] = weight;
-    }
+    // группа по сумме: в счёт идёт только сделка со скрытым условием блокировки — его сумму докажет group.sum
+    if (g!.target !== undefined && !e!.lock_cond) fail('bad_request', 'в группу по сумме — только блокировка со скрытым условием');
     g!.members.push(e!.id);
-    this.changeP(e!, { kind: 'joined', group: b.group as string, count: count + 1, ...(weight !== undefined ? { sum: this.groupSum(g!) } : {}) });
+    this.changeP(e!, { kind: 'joined', group: b.group as string, count: count + 1 });
   }
+  /**
+   * Доказательство суммы группы: у перечисленных сделок группы скрытые условия блокировки — в валюте группы, и сумма
+   * их наименьших сумм не меньше цели (схема groupsum). Сеть не узнаёт ни сумм, ни их суммы. Новое доказательство
+   * заменяет прежнее; если до решения хоть одна из его сделок возвращена, оно не в счёт.
+   */
+  private sumGroup(tx: Tx, id: HashId) {
+    const b = tx.body as { group?: unknown; members?: unknown; inputs?: { cond?: unknown; asset?: unknown; target?: unknown } };
+    const g = typeof b.group === 'string' ? this.s.groups?.[b.group] : undefined;
+    if (!g) fail('not_found', 'нет такой группы');
+    if (tx.from !== g!.owner) fail('forbidden', 'сумму доказывает организатор группы');
+    if (g!.target === undefined) fail('bad_request', 'группа не по сумме');
+    if (g!.outcome !== null || g!.decide_at <= this.time) fail('conflict', 'группа уже решена');
+    const m = b.members;
+    if (!Array.isArray(m) || m.length < 1 || m.length > GROUP_N || new Set(m).size !== m.length) fail('bad_request', `members: от 1 до ${GROUP_N} разных сделок`);
+    const ms = m as string[];
+    for (const x of ms) if (typeof x !== 'string' || !g!.members.includes(x) || !this.active(x)) fail('conflict', 'сделка не в счёт группы');
+    const cond = b.inputs?.cond;
+    if (!Array.isArray(cond) || cond.length !== GROUP_N || !ms.every((x, i) => cond[i] === this.s.pescrows[x]!.lock_cond) || cond.slice(ms.length).some(c => c !== hex(0n))) fail('bad_request', 'inputs.cond: условия сделок по порядку, остальное — ноль');
+    if (b.inputs?.asset !== hex(assetField(g!.currency!)) || b.inputs?.target !== g!.target) fail('bad_request', 'inputs: валюта и цель группы');
+    if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+    g!.proof = ms;
+  }
+
   /** В момент решения: сколько допущенных сделок в счёт группы — итог фиксируется и сообщается в каждую. */
   private decideGroups() {
     for (const [id, g] of Object.entries(this.s.groups ?? {})) {
       if (g.outcome !== null || g.decide_at > this.time) continue;
-      const count = g.members.filter(m => this.active(m)).length, sum = g.target !== undefined ? this.groupSum(g) : undefined;
-      g.outcome = count >= g.min && (sum === undefined || sum >= g.target!) ? 'reached' : 'failed'; g.count = count;
-      if (sum !== undefined) g.sum = sum;
-      for (const m of g.members) { const e = this.s.pescrows[m]; if (e) this.changeP(e, { kind: 'group', group: id, outcome: g.outcome, count, ...(sum !== undefined ? { sum } : {}) }); }
+      const count = g.members.filter(m => this.active(m)).length;
+      // по сумме: есть доказательство, и все его сделки ещё в счёт
+      const summed = g.target === undefined || (!!g.proof && g.proof.every(m => this.active(m)));
+      g.outcome = count >= g.min && summed ? 'reached' : 'failed'; g.count = count;
+      for (const m of g.members) { const e = this.s.pescrows[m]; if (e) this.changeP(e, { kind: 'group', group: id, outcome: g.outcome, count }); }
     }
   }
-  /** Сумма весов сделок в счёт группы. */
-  private groupSum(g: Group) { return g.members.filter(m => this.active(m)).reduce((s, m) => s + (g.weights?.[m] ?? 0), 0); }
   /** Итоги групп для этой сделки: reached — только если она допущена и в счёт; решена без неё — failed. */
   private groupsFor(e: PEscrow): GroupOutcomes {
     const out: GroupOutcomes = {};
@@ -1277,8 +1295,8 @@ export class Machine {
 
 /** Группа с порогом (spec 12 §Группы). count — сколько сделок было в счёт в момент решения. */
 export interface Group { owner: Did; min: number; max: number; decide_at: number; members: string[]; outcome: 'reached' | 'failed' | null; count: number | null; at: number;
-  /** Группа по сумме: порог суммы в валюте, веса допущенных сделок, сумма в момент решения. */
-  target?: number; currency?: string; weights?: Record<string, number>; sum?: number | null }
+  /** Группа по сумме: цель в валюте; proof — сделки последнего доказательства суммы (group.sum). */
+  target?: number; currency?: string; proof?: string[] | null }
 /** Группы, на которые ссылается открытая часть плана. */
 export function planGroups(plan: PlanPublic): string[] {
   const s = new Set<string>();

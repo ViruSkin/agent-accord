@@ -10,7 +10,7 @@ import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
-import { hex } from './zk.ts';
+import { hex, proveGroupSum } from './zk.ts';
 import type { LineState, PlanPublic } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null }
@@ -185,8 +185,16 @@ export class Party {
   }
   static groupId(owner: Did, ref: string): string { return hashId({ group: ref, owner }); }
   /** Допустить сделку в группу (только организатор): после проверки оплаты. Операция — из запаса этой сделки. */
-  joinGroup(group: string, escrow: string, weight?: { min: number; salt: string }): Promise<TxResult> {
-    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.join', body: { group, escrow, ...(weight ?? {}) } as unknown as Json }));
+  joinGroup(group: string, escrow: string): Promise<TxResult> {
+    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.join', body: { group, escrow } as unknown as Json }));
+  }
+  /**
+   * Доказать сумму группы (группа по сумме): взносы — сделки группы с наименьшей суммой и солью скрытого условия их
+   * блокировки; сумма не меньше цели. Сеть видит только хеши условий и цель (схема groupsum).
+   */
+  async proveGroupSum(group: string, items: { escrow: string; min: number; salt: string }[], currency: string, target: number): Promise<TxResult> {
+    const { proof, inputs } = await proveGroupSum(items, currency, target);
+    return this.client.sendTx(signTx(this.keys, { chain: this.client.chain, type: 'group.sum', body: { group, members: items.map(i => i.escrow), proof, inputs } as unknown as Json }));
   }
 
   // ---------- скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064) ----------

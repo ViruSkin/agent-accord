@@ -13,12 +13,18 @@ const node = new ChainNode({ dir: dir + 'n0', genesis: W.g, keys: W.nodes[0]!, p
 const parties: Party[] = [];
 afterAll(async () => { parties.forEach(p => p.close()); node.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
 const open = async (k: KeyPair, name: string) => { const p = await Party.open({ dir: dir + name, keys: k, url: node.url, chain: W.g.chain }); parties.push(p); return p; };
+/** Эмитент с подтверждённым резервом — один на все тесты (каждый тест можно гонять отдельно). */
+let issuerP: Promise<Party> | null = null;
+const issuerOf = () => issuerP ??= (async () => {
+  const issuer = await open(W.issuerA, 'issuer'), verifier = await open(W.verifier, 'verifier');
+  await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+  return issuer;
+})();
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 
 describe('группа с порогом', () => {
   test('допускает только организатор; полная — не допускает; отказ до решения не в счёт; итог — в момент решения', async () => {
-    const issuer = await open(W.issuerA, 'issuer'), verifier = await open(W.verifier, 'verifier');
-    await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+    const issuer = await issuerOf();
     const G = await open(generateKeyPair(), 'guide');
     const names = ['a', 'b', 'c', 'd', 'e'];
     const T = await Promise.all(names.map(n => open(generateKeyPair(), n)));
@@ -59,7 +65,7 @@ describe('группа с порогом', () => {
   }, 180_000);
 
   test('порог не набран к сроку — всем всё назад', async () => {
-    const issuer = parties.find(p => p.did === W.issuerA.did)!;
+    const issuer = await issuerOf();
     const G = await open(generateKeyPair(), 'guide2'), t = await open(generateKeyPair(), 'solo');
     expect((await issuer.wallet.mintTo(t.address, 500_00, 'THB')).ok).toBe(true);
     await t.wallet.waitBalance('THB', 500_00);
@@ -76,34 +82,43 @@ describe('группа с порогом', () => {
     expect(t.wallet.balance('THB')).toBe(500_00);
   }, 120_000);
 
-  test('группа по сумме: вес — из скрытого условия блокировки; чужой вес не проходит; отказ до решения вычитается', async () => {
-    const issuer = parties.find(p => p.did === W.issuerA.did)!;
+  test('группа по сумме: доказательство суммы без сумм; меньше цели не доказать; отказ из доказательства — нужно новое', async () => {
+    const issuer = await issuerOf();
     const G = await open(generateKeyPair(), 'fund-owner');
     const T = await Promise.all(['x', 'y', 'z'].map(n => open(generateKeyPair(), 'fund-' + n)));
     for (const t of T) expect((await issuer.wallet.mintTo(t.address, 1_000_00, 'THB')).ok).toBe(true);
     for (const t of T) await t.wallet.waitBalance('THB', 1_000_00);
-    const g = await G.openGroup('fund-1', { min: 1, max: 100, decide_at: Date.now() + 35_000, target: 500_00, currency: 'THB' });
+    const g = await G.openGroup('fund-1', { min: 1, max: 100, decide_at: Date.now() + 45_000, target: 500_00, currency: 'THB' });
     expect(g.error).toBe(null);
     const reached = { group: { id: g.group, outcome: 'reached' as const } }, failed = { group: { id: g.group, outcome: 'failed' as const } };
     const plan: PlanPublic = { payer: 'backer', payouts: [{ to: 'owner', release: reached }],
       refund_all: { any: [failed, { all: [{ fact: 'cancel', by: 'backer' }, { not: reached }, { not: failed }] }] } };
-    const amounts = [300_00, 250_00, 100_00], ids: string[] = [], salts: string[] = [];
+    const amounts = [300_00, 250_00, 100_00], items: { escrow: string; min: number; salt: string }[] = [];
     for (const [i, t] of T.entries()) {
       const kb = t.dealKey('b'), ko = G.dealKey(`f-${i}`), id = hashId({ deal: crypto.randomUUID() }), salt = hex(randomField());
-      t.bind('b', id); G.bind(`f-${i}`, id); ids.push(id); salts.push(salt);
+      t.bind('b', id); G.bind(`f-${i}`, id); items.push({ escrow: id, min: amounts[i]!, salt });
       expect((await t.lock(id, { plan, keys: { backer: kb.did, owner: ko.did }, currency: 'THB', lines: [{ cap: amounts[i]!, to: G.address }], cond: { min: amounts[i]!, salt } })).ok).toBe(true);
+      expect((await G.joinGroup(g.group, id)).error).toBe(null);
     }
-    // вес больше заблокированного — не отвечает хешу из доказательства
-    expect((await G.joinGroup(g.group, ids[2]!, { min: 400_00, salt: salts[2]! })).error).toContain('скрытому условию');
-    for (const i of [0, 1, 2]) expect((await G.joinGroup(g.group, ids[i]!, { min: amounts[i]!, salt: salts[i]! })).error).toBe(null);
-    // z отказался до решения: 300 + 250 = 550 ≥ 500 — набрано
-    const zBack = when(T[2]!, e => e.escrow === ids[2] && e.kind === 'closed');
-    expect((await T[2]!.fact(ids[2]!, 'backer', 'cancel')).ok).toBe(true);
+    const [x, y, z] = items as [typeof items[0], typeof items[0], typeof items[0]];
+    // 300 + 100 < 500 — такое доказательство не построить
+    await expect(G.proveGroupSum(g.group, [x, z], 'THB', 500_00)).rejects.toThrow();
+    // приписать взносу больше: доказательство строится, но хеш условия — не тот, что у блокировки
+    expect((await G.proveGroupSum(g.group, [x, { ...z, min: 300_00 }], 'THB', 500_00)).error).toContain('inputs.cond');
+    expect((await G.proveGroupSum(g.group, [x, y, z], 'THB', 500_00)).error).toBe(null);
+    // z отказался до решения: доказательство с ним не в счёт — новое без него (300 + 250)
+    const zBack = when(T[2]!, e => e.escrow === z.escrow && e.kind === 'closed');
+    expect((await T[2]!.fact(z.escrow, 'backer', 'cancel')).ok).toBe(true);
     await zBack;
-    const decided = await when(T[0]!, e => e.escrow === ids[0] && e.kind === 'group');
-    expect(decided.change).toMatchObject({ outcome: 'reached', count: 2, sum: 550_00 });
+    expect((await G.proveGroupSum(g.group, [x, z], 'THB', 100_00)).error).toContain('не в счёт');
+    // своя цель вместо цели группы — не проходит
+    expect((await G.proveGroupSum(g.group, [x, y], 'THB', 100_00)).error).toContain('цель');
+    expect((await G.proveGroupSum(g.group, [x, y], 'THB', 500_00)).error).toBe(null);
+    const decided = await when(T[0]!, e => e.escrow === x.escrow && e.kind === 'group');
+    expect(decided.change).toMatchObject({ outcome: 'reached', count: 2 });
+    expect(decided.change.sum).toBeUndefined();
     await G.wallet.waitBalance('THB', 550_00);
     for (const t of T) await t.idle();
     expect(T.map(t => t.wallet.balance('THB'))).toEqual([700_00, 750_00, 1_000_00]);
-  }, 180_000);
+  }, 240_000);
 });

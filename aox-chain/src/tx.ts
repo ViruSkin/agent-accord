@@ -20,6 +20,7 @@ export type TxType =
   | 'validator.equivocation'                          // кто угодно: доказательство двойного голоса валидатора
   | 'review.ticket'                                   // сторона закрытой сделки: билет скрытого отзыва (ADR 0064)
   | 'group.open' | 'group.join'                       // группа с порогом: организатор открывает и допускает сделки (ADR 0088)
+  | 'group.sum'                                       // группа по сумме: доказательство «взносы не меньше цели» (ADR 0089)
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'
   | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim';   // закрытые кошельки
 

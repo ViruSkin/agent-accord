@@ -112,7 +112,11 @@ export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- доказательства ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum';
+/** Взносов в одном доказательстве суммы группы (схема groupsum). */
+export const GROUP_N = 32;
+/** Открытые значения суммы группы: хеши скрытых условий (ноль — пусто), валюта, цель. */
+export interface GroupSumInputs { cond: string[]; asset: string; target: number }
 export interface RateInputs { root: string; epoch: number; nf: string; msg: string }
 export interface PersonInputs { root: string; scope: number; nf: string; msg: string }
 export interface PublicInputs { root: string; nf: [string, string]; cm: [string, string]; pub_in: number; pub_out: number; asset: string; binding: string }
@@ -126,7 +130,7 @@ export interface LockInputs { root: string; nf: [string, string]; cm_change: str
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // с нулевым разглашением
@@ -142,6 +146,19 @@ export const transferPublic = (p: PublicInputs): string[] => [p.root, p.nf[0], p
 export const lockPublic = (p: LockInputs): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond];
 export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
 export const personPublic = (p: PersonInputs): string[] => [p.root, hex(BigInt(p.scope)), p.nf, p.msg];
+export const groupSumPublic = (p: GroupSumInputs): string[] => {
+  if (!Array.isArray(p.cond) || p.cond.length !== GROUP_N) throw new Error(`cond: ${GROUP_N} значений`);
+  return [...p.cond, p.asset, hex(BigInt(p.target))];
+};
+/** Доказать сумму группы: взносы (наименьшая сумма и соль скрытого условия каждого) — не меньше цели. */
+export async function proveGroupSum(items: { min: number; salt: string }[], currency: string, target: number): Promise<{ proof: string; inputs: GroupSumInputs }> {
+  if (!items.length || items.length > GROUP_N) throw new Error(`от 1 до ${GROUP_N} взносов`);
+  const asset = assetField(currency);
+  const pad = <T>(xs: T[], z: T) => [...xs, ...Array(GROUP_N - xs.length).fill(z)] as T[];
+  const inputs: GroupSumInputs = { cond: pad(items.map(i => hex(condCommitment(BigInt(i.min), asset, unhex(i.salt)))), hex(0n)), asset: hex(asset), target };
+  const proof = await proveWith('groupsum', { min: pad(items.map(i => String(i.min)), '0'), salt: pad(items.map(i => i.salt), hex(0n)), cond: inputs.cond, asset: inputs.asset, target: String(target) }, groupSumPublic(inputs));
+  return { proof, inputs };
+}
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 
 /**

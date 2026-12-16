@@ -10,18 +10,19 @@ import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, ty
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
+import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
-const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim']);
+const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'group.sum']);
 
 /** Какая схема и какие открытые значения у закрытой операции. */
-function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim'; list: string[]; proof: string } | null {
+function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum'; list: string[]; proof: string } | null {
   const b = tx.body as { proof?: unknown; inputs?: unknown };
   if (typeof b?.proof !== 'string' || !b.inputs || typeof b.inputs !== 'object') return null;
   try {
     if (tx.type === 'shield.escrow.open' || tx.type === 'shield.escrow.deposit') return { circuit: 'lock', list: lockPublic(b.inputs as LockInputs), proof: b.proof };
     if (tx.type === 'shield.escrow.claim') return { circuit: 'claim', list: claimPublic(b.inputs as ClaimInputs), proof: b.proof };
+    if (tx.type === 'group.sum') return { circuit: 'groupsum', list: groupSumPublic(b.inputs as GroupSumInputs), proof: b.proof };
     return { circuit: 'transfer', list: transferPublic(b.inputs as PublicInputs), proof: b.proof };
   } catch { return null; }
 }
