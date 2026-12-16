@@ -12,10 +12,12 @@ export interface Money { amount: number; currency: string }
  * Тур: время по часам сети (мс от эпохи). decide_at — момент решения «набралась ли группа», до начала. no_show — часть
  * цены, которую гид оставляет себе, если группа набралась, а турист не пришёл (0 — неустойки нет). requires — утверждения
  * паспорта, которые турист раскрывает гиду (например, age_over_18), каждое ДОЛЖНО быть true; gear — что взять с собой:
- * турист подтверждает список при записи.
+ * турист подтверждает список при записи. rent — что из списка гид даёт напрокат: цена (в валюте тура) и сколько штук
+ * на группу. Прокат входит в первую строку оплаты: гиду по явке, иначе назад вместе с ценой.
  */
 export interface Trip { code: string; title: string; place: string; starts_at: number; ends_at: number; decide_at: number; price: Money; no_show: number; min: number; max: number;
-  requires: string[]; gear: string[] }
+  requires: string[]; gear: string[]; rent: RentItem[] }
+export interface RentItem { item: string; price: number; stock: number }
 
 /**
  * План туриста: оплата гиду — когда группа набралась и турист пришёл (встреча по ближнему каналу). Всё назад —
@@ -38,8 +40,20 @@ export function tourPlan(p: { group: string; end_at: number; no_show: boolean })
       { to: 'guide', release: { all: [reached, { any: [met, end, quit] }] } }],
     refund_all: { any: early } };
 }
-/** Строки оплаты места: цена без неустойки и неустойка (если есть). */
-export const tourLines = (t: Trip): number[] => t.no_show > 0 ? [t.price.amount - t.no_show, t.no_show] : [t.price.amount];
+/** Сумма проката выбранных вещей; null — вещи нет в прокате или она выбрана дважды. */
+export function rentTotal(t: Trip, items: string[]): number | null {
+  if (new Set(items).size !== items.length) return null;
+  let sum = 0;
+  for (const i of items) { const r = t.rent.find(x => x.item === i); if (!r) return null; sum += r.price; }
+  return sum;
+}
+/** Что турист берёт своё: список снаряжения без взятого напрокат. */
+export const ownGear = (t: Trip, rented: string[]) => t.gear.filter(g => !rented.includes(g));
+/** Строки оплаты места: цена без неустойки (плюс прокат) и неустойка (если есть). */
+export const tourLines = (t: Trip, rented: string[] = []): number[] => {
+  const r = rentTotal(t, rented) ?? 0;
+  return t.no_show > 0 ? [t.price.amount - t.no_show + r, t.no_show] : [t.price.amount + r];
+};
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
 /** Котировка гида на одно место: тур, цена, группа сети, ключ сделки и адрес. */
