@@ -37,7 +37,7 @@ export function verifyInfo(raw: unknown): ParticipantInfo {
  * всё общение идёт подписанными сообщениями от этого did, поэтому подменить его нельзя.
  */
 export async function discover(url: string): Promise<ParticipantInfo> {
-  const res = await fetch(new URL(INFO_PATH, url));
+  const res = await fetch(new URL(INFO_PATH, url), { keepalive: false });
   if (!res.ok) throw new Error(`${url}: нет карточки участника AOX (HTTP ${res.status})`);
   return verifyInfo(await res.json());
 }

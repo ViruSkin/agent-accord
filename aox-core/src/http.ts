@@ -12,8 +12,10 @@ export const MT_ERROR = 'aox.error';
 export class HttpChannel implements Channel {
   constructor(readonly baseUrl: string) {}
   async send(envelope: Envelope): Promise<Envelope | null> {
+    // без повторного использования соединения: сервер закрывает простаивающее соединение (idleTimeout), и запрос,
+    // ушедший в него в ту же минуту, обрывается — а повторить конверт нельзя, сервер отвергнет его как повтор
     const res = await fetch(new URL(MESSAGES_PATH, this.baseUrl), {
-      method: 'POST', headers: { 'content-type': CONTENT_TYPE }, body: JSON.stringify(envelope),
+      method: 'POST', headers: { 'content-type': CONTENT_TYPE }, body: JSON.stringify(envelope), keepalive: false,
     });
     if (res.status === 202) return null;
     const text = await res.text();
