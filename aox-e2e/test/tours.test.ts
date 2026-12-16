@@ -13,7 +13,7 @@ import { seal, selectDisclosures, type Json } from '../../aox-core/src/index.ts'
 import { PROFILE, tourPlan } from '../../aox-agent/examples/tours/profile.ts';
 
 let w: ToursWorld, guide: Guide, anna: Agent, boris: Agent, vera: Agent, gleb: Agent, dina: Agent;
-const PRICE = 30_000, FUNDS = 100_000, FEE = 5_000;
+const PRICE = 30_000, FUNDS = 100_000, FEE = 5_000, RENT = 2_000, MASK = ['маска с трубкой'];
 const spec = (code: string, x: Partial<TripSpec>): TripSpec => ({ code, title: 'Каяки среди скал залива', place: 'Krabi', starts_in_ms: 50_000, duration_ms: 15_000, decide_before_ms: 15_000,
   price: { amount: PRICE, currency: CUR }, min: 3, max: 5, ...x });
 const bal = (a: Agent) => a.party!.wallet.balance(CUR);
@@ -21,7 +21,7 @@ async function hit(code: string): Promise<Hit> {
   const { hits } = await anna.searchEverywhere({ schema: 'tours', type: 'tour.trip', filters: [{ path: 'place', op: 'eq', value: 'Krabi' }] });
   return hits.find(h => (h.record.body as { code: string }).code === code)!;
 }
-const book = async (a: Agent, code: string, gear?: string[]) => bookTrip(a, await quoteTrip(a, await hit(code)), { chain: w.chain, gear });
+const book = async (a: Agent, code: string, gear?: string[], rent?: string[]) => bookTrip(a, await quoteTrip(a, await hit(code)), { chain: w.chain, gear, rent });
 const settle = (...as: Agent[]) => Promise.all(as.map(a => a.party!.idle()));
 
 beforeAll(async () => {
@@ -34,9 +34,13 @@ afterAll(() => { w?.stop(); });
 
 describe('групповые туры', () => {
   test('группа набралась в момент решения; явка встречей — оплата гиду; не пришла — к концу тура неустойка гиду, остальное ей', async () => {
-    await guide.addTrip(spec('KRB-ISL', { no_show: FEE }), w.indexer.ix.did);
+    await guide.addTrip(spec('KRB-ISL', { no_show: FEE, gear: MASK, rent: [{ item: MASK[0]!, price: RENT, stock: 2 }] }), w.indexer.ix.did);
     const g0 = guide.node.party!.wallet.balance(CUR);
-    const [a, b, v, gl] = [await book(anna, 'KRB-ISL'), await book(boris, 'KRB-ISL'), await book(vera, 'KRB-ISL'), await book(gleb, 'KRB-ISL')];
+    // маски напрокат — две: Анна и Вера взяли, Борису не хватило — берёт свою
+    const [a, v] = [await book(anna, 'KRB-ISL', [], MASK), await book(vera, 'KRB-ISL', [], MASK)];
+    await expect(book(boris, 'KRB-ISL', [], MASK)).rejects.toThrow('больше нет');
+    const [b, gl] = [await book(boris, 'KRB-ISL', MASK), await book(gleb, 'KRB-ISL', MASK)];
+    expect(guide.rentals('KRB-ISL')).toEqual({ [MASK[0]!]: 2 });
     for (const x of [a, b, v, gl]) expect(await x.outcome).toEqual({ result: 'reached', count: 4 });
     // Глеб передумал после решения: неустойка гиду, остальное назад сразу, не дожидаясь конца тура
     expect((await cancelBooking(gleb, gl.id)).ok).toBe(true);
@@ -48,10 +52,11 @@ describe('групповые туры', () => {
     }
     // Вера не пришла: к концу тура неустойка — гиду, остальное вернулось ей само
     await vera.party!.wallet.waitBalance(CUR, FUNDS - FEE);
-    await guide.node.party!.wallet.waitBalance(CUR, g0 + 2 * PRICE + 2 * FEE);
+    await guide.node.party!.wallet.waitBalance(CUR, g0 + 2 * PRICE + 2 * FEE + RENT);
     await settle(anna, boris, vera, gleb);
-    expect([bal(anna), bal(boris), bal(vera), bal(gleb)]).toEqual([FUNDS - PRICE, FUNDS - PRICE, FUNDS - FEE, FUNDS - FEE]);
-    expect(guide.node.party!.wallet.balance(CUR)).toBe(g0 + 2 * PRICE + 2 * FEE);
+    // прокат Анны — гиду (пришла), Веры — назад вместе с ценой (не пришла)
+    expect([bal(anna), bal(boris), bal(vera), bal(gleb)]).toEqual([FUNDS - PRICE - RENT, FUNDS - PRICE, FUNDS - FEE, FUNDS - FEE]);
+    expect(guide.node.party!.wallet.balance(CUR)).toBe(g0 + 2 * PRICE + 2 * FEE + RENT);
   });
 
   test('тур 18+ со снаряжением: младше — не записать, без согласия на список — не записать; не набралась — всем назад', async () => {
