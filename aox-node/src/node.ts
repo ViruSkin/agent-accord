@@ -288,15 +288,14 @@ export class Node {
   /** Подключиться к сети AOX: кошелёк, ключи сделок, события своих сделок — по подписке. */
   async connectChain(o: { url: string; chain: string }): Promise<Party> {
     if (this.party) return this.party;
-    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain });
+    // сделки, принятые без связи с сетью, — ключи наших ролей и их условия: до снимка, чтобы чужой план не прошёл
+    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain, prepare: x => this.deals().bindAll(x) });
     this.party = p;
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
       if (e.kind === 'closed') this.release(e.escrow);
       for (const fn of this.escrowListeners.keys()) { try { fn(e); } catch { /* */ } }
     });
-    // сделки, принятые без связи с сетью, — ключи наших ролей
-    this.deals().bindAll();
     // пропущенное, пока узел был не на связи, — тем, кто переносит повтор
     for (const [fn, o] of this.escrowListeners) if (o.replay) p.replay(fn);
     return p;
