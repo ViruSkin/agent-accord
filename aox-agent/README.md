@@ -75,6 +75,35 @@
 - `agent.reputation(did, trustedChains)` — репутация, посчитанная агентом по отзывам со
   всех индексаторов; принимаются только справки доверенных сетей (`{ chain, validators }`).
 
+## Примеры
+Каждый пример — участник сферы на этом фреймворке (второй слой); сферы — `aox-project/docs/domains.md`.
+
+- [examples/board](examples/board/board.ts) — доска объявлений у агента человека (board/v0, ADR 0018).
+- [examples/bond](examples/bond/bond.ts) — залог автора площадке (bond/v0).
+- [examples/cinema](examples/cinema/profile.ts) — профиль tickets/v0 (aox-protocol/spec/domains/tickets): билеты на сеансы и мероприятия.
+- [examples/clinic](examples/clinic/profile.ts) — профиль clinic/v0 (aox-protocol/spec/domains/clinic): приём в клинике.
+- [examples/commerce](examples/commerce/buy.ts) — покупка с доставкой или самовывозом (профиль commerce/v1).
+- [examples/customs](examples/customs/profile.ts) — профиль таможни при международной покупке (ADR 0048): счёт магазина — документ, пошлина по тарифу страны назначения.
+- [examples/exchange](examples/exchange/exchange.ts) — обмен валют у агента клиента (профиль exchange/v0, ADR 0087): пары — в каталоге, курс — в котировке обменника.
+- [examples/food](examples/food/order.ts) — заказ еды у агента покупателя (профиль food/v0, ADR 0038): котировки кухонь (санитарный допуск — по паспорту).
+- [examples/fund](examples/fund/pledge.ts) — взнос в сбор средств у агента участника (профиль fund/v0, ADR 0089): взнос со скрытой суммой, подряд — скрытый перенос в общий договор.
+- [examples/gov](examples/gov/apply.ts) — госуслуги у агента заявителя (профиль gov/v0, ADR 0039).
+- [examples/hire](examples/hire/candidate.ts) — наём у агента человека (профиль hire/v0, ADR 0040): дипломы и лицензии — пачками копий на одноразовые ключи.
+- [examples/lease](examples/lease/lease.ts) — аренда жилья у агента жильца (профиль lease/v0, ADR 0037).
+- [examples/media](examples/media/media.ts) — подписки и покупки у агента человека (профиль media/v0, ADR 0017).
+- [examples/news](examples/news/news.ts) — новости для агента человека (ADR 0020).
+- [examples/property](examples/property/buy.ts) — переход права у агента покупателя (профиль property/v0, ADR 0078).
+- [examples/queries](examples/queries/paint-large.json) — готовые запросы поиска (JSON) для командной строки агента.
+- [examples/rental](examples/rental/profile.ts) — профиль rental/v0 (aox-protocol/spec/domains/rental).
+- [examples/search-pass](examples/search-pass/profile.ts) — профиль search-pass/v0: оплата подписки на поиск у индексатора через эскроу сети (spec 03 §Подписка на поиск).
+- [examples/stay](examples/stay/profile.ts) — профиль stay/v0 (aox-protocol/spec/domains/stay, ADR 0077): гостиницы — проживание по ночам.
+- [examples/stocks](examples/stocks/invest.ts) — инвестор у агента человека (профиль stocks/v0, ADR 0093).
+- [examples/storage](examples/storage/contract.ts) — договор хранения у агента владельца (storage/v0, ADR 0058).
+- [examples/taxi](examples/taxi/driver.ts) — водитель такси со своим агентом: паспорт с допуском у реестра такси, предсменный медосмотр, смена на машину.
+- [examples/telecom](examples/telecom/profile.ts) — профиль telecom/v0 (aox-protocol/spec/domains/telecom, ADR 0075): связь — мобильный оператор (только eSIM).
+- [examples/tours](examples/tours/profile.ts) — профиль tours/v0 (aox-protocol/spec/domains/tours): групповые экскурсии и туры с порогом участников.
+- [examples/works](examples/works/order.ts) — заказчик работ (ADR 0036, профиль works/v0).
+
 ## Запуск
 
 ```bash
