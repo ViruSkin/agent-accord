@@ -315,14 +315,14 @@ export class Wallet {
   // ---------- закрытое эскроу ----------
   /** Заблокировать строки: общая часть блокировки плательщика и залога стороны. */
   private async lockLines(signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
-    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[] }> {
+    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
     const picked = await this.pick(total, o.currency);
     return this.withReserved(picked, () => this.lockWith(picked, signer, type, extra, o));
   }
   private async lockWith(picked: OwnNote[], signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
-    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[] }> {
+    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
     const ins = [...picked];
     const asset = assetField(o.currency), esc = escrowField(o.escrow);
@@ -345,7 +345,8 @@ export class Wallet {
     const notes = [await encryptNote({ value: change, currency: o.currency, rho: hex(changeRho), owner: hex(this.owner) }, this.keys.did)];
     const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
     // открытие каждой строки — получателю, зашифровано без его имени
-    const sealedOpenings = await Promise.all(openings.map(op => encryptFor(op, op.recipient.did)));
+    // seal: false — открытия получателям не отправляются сейчас (их передадут позже, например, при раскрытии заявки)
+    const sealedOpenings = o.seal === false ? openings.map(() => null) : await Promise.all(openings.map(op => encryptFor(op, op.recipient.did)));
     const audit = await this.auditOf({ v: 0, kind: 'lock', by: this.keys.did, owner: hex(this.owner), currency: o.currency, escrow: o.escrow, change: { value: change, rho: hex(changeRho) },
       lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
     const txBody = { ...extra, escrow: o.escrow, proof, inputs: pub, notes, openings: sealedOpenings, ...audit };
@@ -362,10 +363,10 @@ export class Wallet {
    * (client подключён с ним). Строки — по выплатам, которые обеспечивает плательщик (lines[i] — выплата i
    * среди них, по порядку плана). Возвращает открытия строк — их получают получатели.
    */
-  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[] }> {
+  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
     const mine = o.plan.payouts.map((po, i) => ({ po, i })).filter(x => !x.po.from_deposit && !x.po.from_deposits).map(x => x.i);
     if (mine.length !== o.lines.length) throw new Error('строк столько же, сколько выплат плательщика');
-    return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })), ...(o.cond ? { cond: o.cond } : {}) });
+    return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })), ...(o.cond ? { cond: o.cond } : {}), ...(o.seal === false ? { seal: false } : {}) });
   }
 
   /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, страховой взнос, покрытие). */

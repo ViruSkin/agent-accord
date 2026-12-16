@@ -132,10 +132,22 @@ export class Party {
   // ---------- деньги в сделку ----------
   /** Плательщик блокирует свои выплаты (строки получателям). Открытия едут получателям в самой операции. */
   /** cond — скрытое условие блокировки (сумма не меньше, валюта, соль): вес сделки в группе по сумме (spec 12 §Группы). */
-  async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult> {
+  async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult> {
     const r = await this.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     return r;
+  }
+  /** Открытие нашей строки (для передачи получателю позже, например, при раскрытии заявки). */
+  opening(escrow: string, line: number): LineOpening | null { return this.deals.get(escrow)?.lines[line]?.opening ?? null; }
+  /**
+   * Открытие строки, переданное нам позже (не в операции блокировки): сверить со строкой в сети и сохранить. Строку,
+   * которую сеть уже отметила к выплате, — забрать.
+   */
+  learnOpening(escrow: string, op: LineOpening): boolean {
+    const d = this.deals.get(escrow), l = d?.lines.find(x => x?.cm === op.cm);
+    if (!d || !l || op.escrow !== escrow || !Wallet.checkOpening(op, l.cm)) return false;
+    if (!l.opening) { l.opening = op; (this.saved.openings[escrow] ??= []).push(op); this.persist(); if (l.state !== 'locked' && l.state !== 'claimed') void this.autoClaim(d, l); }
+    return true;
   }
   /** Залог роли: строки под выплаты, которые она обеспечивает. */
   /** cond — скрытое условие залога из плана (ADR 0087): сумма не меньше min, валюта залога, соль из соглашения. */
