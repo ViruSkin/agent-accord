@@ -5,6 +5,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(240_000);
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import { quoteCampaign, pledge, withdrawPledge } from '../../aox-agent/examples/fund/pledge.ts';
+import { executorOffer, watchContracts } from '../../aox-node/examples/fund/executor.ts';
 import type { Organizer } from '../../aox-node/examples/fund/organizer-service.ts';
 import { startFundWorld, CUR, type FundWorld } from '../src/fund-world.ts';
 
@@ -53,5 +54,44 @@ describe('сбор средств', () => {
     expect(await v.outcome).toEqual({ result: 'refunded', reason: 'отказ до решения' });
     expect(await a.outcome).toEqual({ result: 'refunded', reason: 'не набралось' });
     await anna.party!.wallet.waitBalance(CUR, a0); await vera.party!.wallet.waitBalance(CUR, v0);
+  });
+
+  test('подряд после сбора: набралось — исполнитель назван, взносы переносятся прямо в договор с ним; организатору ничего', async () => {
+    await org.addCampaign({ code: 'REEF-3', title: 'Лодка для высадки кораллов', target: { amount: 60_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000, withdraw_before_ms: 10_000,
+      award: { within_ms: 30_000, finish_in_ms: 60_000 } }, w.indexer.ix.did);
+    const yard = await w.addExecutor('Chalong Boat Yard');
+    const [a0, b0, o0] = [bal(anna), bal(boris), org.node.party!.wallet.balance(CUR)];
+    const [a, b] = [await give(anna, 'REEF-3', 30_000), await give(boris, 'REEF-3', 35_000)];
+    for (const x of [a, b]) expect(await x.outcome).toEqual({ result: 'reached' });
+    // до выбора исполнителя деньги не ушли никому
+    await expect(org.award('REEF-0', executorOffer(yard, 'REEF-3'))).rejects.toThrow();
+    const contracts = await org.award('REEF-3', executorOffer(yard, 'REEF-3'));
+    expect(contracts).toHaveLength(2);
+    watchContracts(yard, 'REEF-3', contracts);
+    for (const x of [a, b]) expect(await x.contract).toMatchObject({ result: 'moved', executor: yard.did });
+    // работа принята — исполнителю 65 000 из договоров; организатор не получил ничего
+    for (const r of await org.acceptWork('REEF-3')) expect(r.error).toBe(null);
+    await yard.party!.wallet.waitBalance(CUR, 65_000);
+    expect(yard.party!.wallet.balance(CUR)).toBe(65_000);
+    await Promise.all([anna, boris].map(x => x.party!.idle()));
+    expect([bal(anna), bal(boris)]).toEqual([a0 - 30_000, b0 - 35_000]);
+    expect(org.node.party!.wallet.balance(CUR)).toBe(o0);
+  });
+
+  test('подряд после сбора: исполнителя к сроку не назвали — всем назад; договор не по профилю агент не принимает', async () => {
+    await org.addCampaign({ code: 'REEF-4', title: 'Причал для дайв-ботов', target: { amount: 20_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 25_000, withdraw_before_ms: 10_000,
+      award: { within_ms: 12_000, finish_in_ms: 30_000 } }, w.indexer.ix.did);
+    const v0 = bal(vera);
+    const v = await give(vera, 'REEF-4', 25_000);
+    expect(await v.outcome).toEqual({ result: 'reached' });
+    // организатор подсовывает договор, где получатель — он сам: хеш не по профилю, агент не переносит
+    const self = { ...executorOffer(org.node, 'REEF-4') };
+    const st = org.campaigns.get('REEF-4')!;
+    const pledgeId = [...st.joined.keys()][0]!;
+    expect((await org.node.fact(pledgeId as never, 'award', { executor: self, moves: [{ escrow: 'sha256:' + '0'.repeat(64), terms: 'sha256:' + '1'.repeat(64) }] } as never, 'organizer')).ok).toBe(true);
+    expect(await v.contract).toMatchObject({ result: 'rejected' });
+    // срок выбора прошёл — взнос назад
+    await vera.party!.wallet.waitBalance(CUR, v0);
+    expect(bal(vera)).toBe(v0);
   });
 });

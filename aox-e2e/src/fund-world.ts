@@ -28,6 +28,8 @@ export interface FundWorld {
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addOrganizer(name: string, o?: { batch?: number }): Promise<Organizer>;
   addBacker(name: string, funds: number): Promise<Agent>;
+  /** Исполнитель подряда после сбора: организация с паспортом, подключена к сети. */
+  addExecutor(name: string): Promise<Node>;
   stop(): void;
 }
 
@@ -91,6 +93,13 @@ export async function startFundWorld(o: { dir: string }): Promise<FundWorld> {
       await g.publishCard(ix.did, { name });
       await node.register(ix.did, ['organization', 'legal_name']);
       return g;
+    },
+    async addExecutor(name) {
+      const node = await Node.init(d(name));
+      await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
+      await node.awaitCredential();
+      parties.push(await node.connectChain(chain));
+      return node;
     },
     async addBacker(name, funds) {
       const a = await Agent.init(d(name));
