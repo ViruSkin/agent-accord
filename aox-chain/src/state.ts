@@ -2,7 +2,7 @@
 // Один и тот же набор блоков даёт одно и то же состояние на любом узле: только целые числа,
 // время — только часы сети (время блока), никаких Date.now() и случайностей.
 import {
-  verifyAgreement, planErrors, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
+  verifyAgreement, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, groupRefs, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, rolesOf, isDid, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotationTimes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
@@ -242,7 +242,10 @@ export const hasRole = (s: State, did: string, role: string, at = s.time): boole
 export const validatorsOf = (s: State): Did[] => Object.keys(s.accreditations).filter(d => hasRole(s, d, 'validator')).sort() as Did[];
 
 const posInt = (n: unknown, what: string): number => (Number.isSafeInteger(n) && (n as number) > 0 ? n as number : fail('bad_request', `${what}: целое > 0`));
-const cur = (c: unknown): string => (typeof c === 'string' && /^[A-Z]{3}$/.test(c) ? c : fail('bad_request', 'currency: код ISO 4217'));
+/** Код актива: валюта ISO 4217 или ISIN ценной бумаги (spec 12 §Ценные бумаги, ADR 0091). */
+const cur = (c: unknown): string => (isAssetCode(c) ? c : fail('bad_request', 'currency: код ISO 4217 или ISIN'));
+/** Выпускает ли did актив c: деньги — аккредитованный эмитент, бумаги — аккредитованный депозитарий. */
+const issuesAsset = (s: State, did: string, c: string, at: number) => hasRole(s, did, issuerRoleOf(c), at);
 
 /**
  * Переходы состояния. Объект живёт, пока применяется один блок: собирает события для подписчиков.
@@ -572,14 +575,14 @@ export class Machine {
       case 'reserve.attest': {
         if (!hasRole(this.s, from, 'verifier', this.time)) fail('forbidden', 'резерв подтверждает аккредитованный верификатор');
         const c = cur(b.currency);
-        if (!isDid(b.issuer) || !hasRole(this.s, b.issuer as string, 'issuer', this.time)) fail('bad_request', 'issuer: аккредитованный эмитент');
+        if (!isDid(b.issuer) || !issuesAsset(this.s, b.issuer as string, c, this.time)) fail('bad_request', 'issuer: аккредитованный эмитент этого актива');
         if (!Number.isSafeInteger(b.amount) || (b.amount as number) < 0 || !Number.isSafeInteger(b.until) || (b.until as number) <= this.time) fail('bad_request', '{ issuer, currency, amount, until }');
         (this.s.reserves[c] ??= {})[b.issuer as string] = { amount: b.amount as number, until: b.until as number, by: from, at: this.time };
         return;
       }
       case 'issue': {
-        if (!hasRole(this.s, from, 'issuer', this.time)) fail('forbidden', 'выпускает аккредитованный эмитент');
         const c = cur(b.currency), amount = posInt(b.amount, 'amount');
+        if (!issuesAsset(this.s, from, c, this.time)) fail('forbidden', 'выпускает аккредитованный эмитент этого актива');
         if (!isDid(b.to)) fail('bad_request', 'to: did');
         const r = this.s.reserves[c]?.[from];
         if (!r || r.until <= this.time) fail('no_reserve', 'нет действующего подтверждения резерва');
@@ -592,7 +595,7 @@ export class Machine {
       case 'redeem': {
         // гасить можно у любого эмитента валюты — не только у выпустившего
         const c = cur(b.currency), amount = posInt(b.amount, 'amount');
-        if (!isDid(b.issuer) || !hasRole(this.s, b.issuer as string, 'issuer', this.time)) fail('bad_request', 'issuer: аккредитованный эмитент');
+        if (!isDid(b.issuer) || !issuesAsset(this.s, b.issuer as string, c, this.time)) fail('bad_request', 'issuer: аккредитованный эмитент этого актива');
         if (!this.issuesCurrency(b.issuer as string, c)) fail('bad_request', 'issuer: не эмитент этой валюты');
         this.move(from, null, amount, c);
         const p = this.s.issuers[c]?.[b.issuer as string] ?? { position: 0, issued: 0, redeemed: 0 };
@@ -614,7 +617,7 @@ export class Machine {
         // Получатель подтверждает: эмитент from_issuer перевёл ему национальную валюту из своего резерва.
         // Тогда требование закрывается: позиция плательщика уменьшается, получателя — растёт.
         const c = cur(b.currency), amount = posInt(b.amount, 'amount');
-        if (!hasRole(this.s, from, 'issuer', this.time)) fail('forbidden', 'клиринг подтверждает эмитент-получатель');
+        if (!issuesAsset(this.s, from, c, this.time)) fail('forbidden', 'клиринг подтверждает эмитент-получатель');
         if (!isDid(b.payer) || b.payer === from) fail('bad_request', 'payer: другой эмитент');
         const me = this.s.issuers[c]?.[from], other = this.s.issuers[c]?.[b.payer as string];
         if (!me || me.position + amount > 0) fail('conflict', 'у получателя нет такого требования');
@@ -627,7 +630,7 @@ export class Machine {
         if (!this.s.accreditors.includes(from)) fail('forbidden', 'правопреемника назначает аккредитор сети');
         const c = cur(b.currency), amount = posInt(b.amount, 'amount');
         if (!isDid(b.issuer) || !isDid(b.successor) || b.issuer === b.successor) fail('bad_request', '{ issuer, successor, currency, amount }: два разных эмитента');
-        if (!hasRole(this.s, b.successor as string, 'issuer', this.time)) fail('bad_request', 'successor: аккредитованный эмитент');
+        if (!issuesAsset(this.s, b.successor as string, c, this.time)) fail('bad_request', 'successor: аккредитованный эмитент этого актива');
         const p = this.s.issuers[c]?.[b.issuer as string];
         if (!p || p.position < amount) fail('conflict', 'у эмитента нет такой позиции');
         (this.s.successions ??= {})[id] = { issuer: b.issuer as Did, successor: b.successor as Did, currency: c, amount, by: from, at: this.time, done_at: null };
@@ -640,7 +643,7 @@ export class Machine {
         if (!x) fail('not_found', 'нет такого решения о правопреемнике');
         if (x!.successor !== from) fail('forbidden', 'принимает назначенный правопреемник');
         if (x!.done_at !== null) fail('conflict', 'уже принято');
-        if (!hasRole(this.s, from, 'issuer', this.time)) fail('forbidden', 'правопреемник — аккредитованный эмитент');
+        if (!issuesAsset(this.s, from, x!.currency, this.time)) fail('forbidden', 'правопреемник — аккредитованный эмитент этого актива');
         const c = x!.currency, old = this.s.issuers[c]?.[x!.issuer], r = this.s.reserves[c]?.[from];
         if (!old || old.position < x!.amount) fail('conflict', 'у эмитента уже нет такой позиции');
         const me = this.s.issuers[c]?.[from] ?? { position: 0, issued: 0, redeemed: 0 };
@@ -781,7 +784,7 @@ export class Machine {
       case 'shield.mint': {
         // выпуск открыт (сумма и валюта видны — по ним сверяется резерв), получатель — нет
         const c = cur(b.currency), amount = amountOf();
-        if (!hasRole(this.s, tx.from, 'issuer', this.time)) fail('forbidden', 'выпускает аккредитованный эмитент');
+        if (!issuesAsset(this.s, tx.from, c, this.time)) fail('forbidden', 'выпускает аккредитованный эмитент этого актива');
         if (p.pub_in !== amount || p.pub_out !== 0) fail('bad_request', 'сумма выпуска не совпала с доказательством');
         assetIs(c);
         const r = this.s.reserves[c]?.[tx.from];
@@ -814,7 +817,7 @@ export class Machine {
       case 'shield.redeem': {
         // гашение открыто (сумма, валюта, эмитент), держатель — нет: эмитенту он предъявляет прообраз claim
         const c = cur(b.currency), amount = amountOf();
-        if (!isDid(b.issuer) || !hasRole(this.s, b.issuer as string, 'issuer', this.time)) fail('bad_request', 'issuer: аккредитованный эмитент');
+        if (!isDid(b.issuer) || !issuesAsset(this.s, b.issuer as string, c, this.time)) fail('bad_request', 'issuer: аккредитованный эмитент этого актива');
         if (typeof b.claim !== 'string' || !/^[0-9a-f]{64}$/.test(b.claim)) fail('bad_request', 'claim: sha256 hex');
         if (p.pub_out !== amount || p.pub_in !== 0) fail('bad_request', 'сумма не совпала с доказательством');
         assetIs(c);
@@ -1034,7 +1037,7 @@ export class Machine {
     if (typeof b.group !== 'string' || !HASH_ID_RE.test(b.group)) fail('bad_request', 'group: id');
     if (this.s.groups?.[b.group as string]) fail('conflict', 'такая группа уже есть');
     if (!Number.isSafeInteger(b.min) || !Number.isSafeInteger(b.max) || (b.min as number) < 1 || (b.max as number) < (b.min as number) || (b.max as number) > 10_000) fail('bad_request', '{ min, max }: 1 ≤ min ≤ max ≤ 10000');
-    if (b.target !== undefined && (!Number.isSafeInteger(b.target) || (b.target as number) < 1 || typeof b.currency !== 'string' || !/^[A-Z]{3}$/.test(b.currency))) fail('bad_request', '{ target, currency }: сумма ≥ 1 и валюта');
+    if (b.target !== undefined && (!Number.isSafeInteger(b.target) || (b.target as number) < 1 || !isAssetCode(b.currency))) fail('bad_request', '{ target, currency }: сумма ≥ 1 и код актива');
     if (!Number.isSafeInteger(b.decide_at) || (b.decide_at as number) <= this.time) fail('bad_request', 'decide_at: позже времени сети');
     (this.s.groups ??= {})[b.group as string] = { owner: tx.from, min: b.min as number, max: b.max as number, decide_at: b.decide_at as number, members: [], outcome: null, count: null, at: this.time,
       ...(b.target !== undefined ? { target: b.target as number, currency: b.currency as string, proofs: {} } : {}) };

@@ -51,7 +51,7 @@ export function hash(xs: bigint[], tag: bigint): bigint {
 /** Поле из произвольных байт (по SHA-256). */
 export const fieldOf = (bytes: Uint8Array): bigint => big(sha256(bytes)) % FR;
 const enc = new TextEncoder();
-/** Валюта как поле: код ISO 4217 в байтах. */
+/** Актив как поле: код (ISO 4217 или ISIN) в байтах. */
 export const assetField = (code: string): bigint => big(enc.encode(code));
 /** К чему привязано доказательство: строка → поле. */
 export const bindField = (s: string): bigint => fieldOf(enc.encode(s));
