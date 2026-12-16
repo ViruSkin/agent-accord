@@ -110,5 +110,12 @@ export async function moveBooking(agent: Agent, from: Booking, to: CheckedTrip, 
  * остальное назад сразу (без неустойки — всё).
  */
 export const cancelBooking = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel', {}, 'tourist');
+/** Гид не взял на месте: чего не хватило (факт turned_away в сделке). */
+export function onTurnedAway(agent: Agent, id: HashId, fn: (missing: string[]) => void) {
+  return agent.onDeals((e: DealEvent) => {
+    const f = e.change.fact as { event?: string; data?: { missing?: string[] } } | null;
+    if (e.escrow === id && e.kind === 'fact' && f?.event === 'turned_away') fn(f.data?.missing ?? []);
+  }, { replay: true });
+}
 /** На месте сбора: гид вызывает встречу по ближнему каналу (ADR 0026), устройство туриста подтверждает «пришёл». */
 export const arrive = (agent: Agent, id: HashId, link: ProximityLink) => agent.answerMeeting(link, r => r.escrow === id && r.peerRole === 'guide');
