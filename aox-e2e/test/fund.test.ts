@@ -1,0 +1,50 @@
+// Сквозные сценарии сферы «сбор средств» (ADR 0089, профиль fund/v0): сбор в каталоге, взнос — своя сделка
+// участника с организатором со скрытым условием суммы; группа сети по сумме: в момент решения сеть складывает
+// допущенные взносы. Набралось — организатору; нет — всем назад; отказ до решения вычитается.
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+setDefaultTimeout(240_000);
+import type { Agent, Hit } from '../../aox-agent/src/index.ts';
+import { quoteCampaign, pledge, withdrawPledge } from '../../aox-agent/examples/fund/pledge.ts';
+import type { Organizer } from '../../aox-node/examples/fund/organizer-service.ts';
+import { startFundWorld, CUR, type FundWorld } from '../src/fund-world.ts';
+
+let w: FundWorld, org: Organizer, anna: Agent, boris: Agent, vera: Agent;
+const FUNDS = 100_000;
+const bal = (a: Agent) => a.party!.wallet.balance(CUR);
+async function hit(code: string): Promise<Hit> {
+  const { hits } = await anna.searchEverywhere({ schema: 'fund', type: 'fund.campaign', filters: [] });
+  return hits.find(h => (h.record.body as { code: string }).code === code)!;
+}
+const give = async (a: Agent, code: string, amount: number) => pledge(a, await quoteCampaign(a, await hit(code)), { amount, chain: w.chain });
+
+beforeAll(async () => {
+  w = await startFundWorld({ dir: new URL('../.test-data/fund/', import.meta.url).pathname });
+  org = await w.addOrganizer('Patong Reef Restoration');
+  anna = await w.addBacker('Анна', FUNDS); boris = await w.addBacker('Борис', FUNDS); vera = await w.addBacker('Вера', FUNDS);
+}, 300_000);
+afterAll(() => { w?.stop(); });
+
+describe('сбор средств', () => {
+  test('набралось к сроку — сумма взносов организатору; меньше наименьшего — не принят', async () => {
+    await org.addCampaign({ code: 'REEF-1', title: 'Саженцы кораллов для рифа', target: { amount: 60_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000 }, w.indexer.ix.did);
+    await expect(give(vera, 'REEF-1', 500)).rejects.toThrow('не меньше');
+    const o0 = org.node.party!.wallet.balance(CUR);
+    const [a, b] = [await give(anna, 'REEF-1', 30_000), await give(boris, 'REEF-1', 35_000)];
+    for (const x of [a, b]) expect(await x.outcome).toEqual({ result: 'reached', sum: 65_000 });
+    await org.node.party!.wallet.waitBalance(CUR, o0 + 65_000);
+    await Promise.all([anna, boris].map(x => x.party!.idle()));
+    expect([bal(anna), bal(boris)]).toEqual([FUNDS - 30_000, FUNDS - 35_000]);
+    expect(org.campaigns.get('REEF-1')).toMatchObject({ outcome: 'reached', sum: 65_000 });
+  });
+
+  test('отказ до решения вычитается; не набралось — всем назад', async () => {
+    await org.addCampaign({ code: 'REEF-2', title: 'Буи для стоянки лодок', target: { amount: 50_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000 }, w.indexer.ix.did);
+    const [a0, v0] = [bal(anna), bal(vera)];
+    const [a, v] = [await give(anna, 'REEF-2', 20_000), await give(vera, 'REEF-2', 40_000)];
+    await Promise.all([anna, vera].map(x => x.party!.idle())); await org.node.party!.idle();
+    expect((await withdrawPledge(vera, v.id)).ok).toBe(true);
+    expect(await v.outcome).toEqual({ result: 'refunded', reason: 'отказ до решения' });
+    expect(await a.outcome).toEqual({ result: 'refunded', reason: 'не набралось: 20000 из 50000' });
+    await anna.party!.wallet.waitBalance(CUR, a0); await vera.party!.wallet.waitBalance(CUR, v0);
+  });
+});
