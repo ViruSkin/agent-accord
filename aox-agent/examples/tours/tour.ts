@@ -31,7 +31,8 @@ export async function quoteTrip(agent: Agent, hit: Hit): Promise<CheckedTrip> {
  * Записаться: соглашение и оплата места в свою сделку. outcome — итог группы для этой записи: решение сети в момент
  * decide_at или возврат раньше (отказ до решения, отмена гидом).
  */
-export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRef }): Promise<{ id: HashId; outcome: Promise<TripOutcome> }> {
+export interface Booking { id: HashId; trip: CheckedTrip; outcome: Promise<TripOutcome>; /** гид допустил в группу: число в счёт; отказ — если сделка закрылась раньше */ joined: Promise<number> }
+export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRef }): Promise<Booking> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `tour:${c.quote.id}`, me = agent.dealKey(ref), t = c.terms;
   const terms = {
@@ -44,6 +45,14 @@ export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRe
   const id = res.id;
   agent.party!.bind(ref, id);
   let cancelled = false;
+  const joined = new Promise<number>((resolve, reject) => {
+    const off = agent.onDeals((e: DealEvent) => {
+      if (e.escrow !== id) return;
+      if (e.kind === 'joined') { off(); resolve(Number(e.change.count)); }
+      else if (e.kind === 'closed' || e.kind === 'group') { off(); reject(new Error('в группу не допущена')); }
+    }, { replay: true });
+  });
+  joined.catch(() => null);
   const outcome = new Promise<TripOutcome>(resolve => {
     const off = agent.onDeals((e: DealEvent) => {
       if (e.escrow !== id) return;
@@ -54,7 +63,21 @@ export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRe
   });
   const f = await agent.deals.fund(id, tourLines(t.trip).map(cap => ({ cap, to: t.pay_to })));
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
-  return { id, outcome };
+  return { id, trip: c, outcome, joined };
+}
+
+/**
+ * Перенос в другую группу (другой тур или дату): сначала запись на новый тур — и ждём, пока гид допустит её в группу,
+ * только потом отказ от старой. Не допустили — старая запись остаётся. Старая группа уже решена — отказ поздний, с
+ * неустойкой: только с late: true.
+ */
+export async function moveBooking(agent: Agent, from: Booking, to: CheckedTrip, o: { chain: ChainRef; late?: boolean }): Promise<Booking> {
+  if (Date.now() >= from.trip.terms.trip.decide_at && !o.late) throw new Error('старая группа уже решена: перенос — с неустойкой (late)');
+  const next = await bookTrip(agent, to, o);
+  try { await next.joined; } catch (e) { await cancelBooking(agent, next.id).catch(() => null); throw e; }
+  const r = await cancelBooking(agent, from.id);
+  if (!r.ok) throw new Error(`старая запись не отменена: ${r.error}`);
+  return next;
 }
 
 /**
