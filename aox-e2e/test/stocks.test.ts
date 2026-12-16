@@ -2,7 +2,7 @@
 // расчёт «бумаги против денег» напрямую между покупателем и продавцом; сорвавший расчёт платит штраф из покрытия контрагенту.
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
 import { shutdownZk } from '../../aox-chain/src/index.ts';
-import { quotePeriod, placeOrder } from '../../aox-agent/examples/stocks/invest.ts';
+import { quotePeriod, placeOrder, stopOrders, resumeOrders } from '../../aox-agent/examples/stocks/invest.ts';
 import { settleFindings, orderFindings, type Leg } from '../../aox-agent/examples/stocks/profile.ts';
 import type { CallOrder } from '../../aox-core/src/index.ts';
 import { Venue } from '../../aox-node/examples/stocks/venue-service.ts';
@@ -125,5 +125,38 @@ describe('ценные бумаги: сведение заявок по расп
     await ap.wallet.waitUntil(() => ap.wallet.balance(CUR) === a0 + 1_000);
     expect(ap.wallet.balance(CUR)).toBe(a0 + 1_000);
     expect(bad.venue.node.party!.wallet.balance(CUR)).toBe(v0 - 1_000);
+  }, 300_000);
+
+  test('перезапуск посреди периода: агент лежал в момент закрытия, площадка — в момент итога; оба продолжают с того же места', async () => {
+    const D = 'TH0000BBB020';
+    const x = await w.addVenue('Restart Exchange', { reveal_window_ms: 6_000, settle_ms: 15_000, margin_bp: 1_000, listings: [{ asset: D, name: 'Bay Energy' }] });
+    const M = 1_000_000_00;
+    const [b, s] = await Promise.all([w.addInvestor('rb', { money: M }), w.addInvestor('rs', { money: 10_000_00, shares: { [D]: 12 } })]);
+    const closes = Date.now() + 20_000;
+    x.venue.openPeriod(D, CUR, closes);
+    const go = async (a: Agent, side: 'buy' | 'sell', qty: number, limit: number) => placeOrder(a, await quotePeriod(a, { venue: x.venue.did, url: x.url, asset: D }), { order: { side, qty, limit }, chain: w.chain, arbiters: w.arbiters });
+    const [ob, os] = await Promise.all([go(b, 'buy', 12, 60_00), go(s, 'sell', 12, 60_00)]);
+    // агент покупателя выключен до закрытия: раскрытие в срок не уйдёт; площадка лежит с закрытия до после окна раскрытия
+    stopOrders(b);
+    await Bun.sleep(Math.max(0, closes - Date.now() + 500));
+    x.crash();
+    expect(ob.id).toBeTruthy();
+    // покупатель поднялся в окне раскрытия: раскрывает сразу
+    await Bun.sleep(2_000);
+    const again = resumeOrders(b);
+    expect(Object.keys(again)).toEqual([ob.id]);
+    expect(Object.keys(resumeOrders(b))).toEqual([]);   // повторный подъём не заводит заявку дважды
+    const revealed = () => [ob.id, os.id].every(id => (b.party!.deal(id)?.facts ?? []).some(f => f.event === 'reveal') || (s.party!.deal(id)?.facts ?? []).some(f => f.event === 'reveal'));
+    await new Promise<void>(r => { const offs = [b, s].map(a => a.party!.on(() => { if (revealed()) { offs.forEach(f => f()); r(); } })); if (revealed()) { offs.forEach(f => f()); r(); } });
+    // срок итога прошёл, пока площадка лежала; поднялась — итог сразу по раскрытиям из сети
+    await Bun.sleep(Math.max(0, closes + 6_000 + 3_000 - Date.now()));
+    expect(b.party!.deal(ob.id)?.facts.some(f => f.event === 'filled')).toBe(false);
+    await x.restart();
+    const [rb, rs] = await Promise.all([again[ob.id]!, os.done]);
+    expect(rb).toEqual({ result: 'filled', qty: 12, price: 60_00, settled: true });
+    expect(rs).toEqual({ result: 'filled', qty: 12, price: 60_00, settled: true });
+    await balanceIs(b, D, 12); await balanceIs(s, D, 0);
+    await balanceIs(b, CUR, M - 12 * 60_00); await balanceIs(s, CUR, 10_000_00 + 12 * 60_00);
+    stopOrders(b); stopOrders(s);
   }, 300_000);
 });

@@ -28,7 +28,7 @@ export interface StocksWorld {
   /** Сеть, которой верят (для справок о закрытии). */
   trusted: { chain: Did; validators: Did[] }[];
   addVenue(name: string, o: Omit<VenueOptions, 'chains' | 'arbiters'> & { listings: { asset: string; name: string }[]; licensed?: boolean;
-    make?: (node: Node, opts: VenueOptions) => Venue }): Promise<{ venue: Venue; url: string }>;
+    make?: (node: Node, opts: VenueOptions) => Venue }): Promise<{ venue: Venue; url: string; crash(): void; restart(): Promise<Venue> }>;
   /** Инвестор с деньгами и бумагами (бумаги выпускает депозитарий под запись в реестре). */
   addInvestor(name: string, o: { money?: number; shares?: Record<string, number> }): Promise<Agent>;
   stop(): void;
@@ -100,14 +100,19 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
       const vo: VenueOptions = { ...(process.env.STOCKS_LOG ? { log: (s: string) => console.error(`[${name}] ${s}`) } : {}), ...rest, chains: [chain.did], arbiters: [arbiter.did] };
       const v = make ? make(node, vo) : new Venue(node, vo);
       venues.push(v);
-      const s = nodeServe(node, 0, '127.0.0.1', { behavior: v.behavior() }); stops.push(s);
+      // поведение узла — через ссылку на текущую площадку: перезапуск подменяет площадку, не узел
+      const ref = { v };
+      const proxy = Object.fromEntries(Object.entries(v.behavior()).map(([k, f]) => [k, typeof f === 'function' ? (...a: unknown[]) => (ref.v.behavior() as unknown as Record<string, (...x: unknown[]) => unknown>)[k]!(...a) : f])) as unknown as ReturnType<Venue['behavior']>;
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: proxy }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
       await node.fetchSchemas(ix.did, url(is));
       await publishListings(v, ix.did, { name }, listings.map(l => ({ ...l, currency: CUR })));
       await node.register(ix.did, ['organization', 'legal_name']);
       await give(node.party!, 1_000_00, CUR);
-      return { venue: v, url: url(s) };
+      return { venue: v, url: url(s),
+        crash() { ref.v.stop(); },
+        async restart() { ref.v.stop(); const nv = make ? make(node, vo) : new Venue(node, vo); venues.push(nv); ref.v = nv; await nv.resume(); return nv; } };
     },
     async addInvestor(name, c) {
       const a = await Agent.init(d(name));
