@@ -1,19 +1,19 @@
 // Пример: обменник валют (профиль exchange/v0, ADR 0087). Пары — в каталоге индексатора, курс — только в котировке.
 // Клиент блокирует свою валюту строкой обменнику; обменник, увидев открытие своей строки (валюта и сумма как в
-// котировке), вносит залогом строку клиенту в своей валюте. Обе выплаты сеть освобождает разом — по подтверждению
-// клиента и залогу; нет подтверждения к сроку — каждому его внесённое назад. Сумму к выдаче обменник держит под
+// котировке), вносит залогом строку клиенту в своей валюте — с доказательством, что залог отвечает скрытому условию
+// плана. Обе выплаты сеть освобождает разом; нет такого залога к сроку — каждому его внесённое назад. Сумму к выдаче обменник держит под
 // котировку и сделку: больше, чем есть в валюте выдачи, не котирует.
 import { AoxError, selectDisclosures, type Did, type Json, type HashId, type PresentationBody } from 'aox-core';
-import type { DealEvent } from '../../../aox-chain/src/index.ts';
+import { hex, randomField, type DealEvent, type ShieldedAddress, type TxResult } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, FX_CLAIM, PAYOUT, exchangePlan, samePlan, getAmount, type Pair, type Money, type ExchangeQuoteTerms, type ExchangePayment } from './profile.ts';
+import { PROFILE, FX_CLAIM, PAYOUT, exchangePlan, exchangeCommit, samePlan, getAmount, type Pair, type Money, type ExchangeQuoteTerms, type ExchangePayment } from './profile.ts';
 
 export interface ExchangerOptions {
   chains: Did[];
   pairs: Pair[];
-  /** Срок подтверждения клиентом от блокировки (план). */
-  confirm_ms: number;
+  /** Срок залога обменника от блокировки клиента (план). */
+  deposit_ms: number;
   /** Сколько держится курс котировки. */
   quote_ttl_ms?: number;
   log?: (s: string) => void;
@@ -45,8 +45,13 @@ export class Exchanger {
     return s;
   }
 
-  /** Что вносить клиенту по сделке. Честный обменник — ровно сумму котировки (переопределяется только в тестах). */
-  protected payout(t: ExchangeQuoteTerms): Money | null { return t.get; }
+  /**
+   * Внести залог клиенту: сумма и валюта котировки с доказательством скрытого условия плана. Переопределяется только в
+   * тестах — обменник, который вносит не то или ничего.
+   */
+  protected putDeposit(id: HashId, t: ExchangeQuoteTerms, to: ShieldedAddress): Promise<TxResult> | null {
+    return this.node.deposit(id, 'exchanger', t.get.currency, [{ payout: PAYOUT.client, cap: t.get.amount, to }], { min: t.get.amount, salt: t.salt });
+  }
 
   behavior(): DealBehavior {
     const ttl = this.opts.quote_ttl_ms ?? 60_000;
@@ -63,7 +68,8 @@ export class Exchanger {
         const have = this.node.party?.wallet.balance(pair.get) ?? 0;
         if (have - this.heldIn(pair.get) < get.amount) throw new AoxError('conflict', `сейчас не можем выдать столько ${pair.get}`);
         this.held.set(req.id, { get, until: Date.now() + ttl });
-        const terms: ExchangeQuoteTerms = { give: { amount: give.amount, currency: give.currency }, get, rate_e6: pair.rate_e6, plan: { confirm_ms: this.opts.confirm_ms }, hold: req.id,
+        const terms: ExchangeQuoteTerms = { give: { amount: give.amount, currency: give.currency }, get, rate_e6: pair.rate_e6, plan: { deposit_ms: this.opts.deposit_ms },
+          salt: hex(randomField()), hold: req.id,
           credential: this.passport() as unknown as Json, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: ttl };
       },
@@ -75,7 +81,7 @@ export class Exchanger {
         const p = (offer.terms as Record<string, Json>).payment as unknown as ExchangePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть');
         if (p.currency !== t.give.currency) throw new AoxError('forbidden', 'клиент платит в валюте котировки');
-        if (!samePlan(p.plan, exchangePlan(t.plan))) throw new AoxError('forbidden', `план оплаты не по профилю ${PROFILE}`);
+        if (!samePlan(p.plan, exchangePlan({ ...t.plan, commit: exchangeCommit(t.get, t.salt) }))) throw new AoxError('forbidden', `план оплаты не по профилю ${PROFILE}`);
         if (p.keys?.exchanger !== t.deal_key || !p.pay_to?.client) throw new AoxError('forbidden', 'ключ обменника — из нашей котировки, адрес клиента — в оплате');
         const h = this.held.get(t.hold);
         if (!h || h.until <= Date.now()) throw new AoxError('expired', 'курс котировки больше не держим');
@@ -100,14 +106,13 @@ export class Exchanger {
         if (op.currency !== t.give.currency || op.cap !== t.give.amount) { this.opts.log?.(`оплата по ${e.escrow} не та — залог не вносим`); return; }
         // повтор события (снимок после подключения): залог уже есть или вносится — второй раз не вносим
         if (this.node.hasLine(e.escrow, PAYOUT.client, 'exchanger') || this.depositing.has(e.escrow)) return;
-        const out = this.payout(t);
-        if (!out) return;
         const p = (d.agreement.offer.terms as Record<string, Json>).payment as unknown as ExchangePayment;
         this.depositing.add(e.escrow);
         try {
-          const r = await this.node.deposit(e.escrow as HashId, 'exchanger', out.currency, [{ payout: PAYOUT.client, cap: out.amount, to: p.pay_to.client! }]);
-          this.opts.log?.(r.ok ? `обмен ${e.escrow}: внесено ${out.amount} ${out.currency}` : `залог по ${e.escrow} не принят: ${r.error}`);
-        } finally { this.depositing.delete(e.escrow); }
+          const r = await this.putDeposit(e.escrow as HashId, t, p.pay_to.client!);
+          if (r) this.opts.log?.(r.ok ? `обмен ${e.escrow}: внесено ${t.get.amount} ${t.get.currency}` : `залог по ${e.escrow} не принят: ${r.error}`);
+        } catch (err) { this.opts.log?.(`залог по ${e.escrow} не построен: ${(err as Error).message}`); }
+        finally { this.depositing.delete(e.escrow); }
       },
       replay: true,
     };

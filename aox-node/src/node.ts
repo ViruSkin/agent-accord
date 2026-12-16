@@ -370,8 +370,8 @@ export class Node {
   }
 
   /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, взнос, покрытие). */
-  async deposit(agreementId: HashId, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[]): Promise<TxResult> {
-    return this.chain().deposit(agreementId, role, currency, lines);
+  async deposit(agreementId: HashId, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+    return this.chain().deposit(agreementId, role, currency, lines, cond);
   }
 
   /**
