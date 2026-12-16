@@ -5,7 +5,7 @@ import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from '
 setDefaultTimeout(240_000);
 import type { Agent, Hit } from '../../aox-agent/src/index.ts';
 import { quoteCampaign, pledge, withdrawPledge } from '../../aox-agent/examples/fund/pledge.ts';
-import { executorOffer, watchContracts } from '../../aox-node/examples/fund/executor.ts';
+import { executorOffer, watchContract } from '../../aox-node/examples/fund/executor.ts';
 import type { Organizer } from '../../aox-node/examples/fund/organizer-service.ts';
 import { startFundWorld, CUR, type FundWorld } from '../src/fund-world.ts';
 
@@ -56,7 +56,7 @@ describe('сбор средств', () => {
     await anna.party!.wallet.waitBalance(CUR, a0); await vera.party!.wallet.waitBalance(CUR, v0);
   });
 
-  test('подряд после сбора: набралось — исполнитель назван, взносы переносятся прямо в договор с ним; организатору ничего', async () => {
+  test('подряд после сбора: набралось — исполнитель назван, взносы переносятся в один общий договор с ним; организатору ничего', async () => {
     await org.addCampaign({ code: 'REEF-3', title: 'Лодка для высадки кораллов', target: { amount: 60_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000, withdraw_before_ms: 10_000,
       award: { within_ms: 30_000, finish_in_ms: 60_000 } }, w.indexer.ix.did);
     const yard = await w.addExecutor('Chalong Boat Yard');
@@ -65,12 +65,13 @@ describe('сбор средств', () => {
     for (const x of [a, b]) expect(await x.outcome).toEqual({ result: 'reached' });
     // до выбора исполнителя деньги не ушли никому
     await expect(org.award('REEF-0', executorOffer(yard, 'REEF-3'))).rejects.toThrow();
-    const contracts = await org.award('REEF-3', executorOffer(yard, 'REEF-3'));
-    expect(contracts).toHaveLength(2);
-    watchContracts(yard, 'REEF-3', contracts);
-    for (const x of [a, b]) expect(await x.contract).toMatchObject({ result: 'moved', executor: yard.did });
-    // работа принята — исполнителю 65 000 из договоров; организатор не получил ничего
-    for (const r of await org.acceptWork('REEF-3')) expect(r.error).toBe(null);
+    const contract = await org.award('REEF-3', executorOffer(yard, 'REEF-3'));
+    watchContract(yard, 'REEF-3', contract);
+    for (const x of [a, b]) expect(await x.contract).toMatchObject({ result: 'moved', contract, executor: yard.did });
+    // один общий договор: оба взноса в нём
+    await new Promise<void>(r => { const ok = () => (org.node.party!.deal(contract)?.lines.length ?? 0) === 2; const off = org.node.party!.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+    // работа принята — исполнителю 65 000 из общего договора; организатор не получил ничего
+    expect((await org.acceptWork('REEF-3')).error).toBe(null);
     await yard.party!.wallet.waitBalance(CUR, 65_000);
     expect(yard.party!.wallet.balance(CUR)).toBe(65_000);
     await Promise.all([anna, boris].map(x => x.party!.idle()));
