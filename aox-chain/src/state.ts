@@ -1161,14 +1161,15 @@ export class Machine {
       || !Array.isArray(p.line_cm) || p.line_cm.length !== 4 || !p.line_cm.every(isFieldHex) || !Array.isArray(p.line_index) || p.line_index.length !== 4 || !p.line_index.every(x => Number.isSafeInteger(x))
       || !Number.isSafeInteger(p.total_min) || p.total_min < 0 || !isFieldHex(p.cond) || !isFieldHex(p.rem_cm) || !isNoteCipher(b.rem_note)) fail('bad_request', '{ escrow, proof, inputs, rem_note }');
     this.poolSpend([p.nf], p.root);
-    if (typeof b.escrow !== 'string' || !HASH_ID_RE.test(b.escrow) || unhex(p.escrow) !== escrowField(b.escrow)) fail('bad_request', 'escrow: id сделки назначения, как в доказательстве');
     if (p.back === 1) {
+      if (unhex(p.escrow) !== 0n || unhex(p.terms) !== 0n || b.escrow !== undefined) fail('bad_request', 'назад — без сделки назначения');
       if (this.time < p.until) fail('conflict', 'забрать себе можно после срока переноса');
       if (p.line_index.some(x => x !== NO_LINE)) fail('bad_request', 'назад — без строк назначения');
       if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
       this.poolAppend([p.nf], [p.rem_cm], [b.rem_note as NoteCipher]);
       return;
     }
+    if (typeof b.escrow !== 'string' || !HASH_ID_RE.test(b.escrow) || unhex(p.escrow) !== escrowField(b.escrow)) fail('bad_request', 'escrow: id сделки назначения, как в доказательстве');
     if (this.time >= p.until) fail('conflict', 'срок переноса прошёл: забрать себе (back)');
     const into = this.destOf(tx, b, p, t => escrowField(t) === unhex(p.terms));
     const openings = b.openings ?? [];

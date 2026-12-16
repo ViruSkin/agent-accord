@@ -99,7 +99,7 @@ test('скрытый перенос: факт называет назначен�
   const dkeys = { o: O.dealKey('d').did, c: C.dealKey('d').did };
   const terms = hashId({ plan: dplan, keys: dkeys } as unknown as Json), salt = hex(randomField());
   const commit = hex(moveCommit(D, terms, BigInt(salt)));
-  // X — с коротким сроком: не перенесёт, заберёт себе
+  // X — с коротким сроком; его факт называет хеш, у которого нет известного прообраза: назад себе всё равно можно: не перенесёт, заберёт себе
   const splan = (within: number): PlanPublic => ({ payer: 'p', payouts: [{ to: 'v', release: { fact: 'take', by: 'v' }, cancel: { fact: 'back', by: 'v' }, move: { fact: 'award', by: 'v', hidden: { within } } }], refund_all: { fact: 'refund', by: 'v' } });
   const src = new Map<Party, string>();
   for (const [P, cap] of [[A, 300], [B, 450], [X, 200]] as const) {
@@ -109,11 +109,11 @@ test('скрытый перенос: факт называет назначен�
     expect((await P.lock(S, { plan: splan(P === X ? 20_000 : 600_000), keys: { p: P.dealKey('s').did, v: V.dealKey('s').did }, currency: 'THB', lines: [{ cap, to: V.address }] })).ok).toBe(true);
     // факт без commit — не принимается; явный перенос скрытой выплаты — нельзя
     expect((await V.fact(S, 'v', 'award', { moves: [{ escrow: D, terms }] })).error).toContain('commit');
-    expect((await V.fact(S, 'v', 'award', { moves: [{ commit }] })).ok).toBe(true);
+    expect((await V.fact(S, 'v', 'award', { moves: [{ commit: P === X ? hex(randomField()) : commit }] })).ok).toBe(true);
     await new Promise<void>(r => { const ok = () => !!P.deal(S)?.lines[0]?.hidden; const off = P.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
     expect(P.deal(S)!.lines[0]!.state).toBe('claimed');
     // до срока назад — нельзя
-    if (P === X) expect((await X.moveHidden({ escrow: S, line: 0 }, { escrow: D, terms, salt }, [], { back: true })).error).toContain('после срока');
+    if (P === X) expect((await X.moveHidden({ escrow: S, line: 0 }, null, [], { back: true })).error).toContain('после срока');
   }
   const to = { escrow: D, terms, salt, plan: dplan, keys: dkeys };
   for (const [P, cap] of [[A, 300], [B, 450]] as const) {
@@ -130,6 +130,6 @@ test('скрытый перенос: факт называет назначен�
   expect(C.wallet.balance('THB')).toBe(750);
   // X не перенёс: после срока — себе
   await new Promise(r => setTimeout(r, X.deal(src.get(X)!)!.lines[0]!.hidden!.until - Date.now() + 2500));
-  expect((await X.moveHidden({ escrow: src.get(X)!, line: 0 }, to, [], { back: true })).error).toBe(null);
+  expect((await X.moveHidden({ escrow: src.get(X)!, line: 0 }, null, [], { back: true })).error).toBe(null);
   await X.wallet.waitBalance('THB', 200);
 }, 300_000);

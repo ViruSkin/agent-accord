@@ -3,7 +3,7 @@
 // лист = H(строка, commit, срок). Плательщик доказывает, что лист
 // есть в дереве (не говоря какой) и тратит его меткой H(sk, строка) — повторно не потратить. back = 0 — до срока:
 // строки в сделку назначения, остаток — записью себе; back = 1 — после срока: всё записью себе. Исходную сделку сеть
-// при этом не видит.
+// при этом не видит. Назад себе (back = 1) назначение знать не нужно: escrow и terms — нули.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NODE: Field = 3;
@@ -52,6 +52,7 @@ fn main(
     cond_salt: Field,
     rem_rho: Field,
     salt: Field,
+    commit: Field,
     root: pub Field,
     nf: pub Field,
     escrow: pub Field,
@@ -66,7 +67,10 @@ fn main(
 ) {
     let owner = hash([sk], TAG_OWNER);
     let src = hash([cap as Field, asset, src_escrow, src_index, recipient, owner, blind], TAG_LINE);
-    let commit = hash([escrow, terms, salt], TAG_MCOMMIT);
+    // в сделку — только в ту, что за хешем факта; назад себе — хеш любой (даже без прообраза: подсунутый факт не держит деньги)
+    if back == 0 {
+        assert(hash([escrow, terms, salt], TAG_MCOMMIT) == commit);
+    }
     let leaf = hash([src, commit, until], TAG_MLEAF);
     assert(root_of(leaf, index, path) == root);
     assert(hash([sk, src], TAG_MNF) == nf);

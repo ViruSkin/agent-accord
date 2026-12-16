@@ -414,39 +414,41 @@ export class Wallet {
   /**
    * Скрытый перенос (ADR 0095): строку, которую факт исходной сделки превратил в лист дерева записей, перенести в
    * сделку назначения (to: условия terms и соль из факта; открыть — план и ключи, или залог роли), не называя исходную
-   * сделку. back — после срока: всё записью себе. Остаток — записью себе.
+   * сделку. back — после срока: всё записью себе (назначение знать не нужно: to = null, хеш — из листа). Остаток — записью себе.
    */
-  async moveHidden(signer: KeyPair, o: { opening: LineOpening; leaf: { index: number; until: number }; to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
+  async moveHidden(signer: KeyPair, o: { opening: LineOpening; leaf: { index: number; until: number; commit: string }; to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string } | null;
     lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; back?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!this.client) throw new Error('кошелёк не подключён');
     const op = o.opening;
     if (op.payer.owner !== hex(this.owner)) throw new Error('переносить строку может только тот, кто её внёс');
-    if (o.back ? o.lines.length : (!o.lines.length || o.lines.length > 4)) throw new Error(o.back ? 'назад — без строк' : 'от 1 до 4 строк');
+    if (o.back ? o.lines.length || o.to : (!o.lines.length || o.lines.length > 4 || !o.to)) throw new Error(o.back ? 'назад — без строк и назначения' : 'от 1 до 4 строк и назначение');
+    const to = o.to ?? { escrow: '', terms: '', salt: hex(0n) };
     const moved = o.lines.reduce((s, l) => s + l.cap, 0);
     if (moved > op.cap) throw new Error(`в строке ${op.cap}, перенести ${moved} нельзя`);
     await this.until(() => this.leaves[o.leaf.index] !== undefined);
-    const asset = assetField(op.currency), esc = escrowField(o.to.escrow);
-    const commit = moveCommit(o.to.escrow, o.to.terms, unhex(o.to.salt));
+    const asset = assetField(op.currency), esc = o.back ? 0n : escrowField(to.escrow);
+    const commit = unhex(o.leaf.commit);
+    if (!o.back && moveCommit(to.escrow, to.terms, unhex(to.salt)) !== commit) throw new Error('назначение — не то, что за хешем факта');
     if (this.leaves[o.leaf.index] !== moveLeaf(unhex(op.cm), commit, o.leaf.until)) throw new Error('лист в дереве — не эта строка и не это назначение');
     const { path, root } = merklePath(this.leaves, o.leaf.index);
     const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
     const blinds = lines.map(() => rand()), remRho = rand(), rem = op.cap - moved;
     const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
     const remCm = noteCommitment(BigInt(rem), asset, this.owner, remRho);
-    const pub: MoveOutInputs = { root: hex(root), nf: hex(moveNullifier(this.sk, unhex(op.cm))), escrow: hex(esc), terms: hex(escrowField(o.to.terms)), until: o.leaf.until, back: o.back ? 1 : 0,
+    const pub: MoveOutInputs = { root: hex(root), nf: hex(moveNullifier(this.sk, unhex(op.cm))), escrow: hex(esc), terms: hex(o.back ? 0n : escrowField(to.terms)), until: o.leaf.until, back: o.back ? 1 : 0,
       line_cm: lineCm.map(hex) as MoveOutInputs['line_cm'], line_index: lines.map(l => l.payout) as MoveOutInputs['line_index'], total_min: moved,
       cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n), rem_cm: hex(remCm) };
     const proof = await proveWith('moveout', {
       sk: hex(this.sk), asset: hex(asset), cap: String(op.cap), src_escrow: hex(escrowField(op.escrow)), src_index: String(op.index), recipient: op.recipient.owner, blind: op.blind,
       index: String(o.leaf.index), path: path.map(hex), line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex),
-      cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n), rem_rho: hex(remRho), salt: o.to.salt,
+      cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n), rem_rho: hex(remRho), salt: to.salt, commit: hex(commit),
       root: pub.root, nf: pub.nf, escrow: pub.escrow, terms: pub.terms, until: String(pub.until), back: String(pub.back), line_cm: pub.line_cm, line_index: pub.line_index.map(String),
       total_min: String(pub.total_min), cond: pub.cond, rem_cm: pub.rem_cm,
     }, moveOutPublic(pub));
-    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
-    const audit = await this.auditOf({ v: 0, kind: 'move', by: this.keys.did, owner: hex(this.owner), currency: op.currency, escrow: o.to.escrow, from: { escrow: op.escrow, cm: op.cm },
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
+    const audit = await this.auditOf({ v: 0, kind: 'move', by: this.keys.did, owner: hex(this.owner), currency: op.currency, escrow: o.back ? null : to.escrow, from: { escrow: op.escrow, cm: op.cm },
       change: { value: rem, rho: hex(remRho) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) } as unknown as AuditPayload);
-    const body = { escrow: o.to.escrow, ...(o.back ? {} : o.to.plan ? { plan: o.to.plan, keys: o.to.keys } : o.to.role !== undefined ? { role: o.to.role } : {}), proof, inputs: pub,
+    const body = { ...(o.back ? {} : { escrow: to.escrow }), ...(o.back ? {} : to.plan ? { plan: to.plan, keys: to.keys } : to.role !== undefined ? { role: to.role } : {}), proof, inputs: pub,
       openings: await Promise.all(openings.map(x => encryptFor(x, x.recipient.did))), rem_note: await encryptNote({ value: rem, currency: op.currency, rho: hex(remRho), owner: hex(this.owner) }, this.keys.did), ...audit };
     const r = await this.client.sendTx(signTx(signer, { chain: this.client.chain, type: 'shield.move.out', body: body as unknown as Json }));
     if (r.ok && rem > 0) await this.until(() => [...this.notes.values()].some(n => n.cm === remCm));

@@ -171,17 +171,18 @@ export class Party {
   }
   /**
    * Скрытый перенос нашей строки (ADR 0095): факт исходной сделки увёл её в дерево записей; переносим в сделку
-   * назначения, которую знаем от стороны (escrow, terms, salt — их хеш назвал факт). back — после срока: всё себе.
+   * назначения, которую знаем от стороны (escrow, terms, salt — их хеш назвал факт). back — после срока: всё себе
+   * (to = null: назначение знать не нужно).
    * Подписывает наш ключ в сделке назначения (bind до вызова); назад — одноразовый ключ.
    */
-  async moveHidden(from: { escrow: string; line: number }, to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string },
+  async moveHidden(from: { escrow: string; line: number }, to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string } | null,
     lines: { payout: number; cap: number; to: ShieldedAddress }[], o: { cond?: { min: number; salt: string }; back?: boolean } = {}): Promise<TxResult> {
     const l = this.deals.get(from.escrow)?.lines[from.line];
     if (!l?.opening) throw new Error('у нас нет открытия этой строки');
     if (!l.hidden) throw new Error('строка не уведена скрытым переносом');
-    const signer = o.back ? generateKeyPair() : this.keyFor(to.escrow);
-    const r = await this.wallet.moveHidden(signer, { opening: l.opening, leaf: { index: l.hidden.pool_index, until: l.hidden.until }, to, lines, ...(o.cond ? { cond: o.cond } : {}), ...(o.back ? { back: true } : {}) });
-    if (r.ok && r.openings.length) this.keepOpenings(to.escrow, r.openings);
+    const signer = o.back || !to ? generateKeyPair() : this.keyFor(to.escrow);
+    const r = await this.wallet.moveHidden(signer, { opening: l.opening, leaf: { index: l.hidden.pool_index, until: l.hidden.until, commit: l.hidden.commit }, to, lines, ...(o.cond ? { cond: o.cond } : {}), ...(o.back ? { back: true } : {}) });
+    if (r.ok && to && r.openings.length) this.keepOpenings(to.escrow, r.openings);
     return r;
   }
   private keepOpenings(escrow: string, ops: LineOpening[]) {
