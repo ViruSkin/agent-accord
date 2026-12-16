@@ -375,6 +375,9 @@ export class ChainNode {
             return Response.json({ ok: false, error: `сбой узла: ${(e as Error).message}` }, { status: 500 });
           }
         }
+        // итоги закрытых сделок пачкой: для стороны, которая была выключена, когда сделка закрылась (не опрос — раз при запуске)
+        if (url.pathname === '/closed') return Response.json(Object.fromEntries((url.searchParams.get('ids') ?? '').split(',').filter(Boolean).slice(0, 100)
+          .map(id => { const e = node.state.pescrows[id]; return [id, e?.state === 'closed' ? e.closure : null]; })));
         if (url.pathname === '/closure') {
           const cert = node.closureCert(url.searchParams.get('id') ?? '');
           return cert ? Response.json(cert) : Response.json({ error: 'сделка не закрыта' }, { status: 404 });

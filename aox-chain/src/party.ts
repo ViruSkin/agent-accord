@@ -30,7 +30,9 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   /** Наши строки, уведённые скрытым переносом и ещё не перенесённые: к сроку — назад себе (переживает перезапуск). */
   hidden?: Record<string, { escrow: string; opening: LineOpening; pool_index: number; until: number; commit: string }>;
   /** Строки, чей лист уже потрачен (перенесён или возвращён). */
-  hidden_done?: Record<string, true> }
+  hidden_done?: Record<string, true>;
+  /** Сделки, о закрытии которых мы знаем: при запуске их итог не спрашиваем. */
+  closed?: Record<string, true> }
 
 export class Party {
   private saved: Saved = { keys: {}, bind: {}, openings: {}, amounts: {} };
@@ -68,6 +70,7 @@ export class Party {
     }
     await p.queue;
     await p.recoverHidden();
+    await p.recoverClosed();
     return p;
   }
 
@@ -88,6 +91,8 @@ export class Party {
       for (const x of d.deposits ?? []) ev('deposit', { kind: 'deposit', role: x.role, min: x.min, lines: [] });
       for (const l of d.lines) if (l && l.state !== 'locked') ev(l.state, { kind: l.state, index: l.index, cm: l.cm, src_cm: l.src_cm }, l);
     }
+    // закрылись, пока нас не было: только итог
+    for (const [escrow, closure] of this.missed) { try { fn({ escrow, kind: 'closed', change: { kind: 'closed', closure } } as DealEvent); } catch { /* */ } }
   }
   deal(escrow: string): DealView | undefined { return this.deals.get(escrow); }
   /** Наши строки в сделке: те, где мы получатель или где мы их внесли. */
@@ -226,6 +231,25 @@ export class Party {
    * После запуска: строки, уведённые, пока нас не было (сделка уже закрыта — события не будет), находим по хешам своих
    * строк одним запросом к сети; уже известные — снова ставим на срок.
    */
+  /** Закрылись, пока нас не было: сделка → закрытие (событие «closed» отдаёт replay). */
+  private missed = new Map<string, Json>();
+  /**
+   * После запуска: наши сделки, которых нет среди открытых и о закрытии которых мы не знаем, — их итог одним запросом
+   * к сети (пачками по 100). Закрытые без нас приходят подписчику событием «closed» в replay.
+   */
+  private async recoverClosed() {
+    const ids = [...new Set([...Object.keys(this.saved.bind), ...Object.keys(this.saved.openings)])].filter(id => !this.deals.has(id) && !this.saved.closed?.[id]);
+    for (let i = 0; i < ids.length; i += 100) {
+      const part = ids.slice(i, i + 100);
+      const u = new URL('/closed', this.client.url); u.searchParams.set('ids', part.join(','));
+      const got = await fetch(u).then(r => r.json() as Promise<Record<string, Json | null>>).catch(() => ({} as Record<string, Json | null>));
+      for (const id of part) { const c = got[id]; if (c) { this.missed.set(id, c); (this.saved.closed ??= {})[id] = true; } }
+    }
+    this.persist();
+  }
+  /** Итог сделки, закрывшейся, пока нас не было (null — не знаем). */
+  missedClosure(escrow: string): Json | null { return this.missed.get(escrow) ?? null; }
+
   private async recoverHidden() {
     const mine = Object.entries(this.saved.openings).flatMap(([escrow, ops]) => ops.filter(o => o.payer.owner === this.wallet.address.owner && !this.saved.hidden?.[o.cm] && !this.saved.hidden_done?.[o.cm]).map(o => ({ escrow, o })));
     for (let i = 0; i < mine.length; i += 100) {
@@ -375,7 +399,7 @@ export class Party {
       const l = d.lines[ch.index as number];
       if (l) { l.state = kind as LineState; if (typeof ch.src_cm === 'string') l.src_cm = ch.src_cm; }
       if (l && kind !== 'claimed') void this.autoClaim(d, l);
-    } else if (kind === 'closed') { d.closed = true; d.closure = (ch.closure ?? null) as Json; }
+    } else if (kind === 'closed') { d.closed = true; d.closure = (ch.closure ?? null) as Json; (this.saved.closed ??= {})[escrow] = true; this.persist(); }
     this.emit({ escrow, kind, change: ch, ...(typeof ch.index === 'number' && d.lines[ch.index] ? { line: d.lines[ch.index]! } : {}) });
   }
 

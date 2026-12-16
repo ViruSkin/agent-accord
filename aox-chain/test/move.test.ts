@@ -137,3 +137,28 @@ test('скрытый перенос: факт называет назначен�
   parties.push(X2);
   await X2.wallet.waitBalance('THB', 200);
 }, 300_000);
+
+test('сделка закрылась, пока сторона была выключена: после запуска итог приходит событием closed в replay', async () => {
+  const issuer = await open(W.issuerA, 'issuer4'), verifier = await open(W.verifier, 'verifier4');
+  await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000, until: Date.now() + 3600_000 });
+  const ka = generateKeyPair();
+  const [A, V] = await Promise.all([open(ka, 'ca'), open(generateKeyPair(), 'cv')]) as [Party, Party];
+  expect((await issuer.wallet.mintTo(A.address, 100, 'THB')).ok).toBe(true);
+  await A.wallet.waitBalance('THB', 100);
+  const S = hashId({ deal: crypto.randomUUID() });
+  A.bind('s', S); V.bind('s', S);
+  const plan: PlanPublic = { payer: 'a', payouts: [{ to: 'v', release: { fact: 'done', by: 'a' } }], refund_all: { fact: 'no', by: 'v' } };
+  expect((await A.lock(S, { plan, keys: { a: A.dealKey('s').did, v: V.dealKey('s').did }, currency: 'THB', lines: [{ cap: 100, to: V.address }] })).ok).toBe(true);
+  await new Promise<void>(r => { const ok = () => !!V.deal(S)?.lines[0]?.opening; const off = V.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+  expect((await A.fact(S, 'a', 'done')).ok).toBe(true);
+  A.close();
+  // V забирает выплату — сделка закрывается без A
+  await V.wallet.waitBalance('THB', 100);
+  await new Promise<void>(r => { const ok = () => !!V.deal(S)?.closed; const off = V.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+  const A2 = await Party.open({ dir: dir + 'ca', keys: ka, url: node.url, chain: W.g.chain });
+  parties.push(A2);
+  const seen: string[] = [];
+  A2.replay(e => { if (e.escrow === S) seen.push(e.kind); });
+  expect(seen).toEqual(['closed']);
+  expect(A2.missedClosure(S)).toMatchObject({ agreement: S });
+}, 120_000);
