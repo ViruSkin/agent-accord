@@ -1,0 +1,55 @@
+{
+  "v": 0,
+  "name": "fund",
+  "version": "0.1",
+  "description": "Пример схемы индексатора сборов средств «всё или ничего»",
+  "record_types": {
+    "fund.organizer": {
+      "description": "Карточка организатора сборов",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        }
+      }
+    },
+    "fund.campaign": {
+      "description": "Сбор: цель, наименьший взнос, срок решения",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 128
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "max": 500
+        },
+        "target": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "min_pledge": {
+          "type": "money",
+          "required": true
+        },
+        "decide_at": {
+          "type": "datetime",
+          "required": true,
+          "filter": "range"
+        }
+      }
+    }
+  }
+}
