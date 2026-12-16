@@ -6,6 +6,8 @@
 import { verifyCredentialBundle, verifyCallResult, orderCommit, commonArbiters, arbiterQuoteFee, openDispute, sendEvidence, HttpChannel, toB64u,
   type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult } from 'aox-core';
 import { encryptFor, type DealEvent } from '../../../aox-chain/src/index.ts';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, VENUE_CLAIM, SETTLE_PAYOUT, ORDER_PAYOUT, legErrors, orderPlan, coverOf, settleId, settleSalt, settleCommit, settlePlan, settleKeys, movesOf, samePlan,
   type PeriodTerms, type Leg, type Move } from './profile.ts';
@@ -15,6 +17,23 @@ export interface CheckedPeriod { venue: Did; url: string; quote: Quote; terms: P
 /** Исход заявки: не исполнена; исполнена (сколько и по какой цене, рассчитана ли); отметка не по итогу — спор. */
 export type OrderOutcome = { result: 'unfilled'; price: number | null } | { result: 'filled'; qty: number; price: number; settled: boolean; disputed?: true }
   | { result: 'disputed'; errors: string[] } | { result: 'unrevealed' };
+
+/** Заявка в файле агента: всё, чтобы после перезапуска продолжить с того же места (resumeOrders). */
+interface OrderRec { id: HashId; venue: Did; terms: PeriodTerms; order: CallOrder; salt: string; commit: string; reveal_ms: number; ref: string; sref: string; reveal: boolean; settle: boolean }
+const ordersFile = (a: Agent) => join(a.dir, 'stocks-orders.json');
+const loadOrders = (a: Agent): Record<string, OrderRec> => existsSync(ordersFile(a)) ? JSON.parse(readFileSync(ordersFile(a), 'utf8')) : {};
+const saveOrder = (a: Agent, r: OrderRec) => writeFileSync(ordersFile(a), JSON.stringify({ ...loadOrders(a), [r.id]: r }, null, 2) + '\n');
+/** Что сейчас ведёт агент: триггеры, подписки, заявки. */
+const running = new WeakMap<Agent, { timers: Set<ReturnType<typeof setTimeout>>; offs: Set<() => void>; ids: Set<string> }>();
+const rt = (a: Agent) => { let r = running.get(a); if (!r) running.set(a, r = { timers: new Set(), offs: new Set(), ids: new Set() }); return r; };
+/** Остановить ведение заявок (как при выключении агента): триггеры и подписки сняты. */
+export function stopOrders(a: Agent) { const r = running.get(a); if (!r) return; for (const t of r.timers) clearTimeout(t); for (const off of r.offs) off(); running.delete(a); }
+/** После перезапуска: продолжить заявки из файла (раскрытие, перенос, спор — по снимку сети). Исходы — по id заявки. */
+export function resumeOrders(a: Agent): Record<string, Promise<OrderOutcome>> {
+  const out: Record<string, Promise<OrderOutcome>> = {};
+  for (const r of Object.values(loadOrders(a))) if (!rt(a).ids.has(r.id)) out[r.id] = follow(a, r);
+  return out;
+}
 
 /** Котировка периода по бумаге: площадка с лицензией, период открыт, бумага та. */
 export async function quotePeriod(agent: Agent, o: { venue: Did; url: string; asset: string }): Promise<CheckedPeriod> {
@@ -55,6 +74,27 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
   if (!res.ok) throw new Error(`заявка не принята: ${res.refusals.map(x => x.reason).join('; ')}`);
   const id = res.id;
   party.bind(ref, id);
+  const rec: OrderRec = { id, venue: c.venue, terms: t, order: o.order, salt, commit, reveal_ms, ref, sref, reveal: o.reveal !== false, settle: o.settle !== false };
+  saveOrder(agent, rec);
+  // покрытие — строкой площадке без открытия: сторону и размер площадка узнает только из раскрытия
+  const lk = await party.lock(id, { plan, keys, currency: cover.currency, lines: [{ cap: cover.cap, to: t.pay_to }], seal: false });
+  if (!lk.ok) throw new Error(`покрытие не заблокировано: ${lk.error}`);
+  return { id, cover, done: follow(agent, rec) };
+}
+
+/**
+ * Вести заявку: раскрыть в момент закрытия; по «filled» проверить итог и перенести покрытие в сделки расчёта; спор,
+ * если отметка не по итогу или площадка не отметила расчёт. После перезапуска то же самое по снимку сети: что уже
+ * сделано (раскрытие, перенос, спор), не повторяется.
+ */
+function follow(agent: Agent, rec: OrderRec): Promise<OrderOutcome> {
+  const party = agent.party!, t = rec.terms, id = rec.id, sref = rec.sref, salt = rec.salt, commit = rec.commit, reveal_ms = rec.reveal_ms;
+  const o = { order: rec.order, settle: rec.settle };
+  const c = { venue: rec.venue };
+  const R = rt(agent); R.ids.add(id);
+  const later = (ms: number, fn: () => void) => { const h = setTimeout(() => { R.timers.delete(h); fn(); }, Math.max(0, ms)); R.timers.add(h); };
+  party.bind(rec.ref, id);
+  const facts = () => party.deal(id)?.facts ?? [];
 
   let legs: Leg[] = [], result: CallResult | null = null, disputed = false, contested: string[] | null = null;
   // переносы из одной строки покрытия — по очереди: каждый оставляет остаток новой строкой
@@ -89,7 +129,7 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
 
   let sellNow = () => {};
   const done = new Promise<OrderOutcome>(resolve => {
-    const off = agent.onDeals((e: DealEvent) => {
+    const on = (e: DealEvent) => {
       if (e.escrow === id) {
         const f = e.change.fact as { event?: string; role?: string; data?: { result?: unknown; legs?: Leg[]; moves?: Move[] } } | undefined;
         if (e.kind === 'fact' && f?.role === 'venue' && (f.event === 'filled' || f.event === 'unfilled')) {
@@ -101,7 +141,7 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
           if (errs.length) {
             // отметка не по итогу: покрытие не переносим; пока штраф не взят — спор, доказательства — итог и наша заявка
             contested = errs;
-            if (f.event === 'filled') void disputeOrder(agent, id, errs.join('; '), { result: f.data?.result ?? null, order: o.order, salt, legs: f.data?.legs ?? [] } as unknown as Json)
+            if (f.event === 'filled' && !facts().some(x => x.event === 'disputed' && x.role === 'investor')) void disputeOrder(agent, id, errs.join('; '), { result: f.data?.result ?? null, order: o.order, salt, legs: f.data?.legs ?? [] } as unknown as Json)
               .catch(err => console.error(`спор ${id}: ${(err as Error).message}`));
             return;
           }
@@ -109,17 +149,17 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
           result = v.result;
           if (f.event === 'unfilled') return;
           legs = f.data!.legs!;
-          if (o.settle !== false) {
+          if (o.settle !== false && !party.deal(id)?.closed) {
             // покупатель открывает сделки расчёта сразу; продавец — когда покупатель открыл (деньги ему уже там)
-            for (const l of legs) { party.bind(sref, l.settle); if (l.side === 'buy') void moveLeg(l, v.result).catch(err => console.error((err as Error).message)); }
+            for (const l of legs) { party.bind(sref, l.settle); if (l.side === 'buy' && !(party.deal(l.settle)?.lines ?? []).some(x => x?.funder === 'buyer')) void moveLeg(l, v.result).catch(err => console.error((err as Error).message)); }
             sellNow();
             // разовый триггер до срока штрафа: рассчитались, а площадка не отметила — спор
             const P = (party.deal(id)?.funded_at ?? Date.now()) + reveal_ms + 3 * t.settle_ms;
-            setTimeout(() => void guard().catch(err => console.error(`спор ${id}: ${(err as Error).message}`)), Math.max(0, P - t.settle_ms / 2 - Date.now()));
+            later(P - t.settle_ms / 2 - Date.now(), () => void guard().catch(err => console.error(`спор ${id}: ${(err as Error).message}`)));
           }
         }
         if (e.kind === 'closed') {
-          off();
+          off(); R.offs.delete(off);
           const settled = (party.deal(id)?.facts ?? []).some(x => x.event === 'settled' && x.role === 'venue');
           if (contested) resolve({ result: 'disputed', errors: contested });
           else if (!result) resolve({ result: 'unrevealed' });
@@ -131,7 +171,12 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
       // сделка расчёта, где мы продавец: покупатель её открыл, деньги нам — сверить и перенести бумаги
       const leg = legs.find(l => l.settle === e.escrow);
       if (leg && e.kind === 'line') trySell(leg);
-    }, { replay: true });
+    };
+    const off = agent.onDeals(on, { replay: true });
+    R.offs.add(off);
+    // заявка закрылась, пока агент был выключен (снимок сети закрытые сделки не повторяет): исход — по её фактам
+    const d = party.deal(id);
+    if (d?.closed) { for (const f of d.facts) on({ escrow: id, kind: 'fact', change: { kind: 'fact', fact: f as unknown as Json } } as DealEvent); on({ escrow: id, kind: 'closed', change: { kind: 'closed' } } as DealEvent); }
     // продавец: деньги покупателя уже в сделке расчёта (событие могло прийти раньше нашей отметки «filled») — переносим бумаги
     const sold = new Set<string>();
     function trySell(leg: Leg) {
@@ -150,15 +195,12 @@ export async function placeOrder(agent: Agent, c: CheckedPeriod, o: { order: Cal
     sellNow = () => legs.forEach(trySell);
   });
 
-  // покрытие — строкой площадке без открытия: сторону и размер площадка узнает только из раскрытия
-  const lk = await party.lock(id, { plan, keys, currency: cover.currency, lines: [{ cap: cover.cap, to: t.pay_to }], seal: false });
-  if (!lk.ok) throw new Error(`покрытие не заблокировано: ${lk.error}`);
-  if (o.reveal !== false) setTimeout(() => void (async () => {
+  if (rec.reveal && !facts().some(x => x.event === 'reveal' && x.role === 'investor')) later(Date.parse(t.closes_at) - Date.now() + 300, () => void (async () => {
     const op = party.opening(id, 0);
     const r = await agent.deals.fact(id, 'reveal', { order: o.order as unknown as Json, salt, cover: (op ? await encryptFor(op, c.venue) : null) as unknown as Json }, 'investor') as { ok: boolean; error?: string };
     if (!r.ok) console.error(`раскрытие ${id}: ${r.error}`);
-  })(), Math.max(0, Date.parse(t.closes_at) - Date.now() + 300));
-  return { id, cover, done };
+  })());
+  return done;
 }
 
 /**
