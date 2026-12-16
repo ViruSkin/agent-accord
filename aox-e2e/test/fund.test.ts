@@ -8,6 +8,7 @@ import { quoteCampaign, pledge, withdrawPledge } from '../../aox-agent/examples/
 import { executorOffer, watchContract } from '../../aox-node/examples/fund/executor.ts';
 import type { Organizer } from '../../aox-node/examples/fund/organizer-service.ts';
 import { startFundWorld, CUR, type FundWorld } from '../src/fund-world.ts';
+import { hex, randomField, encryptFor } from '../../aox-chain/src/index.ts';
 
 let w: FundWorld, org: Organizer, anna: Agent, boris: Agent, vera: Agent;
 const FUNDS = 100_000;
@@ -70,6 +71,8 @@ describe('сбор средств', () => {
     for (const x of [a, b]) expect(await x.contract).toMatchObject({ result: 'moved', contract, executor: yard.did });
     // один общий договор: оба взноса в нём
     await new Promise<void>(r => { const ok = () => (org.node.party!.deal(contract)?.lines.length ?? 0) === 2; const off = org.node.party!.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+    // скрытый перенос: в договоре нет ссылок на сделки взносов
+    for (const p of org.campaigns.get('REEF-3')!.joined.keys()) expect(JSON.stringify(org.node.party!.deal(contract))).not.toContain(p);
     // работа принята — исполнителю 65 000 из общего договора; организатор не получил ничего
     expect((await org.acceptWork('REEF-3')).error).toBe(null);
     await yard.party!.wallet.waitBalance(CUR, 65_000);
@@ -81,17 +84,19 @@ describe('сбор средств', () => {
 
   test('подряд после сбора: исполнителя к сроку не назвали — всем назад; договор не по профилю агент не принимает', async () => {
     await org.addCampaign({ code: 'REEF-4', title: 'Причал для дайв-ботов', target: { amount: 20_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 25_000, withdraw_before_ms: 10_000,
-      award: { within_ms: 12_000, finish_in_ms: 30_000 } }, w.indexer.ix.did);
+      award: { within_ms: 12_000, finish_in_ms: 30_000, move_ms: 6_000 } }, w.indexer.ix.did);
     const v0 = bal(vera);
     const v = await give(vera, 'REEF-4', 25_000);
     expect(await v.outcome).toEqual({ result: 'reached' });
-    // организатор подсовывает договор, где получатель — он сам: хеш не по профилю, агент не переносит
+    // организатор подсовывает договор, где получатель — он сам, и хеш назначения без прообраза: агент не переносит
     const self = { ...executorOffer(org.node, 'REEF-4') };
     const st = org.campaigns.get('REEF-4')!;
     const pledgeId = [...st.joined.keys()][0]!;
-    expect((await org.node.fact(pledgeId as never, 'award', { executor: self, moves: [{ escrow: 'sha256:' + '0'.repeat(64), terms: 'sha256:' + '1'.repeat(64) }] } as never, 'organizer')).ok).toBe(true);
+    const backer = org.node.party!.deal(pledgeId)!.keys.backer!;
+    const forged = { executor: self, organizer_key: self.key, escrow: 'sha256:' + '0'.repeat(64), terms: 'sha256:' + '1'.repeat(64), salt: hex(randomField()) };
+    expect((await org.node.fact(pledgeId as never, 'award', { moves: [{ commit: hex(randomField()) }], sealed: await encryptFor(forged, backer) } as never, 'organizer')).ok).toBe(true);
     expect(await v.contract).toMatchObject({ result: 'rejected' });
-    // срок выбора прошёл — взнос назад
+    // строка ушла в дерево записей; в срок переноса агент забирает взнос себе
     await vera.party!.wallet.waitBalance(CUR, v0);
     expect(bal(vera)).toBe(v0);
   });
