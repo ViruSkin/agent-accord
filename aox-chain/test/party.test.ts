@@ -50,4 +50,36 @@ describe('сторона сделки: сама забирает своё', () =
     expect(C.wallet.balance('THB')).toBe(80_00);
     expect(B.wallet.balance('THB')).toBe(500_00);
   }, 120_000);
+
+  test('сделка с чужим планом, открытая, пока стороны не было, — не признаётся', async () => {
+    const issuer = parties.find(p => p.did === W.issuerA.did)!;
+    const B = await open(generateKeyPair(), 'buyer2'), sk = generateKeyPair();
+    expect((await issuer.wallet.mintTo(B.address, 300_00, 'THB')).ok).toBe(true);
+    await B.wallet.waitBalance('THB', 300_00);
+    const S0 = await open(sk, 'shop2');
+    const ks = S0.dealKey('quote-x'), kb = B.dealKey('offer-x');
+    S0.close();
+    const id = hashId({ deal: crypto.randomUUID() });
+    B.bind('offer-x', id);
+    const keys = { buyer: kb.did, seller: ks.did };
+    const agreed: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'received', by: 'buyer' } }], refund_all: { deadline: { ms: 3600_000 } } };
+    // покупатель открыл сделку в сети с другим сроком возврата, чем в соглашении, — продавец в это время не на связи
+    const other: PlanPublic = { ...agreed, refund_all: { deadline: { ms: 60_000 } } };
+    expect((await B.lock(id, { plan: other, keys, currency: 'THB', lines: [{ cap: 100_00, to: S0.address }] })).ok).toBe(true);
+    const terms = { plan: agreed as never, keys };
+    // условия записаны до снимка: сделка не входит в сделки стороны
+    const S1 = await Party.open({ dir: dir + 'shop2', keys: sk, url: node.url, chain: W.g.chain, prepare: p => { p.bindKey(ks.did, id); p.expectTerms(id, terms); } });
+    parties.push(S1);
+    expect(S1.deal(id)).toBeUndefined();
+    S1.close();
+    // условия узнали уже после снимка — сделка забывается, подписчик получает mismatch
+    const S2 = await Party.open({ dir: dir + 'shop3', keys: sk, url: node.url, chain: W.g.chain });
+    parties.push(S2);
+    expect(S2.deal(id)).toBeDefined();
+    const mm = when(S2, e => e.escrow === id && e.kind === 'mismatch');
+    S2.expectTerms(id, terms);
+    await mm;
+    expect(S2.deal(id)).toBeUndefined();
+    expect(S2.dealIds()).not.toContain(id);
+  }, 120_000);
 });

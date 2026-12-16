@@ -40,13 +40,18 @@ export class Party {
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly client: ChainClient, readonly wallet: Wallet) {}
 
   /** Подключиться к узлу сети: снимок кошелька и открытых сделок, дальше — по подписке. */
-  static async open(o: { dir: string; keys: KeyPair; url: string; chain: string; of?: Party }): Promise<Party> {
+  /**
+   * prepare — до снимка сделок: записать условия, которых ждём (expectTerms), и привязать ключи сделок, принятых без связи.
+   * Иначе сделку, открытую в сети с чужим планом, пока нас не было, снимок принял бы раньше, чем мы узнали условия.
+   */
+  static async open(o: { dir: string; keys: KeyPair; url: string; chain: string; of?: Party; prepare?: (p: Party) => void }): Promise<Party> {
     mkdirSync(o.dir, { recursive: true });
     const client = await ChainClient.connect(o.url, o.keys, o.chain);
     const wallet = new Wallet(o.keys, o.of?.wallet ?? null);
     const p = new Party(o.dir, o.keys, client, wallet);
     const f = join(o.dir, 'party.json');
     if (existsSync(f)) p.saved = JSON.parse(readFileSync(f, 'utf8')) as Saved;
+    o.prepare?.(p);
     client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
     await wallet.attach(client);
     for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null }[] }[]) {
@@ -101,8 +106,15 @@ export class Party {
   }
   /** Условия оплаты из соглашения: сделку, открытую в сети с другим планом или ключами, сторона не признаёт (spec 05 §Сеть). */
   expectTerms(escrow: string, payment: { plan: Json; keys: Record<string, Did> }) {
-    (this.saved.expect ??= {})[escrow] = canonicalString({ plan: payment.plan, keys: payment.keys });
+    const want = canonicalString({ plan: payment.plan, keys: payment.keys });
+    (this.saved.expect ??= {})[escrow] = want;
     this.persist();
+    // сделка уже пришла из сети, а условия мы узнали только сейчас: не по соглашению — забыть её
+    const d = this.deals.get(escrow);
+    if (d && canonicalString({ plan: d.plan as unknown as Json, keys: d.keys as unknown as Json }) !== want) {
+      this.deals.delete(escrow);
+      this.emit({ escrow, kind: 'mismatch', change: { kind: 'opened', plan: d.plan as unknown as Json, keys: d.keys as unknown as Json } });
+    }
   }
   /** Секрет ключа роли сделки — чтобы выдать его устройству сотрудника (spec 01 §Сотрудники организации). */
   dealSeed(escrow: string): string {
