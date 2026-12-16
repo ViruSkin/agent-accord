@@ -4,7 +4,7 @@
 import type { Did, Json, Quote, HashId, ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
-import { PROFILE, tourPlan, type TourQuoteTerms, type Money } from './profile.ts';
+import { PROFILE, tourPlan, tourLines, type TourQuoteTerms, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface CheckedTrip { guide: Did; url: string; quote: Quote; terms: TourQuoteTerms }
@@ -14,12 +14,13 @@ export type TripOutcome = { result: 'reached'; count: number } | { result: 'refu
 /** Котировка по находке (tour.trip): тур, цена и пороги — как в каталоге, сроки идут по порядку. */
 export async function quoteTrip(agent: Agent, hit: Hit): Promise<CheckedTrip> {
   if (!hit.url) throw new Error('у гида неизвестен адрес');
-  const listed = hit.record.body as unknown as { code: string; price: Money; min: number; max: number; starts_at: string };
+  const listed = hit.record.body as unknown as { code: string; price: Money; no_show?: Money; min: number; max: number; starts_at: string };
   const quote = await agent.deals.requestQuote(hit.author, hit.url, { trip: listed.code } as unknown as Json);
   const t = quote.terms as unknown as TourQuoteTerms;
   const tr = t.trip;
   if (tr.code !== listed.code || tr.price.amount !== listed.price.amount || tr.price.currency !== listed.price.currency) throw new Error('котировка — не на этот тур или не по цене каталога');
   if (tr.min !== listed.min || tr.max !== listed.max) throw new Error('порог группы не как в каталоге');
+  if (tr.no_show !== (listed.no_show?.amount ?? 0) || !(tr.no_show >= 0 && tr.no_show < tr.price.amount)) throw new Error('неустойка за неявку не как в каталоге');
   if (Math.abs(tr.starts_at - Date.parse(listed.starts_at)) > 60_000) throw new Error('начало тура не как в каталоге');
   if (!(Date.now() < tr.decide_at && tr.decide_at <= tr.starts_at && tr.starts_at < tr.ends_at)) throw new Error('сроки тура не по порядку');
   if (!/^sha256:[0-9a-f]{64}$/.test(t.group)) throw new Error('в котировке нет группы сети');
@@ -35,7 +36,7 @@ export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRe
   const ref = `tour:${c.quote.id}`, me = agent.dealKey(ref), t = c.terms;
   const terms = {
     trip: t.trip.code, guide_url: c.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.trip.price.currency, plan: tourPlan({ group: t.group, end_at: t.trip.ends_at }),
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.trip.price.currency, plan: tourPlan({ group: t.group, end_at: t.trip.ends_at, no_show: t.trip.no_show > 0 }),
       keys: { tourist: me, guide: t.deal_key }, pay_to: { tourist: agent.payTo(), guide: t.pay_to } },
   } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles: { tourist: agent.did, guide: c.guide }, terms, quotes: [c.quote], urls: { [c.guide]: c.url } });
@@ -51,7 +52,7 @@ export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRe
       else if (e.kind === 'closed' && (e.change.closure as { refunded?: boolean } | null)?.refunded) { off(); resolve({ result: 'refunded', reason: cancelled ? 'отказ до решения' : 'гид отменил тур' }); }
     }, { replay: true });
   });
-  const f = await agent.deals.fund(id, [{ cap: t.trip.price.amount, to: t.pay_to }]);
+  const f = await agent.deals.fund(id, tourLines(t.trip).map(cap => ({ cap, to: t.pay_to })));
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
   return { id, outcome };
 }

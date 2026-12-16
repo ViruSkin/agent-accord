@@ -8,24 +8,34 @@ import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.t
 export const PROFILE = 'tours/v0';
 export interface Money { amount: number; currency: string }
 
-/** Тур: время по часам сети (мс от эпохи). decide_at — момент решения «набралась ли группа», до начала. */
-export interface Trip { code: string; title: string; place: string; starts_at: number; ends_at: number; decide_at: number; price: Money; min: number; max: number }
+/**
+ * Тур: время по часам сети (мс от эпохи). decide_at — момент решения «набралась ли группа», до начала. no_show — часть
+ * цены, которую гид оставляет себе, если группа набралась, а турист не пришёл (0 — неустойки нет).
+ */
+export interface Trip { code: string; title: string; place: string; starts_at: number; ends_at: number; decide_at: number; price: Money; no_show: number; min: number; max: number }
 
 /**
  * План туриста: оплата гиду — когда группа набралась и турист пришёл (встреча по ближнему каналу). Всё назад —
- * группа не набралась (или сделку не допустили), гид отменил до встречи, турист отказался до решения, к концу тура
- * встречи не было.
+ * группа не набралась (или сделку не допустили), гид отменил до встречи, турист отказался до решения.
+ * Неустойка (no_show) — вторая строка: гиду, если группа набралась и турист пришёл или тур кончился; первая строка
+ * (цена без неустойки) к концу тура без встречи отменяется — назад туристу. Без неустойки к концу тура без встречи
+ * назад всё. Строки: [price − no_show, no_show].
  */
-export function tourPlan(p: { group: string; end_at: number }): PlanPublic {
+export function tourPlan(p: { group: string; end_at: number; no_show: boolean }): PlanPublic {
   const reached: Cond = { group: { id: p.group, outcome: 'reached' } }, failed: Cond = { group: { id: p.group, outcome: 'failed' } };
   const met: Cond = { cosigned: { fact: 'checked_in', by: 'guide', with: 'tourist', near: true } };
+  const end: Cond = { time: { at: p.end_at } };
+  const early: Cond[] = [failed,
+    { all: [{ fact: 'cancelled', by: 'guide' }, { not: met }] },
+    { all: [{ fact: 'cancel', by: 'tourist' }, { not: reached }, { not: failed }] }];
+  if (!p.no_show) return { payer: 'tourist', payouts: [{ to: 'guide', release: { all: [reached, met] } }], refund_all: { any: [...early, { all: [end, { not: met }] }] } };
   return { payer: 'tourist',
-    payouts: [{ to: 'guide', release: { all: [reached, met] } }],
-    refund_all: { any: [failed,
-      { all: [{ fact: 'cancelled', by: 'guide' }, { not: met }] },
-      { all: [{ fact: 'cancel', by: 'tourist' }, { not: reached }, { not: failed }] },
-      { all: [{ time: { at: p.end_at } }, { not: met }] }] } };
+    payouts: [{ to: 'guide', release: { all: [reached, met] }, cancel: { all: [end, { not: met }] } },
+      { to: 'guide', release: { all: [reached, { any: [met, end] }] } }],
+    refund_all: { any: early } };
 }
+/** Строки оплаты места: цена без неустойки и неустойка (если есть). */
+export const tourLines = (t: Trip): number[] => t.no_show > 0 ? [t.price.amount - t.no_show, t.no_show] : [t.price.amount];
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
 /** Котировка гида на одно место: тур, цена, группа сети, ключ сделки и адрес. */
