@@ -27,10 +27,15 @@ afterAll(() => { w?.stop(); });
 
 describe('сбор средств', () => {
   test('набралось к сроку — сумма взносов организатору; меньше наименьшего — не принят', async () => {
-    await org.addCampaign({ code: 'REEF-1', title: 'Саженцы кораллов для рифа', target: { amount: 60_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000 }, w.indexer.ix.did);
+    await org.addCampaign({ code: 'REEF-1', title: 'Саженцы кораллов для рифа', target: { amount: 60_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000, withdraw_before_ms: 10_000 }, w.indexer.ix.did);
     await expect(give(vera, 'REEF-1', 500)).rejects.toThrow('не меньше');
     const o0 = org.node.party!.wallet.balance(CUR);
     const [a, b] = [await give(anna, 'REEF-1', 30_000), await give(boris, 'REEF-1', 35_000)];
+    // после срока отзыва передумать нельзя: организатор уже не успел бы доказать цель заново
+    await Bun.sleep(Math.max(0, a.withdraw_until - Date.now() + 500));
+    await expect(withdrawPledge(boris, b.id, b.withdraw_until)).rejects.toThrow('срок отзыва');
+    // в обход агента: сеть факт примет, но по плану поздний отказ взнос не возвращает
+    expect((await boris.deals.fact(b.id, 'cancel', {}, 'backer')).ok).toBe(true);
     for (const x of [a, b]) expect(await x.outcome).toEqual({ result: 'reached' });
     await org.node.party!.wallet.waitBalance(CUR, o0 + 65_000);
     await Promise.all([anna, boris].map(x => x.party!.idle()));
@@ -40,11 +45,11 @@ describe('сбор средств', () => {
   });
 
   test('цель была доказана, взнос отозвали — из оставшихся не набрать: всем назад', async () => {
-    await org.addCampaign({ code: 'REEF-2', title: 'Буи для стоянки лодок', target: { amount: 50_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000 }, w.indexer.ix.did);
+    await org.addCampaign({ code: 'REEF-2', title: 'Буи для стоянки лодок', target: { amount: 50_000, currency: CUR }, min_pledge: 1_000, decide_in_ms: 30_000, withdraw_before_ms: 10_000 }, w.indexer.ix.did);
     const [a0, v0] = [bal(anna), bal(vera)];
     const [a, v] = [await give(anna, 'REEF-2', 20_000), await give(vera, 'REEF-2', 40_000)];
     await Promise.all([anna, vera].map(x => x.party!.idle())); await org.node.party!.idle();
-    expect((await withdrawPledge(vera, v.id)).ok).toBe(true);
+    expect((await withdrawPledge(vera, v.id, v.withdraw_until)).ok).toBe(true);
     expect(await v.outcome).toEqual({ result: 'refunded', reason: 'отказ до решения' });
     expect(await a.outcome).toEqual({ result: 'refunded', reason: 'не набралось' });
     await anna.party!.wallet.waitBalance(CUR, a0); await vera.party!.wallet.waitBalance(CUR, v0);
