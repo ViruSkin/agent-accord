@@ -60,10 +60,9 @@ export class ProviderDeals {
   }
   /**
    * Сделки, принятые, пока стороны в сети не было (узел не был на связи): привязать ключи наших ролей и ждать их условий.
-   * Вызывать после подключения к сети; повтор безвреден.
+   * Вызывать при подключении к сети, до снимка сделок (Party.open prepare); повтор безвреден.
    */
-  bindAll() {
-    const p = this.partyOf();
+  bindAll(p: DealKeys | null = this.partyOf()) {
     if (!p) return;
     for (const d of this.deals()) {
       const pay = (d.agreement.offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did> } } | null)?.payment;
