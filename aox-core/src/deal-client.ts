@@ -13,7 +13,7 @@ import type { Json, HashId } from './canonical.ts';
 
 /** Подключение к сети, которое нужно клиенту: блокировка, залог, факт, события (Party из aox-chain). */
 export interface DealParty {
-  lock(escrow: string, o: { plan: never; keys: Record<string, Did>; currency: string; lines: { cap: number; to: never }[] }): Promise<unknown>;
+  lock(escrow: string, o: { plan: never; keys: Record<string, Did>; currency: string; lines: { cap: number; to: never }[]; cond?: { min: number; salt: string } }): Promise<unknown>;
   deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: never }[]): Promise<unknown>;
   fact(escrow: string, role: string, event: string, data?: Record<string, Json>, amounts?: Record<string, { value: number; to: Did[] }>): Promise<unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -107,9 +107,9 @@ export class DealClient<P extends DealParty = DealParty> {
    * Заблокировать оплату по соглашению (мы — плательщик): строки получателям. Суммы строк знает только
    * покупатель (и каждый получатель — свою), поэтому их передаёт тот, кто составлял сделку.
    */
-  async fund(id: HashId, lines: { cap: number; to: Addr<P> }[]): Promise<R<P, 'lock'>> {
+  async fund(id: HashId, lines: { cap: number; to: Addr<P> }[], cond?: { min: number; salt: string }): Promise<R<P, 'lock'>> {
     const { p, party } = this.payment(id);
-    return party.lock(id, { plan: p.plan as never, keys: p.keys, currency: p.currency, lines: lines as never }) as Promise<R<P, 'lock'>>;
+    return party.lock(id, { plan: p.plan as never, keys: p.keys, currency: p.currency, lines: lines as never, ...(cond ? { cond } : {}) }) as Promise<R<P, 'lock'>>;
   }
 
   /** Факт исполнения (например, «получил» или «спор»); amounts — скрытые суммы и кому их открыть. */
