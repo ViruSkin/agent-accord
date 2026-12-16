@@ -3,10 +3,10 @@
 // придут по факту «работа принята».
 import { selectDisclosures, type Json } from 'aox-core';
 import type { Node } from '../../src/node.ts';
-import type { AwardData } from './profile.ts';
+import type { Executor } from './profile.ts';
 
 /** Что исполнитель сообщает организатору для award. */
-export function executorOffer(node: Node, code: string): AwardData['executor'] {
+export function executorOffer(node: Node, code: string): Executor {
   const c = node.credentialState();
   if (!c?.credential || !c.disclosures) throw new Error('у исполнителя нет паспорта');
   return { did: node.did, key: node.dealKey(`award:${code}`), pay_to: node.payTo(), credential: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['legal_name', 'organization']) } as unknown as Json };

@@ -2,10 +2,11 @@
 // участника с организатором; все ссылаются на группу сети по сумме: в момент решения сеть складывает допущенные
 // взносы — набралось не меньше цели, и деньги организатору; нет — всем назад само. ADR 0089
 // Подряд после сбора (award): исполнителя организатор выбирает, когда набралось, — взносы переносятся прямо в один
-// общий договор с исполнителем (ADR 0094), минуя кошелёк организатора; не выбрал к сроку — всем назад.
+// общий договор с исполнителем (ADR 0094), минуя кошелёк организатора; не выбрал к сроку — всем назад. Перенос скрытый
+// (ADR 0095): сеть не видит, из каких взносов собран договор.
 // Одинаков у обеих сторон: копии в aox-node/examples/fund и aox-agent/examples/fund.
 import { canonicalBytes, toB64u, hashId, type Did, type Json, type Cond } from 'aox-core';
-import type { PlanPublic, ShieldedAddress } from '../../../aox-chain/src/index.ts';
+import type { PlanPublic, ShieldedAddress, NoteCipher } from '../../../aox-chain/src/index.ts';
 
 export const PROFILE = 'fund/v0';
 export interface Money { amount: number; currency: string }
@@ -19,7 +20,9 @@ export interface Campaign { code: string; title: string; target: Money; min_pled
  * Подряд после сбора: до until организатор называет исполнителя, взносы переносятся в договоры с ним; работа — к
  * finish_by. Деньги организатору не приходят.
  */
-export interface Award { until: number; finish_by: number }
+export interface Award { until: number; finish_by: number;
+  /** Сколько мс после award у участника на скрытый перенос; не перенёс (award не по профилю) — забирает себе. */
+  move_ms: number }
 
 /**
  * План взноса: набралось — организатору; не набралось (или взнос не допущен) — назад; отказ до withdraw_until — назад.
@@ -29,7 +32,7 @@ export interface Award { until: number; finish_by: number }
 export function pledgePlan(group: string, withdraw_until: number, award?: Award): PlanPublic {
   const reached: Cond = { group: { id: group, outcome: 'reached' } }, failed: Cond = { group: { id: group, outcome: 'failed' } };
   const payout = award
-    ? { to: 'organizer', release: { all: [reached, { fact: 'release', by: 'backer' }] } as Cond, cancel: { all: [reached, { time: { at: award.until } }] } as Cond, move: { fact: 'award', by: 'organizer' } }
+    ? { to: 'organizer', release: { all: [reached, { fact: 'release', by: 'backer' }] } as Cond, cancel: { all: [reached, { time: { at: award.until } }] } as Cond, move: { fact: 'award', by: 'organizer', hidden: { within: award.move_ms } } }
     : { to: 'organizer', release: reached };
   return { payer: 'backer', payouts: [payout],
     refund_all: { any: [failed, { all: [{ fact: 'cancel', by: 'backer' }, { not: { time: { at: withdraw_until } } }, { not: reached }, { not: failed }] }] } };
@@ -48,8 +51,14 @@ export function contractPlan(finish_by: number): PlanPublic {
 export const contractId = (group: string) => hashId({ award: group } as unknown as Json);
 export const contractKeys = (organizer: Did, executor: Did) => ({ executor, organizer });
 export const contractTerms = (finish_by: number, keys: Record<string, Did>) => hashId({ plan: contractPlan(finish_by), keys } as unknown as Json);
-/** Факт award: исполнитель (паспорт организации, ключ договора, адрес) и куда переносить. */
-export interface AwardData { executor: { did: Did; key: Did; pay_to: ShieldedAddress; credential: Json }; organizer_key: Did; moves: { escrow: string; terms: string }[] }
+/** Исполнитель в award: паспорт организации, ключ договора, адрес выплаты. */
+export interface Executor { did: Did; key: Did; pay_to: ShieldedAddress; credential: Json }
+/**
+ * Факт award (скрытый перенос, ADR 0095): сети — только хеш назначения; участнику — зашифрованное его ключом сделки
+ * взноса: исполнитель, ключ организатора в договоре, договор, хеш его плана и ключей, соль хеша.
+ */
+export interface AwardData { moves: [{ commit: string }]; sealed: NoteCipher }
+export interface AwardSecret { executor: Executor; organizer_key: Did; escrow: string; terms: string; salt: string }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
 /** Котировка организатора: сбор, группа сети, ключ сделки и адрес. */
