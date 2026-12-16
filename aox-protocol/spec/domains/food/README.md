@@ -1,6 +1,6 @@
 # Профиль `food` — еда из ресторанов с доставкой (v0)
 
-Статус: набросок. Решение — `aox-project/decisions/0038-domain-food.md`. Реализация:
+Статус: черновик v0, реализован (сквозные сценарии — `aox-e2e`). Решение — `aox-project/decisions/0038-domain-food.md`. Реализация:
 `aox-node/examples/food/` (кухня, курьер), `aox-agent/examples/food/` (покупатель),
 `aox-indexer/examples/meals-indexer/` (каталог), `aox-verifier/examples/food-registry/` (реестр кухонь и курьеров).
 

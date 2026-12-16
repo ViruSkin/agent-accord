@@ -1,6 +1,6 @@
 # Профиль `stay` — гостиницы: проживание по ночам (v0)
 
-Статус: набросок. Решение — `aox-project/decisions/0077-domain-stay.md`. Реализация: `aox-node/examples/stay/`
+Статус: черновик v0, реализован (сквозные сценарии — `aox-e2e`). Решение — `aox-project/decisions/0077-domain-stay.md`. Реализация: `aox-node/examples/stay/`
 (хозяин), `aox-agent/examples/stay/` (гость), `aox-indexer/examples/stay-indexer/` (каталог),
 `aox-verifier/examples/stay-registry/` (реестр гостей, гостиниц и реестра недвижимости), сквозной тест
 `aox-e2e/test/stay.test.ts`.

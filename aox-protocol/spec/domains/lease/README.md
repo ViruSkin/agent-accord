@@ -1,6 +1,6 @@
 # Профиль `lease` — аренда жилья на месяцы (v0)
 
-Статус: набросок. Решение — `aox-project/decisions/0037-domain-lease.md`. Реализация:
+Статус: черновик v0, реализован (сквозные сценарии — `aox-e2e`). Решение — `aox-project/decisions/0037-domain-lease.md`. Реализация:
 `aox-node/examples/lease/` (хозяин), `aox-agent/examples/lease/` (жилец), `aox-indexer/examples/lease-indexer/` (каталог),
 `aox-verifier/examples/lease-registry/` (реестр людей, организаций и реестров недвижимости).
 

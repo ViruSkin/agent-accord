@@ -1,6 +1,6 @@
 # Профиль `gov` — государственные услуги (v0)
 
-Статус: набросок. Решение — `aox-project/decisions/0039-domain-gov.md`. Реализация:
+Статус: черновик v0, реализован (сквозные сценарии — `aox-e2e`). Решение — `aox-project/decisions/0039-domain-gov.md`. Реализация:
 `aox-node/examples/gov/` (ведомство), `aox-agent/examples/gov/` (заявитель и проверяющий),
 `aox-indexer/examples/gov-indexer/` (каталог), `aox-verifier/examples/gov-registry/` (реестр граждан и ведомств).
 

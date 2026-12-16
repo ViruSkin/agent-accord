@@ -1,6 +1,6 @@
 # Профиль `telecom` — связь: мобильный оператор и интернет на дом (v0)
 
-Статус: набросок. Решение — `aox-project/decisions/0075-domain-telecom.md`. Реализация:
+Статус: черновик v0, реализован (сквозные сценарии — `aox-e2e`). Решение — `aox-project/decisions/0075-domain-telecom.md`. Реализация:
 `aox-node/examples/telecom/` (оператор), `aox-agent/examples/telecom/` (абонент), `aox-indexer/examples/telecom-indexer/`
 (каталог), `aox-verifier/examples/telecom-registry/` (реестр абонентов и операторов), сквозной тест
 `aox-e2e/test/telecom.test.ts`: мобильная связь, интернет на дом с актом подключения,

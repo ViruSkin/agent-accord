@@ -1,6 +1,6 @@
 # Профиль `works` — работы по договору (v0)
 
-Статус: набросок. Решение — `aox-project/decisions/0036-domain-works.md`. Реализация:
+Статус: черновик v0, реализован (сквозные сценарии — `aox-e2e`). Решение — `aox-project/decisions/0036-domain-works.md`. Реализация:
 `aox-node/examples/works/` (исполнитель), `aox-agent/examples/works/` (заказчик),
 `aox-indexer/examples/works-indexer/` (каталог), `aox-verifier/examples/works-registry/` (реестр с допусками).
 

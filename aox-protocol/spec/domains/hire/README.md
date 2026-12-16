@@ -1,6 +1,6 @@
 # Профиль `hire/v0` — наём и квалификация (v0)
 
-Статус: набросок. Решение — `aox-project/decisions/0040-domain-hire.md`. Реализация:
+Статус: черновик v0, реализован (сквозные сценарии — `aox-e2e`). Решение — `aox-project/decisions/0040-domain-hire.md`. Реализация:
 `aox-node/examples/hire/` (выдавший, работодатель), `aox-agent/examples/hire/` (кандидат),
 `aox-indexer/examples/jobs-indexer/` (вакансии), `aox-verifier/examples/hire-registry/` (реестр людей, вузов, советов).
 
