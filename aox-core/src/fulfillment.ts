@@ -3,6 +3,7 @@ import { canonicalBytes, assertAoxJson, type HashId, type Json } from './canonic
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { rolesOf, type Offer } from './agreement.ts';
+import { isAssetCode } from './asset.ts';
 
 export const FACT_SIG_DOMAIN = 'aox/fact/v0\n';
 
@@ -186,7 +187,7 @@ export function planErrors(p: unknown, offer: Offer): string[] {
   const roles = new Set(Object.keys(offer.roles));
   if (!isDid(x.ledger)) out.push('ledger: did');
   if (!roles.has(x.payer)) out.push('payer: роль из соглашения');
-  if (typeof x.currency !== 'string' || !/^[A-Z]{3}$/.test(x.currency)) out.push('currency');
+  if (!isAssetCode(x.currency)) out.push('currency');
   if (!Array.isArray(x.payouts) || !x.payouts.length) out.push('payouts: непустой список');
   else x.payouts.forEach((po, i) => {
     if (!roles.has(po.to)) out.push(`payouts[${i}].to: роль из соглашения`);
