@@ -10,9 +10,12 @@ export interface Money { amount: number; currency: string }
 
 /**
  * Тур: время по часам сети (мс от эпохи). decide_at — момент решения «набралась ли группа», до начала. no_show — часть
- * цены, которую гид оставляет себе, если группа набралась, а турист не пришёл (0 — неустойки нет).
+ * цены, которую гид оставляет себе, если группа набралась, а турист не пришёл (0 — неустойки нет). requires — утверждения
+ * паспорта, которые турист раскрывает гиду (например, age_over_18), каждое ДОЛЖНО быть true; gear — что взять с собой:
+ * турист подтверждает список при записи.
  */
-export interface Trip { code: string; title: string; place: string; starts_at: number; ends_at: number; decide_at: number; price: Money; no_show: number; min: number; max: number }
+export interface Trip { code: string; title: string; place: string; starts_at: number; ends_at: number; decide_at: number; price: Money; no_show: number; min: number; max: number;
+  requires: string[]; gear: string[] }
 
 /**
  * План туриста: оплата гиду — когда группа набралась и турист пришёл (встреча по ближнему каналу). Всё назад —

@@ -1,7 +1,7 @@
 // Групповой тур у агента туриста (профиль tours/v0, ADR 0088): котировка гида на место — тур как в каталоге,
 // группа сети в котировке; запись — своя сделка, деньги в ней до решения. Итог группы приходит из сети: набралась —
 // тур состоится, оплата уйдёт гиду при встрече на месте; не набралась — всё назад само. До решения можно передумать.
-import type { Did, Json, Quote, HashId, ProximityLink } from 'aox-core';
+import { seal, selectDisclosures, type Did, type Json, type Quote, type HashId, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, tourPlan, tourLines, type TourQuoteTerms, type Money } from './profile.ts';
@@ -14,7 +14,7 @@ export type TripOutcome = { result: 'reached'; count: number } | { result: 'refu
 /** Котировка по находке (tour.trip): тур, цена и пороги — как в каталоге, сроки идут по порядку. */
 export async function quoteTrip(agent: Agent, hit: Hit): Promise<CheckedTrip> {
   if (!hit.url) throw new Error('у гида неизвестен адрес');
-  const listed = hit.record.body as unknown as { code: string; price: Money; no_show?: Money; min: number; max: number; starts_at: string };
+  const listed = hit.record.body as unknown as { code: string; price: Money; no_show?: Money; min: number; max: number; starts_at: string; requires?: string[]; gear?: string[] };
   const quote = await agent.deals.requestQuote(hit.author, hit.url, { trip: listed.code } as unknown as Json);
   const t = quote.terms as unknown as TourQuoteTerms;
   const tr = t.trip;
@@ -22,9 +22,20 @@ export async function quoteTrip(agent: Agent, hit: Hit): Promise<CheckedTrip> {
   if (tr.min !== listed.min || tr.max !== listed.max) throw new Error('порог группы не как в каталоге');
   if (tr.no_show !== (listed.no_show?.amount ?? 0) || !(tr.no_show >= 0 && tr.no_show < tr.price.amount)) throw new Error('неустойка за неявку не как в каталоге');
   if (Math.abs(tr.starts_at - Date.parse(listed.starts_at)) > 60_000) throw new Error('начало тура не как в каталоге');
+  if (JSON.stringify(tr.requires) !== JSON.stringify(listed.requires ?? []) || JSON.stringify(tr.gear) !== JSON.stringify(listed.gear ?? [])) throw new Error('требования тура не как в каталоге');
   if (!(Date.now() < tr.decide_at && tr.decide_at <= tr.starts_at && tr.starts_at < tr.ends_at)) throw new Error('сроки тура не по порядку');
   if (!/^sha256:[0-9a-f]{64}$/.test(t.group)) throw new Error('в котировке нет группы сети');
   return { guide: hit.author, url: hit.url, quote, terms: t };
+}
+
+/**
+ * Подходит ли турист туру: каждое утверждение из requires есть в его паспорте и true. Список снаряжения агент
+ * показывает человеку; согласие (gear) — то, что он подтвердил.
+ */
+export function fitsTrip(agent: Agent, c: CheckedTrip): string | null {
+  const cred = agent.credentialState();
+  for (const f of c.terms.trip.requires) if (cred?.disclosures?.find(d => d.name === f)?.value !== true) return `тур требует ${f}`;
+  return null;
 }
 
 /**
@@ -32,11 +43,16 @@ export async function quoteTrip(agent: Agent, hit: Hit): Promise<CheckedTrip> {
  * decide_at или возврат раньше (отказ до решения, отмена гидом).
  */
 export interface Booking { id: HashId; trip: CheckedTrip; outcome: Promise<TripOutcome>; /** гид допустил в группу: число в счёт; отказ — если сделка закрылась раньше */ joined: Promise<number> }
-export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRef }): Promise<Booking> {
+export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRef; gear?: string[] }): Promise<Booking> {
+  const unfit = fitsTrip(agent, c);
+  if (unfit) throw new Error(unfit);
+  if (c.terms.trip.gear.length && JSON.stringify(o.gear ?? []) !== JSON.stringify(c.terms.trip.gear)) throw new Error('человек не подтвердил список снаряжения');
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
+  const cred = agent.credentialState();
   const ref = `tour:${c.quote.id}`, me = agent.dealKey(ref), t = c.terms;
   const terms = {
-    trip: t.trip.code, guide_url: c.url,
+    trip: t.trip.code, guide_url: c.url, gear_ack: t.trip.gear,
+    ...(t.trip.requires.length ? { tourist_credential: await seal({ credential: cred!.credential, disclosures: selectDisclosures(cred!.disclosures!, t.trip.requires) } as unknown as Json, [c.guide]) } : {}),
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.trip.price.currency, plan: tourPlan({ group: t.group, end_at: t.trip.ends_at, no_show: t.trip.no_show > 0 }),
       keys: { tourist: me, guide: t.deal_key }, pay_to: { tourist: agent.payTo(), guide: t.pay_to } },
   } as unknown as Json;
@@ -71,7 +87,7 @@ export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRe
  * только потом отказ от старой. Не допустили — старая запись остаётся. Старая группа уже решена — отказ поздний, с
  * неустойкой: только с late: true.
  */
-export async function moveBooking(agent: Agent, from: Booking, to: CheckedTrip, o: { chain: ChainRef; late?: boolean }): Promise<Booking> {
+export async function moveBooking(agent: Agent, from: Booking, to: CheckedTrip, o: { chain: ChainRef; late?: boolean; gear?: string[] }): Promise<Booking> {
   if (Date.now() >= from.trip.terms.trip.decide_at && !o.late) throw new Error('старая группа уже решена: перенос — с неустойкой (late)');
   const next = await bookTrip(agent, to, o);
   try { await next.joined; } catch (e) { await cancelBooking(agent, next.id).catch(() => null); throw e; }
