@@ -83,14 +83,14 @@ export async function quoteProperty(agent: Agent, hit: Hit, o: { arbiters: Arbit
   const timing = timingOf(t, rt);
   if (!timingOk(timing)) throw new Error('срок передачи должен быть позже срока регистрации');
   const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [];
+  const arbiter_quotes: Quote[] = [], refused: string[] = [];
   for (const d of commonArbiters(t.arbiters, mine)) {
     const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, t.price)); } catch { /* недоступен */ }
+    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, t.price)); } catch (e) { refused.push((e as Error).message); }   // недоступен или отказал
   }
   const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
-  if (!pick) throw new Error('нет общего арбитра с подходящей платой — без арбитра сделки нет');
+  if (!pick) throw new Error(`нет общего арбитра с подходящей платой — без арбитра сделки нет${refused.length ? ` (отказ арбитра: ${refused.join('; ')})` : ''}`);
   return { seller: hit.author, url: hit.url, quote, terms: t, registry: { did: t.registry.did, url: t.registry.url, quote: rq, terms: rt }, ...(lender ? { lender } : {}), ...(credit ? { credit } : {}),
     total: { amount: t.price.amount + rt.duty.amount + rt.fee.amount, currency: t.price.currency },
     arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
