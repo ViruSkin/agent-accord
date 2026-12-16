@@ -4,7 +4,7 @@
 import { seal, unseal, arbiterQuoteFee, commonArbiters, openDispute, verifyCredentialBundle, request, createEnvelope, HttpChannel, fromB64u,
   type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink } from 'aox-core';
 import type { Agent } from '../../src/index.ts';
-import { PROFILE, MAX_STAGES, LONG_HEAD, continueTerms, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, drawArbiter, actHash, fileOk, ev, pricesOk,
+import { PROFILE, MAX_STAGES, LONG_HEAD, nextMax, continueTerms, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, drawArbiter, actHash, fileOk, ev, pricesOk,
   type Trade, type Act, type Money, type ContractorQuoteTerms, type PricePart } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
@@ -25,7 +25,7 @@ export async function quoteWorks(agent: Agent, c: { author: Did; url: string | n
   if ((t.tender ?? null) !== (o.tender?.lot ?? null)) throw new Error('смета — не по нашему тендеру');
   const head = t.next ? LONG_HEAD : MAX_STAGES - (t.warranty ? 1 : 0);
   if (t.trade !== o.trade || !Array.isArray(t.stages) || t.stages.length < 1 || t.stages.length > head) throw new Error('смета не на эту работу');
-  if (t.next && (!Array.isArray(t.next) || t.next.length < 1 || t.next.length > MAX_STAGES || t.warranty || t.earnest || t.tender || t.change_of)) throw new Error('длинная работа — только простая, до 4 этапов продолжения');
+  if (t.next && (!Array.isArray(t.next) || t.next.length < 1 || t.next.length > nextMax(t.warranty) || t.tender || t.change_of)) throw new Error(`длинная работа — до ${nextMax(t.warranty)} этапов продолжения, не по тендеру`);
   if ((t.change_of ?? null) !== (o.change_of ?? null) || (t.continues ?? null) !== (o.continues ?? null)) throw new Error('смета не к той работе');
   const v = verifyCredentialBundle(t.credential, c.author, (await agent.trust()).view);
   if (!v.ok) throw new Error(`паспорт исполнителя: ${v.errors.join('; ')}`);
@@ -72,7 +72,8 @@ export async function continueWorks(agent: Agent, id: HashId, o: { arbiters: Arb
   if (!pt.next) throw new Error('у этой работы нет продолжения');
   const pp = await unseal((a.offer.terms as Record<string, Json>).prices as never, agent.keys) as unknown as PricePart;
   const w = await quoteWorks(agent, { author: a.offer.roles.contractor!, url: String((a.offer.terms as Record<string, Json>).contractor_url) }, { trade: pt.trade, job: pt.job, arbiters: o.arbiters, continues: id });
-  if (JSON.stringify(w.terms.stages) !== JSON.stringify(pt.next) || JSON.stringify(w.price.stages) !== JSON.stringify(pp.next)) throw new Error('смета продолжения — не те этапы и цены, что в первой сделке');
+  if (JSON.stringify(w.terms.stages) !== JSON.stringify(pt.next) || JSON.stringify(w.price.stages) !== JSON.stringify(pp.next)
+    || JSON.stringify(w.terms.warranty ?? null) !== JSON.stringify(pt.warranty ?? null) || (w.price.retention?.amount ?? 0) !== (pp.retention?.amount ?? 0)) throw new Error('смета продолжения — не те этапы, цены и гарантия, что в первой сделке');
   const party = agent.party!;
   const line = (party.deal(id)?.lines ?? []).findIndex(l => l?.payout === arbiterPayout(pt) - 1 && l.state === 'locked' && !!l.opening);
   if (line < 0) throw new Error('строки продолжения нет');
