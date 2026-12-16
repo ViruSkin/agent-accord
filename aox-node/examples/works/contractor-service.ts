@@ -1,15 +1,17 @@
 // Пример узла исполнителя работ (ADR 0036, профиль works/v0): мастер на дом или удалённый исполнитель. Смета этапами
 // по запросу, допуск к работам — в паспорте, согласие только по плану профиля с арбитром по жребию, гарантия платы
-// арбитру, акт каждого этапа с фото или файлами, сдача этапа, остановка работы.
+// арбитру, акт каждого этапа с фото или файлами, сдача этапа, остановка работы. Длинная работа (больше 4 этапов):
+// первая сделка держит строку продолжения, заказчик переносит её в сделку продолжения, которую мы называем фактом
+// continue (ADR 0094) — вся сумма заблокирована с начала.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AoxError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'aox-core';
+import { seal, unseal, offerId, AoxError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeBidder } from '../../src/auction.ts';
 import type { Bidder } from 'aox-core';
-import { PROFILE, MAX_STAGES, TRADES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, samePlan, checkWorksArbiter, actHash, ev, pricesOk, scaleTo, type TenderAbout,
+import { PROFILE, MAX_STAGES, LONG_HEAD, MAX_LONG, continueTerms, TRADES, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, samePlan, checkWorksArbiter, actHash, ev, pricesOk, scaleTo, type TenderAbout,
   type Trade, type Stage, type Act, type Money, type ContractorQuoteTerms, type PricePart, type WorksPayment } from './profile.ts';
 
 /** Смета: этапы с ценой и сроком в днях. null — такую работу не берём. Своя у каждого исполнителя (пример — в тестах). */
@@ -82,7 +84,9 @@ export class Contractor {
   behavior(): DealBehavior {
     return {
       quote: async req => {
-        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown; change_of?: unknown; preliminary?: unknown; lot?: unknown };
+        const b = (req.body ?? {}) as { trade?: unknown; job?: unknown; change_of?: unknown; preliminary?: unknown; lot?: unknown; continues?: unknown };
+        // продолжение длинной работы: этапы и цены — из первой сделки, только её заказчику, пока она не закрыта
+        if (b.continues !== undefined) return this.continueQuote(req.id, req.from, b.continues);
         // по итогу тендера: только организатору, только выигранный нами проверенный итог, работа — из лота
         let tender: { lot: string; price: number } | undefined;
         if (b.lot !== undefined) {
@@ -109,15 +113,19 @@ export class Contractor {
         const scaled = tender ? scaleTo(est0.map(s => s.price), tender.price) : null;
         const est = scaled ? est0.map((s, i) => ({ ...s, price: scaled[i]! })) : est0;
         const wr = this.opts.warranty;
-        if (est.length > MAX_STAGES - (wr ? 1 : 0)) throw new AoxError('internal', `смета больше ${MAX_STAGES - (wr ? 1 : 0)} этапов`);
-        let due = 0;
-        const stages: Stage[] = est.map(s => { due += s.days * this.day; return { title: s.title, due_ms: due + (this.opts.grace_ms ?? this.day), accept_ms: this.opts.accept_ms ?? 3 * this.day, ...(s.on_site ? { on_site: true as const } : {}) }; });
+        // длинная работа: больше MAX_STAGES этапов — первая сделка и продолжение (без гарантии, задатка, тендера и доп. сметы)
+        const long = est.length > MAX_STAGES;
+        if (long && (wr || tender || b.preliminary === true || b.change_of !== undefined || est.length > MAX_LONG)) throw new AoxError('internal', `смета больше ${MAX_STAGES} этапов — только простая работа до ${MAX_LONG} этапов`);
+        if (!long && est.length > MAX_STAGES - (wr ? 1 : 0)) throw new AoxError('internal', `смета больше ${MAX_STAGES - (wr ? 1 : 0)} этапов`);
+        const toStages = (xs: typeof est) => { let due = 0; return xs.map(s => { due += s.days * this.day; return { title: s.title, due_ms: due + (this.opts.grace_ms ?? this.day), accept_ms: this.opts.accept_ms ?? 3 * this.day, ...(s.on_site ? { on_site: true as const } : {}) }; }); };
+        const stages: Stage[] = toStages(long ? est.slice(0, LONG_HEAD) : est), next = long ? toStages(est.slice(LONG_HEAD)) : undefined;
         const total = est.reduce((s, x) => s + x.price.amount, 0), cur = est[0]!.price.currency;
         // удержание на гарантию — из цены последнего этапа: итог для заказчика тот же
         const keep = wr ? Math.floor(total * wr.bp / 10_000) : 0;
         const prices = est.map((s, i) => i === est.length - 1 ? { ...s.price, amount: s.price.amount - keep } : s.price);
-        const price: PricePart = { stages: prices, total: { amount: total, currency: cur }, ...(keep ? { retention: { amount: keep, currency: cur } } : {}) };
-        if (!pricesOk(price, stages)) throw new AoxError('internal', 'смета: цены в одной валюте и больше нуля');
+        const price: PricePart = { stages: long ? prices.slice(0, LONG_HEAD) : prices, total: { amount: total, currency: cur }, ...(keep ? { retention: { amount: keep, currency: cur } } : {}),
+          ...(long ? { next: prices.slice(LONG_HEAD) } : {}) };
+        if (!pricesOk(price, stages, next)) throw new AoxError('internal', 'смета: цены в одной валюте и больше нуля');
         const c = this.node.credentialState();
         if (!c?.credential || !c.disclosures) throw new AoxError('internal', 'у исполнителя нет паспорта');
         const show = ['human', 'legal_name', 'organization', ...Object.values(PERMIT)].filter((x): x is string => !!x);
@@ -127,7 +135,7 @@ export class Contractor {
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(),
           ...(wr ? { warranty: { ms: wr.days * this.day, fix_ms: wr.fix_days * this.day } } : {}),
           ...(b.preliminary === true && eo ? { earnest: { amount: Math.floor(prices[0]!.amount * eo.bp / 10_000), due_ms: eo.due_days * this.day, counter_ms: eo.counter_days * this.day } } : {}),
-          ...(b.change_of !== undefined ? { change_of: b.change_of as HashId } : {}), ...(tender ? { tender: tender.lot } : {}) };
+          ...(b.change_of !== undefined ? { change_of: b.change_of as HashId } : {}), ...(tender ? { tender: tender.lot } : {}), ...(next ? { next } : {}) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -139,11 +147,20 @@ export class Contractor {
         const p = (offer.terms as Record<string, Json>).payment as unknown as WorksPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AoxError('forbidden', 'оплата — через доверенную сеть AOX');
         if (((offer.terms as Record<string, Json>).change_of ?? null) !== (qt.change_of ?? null)) throw new AoxError('forbidden', 'доп. смета — к той работе, что в нашей котировке');
-        const parentArb = qt.change_of ? this.node.deals().deal(qt.change_of)?.agreement.offer.roles.arbiter : undefined;
+        if (((offer.terms as Record<string, Json>).continues ?? null) !== (qt.continues ?? null)) throw new AoxError('forbidden', 'продолжение — той работы, что в нашей котировке');
+        const parentId = qt.change_of ?? qt.continues;
+        const parentArb = parentId ? this.node.deals().deal(parentId)?.agreement.offer.roles.arbiter : undefined;
         try { checkWorksArbiter(offer, q, this.opts.arbiters, parentArb); } catch (e) { throw new AoxError('forbidden', (e as Error).message); }
         const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
         if (!earnestOk(qt, price) || !samePlan(p.plan, contractPlan(qt, price.total.amount))) throw new AoxError('forbidden', `план оплаты не соответствует профилю ${PROFILE}`);
         if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AoxError('forbidden', 'ключи и адреса — из котировок');
+      },
+      // продолжение длинной работы заключено — называем его в первой сделке: заказчик перенесёт туда строку продолжения
+      concluded: async a => {
+        const t = a.offer.terms as unknown as { continues?: HashId; payment: WorksPayment };
+        if (!t.continues) return;
+        const r = await this.node.fact(t.continues, 'continue', { moves: [{ escrow: offerId(a.offer), terms: continueTerms(t.payment) }] } as unknown as Record<string, Json>, 'contractor');
+        this.opts.log?.(r.ok ? `продолжение ${t.continues} названо` : `продолжение не названо: ${r.error}`);
       },
       replay: true,
       escrow: async (e: DealEvent) => {
@@ -180,6 +197,21 @@ export class Contractor {
         this.opts.log?.(r.ok ? `работа по ${e.escrow} оплачена, гарантия арбитру внесена` : `гарантия не внесена: ${(r as { error?: string }).error}`);
       },
     };
+  }
+
+  /** Смета продолжения длинной работы: этапы и цены — из первой сделки (не новые), арбитр — тот же. */
+  private async continueQuote(reqId: string, from: Did, continues: unknown) {
+    const pd = typeof continues === 'string' ? this.node.deals().deal(continues as HashId) : null;
+    if (!pd || pd.agreement.offer.profile !== PROFILE || pd.agreement.offer.roles.client !== from) throw new AoxError('forbidden', 'такой работы у нас с вами нет');
+    if (this.node.party?.deal(pd.id)?.closed !== false) throw new AoxError('forbidden', 'работа уже закрыта');
+    const pq = pd.agreement.offer.quotes.find(x => x.issuer === this.did)!, pt = pq.terms as unknown as ContractorQuoteTerms;
+    if (!pt.next) throw new AoxError('forbidden', 'у этой работы нет продолжения');
+    const pp = await unseal(pt.prices as never, this.node.keys) as unknown as PricePart;
+    const price: PricePart = { stages: pp.next!, total: { amount: pp.next!.reduce((s, m) => s + m.amount, 0), currency: pp.total.currency } };
+    const terms: ContractorQuoteTerms = { trade: pt.trade, job: pt.job, stages: pt.next, prices: await seal(price as unknown as Json, [from, this.did]) as unknown as Json,
+      credential: pt.credential, arbiters: pt.arbiters, arbiter_fee_cap: pt.arbiter_fee_cap, require_arbiter: true,
+      deal_key: this.node.dealKey(`quote:${reqId}`), pay_to: this.node.payTo(), continues: pd.id };
+    return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
   }
 
   /** Оплачена ли работа (первый этап заблокирован с верной суммой) — можно начинать. По предварительному договору — когда внесён остаток. */
