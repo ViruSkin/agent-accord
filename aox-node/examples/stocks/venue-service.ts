@@ -3,7 +3,7 @@
 // после закрытия сводит раскрытые заявки по одной цене, подписывает итог и отмечает в каждой заявке её исполнения.
 // Рассчитываются покупатель и продавец напрямую — сделкой «бумаги против денег»; площадка в ней только наблюдатель.
 // Кто не рассчитался, теряет задаток: площадка получает его по плану и передаёт пострадавшим контрагентам.
-import { AoxError, offerId, selectDisclosures, signCallResult, orderCommit, isIsin, type Did, type Json, type HashId, type PresentationBody, type CallResult, type CallOrder, type RevealedOrder } from 'aox-core';
+import { AoxError, offerId, arbiterQuoteFee, selectDisclosures, signCallResult, orderCommit, isIsin, type Did, type Json, type HashId, type PresentationBody, type CallResult, type CallOrder, type RevealedOrder } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -31,6 +31,7 @@ export class Venue {
   /** Расчёты: сделка расчёта → её исполнение (кто покупатель, кто продавец). */
   private readonly settles = new Map<string, { market: string; buy: string; sell: string }>();
   private readonly resultFns: ((r: CallResult) => void)[] = [];
+  private readonly disputes = new Set<string>();
   constructor(readonly node: Node, readonly opts: VenueOptions) {}
   get did(): Did { return this.node.did; }
   onResult(fn: (r: CallResult) => void) { this.resultFns.push(fn); }
@@ -117,10 +118,14 @@ export class Venue {
     }
     for (const [deal, ok] of okBy) {
       if (!ok) { this.opts.log?.(`расчёт ${market}: ${deal} не рассчитался — задаток по сроку`); continue; }
-      const r = await this.node.fact(deal as HashId, 'settled', {}, 'venue');
+      const r = await this.markSettled(deal as HashId);
+      if (!r) continue;
       if (!r.ok) this.opts.log?.(`расчёт ${market}: settled ${deal}: ${r.error}`);
     }
   }
+
+  /** Отметить «settled». Переопределяется только в тестах — площадка, которая «забыла» отметить. */
+  protected markSettled(deal: HashId): Promise<{ ok: boolean; error?: string | null }> | null { return this.node.fact(deal, 'settled', {}, 'venue'); }
 
   /** Задаток сорвавшего расчёт пришёл к нам — передать его контрагентам по исполнениям, пропорционально количеству. */
   private async compensate(deal: string, amount: number) {
@@ -187,8 +192,21 @@ export class Venue {
           const ord = f.data?.order, salt = f.data?.salt;
           if (ord && typeof salt === 'string' && orderCommit({ market: p.market, ...ord, salt }) === o.commit) { o.order = { side: ord.side, qty: ord.qty, limit: ord.limit }; o.salt = salt; }
         }
+        // инвестор оспорил отметку — вносим гарантию платы арбитру (её удержат с проигравшего)
+        if (e.kind === 'fact' && f?.event === 'disputed' && f.role === 'investor' && !this.disputes.has(e.escrow)) {
+          this.disputes.add(e.escrow);
+          const offer = d.agreement.offer, arb = offer.roles.arbiter!;
+          const r = await this.node.deposit(e.escrow as HashId, 'venue', p.currency, [{ payout: ORDER_PAYOUT.arbiter, cap: arbiterQuoteFee(offer.quotes.find(q => q.issuer === arb)!), to: t.payment.pay_to.arbiter as never }]);
+          this.opts.log?.(`спор по заявке ${e.escrow}: гарантия арбитру ${r.ok ? 'внесена' : `не внесена: ${r.error}`}`);
+        }
         // задаток не рассчитавшегося — нам по плану: передать пострадавшим
-        if (e.kind === 'released' && e.line?.payout === ORDER_PAYOUT.venue && e.line.opening?.recipient.owner === this.node.payTo().owner) await this.compensate(e.escrow, e.line.opening.cap);
+        // после спора сумму решил арбитр (в решении — скрытая сумма): передаём только присуждённое нам
+        if (e.kind === 'released' && e.line?.payout === ORDER_PAYOUT.venue && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+          const view = this.node.party!.deal(e.escrow), ruling = view?.facts.find(x => x.event === 'ruling' && x.role === 'arbiter');
+          const cm = (ruling?.data as { deposit?: string } | undefined)?.deposit;
+          const got = ruling ? (typeof cm === 'string' ? this.node.party!.amount(cm)?.value ?? 0 : 0) : e.line.opening.cap;
+          if (got > 0) await this.compensate(e.escrow, Math.min(got, e.line.opening.cap));
+        }
       },
       replay: true,
     };
