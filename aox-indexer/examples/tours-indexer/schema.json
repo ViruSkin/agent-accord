@@ -21,7 +21,7 @@
       }
     },
     "tour.trip": {
-      "description": "Тур: место сбора, начало, длительность, цена места, пороги группы",
+      "description": "Тур: место сбора, начало, длительность, цена места, неустойка за неявку, пороги группы",
       "key": "code",
       "fields": {
         "code": {
@@ -54,6 +54,10 @@
         "price": {
           "type": "money",
           "required": true,
+          "filter": "range"
+        },
+        "no_show": {
+          "type": "money",
           "filter": "range"
         },
         "min": {
