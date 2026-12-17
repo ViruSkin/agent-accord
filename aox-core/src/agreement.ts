@@ -3,6 +3,7 @@ import { canonicalBytes, hashId, assertAoxJson, type HashId, type Json } from '.
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { verifyQuote, type Quote } from './quote.ts';
+import type { DocumentPresentation } from './document.ts';
 
 export const MT_AGREEMENT_PROPOSE = 'agreement.propose';
 export const MT_AGREEMENT_ACCEPT = 'agreement.accept';
@@ -25,6 +26,11 @@ export interface UnsignedOffer {
   created_at: string;
   /** До этого момента все стороны должны подписать согласие. */
   expires_at: string;
+  /**
+   * Роли автора, которые он занимает как представитель (spec 04 §Сделка по доверенности): роль → от чьего имени и
+   * доверенность. Сторона сделки в сети — представитель (его ключи и деньги), а сделка заключена для доверителя.
+   */
+  principals?: Record<string, { principal: Did; power: DocumentPresentation }>;
 }
 export interface Offer extends UnsignedOffer { sig: string }
 
@@ -34,9 +40,9 @@ export interface Acceptance extends UnsignedAcceptance { sig: string }
 /** Соглашение — предложение и согласия всех остальных сторон. */
 export interface Agreement { offer: Offer; acceptances: Acceptance[] }
 
-const OFFER_FIELDS = ['v', 'id', 'author', 'profile', 'roles', 'terms', 'quotes', 'created_at', 'expires_at'] as const;
+const OFFER_FIELDS = ['v', 'id', 'author', 'profile', 'roles', 'terms', 'quotes', 'created_at', 'expires_at', 'principals'] as const;
 const ACC_FIELDS = ['v', 'offer', 'party', 'accepted_at'] as const;
-const pick = <T extends object>(o: T, ks: readonly (keyof T)[]) => Object.fromEntries(ks.map(k => [k, o[k]]));
+const pick = <T extends object>(o: T, ks: readonly (keyof T)[]) => Object.fromEntries(ks.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 
 export const offerSigningBytes = (o: UnsignedOffer) => concat(utf8(OFFER_SIG_DOMAIN), canonicalBytes(pick(o, OFFER_FIELDS)));
 export const acceptanceSigningBytes = (a: UnsignedAcceptance) => concat(utf8(ACCEPTANCE_SIG_DOMAIN), canonicalBytes(pick(a, ACC_FIELDS)));
@@ -49,12 +55,13 @@ export const partiesOf = (o: UnsignedOffer): Did[] => [...new Set(Object.values(
 /** Роли участника в предложении. */
 export const rolesOf = (o: UnsignedOffer, did: Did): string[] => Object.entries(o.roles).filter(([, d]) => d === did).map(([r]) => r);
 
-export function createOffer(keys: KeyPair, input: { profile: string; roles: Record<string, Did>; terms: Json; quotes?: Quote[]; ttlMs: number; now?: Date }): Offer {
+export function createOffer(keys: KeyPair, input: { profile: string; roles: Record<string, Did>; terms: Json; quotes?: Quote[]; ttlMs: number; now?: Date; principals?: UnsignedOffer['principals'] }): Offer {
   assertAoxJson(input.terms);
   if (!Object.values(input.roles).includes(keys.did)) throw new Error('автор предложения должен занимать одну из ролей');
   const now = input.now ?? new Date();
   const u: UnsignedOffer = { v: 0, id: toB64u(crypto.getRandomValues(new Uint8Array(16))), author: keys.did, profile: input.profile, roles: input.roles,
-    terms: input.terms, quotes: input.quotes ?? [], created_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString() };
+    terms: input.terms, quotes: input.quotes ?? [], created_at: now.toISOString(), expires_at: new Date(now.getTime() + input.ttlMs).toISOString(),
+    ...(input.principals && Object.keys(input.principals).length ? { principals: input.principals } : {}) };
   const e = offerErrors(u);
   if (e.length) throw new Error(e.join('; '));
   return { ...u, sig: toB64u(signBytes(keys, offerSigningBytes(u))) };
@@ -68,6 +75,15 @@ function offerErrors(o: UnsignedOffer): string[] {
   else if (!Object.values(o.roles).includes(o.author)) e.push('автор не занимает ни одной роли');
   if (!Array.isArray(o.quotes)) e.push('quotes: список');
   if (Number.isNaN(Date.parse(o.created_at)) || Number.isNaN(Date.parse(o.expires_at)) || Date.parse(o.expires_at) <= Date.parse(o.created_at)) e.push('сроки предложения');
+  if (o.principals !== undefined) {
+    // доверенность — только на роли автора: остальные стороны говорят за себя своими согласиями
+    if (typeof o.principals !== 'object' || o.principals === null || Array.isArray(o.principals) || !Object.keys(o.principals).length) e.push('principals: { роль: { principal, power } }');
+    else for (const [r, p] of Object.entries(o.principals)) {
+      if (o.roles?.[r] !== o.author) { e.push(`principals.${r}: доверенность — только на роль автора`); continue; }
+      if (!p || !isDid(p.principal) || p.principal === o.author) e.push(`principals.${r}: principal — did доверителя, не автора`);
+      else if (!p.power || typeof p.power !== 'object' || (p.power as { document?: { holder?: unknown } }).document?.holder !== o.author) e.push(`principals.${r}: доверенность выдана не автору`);
+    }
+  }
   return e;
 }
 

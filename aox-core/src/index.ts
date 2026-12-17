@@ -42,4 +42,5 @@ export * from './earnest.ts';
 export * from './auction.ts';
 export * from './auction-organizer.ts';
 export * from './deal-client.ts';
+export * from './power.ts';
 export * from './auction-bidder.ts';

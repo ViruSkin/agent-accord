@@ -35,6 +35,8 @@ export interface ProposeInput {
   /** Адреса узлов сторон (кроме нас). */
   urls: Record<Did, string>;
   ttlMs?: number;
+  /** Наши роли, которые мы занимаем как представитель: роль → доверитель и доверенность (spec 04 §Сделка по доверенности). */
+  principals?: Offer['principals'];
 }
 
 export type ProposeResult =
@@ -69,7 +71,7 @@ export class DealClient<P extends DealParty = DealParty> {
    * сообщить всем о заключении. Если кто-то отказал — соглашения нет.
    */
   async propose(input: ProposeInput): Promise<ProposeResult> {
-    const offer = createOffer(this.keys, { profile: input.profile, roles: input.roles, terms: input.terms, quotes: input.quotes, ttlMs: input.ttlMs ?? 120_000 });
+    const offer = createOffer(this.keys, { profile: input.profile, roles: input.roles, terms: input.terms, quotes: input.quotes, ttlMs: input.ttlMs ?? 120_000, ...(input.principals ? { principals: input.principals } : {}) });
     const others = partiesOf(offer).filter(d => d !== this.keys.did);
     const acceptances: Acceptance[] = [];
     const refusals: { party: Did; reason: string }[] = [];

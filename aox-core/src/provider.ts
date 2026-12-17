@@ -8,6 +8,7 @@ import { replyTo, type Envelope } from './envelope.ts';
 import { AoxError, type MessageHandler } from './http.ts';
 import type { Json, HashId } from './canonical.ts';
 import type { KeyPair, Did } from './identity.ts';
+import { verifyPower, type PowerCheck, type PowerFields } from './power.ts';
 
 /** Что нужно от стороны в сети: привязать выданный в котировке ключ сделки к заключённой сделке. */
 export interface DealKeys {
@@ -22,7 +23,12 @@ export interface DealBehavior<E = unknown> {
   /** Составить условия по запросу котировки. */
   quote?(req: Envelope): Promise<{ profile: string; terms: Json; ttlMs: number }>;
   /** Проверить предложение перед согласием: роли узла, его котировки в предложении, условия. */
-  accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }): Promise<void>;
+  accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[]; principals: Record<string, PowerFields> }): Promise<void>;
+  /**
+   * Сделки по доверенности (spec 04 §Сделка по доверенности): как проверять доверенности. Без него предложение, где
+   * автор действует за другого, не принимается.
+   */
+  powers?: PowerCheck;
   /** Соглашение заключено: все стороны подписали. */
   concluded?(agreement: Agreement): Promise<void>;
   /** Событие сделки в сети (блокировка, наша строка, факт другой стороны, выплата) — в момент события. */
@@ -102,9 +108,17 @@ export class ProviderDeals {
           const used = this.usedBy(q.id);
           if ((used && used !== v.id) || (this.claiming.has(q.id) && this.claiming.get(q.id) !== v.id)) throw new AoxError('conflict', `котировка ${q.id} уже вошла в другое соглашение`);
         }
+        // автор действует за другого: доверенность проверяем до всего остального, отзыв — по сети в этот момент
+        const principals: Record<string, PowerFields> = {};
+        for (const [role, p] of Object.entries(offer.principals ?? {})) {
+          if (!this.behavior.powers) throw new AoxError('forbidden', 'сделки по доверенности не принимаем');
+          const r = await verifyPower(p.power, { representative: offer.author, principal: p.principal, profile: offer.profile, role, check: this.behavior.powers });
+          if (!r.ok) throw new AoxError('forbidden', r.errors.join('; '));
+          principals[role] = r.fields;
+        }
         for (const q of myQuotes) this.claiming.set(q.id, v.id);
         try {
-          if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes });
+          if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes, principals });
         } finally { for (const q of myQuotes) if (this.claiming.get(q.id) === v.id) this.claiming.delete(q.id); }
         for (const q of myQuotes) writeFileSync(join(this.qDir, `${q.id}.used`), v.id + '\n');
         // ключ сделки из нашей котировки теперь — ключ этой сделки в сети
