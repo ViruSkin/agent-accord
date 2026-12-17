@@ -218,11 +218,50 @@ export class Agent {
     if (!this.party) throw new Error('агент не подключён к сети');
     return this.party.client.send('document.revoke', documentRevokeBody(h.document));
   }
-  /** Принять доверенность (мы — представитель): только выданную нам и именно доверенность. */
-  acceptPower(h: HeldDocument): boolean {
+  /**
+   * Доверенность вместе с тем, что представителю нужно для дела: адрес доверителя для выплат (продажа за него) и
+   * одноразовые ключи владельца, на которые выдадут документы покупок за него (по одному на покупку).
+   */
+  grantPowerKit(representative: Did, scope: PowerScope, o: { ttlMs: number; disclose?: string[]; holders?: number }): PowerKit {
+    if (!this.party) throw new Error('агент не подключён к сети');
+    const power = this.grantPower(representative, scope, o);
+    const holders = Array.from({ length: o.holders ?? 5 }, (_, i) => this.holderKey(`power:${power.document.id}:${i}`));
+    return { power, pay_to: this.payTo(), holders };
+  }
+  /** Принять доверенность (мы — представитель): только выданную нам и именно доверенность; с набором — и адрес, и ключи. */
+  acceptPower(x: HeldDocument | PowerKit): boolean {
+    const h = 'power' in x ? x.power : x;
     if (h.document.type !== POWER_TYPE || h.document.holder !== this.did) return false;
     this.documents.add([h]);
-    return !!this.documents.get(h.document.id);
+    if (!this.documents.get(h.document.id)) return false;
+    if ('power' in x) {
+      const principal = (h.disclosures.find(d => d.name === 'principal')?.value) as Did;
+      const all = this.kits(), k = all[principal] ?? { pay_to: x.pay_to, holders: [] };
+      all[principal] = { pay_to: x.pay_to, holders: [...k.holders, ...x.holders.filter(d => !k.holders.includes(d))] };
+      writeFileSync(this.kitsFile(), JSON.stringify(all), { mode: 0o600 });
+    }
+    return true;
+  }
+  private kitsFile() { return join(this.dir, 'power-kits.json'); }
+  private kits(): Record<string, { pay_to: ShieldedAddress; holders: Did[] }> { return existsSync(this.kitsFile()) ? JSON.parse(readFileSync(this.kitsFile(), 'utf8')) : {}; }
+  /** Адрес доверителя для выплат (из его набора) или null. */
+  principalPayTo(principal: Did): ShieldedAddress | null { return this.kits()[principal]?.pay_to ?? null; }
+  /** Взять один ключ владельца доверителя под покупку за него; кончились — ошибка (попросить новый набор). */
+  takeHolderFor(principal: Did): Did {
+    const all = this.kits(), k = all[principal];
+    const d = k?.holders[0];
+    if (!d) throw new Error('ключей владельца от доверителя не осталось — попросите у него новый набор');
+    all[principal] = { ...k!, holders: k!.holders.slice(1) };
+    writeFileSync(this.kitsFile(), JSON.stringify(all), { mode: 0o600 });
+    return d;
+  }
+  /** Доверенности, которые держим мы (представитель): от кого, на что, до какого числа. */
+  powersHeld(): { id: string; principal: Did; basis: string; profiles: string[]; roles: string[]; expires_at: string; pay_to_known: boolean; holders_left: number }[] {
+    const k = this.kits();
+    return this.documents.list(POWER_TYPE).filter(h => h.document.holder === this.did).map(h => {
+      const f = Object.fromEntries(h.disclosures.map(d => [d.name, d.value])) as unknown as PowerFields;
+      return { id: h.document.id, principal: f.principal, basis: f.basis, profiles: f.profiles, roles: f.roles, expires_at: h.document.expires_at, pay_to_known: !!k[f.principal], holders_left: k[f.principal]?.holders.length ?? 0 };
+    });
   }
   /** Доверенность от principal на сделку этого профиля в этой роли — для предложения; null — нет действующей. */
   powerFor(principal: Did, profile: string, role: string): DocumentPresentation | null {
@@ -273,12 +312,12 @@ export class Agent {
     this.party.bind(`allowance:${escrow}`, escrow);
     const r = await this.party.lock(escrow, { plan: Agent.allowancePlan(), keys: { principal: this.party.dealKey(`allowance:${escrow}`).did, representative: rep.key }, currency: o.currency, lines: [{ cap: o.amount, to: rep.pay_to }] });
     if (!r.ok) throw new Error(`средства не открыты: ${r.error}`);
-    if (o.power) this.saveAllowances({ ...this.allowances(), [escrow]: { tag: statusTag(o.power.document), signers: o.power.document.sigs.map(s => s.by), power: o.power.document, closed: false } });
+    this.saveAllowances({ ...this.allowances(), [escrow]: o.power ? { tag: statusTag(o.power.document), signers: o.power.document.sigs.map(s => s.by), power: o.power.document, closed: false } : { closed: false } });
     return escrow;
   }
   private allowancesFile() { return join(this.dir, 'allowances.json'); }
   /** Открытые нами средства, привязанные к доверенности: метка статуса доверенности и кто вправе её отозвать. */
-  private allowances(): Record<string, { tag: string; signers: Did[]; power: HeldDocument['document']; closed: boolean }> {
+  private allowances(): Record<string, { tag?: string; signers?: Did[]; power?: HeldDocument['document']; closed: boolean }> {
     return existsSync(this.allowancesFile()) ? JSON.parse(readFileSync(this.allowancesFile(), 'utf8')) : {};
   }
   private saveAllowances(a: ReturnType<Agent['allowances']>) { writeFileSync(this.allowancesFile(), JSON.stringify(a), { mode: 0o600 }); }
@@ -286,7 +325,7 @@ export class Agent {
   private async closeOnRevoke(tag: string, by: Did) {
     const all = this.allowances();
     for (const [escrow, a] of Object.entries(all)) {
-      if (a.closed || a.tag !== tag || !a.signers.includes(by)) continue;
+      if (a.closed || !a.tag || a.tag !== tag || !a.signers?.includes(by)) continue;
       all[escrow] = { ...a, closed: true }; this.saveAllowances(all);
       const r = await this.closeAllowance(escrow).catch(e => ({ ok: false, error: (e as Error).message }));
       if (!r.ok && !/закрыт|решен/.test(r.error ?? '')) { const x = this.allowances(); x[escrow] = { ...a, closed: false }; this.saveAllowances(x); }
@@ -296,7 +335,7 @@ export class Agent {
   private async recoverRevoked() {
     if (!this.party) return;
     for (const [, a] of Object.entries(this.allowances())) {
-      if (a.closed) continue;
+      if (a.closed || !a.power || !a.tag) continue;
       const r = await documentRevocation(this.party.client.url, a.power).catch(() => null);
       if (r) await this.closeOnRevoke(a.tag, r.by);
     }
@@ -307,7 +346,21 @@ export class Agent {
     return this.party.fact(escrow, 'principal', 'close');
   }
   /** Представитель: принять средства (ключ — из allowanceKey с тем же ref). */
-  acceptAllowance(escrow: string, ref: string) { if (!this.party) throw new Error('агент не подключён к сети AOX'); this.party.bind(`allowance:${ref}`, escrow); }
+  acceptAllowance(escrow: string, ref: string, principal?: Did) {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    this.party.bind(`allowance:${ref}`, escrow);
+    const all = this.allowancesHeldRaw(); all[escrow] = { ref, ...(principal ? { principal } : {}) };
+    writeFileSync(join(this.dir, 'allowances-held.json'), JSON.stringify(all), { mode: 0o600 });
+  }
+  private allowancesHeldRaw(): Record<string, { ref: string; principal?: Did }> { const f = join(this.dir, 'allowances-held.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+  /** Средства, которые доверители открыли нам: сколько осталось. */
+  allowancesHeld(): { escrow: string; principal: Did | null; left: number }[] {
+    return Object.entries(this.allowancesHeldRaw()).map(([escrow, a]) => ({ escrow, principal: a.principal ?? null, left: this.allowanceLeft(escrow) }));
+  }
+  /** Средства, которые открыли мы (доверитель), и закрыты ли они. */
+  allowancesOpened(): { escrow: string; power: string | null; closed: boolean }[] {
+    return Object.entries(this.allowances()).map(([escrow, a]) => ({ escrow, power: a.power?.id ?? null, closed: a.closed || !!this.party?.deal(escrow)?.closed }));
+  }
   /** Сколько осталось в средствах (по открытой строке, которую видит представитель). */
   allowanceLeft(escrow: string): number {
     const l = this.party?.deal(escrow)?.lines.filter(x => x?.state === 'locked' && x.opening).at(-1);
@@ -870,3 +923,5 @@ export type { SchemaBody };
 
 /** Обработчик событий своих сделок в сети. */
 export type DealListener = Parameters<Party['on']>[0];
+/** Доверенность с тем, что нужно представителю: адрес доверителя для выплат и одноразовые ключи владельца для покупок за него. */
+export interface PowerKit { power: HeldDocument; pay_to: ShieldedAddress; holders: Did[] }

@@ -76,6 +76,8 @@
 - **средства по доверенности** (ADR 0097): доверитель — `openAllowance(ключ представителя, { amount, currency })` и
   `closeAllowance(id)` (остаток назад); с `{ power }` средства закрываются сами, как только доверенность отозвана (событие сети, после перезапуска — разовая проверка); представитель — `allowanceKey(ref)`, `acceptAllowance(id, ref)`,
   `payFromAllowance(id, сделка, строки)` вместо блокировки своих денег, `allowanceLeft(id)`;
+- `grantPowerKit` — доверенность с адресом доверителя для выплат и одноразовыми ключами владельца для покупок за него;
+  у представителя — `acceptPower(набор)`, `principalPayTo`, `takeHolderFor`, `powersHeld`, `allowancesHeld`; у доверителя — `allowancesOpened`;
 - `powerCheck()` — проверка доверенностей других сторон (картина доверия агента, отзыв в сети); пример — продажа вещи
   доверителя на доске объявлений (`postListing(…, { for })`, деньги на его адрес);
 - пример — покупка подписки за доверителя, в том числе из его средств (`purchaseFor` в [examples/media](examples/media/media.ts)).
