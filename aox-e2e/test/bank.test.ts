@@ -9,6 +9,7 @@ import type { DealEvent, Party } from '../../aox-chain/src/index.ts';
 import { Agent, type QueryTemplate } from '../../aox-agent/src/index.ts';
 import { buy } from '../../aox-agent/examples/commerce/buy.ts';
 import { Issuer, MemoryAccounts, issuerServe, cashOut, type IssuerRef } from '../../aox-issuer/src/index.ts';
+import { Gateway, coreTools, HitBook } from '../../aox-gateway/src/index.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 let w: World, buyer: Agent, srv: ReturnType<typeof issuerServe>, bankRef: IssuerRef;
@@ -70,4 +71,28 @@ test('на счёте не хватает — оплата не блокируе
   await expect(buy(buyer, { query: q('paint-large'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters,
     policy: w.policy })).rejects.toThrow(/не хватает/);
   expect(accounts.balance(buyer.did, CUR)).toBe(100);
+});
+
+test('шлюз для ИИ: задать банк, пополнить кошелёк со счёта, вывести на счёт — всё с подтверждением человека', async () => {
+  const gw = await Gateway.init(new URL('../.test-data/bank/gw/', import.meta.url).pathname);
+  try {
+    await gw.agent.connectChain(w.chain);
+    accounts.open(gw.agent.did, CUR, 50_000);
+    const tools = coreTools(gw, new HitBook());
+    const run = (name: string, args: Record<string, unknown> = {}) => tools.find(t => t.name === name)!.run(args) as Promise<Record<string, unknown>>;
+    const approve = async (r: Record<string, unknown>) => { const id = String(r.confirmation); await gw.decide(id, true); return gw.confirmation(id)!.status; };
+    expect(await run('aox_money')).toEqual({ wallet: {}, bank: null });
+    await expect(run('aox_cash_out', { amount: 100, currency: CUR })).rejects.toThrow(/счёт в банке не задан/);
+    const set = await run('aox_bank_set', { ...bankRef });
+    expect(gw.agent.bankAccount()).toBeNull();                      // без человека ничего не меняется
+    expect(await approve(set)).toBe('confirmed');
+    expect(gw.agent.bankAccount()).toEqual(bankRef);
+    await approve(await run('aox_bank_fund', { amount: 30_000, currency: CUR }));
+    expect(gw.agent.party!.wallet.balance(CUR)).toBe(30_000);
+    expect(accounts.balance(gw.agent.did, CUR)).toBe(20_000);
+    await expect(run('aox_cash_out', { amount: 40_000, currency: CUR })).rejects.toThrow(/в кошельке меньше/);
+    await approve(await run('aox_cash_out', { amount: 30_000, currency: CUR }));
+    expect(accounts.balance(gw.agent.did, CUR)).toBe(50_000);
+    expect((await run('aox_money')).wallet).toEqual({});
+  } finally { gw.agent.close(); }
 });
