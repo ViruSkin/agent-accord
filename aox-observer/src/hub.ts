@@ -74,7 +74,7 @@ export function startHub(o: HubOptions) {
     const ks = keys();
     const walk = async (x: unknown, path: string): Promise<void> => {
       if (isSealed(x)) {
-        const recipients = x.recipients.map(r => r.to);
+        const recipients = x.recipients.map(r => r.to).filter((d): d is Did => !!d);
         let value: unknown = null, opened_by: Did | null = null;
         for (const k of ks) if (recipients.includes(k.did)) { try { value = await unseal(x, k); opened_by = k.did; break; } catch { /* */ } }
         out.push({ path, recipients, value, opened_by });

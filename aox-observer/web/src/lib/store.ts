@@ -136,7 +136,8 @@ export class WorldStore {
   private message(m: Msg, e: ObservedEvent) {
     const env = m.env, b = obj(env.body)
     switch (env.type) {
-      case 'ledger.account': if (typeof b.did === 'string') this.balances.set(b.did, obj(b.balances) as Record<string, number>); return
+      case 'ledger.account': case 'chain.balance': if (typeof b.did === 'string') this.balances.set(b.did, obj(b.balances) as Record<string, number>); return
+      case 'chain.deal': return this.chainDeal(m, b)
       case 'indexer.search': case 'indexer.results': case 'node.quote.request': case 'node.quote': case 'aox.error': this.trailStep(m); return
       case 'agreement.propose': return this.propose(m, e)
       case 'agreement.accept': {
@@ -172,7 +173,12 @@ export class WorldStore {
     let o = this.orders.get(id)
     if (!o) {
       const t = obj(offer.terms), d = obj(t.delivery), pay = obj(t.payment)
-      const items: Item[] = ((t.items as Body[] | undefined) ?? []).map(i => ({ title: String(i.title ?? '?'), sku: String(i.sku ?? ''), product_code: String(i.product_code ?? ''), quantity: Number(i.quantity ?? 1),
+      // в сети AOX товар и цены в предложении запечатаны для сторон — открыто они есть в котировках магазина и доставки
+      const quotes = (offer.quotes as Body[] | undefined) ?? []
+      const qt = (role: string) => obj(quotes.find(q => q.issuer === obj(offer.roles)[role])?.terms)
+      const st = Array.isArray(t.items) ? t : qt('seller')
+      const dprice = amt(d.price) ?? amt(qt('carrier').price)
+      const items: Item[] = ((st.items as Body[] | undefined) ?? []).map(i => ({ title: String(i.title ?? '?'), sku: String(i.sku ?? ''), product_code: String(i.product_code ?? ''), quantity: Number(i.quantity ?? 1),
         sale_unit: String(i.sale_unit ?? 'piece'), unit_price: amt(i.unit_price), total: amt(i.total ?? i.max_total) }))
       const arb = obj(offer.roles).arbiter
       const aq = ((t.arbiter_quotes as Body[] | undefined) ?? []).find(q => q.issuer === arb)
@@ -180,8 +186,8 @@ export class WorldStore {
       const pc = obj(obj(sq?.terms).parcel)
       o = { key: id, id: null, offerId: id, createdAt: m.at, updatedAt: m.at, roles: obj(offer.roles) as Record<string, Did>, items,
         from: d.from ? { code: String(obj(d.from).code ?? ''), name: String(obj(d.from).name ?? '') } : null,
-        delivery: d.price ? { price: amt(d.price) ?? 0, eta_hours: Number(d.eta_hours ?? 0), service: String(d.service ?? '') } : null,
-        goods: amt(t.goods_max_total) ?? 0, total: amt(t.total_max) ?? 0, currency: String(pay.currency ?? obj(t.total_max).currency ?? this.currency()),
+        delivery: d.price ? { price: dprice ?? 0, eta_hours: Number(d.eta_hours ?? 0), service: String(d.service ?? '') } : null,
+        goods: amt(t.goods_max_total) ?? amt(st.goods_max_total) ?? 0, total: amt(t.total_max) ?? ((amt(st.goods_max_total) ?? 0) + (dprice ?? 0)), currency: String(pay.currency ?? obj(t.total_max).currency ?? this.currency()),
         arbiterFee: aq ? amt(obj(aq.terms).fee) : null,
         plan: ((pay.payouts as Body[] | undefined) ?? []).map(p => ({ to: String(p.to), from_deposit: typeof p.from_deposit === 'string' ? p.from_deposit : null })),
         parcel: typeof pc.weight_g === 'number' ? { weight_g: pc.weight_g, max_side_mm: Number(pc.max_side_mm ?? 0), fragile: !!pc.fragile, storage: String(pc.storage ?? 'ambient') } : null,
@@ -197,6 +203,26 @@ export class WorldStore {
     this.orderAlias.set(m.env.id, id)
     if (e.dir === 'in') o.offerSeq[e.seen_by] = e.seq
     this.attach(o, m)
+  }
+
+  /**
+   * Событие сделки в сети AOX, как его увидел участник: блокировка, строки, факты, закрытие. Суммы в сети скрыты —
+   * в состоянии сделки только то, что видно всем (кто заблокировал, факты, итог).
+   */
+  private chainDeal(m: Msg, b: Body) {
+    const o = this.order(String(b.escrow ?? ''))
+    if (!o) return
+    this.attach(o, m)
+    const es: EscrowState = o.escrow ?? { id: String(b.escrow), state: 'locked', currency: o.currency, locked: o.total, refunded: 0, payouts: [], deposits: [], facts: [], closure: null }
+    const ch = obj(b.change)
+    if (b.kind === 'opened' && !o.escrow) this.step(o, m, 'paid', 'Paid into escrow — held by the network until delivery', m.env.to)
+    if (b.kind === 'fact') {
+      const f = obj(ch.fact)
+      if (typeof f.event === 'string' && !es.facts.some(x => x.event === f.event && x.role === f.role))
+        es.facts.push({ event: f.event, role: String(f.role ?? ''), party: String(f.party ?? '') as Did, received_at: m.at, data: f.data ?? null })
+    }
+    if (b.kind === 'closed') { const c = obj(ch.closure); es.closure = c; es.state = c.refunded === true ? 'refunded' : 'settled' }
+    this.escrow(o, { ...es, facts: [...es.facts] })
   }
 
   private step(o: Order, m: Msg, kind: Step['kind'], text: string, who: Did | null) {

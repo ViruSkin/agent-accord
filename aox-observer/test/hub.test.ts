@@ -21,7 +21,7 @@ beforeAll(async () => {
   w = await startSimWorld(generateWorld({ seed: 42 }), { dir: dir + 'world', observer: hub.tapUrl });
   const b = w.buyers[0]!;
   const r = await buy(b.agent, { query: { schema: 'goods', type: 'commerce.listing', filters: [{ path: 'category', op: 'eq', value: 'electronics.audio' }] }, quantity: 1,
-    zone: b.spec.zone, address: b.spec.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, arbiters: b.arbiters });
+    zone: b.spec.zone, address: b.spec.address, chain: w.chain, arbiters: b.arbiters });
   expect(r.ok).toBe(true);
   deal = r.agreementId as HashId;
 }, 120_000);
@@ -43,10 +43,10 @@ test('реестр: все участники с ролями, местами н
   expect(pub.participants.some(p => p.secret)).toBe(false);
 });
 
-test('видны все ступени сделки: котировки, предложение, оплата, события леджера, записи журналов', async () => {
-  await until(e => e.envelope?.type === 'ledger.update' && JSON.stringify(e.envelope.body).includes(deal));
+test('видны все ступени сделки: котировки, предложение, события сети, записи журналов', async () => {
+  await until(e => e.envelope?.type === 'chain.deal' && JSON.stringify(e.envelope.body).includes(deal));
   const types = new Set(hub.events().filter(e => !e.ref).map(e => e.envelope?.type ?? `record:${e.record!.type}`));
-  for (const t of ['verifier.apply', 'accreditor.apply', 'node.quote.request', 'node.quote', 'agreement.propose', 'ledger.escrow.open', 'ledger.update', 'indexer.search', 'aox.log.push', 'record:commerce.listing', 'record:aox.accreditation'])
+  for (const t of ['verifier.apply', 'accreditor.apply', 'node.quote.request', 'node.quote', 'agreement.propose', 'chain.deal', 'chain.balance', 'indexer.search', 'aox.log.push', 'record:commerce.listing', 'record:aox.accreditation'])
     expect(types.has(t)).toBe(true);
 });
 
@@ -63,11 +63,10 @@ test('кто как видит: одно сообщение — у отправ�
 test('режим «бога»: адрес в предложении запечатан для курьера — хаб открывает его ключом курьера', async () => {
   const p = hub.events().find(e => e.envelope?.type === 'agreement.propose')!;
   expect(JSON.stringify(p.envelope!.body)).not.toContain(w.buyers[0]!.spec.address.street);
-  const r = await hub.reveal(p.seq);
-  expect(r.length).toBe(1);
-  expect(r[0]!.path).toBe('offer.terms.address');
-  expect((r[0]!.value as { street: string }).street).toBe(w.buyers[0]!.spec.address.street);
-  const carrier = w.carriers.find(c => c.did === r[0]!.opened_by)!;
+  const r = (await hub.reveal(p.seq)).find(x => x.path === 'offer.terms.address')!;
+  expect(r).toBeDefined();
+  expect((r.value as { street: string }).street).toBe(w.buyers[0]!.spec.address.street);
+  const carrier = w.carriers.find(c => c.did === r.opened_by)!;
   expect(carrier).toBeDefined();
 });
 
@@ -83,14 +82,17 @@ test('экран по WebSocket: снимок, затем новые событ�
 });
 
 test('модель экрана: заказ с товаром и состоянием, без дублей, точка зрения участника', async () => {
-  await until(e => e.envelope?.type === 'ledger.update' && JSON.stringify(e.envelope.body).includes(deal));
+  await until(e => e.envelope?.type === 'chain.deal' && JSON.stringify(e.envelope.body).includes(deal));
   const s = new WorldStore();
   s.setRegistry(hub.registry());
   for (const e of hub.events()) s.ingest(e as never);
   expect(new Set(s.msgList.map(m => m.key)).size).toBe(s.msgList.length);
   const o = s.order(deal)!;
   expect(o.escrow?.state).toBe('locked');
-  expect(o.items[0]!.title).toBeTruthy();
+  // товар запечатан для покупателя и магазина: открыто его нет, режим «бога» открывает его ключом стороны
+  expect(o.items.length).toBe(0);
+  const goods = (await hub.reveal(o.msgs.find(m => m.env.type === 'agreement.propose')!.seq)).find(x => x.path === 'offer.terms.goods');
+  expect(((goods?.value as { items?: { title?: string }[] } | undefined)?.items?.[0]?.title)).toBeTruthy();
   expect(o.trail?.steps.some(x => x.kind === 'search')).toBe(true);           // как покупатель искал и выбирал
   expect(Object.keys(o.roles)).toEqual(expect.arrayContaining(['buyer', 'seller', 'carrier']));
   expect(s.balances.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // все видят свой счёт
