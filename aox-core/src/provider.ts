@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { signQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
-import { verifyOffer, acceptOffer, verifyAgreement, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Agreement } from './agreement.ts';
+import { verifyOffer, acceptOffer, verifyAgreement, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Agreement, type UnsignedAcceptance } from './agreement.ts';
 import { replyTo, type Envelope } from './envelope.ts';
 import { AoxError, type MessageHandler } from './http.ts';
 import type { Json, HashId } from './canonical.ts';
@@ -29,6 +29,11 @@ export interface DealBehavior<E = unknown> {
    * автор действует за другого, не принимается.
    */
   powers?: PowerCheck;
+  /**
+   * Мы соглашаемся как представитель (spec 04 §Сделка по доверенности): от чьего имени и доверенность — она войдёт в
+   * наше согласие, автор проверит её до заключения. null — за себя. Вызывается после accept.
+   */
+  actingFor?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }): Promise<UnsignedAcceptance['principal'] | null> | UnsignedAcceptance['principal'] | null;
   /** Соглашение заключено: все стороны подписали. */
   concluded?(agreement: Agreement): Promise<void>;
   /** Событие сделки в сети (блокировка, наша строка, факт другой стороны, выплата) — в момент события. */
@@ -126,7 +131,8 @@ export class ProviderDeals {
         for (const r of roles) if (keys[r]) this.partyOf()?.bindKey(keys[r]!, v.id);
         const pay = (offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did> } } | null)?.payment;
         if (pay?.plan !== undefined && pay.keys) this.partyOf()?.expectTerms?.(v.id, { plan: pay.plan, keys: pay.keys });
-        const acceptance = acceptOffer(this.keys, offer);
+        const acting = this.behavior.actingFor ? await this.behavior.actingFor(offer, { roles, myQuotes }) : null;
+        const acceptance = acceptOffer(this.keys, offer, new Date(), acting ?? undefined);
         this.save({ id: v.id, status: 'accepted', agreement: { offer, acceptances: [acceptance] }, updated_at: new Date().toISOString() });
         return replyTo(this.keys, env, { type: MT_AGREEMENT_ACCEPT, body: { acceptance } as unknown as Json });
       },

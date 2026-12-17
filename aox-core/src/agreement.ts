@@ -34,14 +34,21 @@ export interface UnsignedOffer {
 }
 export interface Offer extends UnsignedOffer { sig: string }
 
-export interface UnsignedAcceptance { v: 0; offer: HashId; party: Did; accepted_at: string }
+export interface UnsignedAcceptance {
+  v: 0; offer: HashId; party: Did; accepted_at: string;
+  /**
+   * Сторона соглашается как представитель (spec 04 §Сделка по доверенности): от чьего имени и доверенность — на все её
+   * роли в предложении. Автор проверяет до заключения.
+   */
+  principal?: { principal: Did; power: DocumentPresentation };
+}
 export interface Acceptance extends UnsignedAcceptance { sig: string }
 
 /** Соглашение — предложение и согласия всех остальных сторон. */
 export interface Agreement { offer: Offer; acceptances: Acceptance[] }
 
 const OFFER_FIELDS = ['v', 'id', 'author', 'profile', 'roles', 'terms', 'quotes', 'created_at', 'expires_at', 'principals'] as const;
-const ACC_FIELDS = ['v', 'offer', 'party', 'accepted_at'] as const;
+const ACC_FIELDS = ['v', 'offer', 'party', 'accepted_at', 'principal'] as const;
 const pick = <T extends object>(o: T, ks: readonly (keyof T)[]) => Object.fromEntries(ks.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 
 export const offerSigningBytes = (o: UnsignedOffer) => concat(utf8(OFFER_SIG_DOMAIN), canonicalBytes(pick(o, OFFER_FIELDS)));
@@ -106,11 +113,13 @@ export function verifyOffer(raw: unknown): { ok: true; offer: Offer; id: HashId 
   return { ok: true, offer: o, id: offerId(o) };
 }
 
-export function acceptOffer(keys: KeyPair, offer: Offer, now = new Date()): Acceptance {
+export function acceptOffer(keys: KeyPair, offer: Offer, now = new Date(), principal?: UnsignedAcceptance['principal']): Acceptance {
   if (!partiesOf(offer).includes(keys.did)) throw new Error('мы не участник этого предложения');
   if (keys.did === offer.author) throw new Error('автор подписывает само предложение');
   if (Date.parse(offer.expires_at) <= now.getTime()) throw new Error('предложение истекло');
-  const u: UnsignedAcceptance = { v: 0, offer: offerId(offer), party: keys.did, accepted_at: now.toISOString() };
+  const u: UnsignedAcceptance = { v: 0, offer: offerId(offer), party: keys.did, accepted_at: now.toISOString(), ...(principal ? { principal } : {}) };
+  const e = principalErrors(u.principal, keys.did);
+  if (e.length) throw new Error(e.join('; '));
   return { ...u, sig: toB64u(signBytes(keys, acceptanceSigningBytes(u))) };
 }
 
@@ -120,10 +129,27 @@ export function verifyAcceptance(a: unknown, offer: Offer): string[] {
   if (x.offer !== offerId(offer)) return ['согласие на другое предложение'];
   if (!partiesOf(offer).includes(x.party) || x.party === offer.author) return ['согласие не от стороны соглашения'];
   if (Date.parse(x.accepted_at) > Date.parse(offer.expires_at)) return ['согласие после срока предложения'];
+  const pe = principalErrors(x.principal, x.party);
+  if (pe.length) return pe;
   let sig: Uint8Array;
   try { sig = fromB64u(x.sig); } catch { return ['sig']; }
   if (!verifyBytes(x.party, sig, acceptanceSigningBytes(x), { at: x.accepted_at })) return ['подпись согласия не сходится'];
   return [];
+}
+
+function principalErrors(p: UnsignedAcceptance['principal'], party: Did): string[] {
+  if (p === undefined) return [];
+  if (!p || typeof p !== 'object' || !isDid(p.principal) || p.principal === party) return ['principal: did доверителя, не самой стороны'];
+  if (!p.power || typeof p.power !== 'object' || (p.power as { document?: { holder?: unknown } }).document?.holder !== party) return ['principal: доверенность выдана не этой стороне'];
+  return [];
+}
+
+/** От чьего имени стороны: роль → доверитель (по предложению автора и по согласиям остальных); роли без доверенности — нет. */
+export function principalsOf(a: Agreement): Record<string, Did> {
+  const out: Record<string, Did> = {};
+  for (const [r, p] of Object.entries(a.offer.principals ?? {})) out[r] = p.principal;
+  for (const x of a.acceptances) if (x.principal) for (const [r, d] of Object.entries(a.offer.roles)) if (d === x.party) out[r] = x.principal.principal;
+  return out;
 }
 
 export type AgreementResult =

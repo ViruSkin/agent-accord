@@ -1,7 +1,7 @@
 // Доверенность (spec 04 §Сделка по доверенности, ADR 0096).
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair, Log, MemoryLogStorage, issueCredential, TrustView, RT, selectDisclosures, issuePower, presentPower, verifyPower, createOffer, verifyOffer,
-  draftDocument, signDocument, POWER_TYPE, ProviderDeals, createEnvelope, type PowerCheck, type KeyPair, type Json } from '../src/index.ts';
+  draftDocument, signDocument, POWER_TYPE, ProviderDeals, createEnvelope, acceptOffer, verifyAgreement, principalsOf, type Acceptance, type PowerCheck, type KeyPair, type Json } from '../src/index.ts';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -86,5 +86,25 @@ describe('доверенность', () => {
     expect(res?.type).toBe('agreement.accept');
     expect(seen).toEqual({ buyer: { principal: w.mother.did, basis: 'consent', profiles: ['media'], roles: ['buyer'] } });
     await expect(new ProviderDeals(dir(), shop, { powers: { view: () => w.view, revoked: async () => true } }).handlers()['agreement.propose']!(env)).rejects.toThrow('отозвана');
+  });
+
+  test('отвечающая сторона: согласие за доверителя — доверенность в согласии, подписью закрыта; выдана не ей — нет', async () => {
+    const w = await world();
+    const h = issuePower(w.mother, { representative: w.son.did, scope: { profiles: ['board'], roles: ['seller'] }, ttlMs: DAY, signer: w.passport(w.mother, 'person', {}) });
+    const buyer = generateKeyPair();
+    const offer = createOffer(buyer, { profile: 'board/v0', roles: { buyer: buyer.did, seller: w.son.did }, terms: {}, ttlMs: 60_000 });
+    const principal = { principal: w.mother.did, power: presentPower(h) };
+    const a = acceptOffer(w.son, offer, new Date(), principal);
+    const v = verifyAgreement({ offer, acceptances: [a] });
+    expect(v.ok && v.complete).toBe(true);
+    expect(principalsOf({ offer, acceptances: [a] })).toEqual({ seller: w.mother.did });
+    await expect(verifyPower(a.principal!.power, { representative: w.son.did, principal: w.mother.did, profile: offer.profile, role: 'seller', check: { view: () => w.view } })).resolves.toMatchObject({ ok: true });
+    // подмена доверителя после подписи — подпись согласия не сходится
+    expect(verifyAgreement({ offer, acceptances: [{ ...a, principal: { ...principal, principal: w.stranger.did } } as Acceptance] }).ok).toBe(false);
+    expect(() => acceptOffer(w.stranger, createOffer(buyer, { profile: 'board/v0', roles: { buyer: buyer.did, seller: w.stranger.did }, terms: {}, ttlMs: 60_000 }), new Date(), principal)).toThrow('не этой стороне');
+    // исполнитель: actingFor — согласие несёт доверенность
+    const env = createEnvelope(buyer, { to: w.son.did, type: 'agreement.propose', body: { offer } as unknown as Json });
+    const res = await new ProviderDeals(mkdtempSync(join(tmpdir(), 'power-')), w.son, { actingFor: () => principal }).handlers()['agreement.propose']!(env);
+    expect((res?.body as unknown as { acceptance: Acceptance }).acceptance.principal?.principal).toBe(w.mother.did);
   });
 });

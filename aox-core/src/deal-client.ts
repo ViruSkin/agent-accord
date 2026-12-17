@@ -9,6 +9,7 @@ import { createOffer, verifyAcceptance, verifyAgreement, partiesOf, rolesOf, MT_
 import { arbiterQuoteRequest, type DealTotal } from './arbitration.ts';
 import { keySetOf, type KeyPair, type Did } from './identity.ts';
 import { discover } from './discovery.ts';
+import { verifyPower, type PowerCheck } from './power.ts';
 import type { Json, HashId } from './canonical.ts';
 
 /** Подключение к сети, которое нужно клиенту: блокировка, залог, факт, события (Party из aox-chain). */
@@ -37,6 +38,13 @@ export interface ProposeInput {
   ttlMs?: number;
   /** Наши роли, которые мы занимаем как представитель: роль → доверитель и доверенность (spec 04 §Сделка по доверенности). */
   principals?: Offer['principals'];
+  /**
+   * Как проверять доверенности сторон, которые соглашаются за другого (в их согласии — principal). Без него такое
+   * согласие — отказ: сделку за чужое имя не заключаем вслепую.
+   */
+  powers?: PowerCheck;
+  /** Сторона → от чьего имени она должна согласиться (например, так сказано в её котировке); иначе — отказ. */
+  expectPrincipals?: Record<Did, Did>;
 }
 
 export type ProposeResult =
@@ -82,8 +90,18 @@ export class DealClient<P extends DealParty = DealParty> {
         const res = await request(this.channel(url), this.keys, createEnvelope(this.keys, { to: party, type: MT_AGREEMENT_PROPOSE, body: { offer } as unknown as Json }), MT_AGREEMENT_ACCEPT);
         const a = (res.body as { acceptance?: Acceptance } | null)?.acceptance;
         const e = verifyAcceptance(a, offer);
-        if (e.length || a!.party !== party) refusals.push({ party, reason: e.join('; ') || 'согласие не от этой стороны' });
-        else acceptances.push(a!);
+        if (e.length || a!.party !== party) { refusals.push({ party, reason: e.join('; ') || 'согласие не от этой стороны' }); return; }
+        const want = input.expectPrincipals?.[party];
+        if (want !== undefined && a!.principal?.principal !== want) { refusals.push({ party, reason: 'сторона согласилась не от того имени, что обещала' }); return; }
+        if (a!.principal) {
+          if (!input.powers) { refusals.push({ party, reason: 'сторона действует по доверенности, а проверять их мы не взялись' }); return; }
+          for (const [role, d] of Object.entries(offer.roles)) {
+            if (d !== party) continue;
+            const r = await verifyPower(a!.principal.power, { representative: party, principal: a!.principal.principal, profile: offer.profile, role, check: input.powers });
+            if (!r.ok) { refusals.push({ party, reason: r.errors.join('; ') }); return; }
+          }
+        }
+        acceptances.push(a!);
       } catch (err) { refusals.push({ party, reason: err instanceof AoxError ? err.message : (err as Error).message }); }
     }));
     if (refusals.length) return { ok: false, offer, refusals };
