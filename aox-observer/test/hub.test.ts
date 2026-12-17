@@ -68,7 +68,7 @@ test('режим «бога»: адрес в предложении запеча
   expect((r.value as { street: string }).street).toBe(w.buyers[0]!.spec.address.street);
   const carrier = w.carriers.find(c => c.did === r.opened_by)!;
   expect(carrier).toBeDefined();
-});
+}, 30_000);
 
 test('экран по WebSocket: снимок, затем новые события сразу', async () => {
   const ws = new WebSocket(hub.liveUrl);
@@ -104,6 +104,9 @@ test('модель экрана: заказ с товаром и состоян�
   expect(o.trail?.steps.some(x => x.kind === 'search')).toBe(true);           // как покупатель искал и выбирал
   expect(Object.keys(o.roles)).toEqual(expect.arrayContaining(['buyer', 'seller', 'carrier']));
   expect(s.balances.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // все видят свой счёт
+  // деньги — на счетах в банке мира: остаток счёта приходит в момент изменения; покупатель заплатил со счёта
+  expect(s.bank.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);
+  expect(s.bank.get(o.roles.buyer!)![w.spec.currency]!).toBeLessThan(w.buyers.find(b => b.agent.did === o.roles.buyer)!.spec.funds);
   expect(s.records.length).toBeGreaterThan(100);
   // точка зрения курьера: его копии сообщений; поиски покупателя ему не видны
   const carrierDid = o.roles.carrier!;

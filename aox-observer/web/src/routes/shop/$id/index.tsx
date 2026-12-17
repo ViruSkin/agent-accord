@@ -37,7 +37,7 @@ function ShopHome() {
   return (
     <Shell me={me} wide title={<>{me.name} <span className="text-base font-normal text-muted-foreground">Seller center</span></>} subtitle={String(me.profile?.description ?? '')}>
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Kpi label="Balance" v={<Money v={store.balances.get(me.did)?.[cur]} cur={cur} />} />
+        <Kpi label="Bank account" v={<Money v={store.bank.get(me.did)?.[cur]} cur={cur} />} hint={'in wallet ' + fmt(store.balances.get(me.did)?.[cur] ?? 0, cur)} />
         <Kpi label="Paid out to you" v={<Money v={revenue} cur={cur} />} hint={orders.length + ' orders'} />
         <Kpi label="Waiting in escrow" v={<Money v={held} cur={cur} />} hint="released on delivery" />
         <Kpi label="New orders" v={orders.filter(o => o.status === 'paid').length} hint="to hand over" />

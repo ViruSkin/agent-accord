@@ -60,6 +60,8 @@ export class WorldStore {
   orderList: Order[] = []
   trails = new Map<Did, Trail[]>()
   balances = new Map<Did, Record<string, number>>()
+  /** Счёт участника в банке-эмитенте (вне сети, ADR 0102): с него платят в момент сделки, на него выводят. */
+  bank = new Map<Did, Record<string, number>>()
   listings = new Map<Did, Map<string, Listing>>()
   records: (SignedRecord & { at: string })[] = []
   private recSeen = new Set<string>()
@@ -79,7 +81,7 @@ export class WorldStore {
   }
   reset() {
     this.msgs.clear(); this.msgList = []; this.orders.clear(); this.orderAlias.clear(); this.orderList = []
-    this.trails.clear(); this.balances.clear(); this.listings.clear(); this.records = []; this.recSeen.clear()
+    this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.records = []; this.recSeen.clear()
   }
   name(did: Did | null | undefined) { return did ? this.byDid.get(did)?.name ?? did.slice(8, 16) + '…' : '—' }
   role(did: Did | null | undefined) { return did ? this.byDid.get(did)?.role ?? '' : '' }
@@ -154,6 +156,7 @@ export class WorldStore {
     const env = m.env, b = obj(env.body)
     switch (env.type) {
       case 'ledger.account': case 'chain.balance': if (typeof b.did === 'string') this.balances.set(b.did, obj(b.balances) as Record<string, number>); return
+      case 'chain.bank': if (typeof b.did === 'string') this.bank.set(b.did, obj(b.balances) as Record<string, number>); return
       case 'chain.deal': return this.chainDeal(m, b)
       case 'indexer.search': case 'indexer.results': case 'node.quote.request': case 'node.quote': case 'aox.error': this.trailStep(m); return
       case 'agreement.propose': return this.propose(m, e)

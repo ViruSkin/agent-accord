@@ -62,8 +62,8 @@ function Network() {
           </table></div>
         </TabsContent>
         <TabsContent value="balances" className="mt-3">
-          <div className="overflow-hidden rounded-lg border bg-background"><table className="w-full text-sm"><tbody className="divide-y">{ps.filter(p => store.balances.has(p.did)).map(p => (
-            <tr key={p.did}><td className="px-3 py-1"><span className="mr-2 inline-block size-2 rounded-full" style={{ background: ROLE_COLOR[p.role] }} />{p.name}</td><td className="text-xs text-muted-foreground">{p.role}</td><td className="px-3 text-right"><Money v={store.balances.get(p.did)?.[cur]} cur={cur} /></td></tr>
+          <div className="overflow-hidden rounded-lg border bg-background"><table className="w-full text-sm"><tbody className="divide-y"><tr className="text-xs text-muted-foreground"><td className="px-3 py-1">Participant</td><td>Role</td><td className="px-3 text-right">Wallet</td><td className="px-3 text-right">Bank account</td></tr>{ps.filter(p => store.balances.has(p.did) || store.bank.has(p.did)).map(p => (
+            <tr key={p.did}><td className="px-3 py-1"><span className="mr-2 inline-block size-2 rounded-full" style={{ background: ROLE_COLOR[p.role] }} />{p.name}</td><td className="text-xs text-muted-foreground">{p.role}</td><td className="px-3 text-right"><Money v={store.balances.get(p.did)?.[cur]} cur={cur} /></td><td className="px-3 text-right"><Money v={store.bank.get(p.did)?.[cur]} cur={cur} /></td></tr>
           ))}</tbody></table></div>
         </TabsContent>
         <TabsContent value="agents" className="mt-3 grid gap-2 md:grid-cols-3">

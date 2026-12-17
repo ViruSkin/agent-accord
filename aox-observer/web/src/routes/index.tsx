@@ -19,7 +19,7 @@ function Home() {
       <Link key={p.did} to={pathOf(p)} className="block min-w-0 rounded-lg border bg-background p-3 transition hover:border-foreground/30 hover:shadow-sm">
         <div className="flex items-center justify-between gap-2">
           <div className="truncate font-medium">{p.name}</div>
-          <Money v={store.balances.get(p.did)?.[cur]} cur={cur} className="text-xs text-muted-foreground" />
+          <Money v={store.balances.has(p.did) || store.bank.has(p.did) ? (store.balances.get(p.did)?.[cur] ?? 0) + (store.bank.get(p.did)?.[cur] ?? 0) : undefined} cur={cur} className="text-xs text-muted-foreground" />
         </div>
         <div className="mt-0.5 truncate text-xs text-muted-foreground">{extra}</div>
         <div className="mt-1 text-xs">{orders.length} orders{open ? <span className="text-amber-700"> · {open} in progress</span> : null}</div>

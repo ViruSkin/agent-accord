@@ -40,9 +40,10 @@ function BuyerHome() {
         </div>
         <aside className="space-y-4">
           <Card>
-            <CardHeader className="pb-1"><CardTitle className="text-sm">Wallet</CardTitle></CardHeader>
+            <CardHeader className="pb-1"><CardTitle className="text-sm">Bank account</CardTitle></CardHeader>
             <CardContent>
-              <Money v={store.balances.get(me.did)?.[cur]} cur={cur} className="text-2xl font-semibold" />
+              <Money v={store.bank.get(me.did)?.[cur]} cur={cur} className="text-2xl font-semibold" />
+              <div className="mt-1 text-xs text-muted-foreground">Paid straight from the account when you buy · in wallet: <Money v={store.balances.get(me.did)?.[cur] ?? 0} cur={cur} /></div>
               <div className="mt-1 text-xs text-muted-foreground">On escrow right now: <Money v={active.reduce((s, o) => s + (o.escrow?.locked ?? 0), 0)} cur={cur} /></div>
             </CardContent>
           </Card>

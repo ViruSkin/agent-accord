@@ -7,7 +7,7 @@ import { clock, Empty, Money, paidTo, StatusBadge } from '#/components/app/bits'
 import { NotFound, Shell } from '#/components/app/shell'
 import { useSealedField } from '#/components/app/under-hood'
 import { addrLine, type Addr } from '#/components/app/address'
-import type { Order, Status } from '#/lib/store'
+import { fmt, type Order, type Status } from '#/lib/store'
 import type { Did } from '#/lib/types'
 import { cn } from '#/lib/utils'
 
@@ -49,7 +49,7 @@ function CourierHome() {
     <Shell me={me} wide title={<>{me.name} <span className="text-base font-normal text-muted-foreground">Courier app</span></>}
       subtitle={'Carries up to ' + Number(pr.max_weight_g ?? 0) / 1000 + ' kg' + ((pr.storage as string[] | undefined)?.length! > 1 ? ', chilled and frozen' : '') + ' · ' + ((pr.services as string[] | undefined) ?? []).join(' & ') + ' · all of Phuket'}>
       <div className="mb-4 grid gap-3 sm:grid-cols-4">
-        <Card className="py-3"><CardHeader className="px-4 pb-0"><CardTitle className="text-xs font-normal text-muted-foreground">Balance</CardTitle></CardHeader><CardContent className="px-4 text-xl font-semibold"><Money v={store.balances.get(me.did)?.[cur]} cur={cur} /></CardContent></Card>
+        <Card className="py-3"><CardHeader className="px-4 pb-0"><CardTitle className="text-xs font-normal text-muted-foreground">Bank account</CardTitle></CardHeader><CardContent className="px-4"><div className="text-xl font-semibold"><Money v={store.bank.get(me.did)?.[cur]} cur={cur} /></div><div className="text-[11px] text-muted-foreground">in wallet {fmt(store.balances.get(me.did)?.[cur] ?? 0, cur)}</div></CardContent></Card>
         <Card className="py-3"><CardHeader className="px-4 pb-0"><CardTitle className="text-xs font-normal text-muted-foreground">Earned on delivery</CardTitle></CardHeader><CardContent className="px-4 text-xl font-semibold"><Money v={earned} cur={cur} /></CardContent></Card>
         {TABS.slice(1, 3).map(t => <Card key={t.key} className="py-3"><CardHeader className="px-4 pb-0"><CardTitle className="text-xs font-normal text-muted-foreground">{t.label}</CardTitle></CardHeader><CardContent className="px-4 text-xl font-semibold">{jobs.filter(o => t.has(o.status)).length}</CardContent></Card>)}
       </div>

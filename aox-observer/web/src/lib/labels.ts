@@ -58,6 +58,7 @@ export function describe(env: Envelope): string {
     case 'ledger.account': { const bal = obj(b.balances); return `balance ${Object.entries(bal).map(([c, a]) => money(a, c)).join(', ') || '0'}` }
     case 'ledger.subscribe': return 'subscribes to its account and deals'
     case 'chain.balance': { const bal = obj(b.balances); return `balance ${Object.entries(bal).map(([c, a]) => money(a, c)).join(', ') || '0'}` }
+    case 'chain.bank': { const bal = obj(b.balances); return `bank account ${Object.entries(bal).map(([c, a]) => money(a, c)).join(', ') || '0'}` }
     case 'chain.deal': { const c = obj(b.change); return b.kind === 'fact' ? `network: fact "${obj(c.fact).event}" recorded` : b.kind === 'closed' ? (obj(c.closure).refunded === true ? 'network: deal refunded' : 'network: deal closed') : `network: deal ${String(b.kind)}` }
     case 'ledger.stake': return `locks a stake of ${money(b.amount)}`
     case 'arbiter.dispute': return `opens a dispute: "${b.statement}"`
@@ -71,5 +72,5 @@ export function describe(env: Envelope): string {
 
 export const ROLE_COLOR: Record<string, string> = {
   shop: '#ea580c', carrier: '#0891b2', buyer: '#2563eb', indexer: '#7c3aed', ledger: '#16a34a',
-  arbiter: '#dc2626', insurer: '#ca8a04', accreditor: '#4f46e5', verifier: '#9333ea',
+  arbiter: '#dc2626', insurer: '#ca8a04', accreditor: '#4f46e5', verifier: '#9333ea', issuer: '#059669',
 }
