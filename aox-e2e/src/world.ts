@@ -137,8 +137,8 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS,
     ...(auditors.length ? { audit: { jurisdictions: [
-      { code: 'RU', members: auditors.map((a, i) => member(a, auditUrls[i]!)), k: 2, currencies: [CUR] },
-      { code: 'TH', members: auditorsTH.map((a, i) => member(a, auditUrlsTH[i]!)), k: 2, currencies: ['THB'] },
+      { code: 'RU', members: auditors.map((a, i) => ({ ...member(a, auditUrls[i]!), ...(i === 1 ? { tax: true } : {}) })), k: 2, currencies: [CUR] },
+      { code: 'TH', members: auditorsTH.map((a, i) => ({ ...member(a, auditUrlsTH[i]!), ...(i === 1 ? { tax: true } : {}) })), k: 2, currencies: ['THB'] },
     ] } } : {}) };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: P.chain ?? 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
