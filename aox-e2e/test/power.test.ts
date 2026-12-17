@@ -55,4 +55,24 @@ describe('доверенность', () => {
     await expect(purchaseFor(kirill, w.svc.music.ref, { item: 't-road' }, { chain: w.chain, principal: olga.did, holder: olga.holderKey('2') })).rejects.toThrow('отозвана');
     expect(kirill.party!.wallet.balance(CUR)).toBe(k0);
   });
+
+  test('средства по доверенности: мать кладёт сумму на сына, он платит из неё за её покупки; сверх остатка — нет; закрыла — остаток вернулся', async () => {
+    const galina = await w.person('Галина', 200_000, { passport: true }), denis = await w.person('Денис', 0);
+    denis.acceptPower(galina.grantPower(denis.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY }));
+    const escrow = await galina.openAllowance(denis.allowanceKey('мама'), { amount: 15_000, currency: CUR });
+    denis.acceptAllowance(escrow, 'мама');
+    await galina.party!.wallet.waitUntil(() => galina.party!.wallet.balance(CUR) === 185_000);
+    await new Promise<void>(r => { const ok = () => denis.allowanceLeft(escrow) === 15_000; const off = denis.party!.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+    const r = await purchaseFor(denis, w.svc.music.ref, { item: 't-morning' }, { chain: w.chain, principal: galina.did, holder: galina.holderKey('a'), allowance: escrow });
+    expect(r.price.amount).toBe(9_900);
+    expect(denis.party!.wallet.balance(CUR)).toBe(0);                          // свои деньги сын не тратил
+    expect(await galina.fetchDocuments(w.svc.music.ref.did, w.svc.music.ref.url)).toBe(1);
+    expect((await play(galina, w.svc.music.ref, 't-morning')).content).toContain('Утро');
+    // в средствах 5 100 — на второй трек не хватит
+    await new Promise<void>(res => { const ok = () => denis.allowanceLeft(escrow) === 5_100; const off = denis.party!.on(() => { if (ok()) { off(); res(); } }); if (ok()) { off(); res(); } });
+    await expect(purchaseFor(denis, w.svc.music.ref, { item: 't-road' }, { chain: w.chain, principal: galina.did, holder: galina.holderKey('b'), allowance: escrow })).rejects.toThrow('осталось 5100');
+    expect((await galina.closeAllowance(escrow)).ok).toBe(true);
+    await galina.party!.wallet.waitUntil(() => galina.party!.wallet.balance(CUR) === 200_000 - 9_900);
+    expect(denis.party!.wallet.balance(CUR)).toBe(0);
+  });
 });
