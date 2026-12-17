@@ -76,6 +76,7 @@ HTTP. Репозитории должны лежать рядом (`../aox-core`
     - `lease.test.ts` — сфера «аренда жилья» (ADR 0037, профиль lease/v0)
     - `media.test.ts` — сфера «цифровые подписки» (media/v0, ADR 0017)
     - `news.test.ts` — сфера «новости» (news/v0, ADR 0020)
+    - `power.test.ts` — доверенность: покупка за доверителя, чужая сфера, отзыв в сети (ADR 0096)
     - `property.test.ts` — сфера «переход права» (ADR 0078, профиль property/v0)
     - `rental.test.ts` — сфера «аренда» (ADR 0013, профиль rental/v0)
     - `search-pass.test.ts` — подписка на поиск (spec 03 §Подписка на поиск, ADR 0055, 0066)
