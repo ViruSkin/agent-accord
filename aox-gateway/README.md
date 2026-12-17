@@ -86,6 +86,9 @@ SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый за�
     `aox_power_revoke`; средства — `aox_allowance_key`, `aox_allowance_open`, `aox_allowance_accept`,
     `aox_allowance_close`. Выдать, отозвать, открыть и закрыть средства подтверждает человек. Сделки за доверителя —
     параметром `for_principal` инструментов сфер (`media_buy` — и `from_allowance`, `board_post` — деньги доверителю);
+  - деньги (ADR 0102): `aox_money` — кошелёк и счёт в банке; `aox_bank_set` — банк-эмитент со счётом человека (дальше
+    недостающее для оплаты выпускается со счёта само), `aox_bank_fund` — пополнить кошелёк со счёта, `aox_cash_out` —
+    вывести на счёт. Задать банк, пополнить и вывести подтверждает человек;
   - тайное голосование (ADR 0100): `aox_ballot_open`, `aox_ballot`, `aox_vote` — открыть и проголосовать подтверждает человек;
   - `aox_spheres`, `aox_open_sphere`, `aox_call` — сферы (ниже).
 - **Сферы по необходимости.** Ядро шлюза о сферах не знает: каждая сфера — `Sphere` из `examples/` (имя, одна

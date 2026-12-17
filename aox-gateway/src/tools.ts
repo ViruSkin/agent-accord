@@ -187,6 +187,7 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
     ...powerTools(gw),
+    ...moneyTools(gw),
     ...voteTools(gw),
     ...ap2Tools(gw),
     ...(spheres ? sphereTools(spheres) : []),
@@ -273,6 +274,49 @@ function powerTools(gw: Gateway): Tool[] {
         if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
         return { closed: id } as unknown as Json;
       });
+    },
+  }];
+}
+
+/**
+ * Деньги человека: закрытый кошелёк и счёт в банке-эмитенте (spec 12 §Счёт у эмитента, ADR 0102). Со счёта агент
+ * платит сам, когда для оплаты не хватает в кошельке, — сама оплата и так подтверждается человеком. Выбрать банк,
+ * пополнить кошелёк и вывести на счёт — с подтверждением человека.
+ */
+function moneyTools(gw: Gateway): Tool[] {
+  const a = gw.agent;
+  const party = () => { if (!a.party) throw new Error('агент не подключён к сети AOX'); return a.party; };
+  return [{
+    name: 'aox_money', title: 'Деньги',
+    description: 'Сколько денег в закрытом кошельке человека по валютам (в сотых долях) и задан ли его счёт в банке-эмитенте. Если счёт задан, при оплате недостающее банк выпускает со счёта сам.',
+    input: z.object({}),
+    async run() { return { wallet: party().wallet.balances(), bank: a.bankAccount() } as unknown as Json; },
+  }, {
+    name: 'aox_bank_set', title: 'Счёт в банке',
+    description: 'Задать банк-эмитент, где у человека счёт (did и адрес банка). Дальше всё, чего не хватает в кошельке для оплаты, банк выпускает со счёта в момент оплаты. Подтверждает человек.',
+    input: z.object({ did: z.string(), url: z.string() }),
+    async run(x) {
+      const bank = { did: String(x.did) as Did, url: String(x.url) };
+      return askHuman(gw, `Платить со счёта в банке ${bank.did.slice(0, 24)}… (${bank.url})`, bank as unknown as Json, async () => { a.setBankAccount(bank); return { bank } as unknown as Json; });
+    },
+  }, {
+    name: 'aox_bank_fund', title: 'Пополнить кошелёк со счёта',
+    description: 'Перевести сумму (в сотых долях) со счёта человека в банке в его закрытый кошелёк. Для оплаты обычно не нужно — недостающее выпускается само. Подтверждает человек.',
+    input: z.object({ amount: z.number().int().positive(), currency: z.string() }),
+    async run(x) {
+      const amount = Number(x.amount), currency = String(x.currency);
+      if (!a.bankAccount()) throw new Error('счёт в банке не задан — сначала aox_bank_set');
+      return askHuman(gw, `Пополнить кошелёк со счёта: ${amount / 100} ${currency}`, { amount, currency } as unknown as Json, async () => (await a.fundFromBank(amount, currency)) as unknown as Json);
+    },
+  }, {
+    name: 'aox_cash_out', title: 'Вывести на счёт',
+    description: 'Вывести сумму (в сотых долях) из закрытого кошелька человека на его счёт в банке. В сети держатель не назван; банк зачисляет по секрету гашения. Подтверждает человек.',
+    input: z.object({ amount: z.number().int().positive(), currency: z.string() }),
+    async run(x) {
+      const amount = Number(x.amount), currency = String(x.currency);
+      if (!a.bankAccount()) throw new Error('счёт в банке не задан — сначала aox_bank_set');
+      if (party().wallet.balance(currency) < amount) throw new Error(`в кошельке меньше: ${party().wallet.balance(currency) / 100} ${currency}`);
+      return askHuman(gw, `Вывести на счёт в банке: ${amount / 100} ${currency}`, { amount, currency } as unknown as Json, async () => (await a.cashOut(amount, currency)) as unknown as Json);
     },
   }];
 }
