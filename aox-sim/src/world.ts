@@ -18,6 +18,7 @@ import type { ArbiterChoice } from '../../aox-agent/examples/commerce/buy.ts';
 import { Agent } from '../../aox-agent/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
 import { Insurer, startServer as insurerServe } from '../../aox-insurer/src/index.ts';
+import { Issuer, MemoryAccounts, issuerServe, payFromAccount, type IssuerRef } from '../../aox-issuer/src/index.ts';
 import type { WorldSpec, ShopSpec, CarrierSpec, BuyerSpec } from './spec.ts';
 
 const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathname;
@@ -39,6 +40,8 @@ export interface SimWorld {
   chain: { did: Did; url: string; chain: string }; chainNode: ChainNode;
   /** Выпустить деньги мира в закрытый кошелёк. */
   mint(to: ShieldedAddress, amount: number): Promise<void>;
+  /** Банк-эмитент мира: у каждого участника счёт в батах; с него — оплата в момент сделки (ADR 0102). */
+  bank: { issuer: Issuer; accounts: MemoryAccounts; ref: IssuerRef };
   indexers: { goods: { ix: Indexer; url: string }; food: { ix: Indexer; url: string } };
   shops: (SimOrg & { spec: ShopSpec })[];
   carriers: (SimOrg & { spec: CarrierSpec })[];
@@ -48,9 +51,9 @@ export interface SimWorld {
   /** Все участники: кто, в какой роли, did и адрес — для наблюдателя и сценариев. */
   participants: Participant[];
   policy: PlanPolicy;
-  /** Баланс участника в валюте мира (центы) — по его закрытому кошельку. */
+  /** Деньги участника в валюте мира (центы): закрытый кошелёк и счёт в банке. */
   balance(did: Did): number;
-  /** Пополнить кошелёк участника и дождаться денег. */
+  /** Пополнить счёт участника в банке. */
   topUp(did: Did, amount: number): Promise<void>;
   stop(): void;
 }
@@ -103,10 +106,17 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   const parties = new Map<Did, Party>();
   const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, cur); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
-  const fund = async (p: Party, amount: number) => { const b = p.wallet.balance(cur); await mint(p.address, amount); await p.wallet.waitBalance(cur, b + amount); };
+  // банк мира: эмитент со счетами клиентов; деньги участников — на счетах, в кошелёк выпускаются в момент оплаты
+  const accounts = new MemoryAccounts();
+  const bankIssuer = new Issuer(issuer, accounts, { currencies: [cur] });
+  const bankS = issuerServe(bankIssuer, 0, '127.0.0.1', 'Andaman Bank'); stops.push(bankS);
+  const bankRef: IssuerRef = { did: issuer.did, url: url(bankS) };
+  /** Открыть участнику счёт в банке и платить с него. */
+  const fund = (p: Party, amount: number) => { accounts.open(p.keys.did, cur, amount); payFromAccount(p, bankRef); };
   /** Участник в сети: его кошелёк — для баланса и пополнения; наблюдателю — события его сделок и баланс. */
   const joined = (did: Did, p: Party) => { parties.set(did, p); if (tapConn) bridge(did, p); return p; };
   add({ id: 'chain', role: 'ledger', name: 'AOX network', did: chain.did, url: chain.url });
+  add({ id: 'bank', role: 'issuer', name: 'Andaman Bank', did: issuer.did, url: bankRef.url });
 
   // отвод наблюдателю: сеть идёт по своему соединению, мимо конвертов — мир сам пересказывает, что видит каждый
   // участник: события его сделок и баланс (только для экрана демонстрации, вне протокола)
@@ -114,6 +124,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const envId = () => toB64u(crypto.getRandomValues(new Uint8Array(16)));
   const say = (did: Did, type: string, body: Json) => tap({ seen_by: did, dir: 'in', channel: 'ws',
     envelope: { v: 0, id: envId(), from: chain.did, to: did, type, created_at: new Date().toISOString(), body } as unknown as Envelope });
+  // счёт в банке — учёт банка вне сети; экрану — остаток в момент изменения
+  if (tapConn) bridgeStops.push(accounts.listen((holder, c, balance) => { if (parties.has(holder)) say(holder, 'chain.bank', { did: holder, balances: { [c]: balance } }); }));
   function bridge(did: Did, p: Party) {
     bridgeStops.push(p.on(e => say(did, 'chain.deal', { escrow: e.escrow, kind: e.kind, change: e.change, ...(e.line ? { line: e.line as unknown as Json } : {}) } as Json)));
     let last = -1, on = true;
@@ -228,7 +240,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
     await verifier.approve(verifier.applications().at(-1)!.id);
     await dec;
     for (const ix of [indexers.goods, indexers.food]) await agent.addIndexer(ix.ix.did, ix.url);
-    await fund(joined(agent.did, await agent.connectChain(chain)), b.funds);
+    joined(agent.did, await agent.connectChain(chain));
+    accounts.open(agent.did, cur, b.funds);
+    agent.setBankAccount(bankRef);
     const feed = await arbiterFeed(agent.keys);
     buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } }, onDeals: fn => agent.onDeals(fn, { replay: true }) });
     add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }], profile: { area: b.district, address: b.address_line, phone: b.address.phone } }, agent.keys);
@@ -240,8 +254,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
 
   return {
     spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
-    balance: did => parties.get(did)?.wallet.balance(cur) ?? 0,
-    topUp: async (did, amount) => { const p = parties.get(did); if (!p) throw new Error('участника нет в сети'); await fund(p, amount); },
+    bank: { issuer: bankIssuer, accounts, ref: bankRef },
+    balance: did => (parties.get(did)?.wallet.balance(cur) ?? 0) + (accounts.balance(did, cur) ?? 0),
+    topUp: async (did, amount) => { if (!parties.has(did)) throw new Error('участника нет в сети'); accounts.open(did, cur, amount); },
     stop: () => { for (const u of bridgeStops) u(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
       for (const p of [issuer, ...parties.values()]) { try { p.close(); } catch { /* */ } } accreditor.disconnectChain(); chainNode.stop(); tapConn?.close(); },
   };

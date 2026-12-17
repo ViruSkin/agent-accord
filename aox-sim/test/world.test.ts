@@ -15,9 +15,12 @@ afterAll(() => w?.stop());
 /** Купить первое подходящее: категория (и уточнения), покупатель рядом с центром. */
 async function purchase(buyerIdx: number, schema: 'goods' | 'food', category: string, extra: object[] = [], quantity = 1) {
   const b = w.buyers[buyerIdx]!;
+  const acc = w.bank.accounts.balance(b.agent.did, w.spec.currency)!;
   const r = await buy(b.agent, { query: { schema, type: 'commerce.listing', filters: [{ path: 'category', op: 'eq', value: category }, ...extra] as never }, quantity,
     zone: b.spec.zone, address: b.spec.address, chain: w.chain, arbiters: b.arbiters });
   expect(r.ok ? 'ok' : JSON.stringify(r).slice(0, 600)).toBe('ok');
+  // деньги покупателя — на счёте в банке: оплата выпущена со счёта в момент блокировки
+  expect(w.bank.accounts.balance(b.agent.did, w.spec.currency)!).toBeLessThan(acc);
   const a = b.agent.deals.agreement(r.agreementId as HashId)!;
   const carrier = w.carriers.find(c => c.did === a.offer.roles.carrier)!;
   return { r, a, carrier: carrier.spec.card.code };
@@ -30,6 +33,8 @@ describe('мир', () => {
     expect(roles.filter(r => r === 'carrier').length).toBe(8);
     expect(roles.filter(r => r === 'indexer').length).toBe(2);
     expect(roles.filter(r => r === 'buyer').length).toBe(12);
+    expect(roles.filter(r => r === 'issuer').length).toBe(1);                 // банк мира: счета всех участников
+    expect(w.buyers.every(b => b.agent.party!.wallet.balance(w.spec.currency) === 0 && w.balance(b.agent.did) > 0)).toBe(true);
   });
 
   test('молоко через продуктовый индексатор — везёт только LINE MAN (холод)', async () => {
