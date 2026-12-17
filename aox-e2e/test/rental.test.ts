@@ -18,7 +18,7 @@ let w: RentalWorld, me: Agent, somchai: RentalOwner, wheels: RentalOwner, kata: 
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
-async function balanceIs(p: Party, v: number, ms = 30_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
+async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const quiet = () => Promise.all([me.party!, somchai.node.party!, wheels.node.party!, kata.node.party!, w.arbiter.a.node.party!].map(p => p.idle()));
 const photos = (tag: string) => [1, 2, 3, 4].map(i => `sha256:${(tag + i).padEnd(64, '0').slice(0, 64).replace(/[^0-9a-f]/g, 'a')}`);

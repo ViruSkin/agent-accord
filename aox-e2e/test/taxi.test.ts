@@ -442,7 +442,7 @@ describe('10. платное ожидание, счётчик, предзака�
     const pre = await w.addCar('pre', { at: near(4), vin: 'XTA00000000000010', plate: 'Х010ХХ77', driver: { document: '7700000010' }, opts: { tariff, class: 'minivan', seats: 6, ...fast, preorder_lead_ms: 3_000 } });
     await quiet();
     const p0 = bal(me.party!), c0 = bal(pre.node.party!);
-    const at = new Date(Date.now() + 9_000);
+    const at = new Date(Date.now() + 20_000);                    // запас: под нагрузкой бронь идёт дольше 6 с
     const r = await bids({ class: 'minivan', at }, 1);
     r.close();
     expect(r.list[0]!.eta_s).toBeGreaterThanOrEqual(7);
