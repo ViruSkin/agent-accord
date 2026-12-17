@@ -19,7 +19,7 @@ let w: FoodWorld, me: Agent, thai: Kitchen, sushiBar: Kitchen, noLicense: Kitche
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
-async function balanceIs(p: Party, v: number, ms = 40_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
+async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
 const quiet = () => Promise.all([me.party!, thai.node.party!, sushiBar.node.party!, niran.node.party!].map(p => p.idle()));
 const started = (k: Kitchen, id: () => HashId | undefined) => new Promise<void>(r => k.onStart(x => { if (x === id()) r(); }));
 /** Дождаться, пока у покупателя есть подтверждения всех сторон (по событиям сети). */

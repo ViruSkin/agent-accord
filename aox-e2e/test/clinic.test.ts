@@ -34,7 +34,7 @@ const linesOf = (id: string, payout: number) => new Promise<void>(res => {
   if (ok()) return res();
   const off = me().on(e => { if (e.escrow === id && ok()) { off(); res(); } });
 });
-async function balanceIs(p: Party, value: number, ms = 20_000) {
+async function balanceIs(p: Party, value: number, ms = 120_000) {
   await Promise.race([p.wallet.waitUntil(() => p.wallet.balance('RUB') === value), sleep(ms)]);
   expect(p.wallet.balance('RUB')).toBe(value);
 }

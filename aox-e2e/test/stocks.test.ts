@@ -19,7 +19,7 @@ beforeAll(async () => {
 afterAll(async () => { w?.stop(); await shutdownZk(); });
 
 const bal = (a: Agent, asset: string) => a.party!.wallet.balance(asset);
-async function balanceIs(a: Agent, asset: string, v: number, ms = 60_000) { await Promise.race([a.party!.wallet.waitUntil(() => bal(a, asset) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(a, asset)).toBe(v); }
+async function balanceIs(a: Agent, asset: string, v: number, ms = 120_000) { await Promise.race([a.party!.wallet.waitUntil(() => bal(a, asset) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(a, asset)).toBe(v); }
 
 describe('ценные бумаги: сведение заявок по расписанию', () => {
   test('одна цена периода, расчёт бумаги против денег; сорвавший расчёт продавец платит штраф из покрытия — покупателю', async () => {

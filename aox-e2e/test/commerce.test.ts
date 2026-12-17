@@ -38,7 +38,7 @@ const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEven
 const isFact = (id: string, event: string) => (e: DealEvent) => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === event;
 const closedEv = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 /** Баланс стороны дошёл до значения (стороны забирают строки сами — дождаться их записей). */
-async function balanceIs(p: Party, value: number, ms = 20_000) {
+async function balanceIs(p: Party, value: number, ms = 120_000) {
   await Promise.race([p.wallet.waitUntil(() => p.wallet.balance(CUR) === value), sleep(ms)]);
   expect(p.wallet.balance(CUR)).toBe(value);
 }

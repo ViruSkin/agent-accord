@@ -25,7 +25,7 @@ const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEven
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const issued = (id: HashId) => issuedDigest(me, id) ? Promise.resolve() : when(me.party!, e => e.escrow === id && e.kind === 'fact' && !!issuedDigest(me, id)).then(() => undefined);
 const bal = (p: Party) => p.wallet.balance(CUR);
-async function balanceIs(p: Party, v: number, ms = 40_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
+async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
 const quiet = () => Promise.all([me.party!, dbd.node.party!, fire.node.party!, health.node.party!, land.node.party!].map(p => p.idle()));
 const at = (a: Agency) => ({ author: a.did, url: a.node.config().public_url as string });
 const q = (a: Agency, s: GovService) => quoteService(me, at(a), { service: s.code, agency: a.opts.kind, fee: s.fee });

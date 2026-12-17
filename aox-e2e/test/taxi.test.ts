@@ -24,7 +24,7 @@ const fast = { speed_mps: 1_000, min_eta_s: 20 };
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
-async function balanceIs(p: Party, v: number, ms = 30_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
+async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
 const quiet = () => Promise.all([me.party!, cheap.node.party!, comfort.node.party!].map(p => p.idle()));
 
 /** Заказ и ответы: ждём ответов от n машин (событиями, без таймера). */

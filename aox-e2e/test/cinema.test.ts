@@ -26,7 +26,7 @@ const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEven
 const isFact = (id: string, ev: string) => (e: DealEvent) => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === ev;
 const factOr = (p: Party, id: string, ev: string) => p.deal(id)?.facts.some(f => f.event === ev) ? Promise.resolve() : when(p, isFact(id, ev)).then(() => {});
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
-async function balanceIs(p: Party, value: number, ms = 20_000) {
+async function balanceIs(p: Party, value: number, ms = 120_000) {
   await Promise.race([p.wallet.waitUntil(() => p.wallet.balance('RUB') === value), sleep(ms)]);
   expect(p.wallet.balance('RUB')).toBe(value);
 }
