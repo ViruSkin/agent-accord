@@ -101,6 +101,7 @@
 - [examples/commerce](examples/commerce/buy.ts) — покупка с доставкой или самовывозом (профиль commerce/v1).
 - [examples/customs](examples/customs/profile.ts) — профиль таможни при международной покупке (ADR 0048): счёт магазина — документ, пошлина по тарифу страны назначения.
 - [examples/exchange](examples/exchange/exchange.ts) — обмен валют у агента клиента (профиль exchange/v0, ADR 0087): пары — в каталоге, курс — в котировке обменника.
+- [examples/credit](examples/credit/credit.ts) — кредит под залог у агента заёмщика (профиль credit/v0, ADR 0101): взносы — разовым триггером перед сроком.
 - [examples/food](examples/food/order.ts) — заказ еды у агента покупателя (профиль food/v0, ADR 0038): котировки кухонь (санитарный допуск — по паспорту).
 - [examples/fund](examples/fund/pledge.ts) — взнос в сбор средств у агента участника (профиль fund/v0, ADR 0089): взнос со скрытой суммой, подряд — скрытый перенос в общий договор.
 - [examples/gov](examples/gov/apply.ts) — госуслуги у агента заявителя (профиль gov/v0, ADR 0039).
