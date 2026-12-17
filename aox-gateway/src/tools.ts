@@ -187,6 +187,7 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
     ...powerTools(gw),
+    ...voteTools(gw),
     ...ap2Tools(gw),
     ...(spheres ? sphereTools(spheres) : []),
   ];
@@ -271,6 +272,41 @@ function powerTools(gw: Gateway): Tool[] {
         const r = await a.closeAllowance(id);
         if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
         return { closed: id } as unknown as Json;
+      });
+    },
+  }];
+}
+
+/** Тайное голосование (spec 12 §Тайное голосование): открыть, проголосовать, посмотреть итог. Голос — с подтверждением человека. */
+function voteTools(gw: Gateway): Tool[] {
+  const a = gw.agent;
+  return [{
+    name: 'aox_ballot_open', title: 'Открыть голосование',
+    description: 'Открыть тайное голосование в сети: вопрос, 2–20 вариантов, срок в часах. Голосует каждый человек с паспортом в списке сети — один голос, кто как голосовал, не видно. Подтверждает человек. Результат — id голосования: разошли его голосующим.',
+    input: z.object({ title: z.string(), options: z.array(z.string()).min(2).max(20), hours: z.number().positive().max(24 * 90) }),
+    async run(x) {
+      const o = { title: String(x.title), options: x.options as string[], closeAt: Date.now() + Number(x.hours) * 3_600_000 };
+      return askHuman(gw, `Голосование «${o.title}»: ${o.options.join(' / ')}, до ${new Date(o.closeAt).toISOString().slice(0, 16)}`, o as unknown as Json, async () => ({ ballot: await a.openBallot(o) }) as unknown as Json);
+    },
+  }, {
+    name: 'aox_ballot', title: 'Голосование',
+    description: 'Вопрос, варианты, сколько проголосовало и голоса по вариантам; закрыто ли (итог окончательный).',
+    input: z.object({ ballot: z.string() }),
+    async run(x) { const b = await a.ballot(String(x.ballot)); if (!b) throw new Error('нет такого голосования'); return b as unknown as Json; },
+  }, {
+    name: 'aox_vote', title: 'Проголосовать',
+    description: 'Голос человека за вариант (номер из aox_ballot). Голос тайный: уходит от одноразового ключа с меткой паспорта; второй раз проголосовать нельзя. Подтверждает человек.',
+    input: z.object({ ballot: z.string(), choice: z.number().int().min(0) }),
+    async run(x) {
+      const b = await a.ballot(String(x.ballot));
+      if (!b) throw new Error('нет такого голосования');
+      if (b.closed) throw new Error('голосование закрыто');
+      const opt = b.options[Number(x.choice)];
+      if (opt === undefined) throw new Error(`варианты: ${b.options.map((o, i) => `${i} — ${o}`).join(', ')}`);
+      return askHuman(gw, `Голос в «${b.title}»: ${opt}`, { ballot: String(x.ballot), choice: Number(x.choice), option: opt } as unknown as Json, async () => {
+        const r = await a.vote(String(x.ballot), Number(x.choice));
+        if (!r.ok) throw new Error(r.error ?? 'сеть не приняла голос');
+        return { voted: opt } as unknown as Json;
       });
     },
   }];
