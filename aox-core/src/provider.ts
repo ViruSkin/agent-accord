@@ -23,7 +23,7 @@ export interface DealBehavior<E = unknown> {
   /** Составить условия по запросу котировки. */
   quote?(req: Envelope): Promise<{ profile: string; terms: Json; ttlMs: number }>;
   /** Проверить предложение перед согласием: роли узла, его котировки в предложении, условия. */
-  accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[]; principals: Record<string, PowerFields> }): Promise<void>;
+  accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[]; principals?: Record<string, PowerFields> }): Promise<void>;
   /**
    * Сделки по доверенности (spec 04 §Сделка по доверенности): как проверять доверенности. Без него предложение, где
    * автор действует за другого, не принимается.
