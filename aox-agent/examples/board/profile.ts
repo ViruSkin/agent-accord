@@ -103,4 +103,9 @@ export interface SaleQuoteTerms {
   arbiters?: string[]; arbiter_fee_max?: number;
   /** Котировка в ответ на предложенную цену: what.price — цена после торга. */
   bargain?: Bargain;
+  /**
+   * Продавец — представитель (spec 04 §Сделка по доверенности): вещь доверителя, его did; доверенность придёт в согласии
+   * продавца, деньги — на адрес доверителя (pay_to).
+   */
+  for?: string;
 }

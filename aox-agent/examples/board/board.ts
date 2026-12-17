@@ -38,6 +38,14 @@ export function setHaggle(a: Agent, code: string, rule: HaggleRule | null, price
   writeFileSync(haggleFile(a), JSON.stringify(all, null, 2));
 }
 
+// ---------- продажа за доверителя: чья вещь и куда деньги, у агента представителя ----------
+
+type SaleFor = { principal: Did; pay_to: NonNullable<SaleQuoteTerms['pay_to']> };
+const forFile = (a: Agent) => join(a.dir, 'board-for.json');
+const forAll = (a: Agent): Record<string, SaleFor> => existsSync(forFile(a)) ? JSON.parse(readFileSync(forFile(a), 'utf8')) : {};
+/** За кого продаём это объявление (null — своё). */
+export const saleFor = (a: Agent, code: string): SaleFor | null => forAll(a)[code] ?? null;
+
 /** Что площадка хочет за размещение: правила и залог (котировка площадки). */
 export async function boardTerms(agent: Agent, board: Peer, code: string): Promise<{ quote: Quote; terms: BondQuoteTerms }> {
   return bondTerms(agent, board, { listing: code });
@@ -49,8 +57,13 @@ export async function boardTerms(agent: Agent, board: Peer, code: string): Promi
  * правилам примет или откажет. publicUrl — адрес агента человека, по которому площадка забирает журнал, а покупатели
  * просят котировку.
  */
-export async function postListing(agent: Agent, board: Peer, l: Omit<Listing, 'deposit' | 'status' | 'until' | 'code' | 'haggle'> & { code?: string }, o: { chain: ChainRef; publicUrl: string; maxDeposit?: number; haggle?: HaggleRule }): Promise<{ code: string; deposit: HashId; record: SignedRecord; accepted: boolean; errors: string[] }> {
+export async function postListing(agent: Agent, board: Peer, l: Omit<Listing, 'deposit' | 'status' | 'until' | 'code' | 'haggle'> & { code?: string }, o: { chain: ChainRef; publicUrl: string; maxDeposit?: number; haggle?: HaggleRule; for?: SaleFor }): Promise<{ code: string; deposit: HashId; record: SignedRecord; accepted: boolean; errors: string[] }> {
   const code = l.code ?? `l-${crypto.randomUUID().slice(0, 8)}`;
+  // вещь доверителя: продаём по его доверенности, деньги — ему
+  if (o.for) {
+    if (!agent.powerFor(o.for.principal, PROFILE, 'seller')) throw new Error('нет действующей доверенности доверителя на продажу');
+    writeFileSync(forFile(agent), JSON.stringify({ ...forAll(agent), [code]: o.for }, null, 2));
+  }
   if (o.haggle) setHaggle(agent, code, o.haggle, l.price.amount);
   const b = await postBond(agent, board, { listing: code }, { chain: o.chain, ...(o.maxDeposit !== undefined ? { maxDeposit: o.maxDeposit } : {}) });
   const body: Listing = { ...l, code, ...(o.haggle ? { haggle: true } : {}), deposit: b.id, status: 'active', until: b.until };
@@ -172,8 +185,10 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         bargain = { asked: l.price.amount, offered, answer: h.answer };
         o.onOffer?.({ listing: l.code, buyer: env.from as Did, offered, price: h.price, answer: h.answer });
       }
+      const fo = saleFor(agent, l.code);
+      if (fo && !agent.powerFor(fo.principal, PROFILE, 'seller')) throw new AoxError('forbidden', 'доверенность на эту продажу кончилась или отозвана');
       const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(price.amount) } : {};
-      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price, ...(lot ? { auction: lot, credit: credit! } : {}) }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? agent.payTo() : null, times, ...safe, ...(bargain ? { bargain } : {}) };
+      const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price, ...(lot ? { auction: lot, credit: credit! } : {}) }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? (fo?.pay_to ?? agent.payTo()) : null, times, ...safe, ...(bargain ? { bargain } : {}), ...(fo ? { for: fo.principal } : {}) };
       return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
     },
     async accept(offer, ctx) {
@@ -193,6 +208,16 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         const pick = pickArbiter([...fees].filter(([, f]) => f <= (t.arbiter_fee_max ?? 0)).map(([d]) => d), saleSeed(q.id));
         if (!pick || offer.roles.arbiter !== pick || !offer.quotes.some(x => x.issuer === pick)) throw new AoxError('forbidden', 'арбитр должен быть выбран жребием среди общих');
       } else if (ot.payment) throw new AoxError('forbidden', 'в сделке напрямую нет оплаты через сеть');
+    },
+    // продаём вещь доверителя — согласие за него, с доверенностью
+    actingFor(offer) {
+      if (offer.profile !== PROFILE) return null;
+      const code = (offer.terms as { what?: { listing?: string } }).what?.listing;
+      const fo = code ? saleFor(agent, code) : null;
+      if (!fo) return null;
+      const power = agent.powerFor(fo.principal, PROFILE, 'seller');
+      if (!power) throw new AoxError('forbidden', 'доверенность на эту продажу кончилась или отозвана');
+      return { principal: fo.principal, power };
     },
     async concluded(a) { o.onSale?.({ id: offerId(a.offer), offer: a.offer }); },
   };
@@ -256,7 +281,9 @@ export async function buyListing(agent: Agent, seller: Peer, q: { quote: Quote; 
       payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.what.price.currency, plan: salePlan(t.times),
         keys: { buyer: agent.dealKey(ref), seller: t.deal_key, arbiter: at.deal_key }, pay_to: { buyer: agent.payTo(), seller: t.pay_to, arbiter: at.pay_to } } } as unknown as Json;
   }
-  const res = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes, urls });
+  // продавец продаёт за доверителя — проверяем доверенность в его согласии и что она от того, кто назван в котировке
+  const pw = t.for ? { powers: await agent.powerCheck(), expectPrincipals: { [seller.did]: t.for as Did } } : {};
+  const res = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes, urls, ...pw });
   if (!res.ok) throw new Error(`продавец не согласился: ${res.refusals.map(x => x.reason).join('; ')}`);
   if (t.deal === 'safe') {
     agent.party!.bind(ref, res.id);

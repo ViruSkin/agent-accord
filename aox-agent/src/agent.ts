@@ -8,7 +8,7 @@ import {
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
-  issuePower, presentPower, powerCovers, hashId, statusTag, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
+  issuePower, presentPower, powerCovers, hashId, statusTag, type PowerCheck, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
@@ -232,6 +232,17 @@ export class Agent {
       if (f.principal === principal && Date.parse(h.document.expires_at) > now && powerCovers(f, profile, role)) return presentPower(h);
     }
     return null;
+  }
+  /**
+   * Как агент проверяет доверенности других сторон (отвечают за доверителя): паспорта подписавших — по нашей картине
+   * доверия, отзыв — разовым запросом к сети в момент сделки. Отдать в propose (powers).
+   */
+  async powerCheck(): Promise<PowerCheck> {
+    const f = await this.trust();
+    return { view: () => f.view, revoked: async doc => {
+      if (!this.party) throw new Error('агент не подключён к сети: отзыв доверенности не проверить');
+      return !!(await documentRevocation(this.party.client.url, doc));
+    } };
   }
   /** Поле principals предложения: наша роль role — за principal. Нет доверенности — ошибка. */
   actingFor(principal: Did, profile: string, role: string): NonNullable<Offer['principals']> {
