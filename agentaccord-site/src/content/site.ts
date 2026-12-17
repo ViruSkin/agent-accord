@@ -98,6 +98,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Insurance', p: 'An insurer\'s promise is backed by a deposit in the deal itself: it pays its share of a deal or compensates a loss on an independent ruling.' },
         { h: 'Audit by warrant', p: 'Private from the market, not from the law: every shielded operation carries a copy that the jurisdiction\'s bodies — a court, the tax authority, the central bank — open together, only for operations named in a court\'s warrant. No master key; every disclosure is recorded in public.' },
         { h: 'Tax in the deal', p: 'The tax authority sets a rate per currency on the network; a taxable payout reaches the seller net of tax, and the tax goes to the treasury at the same moment. Amount and currency stay hidden: a proof checks the share against the rate table.' },
+        { h: 'Secret ballot', p: 'Anyone with a passport on the network\'s anonymous list votes once; the vote comes from a one-time key with a passport tag, so nobody — not the network, not the organiser — can tell who voted how. The result is final at the deadline.' },
         { h: 'Holder documents', p: 'Documents signed by several parties in order — a doctor, then a clinic — kept by the person and shown field by field. Uses are tags on the network: no double use, no use before the interval. A document can be transferable, like a ticket: the network knows who holds it now, so it cannot be sold twice.' },
       ] },
       { h: 'Accord Network', sub: 'A purpose-built network for fiat-backed money.', cards: [
@@ -272,6 +273,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Страховка', p: 'Обещание страховщика обеспечено депозитом в самой сделке: он платит свою долю сделки или возмещает ущерб по решению независимой стороны.' },
         { h: 'Аудит по ордеру', p: 'Тайна от рынка, а не от закона: у каждой закрытой операции есть копия, которую органы юрисдикции — суд, налоговая, центральный банк — открывают вместе и только для операций из ордера суда. Мастер-ключа нет, каждое раскрытие записано открыто.' },
         { h: 'Налог в сделке', p: 'Налоговая ставит ставку по валюте в сети; облагаемая выплата приходит продавцу за вычетом налога, а налог в тот же момент уходит казне. Сумма и валюта скрыты: долю проверяет доказательство по таблице ставок.' },
+        { h: 'Тайное голосование', p: 'Каждый, чей паспорт в анонимном списке сети, голосует один раз; голос приходит от одноразового ключа с меткой паспорта, и никто — ни сеть, ни организатор — не узнает, кто как голосовал. Итог окончательный в момент срока.' },
         { h: 'Документы у владельца', p: 'Документы с подписями нескольких сторон по порядку — врача, потом клиники; хранятся у человека и показываются по полям. Использование — метки в сети: без повторов и не раньше интервала. Документ может быть передаваемым, как билет: сеть знает, у кого он сейчас, и продать его дважды нельзя.' },
       ] },
       { h: 'Сеть Accord', sub: 'Сеть, сделанная под деньги с полным резервом.', cards: [

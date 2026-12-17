@@ -187,6 +187,10 @@ Privacy here is privacy from the market, not from the law. A jurisdiction's netw
 
 Banks, the market and neighbours still see nothing. The state sees what a court has issued a warrant for, and nothing more.
 
+### Secret ballot
+
+The same anonymous list of passports gives the network a secret ballot. An organiser opens a vote with a question, options and a deadline. A person votes from a one-time key and attaches a passport tag: a proof that their passport is on the list and a tag that is the same for the same passport in this ballot only, bound to the chosen option. A second vote from the same passport repeats the tag and is rejected; the vote cannot be moved to another option; who voted how stays unknown to the network and to the organiser. At the deadline the network closes the ballot with a one-shot trigger and announces the result to everyone.
+
 ## 9. Fulfilment
 
 ### Facts and conditions
