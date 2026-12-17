@@ -14,6 +14,7 @@ import {
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
+import { payFromAccount, cashOut, type IssuerRef } from '../../aox-issuer/src/index.ts';
 import { Party, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
@@ -59,7 +60,7 @@ export class Agent {
   private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
 
   static paths(dir: string) {
-    return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), copies: join(dir, 'credential-copies.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures'), circle: join(dir, 'circle.json') };
+    return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), copies: join(dir, 'credential-copies.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures'), circle: join(dir, 'circle.json'), bank: join(dir, 'bank.json') };
   }
   /** Новый агент. Запасной секрет (следующий набор ключей) — отдельным файлом next-key.json: его СЛЕДУЕТ унести с машины. */
   static async init(dir: string): Promise<Agent> { createKeyFile(Agent.paths(dir).keys, { nextPath: Agent.paths(dir).next }); return Agent.open(dir); }
@@ -425,6 +426,20 @@ export class Agent {
   // ---------- доверие и свой список узлов ----------
 
   /** Доверенные аккредиторы человека: по их журналам агент сам проверяет паспорта узлов из своего списка. */
+  /** Счёт человека в банке-эмитенте (spec 12 §Счёт у эмитента, ADR 0102): с него платим в момент сделки, на него выводим. */
+  bankAccount(): IssuerRef | null { const p = Agent.paths(this.dir).bank; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as IssuerRef : null; }
+  /** Платить со счёта в банке: чего не хватает в кошельке для оплаты сделки, банк выпускает в момент блокировки. */
+  setBankAccount(bank: IssuerRef) {
+    writeFileSync(Agent.paths(this.dir).bank, JSON.stringify(bank, null, 2) + '\n', { mode: 0o600 });
+    if (this.party) payFromAccount(this.party, bank);
+  }
+  /** Вывести деньги из кошелька на счёт в банке. */
+  async cashOut(amount: number, currency: string): Promise<{ amount: number; currency: string }> {
+    const bank = this.bankAccount();
+    if (!bank) throw new Error('счёт в банке не задан');
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    return cashOut(this.party, bank, amount, currency);
+  }
   accreditors(): Record<Did, string> { const p = Agent.paths(this.dir).trust; return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as { accreditors: Record<Did, string> }).accreditors : {}; }
   addAccreditor(did: Did, url: string) { writeFileSync(Agent.paths(this.dir).trust, JSON.stringify({ accreditors: { ...this.accreditors(), [did]: url } }, null, 2) + '\n'); }
 
@@ -510,6 +525,8 @@ export class Agent {
     // сделки, принятые без связи с сетью, — ключи наших ролей и их условия: до снимка, чтобы чужой план не прошёл
     const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain, prepare: x => this.provided().bindAll(x) });
     this.party = p;
+    const bank = this.bankAccount();
+    if (bank) payFromAccount(p, bank);
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
       for (const fn of this.dealListeners.keys()) { try { fn(e); } catch { /* */ } }
