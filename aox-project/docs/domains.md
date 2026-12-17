@@ -24,7 +24,7 @@
 | Аренда байков и машин | `rental/v0` | залог в эскроу, акт выдачи и возврата, продление, штрафы после возврата | [ADR 0013](../decisions/0013-domain-rental.md), [ADR 0043](../decisions/0043-rental-extend-fines.md) |
 | Приём в клинике со страховой | `clinic/v0` | документ у владельца, страховщик вносит часть оплаты | [ADR 0015](../decisions/0015-domain-clinic.md) |
 | Билеты (пример — кинотеатр) | `tickets/v0` | передаваемые документы, вход по ближнему каналу | [ADR 0016](../decisions/0016-transferable-documents-tickets.md), [ADR 0027](../decisions/0027-entry-over-near-channel.md) |
-| Цифровые подписки и покупки | `media/v0` | регулярные платежи без встречи, доступ по документу | [ADR 0017](../decisions/0017-digital-subscriptions.md) |
+| Цифровые подписки и покупки | `media/v0` | регулярные платежи без встречи, доступ по документу, покупка по доверенности | [ADR 0017](../decisions/0017-digital-subscriptions.md) |
 | Доска объявлений | `board/v0` | человек — исполнитель, правила приёма, залог площадке | [ADR 0018](../decisions/0018-board-classifieds.md), [ADR 0021](../decisions/0021-bond-complaint-arbiter.md), [ADR 0054](../decisions/0054-admission-rules.md) |
 | Новости | `news/v0` | факты источников, лента у агента, отклики о чужих записях | [ADR 0020](../decisions/0020-news-facts-responses.md) |
 | Работы по договору | `works/v0` | этапы оплаты, гарантия, доп. смета, длинная работа переносом строки | [ADR 0036](../decisions/0036-domain-works.md), [ADR 0042](../decisions/0042-works-lease-followups.md), [ADR 0094](../decisions/0094-line-move.md) |
