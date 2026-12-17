@@ -8,13 +8,13 @@ import {
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
-  issuePower, presentPower, powerCovers, hashId, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
+  issuePower, presentPower, powerCovers, hashId, statusTag, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
-import { Party, ChainClient, documentHolding, documentRevokeBody, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -252,13 +252,43 @@ export class Agent {
   /** Представитель: ключ и адрес, на которые доверитель откроет средства (отдать доверителю вместе с согласием). */
   allowanceKey(ref: string): { key: Did; pay_to: ShieldedAddress } { return { key: this.dealKey(`allowance:${ref}`), pay_to: this.payTo() }; }
   /** Доверитель: открыть средства на имя представителя. Возвращает id сделки средств — отдать представителю. */
-  async openAllowance(rep: { key: Did; pay_to: ShieldedAddress }, o: { amount: number; currency: string }): Promise<string> {
+  /**
+   * power — доверенность, под которую открыты средства: отзовёт её любой подписавший — средства закроются сами
+   * (событие отзыва в сети), остаток вернётся.
+   */
+  async openAllowance(rep: { key: Did; pay_to: ShieldedAddress }, o: { amount: number; currency: string; power?: HeldDocument }): Promise<string> {
     if (!this.party) throw new Error('агент не подключён к сети AOX');
     const escrow = hashId({ allowance: crypto.randomUUID() } as unknown as Json);
     this.party.bind(`allowance:${escrow}`, escrow);
     const r = await this.party.lock(escrow, { plan: Agent.allowancePlan(), keys: { principal: this.party.dealKey(`allowance:${escrow}`).did, representative: rep.key }, currency: o.currency, lines: [{ cap: o.amount, to: rep.pay_to }] });
     if (!r.ok) throw new Error(`средства не открыты: ${r.error}`);
+    if (o.power) this.saveAllowances({ ...this.allowances(), [escrow]: { tag: statusTag(o.power.document), signers: o.power.document.sigs.map(s => s.by), power: o.power.document, closed: false } });
     return escrow;
+  }
+  private allowancesFile() { return join(this.dir, 'allowances.json'); }
+  /** Открытые нами средства, привязанные к доверенности: метка статуса доверенности и кто вправе её отозвать. */
+  private allowances(): Record<string, { tag: string; signers: Did[]; power: HeldDocument['document']; closed: boolean }> {
+    return existsSync(this.allowancesFile()) ? JSON.parse(readFileSync(this.allowancesFile(), 'utf8')) : {};
+  }
+  private saveAllowances(a: ReturnType<Agent['allowances']>) { writeFileSync(this.allowancesFile(), JSON.stringify(a), { mode: 0o600 }); }
+  /** Доверенность отозвана (отзыв — от одного из подписавших): закрыть средства под неё, один раз. */
+  private async closeOnRevoke(tag: string, by: Did) {
+    const all = this.allowances();
+    for (const [escrow, a] of Object.entries(all)) {
+      if (a.closed || a.tag !== tag || !a.signers.includes(by)) continue;
+      all[escrow] = { ...a, closed: true }; this.saveAllowances(all);
+      const r = await this.closeAllowance(escrow).catch(e => ({ ok: false, error: (e as Error).message }));
+      if (!r.ok && !/закрыт|решен/.test(r.error ?? '')) { const x = this.allowances(); x[escrow] = { ...a, closed: false }; this.saveAllowances(x); }
+    }
+  }
+  /** После запуска: доверенности, отозванные, пока агента не было на связи, — разовый запрос к сети. */
+  private async recoverRevoked() {
+    if (!this.party) return;
+    for (const [, a] of Object.entries(this.allowances())) {
+      if (a.closed) continue;
+      const r = await documentRevocation(this.party.client.url, a.power).catch(() => null);
+      if (r) await this.closeOnRevoke(a.tag, r.by);
+    }
   }
   /** Доверитель: закрыть средства — остаток возвращается сразу; уже сделанные траты остаются в своих сделках. */
   async closeAllowance(escrow: string) {
@@ -385,6 +415,9 @@ export class Agent {
     });
     // пропущенное — тем, кто переносит повтор
     for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(fn);
+    // средства по доверенности закрываются в момент отзыва доверенности — по событию сети; что отозвали, пока нас не было, — разовой проверкой
+    p.client.on(e => { if (e.kind === 'document' && e.state === 'revoked') void this.closeOnRevoke(e.tag as string, e.by as Did); });
+    await this.recoverRevoked();
     return p;
   }
   private dealListeners = new Map<DealListener, { replay: boolean }>();
