@@ -1,8 +1,9 @@
 // Режиссёр мира: боты-покупатели с разными нуждами и сценарии, которые иногда идут не по плану.
-// Магазины, курьеры и арбитры реагируют на события леджера и дел — сразу по подписке, с паузой,
+// Магазины, курьеры и арбитры реагируют на события сети AOX и дел — сразу по подписке, с паузой,
 // похожей на человеческую (паузы — темп сценария, а не проверка состояния по таймеру).
-import { openDispute, HttpChannel, type HashId, type EscrowUpdate, type EscrowPlan } from 'aox-core';
-import { quotePurchase, executePurchase } from '../../aox-agent/examples/commerce/buy.ts';
+import { openDispute, HttpChannel, proximityPair, type Did, type HashId, type Json } from 'aox-core';
+import type { DealEvent, PlanPublic } from '../../aox-chain/src/index.ts';
+import { quotePurchase, executePurchase, disputeDeposit } from '../../aox-agent/examples/commerce/buy.ts';
 import type { QueryTemplate } from '../../aox-agent/src/index.ts';
 import type { SimWorld, SimBuyer } from './world.ts';
 import { makeRand, type Rand } from './random.ts';
@@ -24,7 +25,10 @@ export interface DirectorOptions {
   log?: (s: string) => void;
 }
 
-interface Plan { story: Story; buyer: SimBuyer; title: string }
+/** Сценарий сделки и её суммы (в сети они скрыты — режиссёр помнит их по котировкам). */
+interface Plan { story: Story; buyer: SimBuyer; title: string; goods: number; delivery: number }
+/** Факт сделки из события сети. */
+const factOf = (e: DealEvent) => e.kind === 'fact' ? e.change.fact as { event: string; role: string; data: Record<string, Json> } | null : null;
 interface Need { label: string; schema: 'goods' | 'food'; query: (r: Rand) => QueryTemplate['filters']; quantity: (r: Rand) => number; big?: boolean }
 
 const q = (path: string, op: 'eq' | 'range', v: unknown) => (op === 'eq' ? { path, op, value: v } : { path, op, ...(v as object) }) as never;
@@ -67,22 +71,24 @@ export class Director {
 
   // ---------- магазины: собрать и передать, согласиться на мировую ----------
   private wireShops() {
-    for (const s of this.w.shops) this.stops.push(s.node.onEscrow(u => {
-      const c = u.change, p = this.plan(u.escrow.id);
-      if (c.kind === 'opened') void this.pause(2, 6).then(() => s.node.fact(u.escrow.id, 'handed_over').catch(() => {}));
-      if (c.kind === 'fact' && c.fact.event === 'settlement' && c.fact.role === 'buyer' && p)
-        void this.pause(2, 5).then(() => s.node.fact(u.escrow.id, 'settlement', c.fact.data, 'seller').catch(() => {}));
+    for (const s of this.w.shops) this.stops.push(s.node.onEscrow(e => {
+      const f = factOf(e), p = this.plan(e.escrow as HashId);
+      if (e.kind === 'opened' && p) void this.pause(2, 6).then(() => s.node.fact(e.escrow as HashId, 'handed_over').catch(() => {}));
+      if (f?.event === 'settlement' && f.role === 'buyer' && p)
+        void this.pause(2, 5).then(() => s.node.fact(e.escrow as HashId, 'settlement', f.data).catch(() => {}));
     }));
   }
 
   // ---------- курьеры: забрать и довезти (или потерять) ----------
   private wireCarriers() {
-    for (const c of this.w.carriers) this.stops.push(c.node.onEscrow(u => {
-      const ch = u.change, p = this.plan(u.escrow.id);
-      if (ch.kind === 'fact' && ch.fact.event === 'handed_over' && p?.story !== 'lost')
-        void this.pause(4, 10).then(() => c.node.fact(u.escrow.id, 'delivered').catch(() => {}));
-      if (ch.kind === 'fact' && ch.fact.event === 'settlement' && ch.fact.role === 'buyer' && p)
-        void this.pause(2, 5).then(() => c.node.fact(u.escrow.id, 'settlement', ch.fact.data, 'carrier').catch(() => {}));
+    for (const c of this.w.carriers) this.stops.push(c.node.onEscrow(e => {
+      const f = factOf(e), p = this.plan(e.escrow as HashId);
+      // у двери курьер вызывает телефон покупателя по ближнему каналу, покупатель подтверждает встречу (ADR 0026):
+      // «доставлено» с его подписью — по нему выплата и по сроку, если покупатель промолчит
+      if (f?.event === 'handed_over' && p && p.story !== 'lost')
+        void this.pause(4, 10).then(() => this.deliver(c.node, e.escrow as HashId, p)).catch(e2 => this.log(`доставка: ${(e2 as Error).message}`));
+      if (f?.event === 'settlement' && f.role === 'buyer' && p)
+        void this.pause(2, 5).then(() => c.node.fact(e.escrow as HashId, 'settlement', f.data).catch(() => {}));
     }));
   }
 
@@ -91,55 +97,59 @@ export class Director {
     for (const { a } of this.w.arbiters) this.stops.push(a.onCase(c => {
       if (c.status !== 'open' || !c.opened_by) return;
       const id = c.agreement as HashId, p = this.plan(id);
-      const plan = (a.node.deals().deal(id)?.agreement.offer.terms as { payment?: EscrowPlan } | null)?.payment;
+      const plan = ((a.node.deals().deal(id)?.agreement.offer.terms as { payment?: { plan?: PlanPublic } } | null)?.payment?.plan);
       if (!p || !plan) return;
-      const cap = (role: string) => plan.payouts.find(x => x.to === role && x.from_deposit === undefined)?.cap ?? 0;
       const insured = plan.payouts.some(x => x.from_deposit === 'insurer');
       void this.pause(5, 10).then(() => p.story === 'lost'
-        ? a.rule(id, { amounts: { seller: 0, carrier: 0, ...(insured ? { indemnity: cap('seller') } : {}) }, forfeit: ['carrier'], reason: 'Parcel lost in transit: buyer refunded, carrier at fault' + (insured ? ', seller compensated by the insurer' : '') })
-        : a.rule(id, { amounts: { seller: 0, carrier: cap('carrier') }, forfeit: ['seller'], reason: 'Wrong item delivered: buyer refunded for the goods, delivery paid' })).catch(e => this.log(`арбитр: ${(e as Error).message}`));
+        ? a.rule(id, { amounts: { seller: 0, carrier: 0, ...(insured ? { indemnity: p.goods } : {}) }, forfeit: ['carrier'], reason: 'Parcel lost in transit: buyer refunded, carrier at fault' + (insured ? ', seller compensated by the insurer' : '') })
+        : a.rule(id, { amounts: { seller: 0, carrier: p.delivery }, forfeit: ['seller'], reason: 'Wrong item delivered: buyer refunded for the goods, delivery paid' })).catch(e => this.log(`арбитр: ${(e as Error).message}`));
     }));
   }
 
   // ---------- покупатели: реакция на доставку и закрытие ----------
   private wireBuyers() {
-    for (const b of this.w.buyers) this.stops.push(b.onEscrow((u: EscrowUpdate) => {
-      const ch = u.change, id = u.escrow.id, p = this.plan(id);
+    for (const b of this.w.buyers) this.stops.push(b.onDeals((e: DealEvent) => {
+      const id = e.escrow as HashId, p = this.plan(id), f = factOf(e);
       if (!p || p.buyer !== b) return;
-      const a = b.agent.deals.agreement(id);
-      if (ch.kind === 'fact' && ch.fact.event === 'delivered') {
+      if (f?.event === 'delivered') {
         if (p.story === 'happy') void this.pause(3, 8).then(() => b.agent.deals.fact(id, 'received').catch(() => {}));
-        if (p.story === 'wrong_item') void this.pause(3, 6).then(() => this.dispute(b, id, 'Received the wrong item'));
-        if (p.story === 'settlement') void this.pause(3, 6).then(() => {
-          const plan = (a?.offer.terms as unknown as { payment: EscrowPlan }).payment;
-          const cap = (r: string) => plan.payouts.find(x => x.to === r && x.from_deposit === undefined)?.cap ?? 0;
-          // повреждена упаковка: магазину 70%, доставке полностью
-          return b.agent.deals.fact(id, 'settlement', { seller: Math.round(cap('seller') * 0.7), carrier: cap('carrier') }).catch(() => {});
-        });
+        if (p.story === 'wrong_item') void this.pause(3, 6).then(() => this.dispute(b, id, p, 'Received the wrong item'));
+        // повреждена упаковка: магазину 70%, доставке полностью
+        if (p.story === 'settlement') void this.pause(3, 6).then(() => this.settle(b, id, Math.round(p.goods * 0.7), p.delivery));
       }
-      if (ch.kind === 'fact' && ch.fact.event === 'handed_over' && p.story === 'lost')
-        void this.pause(10, 15).then(() => this.dispute(b, id, 'Parcel never arrived'));
-      if (ch.kind === 'closed') {
-        const o = { id, story: p.story, state: ch.state, title: p.title };
+      if (f?.event === 'handed_over' && p.story === 'lost')
+        void this.pause(10, 15).then(() => this.dispute(b, id, p, 'Parcel never arrived'));
+      if (e.kind === 'closed' && !this.outcomes.some(o => o.id === id)) {
+        const refunded = (e.change.closure as { refunded?: boolean } | null)?.refunded === true;
+        const o = { id, story: p.story, state: refunded ? 'refunded' : 'settled', title: p.title };
         this.outcomes.push(o);
         for (const fn of this.closedListeners) fn(o);
-        this.log(`закрыто [${p.story}] ${p.title}: ${ch.state}`);
+        this.log(`закрыто [${p.story}] ${p.title}: ${o.state}`);
         void this.pause(2, 6).then(() => this.review(b, id, p));
       }
     }));
   }
 
-  private async dispute(b: SimBuyer, id: HashId, reason: string) {
+  private async deliver(node: SimWorld['carriers'][number]['node'], id: HashId, p: Plan) {
+    const [door, phone] = proximityPair();
+    const [cosign] = await Promise.all([node.meet(id, door, { with: 'buyer' }), p.buyer.agent.answerMeeting(phone, r => r.escrow === id)]);
+    await node.fact(id, 'delivered', { cosign: cosign as unknown as Json });
+  }
+
+  /** Мировая: суммы магазину и доставке скрыты в сети — открыты всем троим сторонам. */
+  private settle(b: SimBuyer, id: HashId, seller: number, carrier: number) {
+    const roles = b.agent.deals.agreement(id)!.offer.roles;
+    const all = [roles.buyer, roles.seller, roles.carrier].filter((x): x is Did => !!x);
+    return b.agent.deals.fact(id, 'settlement', {}, undefined, { seller: { value: seller, to: all }, carrier: { value: carrier, to: all } }).catch(() => {});
+  }
+
+  private async dispute(b: SimBuyer, id: HashId, p: Plan, reason: string) {
     const a = b.agent.deals.agreement(id);
     const arb = a?.offer.roles.arbiter, url = (a?.offer.terms as { arbiter_url?: string }).arbiter_url;
     await b.agent.deals.fact(id, 'disputed', { reason }).catch(() => {});
-    if (!arb || !url) {   // без арбитра — мировая: магазину ничего, доставке полностью
-      const plan = (a!.offer.terms as unknown as { payment: EscrowPlan }).payment;
-      await b.agent.deals.fact(id, 'settlement', { seller: 0, carrier: plan.payouts.find(x => x.to === 'carrier')?.cap ?? 0 }).catch(() => {});
-      return;
-    }
-    const fee = ((a!.offer.quotes.find(x => x.issuer === arb)?.terms as { fee?: { amount: number } } | undefined)?.fee?.amount) ?? 0;
-    if (fee) await b.agent.deals.deposit(id, fee).catch(() => {});
+    // без арбитра — мировая: магазину ничего, доставке полностью
+    if (!arb || !url) return this.settle(b, id, 0, p.delivery);
+    await disputeDeposit(b.agent, id).catch(() => {});
     await openDispute(new HttpChannel(url), b.agent.keys, arb, id, reason).catch(e => this.log(`спор: ${(e as Error).message}`));
   }
 
@@ -170,7 +180,7 @@ export class Director {
     let need = this.r.pick(NEEDS);
     if (story === 'lost') need = this.r.pick(NEEDS.filter(n => n.big));
     // мало денег — «зарплата»
-    if (this.w.balance(b.agent.did) < 10_000_00) this.w.ledger.mint(b.agent.did, 50_000_00, this.w.spec.currency);   // < 10 000 ฿ — ещё 50 000 ฿
+    if (this.w.balance(b.agent.did) < 10_000_00) await this.w.topUp(b.agent.did, 50_000_00).catch(() => {});   // < 10 000 ฿ — ещё 50 000 ฿
     try {
       // как человек: смотрит выдачу и берёт что понравилось (не обязательно самое дешёвое)
       const { hits } = await b.agent.searchEverywhere({ schema: need.schema, type: 'commerce.listing', filters: need.query(this.r), group: 'variant' });
@@ -181,10 +191,10 @@ export class Director {
           // на развес — граммы: от 300 г до 2 кг
           const byWeight = (hit.record.body as { sale_unit?: string }).sale_unit === 'weight';
           const pq = await quotePurchase(b.agent, { hit, variant: this.r.pick(hit.variants), quantity: byWeight ? this.r.int(3, 20) * 100 : quantity, zone: b.spec.zone, schema: need.schema, arbiters: b.arbiters });
-          const r = await executePurchase(b.agent, pq, { address: b.spec.address, zone: b.spec.zone, ledger: { did: this.w.ledger.did, url: this.w.ledgerUrl }, policy: this.w.policy });
+          const r = await executePurchase(b.agent, pq, { address: b.spec.address, zone: b.spec.zone, chain: this.w.chain, policy: this.w.policy });
           if (!r.ok) continue;
           const id = r.agreementId as HashId;
-          this.plans.set(id, { story, buyer: b, title: pq.summary.title });
+          this.plans.set(id, { story, buyer: b, title: pq.summary.title, goods: pq.summary.goods_max.amount, delivery: pq.carrier?.price.amount ?? 0 });
           this.log(`${b.spec.name} купил(а) ${pq.summary.title} [${story}]`);
           return id;
         } catch { /* нет доставки, кончился товар — смотрим следующий */ }

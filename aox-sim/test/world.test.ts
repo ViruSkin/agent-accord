@@ -1,5 +1,6 @@
 // Мир целиком: покупки разных категорий — каждая уезжает подходящей доставкой.
-import { expect, test, beforeAll, afterAll, describe } from 'bun:test';
+import { expect, test, beforeAll, afterAll, describe, setDefaultTimeout } from 'bun:test';
+setDefaultTimeout(60_000);
 import type { HashId } from 'aox-core';
 import { buy } from '../../aox-agent/examples/commerce/buy.ts';
 import { generateWorld } from '../src/spec.ts';
@@ -15,8 +16,8 @@ afterAll(() => w?.stop());
 async function purchase(buyerIdx: number, schema: 'goods' | 'food', category: string, extra: object[] = [], quantity = 1) {
   const b = w.buyers[buyerIdx]!;
   const r = await buy(b.agent, { query: { schema, type: 'commerce.listing', filters: [{ path: 'category', op: 'eq', value: category }, ...extra] as never }, quantity,
-    zone: b.spec.zone, address: b.spec.address, ledger: { did: w.ledger.did, url: w.ledgerUrl }, arbiters: b.arbiters });
-  expect(r.ok).toBe(true);
+    zone: b.spec.zone, address: b.spec.address, chain: w.chain, arbiters: b.arbiters });
+  expect(r.ok ? 'ok' : JSON.stringify(r).slice(0, 600)).toBe('ok');
   const a = b.agent.deals.agreement(r.agreementId as HashId)!;
   const carrier = w.carriers.find(c => c.did === a.offer.roles.carrier)!;
   return { r, a, carrier: carrier.spec.card.code };

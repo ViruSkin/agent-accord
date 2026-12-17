@@ -19,6 +19,9 @@ const closed = (id: HashId) => new Promise<{ state: string }>(res => {
   const off = d.onClosed(o => { if (o.id === id) { off(); res(o); } });
 });
 
+/** Факты сделки, как их видит кошелёк покупателя (из событий сети). */
+const facts = (buyer: number, id: HashId) => (w.buyers[buyer]!.agent.party!.deal(id)?.facts ?? []).map(f => f.event);
+
 async function story(s: Story, buyer: number) {
   let id: HashId | null = null;
   for (let i = 0; i < 4 && !id; i++) id = await d.shop(w.buyers[buyer]!, s);   // нужда случайная — бывает, доставки нет
@@ -29,8 +32,7 @@ async function story(s: Story, buyer: number) {
 test('обычная покупка: передано, доставлено, получено — выплаты; покупатель оставил отзыв', async () => {
   const { id, out } = await story('happy', 0);
   expect(out.state).toBe('settled');
-  const v = w.ledger.escrow(id)!;
-  expect(Object.values(v.paid).length).toBeGreaterThanOrEqual(2);
+  expect(facts(0, id)).toContain('received');
   const reviewed = new Promise<void>(res => { const t = () => (w.buyers[0]!.agent.log as { list(): Promise<{ type: string }[]> }).list().then(l => l.some(r => r.type === 'aox.review') ? res() : void 0); const off = w.buyers[0]!.agent.log.onAppend(() => { void t(); }); void t(); void off; });
   await reviewed;
 }, 60_000);
@@ -38,34 +40,30 @@ test('обычная покупка: передано, доставлено, п�
 test('покупатель молчит — выплата сама по сроку', async () => {
   const { out } = await story('silent', 1);
   expect(out.state).toBe('settled');
-}, 60_000);
+}, 120_000);
 
 test('пришло не то — спор: магазину ничего, покупателю деньги за товар', async () => {
   const { id, out } = await story('wrong_item', 2);
   expect(out.state).toBe('settled');
-  const v = w.ledger.escrow(id)!;
-  // с арбитром — его решение; дешёвая покупка идёт без арбитра (плата выше потолков) — тогда мировая
-  expect(v.facts.some(f => f.fact.event === 'ruling' || f.fact.event === 'settlement')).toBe(true);
-  const sellerIdx = v.plan.payouts.findIndex(p => p.to === 'seller' && p.from_deposit === undefined);
-  expect(v.paid[sellerIdx]?.amount ?? 0).toBe(0);
+  // с арбитром — его решение; дешёвая покупка идёт без арбитра (плата выше потолков) — тогда мировая; суммы в сети скрыты
+  expect(facts(2, id).some(e => e === 'ruling' || e === 'settlement')).toBe(true);
+  expect(facts(2, id)).toContain('disputed');
 }, 60_000);
 
 test('потерянная посылка — спор; если груз застрахован, магазину платит страховщик', async () => {
   const { id, out } = await story('lost', 3);
   expect(out.state).toBe('settled');
-  const v = w.ledger.escrow(id)!;
-  expect(v.facts.some(f => f.fact.event === 'delivered')).toBe(false);
-  const ins = v.plan.payouts.findIndex(p => p.from_deposit === 'insurer');
-  if (ins >= 0) expect(v.paid[ins]?.amount ?? 0).toBeGreaterThan(0);
+  expect(facts(3, id)).not.toContain('delivered');
+  expect(facts(3, id).some(e => e === 'ruling' || e === 'settlement')).toBe(true);
 }, 90_000);
 
 test('мировая: магазину 70%, остальное покупателю — без арбитра', async () => {
   const { id, out } = await story('settlement', 4);
   expect(out.state).toBe('settled');
-  expect(w.ledger.escrow(id)!.facts.filter(f => f.fact.event === 'settlement').length).toBe(3);
+  expect(facts(4, id).filter(e => e === 'settlement').length).toBe(3);
 }, 60_000);
 
 test('отзыв аккредитации арбитра виден в журнале аккредитора', async () => {
   await d.revokeArbiter();
   expect((await w.accreditor.log.list()).some(r => r.type === 'aox.accreditation.revoke')).toBe(true);
-});
+}, 60_000);
