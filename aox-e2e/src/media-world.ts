@@ -14,7 +14,8 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 export interface MediaWorld extends World {
   day_ms: number; mediaIndexer: { ix: Indexer; url: string };
   svc: Record<'video' | 'music' | 'channel', { s: MediaService; org: Org; ref: { did: Did; url: string } }>;
-  person(name: string, funds: number): Promise<Agent>;
+  /** passport — человек с паспортом (нужен, чтобы подписать доверенность). */
+  person(name: string, funds: number, o?: { passport?: boolean }): Promise<Agent>;
 }
 
 export async function startMediaWorld(o: { dir: string; day_ms?: number; tune?: (k: string, f: MediaFile) => void }): Promise<MediaWorld> {
@@ -30,7 +31,7 @@ export async function startMediaWorld(o: { dir: string; day_ms?: number; tune?: 
     const data = JSON.parse(readFileSync(join(REPO('aox-node'), `examples/media/${k}.json`), 'utf8')) as MediaFile;
     o.tune?.(k, data);
     let s!: MediaService;
-    const org = await w.org(`media-${k}`, data.organization_claims, n => { s = new MediaService(n, data, { chains: [w.chain.did], day_ms }); return { behavior: s.behavior(), extra: s.handlers() }; });
+    const org = await w.org(`media-${k}`, data.organization_claims, n => { s = new MediaService(n, data, { chains: [w.chain.did], day_ms, ...(k === 'video' ? {} : { trust: w.trustView }) }); return { behavior: s.behavior(), extra: s.handlers() }; });
     const bound = await org.node.bindPassport();
     if (!bound.ok) throw new Error(`паспорт сервиса не привязан: ${bound.error}`);
     await org.node.fetchSchemas(ix.did, url(is));
@@ -40,8 +41,14 @@ export async function startMediaWorld(o: { dir: string; day_ms?: number; tune?: 
   }
   const stop = w.stop;
   return Object.assign(w, { day_ms, mediaIndexer: { ix, url: url(is) }, svc,
-    async person(name: string, funds: number) {
+    async person(name: string, funds: number, po: { passport?: boolean } = {}) {
       const a = await Agent.init(join(o.dir, `person-${name}`));
+      if (po.passport) {
+        await a.applyCredential(w.verifier.did, w.verifierUrl, { name, birth_date: '1950-03-08' });
+        const decision = a.awaitCredential();
+        await w.approveLast();
+        await decision;
+      }
       await a.addIndexer(ix.did, url(is));
       await a.connectChain(w.chain);
       if (funds) { await w.mint(a.payTo(), funds); await a.party!.wallet.waitBalance(CUR, funds); }
