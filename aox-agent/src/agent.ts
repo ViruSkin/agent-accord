@@ -385,6 +385,43 @@ export class Agent {
     return this.party.spend({ escrow, line: idx }, { escrow: deal, plan: p.plan, keys: p.keys }, lines);
   }
 
+  // ---------- тайное голосование (ADR 0100) ----------
+
+  /** Внести свой паспорт в анонимный список сети: без этого голосовать нельзя. Повтор безвреден. */
+  async enrollPassport(): Promise<void> {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    if (this.party.wallet.anonymous) return;
+    const c = this.credentialState();
+    if (!c?.credential) throw new Error('паспорта нет');
+    const r = await this.party.wallet.enroll({ credential: c.credential, disclosures: c.disclosures ?? [] });
+    if (!r.ok) throw new Error(`паспорт не внесён в список сети: ${r.error}`);
+  }
+  /** Открыть голосование: вопрос, варианты, срок. Возвращает id — его рассылают голосующим. */
+  async openBallot(o: { title: string; options: string[]; closeAt: number }): Promise<string> {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const ballot = hashId({ ballot: crypto.randomUUID() } as unknown as Json);
+    const r = await this.party.client.send('vote.open', { ballot, title: o.title, options: o.options, close_at: o.closeAt });
+    if (!r.ok) throw new Error(`голосование не открыто: ${r.error}`);
+    return ballot;
+  }
+  /** Проголосовать: голос от одноразового ключа с меткой паспорта — кто голосовал, не видно; второй раз нельзя. */
+  async vote(ballot: string, choice: number) {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    await this.enrollPassport();
+    return this.party.vote(ballot, choice);
+  }
+  /** Голосование: вопрос, варианты, голоса, закрыто ли (разовый запрос). */
+  async ballot(ballot: string): Promise<{ title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; voted: number } | null> {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const u = new URL('/ballot', this.party.client.url); u.searchParams.set('id', ballot);
+    return (await fetch(u)).json() as never;
+  }
+  /** Итог голосования — в момент срока, событием сети. */
+  onBallotClosed(fn: (e: { ballot: string; title: string; options: string[]; tally: number[] }) => void): () => void {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    return this.party.client.on(e => { if (e.kind === 'ballot') fn(e as never); }) as unknown as () => void;
+  }
+
   // ---------- доверие и свой список узлов ----------
 
   /** Доверенные аккредиторы человека: по их журналам агент сам проверяет паспорта узлов из своего списка. */
