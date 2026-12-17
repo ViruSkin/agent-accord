@@ -35,7 +35,8 @@ export function boardTools(o: { chain: ChainRef }) {
       input: z.object({ title: z.string(), text: z.string().optional(), price: z.number().int().positive().describe('в минимальных единицах'), currency: z.string().optional(), object: z.string().optional(),
         deals: z.array(z.enum(['safe', 'direct'])).optional().describe('safe — оплата в эскроу до встречи; direct — расчёт сами'),
         floor: z.number().int().positive().optional().describe('торг: ниже этой цены ИИ продавца не соглашается (покупатели её не видят); без floor — без торга'),
-        rounds: z.number().int().min(0).optional().describe('сколько встречных цен назвать одному покупателю, потом цена последняя (по умолчанию 3)'), near_me: z.boolean().optional().describe('указать зону человека как место встречи'), board: z.string().optional() }),
+        rounds: z.number().int().min(0).optional().describe('сколько встречных цен назвать одному покупателю, потом цена последняя (по умолчанию 3)'), near_me: z.boolean().optional().describe('указать зону человека как место встречи'), board: z.string().optional(),
+        for_principal: z.string().optional().describe('продать вещь доверителя по доверенности человека (aox_powers): деньги придут доверителю') }),
       async run(x) {
         const board = boardOf(x.board);
         if (!gw.url) throw new Error('у шлюза нет адреса для других участников');
@@ -45,8 +46,11 @@ export function boardTools(o: { chain: ChainRef }) {
           ...(x.object ? { object: String(x.object) } : {}), ...(zone ? { zone } : {}), deals: (x.deals as DealMode[] | undefined) ?? ['safe'] };
         const hg = x.floor ? { floor: Number(x.floor), ...(x.rounds !== undefined ? { rounds: Number(x.rounds) } : {}) } : undefined;
         if (hg && hg.floor > l.price.amount) throw new Error('порог торга выше цены объявления');
-        return askHuman(gw, `Объявление «${l.title}» за ${money(l.price)}${hg ? `, торг до ${money({ ...l.price, amount: hg.floor })}` : ''}; залог площадке ${money(terms.deposit)} (вернётся сам)`, { listing: l, haggle: hg ?? null, deposit: terms.deposit, rules: terms.rules } as unknown as Json, async () => {
-          const r = await postListing(a, board, l, { chain: o.chain, publicUrl: gw.url!, maxDeposit: terms.deposit.amount, ...(hg ? { haggle: hg } : {}) });
+        const forP = x.for_principal ? String(x.for_principal) as Did : null;
+        const payTo = forP ? a.principalPayTo(forP) : null;
+        if (forP && (!payTo || !a.powerFor(forP, 'board/v0', 'seller'))) throw new Error('нет действующей доверенности на продажу от этого доверителя или его адреса для выплат');
+        return askHuman(gw, `Объявление «${l.title}» за ${money(l.price)}${forP ? ` — за доверителя ${forP.slice(0, 24)}…, деньги ему` : ''}${hg ? `, торг до ${money({ ...l.price, amount: hg.floor })}` : ''}; залог площадке ${money(terms.deposit)} (вернётся сам)`, { listing: l, haggle: hg ?? null, deposit: terms.deposit, rules: terms.rules } as unknown as Json, async () => {
+          const r = await postListing(a, board, l, { chain: o.chain, publicUrl: gw.url!, maxDeposit: terms.deposit.amount, ...(hg ? { haggle: hg } : {}), ...(forP ? { for: { principal: forP, pay_to: payTo! } } : {}) });
           return { code: r.code, accepted: r.accepted, refused: r.errors, deposit: r.deposit } as unknown as Json;
         });
       },

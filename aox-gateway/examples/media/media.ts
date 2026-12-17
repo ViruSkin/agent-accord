@@ -4,7 +4,7 @@
 // подорожало — событие media.renewal_problem: спроси человека.
 import { z } from 'zod';
 import type { Json, Did } from 'aox-core';
-import { subscribe, purchase, cancelSubscription, play, readPosts, resumeSubscriptions, onRenewalProblem, fieldsOf, type ChainRef, type Service } from '../../../aox-agent/examples/media/media.ts';
+import { subscribe, purchase, purchaseFor, cancelSubscription, play, readPosts, resumeSubscriptions, onRenewalProblem, fieldsOf, type ChainRef, type Service } from '../../../aox-agent/examples/media/media.ts';
 import { ACCESS_TYPE } from '../../../aox-agent/examples/media/profile.ts';
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
@@ -45,13 +45,21 @@ export function mediaTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'media_buy', title: 'Купить или взять напрокат',
-      description: 'По находке media.item: купить навсегда или напрокат (rental_hours в записи).',
-      input: z.object({ hit: z.string() }),
+      description: 'По находке media.item: купить навсегда или напрокат (rental_hours в записи). for_principal — купить за доверителя по доверенности человека (aox_powers): доступ получит доверитель; from_allowance — заплатить из его средств, а не деньгами человека.',
+      input: z.object({ hit: z.string(), for_principal: z.string().optional(), from_allowance: z.string().optional() }),
       async run(x) {
         const h = book.get(String(x.hit)), rec = h.record.body as { code: string; title: string; price?: { amount: number; currency: string }; rental_hours?: number | null };
         if (!rec.price) throw new Error('эту вещь не продают отдельно — она по подписке');
         const svc = svcOf(String(x.hit));
-        return askHuman(gw, `${rec.rental_hours ? `Напрокат на ${rec.rental_hours} ч` : 'Купить навсегда'}: «${rec.title}» — ${price(rec.price)}`, { item: rec.code, title: rec.title, price: rec.price, rental_hours: rec.rental_hours ?? null } as unknown as Json, async () => {
+        const forP = x.for_principal ? String(x.for_principal) as Did : null;
+        if (x.from_allowance && !forP) throw new Error('из средств доверителя — только покупка за него (for_principal)');
+        if (forP && !gw.agent.powerFor(forP, 'media/v0', 'buyer')) throw new Error('нет действующей доверенности от этого доверителя на покупки здесь');
+        const who = forP ? ` — за доверителя ${forP.slice(0, 24)}…${x.from_allowance ? ', из его средств' : ''}` : '';
+        return askHuman(gw, `${rec.rental_hours ? `Напрокат на ${rec.rental_hours} ч` : 'Купить навсегда'}: «${rec.title}» — ${price(rec.price)}${who}`, { item: rec.code, title: rec.title, price: rec.price, rental_hours: rec.rental_hours ?? null, for_principal: forP, from_allowance: (x.from_allowance as string | undefined) ?? null } as unknown as Json, async () => {
+          if (forP) {
+            const r = await purchaseFor(gw.agent, svc, { item: rec.code }, { chain: o.chain, principal: forP, holder: gw.agent.takeHolderFor(forP), ...(x.from_allowance ? { allowance: String(x.from_allowance) } : {}) });
+            return { agreement: r.id, price: r.price, note: 'доступ выдан доверителю: он заберёт его у сервиса' } as unknown as Json;
+          }
           const r = await purchase(gw.agent, svc, { item: rec.code }, { chain: o.chain });
           return { agreement: r.id, until: fieldsOf(r.access).until } as unknown as Json;
         }, { payee: { id: svc.did, name: String((h.claims as Record<string, unknown> | undefined)?.legal_name ?? svc.did) }, amount: rec.price, items: [{ id: rec.code, title: rec.title, quantity: 1 }] });

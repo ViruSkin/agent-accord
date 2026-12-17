@@ -186,9 +186,94 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       input: z.object({ after: z.number().int().min(0).optional().describe('номер последнего полученного события; 0 — с начала') }),
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
+    ...powerTools(gw),
     ...ap2Tools(gw),
     ...(spheres ? sphereTools(spheres) : []),
   ];
+}
+
+/**
+ * Доверенности и средства по доверенности (spec 04 §Сделка по доверенности, spec 12 §Трата по доверенности): выдать,
+ * принять, отозвать; открыть средства, принять, закрыть. Всё, что говорит от имени человека или двигает деньги, —
+ * с его подтверждением. Сделки за доверителя — инструменты сфер (параметр for_principal).
+ */
+function powerTools(gw: Gateway): Tool[] {
+  const a = gw.agent;
+  const day = 86_400_000;
+  return [{
+    name: 'aox_powers', title: 'Доверенности и средства',
+    description: 'Доверенности, которые держит человек (он — представитель: от кого, на какие сферы и роли, до какого числа, остались ли ключи для покупок), которые он выдал, и средства по доверенности: открытые ему (сколько осталось) и открытые им.',
+    input: z.object({}),
+    async run() {
+      return { held: a.powersHeld(), granted: a.powersGranted().map(h => ({ id: h.document.id, representative: h.document.holder, expires_at: h.document.expires_at })),
+        allowances_held: a.allowancesHeld(), allowances_opened: a.allowancesOpened() } as unknown as Json;
+    },
+  }, {
+    name: 'aox_power_grant', title: 'Выдать доверенность',
+    description: 'Доверенность от имени человека представителю (did): сферы (profiles, имена без версии, "*" — любые), роли (например buyer, seller), срок в днях. Подписывает человек со своим паспортом. Результат — набор (доверенность, адрес для выплат, ключи для покупок): передай его представителю, у него — aox_power_accept.',
+    input: z.object({ representative: z.string(), profiles: z.array(z.string()).min(1), roles: z.array(z.string()).min(1), days: z.number().int().positive().max(366) }),
+    async run(x) {
+      const rep = String(x.representative) as Did, scope = { profiles: (x.profiles as string[]), roles: (x.roles as string[]) };
+      return askHuman(gw, `Доверенность для ${rep.slice(0, 24)}… на ${scope.profiles.join(', ')} в ролях ${scope.roles.join(', ')}, ${Number(x.days)} дн.`, { representative: rep, ...scope, days: Number(x.days) } as unknown as Json,
+        async () => ({ kit: a.grantPowerKit(rep, scope, { ttlMs: Number(x.days) * day }) }) as unknown as Json);
+    },
+  }, {
+    name: 'aox_power_accept', title: 'Принять доверенность',
+    description: 'Принять набор доверенности, который прислал доверитель (результат его aox_power_grant). Принимается только выданная этому человеку.',
+    input: z.object({ kit: z.record(z.string(), z.any()) }),
+    async run(x) {
+      if (!a.acceptPower(x.kit as never)) throw new Error('это не доверенность на этого человека');
+      return { held: a.powersHeld() } as unknown as Json;
+    },
+  }, {
+    name: 'aox_power_revoke', title: 'Отозвать доверенность',
+    description: 'Отозвать выданную человеком доверенность (id из aox_powers): операция сети, стороны узнают в момент проверки; средства под неё закроются сами. Подтверждает человек.',
+    input: z.object({ id: z.string() }),
+    async run(x) {
+      const id = String(x.id);
+      if (!a.powersGranted().some(h => h.document.id === id)) throw new Error('такой доверенности человек не выдавал');
+      return askHuman(gw, `Отозвать доверенность ${id.slice(0, 16)}…`, { id } as unknown as Json, async () => {
+        const r = await a.revokePower(id);
+        if (!r.ok) throw new Error(r.error ?? 'сеть не приняла отзыв');
+        return { revoked: id } as unknown as Json;
+      });
+    },
+  }, {
+    name: 'aox_allowance_key', title: 'Ключ для средств по доверенности',
+    description: 'Представитель: ключ и адрес, на которые доверитель откроет средства (ref — любое имя, например имя доверителя). Передай доверителю.',
+    input: z.object({ ref: z.string() }),
+    async run(x) { return a.allowanceKey(String(x.ref)) as unknown as Json; },
+  }, {
+    name: 'aox_allowance_open', title: 'Открыть средства по доверенности',
+    description: 'Доверитель: положить сумму в сеть на имя представителя (key и pay_to — из его aox_allowance_key). Он тратит её только на сделки за человека, не в свой кошелёк; возвраты и остаток — человеку. power — id выданной доверенности: её отзыв закроет средства сам. Подтверждает человек.',
+    input: z.object({ key: z.string(), pay_to: z.record(z.string(), z.any()), amount: z.number().int().positive(), currency: z.string(), power: z.string().optional() }),
+    async run(x) {
+      const power = x.power ? a.powersGranted().find(h => h.document.id === x.power) : undefined;
+      if (x.power && !power) throw new Error('такой доверенности человек не выдавал');
+      return askHuman(gw, `Средства по доверенности: ${Number(x.amount) / 100} ${String(x.currency)} на имя представителя`, { amount: Number(x.amount), currency: String(x.currency), power: power?.document.id ?? null } as unknown as Json, async () => {
+        const escrow = await a.openAllowance({ key: String(x.key) as Did, pay_to: x.pay_to as never }, { amount: Number(x.amount), currency: String(x.currency), ...(power ? { power } : {}) });
+        return { allowance: escrow, note: 'передай id представителю: у него aox_allowance_accept' } as unknown as Json;
+      });
+    },
+  }, {
+    name: 'aox_allowance_accept', title: 'Принять средства по доверенности',
+    description: 'Представитель: принять средства (id от доверителя, ref — тот же, что в aox_allowance_key, principal — did доверителя).',
+    input: z.object({ allowance: z.string(), ref: z.string(), principal: z.string().optional() }),
+    async run(x) { a.acceptAllowance(String(x.allowance), String(x.ref), x.principal as Did | undefined); return { allowances_held: a.allowancesHeld() } as unknown as Json; },
+  }, {
+    name: 'aox_allowance_close', title: 'Закрыть средства по доверенности',
+    description: 'Доверитель: закрыть средства — остаток сразу вернётся человеку; уже сделанные покупки остаются. Подтверждает человек.',
+    input: z.object({ allowance: z.string() }),
+    async run(x) {
+      const id = String(x.allowance);
+      if (!a.allowancesOpened().some(y => y.escrow === id)) throw new Error('эти средства открывал не этот человек');
+      return askHuman(gw, `Закрыть средства по доверенности ${id.slice(0, 16)}…`, { allowance: id } as unknown as Json, async () => {
+        const r = await a.closeAllowance(id);
+        if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
+        return { closed: id } as unknown as Json;
+      });
+    },
+  }];
 }
 
 /** Сферы: список, открыть, вызвать инструмент открытой сферы (для клиентов, которые не обновляют список). */
