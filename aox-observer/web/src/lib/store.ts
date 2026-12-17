@@ -1,11 +1,14 @@
 // Live world model built incrementally from the observer stream: every event is processed once.
 // Orders, shopping trails, balances, catalogs and reviews — what each participant's own code saw.
-import type { Did, Envelope, ObservedEvent, ParticipantInfo, Registry, SignedRecord } from './types'
+import type { Did, Envelope, ObservedEvent, ParticipantInfo, Registry, Revealed, SignedRecord } from './types'
 
 type Body = Record<string, unknown>
 const obj = (x: unknown): Body => (x && typeof x === 'object' ? x as Body : {})
 const num = (x: unknown) => (typeof x === 'number' ? x : null)
 const amt = (x: unknown) => num(obj(x).amount)
+const isSealed = (x: unknown) => Array.isArray(obj(x).recipients)
+const itemsOf = (x: unknown): Item[] => ((x as Body[] | undefined) ?? []).map(i => ({ title: String(i.title ?? '?'), sku: String(i.sku ?? ''), product_code: String(i.product_code ?? ''), quantity: Number(i.quantity ?? 1),
+  sale_unit: String(i.sale_unit ?? 'piece'), unit_price: amt(i.unit_price), total: amt(i.total ?? i.max_total) }))
 
 export interface Msg { key: string; seq: number; at: string; env: Envelope; channel: string; seenBy: Did[]; seqBy: Record<Did, number> }
 
@@ -61,6 +64,8 @@ export class WorldStore {
   records: (SignedRecord & { at: string })[] = []
   private recSeen = new Set<string>()
   version = 0
+  /** Вызывается, когда в предложении товар запечатан: экран открывает его через хаб и отдаёт в unsealOrder. */
+  onSealed?: (orderKey: string, seq: number) => void
   private listeners = new Set<() => void>()
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
@@ -131,6 +136,18 @@ export class WorldStore {
     }
   }
 
+  /** Открытые хабом части предложения (товар, цена доставки, итог) — в заказ. */
+  unsealOrder(key: string, values: Revealed[]) {
+    const o = this.order(key)
+    if (!o) return
+    const at = (path: string) => values.find(v => v.path === path && v.value != null)?.value as Body | undefined
+    const g = at('offer.terms.goods'), dp = at('offer.terms.delivery.price'), tm = at('offer.terms.total_max')
+    if (g) { o.items = itemsOf(g.items); o.goods = amt(g.goods_max_total) ?? amt(g.goods_total) ?? o.goods }
+    const price = dp ? amt(dp.price) : null
+    if (price != null) o.delivery = o.delivery ? { ...o.delivery, price } : { price, eta_hours: 0, service: '' }
+    o.total = amt(tm) ?? o.goods + (o.delivery?.price ?? 0)
+  }
+
   private attach(o: Order, m: Msg) { if (!o.msgs.includes(m)) o.msgs.push(m); o.updatedAt = m.at }
 
   private message(m: Msg, e: ObservedEvent) {
@@ -178,8 +195,7 @@ export class WorldStore {
       const qt = (role: string) => obj(quotes.find(q => q.issuer === obj(offer.roles)[role])?.terms)
       const st = Array.isArray(t.items) ? t : qt('seller')
       const dprice = amt(d.price) ?? amt(qt('carrier').price)
-      const items: Item[] = ((st.items as Body[] | undefined) ?? []).map(i => ({ title: String(i.title ?? '?'), sku: String(i.sku ?? ''), product_code: String(i.product_code ?? ''), quantity: Number(i.quantity ?? 1),
-        sale_unit: String(i.sale_unit ?? 'piece'), unit_price: amt(i.unit_price), total: amt(i.total ?? i.max_total) }))
+      const items = itemsOf(st.items)
       const arb = obj(offer.roles).arbiter
       const aq = ((t.arbiter_quotes as Body[] | undefined) ?? []).find(q => q.issuer === arb)
       const sq = ((offer.quotes as Body[] | undefined) ?? []).find(q => q.issuer === obj(offer.roles).seller)
@@ -198,6 +214,8 @@ export class WorldStore {
       const trails = this.trails.get(m.env.from)
       const tr = trails?.[trails.length - 1]
       if (tr && !tr.order) { tr.order = id; o.trail = tr }
+      // товар и цены запечатаны для сторон — экран просит режим «бога» открыть их ключом стороны
+      if (!items.length && isSealed(t.goods)) this.onSealed?.(id, m.seq)
       if (o.trail) o.trail.steps.push({ at: m.at, kind: 'propose', text: 'Sent the order to ' + Object.entries(o.roles).filter(([r]) => r !== 'buyer').map(([r, did]) => this.name(did) + ' (' + roleWord(r) + ')').join(', '), who: null, msg: m.key })
     }
     this.orderAlias.set(m.env.id, id)

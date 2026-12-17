@@ -84,6 +84,8 @@ test('экран по WebSocket: снимок, затем новые событ�
 test('модель экрана: заказ с товаром и состоянием, без дублей, точка зрения участника', async () => {
   await until(e => e.envelope?.type === 'chain.deal' && JSON.stringify(e.envelope.body).includes(deal));
   const s = new WorldStore();
+  const asked: string[] = [];
+  s.onSealed = key => { asked.push(key) };
   s.setRegistry(hub.registry());
   for (const e of hub.events()) s.ingest(e as never);
   expect(new Set(s.msgList.map(m => m.key)).size).toBe(s.msgList.length);
@@ -91,8 +93,14 @@ test('модель экрана: заказ с товаром и состоян�
   expect(o.escrow?.state).toBe('locked');
   // товар запечатан для покупателя и магазина: открыто его нет, режим «бога» открывает его ключом стороны
   expect(o.items.length).toBe(0);
+  expect(asked).toContain(o.key);
   const goods = (await hub.reveal(o.msgs.find(m => m.env.type === 'agreement.propose')!.seq)).find(x => x.path === 'offer.terms.goods');
   expect(((goods?.value as { items?: { title?: string }[] } | undefined)?.items?.[0]?.title)).toBeTruthy();
+  // экран сам просит открыть запечатанное и дописывает товар и цены в заказ
+  s.unsealOrder(deal, await hub.reveal(o.msgs.find(m => m.env.type === 'agreement.propose')!.seq));
+  expect(o.items[0]?.title).toBeTruthy();
+  expect(o.goods).toBeGreaterThan(0);
+  expect(o.total).toBeGreaterThanOrEqual(o.goods);
   expect(o.trail?.steps.some(x => x.kind === 'search')).toBe(true);           // как покупатель искал и выбирал
   expect(Object.keys(o.roles)).toEqual(expect.arrayContaining(['buyer', 'seller', 'carrier']));
   expect(s.balances.size).toBeGreaterThanOrEqual(w.shops.length + w.carriers.length + w.buyers.length);   // все видят свой счёт

@@ -17,9 +17,21 @@ export function WorldProvider({ url, children }: { url: string; children: React.
   const cache = useRef(new Map<number, Revealed[]>())
   const frame = useRef<number | null>(null)
 
+  /** Open sealed parts of an event with the simulation's keys (each screen shows only what its participant's key opens). */
+  const reveal = useCallback((seq: number) => new Promise<Revealed[]>(res => {
+    const hit = cache.current.get(seq)
+    if (hit) return res(hit)
+    const list = pending.current.get(seq) ?? []
+    list.push(res)
+    pending.current.set(seq, list)
+    if (list.length === 1) ws.current?.send(JSON.stringify({ type: 'reveal', seq }))
+  }), [])
+
   useEffect(() => {
     if (typeof window === 'undefined') return
     const notify = () => { if (frame.current === null) frame.current = requestAnimationFrame(() => { frame.current = null; store.notify() }) }
+    // товар в предложении запечатан для сторон — открываем его через хаб и дописываем в заказ
+    store.onSealed = (key, seq) => { void reveal(seq).then(v => { store.unsealOrder(key, v); notify() }) }
     const s = new WebSocket(url)
     ws.current = s
     s.onopen = () => setStatus('live')
@@ -35,18 +47,8 @@ export function WorldProvider({ url, children }: { url: string; children: React.
         pending.current.delete(msg.seq)
       }
     }
-    return () => { s.close() }
-  }, [url, store])
-
-  /** Open sealed parts of an event with the simulation's keys (each screen shows only what its participant's key opens). */
-  const reveal = useCallback((seq: number) => new Promise<Revealed[]>(res => {
-    const hit = cache.current.get(seq)
-    if (hit) return res(hit)
-    const list = pending.current.get(seq) ?? []
-    list.push(res)
-    pending.current.set(seq, list)
-    if (list.length === 1) ws.current?.send(JSON.stringify({ type: 'reveal', seq }))
-  }), [])
+    return () => { store.onSealed = undefined; s.close() }
+  }, [url, store, reveal])
 
   const value = useMemo(() => ({ store, status, replay, reveal }), [store, status, replay, reveal])
   return <WorldCtx.Provider value={value}>{children}</WorldCtx.Provider>
