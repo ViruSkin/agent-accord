@@ -22,7 +22,8 @@ export type TxType =
   | 'group.open' | 'group.join'                       // группа с порогом: организатор открывает и допускает сделки (ADR 0088)
   | 'group.sum'                                       // группа по сумме: доказательство «взносы не меньше цели» (ADR 0089)
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'
-  | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim' | 'shield.escrow.move' | 'shield.escrow.spend' | 'shield.move.out';   // закрытые кошельки
+  | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim' | 'shield.escrow.move' | 'shield.escrow.spend' | 'shield.move.out'
+  | 'tax.rate';   // налоговая ставка юрисдикции по валюте (ADR 0099)   // закрытые кошельки
 
 export interface UnsignedTx {
   v: 0;

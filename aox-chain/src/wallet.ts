@@ -3,9 +3,9 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { MemberTree } from './members.ts';
-import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, lockPublic, claimPublic, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
+import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
-import { DEFAULT_PARAMS } from './state.ts';
+import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
 import type { PlanPublic } from './state.ts';
 import { decryptNote, encryptNote, encryptFor, type NoteCipher } from './notes.ts';
 import type { TxType } from './tx.ts';
@@ -502,27 +502,42 @@ export class Wallet {
    * Забрать строку: выплата (mode 0) — получателю, остаток плательщику; возврат (mode 1) — всё плательщику.
    * Забрать может тот, у кого открытие строки; кому уйдут деньги, зашито в строке.
    */
-  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; src?: { value: number; blind: string } }): Promise<TxResult> {
+  /** tax — выплата облагается налогом в сделке (ADR 0099): нынешняя таблица ставок сети (/tax); налог уходит казне. */
+  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; src?: { value: number; blind: string }; tax?: TaxRate[] }): Promise<TxResult> {
     if (!this.client) throw new Error('кошелёк не подключён');
     const client = this.client;
     const op = o.opening, asset = assetField(op.currency);
     let pay = op.cap;
     if (o.mode === 0 && o.src) pay = Math.min(op.cap, o.src.value);
     if (o.mode === 1) pay = 0;
-    const rest = op.cap - pay, rhoPay = rand(), rhoRest = rand();
+    const rest = op.cap - pay, rhoPay = rand(), rhoRest = rand(), rhoTax = rand();
+    const rate = o.tax?.find(r => r.currency === op.currency);
+    const tax = o.tax && rate ? taxOf(pay, rate.bp) : 0;
+    const net = pay - tax;
     const srcCm = o.mode === 0 && o.src ? hex(amountCommitment(BigInt(o.src.value), unhex(o.src.blind))) : hex(0n);
     const pub: ClaimInputs = { escrow: hex(escrowField(op.escrow)), index: op.index, line_cm: op.cm, mode: o.mode, src_cm: srcCm,
-      cm_pay: hex(noteCommitment(BigInt(pay), asset, unhex(op.recipient.owner), rhoPay)), cm_rest: hex(noteCommitment(BigInt(rest), asset, unhex(op.payer.owner), rhoRest)) };
-    const proof = await proveWith('claim', {
+      cm_pay: hex(noteCommitment(BigInt(net), asset, unhex(op.recipient.owner), rhoPay)), cm_rest: hex(noteCommitment(BigInt(rest), asset, unhex(op.payer.owner), rhoRest)) };
+    const priv = {
       cap: String(op.cap), asset: hex(asset), recipient: op.recipient.owner, payer: op.payer.owner, blind: op.blind,
       src_value: String(o.mode === 0 && o.src ? o.src.value : 0), src_blind: o.mode === 0 && o.src ? o.src.blind : hex(0n), rho_pay: hex(rhoPay), rho_rest: hex(rhoRest),
       escrow: pub.escrow, index: String(op.index), line_cm: pub.line_cm, mode: String(o.mode), src_cm: pub.src_cm, cm_pay: pub.cm_pay, cm_rest: pub.cm_rest,
-    }, claimPublic(pub));
-    const notes = [await encryptNote({ value: pay, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
+    };
+    const treasury = rate ? { did: rate.treasury, owner: rate.owner } : null;
+    let proof: string, inputs: ClaimInputs | ClaimTaxInputs = pub;
+    if (o.tax) {
+      const t = taxTable(o.tax);
+      const tp: ClaimTaxInputs = { ...pub, tax_cm: hex(taxCommitment(o.tax)), cm_tax: hex(noteCommitment(BigInt(tax), asset, treasury ? unhex(treasury.owner) : 0n, rhoTax)) };
+      proof = await proveWith('claimtax', { ...priv, tax_assets: t.assets.map(hex), tax_bps: t.bps.map(String), tax_owners: t.owners.map(hex), rho_tax: hex(rhoTax), tax_cm: tp.tax_cm, cm_tax: tp.cm_tax }, claimTaxPublic(tp));
+      inputs = tp;
+    } else proof = await proveWith('claim', priv, claimPublic(pub));
+    const notes = [await encryptNote({ value: net, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
+    // запись налога — казне (её кошелёк откроет); налога нет (возврат, валюты нет в таблице) — запись нулевая, себе
+    if (o.tax) notes.push(await encryptNote({ value: tax, currency: op.currency, rho: hex(rhoTax), owner: treasury?.owner ?? hex(0n) }, treasury?.did ?? this.keys.did));
     const audit = await this.auditOf({ v: 0, kind: 'claim', by: this.keys.did, currency: op.currency, escrow: op.escrow,
-      pay: { to: op.recipient.did, owner: op.recipient.owner, value: pay, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) } });
-    return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: { escrow: op.escrow, line: o.line, proof, inputs: pub, notes, ...audit } as unknown as Json }));
+      pay: { to: op.recipient.did, owner: op.recipient.owner, value: net, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) },
+      ...(o.tax ? { tax: { to: treasury?.did ?? this.keys.did, owner: treasury?.owner ?? hex(0n), value: tax, rho: hex(rhoTax) } } : {}) });
+    return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: { escrow: op.escrow, line: o.line, proof, inputs, notes, ...audit } as unknown as Json }));
   }
 
   /** Дождаться, пока кошелёк разберёт все уже полученные записи. */

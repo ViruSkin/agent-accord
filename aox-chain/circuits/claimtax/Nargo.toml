@@ -1,0 +1,6 @@
+[package]
+name = "claimtax"
+type = "bin"
+authors = ["AOX"]
+
+[dependencies]

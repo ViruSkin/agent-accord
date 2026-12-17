@@ -14,7 +14,7 @@ export interface AuditLine { to: Did; owner: string; cap: number; index: number;
 export type AuditPayload =
   | { v: 0; kind: 'pool'; by: Did; currency: string; pub_in: number; pub_out: number; outs: AuditNote[] }
   | { v: 0; kind: 'lock'; by: Did; owner: string; currency: string; escrow: string; change: { value: number; rho: string }; lines: AuditLine[] }
-  | { v: 0; kind: 'claim'; by: Did; currency: string; escrow: string; pay: AuditNote; rest: AuditNote };
+  | { v: 0; kind: 'claim'; by: Did; currency: string; escrow: string; pay: AuditNote; rest: AuditNote; /** налог казне (ADR 0099) */ tax?: AuditNote };
 
 /** Сходится ли копия с операцией в сети: обязательства из её чисел — те же, что в сети. Ошибки — почему нет. */
 export function auditPayloadErrors(copy: AuditCopy, p: AuditPayload): string[] {
@@ -22,7 +22,7 @@ export function auditPayloadErrors(copy: AuditCopy, p: AuditPayload): string[] {
   const note = (n: AuditNote) => hex(noteCommitment(BigInt(n.value), asset, unhex(n.owner), unhex(n.rho)));
   let cms: string[];
   if (p.kind === 'pool') cms = p.outs.map(note);
-  else if (p.kind === 'claim') { if (p.escrow !== copy.escrow) return ['копия о другой сделке']; cms = [note(p.pay), note(p.rest)]; }
+  else if (p.kind === 'claim') { if (p.escrow !== copy.escrow) return ['копия о другой сделке']; cms = [note(p.pay), note(p.rest), ...(p.tax ? [note(p.tax)] : [])]; }
   else {
     if (p.escrow !== copy.escrow) return ['копия о другой сделке'];
     const esc = escrowField(p.escrow);

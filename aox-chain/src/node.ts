@@ -10,13 +10,13 @@ import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, ty
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs } from './zk.ts';
+import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
 const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum']);
 
 /** Какая схема и какие открытые значения у закрытой операции. */
-function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout' | 'spend'; list: string[]; proof: string } | null {
+function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax'; list: string[]; proof: string } | null {
   const b = tx.body as { proof?: unknown; inputs?: unknown };
   if (typeof b?.proof !== 'string' || !b.inputs || typeof b.inputs !== 'object') return null;
   try {
@@ -25,6 +25,8 @@ function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' 
     // трата по доверенности (ADR 0097): те же открытые входы, что у переноса, доказывает получатель строки
     if (tx.type === 'shield.escrow.spend') return { circuit: 'spend', list: movePublic(b.inputs as MoveInputs), proof: b.proof };
     if (tx.type === 'shield.escrow.open' || tx.type === 'shield.escrow.deposit') return { circuit: 'lock', list: lockPublic(b.inputs as LockInputs), proof: b.proof };
+    // облагаемая выплата (ADR 0099): в открытых входах — хеш таблицы ставок и запись налога
+    if (tx.type === 'shield.escrow.claim' && 'tax_cm' in (b.inputs as object)) return { circuit: 'claimtax', list: claimTaxPublic(b.inputs as ClaimTaxInputs), proof: b.proof };
     if (tx.type === 'shield.escrow.claim') return { circuit: 'claim', list: claimPublic(b.inputs as ClaimInputs), proof: b.proof };
     if (tx.type === 'group.sum') return { circuit: 'groupsum', list: groupSumPublic(b.inputs as GroupSumInputs), proof: b.proof };
     return { circuit: 'transfer', list: transferPublic(b.inputs as PublicInputs), proof: b.proof };
@@ -410,6 +412,7 @@ export class ChainNode {
           if (!d) return Response.json({ error: 'блоков ещё нет' }, { status: 404 });
           return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key) });
         }
+        if (url.pathname === '/tax') return Response.json(node.state.tax?.rates ?? []);
         if (url.pathname === '/revocations') return Response.json(Object.fromEntries((url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100).map(t => [t, node.state.doc_revoked?.[t] ?? null])));
         // билеты скрытого отзыва об участнике (spec 07 §Скрытый отзыв): листы его дерева и корень
         if (url.pathname === '/tickets') {

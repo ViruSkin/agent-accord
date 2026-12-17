@@ -9,7 +9,7 @@ import {
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, MemberTree } from './members.ts';
-import { appendLeaf, merklePath, GROUP_N, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf } from './zk.ts';
+import { appendLeaf, merklePath, GROUP_N, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
 import { trackState } from './merkle.ts';
@@ -21,7 +21,10 @@ export interface Limit { burst: number; per_min: number }
  * них вместе и только по ордеру. Ключи органов — здесь же: кошелёк шифрует их долями без лишних запросов.
  */
 /** Орган аудита; url — где человек получает ключ метки (spec 11 §Поиск по человеку). */
-export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: string }
+/** tax — налоговый орган: ставит ставки налога в сделке по валютам юрисдикции (ADR 0099). */
+export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: string; tax?: boolean }
+/** Ставка налога в сделке (ADR 0099): валюта, базисные пункты, казна (закрытый адрес), кто поставил и когда. */
+export interface TaxRate extends TaxRow { treasury: Did; by: Did; at: number }
 /** Юрисдикция (spec 11 §Юрисдикции): её органы, порог и валюты, чьи эмитенты под ней. */
 export interface Jurisdiction { code: string; members: AuditMember[]; k: number; currencies: string[] }
 export interface AuditConfig { jurisdictions: Jurisdiction[] }
@@ -77,6 +80,8 @@ export interface Escrow {
 export interface PlanPublic {
   payer: string;
   payouts: { to: string; release: Cond; cancel?: Cond; amount_from?: AmountSource | AmountSource[];
+    /** Выплата облагается налогом в сделке (ADR 0099): получатель забирает её схемой claimtax — налог уходит казне. */
+    tax?: boolean;
     /** Выплату обеспечивает залог этой роли (страховой взнос — магазин, возмещение — страховщик). */
     from_deposit?: string;
     /** Выплату обеспечивает залог любой стороны (плата арбитру — кто открыл спор). */
@@ -213,6 +218,8 @@ export interface State {
   holdings?: Record<string, { holder: Did; hops: number; max: number; issuer: Did; at: number }>;
   /** Отзывы документов (ADR 0039): метка статуса → кто отозвал → когда. Действует отзыв подписавшего документ — это проверяет тот, у кого документ. */
   doc_revoked?: Record<string, Record<string, number>>;
+  /** Налог в сделке (ADR 0099): ставки юрисдикций по валютам — таблица, хеш которой — открытый вход схемы claimtax. */
+  tax?: { rates: TaxRate[] };
   /** Скрытый перенос (ADR 0095): строка → номер её листа в дереве записей, срок, назначение (commit). */
   hidden_lines?: Record<string, { commit: string; until: number; pool_index: number }>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
@@ -321,6 +328,8 @@ export class Machine {
     // аккредитованная организация (узел, эмитент, верификатор) проверена аккредитором — лимит организации
     const a = this.s.accreditations[did];
     if (a && a.until > this.time) return { key: did, limit: this.s.params.limits.organization };
+    // орган юрисдикции из генезиса (суд, налоговая) — лимит организации
+    if (this.s.audit?.jurisdictions.some(j => j.members.some(m => m.did === did))) return { key: did, limit: this.s.params.limits.organization };
     return { key: did, limit: this.s.params.limits.none };
   }
   /** Списать одну операцию из запаса. Запас восполняется равномерно; считается в момент операции. */
@@ -550,6 +559,20 @@ export class Machine {
         return;
       }
       // ----- отзыв документа (ADR 0039) -----
+      // ----- налог в сделке (ADR 0099) -----
+      case 'tax.rate': {
+        const b = tx.body as { currency?: unknown; bp?: unknown; treasury?: { did?: unknown; owner?: unknown } };
+        const jur = this.s.audit?.jurisdictions.find(j => j.currencies.includes(b.currency as string));
+        if (typeof b.currency !== 'string' || !jur) fail('bad_request', 'currency: валюта юрисдикции с органами аудита');
+        if (!jur!.members.some(m => m.tax && m.did === tx.from)) fail('forbidden', `ставку ставит налоговый орган юрисдикции ${jur!.code}`);
+        if (!Number.isInteger(b.bp) || (b.bp as number) < 0 || (b.bp as number) > 10_000) fail('bad_request', 'bp: 0…10000 (базисные пункты)');
+        if (!b.treasury || !isDid(b.treasury.did) || !isFieldHex(b.treasury.owner)) fail('bad_request', 'treasury: { did, owner } — закрытый адрес казны');
+        const rates = (this.s.tax ??= { rates: [] }).rates;
+        const i = rates.findIndex(r => r.currency === b.currency);
+        const r: TaxRate = { currency: b.currency as string, bp: b.bp as number, owner: b.treasury!.owner as string, treasury: b.treasury!.did as Did, by: tx.from, at: this.time };
+        if (i >= 0) rates[i] = r; else if (rates.length >= TAX_ROWS) fail('conflict', `ставок в сети не больше ${TAX_ROWS}`); else rates.push(r);
+        return;
+      }
       case 'document.revoke': {
         // сеть не знает документа: запоминает, кто отозвал по метке. Чужой отзыв ничего не значит — проверяющий
         // считает отзывом только отзыв одного из подписавших документ. Повтор от того же — отказ.
@@ -800,7 +823,7 @@ export class Machine {
     fn();
     if (!a) return;
     const p = b?.inputs ?? {};
-    const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest]
+    const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest, ...(p.cm_tax !== undefined ? [p.cm_tax] : [])]
       : tx.type === 'shield.escrow.move' || tx.type === 'shield.escrow.spend' || tx.type === 'shield.move.out' ? [p.rem_cm, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)]
       // у блокировки — сдача и только настоящие строки (пустые места доказательства в копию не входят)
       : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)] : ((p.cm as unknown[]) ?? []);
@@ -957,6 +980,7 @@ export class Machine {
     if (pe.length) fail('bad_request', `план: ${pe.join('; ')}`);
     for (const po of plan.payouts) if (po.move !== undefined && (typeof po.move?.fact !== 'string' || typeof po.move.by !== 'string' || !keys[po.move.by])) fail('bad_request', 'move: { fact, by } — факт роли этой сделки');
     for (const po of plan.payouts) if (po.move?.hidden !== undefined && (!Number.isSafeInteger(po.move.hidden?.within) || po.move.hidden.within <= 0)) fail('bad_request', 'move.hidden: { within: мс > 0 }');
+    for (const po of plan.payouts) if (po.tax !== undefined && po.tax !== true) fail('bad_request', 'tax: true');
     for (const po of plan.payouts) if (po.move?.delegate !== undefined && (po.move.delegate !== true || po.move.hidden)) fail('bad_request', 'move.delegate: true — не вместе со скрытым переносом');
     // общая сделка (все выплаты — из залогов любого) открывается переносом: право дал факт исходной сделки (ADR 0094)
     const pooled = plan.payouts.every(p => p.pool);
@@ -1208,15 +1232,21 @@ export class Machine {
     if (!e) fail('not_found', 'нет такого закрытого эскроу');
     if (typeof b.proof !== 'string' || !p || !Number.isSafeInteger(p.index) || !isFieldHex(p.line_cm) || (p.mode !== 0 && p.mode !== 1) || !isFieldHex(p.src_cm)
       || !isFieldHex(p.cm_pay) || !isFieldHex(p.cm_rest) || !isFieldHex(p.escrow) || !Number.isSafeInteger(b.line)) fail('bad_request', '{ line, proof, inputs }');
-    if (!Array.isArray(b.notes) || b.notes.length !== 2 || !b.notes.every(isNoteCipher)) fail('bad_request', 'notes[2]');
     const line = e!.lines[b.line as number];
     if (!line) fail('bad_request', 'нет такой строки');
+    // облагаемая выплата: таблица ставок — нынешняя сетевая, третья запись — налог казне (ADR 0099)
+    const taxed = !!e!.plan.payouts[line!.payout]?.tax, t = p as ClaimInputs & { tax_cm?: unknown; cm_tax?: unknown };
+    if (taxed) {
+      if (t.tax_cm !== hex(taxCommitment(this.s.tax?.rates ?? []))) fail('bad_request', 'выплата облагается налогом: нужна нынешняя таблица ставок сети (/tax)');
+      if (!isFieldHex(t.cm_tax)) fail('bad_request', 'cm_tax');
+    } else if (t.tax_cm !== undefined || t.cm_tax !== undefined) fail('bad_request', 'выплата не облагается налогом');
+    if (!Array.isArray(b.notes) || b.notes.length !== (taxed ? 3 : 2) || !b.notes.every(isNoteCipher)) fail('bad_request', taxed ? 'notes[3]' : 'notes[2]');
     if (unhex(p.escrow) !== escrowField(e!.id) || p.line_cm !== line!.cm || p.index !== line!.payout) fail('bad_request', 'доказательство о другой строке');
     if (line!.state === 'released') { if (p.mode !== 0 || p.src_cm !== line!.src_cm) fail('bad_request', 'выплата не по условиям'); }
     else if (line!.state === 'refundable') { if (p.mode !== 1) fail('bad_request', 'строка возвращается тому, кто её внёс'); }
     else fail('conflict', line!.state === 'claimed' ? 'строку уже забрали' : 'условия строки ещё не выполнены');
     if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
-    this.poolAppend([], [p.cm_pay, p.cm_rest], b.notes as NoteCipher[]);
+    this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], b.notes as NoteCipher[]);
     line!.state = 'claimed'; line!.at = this.time; line!.pay = p.mode === 0 ? p.cm_pay : null;
     this.changeP(e!, { kind: 'claimed', index: b.line as number, cm: line!.cm, pay: line!.pay });
     this.closeIfDone(e!);

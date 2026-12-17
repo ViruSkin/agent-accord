@@ -31,7 +31,7 @@ const items = (s: State): Item[] => stateLeaves(s).map(leaf => ({ path: keyPath(
 /** Поля состояния, которые раскладываются на листья. Новое поле без правила — ошибка: корень не должен его пропустить. */
 const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 'params', 'accreditors', 'accreditations', 'passports', 'revoked', 'buckets',
   'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'equivocations', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'doc_revoked', 'pool',
-  'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed', 'successions', 'key_rotations', 'groups', 'hidden_lines'];
+  'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed', 'successions', 'key_rotations', 'groups', 'hidden_lines', 'tax'];
 
 /**
  * Контейнеры листьев (spec 12 §Корень состояния, таблица): где в состоянии лежат значения и под каким видом ключа.
@@ -75,6 +75,8 @@ const singles = (s: State): StateLeaf[] => [
   { k: ['head'], v: { height: s.height, time: s.time } },
   { k: ['members'], v: { root: s.members.root, roots: Object.keys(s.members.roots).sort() } },
   { k: ['pool'], v: { size: s.pool.size, frontier: s.pool.frontier, root: s.pool.root, supply: s.pool.supply } as unknown as Json },
+  // налоговые ставки (ADR 0099): один лист, пока ставок нет — листа нет
+  ...(s.tax ? [{ k: ['tax'], v: s.tax.rates as unknown as Json }] : []),
 ];
 const checkFields = (s: State) => { for (const f of Object.keys(s)) if (!FIELDS.includes(f)) throw new Error(`поле состояния ${f} не входит в корень: нужно правило в spec 12`); };
 

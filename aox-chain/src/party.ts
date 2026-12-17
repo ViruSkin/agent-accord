@@ -11,7 +11,7 @@ import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
 import { hex, proveGroupSum } from './zk.ts';
-import type { LineState, PlanPublic } from './state.ts';
+import type { LineState, PlanPublic, TaxRate } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null;
   /** Строка ушла скрытым переносом (ADR 0095): лист в дереве записей, его номер, срок, назначение (commit). */
@@ -431,11 +431,18 @@ export class Party {
     this.claiming.add(l.cm);
     let key: KeyPair;
     try { key = this.keyFor(d.id); } catch { key = this.keys; }
-    const run = () => this.wallet.claimLine(key, { opening: op, line: l.index, mode: mode!, ...(src ? { src } : {}) }).catch(e => ({ ok: false, error: (e as Error).message }) as TxResult);
+    // облагаемая выплата (ADR 0099): таблица ставок — разовым запросом к сети в момент получения
+    const taxed = !!d.plan.payouts[l.payout]?.tax;
+    const run = async () => {
+      const tax = taxed ? await fetch(new URL('/tax', this.client.url)).then(r => r.json() as Promise<TaxRate[]>) : undefined;
+      return this.wallet.claimLine(key, { opening: op, line: l.index, mode: mode!, ...(src ? { src } : {}), ...(tax ? { tax } : {}) });
+    };
+
     this.inFlight++;
     const job = this.claimQueue.then(async () => {
-      let r = await run();
-      if (!r.ok && !/уже забрали/.test(r.error ?? '')) r = await run();      // один повтор: сбой сети или узла
+      const safe = () => run().catch(e => ({ ok: false, error: (e as Error).message }) as TxResult);
+      let r = await safe();
+      if (!r.ok && !/уже забрали/.test(r.error ?? '')) r = await safe();      // один повтор: сбой сети или узла
       if (!r.ok && !/уже забрали/.test(r.error ?? '')) { this.claiming.delete(l.cm); console.error(`строка ${l.index} сделки ${d.id.slice(7, 15)}: ${r.error}`); }
     });
     this.claimQueue = job.catch(() => {});

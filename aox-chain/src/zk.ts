@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // модуль поля BN254 (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -112,7 +112,25 @@ export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- доказательства ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax';
+/** Строк в таблице налоговых ставок сети (схема claimtax, ADR 0099). */
+export const TAX_ROWS = 8;
+/** Строка таблицы ставок: валюта, ставка в базисных пунктах, владелец закрытого кошелька казны (поле). */
+export interface TaxRow { currency: string; bp: number; owner: string }
+/** Таблица ставок в виде входов схемы: пустые строки — нули. Порядок — как в сети. */
+export function taxTable(rows: TaxRow[]): { assets: bigint[]; bps: bigint[]; owners: bigint[] } {
+  if (rows.length > TAX_ROWS) throw new Error(`ставок не больше ${TAX_ROWS}`);
+  const pad = <T>(xs: T[], z: T) => [...xs, ...Array(TAX_ROWS - xs.length).fill(z)] as T[];
+  return { assets: pad(rows.map(r => assetField(r.currency)), 0n), bps: pad(rows.map(r => BigInt(r.bp)), 0n), owners: pad(rows.map(r => unhex(r.owner)), 0n) };
+}
+/** Хеш таблицы ставок — открытый вход tax_cm. */
+export function taxCommitment(rows: TaxRow[]): bigint {
+  const t = taxTable(rows), flat: bigint[] = [];
+  for (let j = 0; j < TAX_ROWS; j++) flat.push(t.assets[j]!, t.bps[j]!, t.owners[j]!);
+  return hash(flat, TAG.TAX);
+}
+/** Налог с выплаты: целая часть pay × bp / 10000 — так же, как в схеме. */
+export const taxOf = (pay: number, bp: number) => Number((BigInt(pay) * BigInt(bp)) / 10000n);
 /** Взносов в одном доказательстве суммы группы (схема groupsum). */
 export const GROUP_N = 32;
 /** Открытые значения суммы пачки группы: хеши скрытых условий (ноль — пусто), валюта, порог пачки. */
@@ -139,7 +157,7 @@ export interface MoveOutInputs { root: string; nf: string; escrow: string; terms
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend'), claimtax: load('claimtax') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // с нулевым разглашением
@@ -177,6 +195,9 @@ export const moveLeaf = (lineCm: bigint, commit: bigint, until: number) => hash(
 /** Метка траты листа скрытого переноса: от секрета плательщика и строки — у всех листов одной строки одна. */
 export const moveNullifier = (sk: bigint, lineCm: bigint) => hash([sk, lineCm], TAG.MNF);
 export const claimPublic = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
+/** Получение облагаемой строки (схема claimtax): входы claim, хеш таблицы ставок и запись налога казне. */
+export interface ClaimTaxInputs extends ClaimInputs { tax_cm: string; cm_tax: string }
+export const claimTaxPublic = (p: ClaimTaxInputs): string[] => [...claimPublic(p), p.tax_cm, p.cm_tax];
 
 /**
  * Один движок доказательств на процесс: обращения к нему идут по очереди (одновременные вызовы
