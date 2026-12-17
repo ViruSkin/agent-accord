@@ -136,6 +136,8 @@ The **payment plan** contains no amounts at all — only roles, conditions and w
 
 A **profile** — part of the second layer — defines the roles, facts, payment plan and checks for one kind of deal. Every party computes the plan from the profile and refuses anything else. The core only checks signatures, conditions and money; it does not know what the deal is about.
 
+**Power of attorney.** One participant can make a deal for another. The representative holds a document naming the principal, the spheres, the roles and the term, signed either by the principal or by a body that appoints representatives by law — whose bodies to trust for that is each checker's own rule. The offer names the principal next to the representative's role and is signed together with it, so the agreement says for whom it was made. The right to sign is never handed over: the representative acts with their own keys and money. Every counterparty checks the document, the signers' passports and the network for a revocation before agreeing; a revocation stops the next deal at once and leaves earlier ones in force. What the deal yields — an access document, say — is issued to the principal's key.
+
 ## 8. The Accord Network
 
 Agent Accord needs money that behaves like money: stable, fiat-denominated, private and free to move. It uses no external blockchain and no speculative token. The Accord Network is built for this one purpose.
