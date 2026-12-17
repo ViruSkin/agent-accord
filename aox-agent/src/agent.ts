@@ -8,13 +8,13 @@ import {
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
-  issuePower, presentPower, powerCovers, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
+  issuePower, presentPower, powerCovers, hashId, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
-import { Party, ChainClient, documentHolding, documentRevokeBody, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, ChainClient, documentHolding, documentRevokeBody, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -238,6 +238,57 @@ export class Agent {
     const power = this.powerFor(principal, profile, role);
     if (!power) throw new Error(`нет действующей доверенности от ${principal.slice(0, 24)}… на ${profile} в роли ${role}`);
     return { [role]: { principal, power } };
+  }
+
+  // ---------- средства по доверенности (ADR 0097) ----------
+  // Доверитель кладёт сумму в сделку сети на имя представителя; тот тратит её только переносом в сделки (покупки за
+  // доверителя), а не в кошелёк. Сумму и срок держит сеть; возвраты по сделкам и остаток — доверителю.
+
+  /** План средств: представитель тратит после своего факта spend; доверитель закрывает (close) — остаток назад. */
+  static allowancePlan(): PlanPublic {
+    return { payer: 'principal', payouts: [{ to: 'representative', release: { fact: 'give', by: 'principal' }, move: { fact: 'spend', by: 'representative', delegate: true } }],
+      refund_all: { fact: 'close', by: 'principal' } };
+  }
+  /** Представитель: ключ и адрес, на которые доверитель откроет средства (отдать доверителю вместе с согласием). */
+  allowanceKey(ref: string): { key: Did; pay_to: ShieldedAddress } { return { key: this.dealKey(`allowance:${ref}`), pay_to: this.payTo() }; }
+  /** Доверитель: открыть средства на имя представителя. Возвращает id сделки средств — отдать представителю. */
+  async openAllowance(rep: { key: Did; pay_to: ShieldedAddress }, o: { amount: number; currency: string }): Promise<string> {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const escrow = hashId({ allowance: crypto.randomUUID() } as unknown as Json);
+    this.party.bind(`allowance:${escrow}`, escrow);
+    const r = await this.party.lock(escrow, { plan: Agent.allowancePlan(), keys: { principal: this.party.dealKey(`allowance:${escrow}`).did, representative: rep.key }, currency: o.currency, lines: [{ cap: o.amount, to: rep.pay_to }] });
+    if (!r.ok) throw new Error(`средства не открыты: ${r.error}`);
+    return escrow;
+  }
+  /** Доверитель: закрыть средства — остаток возвращается сразу; уже сделанные траты остаются в своих сделках. */
+  async closeAllowance(escrow: string) {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    return this.party.fact(escrow, 'principal', 'close');
+  }
+  /** Представитель: принять средства (ключ — из allowanceKey с тем же ref). */
+  acceptAllowance(escrow: string, ref: string) { if (!this.party) throw new Error('агент не подключён к сети AOX'); this.party.bind(`allowance:${ref}`, escrow); }
+  /** Сколько осталось в средствах (по открытой строке, которую видит представитель). */
+  allowanceLeft(escrow: string): number {
+    const l = this.party?.deal(escrow)?.lines.filter(x => x?.state === 'locked' && x.opening).at(-1);
+    return l?.opening?.cap ?? 0;
+  }
+  /**
+   * Представитель: оплатить сделку из средств доверителя — вместо блокировки своих денег. Сделка — наша, по соглашению
+   * с оплатой через сеть; строки — её выплаты плательщика. Факт spend называет сделку и хеш её плана и ключей.
+   */
+  async payFromAllowance(escrow: string, deal: HashId, lines: { payout: number; cap: number; to: ShieldedAddress }[]) {
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const a = this.deals.agreement(deal);
+    const p = (a?.offer.terms as { payment?: { plan: PlanPublic; keys: Record<string, Did> } } | null)?.payment;
+    if (!p) throw new Error('в соглашении нет оплаты через сеть');
+    const d = this.party.deal(escrow);
+    const idx = d?.lines.findIndex(x => x?.state === 'locked' && !!x.opening && x.opening.recipient.owner === this.party!.address.owner) ?? -1;
+    if (idx < 0) throw new Error('в средствах нет открытой строки на нас');
+    const left = d!.lines[idx]!.opening!.cap, need = lines.reduce((s, l) => s + l.cap, 0);
+    if (need > left) throw new Error(`в средствах осталось ${left}, нужно ${need}`);
+    const f = await this.party.fact(escrow, 'representative', 'spend', { moves: [{ escrow: deal, terms: hashId({ plan: p.plan, keys: p.keys } as unknown as Json) }] });
+    if (!f.ok) throw new Error(`факт траты не принят: ${f.error}`);
+    return this.party.spend({ escrow, line: idx }, { escrow: deal, plan: p.plan, keys: p.keys }, lines);
   }
 
   // ---------- доверие и свой список узлов ----------

@@ -34,12 +34,13 @@ export async function purchase(agent: Agent, svc: Service, what: { plan: string 
  * Купить по доверенности (spec 04 §Сделка по доверенности): платит и ведёт сделку представитель, доступ выдаётся на
  * ключ владельца, который дал доверитель (holder); доверитель забирает документ у сервиса сам.
  */
-export async function purchaseFor(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; principal: Did; holder: Did; maxPrice?: number }): Promise<{ id: HashId; price: Money }> {
+/** allowance — платить из средств доверителя (ADR 0097), а не своими деньгами. */
+export async function purchaseFor(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; principal: Did; holder: Did; maxPrice?: number; allowance?: string }): Promise<{ id: HashId; price: Money }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   return buy(agent, svc, what, { ...o, principals: agent.actingFor(o.principal, PROFILE, 'buyer') });
 }
 
-async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; holder: Did; after?: string; maxPrice?: number; principals?: Parameters<Agent['deals']['propose']>[0]['principals'] }): Promise<{ id: HashId; price: Money }> {
+async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; holder: Did; after?: string; maxPrice?: number; principals?: Parameters<Agent['deals']['propose']>[0]['principals']; allowance?: string }): Promise<{ id: HashId; price: Money }> {
   const holder = o.holder;
   const quote = await agent.deals.requestQuote(svc.did, svc.url, { ...what, holder, ...(o.after ? { after: o.after } : {}) });
   const t = quote.terms as unknown as MediaQuoteTerms;
@@ -53,7 +54,7 @@ async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: 
   if (!res.ok) throw new Error(`сервис не согласился: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const issued = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'issued') { off(); r(); } }); });
-  const f = await agent.deals.fund(res.id, [{ cap: price.amount, to: t.pay_to }]);
+  const f = o.allowance ? await agent.payFromAllowance(o.allowance, res.id, [{ payout: 0, cap: price.amount, to: t.pay_to }]) : await agent.deals.fund(res.id, [{ cap: price.amount, to: t.pay_to }]);
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
   await issued;
   return { id: res.id, price };
