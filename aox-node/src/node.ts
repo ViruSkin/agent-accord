@@ -11,10 +11,10 @@ import { rotateParticipantKeys,
   type Credential, type Disclosure, type Channel, type Visibility, type UnsignedDocument, holdingTag,
   MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AoxError,
   MT_STAFF_WATCH, MT_STAFF_ASSIGN, MT_STAFF_RELEASE, staffAssignment, type StreamHandler,
-  DealClient, HttpChannel as HttpChannelX,
+  DealClient, HttpChannel as HttpChannelX, type PowerCheck, type TrustView,
 } from 'aox-core';
 
-import { Party, documentUseState, documentUseBody, documentHolding, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, documentUseState, documentUseBody, documentHolding, documentRevocation, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 // сообщения верификатора (aox-verifier)
@@ -476,6 +476,18 @@ export class Node {
   /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
   /** Клиент сделок (ядро): узел сам предлагает соглашение и платит — например, ставка на торгах (ADR 0084). */
   client(): DealClient<Party> { return new DealClient(join(this.dir, 'client'), this.keys, url => new HttpChannelX(url), this.party); }
+
+  /**
+   * Как узел проверяет доверенности в сделках (spec 04 §Сделка по доверенности): паспорта подписавших — по картине
+   * доверия узла, отзыв — разовым запросом к сети в момент предложения. authority — кому узел доверяет назначать
+   * представителей по закону. Отдать в behavior.powers.
+   */
+  powerCheck(view: () => TrustView, authority?: PowerCheck['authority']): PowerCheck {
+    return { view, ...(authority ? { authority } : {}), revoked: async doc => {
+      if (!this.party) throw new Error('узел не подключён к сети: отзыв доверенности не проверить');
+      return !!(await documentRevocation(this.party.client.url, doc));
+    } };
+  }
 
   deals(behavior: DealBehavior = {}): Deals {
     return new Deals(this.dir, this.keys, behavior, () => this.party);

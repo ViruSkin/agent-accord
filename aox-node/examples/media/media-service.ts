@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AoxError, seal, unseal, draftDocument, signDocument, selectDisclosures, replyTo, documentDigest, holderProofErrors, newGroupKey, encryptWithKey,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type HeldDocument, type MessageHandler, type PresentationBody, type HolderProof } from 'aox-core';
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type TrustView, type Did, type Json, type HashId, type HeldDocument, type MessageHandler, type PresentationBody, type HolderProof } from 'aox-core';
 import type { DealEvent } from '../../../aox-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -21,8 +21,10 @@ export interface MediaFile {
   /** Канал: ключ постов меняется каждые столько дней; читают те, у кого подписка покрывает время поста. */
   key_epoch_days?: number;
 }
-export interface MediaOptions { chains: Did[]; /** Длина суток (в тестах — секунды). */ day_ms?: number; log?: (s: string) => void }
-interface Issued { [deal: string]: { buyer: Did; docs: HeldDocument[] } }
+/** trust — картина доверия сервиса: с ней он принимает покупки по доверенности (за ребёнка, за родителя). */
+export interface MediaOptions { chains: Did[]; /** Длина суток (в тестах — секунды). */ day_ms?: number; log?: (s: string) => void; trust?: () => TrustView }
+/** principal — для кого куплено по доверенности: он тоже может забрать документ доступа. */
+interface Issued { [deal: string]: { buyer: Did; principal?: Did; docs: HeldDocument[] } }
 const FOREVER_MS = 100 * 365 * 86_400_000;
 
 export class MediaService {
@@ -46,6 +48,7 @@ export class MediaService {
 
   behavior(): DealBehavior {
     return {
+      ...(this.opts.trust ? { powers: this.node.powerCheck(this.opts.trust) } : {}),
       quote: async req => {
         const b = (req.body ?? {}) as { plan?: unknown; item?: unknown; holder?: unknown; after?: unknown };
         if (typeof b.holder !== 'string') throw new AoxError('bad_request', '{ plan | item, holder: ключ владельца доступа, after?: продлить с этого времени }');
@@ -82,13 +85,13 @@ export class MediaService {
         const qt = q.terms as unknown as MediaQuoteTerms;
         const { price } = await unseal(qt.price as never, this.node.keys) as unknown as { price: Money };
         if (e.line.opening.cap !== price.amount) { this.opts.log?.(`оплата по ${e.escrow} не та`); return; }
-        await this.issue(e.escrow as HashId, d.agreement.offer.roles.buyer!, qt);
+        await this.issue(e.escrow as HashId, d.agreement.offer.roles.buyer!, qt, d.agreement.offer.principals?.buyer?.principal);
       },
     };
   }
 
   /** Выдать доступ: именной документ на ключ владельца со сроком; затем факт «выдано» — выплата сервису. */
-  private async issue(id: HashId, buyer: Did, qt: MediaQuoteTerms) {
+  private async issue(id: HashId, buyer: Did, qt: MediaQuoteTerms, principal?: Did) {
     const all = this.issued();
     if (all[id]) return;
     const w = qt.what;
@@ -97,7 +100,7 @@ export class MediaService {
     const { document, disclosures } = draftDocument({ type: ACCESS_TYPE, holder: qt.holder, fields: fields as unknown as Record<string, Json>, ttlMs: Date.parse(qt.access.until) - Date.now() });
     const c = this.node.credentialState()!;
     const signer: PresentationBody = { credential: c.credential!, disclosures: selectDisclosures(c.disclosures!, ['legal_name', 'organization']) };
-    all[id] = { buyer, docs: [{ document: signDocument(this.node.keys, document), disclosures, signers: [signer] }] };
+    all[id] = { buyer, ...(principal ? { principal } : {}), docs: [{ document: signDocument(this.node.keys, document), disclosures, signers: [signer] }] };
     writeFileSync(this.f('access-issued.json'), JSON.stringify(all));
     const r = await this.node.fact(id, 'issued', { kind: fields.kind });
     this.opts.log?.(r.ok ? `доступ по ${id}: ${fields.title} до ${fields.until}` : `«выдано» не принято: ${r.error}`);
@@ -135,7 +138,7 @@ export class MediaService {
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_DOCUMENT_FETCH]: async env => replyTo(this.node.keys, env, { type: MT_DOCUMENTS,
-        body: { sealed: await seal({ documents: Object.values(this.issued()).filter(x => x.buyer === env.from).flatMap(x => x.docs) as unknown as Json }, [env.from]) } as unknown as Json }),
+        body: { sealed: await seal({ documents: Object.values(this.issued()).filter(x => x.buyer === env.from || x.principal === env.from).flatMap(x => x.docs) as unknown as Json }, [env.from]) } as unknown as Json }),
       /** Пост автора канала из его командной строки: только от ключа самого узла (журнал пишет одна служба). */
       'media.admin.post': async env => {
         if (env.from !== this.did) throw new AoxError('forbidden', 'постить может только сам канал');
