@@ -73,7 +73,10 @@
   `agent.revokePower(id)` — отзыв операцией сети, все стороны видят его при следующей проверке;
 - `agent.acceptPower(документ)` — представитель принимает её к своим документам; `agent.actingFor(доверитель, профиль,
   роль)` — поле `principals` для предложения (`deals.propose({ …, principals })`);
-- пример — покупка подписки за доверителя (`purchaseFor` в [examples/media](examples/media/media.ts)).
+- **средства по доверенности** (ADR 0097): доверитель — `openAllowance(ключ представителя, { amount, currency })` и
+  `closeAllowance(id)` (остаток назад); представитель — `allowanceKey(ref)`, `acceptAllowance(id, ref)`,
+  `payFromAllowance(id, сделка, строки)` вместо блокировки своих денег, `allowanceLeft(id)`;
+- пример — покупка подписки за доверителя, в том числе из его средств (`purchaseFor` в [examples/media](examples/media/media.ts)).
 
 ## Отзывы и репутация
 - **Журнал агента** (`log.jsonl`) — отзывы человека хранятся в нём.
