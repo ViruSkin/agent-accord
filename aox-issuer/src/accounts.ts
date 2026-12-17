@@ -14,13 +14,18 @@ export class MemoryAccounts implements Accounts {
   private m = new Map<string, number>();
   readonly statement: { holder: Did; amount: number; currency: string; ref: string }[] = [];
   private k = (holder: Did, currency: string) => holder + ' ' + currency;
-  open(holder: Did, currency: string, amount = 0) { this.m.set(this.k(holder, currency), (this.m.get(this.k(holder, currency)) ?? 0) + amount); }
+  private listeners = new Set<(holder: Did, currency: string, balance: number) => void>();
+  /** Изменения остатков — в момент изменения (для выписки клиенту, экрана демонстрации). */
+  listen(fn: (holder: Did, currency: string, balance: number) => void): () => void { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
+  private changed(holder: Did, currency: string) { const b = this.m.get(this.k(holder, currency))!; for (const fn of this.listeners) { try { fn(holder, currency, b); } catch { /* */ } } }
+  open(holder: Did, currency: string, amount = 0) { this.m.set(this.k(holder, currency), (this.m.get(this.k(holder, currency)) ?? 0) + amount); this.changed(holder, currency); }
   balance(holder: Did, currency: string): number | null { return this.m.get(this.k(holder, currency)) ?? null; }
   debit(holder: Did, amount: number, currency: string, ref: string) {
     const b = this.m.get(this.k(holder, currency));
     if (b === undefined || b < amount) return false;
     this.m.set(this.k(holder, currency), b - amount);
     this.statement.push({ holder, amount: -amount, currency, ref });
+    this.changed(holder, currency);
     return true;
   }
   credit(holder: Did, amount: number, currency: string, ref: string) {
@@ -28,5 +33,6 @@ export class MemoryAccounts implements Accounts {
     if (!this.m.has(k)) throw new Error('у клиента нет счёта в этой валюте');
     this.m.set(k, this.m.get(k)! + amount);
     this.statement.push({ holder, amount, currency, ref });
+    this.changed(holder, currency);
   }
 }
