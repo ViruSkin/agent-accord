@@ -150,6 +150,7 @@
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Якорь репутации по документу: `{ sphere, blinded }` → `{ evaluated }`, вслепую (OPRF) |
 | `aox.document.fetch` → `aox.documents` | 09 | Владелец забирает свои документы |
 | `arbiter.dispute`, `arbiter.evidence` → `arbiter.case`; `arbiter.watch` (подписка) | 06 | Дело у арбитра и его ход |
+| `issuer.fund` → `issuer.funded`; `issuer.cashout` → `issuer.cashed` | 12 | Оплата со счёта у эмитента и вывод на счёт (§Счёт у эмитента) |
 | `audit.disclose` → `audit.shares` | 11 | Раскрытие доли по ордеру |
 | `audit.tagkey` → `audit.tagkey` | 11 | Ключ меток аудита для участника, запечатан ему (spec 11 §Метки) |
 | `storage.put` → `storage.upload`; `storage.mirror` → `storage.mirroring` | 13 | Загрузка файла; зеркало журнала |
