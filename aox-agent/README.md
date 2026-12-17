@@ -78,6 +78,7 @@
   `payFromAllowance(id, сделка, строки)` вместо блокировки своих денег, `allowanceLeft(id)`;
 - `grantPowerKit` — доверенность с адресом доверителя для выплат и одноразовыми ключами владельца для покупок за него;
   у представителя — `acceptPower(набор)`, `principalPayTo`, `takeHolderFor`, `powersHeld`, `allowancesHeld`; у доверителя — `allowancesOpened`;
+- тайное голосование (ADR 0100): `enrollPassport`, `openBallot`, `vote`, `ballot`, `onBallotClosed`;
 - `powerCheck()` — проверка доверенностей других сторон (картина доверия агента, отзыв в сети); пример — продажа вещи
   доверителя на доске объявлений (`postListing(…, { for })`, деньги на его адрес);
 - пример — покупка подписки за доверителя, в том числе из его средств (`purchaseFor` в [examples/media](examples/media/media.ts)).
