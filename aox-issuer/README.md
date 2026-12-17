@@ -27,7 +27,8 @@
   - `fundFromAccount(party, bank, amount, currency)` — выпустить со счёта вручную;
   - `cashOut(party, bank, amount, currency)` — вывести на счёт.
 
-  Агент человека делает это через `agent.setBankAccount(bank)` и `agent.cashOut(amount, currency)`.
+  Агент человека делает это через `agent.setBankAccount(bank)`, `agent.fundFromBank` и `agent.cashOut(amount, currency)`;
+  ИИ-агент — через шлюз: `aox_money`, `aox_bank_set`, `aox_bank_fund`, `aox_cash_out` (с подтверждением человека).
 
 ## Проверка
 ```bash
