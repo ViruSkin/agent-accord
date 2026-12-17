@@ -14,7 +14,7 @@ import {
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
-import { payFromAccount, cashOut, type IssuerRef } from '../../aox-issuer/src/index.ts';
+import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../aox-issuer/src/index.ts';
 import { Party, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
@@ -432,6 +432,15 @@ export class Agent {
   setBankAccount(bank: IssuerRef) {
     writeFileSync(Agent.paths(this.dir).bank, JSON.stringify(bank, null, 2) + '\n', { mode: 0o600 });
     if (this.party) payFromAccount(this.party, bank);
+  }
+  /** Пополнить кошелёк со счёта в банке вручную (обычно не нужно: при оплате недостающее выпускается само). */
+  async fundFromBank(amount: number, currency: string): Promise<{ tx: string }> {
+    const bank = this.bankAccount();
+    if (!bank) throw new Error('счёт в банке не задан');
+    if (!this.party) throw new Error('агент не подключён к сети AOX');
+    const r = await fundFromAccount(this.party, bank, amount, currency);
+    await this.party.wallet.waitBalance(currency, amount);
+    return r;
   }
   /** Вывести деньги из кошелька на счёт в банке. */
   async cashOut(amount: number, currency: string): Promise<{ amount: number; currency: string }> {
