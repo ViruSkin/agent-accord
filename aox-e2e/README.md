@@ -69,6 +69,7 @@ HTTP. Репозитории должны лежать рядом (`../aox-core`
     - `cinema.test.ts` — сфера «кино» (tickets/v0, ADR 0016)
     - `clinic.test.ts` — сфера «приём в клинике» (clinic/v0, ADR 0015)
     - `exchange.test.ts` — сфера «обмен валют» (ADR 0087, профиль exchange/v0)
+    - `credit.test.ts` — сфера «кредит под залог» (ADR 0101, профиль credit/v0): погашение по графику, взыскание залога при просрочке
     - `food.test.ts` — сфера «еда с доставкой» (ADR 0038, профиль food/v0)
     - `fund.test.ts` — сфера «сбор средств» (ADR 0089, профиль fund/v0)
     - `gov.test.ts` — сфера «госуслуги» (ADR 0039, профиль gov/v0)
