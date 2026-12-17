@@ -9,7 +9,8 @@ export interface AccountView {
   roles: string[];
   escrows: { id: string; state: string; currency: string; locked: number; payouts: { role: string; paid: number | null }[]; closure: Json | null }[];
   stakes: { id: string; beneficiary: Did; party: Did; amount: number; currency: string; state: string }[];
-  redemptions: { id: string; issuer: Did; currency: string; amount: number; paid_at: number | null }[];
+  /** claim — sha256 секрета закрытого гашения: эмитент сверяет с ним секрет, который предъявил держатель. */
+  redemptions: { id: string; issuer: Did; currency: string; amount: number; claim: string | null; paid_at: number | null }[];
   /** Для эмитента: его позиции по валютам. */
   positions: Record<string, { position: number; issued: number; redeemed: number; reserve: number | null }>;
 }
@@ -27,7 +28,7 @@ export function accountView(s: State, did: Did): AccountView {
       id: e.id, state: e.state, currency: e.plan.currency, locked: e.locked,
       payouts: e.plan.payouts.map((po, i) => ({ role: po.to, paid: e.paid[i]?.amount ?? null })), closure: e.closure })),
     stakes: Object.values(s.stakes).filter(x => x.party === did || x.beneficiary === did).map(x => ({ id: x.id, beneficiary: x.beneficiary, party: x.party, amount: x.amount, currency: x.currency, state: x.state })),
-    redemptions: Object.entries(s.redemptions).filter(([, r]) => r.holder === did || r.issuer === did).map(([id, r]) => ({ id, issuer: r.issuer, currency: r.currency, amount: r.amount, paid_at: r.paid_at })),
+    redemptions: Object.entries(s.redemptions).filter(([, r]) => r.holder === did || r.issuer === did).map(([id, r]) => ({ id, issuer: r.issuer, currency: r.currency, amount: r.amount, claim: r.claim, paid_at: r.paid_at })),
     positions,
   };
 }

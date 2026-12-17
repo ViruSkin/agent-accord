@@ -47,6 +47,20 @@ export class Party {
 
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly client: ChainClient, readonly wallet: Wallet) {}
 
+  /**
+   * Оплата со счёта в банке (spec 12 §Счёт в банке-эмитенте, ADR 0102): чего не хватает в кошельке для блокировки или
+   * залога, сторона просит выпустить из своего счёта в банке-эмитенте прямо в момент операции. Не задано — платим из
+   * кошелька как есть.
+   */
+  funding: ((need: number, currency: string) => Promise<void>) | null = null;
+  /** Хватает ли в кошельке amount; нет — пополнить недостающее из банка и дождаться записи в кошельке. */
+  private async ensure(amount: number, currency: string) {
+    const have = this.wallet.balance(currency);
+    if (have >= amount || !this.funding) return;
+    await this.funding(amount - have, currency);
+    await this.wallet.waitBalance(currency, amount);
+  }
+
   /** Подключиться к узлу сети: снимок кошелька и открытых сделок, дальше — по подписке. */
   /**
    * prepare — до снимка сделок: записать условия, которых ждём (expectTerms), и привязать ключи сделок, принятых без связи.
@@ -145,6 +159,7 @@ export class Party {
   /** Плательщик блокирует свои выплаты (строки получателям). Открытия едут получателям в самой операции. */
   /** cond — скрытое условие блокировки (сумма не меньше, валюта, соль): вес сделки в группе по сумме (spec 12 §Группы). */
   async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult> {
+    await this.ensure(o.lines.reduce((s, l) => s + l.cap, 0), o.currency);
     const r = await this.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     return r;
@@ -164,6 +179,7 @@ export class Party {
   /** Залог роли: строки под выплаты, которые она обеспечивает. */
   /** cond — скрытое условие залога из плана (ADR 0087): сумма не меньше min, валюта залога, соль из соглашения. */
   async deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+    await this.ensure(lines.reduce((s, l) => s + l.cap, 0), currency);
     const r = await this.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}) });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     return r;
