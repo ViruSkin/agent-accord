@@ -112,7 +112,7 @@ export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- доказательства ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend';
 /** Взносов в одном доказательстве суммы группы (схема groupsum). */
 export const GROUP_N = 32;
 /** Открытые значения суммы пачки группы: хеши скрытых условий (ноль — пусто), валюта, порог пачки. */
@@ -139,7 +139,7 @@ export interface MoveOutInputs { root: string; nf: string; escrow: string; terms
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // с нулевым разглашением

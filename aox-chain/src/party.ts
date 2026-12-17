@@ -62,8 +62,8 @@ export class Party {
     o.prepare?.(p);
     client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
     await wallet.attach(client);
-    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null }[] }[]) {
-      p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening })) as never });
+    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[] }[]) {
+      p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) })) as never });
       s.facts.forEach(f => p.enqueue(s.id, { kind: 'fact', fact: f.fact as never, openings: {} }));
       (s.deposits ?? []).forEach(d => p.enqueue(s.id, { kind: 'deposit', role: d.role, min: d.amount, lines: [] }));
       s.lines.forEach((l, index) => { if (l.state !== 'locked') p.enqueue(s.id, { kind: l.state, index, cm: l.cm, src_cm: l.src_cm }); });
@@ -176,6 +176,18 @@ export class Party {
     const d = this.deals.get(from.escrow), l = d?.lines[from.line];
     if (!l?.opening) throw new Error('у нас нет открытия этой строки');
     const r = await this.wallet.moveLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
+    if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
+    return r;
+  }
+  /**
+   * Трата по доверенности (ADR 0097): мы — получатель строки, выплата которой разрешает трату получателем; переносим её в
+   * сделку назначения, названную фактом. Подписывает наш ключ в сделке назначения (bind до вызова). Деньги остаются
+   * плательщика: возврат по строкам назначения и остатку придёт ему.
+   */
+  async spend(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+    const l = this.deals.get(from.escrow)?.lines[from.line];
+    if (!l?.opening) throw new Error('у нас нет открытия этой строки');
+    const r = await this.wallet.spendLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
     if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
     return r;
   }
@@ -347,12 +359,14 @@ export class Party {
   private async apply(escrow: string, ch: Record<string, Json>) {
     let d = this.deals.get(escrow);
     const kind = ch.kind as string;
-    const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null }[]) => {
+    const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[]) => {
       for (const l of raw) {
         if (!d || d.lines[l.index]) continue;
         let op = (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
-        if (!op && l.opening) {
-          const x = await decryptFor<LineOpening>(l.opening, this.keys);
+        // открытие — получателю; плательщику — когда строку создал не он (трата по доверенности, ADR 0097)
+        for (const c of [l.opening, l.payer_opening]) {
+          if (op || !c) continue;
+          const x = await decryptFor<LineOpening>(c, this.keys);
           if (x && x.cm === l.cm && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); }
         }
         // пока ждали расшифровку, итог нашей же операции мог сохранить открытие этой строки

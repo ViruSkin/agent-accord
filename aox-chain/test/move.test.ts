@@ -162,3 +162,60 @@ test('сделка закрылась, пока сторона была выкл
   expect(seen).toEqual(['closed']);
   expect(A2.missedClosure(S)).toMatchObject({ agreement: S });
 }, 120_000);
+
+test('трата по доверенности: получатель строки тратит её в названную сделку; деньги и возвраты — плательщика, больше строки — нельзя', async () => {
+  const issuer = await open(W.issuerA, 'issuer5'), verifier = await open(W.verifier, 'verifier5');
+  await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000, until: Date.now() + 3600_000 });
+  const [P, R, S] = await Promise.all(['sp-p', 'sp-r', 'sp-s'].map(n => open(generateKeyPair(), n))) as [Party, Party, Party];
+  expect((await issuer.wallet.mintTo(P.address, 1000, 'THB')).ok).toBe(true);
+  await P.wallet.waitBalance('THB', 1000);
+  const seen = (p: Party, escrow: string, ok: () => boolean) => new Promise<void>(r => { const off = p.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+
+  // средства по доверенности: P кладёт 100 на имя R; R тратит только переносом в сделки, P закрывает — остаток назад
+  const A = hashId({ deal: crypto.randomUUID() });
+  P.bind('a', A); R.bind('a', A);
+  const aplan: PlanPublic = { payer: 'principal', payouts: [{ to: 'representative', release: { fact: 'give', by: 'principal' }, move: { fact: 'spend', by: 'representative', delegate: true } }],
+    refund_all: { fact: 'close', by: 'principal' } };
+  expect((await P.lock(A, { plan: aplan, keys: { principal: P.dealKey('a').did, representative: R.dealKey('a').did }, currency: 'THB', lines: [{ cap: 100, to: R.address }] })).ok).toBe(true);
+  await P.wallet.waitBalance('THB', 900);
+  await seen(R, A, () => !!R.deal(A)?.lines[0]?.opening);
+
+  // покупка: R — покупатель, S — продавец; сделку R открывает тратой из средств P
+  const D = hashId({ deal: crypto.randomUUID() });
+  R.bind('d', D); S.bind('d', D);
+  const dplan: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'ok', by: 'buyer' } }], refund_all: { fact: 'cancel', by: 'seller' } };
+  const dkeys = { buyer: R.dealKey('d').did, seller: S.dealKey('d').did };
+  const to = { escrow: D, plan: dplan, keys: dkeys };
+  expect((await R.fact(A, 'representative', 'spend', { moves: [{ escrow: D, terms: hashId({ plan: dplan, keys: dkeys } as unknown as Json) }] })).ok).toBe(true);
+  // перенос плательщика (не трата) R не сделать: строку внёс не он
+  await expect(R.move({ escrow: A, line: 0 }, to, [{ payout: 0, cap: 30, to: S.address }])).rejects.toThrow('тот, кто её внёс');
+  // больше строки — нельзя
+  await expect(R.spend({ escrow: A, line: 0 }, to, [{ payout: 0, cap: 130, to: S.address }])).rejects.toThrow('потратить');
+  expect((await R.spend({ escrow: A, line: 0 }, to, [{ payout: 0, cap: 30, to: S.address }])).error).toBe(null);
+  await seen(S, D, () => !!S.deal(D)?.lines[0]?.opening);
+  // строку назначения видит и плательщик P — возврат по ней его
+  await seen(P, D, () => !!P.deal(D)?.lines[0]?.opening);
+  expect(P.deal(D)!.lines[0]!.opening!.payer.owner).toBe(P.address.owner);
+  // продавец отменил — 30 вернулись P, не R
+  expect((await S.fact(D, 'seller', 'cancel')).ok).toBe(true);
+  await P.wallet.waitBalance('THB', 930);
+  expect(R.wallet.balance('THB')).toBe(0);
+
+  // ещё раз: остаток 70 — строка 1 средств (снова по факту spend); выплата продавцу — его
+  const D2 = hashId({ deal: crypto.randomUUID() });
+  R.bind('d2', D2); S.bind('d2', D2);
+  const d2keys = { buyer: R.dealKey('d2').did, seller: S.dealKey('d2').did };
+  await seen(R, A, () => !!R.deal(A)?.lines[1]?.opening);
+  expect(R.deal(A)!.lines[1]!.opening!.cap).toBe(70);
+  expect((await R.fact(A, 'representative', 'spend', { moves: [{ escrow: D2, terms: hashId({ plan: dplan, keys: d2keys } as unknown as Json) }] })).ok).toBe(true);
+  expect((await R.spend({ escrow: A, line: 1 }, { escrow: D2, plan: dplan, keys: d2keys }, [{ payout: 0, cap: 50, to: S.address }])).error).toBe(null);
+  await seen(R, D2, () => !!R.deal(D2));
+  expect((await R.fact(D2, 'buyer', 'ok')).ok).toBe(true);
+  await S.wallet.waitBalance('THB', 50);
+
+  // P закрыл средства — остаток 20 назад P
+  await seen(P, A, () => !!P.deal(A)?.lines[2]?.opening);
+  expect((await P.fact(A, 'principal', 'close')).ok).toBe(true);
+  await P.wallet.waitBalance('THB', 950);
+  expect([P.wallet.balance('THB'), R.wallet.balance('THB'), S.wallet.balance('THB')]).toEqual([950, 0, 50]);
+}, 300_000);
