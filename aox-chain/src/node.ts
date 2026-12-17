@@ -10,7 +10,7 @@ import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, ty
 import { Consensus, type ConsensusMsg } from './consensus.ts';
 import { txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs } from './zk.ts';
+import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
 const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum']);
@@ -34,7 +34,7 @@ function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' 
 }
 
 /** Нужна ли операции проверка доказательства: закрытая операция или анонимная (с доказательством лимита). */
-export const needsProof = (tx: Tx): boolean => SHIELDED.has(tx.type) || !!(tx.body as { rl?: unknown } | null)?.rl;
+export const needsProof = (tx: Tx): boolean => SHIELDED.has(tx.type) || tx.type === 'vote.cast' || !!(tx.body as { rl?: unknown } | null)?.rl;
 
 /**
  * Проверить доказательства операции (spec 12 §Закрытые кошельки, §Анонимный отправитель). Проверка асинхронная, поэтому
@@ -45,6 +45,7 @@ export async function txProofOk(tx: Tx): Promise<boolean> {
   const hexOk = (l: string[]) => l.every(x => typeof x === 'string' && /^0x[0-9a-f]{64}$/.test(x));
   const checks: Promise<boolean>[] = [];
   if (SHIELDED.has(tx.type)) { const p = proofOf(tx); checks.push(p && hexOk(p.list) ? verifyWith(p.circuit, p.proof, p.list) : Promise.resolve(false)); }
+  if (tx.type === 'vote.cast') { const b = tx.body as { proof?: unknown; inputs?: PersonInputs }; let l: string[] = []; try { l = personPublic(b.inputs as PersonInputs); } catch { l = []; } checks.push(typeof b.proof === 'string' && l.length && hexOk(l) ? verifyWith('person', b.proof, l) : Promise.resolve(false)); }
   if (rl) { let l: string[] = []; try { l = ratePublic(rl.inputs as RateInputs); } catch { l = []; } checks.push(typeof rl.proof === 'string' && l.length && hexOk(l) ? verifyWith('ratelimit', rl.proof, l) : Promise.resolve(false)); }
   return checks.length > 0 && (await Promise.all(checks)).every(Boolean);
 }
@@ -190,7 +191,7 @@ export class ChainNode {
     if (errs.length) return { ok: false, error: errs.join('; ') };
     const id = txId(tx);
     if (this.state.seen[id] !== undefined) return { ok: false, error: 'операция уже принята' };
-    if (SHIELDED.has(tx.type) || (tx.body as { rl?: unknown } | null)?.rl) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'доказательство не проходит' }; }
+    if (needsProof(tx)) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'доказательство не проходит' }; }
     if (!this.mempool.has(id)) {
       this.mempool.set(id, tx);
       if (gossip) this.broadcast({ t: 'tx', tx });
@@ -412,6 +413,7 @@ export class ChainNode {
           if (!d) return Response.json({ error: 'блоков ещё нет' }, { status: 404 });
           return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key) });
         }
+        if (url.pathname === '/ballot') { const bl = node.state.ballots?.[url.searchParams.get('id') ?? '']; return Response.json(bl ? { organizer: bl.organizer, title: bl.title, options: bl.options, opened_at: bl.opened_at, close_at: bl.close_at, tally: bl.tally, closed: bl.closed, voted: Object.keys(bl.nfs).length } : null); }
         if (url.pathname === '/tax') return Response.json(node.state.tax?.rates ?? []);
         if (url.pathname === '/revocations') return Response.json(Object.fromEntries((url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100).map(t => [t, node.state.doc_revoked?.[t] ?? null])));
         // билеты скрытого отзыва об участнике (spec 07 §Скрытый отзыв): листы его дерева и корень

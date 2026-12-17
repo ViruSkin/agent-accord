@@ -417,6 +417,12 @@ export class Party {
     this.emit({ escrow, kind, change: ch, ...(typeof ch.index === 'number' && d.lines[ch.index] ? { line: d.lines[ch.index]! } : {}) });
   }
 
+  /**
+   * Тайное голосование (ADR 0100): голос от одноразового ключа с меткой паспорта — один паспорт, один голос. Паспорт
+   * должен быть внесён в список сети (enroll). Итог — событием сети в момент срока или /ballot.
+   */
+  async vote(ballot: string, choice: number): Promise<TxResult> { return this.client.sendTx(await this.wallet.voteTx(ballot, choice)); }
+
   /** Забрать свою строку: выплату — если мы получатель, возврат — если мы её внесли. */
   private async autoClaim(d: DealView, l: DealLine) {
     const op = l.opening;

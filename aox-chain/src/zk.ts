@@ -107,6 +107,13 @@ export const secretHashOf = (secret: bigint) => hash([secret], TAG.SECRET);
 export const rateNullifier = (secret: bigint, epoch: number, k: number) => hash([secret, BigInt(epoch), BigInt(k)], TAG.RATE);
 /** Метка человека в области scope (схема person): одна на паспорт, номера k нет. */
 export const personNullifier = (secret: bigint, scope: number) => hash([secret, BigInt(scope)], TAG.PERSON);
+/** Область метки голосования (ADR 0100): 2^42 + 40 бит хеша id — не пересекается с областями отзывов (2^40…2^41). */
+export function voteScope(ballot: string): number {
+  const h = sha256(enc.encode(`aox/vote/v1\n${ballot}`));
+  return 2 ** 42 + (h[0]! * 2 ** 32 + h[1]! * 2 ** 24 + h[2]! * 2 ** 16 + h[3]! * 2 ** 8 + h[4]!) % 2 ** 40;
+}
+/** К чему приложена метка: голосование и выбор — переставить голос на другой вариант нельзя. */
+export const voteMessage = (ballot: string, choice: number) => hex(fieldOf(enc.encode(`aox/vote/v1\n${ballot}\n${choice}`)));
 /** Минута сети: окно лимита. */
 export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));

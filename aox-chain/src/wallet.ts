@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'aox-core';
 import { MemberTree } from './members.ts';
-import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
+import { assetField, bindField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, prove, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
 import { signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
 import type { PlanPublic } from './state.ts';
@@ -111,6 +111,19 @@ export class Wallet {
     const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error(`узел не дал доказательства списка: ${r.status}`);
     return { proof, inputs, members: await r.json() as ReviewPerson['members'] };
+  }
+  /**
+   * Голос (ADR 0100): метка паспорта в области голосования, приложенная к выбору. Подписывает голос одноразовый ключ —
+   * ни кошелёк, ни паспорт в операции не названы.
+   */
+  async voteTx(ballot: string, choice: number): Promise<Tx> {
+    if (!this.client || !this.anonymous) throw new Error('паспорт не внесён в список сети (enroll)');
+    const scope = voteScope(ballot), index = this.myLeaf();
+    const { path, root } = this.members.path(index);
+    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: voteMessage(ballot, choice) };
+    const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
+      root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
+    return signTx(generateKeyPair(), { chain: this.client.chain, type: 'vote.cast', body: { ballot, choice, proof, inputs } as unknown as Json });
   }
   get address(): ShieldedAddress { return { did: this.keys.did, owner: hex(this.owner) }; }
 

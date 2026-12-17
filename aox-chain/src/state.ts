@@ -9,7 +9,7 @@ import {
 } from 'aox-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, MemberTree } from './members.ts';
-import { appendLeaf, merklePath, GROUP_N, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow } from './zk.ts';
+import { appendLeaf, merklePath, GROUP_N, assetField, bindField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
 import { trackState } from './merkle.ts';
@@ -23,6 +23,11 @@ export interface Limit { burst: number; per_min: number }
 /** Орган аудита; url — где человек получает ключ метки (spec 11 §Поиск по человеку). */
 /** tax — налоговый орган: ставит ставки налога в сделке по валютам юрисдикции (ADR 0099). */
 export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: string; tax?: boolean }
+/**
+ * Голосование (ADR 0100): организатор, вопрос, варианты, срок. tally — голоса по вариантам (видны сразу); nfs — метки
+ * паспортов, которые уже проголосовали (по метке человека не узнать). closed — срок вышел, итог окончательный.
+ */
+export interface Ballot { organizer: Did; title: string; options: string[]; opened_at: number; close_at: number; tally: number[]; nfs: Record<string, true>; closed: boolean }
 /** Ставка налога в сделке (ADR 0099): валюта, базисные пункты, казна (закрытый адрес), кто поставил и когда. */
 export interface TaxRate extends TaxRow { treasury: Did; by: Did; at: number }
 /** Юрисдикция (spec 11 §Юрисдикции): её органы, порог и валюты, чьи эмитенты под ней. */
@@ -220,6 +225,8 @@ export interface State {
   doc_revoked?: Record<string, Record<string, number>>;
   /** Налог в сделке (ADR 0099): ставки юрисдикций по валютам — таблица, хеш которой — открытый вход схемы claimtax. */
   tax?: { rates: TaxRate[] };
+  /** Тайное голосование (ADR 0100): голосования по id — варианты, срок, итог и метки проголосовавших паспортов. */
+  ballots?: Record<string, Ballot>;
   /** Скрытый перенос (ADR 0095): строка → номер её листа в дереве записей, срок, назначение (commit). */
   hidden_lines?: Record<string, { commit: string; until: number; pool_index: number }>;
   pool: { size: number; frontier: string[]; root: string; roots: Record<string, true>; nullifiers: Record<string, true>;
@@ -241,7 +248,9 @@ export type ChainEvent =
   | { kind: 'pescrow'; id: string; change: Record<string, Json>; to: Did[]; all: true }
   | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher | null }[]; nullifiers: string[]; to: Did[]; all: true }
   /** Отзыв документа — всем подписчикам: в событии только метка (по ней узнаёт лишь тот, у кого документ) и кто отозвал. */
-  | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true };
+  | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true }
+  /** Итог голосования в момент срока — всем (ADR 0100). */
+  | { kind: 'ballot'; ballot: string; title: string; options: string[]; tally: number[]; to: Did[]; all: true };
 
 export class TxError extends Error { constructor(readonly code: string, msg: string) { super(msg); } }
 const fail = (code: string, msg: string): never => { throw new TxError(code, msg); };
@@ -454,6 +463,11 @@ export class Machine {
     for (const [key, en] of Object.entries(this.s.enrolled)) if (en.expires <= this.time || !hasRole(this.s, key.slice(0, key.indexOf('#')), 'verifier', this.time)) this.dropMember(key);
     for (const e of Object.values(this.s.escrows)) if (e.state === 'locked') this.evaluate(e);
     this.decideGroups();
+    // голосования: в момент срока итог окончательный — всем
+    for (const [id, bl] of Object.entries(this.s.ballots ?? {})) if (!bl.closed && bl.close_at <= this.time) {
+      bl.closed = true;
+      this.emit({ kind: 'ballot', ballot: id, title: bl.title, options: bl.options, tally: bl.tally, to: [bl.organizer], all: true });
+    }
     for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') this.evaluateP(e);
   }
 
@@ -465,7 +479,7 @@ export class Machine {
     if (!errs.length) { const e = this.learnKeys(tx.from, tx.sig); if (e) errs.push(e); }
     // итог анонимной операции и операций закрытых сделок (их подписывают одноразовые ключи) — всем
     const anon = !!(tx.body as { rl?: unknown } | null)?.rl;
-    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.')));
+    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type === 'vote.cast'));
     const done = (ok: boolean, code: string | null, error: string | null) => {
       // итог анонимной операции — всем: отправитель не назван, узнать свой итог он может только так
       this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from], ...(broadcast ? { all: true as const } : {}) });
@@ -476,7 +490,8 @@ export class Machine {
     // срок строгий: в момент at + ttl запись о принятой операции уже забыта (begin), значит, и сама операция уже не годна
     if (tx.at > this.time + this.s.params.max_drift_ms || this.time - tx.at >= this.s.params.tx_ttl_ms) return done(false, 'expired', 'операция вне срока действия');
     if (anon) { const err = this.chargeAnon(tx, id); if (err) return done(false, err === 'rate_limited' ? 'rate_limited' : 'bad_request', err === 'rate_limited' ? 'превышен лимит операций паспорта' : err); }
-    else if (!this.chargeDeal(tx) && !this.charge(tx.from)) return done(false, 'rate_limited', 'превышен лимит операций паспорта');
+    // голос подписывает одноразовый ключ: его ограничивает метка паспорта (один голос), а не лимит ключа
+    else if (tx.type !== 'vote.cast' && !this.chargeDeal(tx) && !this.charge(tx.from)) return done(false, 'rate_limited', 'превышен лимит операций паспорта');
     this.s.seen[id] = tx.at + this.s.params.tx_ttl_ms;
     try {
       this.handle(tx, id);
@@ -559,6 +574,33 @@ export class Machine {
         return;
       }
       // ----- отзыв документа (ADR 0039) -----
+      // ----- тайное голосование (ADR 0100) -----
+      case 'vote.open': {
+        const b = tx.body as { ballot?: unknown; title?: unknown; options?: unknown; close_at?: unknown };
+        if (typeof b.ballot !== 'string' || !HASH_ID_RE.test(b.ballot)) fail('bad_request', 'ballot: id');
+        if (this.s.ballots?.[b.ballot as string]) fail('conflict', 'такое голосование уже есть');
+        if (typeof b.title !== 'string' || !b.title || b.title.length > 300) fail('bad_request', 'title: строка до 300');
+        if (!Array.isArray(b.options) || b.options.length < 2 || b.options.length > 20 || !b.options.every(o => typeof o === 'string' && o && o.length <= 200) || new Set(b.options).size !== b.options.length) fail('bad_request', 'options: 2…20 разных строк');
+        if (!Number.isSafeInteger(b.close_at) || (b.close_at as number) <= this.time) fail('bad_request', 'close_at: время после нынешнего');
+        (this.s.ballots ??= {})[b.ballot as string] = { organizer: tx.from, title: b.title as string, options: b.options as string[], opened_at: this.time, close_at: b.close_at as number, tally: (b.options as string[]).map(() => 0), nfs: {}, closed: false };
+        return;
+      }
+      case 'vote.cast': {
+        // голос — от одноразового ключа; право голоса — метка паспорта (схема person): один паспорт — один голос
+        const b = tx.body as { ballot?: unknown; choice?: unknown; proof?: unknown; inputs?: PersonInputs };
+        const bl = typeof b.ballot === 'string' ? this.s.ballots?.[b.ballot] : undefined;
+        if (!bl) fail('not_found', 'нет такого голосования');
+        if (bl!.closed || bl!.close_at <= this.time) fail('conflict', 'голосование закрыто');
+        if (!Number.isInteger(b.choice) || (b.choice as number) < 0 || (b.choice as number) >= bl!.options.length) fail('bad_request', 'choice: номер варианта');
+        const p = b.inputs;
+        if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg)) fail('bad_request', '{ proof, inputs: { root, scope, nf, msg } }');
+        if (p!.scope !== voteScope(b.ballot as string) || p!.msg !== voteMessage(b.ballot as string, b.choice as number)) fail('bad_request', 'метка не к этому голосованию или не к этому выбору');
+        if (p!.root !== this.s.members.root && this.s.members.roots[p!.root] === undefined) fail('bad_request', 'список паспортов устарел');
+        if (bl!.nfs[p!.nf]) fail('conflict', 'этот паспорт уже голосовал');
+        if (!this.proofOk(id)) fail('bad_proof', 'доказательство не проходит');
+        bl!.nfs[p!.nf] = true; bl!.tally[b.choice as number]! += 1;
+        return;
+      }
       // ----- налог в сделке (ADR 0099) -----
       case 'tax.rate': {
         const b = tx.body as { currency?: unknown; bp?: unknown; treasury?: { did?: unknown; owner?: unknown } };
@@ -1579,6 +1621,8 @@ export function nextDeadline(s: State): number | null {
     else if ('time' in c) consider(c.time.at);
   };
   for (const g of Object.values(s.groups ?? {})) if (g.outcome === null) consider(g.decide_at);
+  // голосование закрывается разовым триггером в момент срока (ADR 0100)
+  for (const b of Object.values(s.ballots ?? {})) if (!b.closed) consider(b.close_at);
   for (const e of Object.values(s.escrows)) {
     if (e.state !== 'locked') continue;
     if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);
