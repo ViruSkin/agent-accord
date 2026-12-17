@@ -23,6 +23,24 @@ export const onRenewalProblem = (fn: (e: { service: Did; plan: string; reason: s
 export async function purchase(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; after?: string; maxPrice?: number }): Promise<{ id: HashId; access: HeldDocument; price: Money }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const holder = agent.holderKey(`media:${crypto.randomUUID()}`);
+  const { id, price } = await buy(agent, svc, what, { ...o, holder });
+  await agent.fetchDocuments(svc.did, svc.url);
+  const access = agent.documents.list(ACCESS_TYPE).find(h => h.document.holder === holder);
+  if (!access) throw new Error('сервис не выдал доступ');
+  return { id, access, price };
+}
+
+/**
+ * Купить по доверенности (spec 04 §Сделка по доверенности): платит и ведёт сделку представитель, доступ выдаётся на
+ * ключ владельца, который дал доверитель (holder); доверитель забирает документ у сервиса сам.
+ */
+export async function purchaseFor(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; principal: Did; holder: Did; maxPrice?: number }): Promise<{ id: HashId; price: Money }> {
+  await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
+  return buy(agent, svc, what, { ...o, principals: agent.actingFor(o.principal, PROFILE, 'buyer') });
+}
+
+async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; holder: Did; after?: string; maxPrice?: number; principals?: Parameters<Agent['deals']['propose']>[0]['principals'] }): Promise<{ id: HashId; price: Money }> {
+  const holder = o.holder;
   const quote = await agent.deals.requestQuote(svc.did, svc.url, { ...what, holder, ...(o.after ? { after: o.after } : {}) });
   const t = quote.terms as unknown as MediaQuoteTerms;
   if (t.holder !== holder) throw new Error('ключ владельца в котировке не наш');
@@ -31,17 +49,14 @@ export async function purchase(agent: Agent, svc: Service, what: { plan: string 
   const ref = `media:${quote.id}`;
   const terms = { what: t.what as unknown as Json, service_url: svc.url, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: price.currency, plan: mediaPlan({ issue_ms: 10 * 60_000 }),
     keys: { buyer: agent.dealKey(ref), provider: t.deal_key }, pay_to: { buyer: agent.payTo(), provider: t.pay_to } } } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, provider: svc.did }, terms, quotes: [quote], urls: { [svc.did]: svc.url } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, provider: svc.did }, terms, quotes: [quote], urls: { [svc.did]: svc.url }, ...(o.principals ? { principals: o.principals } : {}) });
   if (!res.ok) throw new Error(`сервис не согласился: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const issued = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'issued') { off(); r(); } }); });
   const f = await agent.deals.fund(res.id, [{ cap: price.amount, to: t.pay_to }]);
   if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
   await issued;
-  await agent.fetchDocuments(svc.did, svc.url);
-  const access = agent.documents.list(ACCESS_TYPE).find(h => h.document.holder === holder);
-  if (!access) throw new Error('сервис не выдал доступ');
-  return { id: res.id, access, price };
+  return { id: res.id, price };
 }
 
 /**

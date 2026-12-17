@@ -8,12 +8,13 @@ import {
   applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
+  issuePower, presentPower, powerCovers, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type DealBehavior, type MessageHandler, type Receipt, type Visibility,
 } from 'aox-core';
 
-import { Party, ChainClient, documentHolding, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Party, ChainClient, documentHolding, documentRevokeBody, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../aox-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -192,6 +193,51 @@ export class Agent {
     if (!isSealed(sealed)) throw new Error('документы должны быть запечатаны для нас');
     const open = await unseal(sealed, this.keys) as { documents?: HeldDocument[] };
     return this.documents.add(open.documents ?? []);
+  }
+
+  // ---------- доверенность (spec 04 §Сделка по доверенности, ADR 0096) ----------
+
+  /**
+   * Выдать доверенность представителю: от нашего имени, в пределах scope, на срок. Подписываем сами и прикладываем
+   * свой паспорт (disclose — какие утверждения показать сторонам). Документ отдать представителю (acceptPower у него).
+   */
+  grantPower(representative: Did, scope: PowerScope, o: { ttlMs: number; disclose?: string[] }): HeldDocument {
+    const c = this.credentialState();
+    if (!c?.credential || !c.disclosures) throw new Error('доверенность подписывается с паспортом: паспорта нет');
+    const h = issuePower(this.keys, { representative, scope, ttlMs: o.ttlMs, signer: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, o.disclose ?? []) } });
+    const f = join(this.dir, 'powers-granted.json');
+    writeFileSync(f, JSON.stringify([...this.powersGranted(), h]), { mode: 0o600 });
+    return h;
+  }
+  /** Доверенности, которые мы выдали (чтобы отозвать). */
+  powersGranted(): HeldDocument[] { const f = join(this.dir, 'powers-granted.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as HeldDocument[] : []; }
+  /** Отозвать выданную доверенность: операция сети, каждая сторона узнаёт в момент проверки; заключённые сделки остаются. */
+  async revokePower(id: string) {
+    const h = this.powersGranted().find(x => x.document.id === id);
+    if (!h) throw new Error('такой доверенности мы не выдавали');
+    if (!this.party) throw new Error('агент не подключён к сети');
+    return this.party.client.send('document.revoke', documentRevokeBody(h.document));
+  }
+  /** Принять доверенность (мы — представитель): только выданную нам и именно доверенность. */
+  acceptPower(h: HeldDocument): boolean {
+    if (h.document.type !== POWER_TYPE || h.document.holder !== this.did) return false;
+    this.documents.add([h]);
+    return !!this.documents.get(h.document.id);
+  }
+  /** Доверенность от principal на сделку этого профиля в этой роли — для предложения; null — нет действующей. */
+  powerFor(principal: Did, profile: string, role: string): DocumentPresentation | null {
+    const now = Date.now();
+    for (const h of this.documents.list(POWER_TYPE)) {
+      const f = Object.fromEntries(h.disclosures.map(d => [d.name, d.value])) as unknown as PowerFields;
+      if (f.principal === principal && Date.parse(h.document.expires_at) > now && powerCovers(f, profile, role)) return presentPower(h);
+    }
+    return null;
+  }
+  /** Поле principals предложения: наша роль role — за principal. Нет доверенности — ошибка. */
+  actingFor(principal: Did, profile: string, role: string): NonNullable<Offer['principals']> {
+    const power = this.powerFor(principal, profile, role);
+    if (!power) throw new Error(`нет действующей доверенности от ${principal.slice(0, 24)}… на ${profile} в роли ${role}`);
+    return { [role]: { principal, power } };
   }
 
   // ---------- доверие и свой список узлов ----------
