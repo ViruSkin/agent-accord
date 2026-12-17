@@ -3,11 +3,12 @@
 // покупает безопасно (эскроу до встречи, передача — встречей телефонов по ближнему каналу) или напрямую. Своих узлов у людей нет.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { proximityPair, type HashId, type Json } from '../../aox-core/src/index.ts';
+import { proximityPair, principalsOf, type HashId, type Json } from '../../aox-core/src/index.ts';
 import type { Agent } from '../../aox-agent/src/index.ts';
 import { complain, bondEvidence } from '../../aox-agent/examples/bond/bond.ts';
 import { quoteLot, placeBid, onBidOutcome, stopBidTimers, type BidOutcome } from '../../aox-agent/src/auction.ts';
 import { startAuction } from '../../aox-agent/examples/board/board.ts';
+import { saleFor } from '../../aox-agent/examples/board/board.ts';
 import { postListing, withdrawListing, quoteListing, buyListing, handOver, mySales, disputeSale, saleEvidence } from '../../aox-agent/examples/board/board.ts';
 import { SCHEMA, LISTING } from '../../aox-agent/examples/board/profile.ts';
 import { HitBook } from '../../aox-gateway/src/tools.ts';
@@ -280,5 +281,31 @@ describe('доска: продавец не на связи', () => {
     await Bun.sleep(1_000); await again.idle();
     expect(own(again)).toHaveLength(1);
     expect(w.bal(again)).toBe(s1 - fee);
+  });
+
+  test('продажа по доверенности: сын продаёт вещь матери — доверенность в его согласии, деньги матери; отозвала — продажи нет', async () => {
+    const mom = await w.person('Ксения', 'D-3000', 0), son = await w.person('Фёдор', 'D-3100', 100_000), buyer = await w.person('Эльвира', 'D-3200', 500_000);
+    const power = mom.gw.agent.grantPower(son.gw.agent.did, { profiles: ['board'], roles: ['seller'] }, { ttlMs: 86_400_000 });
+    expect(son.gw.agent.acceptPower(power)).toBe(true);
+    await expect(postListing(son.gw.agent, w.boardRef, { title: 'Чужое', price: { amount: 1000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: son.url, for: { principal: buyer.gw.agent.did, pay_to: buyer.gw.agent.payTo() } })).rejects.toThrow('нет действующей доверенности');
+    // то же объявление — за мать: деньги на её адрес
+    const l2 = await postListing(son.gw.agent, w.boardRef, { title: 'Сервант', price: { amount: 150_000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: son.url, for: { principal: mom.gw.agent.did, pay_to: mom.gw.agent.payTo() } });
+    expect(saleFor(son.gw.agent, l2.code)?.principal).toBe(mom.gw.agent.did);
+    const peer = { did: son.gw.agent.did, url: son.url };
+    const q = await quoteListing(buyer.gw.agent, peer, l2.code, 'safe');
+    expect(q.terms.for).toBe(mom.gw.agent.did);
+    const deal = await buyListing(buyer.gw.agent, peer, q, { chain: w.chain });
+    const ag = buyer.gw.agent.deals.agreement(deal.id)!;
+    expect(principalsOf(ag)).toEqual({ seller: mom.gw.agent.did });
+    const s0 = w.bal(son.gw.agent.party);
+    await meet(son.gw.agent, deal.id as HashId, x => buyer.gw.agent.answerMeeting(x, z => z.escrow === deal.id));
+    expect((await buyer.gw.agent.deals.fact(deal.id as HashId, 'received')).ok).toBe(true);
+    await mom.gw.agent.party!.wallet.waitUntil(() => w.bal(mom.gw.agent.party) === 150_000);
+    expect(w.bal(son.gw.agent.party)).toBe(s0);
+    // мать отозвала доверенность — покупатель видит отзыв в сети и не заключает
+    expect((await mom.gw.agent.revokePower(power.document.id)).ok).toBe(true);
+    const l3 = await postListing(son.gw.agent, w.boardRef, { title: 'Комод', price: { amount: 90_000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: son.url, for: { principal: mom.gw.agent.did, pay_to: mom.gw.agent.payTo() } }).catch(() => null);
+    if (l3) await expect(buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l3.code, 'safe'), { chain: w.chain })).rejects.toThrow('отозвана');
+    else throw new Error('объявление не разместилось');
   });
 });
