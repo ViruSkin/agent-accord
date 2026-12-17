@@ -51,7 +51,7 @@ export const text: Record<Lang, SiteText> = {
         { k: 'Layer 3', h: 'Participants', li: ['A concrete shop, clinic, rental company or taxi', 'Built on a sphere with its own prices and rules', 'Runs its own node; no platform in between'] },
       ] },
       money: { h: 'Money: the Accord Network', sub: 'Its own network — not crypto speculation and no token. Fiat-backed currencies of accredited issuers, settled without fees.', cards: [
-        { h: 'Issuer currencies', p: 'Each issuer mints ¤THB, ¤RUB and so on, fully backed by reserve attested by an accredited verifier. Issuers clear with each other the way banks do.' },
+        { h: 'Issuer currencies', p: 'Each issuer mints ¤THB, ¤RUB and so on, fully backed by reserve attested by an accredited verifier. Issuers clear with each other the way banks do. Pay straight from your bank account: the bank issues exactly what the deal needs at the moment you pay, and payouts go back to the account.' },
         { h: 'No fees', p: 'Instead of fees, every passport has a rate limit on operations — a person gets a small allowance, a business more. Spam costs passports, not money.' },
         { h: 'Shielded by default', p: 'Wallets are private, as in Zcash: zero-knowledge proofs hide amounts and parties. Escrow lines are commitments; each recipient alone can open its line.' },
         { h: 'Byzantine fault tolerant', p: 'Validators are accredited organisations running Tendermint-style consensus; blocks are produced only when there is work to do.' },
@@ -229,7 +229,7 @@ export const text: Record<Lang, SiteText> = {
         { k: 'Слой 3', h: 'Участники', li: ['Конкретный магазин, клиника, прокат или такси', 'На основе сферы, со своими ценами и правилами', 'Свой узел, без платформы посередине'] },
       ] },
       money: { h: 'Деньги: сеть Accord', sub: 'Своя сеть — не криптоспекуляции и без токена. Валюты аккредитованных эмитентов с полным резервом, расчёт без комиссий.', cards: [
-        { h: 'Валюты эмитентов', p: 'Каждый эмитент выпускает ¤THB, ¤RUB и другие с полным резервом, который подтверждает аккредитованный верификатор. Эмитенты рассчитываются между собой, как банки.' },
+        { h: 'Валюты эмитентов', p: 'Каждый эмитент выпускает ¤THB, ¤RUB и другие с полным резервом, который подтверждает аккредитованный верификатор. Эмитенты рассчитываются между собой, как банки. Платить можно прямо со счёта в банке: банк выпускает ровно нужное сделке в момент оплаты, а выплаты выводятся обратно на счёт.' },
         { h: 'Без комиссий', p: 'Вместо комиссии — лимит операций по паспорту: у человека небольшой запас, у организации больше. Спам стоит паспортов, а не денег.' },
         { h: 'Закрыто по умолчанию', p: 'Кошельки закрытые, как в Zcash: доказательства с нулевым разглашением скрывают суммы и стороны. Строки эскроу — хеши; свою строку открывает только получатель.' },
         { h: 'Устойчивость к сбоям', p: 'Валидаторы — аккредитованные организации, согласие по алгоритму Tendermint; блоки строятся только когда есть работа.' },
