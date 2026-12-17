@@ -103,4 +103,39 @@ describe('доверенность', () => {
     await tamara.party!.wallet.waitUntil(() => tamara.party!.wallet.balance(CUR) === 90_100);
     void a2;
   });
+
+  test('через шлюз: ИИ сына принимает набор доверенности и средства матери, покупает ей из них — человек подтверждает', async () => {
+    const { Gateway, startGateway } = await import('../../aox-gateway/src/index.ts');
+    const { HitBook, coreTools } = await import('../../aox-gateway/src/tools.ts');
+    const { mediaTools } = await import('../../aox-gateway/examples/media/media.ts');
+    const nina = await w.person('Римма', 100_000, { passport: true });
+    const gw = await Gateway.init(w.dir + 'gw-power');
+    await gw.agent.addIndexer(w.mediaIndexer.ix.did, w.mediaIndexer.url);
+    const srv = await startGateway(gw, { port: 0, chain: w.chain });
+    try {
+      const book = new HitBook();
+      const tools = [...coreTools(gw, book), ...mediaTools({ chain: w.chain })(gw, book)];
+      const run = async (nm: string, a: Record<string, unknown>) => tools.find(t => t.name === nm)!.run(a) as Promise<Record<string, any>>;
+      let seq = gw.lastSeq();
+      const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; if (pred(e)) return e as any; } };
+      const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); if (d.kind !== 'action.done') throw new Error(`действие не выполнено: ${JSON.stringify(d.data)}`); return d.data.result; };
+      // набор от матери: доверенность, её адрес, ключи для покупок
+      const kit = nina.grantPowerKit(gw.agent.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY, holders: 2 });
+      expect((await run('aox_power_accept', { kit })).held[0]).toMatchObject({ principal: nina.did, holders_left: 2 });
+      const key = await run('aox_allowance_key', { ref: 'nina' });
+      const escrow = await nina.openAllowance(key as never, { amount: 20_000, currency: CUR, power: kit.power });
+      await run('aox_allowance_accept', { allowance: escrow, ref: 'nina', principal: nina.did });
+      await new Promise<void>(r => { const ok = () => gw.agent.allowanceLeft(escrow) === 20_000; const off = gw.agent.party!.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+      expect((await run('aox_powers', {})).allowances_held).toEqual([{ escrow, principal: nina.did, left: 20_000 }]);
+      const item = book.put((await gw.agent.searchEverywhere({ schema: 'media', type: 'media.item', filters: [{ path: 'code', op: 'eq', value: 't-road' }] })).hits[0]!);
+      await expect(run('media_buy', { hit: item, for_principal: w.verifier.did })).rejects.toThrow('нет действующей доверенности');
+      const ask = await run('media_buy', { hit: item, for_principal: nina.did, from_allowance: escrow });
+      expect(ask.summary.for_principal).toBe(nina.did);
+      const r = await confirm(ask.confirmation);
+      expect(r.price.amount).toBe(9_900);
+      expect(gw.agent.party!.wallet.balance(CUR)).toBe(0);
+      expect(await nina.fetchDocuments(w.svc.music.ref.did, w.svc.music.ref.url)).toBe(1);
+      expect((await run('aox_powers', {})).held[0].holders_left).toBe(1);
+    } finally { srv.stop(true); gw.agent.close(); }
+  });
 });
