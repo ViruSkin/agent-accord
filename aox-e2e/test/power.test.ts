@@ -75,4 +75,32 @@ describe('доверенность', () => {
     await galina.party!.wallet.waitUntil(() => galina.party!.wallet.balance(CUR) === 200_000 - 9_900);
     expect(denis.party!.wallet.balance(CUR)).toBe(0);
   });
+
+  test('отзыв доверенности закрывает средства под неё сам — по событию сети и после перезапуска агента доверителя', async () => {
+    const { ChainClient, documentRevokeBody } = await import('../../aox-chain/src/index.ts');
+    const tamara = await w.person('Тамара', 100_000, { passport: true }), oleg = await w.person('Олег', 0);
+    const p1 = tamara.grantPower(oleg.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY });
+    oleg.acceptPower(p1);
+    const a1 = await tamara.openAllowance(oleg.allowanceKey('1'), { amount: 20_000, currency: CUR, power: p1 });
+    oleg.acceptAllowance(a1, '1');
+    await new Promise<void>(r => { const ok = () => oleg.allowanceLeft(a1) === 20_000; const off = oleg.party!.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
+    await purchaseFor(oleg, w.svc.music.ref, { item: 't-morning' }, { chain: w.chain, principal: tamara.did, holder: tamara.holderKey('1'), allowance: a1 });
+    // отозвала доверенность — средства закрылись сами, остаток 10 100 вернулся
+    expect((await tamara.revokePower(p1.document.id)).ok).toBe(true);
+    await tamara.party!.wallet.waitUntil(() => tamara.party!.wallet.balance(CUR) === 100_000 - 9_900);
+    await expect(purchaseFor(oleg, w.svc.music.ref, { item: 't-road' }, { chain: w.chain, principal: tamara.did, holder: tamara.holderKey('2'), allowance: a1 })).rejects.toThrow();
+
+    // вторая доверенность и средства; агент Тамары не на связи, когда доверенность отзывают
+    const p2 = tamara.grantPower(oleg.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY });
+    oleg.acceptPower(p2);
+    const a2 = await tamara.openAllowance(oleg.allowanceKey('2'), { amount: 30_000, currency: CUR, power: p2 });
+    await tamara.party!.wallet.waitUntil(() => tamara.party!.wallet.balance(CUR) === 90_100 - 30_000);
+    tamara.disconnectChain();
+    const c = await ChainClient.connect(w.chain.url, tamara.keys, w.chain.chain);
+    expect((await c.send('document.revoke', documentRevokeBody(p2.document))).ok).toBe(true);
+    c.close();
+    await tamara.connectChain(w.chain);                                          // разовая проверка при запуске — и закрытие
+    await tamara.party!.wallet.waitUntil(() => tamara.party!.wallet.balance(CUR) === 90_100);
+    void a2;
+  });
 });
