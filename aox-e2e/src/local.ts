@@ -10,7 +10,7 @@ const D = join(repo('aox-e2e'), 'local-data');
 const PIDS = join(ROOT, '.pids', 'local.pids');
 const fresh = process.argv.includes('--fresh');
 const P = { accreditor: 7100, verifier: 7200, registry: 7210, medical: 7220, rentReg: 7230, indexer: 7300, taxi: 7310, rentIdx: 7320, shop: 7400, car1: 7410, car2: 7420, rent1: 7430, rent2: 7440, carrier: 7500, chain: 7600, gateway: 7700, arbiter: 7800, insurer: 7900,
-  healthReg: 7240, clinicIdx: 7330, pharmacy: 7450, clinic: 7460, healthIns: 7910, eventsIdx: 7340, cinema: 7470,
+  healthReg: 7240, clinicIdx: 7330, pharmacy: 7450, clinic: 7460, healthIns: 7910, bank: 7920, eventsIdx: 7340, cinema: 7470,
   mediaIdx: 7350, video: 7480, music: 7490, channel: 7495 };
 const url = (p: number) => `http://127.0.0.1:${p}`;
 const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'), 'utf8')) as { did: string }).did;
@@ -322,7 +322,7 @@ try {
     await run('aox-gateway', ['src/cli.ts', 'init', '--data', gwDir]);
     writeFileSync(join(gwDir, 'owner.input.json'), JSON.stringify({ zone: order.zone, address: order.address }));
     await run('aox-gateway', ['src/cli.ts', 'owner', '--data', gwDir, '--file', join(gwDir, 'owner.input.json')]);
-    await mint(join(gwDir, 'keys.json'), 1_000_000);
+    // денег в кошельке нет: человек платит со счёта в банке-эмитенте (ниже), банк выпускает недостающее в момент оплаты
     // паспорт человека в реестре транспорта: права A и B — для аренды байков и машин
     writeFileSync(join(gwDir, 'person.claims.json'), JSON.stringify({ name: 'Тест Тестов', document: { country: 'RU', number: '4500000001' }, licenses: ['A', 'B'] }));
     await run('aox-agent', ['src/cli.ts', 'credential-apply', '--data', gwDir, '--verifier', `${RREG}=${url(P.rentReg)}`, '--claims', join(gwDir, 'person.claims.json')]);
@@ -335,6 +335,14 @@ try {
     // у магазина и доставки — деньги на залоги (плата арбитру, страховой взнос)
     for (const org of ['shop', 'carrier']) await mint(join(D, org, 'keys.json'), 1_000_000);
   }
+  // банк-эмитент (ADR 0102): ключ эмитента сети; счета — у человека за шлюзом, магазина и доставки
+  const bankDir = join(D, 'bank'), BANK = (JSON.parse(readFileSync(join(CH, 'issuer.json'), 'utf8')) as { did: string }).did;
+  if (firstRun) {
+    await run('aox-issuer', ['src/cli.ts', 'open', did('gateway'), '--data', bankDir, '--amount', '1000000']);
+    for (const org of ['shop', 'carrier']) await run('aox-issuer', ['src/cli.ts', 'open', did(org), '--data', bankDir]);
+  }
+  await start('bank', 'aox-issuer', ['src/cli.ts', 'serve', '--data', bankDir, '--keys', join(CH, 'issuer.json'), '--chain', net.url, '--chain-id', net.name, '--port', String(P.bank), '--name', 'Банк-эмитент'], 'слушает');
+  if (firstRun) await run('aox-agent', ['src/cli.ts', 'bank-set', `${BANK}=${url(P.bank)}`, '--data', gwDir]);
   await start('gateway', 'aox-gateway', ['src/cli.ts', 'serve', '--data', gwDir, '--port', String(P.gateway), ...CHAIN, '--accreditor', `${ACC}=${url(P.accreditor)}`, '--indexer', url(P.indexer), '--indexer', url(P.rentIdx), '--taxi-indexer', `${TAXI}=${url(P.taxi)}`, '--rental',
     '--indexer', url(P.clinicIdx), '--clinic', '--insurer', `${HINS}=${url(P.healthIns)}`,
     '--indexer', url(P.eventsIdx), '--tickets', '--indexer', url(P.mediaIdx), '--media'], 'шлюз поднят');
@@ -355,7 +363,7 @@ try {
       reg('clinic', 'clinic', 'Клиника', P.clinic), reg('pharmacy', 'shop', 'Аптека', P.pharmacy), reg('health-insurer', 'insurer', 'Страховая ДМС', P.healthIns),
       reg('events-indexer', 'indexer', 'Индексатор мероприятий', P.eventsIdx), reg('cinema', 'organizer', 'Кинотеатр', P.cinema),
       reg('media-indexer', 'indexer', 'Индексатор подписок', P.mediaIdx), reg('media-video', 'provider', 'Онлайн-кино', P.video), reg('media-music', 'provider', 'Музыка', P.music), reg('media-channel', 'provider', 'Канал автора', P.channel),
-      reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
+      reg('arbiter', 'arbiter', 'Арбитр', P.arbiter), { id: 'bank', role: 'issuer', name: 'Банк-эмитент', did: BANK, url: url(P.bank) }, reg('insurer', 'insurer', 'Страховщик', P.insurer), reg('gateway', 'buyer', 'Покупатель (шлюз)', P.gateway),
     ] }));
   }
   const aiKey = keyFile();
@@ -367,7 +375,9 @@ try {
   индексатор       ${url(P.indexer)}   (схема goods)
   магазин          ${url(P.shop)}      «Пример-Хозтовары»
   служба доставки  ${url(P.carrier)}
-  сеть AOX         ${url(P.chain)}    у вас в закрытом кошельке ¤10 000 ₽ (ненастоящих); суммы и стороны в сети скрыты
+  сеть AOX         ${url(P.chain)}    суммы и стороны в сети скрыты
+  банк-эмитент     ${url(P.bank)}    у вас счёт ¤10 000 ₽ (ненастоящих), кошелёк пуст: банк выпускает недостающее в момент оплаты
+                   и списывает со счёта; счета: cd aox-issuer && bun run cli accounts --data ../aox-e2e/local-data/bank
   страховщик       ${url(P.insurer)}    страхует грузы магазина: 1% от покрытия, 10–1000 ₽; возмещение — из его депозита по решению арбитра
   арбитр           ${url(P.arbiter)}    аккредитован (депозит 5000 ₽), тариф 2%, 20–2000 ₽; дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
   реестр такси     ${url(P.registry)}    водители и машины; якорь репутации — по документу и VIN
