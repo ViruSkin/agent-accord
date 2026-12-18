@@ -100,7 +100,7 @@ try {
       '--accreditor', `${ACC}=${url(P.accreditor)}`, '--claims', 'organization,legal_name', '--chain', `${net.chain}=${net.validators.join(',')}`]);
   }
   // арбитр
-  if (firstRun) { await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1', '--percent', '2', '--min', '2000', '--max', '200000', '--currency', 'RUB']); await joinChain(join(D, 'arbiter')); }
+  if (firstRun) { await run('aox-arbiter', ['src/cli.ts', 'init', '--data', join(D, 'arbiter'), '--public-url', url(P.arbiter), '--name', 'Третейский арбитр №1', '--bracket', '100000:2000', '--bracket', '10000000:20000', '--bracket', ':200000', '--currency', 'RUB']); await joinChain(join(D, 'arbiter')); }
   await start('arbiter', 'aox-arbiter', ['src/cli.ts', 'serve', '--data', join(D, 'arbiter'), '--port', String(P.arbiter)], 'слушает');
   const ARB = did('arbiter');
   if (firstRun) {
@@ -120,7 +120,7 @@ try {
   /** Организация: узел, паспорт организации у верификатора, схемы индексатора. */
   // страховщик груза: 1% от покрытия, 10–1000 ₽; капитал 30 000 ₽ на депозиты покрытия
   if (firstRun) {
-    await run('aox-insurer', ['src/cli.ts', 'init', '--data', join(D, 'insurer'), '--public-url', url(P.insurer), '--name', 'Страховщик грузов', '--percent', '1', '--min', '1000', '--max', '100000', '--currency', 'RUB', '--max-coverage', '1000000']);
+    await run('aox-insurer', ['src/cli.ts', 'init', '--data', join(D, 'insurer'), '--public-url', url(P.insurer), '--name', 'Страховщик грузов', '--percent', '1', '--min', '1000', '--max', '100000', '--currency', 'RUB', '--max-coverage', '1000000', '--arbiter', ARB]);
     await joinChain(join(D, 'insurer'));
   }
   await start('insurer', 'aox-insurer', ['src/cli.ts', 'serve', '--data', join(D, 'insurer'), '--port', String(P.insurer)], 'слушает');
@@ -379,7 +379,7 @@ try {
   банк-эмитент     ${url(P.bank)}    у вас счёт ¤10 000 ₽ (ненастоящих), кошелёк пуст: банк выпускает недостающее в момент оплаты
                    и списывает со счёта; счета: cd aox-issuer && bun run cli accounts --data ../aox-e2e/local-data/bank
   страховщик       ${url(P.insurer)}    страхует грузы магазина: 1% от покрытия, 10–1000 ₽; возмещение — из его депозита по решению арбитра
-  арбитр           ${url(P.arbiter)}    аккредитован (депозит 5000 ₽), тариф 2%, 20–2000 ₽; дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
+  арбитр           ${url(P.arbiter)}    аккредитован (депозит 5000 ₽), плата корзинами: до 1000 ₽ — 20 ₽, до 100 000 ₽ — 200 ₽, выше — 2000 ₽; дела: cd aox-arbiter && bun run cli cases --data ../aox-e2e/local-data/arbiter
   реестр такси     ${url(P.registry)}    водители и машины; якорь репутации — по документу и VIN
   медпункт         ${url(P.medical)}    предсменный осмотр на 12 часов
   индексатор такси ${url(P.taxi)}    живое присутствие машин
