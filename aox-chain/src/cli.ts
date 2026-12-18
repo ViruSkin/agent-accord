@@ -1,7 +1,7 @@
 // Локальная сеть AOX: ключи и генезис, узел, а также команды эмитента и верификатора резерва.
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createKeyFile, loadKeyFile, type Did } from 'aox-core';
+import { createKeyFile, loadKeyFile, rememberKeySet, type Did, type KeySet } from 'aox-core';
 import { ChainNode, ChainClient, Party, Wallet, DEFAULT_PARAMS, shutdownZk, type Genesis, type Peer, type ShieldedAddress } from './index.ts';
 
 const [cmd, ...args] = process.argv.slice(2);
@@ -53,12 +53,16 @@ try {
     c.close();
     console.log('резерв подтверждён');
   } else if (cmd === 'address') {
-    // закрытый адрес участника по его файлу ключей (локальная сеть: все ключи на одной машине)
-    console.log(JSON.stringify(new Wallet(loadKeyFile(need('keys'))).address));
+    // закрытый адрес участника по его файлу ключей (локальная сеть: все ключи на одной машине); с открытым набором
+    // ключей — как карточка: выпуск в другом процессе знает, на какой ключ шифровать заметку
+    const k = loadKeyFile(need('keys'));
+    console.log(JSON.stringify({ ...new Wallet(k).address, keyset: k.keyset }));
   } else if (cmd === 'mint') {
     // bun run cli mint --dir data --to '<закрытый адрес>' --amount 1000000 [--currency RUB]: эмитент выпускает в закрытый кошелёк
     const p = await Party.open({ dir: join(dir, 'issuer-party'), keys: loadKeyFile(join(dir, 'issuer.json')), url: firstNode(), chain: genesisOf().chain });
-    const r = await p.wallet.mintTo(JSON.parse(need('to')) as ShieldedAddress, Number(need('amount')), opt('currency', 'RUB')!);
+    const { keyset, ...to } = JSON.parse(need('to')) as ShieldedAddress & { keyset?: KeySet };
+    if (keyset && rememberKeySet(keyset) !== to.did) throw new Error('набор ключей — не этого адреса');
+    const r = await p.wallet.mintTo(to as ShieldedAddress, Number(need('amount')), opt('currency', 'RUB')!);
     p.close(); await shutdownZk();
     if (!r.ok) throw new Error(r.error ?? 'выпуск не прошёл');
     console.log(`выпущено в блоке ${r.height}`);
@@ -80,7 +84,7 @@ try {
   node --dir data --node N                                     узел сети
   info --dir data                                              did сети, имя, узел, валидаторы (JSON)
   reserve --dir data --amount N [--currency RUB]               верификатор подтверждает резерв эмитента
-  address --keys <файл ключей участника>                        закрытый адрес участника (JSON)
+  address --keys <файл ключей участника>                        закрытый адрес участника с открытым набором ключей (JSON)
   mint --dir data --to '<адрес JSON>' --amount N [--currency RUB]   выпуск в закрытый кошелёк
   issue --dir data --to <did> --amount N [--currency RUB]      выпуск на открытый счёт
   accredit --dir data --subject <did> --roles verifier,…       аккредитор сети признаёт участника в ролях`);
