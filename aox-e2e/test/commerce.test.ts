@@ -706,7 +706,9 @@ describe('8. самовывоз', () => {
   }, 60_000);
 
   test('спор после выдачи: залоги на выплату арбитра, решение — часть магазину, проигравший платит', async () => {
-    const r = await pickup();
+    // срок «тихой» выплаты магазину — минута: спор открывается после замера балансов, и под нагрузкой двух секунд не хватает
+    policy.confirm_ms = 60_000;
+    const r = await pickup().finally(() => { policy.confirm_ms = 2_000; });
     const id = r.agreementId as HashId;
     const arb = arbiterOf(id)!;
     await linesOf(id, 1, 1);

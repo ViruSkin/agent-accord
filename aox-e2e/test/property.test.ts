@@ -305,14 +305,14 @@ describe('переход права: вещь в залоге у банка (ADR
   });
 });
 
-const credit = (amount: number) => ({ bank: bank.did, url: w.lenderUrl(bank), amount });
-const loanRepaid = (property: string) => new Promise<void>(r => bank.onRepaid(p => { if (p === property) r(); }));
+const credit = (amount: number, lender = bank) => ({ bank: lender.did, url: w.lenderUrl(lender), amount });
+const loanRepaid = (property: string, lender = bank) => new Promise<void>(r => lender.onRepaid(p => { if (p === property) r(); }));
 /** Купить машину в кредит у нового продавца и дождаться регистрации. */
-async function buyOnCredit(name: string, vin: string, price: number, loan: number) {
+async function buyOnCredit(name: string, vin: string, price: number, loan: number, lender = bank) {
   const s = await w.addSeller(name, { kind: 'company', registry: 'transport', items: [
     { property: vin, kind: 'vehicle', description: `${name}: машина`, price: money(price), location: at(1_500, -500), year: 2019 }] });
-  await Promise.all([me.party!, s.node.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
-  const c = await quoteProperty(me, await find(vin), { arbiters: w.arbiters, credit: credit(loan) });
+  await Promise.all([me.party!, s.node.party!, lender.node.party!, w.transport.node.party!].map(p => p.idle()));
+  const c = await quoteProperty(me, await find(vin), { arbiters: w.arbiters, credit: credit(loan, lender) });
   const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
   const id = await buyProperty(me, c, { chain: w.chain });
   await reg;
@@ -347,21 +347,23 @@ describe('переход права: покупка в кредит (ADR 0081)',
 
 describe('переход права: погашение кредита по графику (ADR 0082)', () => {
   test('агент платит сам в момент каждого платежа; последний — банк снимает залог', async () => {
-    const { c, id } = await buyOnCredit('Patong Cars', 'VIN-MNTBB7A90L0000021', 10_000_000, 6_000_000);
+    // отсрочка длиннее, чем у общего банка: проверяется, что агент платит сам, а не скорость доказательств под нагрузкой
+    const patient = await w.addLender('Kasikorn Bank', { credit: { ltv_bp: 8_000, installments: 3, rate_bp: 100, period_ms: 4_000, grace_ms: 60_000 }, funds: 100_000_000 });
+    const { c, id } = await buyOnCredit('Patong Cars', 'VIN-MNTBB7A90L0000021', 10_000_000, 6_000_000, patient);
     const sched = c.credit!.terms.schedule;
     expect(sched.principal).toEqual([2_000_000, 2_000_000, 2_000_000]);
     expect(sched.amounts).toEqual([2_060_000, 2_040_000, 2_020_000]);   // 1 % на остаток долга
-    await Promise.all([me.party!, bank.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
-    const m0 = bal(me.party!), b0 = bal(bank.node.party!);
-    const repaid = loanRepaid('VIN-MNTBB7A90L0000021');
+    await Promise.all([me.party!, patient.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
+    const m0 = bal(me.party!), b0 = bal(patient.node.party!);
+    const repaid = loanRepaid('VIN-MNTBB7A90L0000021', patient);
     const problems: string[] = []; onCreditProblem(p => problems.push(p.reason));
     startCredit(me, id, { autopay: true });
     await repaid;
     expect(problems).toEqual([]);
-    expect(bank.loan('VIN-MNTBB7A90L0000021')!.credit!.overdue).toEqual([]);
+    expect(patient.loan('VIN-MNTBB7A90L0000021')!.credit!.overdue).toEqual([]);
     expect(w.transport.record('VIN-MNTBB7A90L0000021')!.encumbrances).toEqual([]);
     await balanceIs(me.party!, m0 - 6_120_000);
-    await balanceIs(bank.node.party!, b0 + 6_120_000);
+    await balanceIs(patient.node.party!, b0 + 6_120_000);
   });
 
   test('без автоплатежа: платёж просрочен — банк видит сразу; досрочно — остаток долга без процентов, залог снят', async () => {
