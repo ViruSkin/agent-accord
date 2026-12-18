@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { Agent, type QueryTemplate } from './agent.ts';
 import { describeHit } from './format.ts';
+import { shutdownZk } from '../../aox-chain/src/index.ts';
 import type { Did, Json } from 'aox-core';
 
 const HELP = `aox-agent — агент человека
@@ -25,11 +26,15 @@ const HELP = `aox-agent — агент человека
   deals                                         соглашения
   fact <id> <событие> [--payload <json>] --chain <url> --chain-id <сеть>   факт в сеть (например, received или disputed)
   watch --chain <url> --chain-id <сеть>         события сделок в сети сразу (Ctrl+C — выход)
+
+  bank-set <did>=<url>                          свой банк-эмитент: недостающее для оплаты банк выпускает со счёта в момент сделки (ADR 0102)
+  bank-fund <сумма> --currency <код> --chain <url> --chain-id <сеть>       пополнить кошелёк со счёта в банке
+  cash-out <сумма> --currency <код> --chain <url> --chain-id <сеть>        вывести из кошелька на счёт в банке
 `;
 
 const { values: o, positionals: [cmd, arg, arg2] } = parseArgs({
   allowPositionals: true,
-  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, payload: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+  options: { data: { type: 'string' }, query: { type: 'string' }, indexer: { type: 'string' }, verifier: { type: 'string' }, claims: { type: 'string' }, payload: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, currency: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
 });
 const dir = o.data ?? process.env.AOX_DATA ?? 'data';
 const pair = (s: string): [Did, string] => { const i = s.indexOf('='); if (i < 0) throw new Error('ожидается <did>=<url>'); return [s.slice(0, i) as Did, s.slice(i + 1)]; };
@@ -92,6 +97,18 @@ try {
         console.log(`${new Date().toISOString()}  ${e.escrow}  ${what}`);
       });
       console.log('слежу за сделками…');
+      break;
+    }
+    case 'bank-set': { const [d, u] = pair(need(arg, '<did>=<url>')); (await Agent.open(dir)).setBankAccount({ did: d, url: u }); console.log('банк задан: оплата — со счёта, выплаты — на счёт'); break; }
+    case 'bank-fund': case 'cash-out': {
+      const a = await Agent.open(dir), amount = Number(need(arg, '<сумма>')), cur = need(o.currency, '--currency <код>');
+      if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('сумма — целое число в минимальных единицах');
+      await a.connectChain({ url: need(o.chain, '--chain <url узла сети>'), chain: need(o['chain-id'], '--chain-id <имя сети>') });
+      try {
+        if (cmd === 'bank-fund') console.log(`кошелёк пополнен со счёта: ${(await a.fundFromBank(amount, cur)).tx}`);
+        else { const r = await a.cashOut(amount, cur); console.log(`на счёт зачислено ${r.amount} ${r.currency}`); }
+        console.log(`в кошельке: ${a.party!.wallet.balance(cur)} ${cur}`);
+      } finally { a.disconnectChain(); await shutdownZk(); }   // доказатель держит процесс
       break;
     }
     default: console.log(HELP); if (cmd && !o.help) process.exit(2);

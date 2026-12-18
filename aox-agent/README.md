@@ -136,6 +136,9 @@ bun run cli node-add --data data/me http://127.0.0.1:7400      # магазин 
 bun run cli nodes --data data/me
 bun run cli watch --data data/me --chain http://127.0.0.1:7600 --chain-id aox-local
 bun run cli fact <id> received --data data/me --chain http://127.0.0.1:7600 --chain-id aox-local
+bun run cli bank-set --data data/me <did>=http://127.0.0.1:7800                 # свой банк: оплата со счёта (ADR 0102)
+bun run cli bank-fund 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id aox-local   # со счёта в кошелёк
+bun run cli cash-out 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id aox-local    # из кошелька на счёт
 bun test
 ```
 
