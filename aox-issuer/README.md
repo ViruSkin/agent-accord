@@ -21,7 +21,8 @@
   сети (`Party` из `aox-chain`) с аккредитацией эмитента и действующим резервом. `accounts` — учёт банка
   (интерфейс `Accounts`: `debit`, `credit`).
 - `issuerServe(issuer, port)` — служба: конверты `issuer.fund` и `issuer.cashout`.
-- `MemoryAccounts` — счета в памяти для примеров и тестов. Настоящий банк подключает свой учёт.
+- `MemoryAccounts` — счета в памяти для примеров и тестов; `FileAccounts(file)` — то же в файле, для службы в
+  локальной сети. Настоящий банк подключает свой учёт.
 - Сторона клиента:
   - `payFromAccount(party, bank)` — недостающее для блокировок и залогов выпускается со счёта само;
   - `fundFromAccount(party, bank, amount, currency)` — выпустить со счёта вручную;
@@ -29,6 +30,15 @@
 
   Агент человека делает это через `agent.setBankAccount(bank)`, `agent.fundFromBank` и `agent.cashOut(amount, currency)`;
   ИИ-агент — через шлюз: `aox_money`, `aox_bank_set`, `aox_bank_fund`, `aox_cash_out` (с подтверждением человека).
+
+## Командная строка
+```bash
+bun run cli open <did> --data data --amount 1000000        # открыть счёт или зачислить (служба остановлена)
+bun run cli serve --data data --keys <ключи эмитента> --chain http://127.0.0.1:7600 --chain-id aox-local --port 7920
+bun run cli accounts --data data                           # счета и остатки
+```
+Служба печатает каждое изменение остатка; при отводе ядра (`AOX_TAP_DIR`) отдаёт его наблюдателю как выписку
+клиенту (`chain.bank`). Клиент — `bank-set`, `bank-fund`, `cash-out` в командной строке `aox-agent`.
 
 ## Проверка
 ```bash
