@@ -120,6 +120,7 @@ bun run cli review <id> --role <роль> --rating 1..5 --text "…" --data data
 - [examples/customs](examples/customs/customs-service.ts) — узел таможни (ADR 0048, профиль customs/v0): декларация — счёт магазина, пошлина до выдачи.
 - [examples/exchange](examples/exchange/exchanger-service.ts) — обменник валют (профиль exchange/v0, ADR 0087).
 - [examples/lender](examples/lender/lender-service.ts) — кредитор: кредит под залог с погашением по графику (профиль credit/v0, ADR 0101).
+- [examples/utility](examples/utility/supplier-service.ts) — поставщик коммунальных услуг: счёт по показанию, подписанному прибором учёта, и тарифу регулятора; акт окончания с долгом из залога (профиль utility/v0, ADR 0103).
 - [examples/fund](examples/fund/organizer-service.ts) — организатор сбора средств (профиль fund/v0, ADR 0089).
 - [examples/media](examples/media/media-service.ts) — цифровой сервис по подписке и с покупками (профиль media/v0, ADR 0017).
 - [examples/news](examples/news/newsroom.ts) — источник новостей на узле организации (ADR 0020).
