@@ -2,7 +2,7 @@
 // Запуск: bun run local   (Ctrl+C — остановить всё). --fresh — начать с чистых данных.
 // PID процессов записываются в aox/.pids/local.pids, при остановке файл удаляется.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, createWriteStream } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
 const repo = (n: string) => join(ROOT, n);
@@ -17,12 +17,15 @@ const did = (dir: string) => (JSON.parse(readFileSync(join(D, dir, 'keys.json'),
 
 if (fresh) rmSync(D, { recursive: true, force: true });
 mkdirSync(join(D, 'logs'), { recursive: true });
+// у каждого процесса своя рабочая папка: относительный путь отвода раскрываем здесь, один на всех
+if (process.env.AOX_TAP_DIR) { process.env.AOX_TAP_DIR = resolvePath(process.env.AOX_TAP_DIR); mkdirSync(process.env.AOX_TAP_DIR, { recursive: true }); }
+const env = { ...process.env };
 mkdirSync(join(ROOT, '.pids'), { recursive: true });
 const firstRun = !existsSync(join(D, '.ready'));
 
 /** Разовая команда участника; ждём её окончания. */
 async function run(cwd: string, args: string[]): Promise<string> {
-  const p = Bun.spawn(['bun', ...args], { cwd: repo(cwd), stdout: 'pipe', stderr: 'pipe' });
+  const p = Bun.spawn(['bun', ...args], { cwd: repo(cwd), env, stdout: 'pipe', stderr: 'pipe' });
   const [out, err] = [await new Response(p.stdout).text(), await new Response(p.stderr).text()];
   if (await p.exited !== 0) throw new Error(`${cwd}: bun ${args.join(' ')}\n${out}${err}`);
   return out;
@@ -31,7 +34,7 @@ async function run(cwd: string, args: string[]): Promise<string> {
 const children: { name: string; proc: ReturnType<typeof Bun.spawn> }[] = [];
 /** Долгий процесс-служба. Готовность — по строке в его выводе (событие, не опрос). Вывод — в local-data/logs. */
 async function start(name: string, cwd: string, args: string[], ready: string): Promise<void> {
-  const proc = Bun.spawn(['bun', ...args], { cwd: repo(cwd), stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn(['bun', ...args], { cwd: repo(cwd), env, stdout: 'pipe', stderr: 'pipe' });
   children.push({ name, proc });
   appendFileSync(PIDS, `${proc.pid} bun ${args.join(' ')} (${cwd}) ${new Date().toISOString()}\n`);
   const log = createWriteStream(join(D, 'logs', `${name}.log`), { flags: 'a' });
