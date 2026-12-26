@@ -34,12 +34,13 @@ try {
       const party = await Party.open({ dir: join(dir, 'chain'), keys, url: need(o.chain, '--chain <url узла сети>'), chain: need(o['chain-id'], '--chain-id <имя сети>') });
       const bank = new Issuer(party, accounts, { currencies: [cur], log: s => console.log(s) });
       const srv = issuerServe(bank, Number(need(o.port, '--port')), '127.0.0.1', o.name ?? 'Банк-эмитент');
-      // для наблюдателя (отвод ядра): остаток счёта клиента в момент изменения — как выписка, вне протокола
-      accounts.listen((holder, c, balance) => {
-        console.log(`счёт ${holder}: ${balance} ${c}`);
+      // для наблюдателя (отвод ядра): остаток счёта клиента при запуске и в момент изменения — как выписка, вне протокола
+      const statement = (holder: Did, c: string, balance: number) => {
         if (tapActive()) tap({ seen_by: holder, dir: 'in', channel: 'ws', envelope: { v: 0, id: toB64u(crypto.getRandomValues(new Uint8Array(16))), from: keys.did, to: holder,
           type: 'chain.bank', created_at: new Date().toISOString(), body: { did: holder, balances: { [c]: balance } } as Json } as unknown as Envelope });
-      });
+      };
+      for (const a of accounts.list()) statement(a.holder, a.currency, a.balance);
+      accounts.listen((holder, c, balance) => { console.log(`счёт ${holder}: ${balance} ${c}`); statement(holder, c, balance); });
       console.log(`банк ${keys.did} слушает http://127.0.0.1:${srv.port}`);
       process.on('SIGINT', () => { srv.stop(true); party.close(); void shutdownZk().then(() => process.exit(0)); });
       process.on('SIGTERM', () => { srv.stop(true); party.close(); void shutdownZk().then(() => process.exit(0)); });
