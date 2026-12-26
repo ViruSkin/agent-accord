@@ -69,7 +69,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Private by default', p: 'Only what a participant chose to make public is public.' },
         { h: 'No polling', p: 'Events arrive the moment they happen; deadlines fire exactly once. A timer-based check is a window for fraud.' },
       ] },
-      end: { h: 'Open from the start', p: 'Specification, reference implementation and documentation will be published under the Agent Accord Project on GitHub.' },
+      end: { h: 'Open from the start', p: 'The specification, reference implementation and documentation are published on GitHub: code under Apache 2.0, texts under CC BY 4.0.' },
     },
     caps: { title: 'Capabilities — Agent Accord', h1: 'Capabilities', lead: 'What the core — the first layer — does today. Everything below runs in end-to-end tests and on a local multi-process network.', groups: [
       { h: 'Core protocol', sub: 'Identity, records and messages shared by every kind of deal.', cards: [
@@ -87,8 +87,8 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Trust and identity', sub: 'Real people and organisations, minimal disclosure.', cards: [
         { h: 'Passports', p: 'Accredited verifiers issue passports for people, organisations and vehicles; holders disclose only selected claims. Revocations reach subscribers immediately.' },
         { h: 'Accreditors', p: 'Roots of trust accredit verifiers and arbiters. Arbiters post a stake on the network that can be slashed for bias.' },
-        { h: 'Reputation anchors', p: 'A pseudonym derived from a once-in-a-lifetime document (or a VIN) with a sphere key held by the accreditor: a new key does not wipe history, and spheres cannot be linked.' },
-        { h: 'Reviews from real deals', p: 'A review needs a closure certificate signed by more than two thirds of validators and a signature by the author\'s role key in that deal.' },
+        { h: 'Reputation anchors', p: 'A pseudonym derived from a once-in-a-lifetime document (or a VIN) with a sphere key held by the accreditor, who never sees the document number: a new key does not wipe history, and spheres cannot be linked.' },
+        { h: 'Reviews from real deals', p: 'A review needs a closure certificate signed by more than two thirds of validators and a signature by the author\'s role key in that deal. The author can stay anonymous, even to the party reviewed; one person still has one vote.' },
         { h: 'Power of attorney', p: 'One person makes a deal for another — a parent for a child, a son for his mother — with a document signed by the principal or by a body that appoints representatives by law. It names the spheres, roles and term; every counterparty checks it before agreeing, and a revocation on the network stops the next deal at once. The principal can also set aside an allowance on the network: the representative spends it only into deals, never into a wallet, and refunds and the rest return to the principal.' },
       ] },
       { h: 'Agreements and settlement', sub: 'Money moves on facts, not on promises.', cards: [
@@ -122,12 +122,12 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Power of attorney', st: 'done', status: 'Done', layer: 1, li: ['A deal for another person: by the principal\'s consent or by law', 'Limits by sphere, role and term; checked by every counterparty before agreeing', 'Revocation on the network: the next deal is refused at once; earlier ones stand', 'The result stays with the principal: documents are issued to the principal\'s key', 'Allowance: the principal\'s money, spent by the representative only into deals and only up to the sum the network holds', 'Revoking the power closes its allowance at once; the rest returns to the principal', 'A representative on the answering side too: the power travels in the acceptance, and the money goes to the principal', 'Powers in the AI gateway: the representative\'s AI buys or sells for the principal, the person confirms'] },
       { h: 'Holder documents', st: 'done', status: 'Done', layer: 1, li: ['Documents signed by several parties in order, selective disclosure', 'Use tags on the network: no double use, order and interval enforced', 'Transferable documents with a limit on transfers; holder proof at the entrance', 'Revocation by a signer: a checker learns at presentation or by an event', 'Copy batches on one-time keys: two checkers cannot link presentations'] },
       { h: 'Example spheres', st: 'done', status: 'Done', layer: 2, li: ['Commerce with delivery or pickup; a pharmacy selling by prescription', 'Taxi; bike and car rental; clinic visits paid by the patient or an insurer; cinema tickets; online cinema, music and channels by subscription', 'Classifieds, news, works paid by stages, monthly rent, food delivery, public services, hiring, telecom, hotels', 'Property with registration, currency exchange, credit, group tours, crowdfunding, securities, utilities', 'Each through the AI gateway and on the local network — no domain code in the core'] },
-      { h: 'Clean-up and open source', st: 'wip', status: 'Now', li: ['Rename and tidy the code and documents under Agent Accord', 'Publish the specification and reference implementation on GitHub', 'This website and the WhitePaper'] },
-      { h: 'Demonstration world', st: 'todo', status: 'Next', li: ['Rebuild the generated world on the Accord Network from the example spheres', 'Observer ("god mode") to watch the whole economy live'] },
+      { h: 'Clean-up and open source', st: 'wip', status: 'Now', li: ['Specification, reference implementation and documentation published on GitHub', 'This website and the WhitePaper', 'Still to do: rename the code from its working name, AOX, to Agent Accord'] },
+      { h: 'Demonstration world', st: 'wip', status: 'Now', li: ['A generated city on the Accord Network: shops, delivery services and buyers paying from bank accounts — working', 'Observer ("god mode") to watch the economy live — working', 'Next: other example spheres in the same city'] },
       { h: 'Review and hardening', st: 'todo', status: 'Planned', li: ['Public specification draft and call for review', 'Security review of cryptography and the network', 'Multi-validator network run by accredited organisations'] },
       { h: 'Beyond', st: 'todo', status: 'Planned', li: ['Resale through a classifieds example: transfer and payment in one deal', 'Radio-level distance measurement (UWB) for meeting proof'] },
     ] },
-    paper: { title: 'WhitePaper — Agent Accord', note: 'Draft 0.1 · November 2026. The Markdown source lives in the site repository.' },
+    paper: { title: 'WhitePaper — Agent Accord', note: 'Draft 0.2 · December 2026. The Markdown source is in the project repository on GitHub.' },
     layerLabel: { 1: 'Layer 1 · core', 2: 'Layer 2 · example spheres' },
     ex: { title: 'Examples — Agent Accord', h1: 'Example spheres', lead: 'Agent Accord is a core. These are examples of the second layer — kinds of business built on top of it without changing a line of the core. Each runs end-to-end in tests, through the AI gateway and on a local network. Anyone can build their own sphere the same way.',
       usesH: 'Takes from the core', addsH: 'Defines itself',
@@ -250,7 +250,7 @@ export const text: Record<Lang, SiteText> = {
         { h: 'Приватность по умолчанию', p: 'Публично только то, что участник сам сделал публичным.' },
         { h: 'Без опроса', p: 'События приходят в момент события, сроки срабатывают ровно один раз. Проверка по таймеру — окно для мошенника.' },
       ] },
-      end: { h: 'Открыто с самого начала', p: 'Спецификация, эталонная реализация и документация будут опубликованы в Agent Accord Project на GitHub.' },
+      end: { h: 'Открыто с самого начала', p: 'Спецификация, эталонная реализация и документация опубликованы на GitHub: код — под Apache 2.0, тексты — под CC BY 4.0.' },
     },
     caps: { title: 'Возможности — Agent Accord', h1: 'Возможности', lead: 'Что умеет ядро — первый слой — уже сейчас. Всё ниже проходит сквозные тесты и работает в локальной сети отдельными процессами.', groups: [
       { h: 'Ядро протокола', sub: 'Идентичность, записи и сообщения — общие для любых сделок.', cards: [
@@ -268,8 +268,8 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Доверие и личность', sub: 'Настоящие люди и организации, минимум раскрытия.', cards: [
         { h: 'Паспорта', p: 'Аккредитованные верификаторы выдают паспорта людям, организациям и машинам; владелец раскрывает только выбранные утверждения. Отзыв доходит до подписчиков сразу.' },
         { h: 'Аккредиторы', p: 'Корни доверия аккредитуют верификаторов и арбитров. Арбитр вносит в сеть депозит, который изымается за предвзятость.' },
-        { h: 'Якоря репутации', p: 'Псевдоним по документу, который выдают раз в жизни (или по VIN), с ключом сферы у аккредитора: новый ключ не стирает историю, а сферы между собой не связать.' },
-        { h: 'Отзывы по настоящим сделкам', p: 'Для отзыва нужна справка о закрытии, подписанная больше чем двумя третями валидаторов, и подпись ключом роли автора в этой сделке.' },
+        { h: 'Якоря репутации', p: 'Псевдоним по документу, который выдают раз в жизни (или по VIN), с ключом сферы у аккредитора, который номера документа не видит: новый ключ не стирает историю, а сферы между собой не связать.' },
+        { h: 'Отзывы по настоящим сделкам', p: 'Для отзыва нужна справка о закрытии, подписанная больше чем двумя третями валидаторов, и подпись ключом роли автора в этой сделке. Автор может остаться неизвестным даже тому, о ком отзыв; голос у человека всё равно один.' },
         { h: 'Доверенность', p: 'Один человек заключает сделку за другого — родитель за ребёнка, сын за мать — по документу, который подписал доверитель или орган, назначающий представителей по закону. В нём сферы, роли и срок; каждая сторона проверяет его до согласия, а отзыв в сети останавливает следующую сделку сразу. Доверитель может и положить в сеть средства на имя представителя: тот тратит их только в сделки, не в кошелёк, а возвраты и остаток идут доверителю.' },
       ] },
       { h: 'Соглашения и расчёт', sub: 'Деньги двигаются по фактам, а не по обещаниям.', cards: [
@@ -303,12 +303,12 @@ export const text: Record<Lang, SiteText> = {
       { h: 'Доверенность', st: 'done', status: 'Сделано', layer: 1, li: ['Сделка за другого человека: по согласию доверителя или по закону', 'Пределы — сферы, роли и срок; каждая сторона проверяет до согласия', 'Отзыв в сети: следующая сделка не проходит сразу, прежние остаются в силе', 'Результат — у доверителя: документы выдаются на его ключ', 'Средства по доверенности: деньги доверителя, которые представитель тратит только в сделки и не больше суммы, которую держит сеть', 'Отзыв доверенности сразу закрывает средства под неё; остаток возвращается доверителю', 'Представитель и на отвечающей стороне: доверенность — в согласии, деньги — доверителю', 'Доверенность в шлюзе для ИИ: ИИ представителя покупает или продаёт за доверителя, подтверждает человек'] },
       { h: 'Документы у владельца', st: 'done', status: 'Сделано', layer: 1, li: ['Документы с подписями нескольких сторон по порядку, выборочное раскрытие', 'Метки погашения в сети: без повторов, по порядку и с интервалом', 'Передаваемые документы с пределом передач; код владения на входе', 'Отзыв документа подписавшим: проверяющий узнаёт в момент предъявления или по событию', 'Пачка копий на одноразовые ключи: два проверяющих не свяжут предъявления'] },
       { h: 'Примеры сфер', st: 'done', status: 'Сделано', layer: 2, li: ['Торговля с доставкой или самовывозом; аптека с продажей по рецепту', 'Такси; аренда байков и машин; приём в клинике за свой счёт или по страховке; билеты в кино; онлайн-кино, музыка и каналы по подписке', 'Доска объявлений, новости, работы этапами, жильё помесячно, еда с доставкой, госуслуги, наём, связь, гостиницы', 'Переход права с регистрацией, обмен валют, кредит, групповые туры, сбор средств, ценные бумаги, коммунальные услуги', 'Каждая — через ИИ-шлюз и в локальной сети, без предметного кода в ядре'] },
-      { h: 'Чистка и открытый код', st: 'wip', status: 'Сейчас', li: ['Переименовать и привести в порядок код и документы под Agent Accord', 'Опубликовать спецификацию и эталонную реализацию на GitHub', 'Этот сайт и WhitePaper'] },
-      { h: 'Мир для демонстрации', st: 'todo', status: 'Дальше', li: ['Пересобрать сгенерированный мир на сети Accord из примеров сфер', 'Наблюдатель («режим бога») — смотреть на всю экономику вживую'] },
+      { h: 'Чистка и открытый код', st: 'wip', status: 'Сейчас', li: ['Спецификация, эталонная реализация и документация опубликованы на GitHub', 'Этот сайт и WhitePaper', 'Осталось: переименовать код с рабочего имени AOX на Agent Accord'] },
+      { h: 'Мир для демонстрации', st: 'wip', status: 'Сейчас', li: ['Сгенерированный город на сети Accord: магазины, доставка и покупатели, которые платят со счёта в банке, — работает', 'Наблюдатель («режим бога»), чтобы смотреть на экономику вживую, — работает', 'Дальше: другие примеры сфер в том же городе'] },
       { h: 'Проверка и укрепление', st: 'todo', status: 'В планах', li: ['Публичный черновик спецификации и приглашение к ревью', 'Проверка безопасности криптографии и сети', 'Сеть из многих валидаторов — аккредитованных организаций'] },
       { h: 'Дальше', st: 'todo', status: 'В планах', li: ['Перепродажа на примере доски объявлений: передача и оплата одной сделкой', 'Замер круга на уровне радио (UWB) для подтверждения встречи'] },
     ] },
-    paper: { title: 'WhitePaper — Agent Accord', note: 'Черновик 0.1 · ноябрь 2026. Исходник в Markdown лежит в репозитории сайта.' },
+    paper: { title: 'WhitePaper — Agent Accord', note: 'Черновик 0.2 · декабрь 2026. Исходник в Markdown — в репозитории проекта на GitHub.' },
     layerLabel: { 1: 'Слой 1 · ядро', 2: 'Слой 2 · примеры сфер' },
     ex: { title: 'Примеры — Agent Accord', h1: 'Примеры сфер', lead: 'Agent Accord — это ядро. Здесь — примеры второго слоя: виды дел, построенные поверх ядра без единой строчки изменений в нём. Каждый проходит сквозные тесты, работает через ИИ-шлюз и в локальной сети. Так же любой может сделать свою сферу.',
       usesH: 'Берёт из ядра', addsH: 'Задаёт сама',

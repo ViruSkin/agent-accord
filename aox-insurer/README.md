@@ -37,8 +37,9 @@ bun run cli init --public-url http://127.0.0.1:7900 --name "Страховщик
 bun run cli serve --port 7900
 bun run cli deals
 ```
-Пример в торговле — страховка груза магазина: `aox-node/examples/shop` (`--insurer <did>=<url>`),
-сценарии — `aox-e2e`.
+Пример в торговле — страховка груза магазина: `aox-node/examples/shop` (`--insurer <did>=<url>`).
+Пример в медицине — ДМС: [examples/health](examples/health/health-insurer.ts), полис — документ у владельца, страховая
+вносит свою долю приёма залогом в сделку. Сценарии — `aox-e2e`.
 
 ## Лицензия
 [Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных

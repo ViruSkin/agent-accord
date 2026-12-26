@@ -1,6 +1,6 @@
-# AOX — спецификация протокола
+# Agent Accord — спецификация протокола
 
-Нормативное описание протокола Agent Open Exchange. Статус: **черновик v0**, всё может
+Нормативное описание протокола Agent Accord (рабочее имя в коде — AOX). Статус: **черновик v0**, всё может
 меняться.
 
 ## Соглашения
@@ -34,7 +34,7 @@
 
 - `schemas/` — машиночитаемые схемы ядра
 - `test-vectors/` — эталонные примеры по всем разделам ([описание проверок](test-vectors/README.md))
-- `spec/domains/` — профили сфер; первая — [commerce](spec/domains/commerce/README.md)
+- `spec/domains/` — профили сфер-примеров ([список](spec/domains/README.md))
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## Лицензия

@@ -27,6 +27,9 @@
   .btn-primary { @apply bg-slate-900 text-white hover:bg-slate-700; }
   .btn-ghost { @apply border border-slate-300 bg-white text-slate-800 hover:border-slate-400 hover:bg-slate-50; }
   .badge { @apply mb-6 inline-block rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-[13px] text-amber-800; }
+  /* длинные слова и таблицы на узком экране: переносим, а не растягиваем страницу */
+  .prose { overflow-wrap: anywhere; }
+  .prose table { @apply block overflow-x-auto; overflow-wrap: normal; }
   .prose blockquote { @apply font-normal not-italic; }
   .prose blockquote p::before, .prose blockquote p::after { content: none; }
   .grad { @apply bg-gradient-to-r from-accent to-accent2 bg-clip-text text-transparent; }
