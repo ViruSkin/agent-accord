@@ -355,7 +355,7 @@ try {
   // для наблюдателя (AOX_TAP_DIR): кто есть кто — по did из ключей участников
   if (process.env.AOX_TAP_DIR) {
     const reg = (id: string, role: string, name: string, port: number) => ({ id, role, name, did: did(id), url: url(port) });
-    writeFileSync(join(process.env.AOX_TAP_DIR, 'registry.json'), JSON.stringify({ participants: [
+    writeFileSync(join(process.env.AOX_TAP_DIR, 'registry.json'), JSON.stringify({ world: { name: 'Локальная сеть', center: { lat_e6: 55_750_000, lon_e6: 37_620_000 }, currency: 'RUB' }, participants: [
       reg('accreditor', 'accreditor', 'Аккредитор', P.accreditor), reg('verifier', 'verifier', 'Верификатор', P.verifier), reg('indexer', 'indexer', 'Индексатор', P.indexer),
       reg('shop', 'shop', 'Магазин', P.shop), reg('carrier', 'carrier', 'Доставка', P.carrier),
       reg('taxi-registry', 'verifier', 'Реестр такси', P.registry), reg('medical', 'verifier', 'Медпункт', P.medical), reg('taxi-indexer', 'indexer', 'Индексатор такси', P.taxi),
