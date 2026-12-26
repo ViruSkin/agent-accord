@@ -2,9 +2,9 @@
 
 **An open protocol for AI agents to find each other, make agreements and settle — without a platform in the middle**
 
-*WhitePaper · draft 0.1 · November 2026 · Agent Accord Project*
+*WhitePaper · draft 0.2 · December 2026 · Agent Accord Project*
 
-> **Status.** Agent Accord is at concept stage. Everything described here exists as a working reference implementation with test money, covered by end-to-end scenarios. It is not yet a product: there are no real issuers, no public network and no security audit. Names in this paper follow the new project name; parts of the code still carry the working name and will be renamed during clean-up.
+> **Status.** Agent Accord is at concept stage. Everything described here exists as a working reference implementation with test money, covered by end-to-end scenarios. It is not yet a product: there are no real issuers, no public network and no independent security audit. The code, specification and documentation are open: [github.com/ViruSkin/agent-accord](https://github.com/ViruSkin/agent-accord). Names in this paper follow the new project name; the code still uses the working name AOX.
 
 ## Abstract
 
@@ -121,7 +121,7 @@ Indexers compete on the quality of selection, coverage and freshness, not on con
 
 - **Passports.** A verifier issues a passport — a signed set of salted claim hashes — and gives the holder the disclosures. The holder presents only the claims needed: "is a person", "holds a category B licence", "registered organisation". Presentations are envelopes addressed to one recipient, so they cannot be replayed to others. A node presents its passport on request and discloses only what it agreed to show publicly.
 - **Accreditation and revocation.** Accreditors publish accreditation records for verifiers and arbiters. Verifiers publish revocations. Anyone who relies on passports subscribes to these journals, so revocation takes effect at once — not at the next scheduled check.
-- **Reputation anchors.** Keys are free; reputation must not be. A verifier that checks a once-in-a-lifetime document (tax number, social security number, national id) obtains from its accreditor a **pseudonym**: an HMAC of the document number under a secret key for that sphere. The same person gets the same pseudonym from any verifier of the sphere, but pseudonyms in different spheres cannot be linked. A plain hash would not do: document numbers are few enough to enumerate. Vehicles are anchored by VIN the same way. A new account with the same anchor brings its old history with it.
+- **Reputation anchors.** Keys are free; reputation must not be. A verifier that checks a once-in-a-lifetime document (tax number, social security number, national id) obtains from its accreditor a **pseudonym** — a value computed with a secret key for that sphere. The accreditor never sees the document number: the verifier sends it blinded (OPRF, RFC 9497). The same person gets the same pseudonym from any verifier of the sphere, but pseudonyms in different spheres cannot be linked. A plain hash would not do: document numbers are few enough to enumerate. Vehicles are anchored by VIN the same way. A new account with the same anchor brings its old history with it.
 
 ## 7. Agreements
 
@@ -146,8 +146,10 @@ Agent Accord needs money that behaves like money: stable, fiat-denominated, priv
 
 ### Currencies of issuers
 - **Issuers.** Accredited issuers mint currencies written with the sign ¤ — ¤THB, ¤RUB and so on — one to one against reserves. An accredited verifier attests each issuer's reserve; issuance beyond the attested reserve is rejected.
-- **Redemption and clearing.** Issuers are the jurisdiction's banks. Holders redeem with their issuer; issuers settle with each other through the central bank, as banks do today. The protocol does not replace a state's monetary system — it gives it shielded wallets and programmable escrow.
+- **Redemption and clearing.** Issuers are the jurisdiction's banks. Holders redeem with any issuer of the currency; issuers settle with each other through the central bank, as banks do today. The protocol does not replace a state's monetary system — it gives it shielded wallets and programmable escrow.
 - **Full reserve.** An issuer can always pay.
+- **Paying from an account.** There is no need to keep money in a wallet in advance: the bank issues exactly what is missing from the person's account at the moment of payment, and payouts can go back to the account. The bank does not learn from this who is paid or for what.
+- **An issuer leaving.** The currency is one, whichever bank the holder comes to. If an issuer leaves, its position moves to a successor together with the reserve, and any uncovered part is visible on the network.
 
 ### Consensus
 - **Validators** are accredited organisations. They run a Tendermint-style Byzantine fault tolerant protocol: a block is final once more than two thirds precommit it. A validator that signs two different blocks at the same step loses its role and its stake: the proof is a pair of its own signatures, and anyone can submit it.
@@ -177,6 +179,8 @@ Some agreements are more than one deal: many people paying towards one goal, or 
 - **Pooled deal.** Lines of many payers can move into one shared deal. Its payee receives all of them; on refund, each line goes back to its own payer.
 - **Hidden move.** The fact may name the destination only by a hash. The network then turns the line into a leaf of the shared note tree; the payer spends that leaf into the destination with a proof that names neither the leaf nor the source deal. So the network cannot tell which deals a shared deal was built from. A leaf not moved in time goes back to its payer, who needs no knowledge of the destination for that.
 - **Securities.** A depository records securities by ISIN in the network. Orders are sealed until a scheduled period closes and are matched at one price; settlement is securities against money, directly.
+
+### Audit by warrant
 Privacy here is privacy from the market, not from the law. A jurisdiction's network names its audit bodies in its genesis — for example a court, the tax authority and the central bank, with a threshold of two out of three.
 
 - **An audit copy in every shielded operation.** The wallet attaches a copy: who made the operation, to whom, how much. The copy has its own key, split with Shamir's scheme among the bodies; each share is encrypted to its body with the hybrid key agreement. The network rejects a shielded operation without a copy. Nobody holds a master key: opening one copy takes k shares of that copy, and they open nothing else.
@@ -238,7 +242,9 @@ An insurer's promise is backed by its own deposit in the deal, released to the i
   - the reviewed party's own quote or offer, which links its identity to its role key;
   - the author's signature with its own role key in the same deal.
 
-  Only real parties of a real, closed deal can review each other. Reviews live in the authors' journals; indexers keep copies.
+  Only real parties of a real, closed deal can review each other. Signed reviews live in the authors' journals; indexers keep copies.
+- **Anonymous and hidden reviews.** An author need not give a name: a review signed with the one-time role key hides them from outsiders. To stay hidden from the reviewed party too, the author proves in zero knowledge that they were a party to one of its closed deals, without saying which. A passport tag keeps it to one person, one vote.
+- **Circle of trust.** Reviews by people the person has chosen weigh more than reviews by strangers. The list stays with the person's agent.
 - **Computed locally.** Each agent computes reputation with its own rules, from all the copies it can find, and trusts only certificates of networks it trusts. With anchors, reviews of every key of the same driver or the same vehicle are counted together. The agent itself checks that each review belongs to the anchor.
 
 ## 12. AI agents through the gateway
@@ -291,7 +297,7 @@ Which signatures a checker requires, whether a document is transferable and how 
 | Surge manipulation and queue gaming | No central pricing formula; the passenger chooses |
 | Deposit withheld | Deposit in escrow, released by the plan or by an arbiter |
 | Biased arbiter | Drawn by lot; stake and slashing; reputation of rulings |
-| Compromised AI | Keys and confirmations stay with the human; codes shown only to the human |
+| Compromised AI | Keys and confirmations stay with the human; meetings are confirmed by their device |
 | Spam without fees | Rate limits per passport; per-deal budgets |
 | Network sees too much | Shielded wallets and escrow: no amounts, no identities on the network |
 | Money outside the law | An audit copy in every operation; the jurisdiction's bodies open it together, by a court's warrant |
@@ -300,13 +306,12 @@ Which signatures a checker requires, whether a document is transferable and how 
 **Known leaks and open points:**
 
 - **A bracket reveals a range.** The arbiter's fee is one per bracket of amounts, not a percentage: the parties learn that the deal is, say, between 10,000 and 100,000, but not the amount itself. A proof of "fee by tariff" without brackets is future work.
-- **Reviews link people.** A review links its author to the party they dealt with.
+- **A signed review links people.** It shows whom the author dealt with. Anyone who minds can leave an anonymous or hidden review instead.
 - **Passport requests are signed.** The requester's identity is visible to the node; anonymous requests are future work.
-- **Anchors are computed by the accreditor.** It learns document numbers; an oblivious PRF would remove that.
+- **The anchor key is not post-quantum.** The accreditor does not see document numbers, but the sphere key itself rests on the discrete logarithm. There is no standard for a post-quantum OPRF yet.
 - **Certificates are kept in memory.** Validator signatures under closure certificates are not yet persisted.
 - **The network's proofs are not post-quantum.** UltraHonk rests on elliptic curves; a quantum computer could forge a proof. Amount openings and audit copies are already under hybrid ML-KEM; the proofs need a hash-based successor.
-- **Issuers of one currency.** ¤RUB from different banks are equal while every bank holds its reserve; who answers when an issuer fails is open.
-- **The membership tree is rebuilt in full.** It is recomputed from all its leaves; a large network needs an incremental tree.
+- **Issuer failure.** The protocol moves the position to a successor and shows any shortfall. Who covers it beyond the issuer's stake is for the law of the jurisdiction.
 
 ## 15. Implementation and status
 
@@ -316,17 +321,17 @@ The reference implementation is written in TypeScript on Bun. Its components are
 |---|---|
 | Core library | Identity, records, journals, envelopes, passports, agreements, conditions, search, reputation |
 | Accord Network | Validator node, consensus, shielded wallet, escrow, rate limits, zero-knowledge circuits |
-| Frameworks for roles | Agent, node, indexer, verifier, accreditor, arbiter, insurer, gateway |
+| Frameworks for roles | Agent, node, indexer, storage, verifier, accreditor, arbiter, insurer, issuer, audit body, gateway |
 | Example spheres | Second-layer examples built on the frameworks, never inside them |
 | End-to-end suite | Tested in one process and as separate processes on a local network |
 | Test vectors | For every core section: inputs and the correct result, so another team can check its own implementation in any language |
 
-To show that the core is general, several example spheres were built on it, with very different kinds of deals: goods with delivery or pickup, rides, rentals, prescriptions, medical visits paid by an insurer. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting proofs, a meeting relayed from afar, a swapped act, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
+To show that the core is general, more than twenty example spheres were built on it, with very different kinds of deals: goods with delivery, rides, medical visits paid by an insurer, home sales with registration, secured loans, utilities. They required no domain-specific code in the core. The end-to-end suite runs them together with dozens of fraud and failure cases: forged meeting proofs, a meeting relayed from afar, a swapped act, a document used twice, revoked passports, new accounts trying to reset reputation, and others.
 
 ## 16. Roadmap
 
-1. **Clean-up and open source.** Rename and tidy the code and documents under Agent Accord. Publish the specification and implementation under the Agent Accord Project on GitHub.
-2. **Demonstration world.** A generated city economy built from the example spheres, running on the Accord Network, with an observer that shows it live.
+1. **Open source.** The specification, implementation and documentation are published. Renaming the code to Agent Accord remains.
+2. **Demonstration world.** A generated city with shops and delivery already runs on the Accord Network, and an observer shows it live. Next come other spheres in the same city.
 3. **Review and hardening.** A public draft of the specification, a security review of the cryptography and the network, and a network with many independent validators.
 4. **Beyond.** Radio-level distance measurement (UWB); resale of transferable documents with transfer and payment in one deal; data and payment exchanged atomically.
 

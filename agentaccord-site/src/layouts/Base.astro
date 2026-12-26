@@ -1,10 +1,12 @@
 ---
 import '../styles/global.css';
 import { ui, href, GITHUB, type Lang } from '../i18n';
-interface Props { lang: Lang; title: string; description?: string; page: '' | 'capabilities' | 'examples' | 'roadmap' | 'whitepaper' }
-const { lang, title, description, page } = Astro.props;
+interface Props { lang: Lang; title: string; description?: string; page: '' | 'capabilities' | 'examples' | 'roadmap' | 'whitepaper'; noindex?: boolean }
+const { lang, title, description, page, noindex } = Astro.props;
 const t = ui[lang];
 const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabilities], ['examples', t.examples], ['roadmap', t.roadmap], ['whitepaper', t.whitepaper]];
+// Полные адреса: их требуют поисковики и карточки ссылок. Папка страницы — со слешем на конце, как её отдаёт сервер.
+const abs = (l: Lang) => new URL(href(l, page).replace(/([^/])$/, '$1/'), Astro.site).href;
 ---
 <!doctype html>
 <html lang={lang}>
@@ -14,13 +16,23 @@ const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabil
     <title>{title}</title>
     <meta name="description" content={description ?? t.tagline} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="alternate" hreflang="en" href={href('en', page)} />
-    <link rel="alternate" hreflang="ru" href={href('ru', page)} />
+    {noindex ? <meta name="robots" content="noindex" /> : <>
+      <link rel="canonical" href={abs(lang)} />
+      <link rel="alternate" hreflang="en" href={abs('en')} />
+      <link rel="alternate" hreflang="ru" href={abs('ru')} />
+      <link rel="alternate" hreflang="x-default" href={abs('en')} />
+      <meta property="og:type" content="website" />
+      <meta property="og:site_name" content="Agent Accord" />
+      <meta property="og:title" content={title} />
+      <meta property="og:description" content={description ?? t.tagline} />
+      <meta property="og:url" content={abs(lang)} />
+      <meta property="og:locale" content={lang === 'en' ? 'en_US' : 'ru_RU'} />
+    </>}
   </head>
   <body class="flex min-h-screen flex-col">
-    <header class="sticky top-0 z-10 border-b border-slate-200 bg-white/85 backdrop-blur">
-      <div class="wrap flex h-16 items-center gap-7">
-        <a class="flex items-center gap-2.5 font-bold text-slate-900" href={href(lang)}>
+    <header class="top-0 z-10 md:sticky border-b border-slate-200 bg-white/85 backdrop-blur">
+      <div class="wrap flex h-16 items-center gap-3 md:gap-7">
+        <a class="flex items-center gap-2.5 whitespace-nowrap font-bold text-slate-900" href={href(lang)}>
           <span class="grid size-7 place-items-center rounded-lg bg-gradient-to-br from-accent to-accent2 text-[15px] font-extrabold text-white">A</span>Agent Accord
         </a>
         <nav class="hidden flex-1 gap-6 md:flex">
@@ -32,6 +44,9 @@ const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabil
         </div>
         <a class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50" href={GITHUB}>{t.github}</a>
       </div>
+      <nav class="wrap flex flex-wrap gap-x-5 gap-y-1 pb-3 md:hidden">
+        {nav.map(([p, label]) => <a href={href(lang, p)} class:list={['text-[15px]', p === page ? 'font-medium text-slate-900' : 'text-slate-500']}>{label}</a>)}
+      </nav>
     </header>
     <main class="flex-1"><slot /></main>
     <footer class="border-t border-slate-200 bg-slate-50 py-9 text-sm text-slate-500">
