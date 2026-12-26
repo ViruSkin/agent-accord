@@ -14,7 +14,7 @@ export function category(type: string): Category {
   if (/^indexer\.(search|results)/.test(type)) return 'search'
   if (/^indexer\./.test(type)) return 'catalog'
   if (/^(node\.quote|agreement)/.test(type)) return 'deal'
-  if (/^(ledger|chain)\./.test(type)) return 'money'
+  if (/^(ledger|chain|issuer)\./.test(type)) return 'money'
   if (/^arbiter\./.test(type)) return 'dispute'
   if (/^aox\.log/.test(type)) return 'journal'
   return 'other'
@@ -58,6 +58,10 @@ export function describe(env: Envelope): string {
     case 'ledger.account': { const bal = obj(b.balances); return `balance ${Object.entries(bal).map(([c, a]) => money(a, c)).join(', ') || '0'}` }
     case 'ledger.subscribe': return 'subscribes to its account and deals'
     case 'chain.balance': { const bal = obj(b.balances); return `balance ${Object.entries(bal).map(([c, a]) => money(a, c)).join(', ') || '0'}` }
+    case 'issuer.fund': return `asks the bank to fund the wallet: ${money(b.amount, b.currency)}`
+    case 'issuer.funded': return 'bank funds the wallet from the account'
+    case 'issuer.cashout': return 'cashes out to the bank account'
+    case 'issuer.cashed': return `bank credits the account: ${money(b.amount, b.currency)}`
     case 'chain.bank': { const bal = obj(b.balances); return `bank account ${Object.entries(bal).map(([c, a]) => money(a, c)).join(', ') || '0'}` }
     case 'chain.deal': { const c = obj(b.change); return b.kind === 'fact' ? `network: fact "${obj(c.fact).event}" recorded` : b.kind === 'closed' ? (obj(c.closure).refunded === true ? 'network: deal refunded' : 'network: deal closed') : `network: deal ${String(b.kind)}` }
     case 'ledger.stake': return `locks a stake of ${money(b.amount)}`
