@@ -1,0 +1,22 @@
+{
+  "schema": "goods",
+  "type": "commerce.listing",
+  "filters": [
+    {
+      "path": "category",
+      "op": "eq",
+      "value": "paint.interior"
+    },
+    {
+      "path": "variants.attributes.volume",
+      "op": "range",
+      "min": 2000
+    },
+    {
+      "path": "variants.price",
+      "op": "range",
+      "max": 160000,
+      "currency": "RUB"
+    }
+  ]
+}

@@ -1,0 +1,351 @@
+{
+  "description": "AOX: тариф арбитра корзинами, плата по котировке, процент страховщика, потолок, жребий арбитра. См. spec/06-arbitration.md, ADR 0024",
+  "tariffs": [
+    {
+      "name": "три корзины",
+      "tariff": {
+        "currency": "XTS",
+        "brackets": [
+          {
+            "upto": 100000,
+            "fee": 2000
+          },
+          {
+            "upto": 1000000,
+            "fee": 15000
+          },
+          {
+            "upto": 10000000,
+            "fee": 80000
+          }
+        ]
+      },
+      "expected_ok": true
+    },
+    {
+      "name": "с открытой последней",
+      "tariff": {
+        "currency": "XTS",
+        "brackets": [
+          {
+            "upto": 100000,
+            "fee": 2000
+          },
+          {
+            "upto": 1000000,
+            "fee": 15000
+          },
+          {
+            "upto": 10000000,
+            "fee": 80000
+          },
+          {
+            "upto": null,
+            "fee": 200000
+          }
+        ]
+      },
+      "expected_ok": true
+    },
+    {
+      "name": "граница уже ×2",
+      "tariff": {
+        "currency": "XTS",
+        "brackets": [
+          {
+            "upto": 100000,
+            "fee": 2000
+          },
+          {
+            "upto": 150000,
+            "fee": 3000
+          }
+        ]
+      },
+      "expected_ok": false
+    },
+    {
+      "name": "плата убывает",
+      "tariff": {
+        "currency": "XTS",
+        "brackets": [
+          {
+            "upto": 100000,
+            "fee": 5000
+          },
+          {
+            "upto": 1000000,
+            "fee": 3000
+          }
+        ]
+      },
+      "expected_ok": false
+    },
+    {
+      "name": "открытая не последней",
+      "tariff": {
+        "currency": "XTS",
+        "brackets": [
+          {
+            "upto": null,
+            "fee": 1
+          },
+          {
+            "upto": 10,
+            "fee": 2
+          }
+        ]
+      },
+      "expected_ok": false
+    },
+    {
+      "name": "без корзин",
+      "tariff": {
+        "currency": "XTS",
+        "brackets": []
+      },
+      "expected_ok": false
+    }
+  ],
+  "fees": [
+    {
+      "tariff": "три корзины",
+      "total": 1,
+      "expected": 2000
+    },
+    {
+      "tariff": "три корзины",
+      "total": 100000,
+      "expected": 2000
+    },
+    {
+      "tariff": "три корзины",
+      "total": 100001,
+      "expected": 15000
+    },
+    {
+      "tariff": "три корзины",
+      "total": 300000,
+      "expected": 15000
+    },
+    {
+      "tariff": "три корзины",
+      "total": 999999,
+      "expected": 15000
+    },
+    {
+      "tariff": "три корзины",
+      "total": 3000000,
+      "expected": 80000
+    },
+    {
+      "tariff": "три корзины",
+      "total": 10000001,
+      "expected": null
+    },
+    {
+      "tariff": "с открытой последней",
+      "total": 1000000000000,
+      "expected": 200000
+    }
+  ],
+  "quote_fees": [
+    {
+      "name": "плата одной из корзин",
+      "quote": {
+        "terms": {
+          "fee": {
+            "amount": 15000,
+            "currency": "XTS"
+          },
+          "tariff": {
+            "currency": "XTS",
+            "brackets": [
+              {
+                "upto": 100000,
+                "fee": 2000
+              },
+              {
+                "upto": 1000000,
+                "fee": 15000
+              },
+              {
+                "upto": 10000000,
+                "fee": 80000
+              }
+            ]
+          }
+        }
+      },
+      "total": null,
+      "expected": 15000
+    },
+    {
+      "name": "сумма известна, корзина сходится",
+      "quote": {
+        "terms": {
+          "fee": {
+            "amount": 15000,
+            "currency": "XTS"
+          },
+          "tariff": {
+            "currency": "XTS",
+            "brackets": [
+              {
+                "upto": 100000,
+                "fee": 2000
+              },
+              {
+                "upto": 1000000,
+                "fee": 15000
+              },
+              {
+                "upto": 10000000,
+                "fee": 80000
+              }
+            ]
+          }
+        }
+      },
+      "total": 500000,
+      "expected": 15000
+    },
+    {
+      "name": "плата не по корзине суммы",
+      "quote": {
+        "terms": {
+          "fee": {
+            "amount": 15000,
+            "currency": "XTS"
+          },
+          "tariff": {
+            "currency": "XTS",
+            "brackets": [
+              {
+                "upto": 100000,
+                "fee": 2000
+              },
+              {
+                "upto": 1000000,
+                "fee": 15000
+              },
+              {
+                "upto": 10000000,
+                "fee": 80000
+              }
+            ]
+          }
+        }
+      },
+      "total": 50000,
+      "expected": "Infinity"
+    },
+    {
+      "name": "платы нет среди корзин",
+      "quote": {
+        "terms": {
+          "fee": {
+            "amount": 12345,
+            "currency": "XTS"
+          },
+          "tariff": {
+            "currency": "XTS",
+            "brackets": [
+              {
+                "upto": 100000,
+                "fee": 2000
+              },
+              {
+                "upto": 1000000,
+                "fee": 15000
+              },
+              {
+                "upto": 10000000,
+                "fee": 80000
+              }
+            ]
+          }
+        }
+      },
+      "total": null,
+      "expected": "Infinity"
+    }
+  ],
+  "percent": [
+    {
+      "tariff": {
+        "bp": 200,
+        "min": 10000,
+        "max": 200000,
+        "currency": "XTS"
+      },
+      "total": 3000000,
+      "expected": 60000
+    },
+    {
+      "tariff": {
+        "bp": 200,
+        "min": 10000,
+        "max": 200000,
+        "currency": "XTS"
+      },
+      "total": 100,
+      "expected": 10000
+    }
+  ],
+  "caps": [
+    {
+      "fee": 15000,
+      "total": 1000000,
+      "cap": {
+        "bp": 300,
+        "max": 50000
+      },
+      "expected": true
+    },
+    {
+      "fee": 15000,
+      "total": 300000,
+      "cap": {
+        "bp": 300,
+        "max": 50000
+      },
+      "expected": false
+    }
+  ],
+  "draws": [
+    {
+      "pool": [
+        "did:aox:zGiiUAcwMwmcvd1Xus3qsrJLYeEuJ8DFkxXJwsR15g3pf",
+        "did:aox:z9uoQhGFs6yF1UauqtNpT4vbknGvnuYY7hREx3E9uhxyJ",
+        "did:aox:z8RJUYUtgwTRJ1VCQoxVLB4Y9jMFN8mkfDfLtiWbXkJ1b",
+        "did:aox:z74p9jbuBLbz1wrmX535SEz6s2kwhHDT5M2AQvrzd84eR"
+      ],
+      "seed": "seed-1",
+      "expected": "did:aox:z9uoQhGFs6yF1UauqtNpT4vbknGvnuYY7hREx3E9uhxyJ",
+      "same_for_reversed_pool": true
+    },
+    {
+      "pool": [
+        "did:aox:zGiiUAcwMwmcvd1Xus3qsrJLYeEuJ8DFkxXJwsR15g3pf",
+        "did:aox:z9uoQhGFs6yF1UauqtNpT4vbknGvnuYY7hREx3E9uhxyJ",
+        "did:aox:z8RJUYUtgwTRJ1VCQoxVLB4Y9jMFN8mkfDfLtiWbXkJ1b",
+        "did:aox:z74p9jbuBLbz1wrmX535SEz6s2kwhHDT5M2AQvrzd84eR"
+      ],
+      "seed": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "did:aox:z8RJUYUtgwTRJ1VCQoxVLB4Y9jMFN8mkfDfLtiWbXkJ1b",
+      "same_for_reversed_pool": true
+    },
+    {
+      "pool": [
+        "did:aox:zGiiUAcwMwmcvd1Xus3qsrJLYeEuJ8DFkxXJwsR15g3pf",
+        "did:aox:z9uoQhGFs6yF1UauqtNpT4vbknGvnuYY7hREx3E9uhxyJ",
+        "did:aox:z8RJUYUtgwTRJ1VCQoxVLB4Y9jMFN8mkfDfLtiWbXkJ1b",
+        "did:aox:z74p9jbuBLbz1wrmX535SEz6s2kwhHDT5M2AQvrzd84eR"
+      ],
+      "seed": "другое зерно",
+      "expected": "did:aox:z9uoQhGFs6yF1UauqtNpT4vbknGvnuYY7hREx3E9uhxyJ",
+      "same_for_reversed_pool": true
+    }
+  ]
+}

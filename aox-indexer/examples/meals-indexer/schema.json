@@ -1,0 +1,115 @@
+{
+  "v": 0,
+  "name": "meals",
+  "version": "0.1",
+  "description": "Пример схемы индексатора еды с доставкой: кухни, блюда, курьеры",
+  "record_types": {
+    "meals.kitchen": {
+      "description": "Карточка кухни: ресторан, кафе, тёмная кухня",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "cuisine": {
+          "type": "enum",
+          "values": [
+            "thai",
+            "japanese",
+            "italian",
+            "indian",
+            "burgers",
+            "vegan",
+            "desserts",
+            "coffee"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "location": {
+          "type": "geo",
+          "required": true,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        }
+      }
+    },
+    "meals.dish": {
+      "description": "Блюдо в меню кухни",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 64
+        },
+        "title": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "cuisine": {
+          "type": "enum",
+          "values": [
+            "thai",
+            "japanese",
+            "italian",
+            "indian",
+            "burgers",
+            "vegan",
+            "desserts",
+            "coffee"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "price": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "veg": {
+          "type": "boolean",
+          "required": true,
+          "filter": true
+        },
+        "location": {
+          "type": "geo",
+          "required": true,
+          "filter": true
+        }
+      }
+    },
+    "meals.courier": {
+      "description": "Курьер: где работает и от какой цены",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "max": 200
+        },
+        "location": {
+          "type": "geo",
+          "required": true,
+          "filter": true
+        },
+        "radius_m": {
+          "type": "integer",
+          "min": 0
+        },
+        "base": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        }
+      }
+    }
+  }
+}

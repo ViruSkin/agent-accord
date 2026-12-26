@@ -1,0 +1,23 @@
+{
+  "name": "aox-sim",
+  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AOX simulation: a generated world of shops, carriers, indexers and buyers for demos and the observer",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "generate": "bun src/cli.ts generate",
+    "world": "bun src/cli.ts world",
+    "sim": "bun src/run.ts"
+  },
+  "dependencies": {
+    "aox-core": "file:../aox-core",
+    "@faker-js/faker": "^10.6.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

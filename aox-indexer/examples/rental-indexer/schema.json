@@ -1,0 +1,133 @@
+{
+  "v": 0,
+  "name": "rental",
+  "version": "0.1",
+  "description": "Пример схемы индексатора проката: арендодатели и их скутеры, мотоциклы, машины",
+  "record_types": {
+    "rental.owner": {
+      "description": "Карточка арендодателя: прокат или частник",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "company",
+            "private"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        },
+        "contacts": {
+          "type": "object",
+          "fields": {
+            "phone": {
+              "type": "string"
+            },
+            "site": {
+              "type": "url"
+            }
+          }
+        }
+      }
+    },
+    "rental.vehicle": {
+      "description": "Единица транспорта в аренду",
+      "key": "plate",
+      "fields": {
+        "plate": {
+          "type": "string",
+          "required": true
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "scooter",
+            "motorbike",
+            "car"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "category": {
+          "type": "enum",
+          "values": [
+            "A",
+            "B"
+          ],
+          "required": true,
+          "filter": true,
+          "description": "категория прав"
+        },
+        "model": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "year": {
+          "type": "integer",
+          "min": 1950,
+          "filter": "range"
+        },
+        "engine_cc": {
+          "type": "integer",
+          "min": 1,
+          "filter": "range"
+        },
+        "seats": {
+          "type": "integer",
+          "min": 1,
+          "filter": "range"
+        },
+        "transmission": {
+          "type": "enum",
+          "values": [
+            "manual",
+            "automatic"
+          ],
+          "filter": true
+        },
+        "price_per_day": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "deposit": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "location": {
+          "type": "geo",
+          "required": true,
+          "filter": true
+        },
+        "helmet": {
+          "type": "boolean",
+          "filter": true,
+          "description": "шлем в комплекте"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "url"
+          },
+          "max": 20
+        }
+      }
+    }
+  },
+  "terms": {
+    "note": "Пример условий индексатора проката"
+  }
+}

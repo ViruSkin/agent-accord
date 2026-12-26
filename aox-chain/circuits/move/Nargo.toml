@@ -1,0 +1,6 @@
+[package]
+name = "move"
+type = "bin"
+authors = ["AOX"]
+
+[dependencies]

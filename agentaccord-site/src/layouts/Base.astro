@@ -1,0 +1,44 @@
+---
+import '../styles/global.css';
+import { ui, href, GITHUB, type Lang } from '../i18n';
+interface Props { lang: Lang; title: string; description?: string; page: '' | 'capabilities' | 'examples' | 'roadmap' | 'whitepaper' }
+const { lang, title, description, page } = Astro.props;
+const t = ui[lang];
+const nav: [Props['page'], string][] = [['', t.home], ['capabilities', t.capabilities], ['examples', t.examples], ['roadmap', t.roadmap], ['whitepaper', t.whitepaper]];
+---
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description ?? t.tagline} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="alternate" hreflang="en" href={href('en', page)} />
+    <link rel="alternate" hreflang="ru" href={href('ru', page)} />
+  </head>
+  <body class="flex min-h-screen flex-col">
+    <header class="sticky top-0 z-10 border-b border-slate-200 bg-white/85 backdrop-blur">
+      <div class="wrap flex h-16 items-center gap-7">
+        <a class="flex items-center gap-2.5 font-bold text-slate-900" href={href(lang)}>
+          <span class="grid size-7 place-items-center rounded-lg bg-gradient-to-br from-accent to-accent2 text-[15px] font-extrabold text-white">A</span>Agent Accord
+        </a>
+        <nav class="hidden flex-1 gap-6 md:flex">
+          {nav.map(([p, label]) => <a href={href(lang, p)} class:list={['text-[15px] transition hover:text-slate-900', p === page ? 'font-medium text-slate-900' : 'text-slate-500']}>{label}</a>)}
+        </nav>
+        <div class="ml-auto flex gap-1 text-sm md:ml-0">
+          <a href={href('en', page)} class:list={['rounded-md px-2 py-0.5', lang === 'en' ? 'bg-slate-100 text-slate-900' : 'text-slate-500 hover:text-slate-900']}>EN</a>
+          <a href={href('ru', page)} class:list={['rounded-md px-2 py-0.5', lang === 'ru' ? 'bg-slate-100 text-slate-900' : 'text-slate-500 hover:text-slate-900']}>RU</a>
+        </div>
+        <a class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50" href={GITHUB}>{t.github}</a>
+      </div>
+    </header>
+    <main class="flex-1"><slot /></main>
+    <footer class="border-t border-slate-200 bg-slate-50 py-9 text-sm text-slate-500">
+      <div class="wrap flex flex-wrap justify-between gap-5">
+        <span>© 2026 {t.rights} · agentaccord.org · <a class="underline" href="https://creativecommons.org/licenses/by/4.0/">{t.license}</a></span>
+        <span>{t.status}</span>
+      </div>
+    </footer>
+  </body>
+</html>

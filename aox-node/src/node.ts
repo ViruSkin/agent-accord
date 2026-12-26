@@ -1,0 +1,518 @@
+// Фреймворк узла организации: журнал, паспорт организации, схемы индексаторов, регистрация. spec: 02, 03, 09
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { rotateParticipantKeys,
+  requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, keepMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
+  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
+  writeReview, sendReview, type Closure,
+  type HashId, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
+  type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
+  type Credential, type Disclosure, type Channel, type Visibility, type UnsignedDocument, holdingTag,
+  MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AoxError,
+  MT_STAFF_WATCH, MT_STAFF_ASSIGN, MT_STAFF_RELEASE, staffAssignment, type StreamHandler,
+  DealClient, HttpChannel as HttpChannelX, type PowerCheck, type TrustView,
+} from 'aox-core';
+
+import { Party, documentUseState, documentUseBody, documentHolding, documentRevocation, type DealEvent, type TxResult, type ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { Deals, type DealBehavior } from './deals.ts';
+
+// сообщения верификатора (aox-verifier)
+export const MT_VERIFIER_APPLY = 'verifier.apply';
+export const MT_VERIFIER_APPLICATION = 'verifier.application';
+
+export interface NodeConfig {
+  public_url: string | null; name?: string;
+  /** Сеть AOX: узел сети и имя сети. */ chain?: { url: string; chain: string };
+  /** Какие утверждения паспорта узел показывает любому, кто спросит (агенту без индексатора). По умолчанию — organization, legal_name. */
+  present_claims?: string[];
+  /** Сотрудники: их устройства получают ключи ролей порученных сделок (spec 01 §Сотрудники организации, ADR 0063). */
+  staff?: StaffMember[];
+}
+
+/** Сотрудник организации — did его устройства; имя — для самой организации, наружу не уходит. */
+export interface StaffMember { did: Did; name?: string }
+/** Кому поручена сделка: сотрудник, роль, когда, что сделать (задание — для устройства сотрудника). */
+export interface StaffDuty { staff: Did; role: string; at: string; task?: Json }
+
+export const DEFAULT_PRESENT_CLAIMS = ['organization', 'legal_name'];
+
+export interface CredentialState {
+  verifier: Did; verifier_url: string; application_id: string; status: string;
+  credential: Credential | null; disclosures: Disclosure[] | null;
+}
+
+export interface IndexerState {
+  did: Did; url: string;
+  schemas: { id: RecordId; name: string; version: string; body: SchemaBody }[];
+  registered_at: string | null;
+  last_receipt: Receipt | null;
+  /** Какие утверждения паспорта раскрыты этому индексатору. */
+  disclose?: string[];
+}
+
+export type ChannelFactory = (url: string) => Channel;
+const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
+
+export class Node {
+  private escrowListeners = new Map<(e: DealEvent) => void, { replay: boolean }>();
+  /** Сторона в сети AOX: кошелёк, ключи сделок, свои строки эскроу. null — узел не подключён к сети. */
+  party: Party | null = null;
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {}
+
+  static paths(dir: string) {
+    return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), config: join(dir, 'config.json'),
+      credential: join(dir, 'credential.json'), indexers: join(dir, 'indexers'), duties: join(dir, 'staff-duties.json') };
+  }
+
+  static async init(dir: string, config: Partial<NodeConfig> = {}): Promise<Node> {
+    const p = Node.paths(dir);
+    createKeyFile(p.keys);
+    writeFileSync(p.config, JSON.stringify({ public_url: null, ...config }, null, 2) + '\n');
+    return Node.open(dir);
+  }
+
+  static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Node> {
+    const p = Node.paths(dir);
+    const keys = loadKeyFile(p.keys);
+    mkdirSync(p.indexers, { recursive: true });
+    return new Node(dir, keys, await Log.open(keys, new FileLogStorage(p.log)), channel);
+  }
+
+  get did(): Did { return this.keys.did; }
+
+  config(): NodeConfig {
+    const p = Node.paths(this.dir).config;
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as NodeConfig : { public_url: null };
+  }
+  setConfig(c: Partial<NodeConfig>) { writeFileSync(Node.paths(this.dir).config, JSON.stringify({ ...this.config(), ...c }, null, 2) + '\n'); }
+
+  // ---------- паспорт организации ----------
+
+  credentialState(): CredentialState | null {
+    const p = Node.paths(this.dir).credential;
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as CredentialState : null;
+  }
+  private saveCredential(s: CredentialState) { writeFileSync(Node.paths(this.dir).credential, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 }); }
+
+  /** Подать заявку верификатору на паспорт организации (или машины — сфера такси). claims — что участник сообщает о себе. */
+  async applyCredential(verifier: Did, verifierUrl: string, claims: Record<string, Json>, kind: 'organization' | 'vehicle' | 'person' = 'organization'): Promise<CredentialState> {
+    const res = await request(this.channel(verifierUrl), this.keys,
+      createEnvelope(this.keys, { to: verifier, type: MT_VERIFIER_APPLY, body: { kind, claims } }), MT_VERIFIER_APPLICATION);
+    const b = res.body as { id: string; status: string };
+    const s: CredentialState = { verifier, verifier_url: verifierUrl, application_id: b.id, status: b.status, credential: null, disclosures: null };
+    this.saveCredential(s);
+    return s;
+  }
+
+  /** Дождаться решения верификатора: паспорт приходит по подписке в момент одобрения. */
+  async awaitCredential(): Promise<CredentialState> {
+    const cur = this.credentialState();
+    if (!cur) throw new Error('заявка на паспорт не подавалась');
+    const b = await awaitVerifierDecision(cur.verifier_url, this.keys, cur.verifier, cur.application_id);
+    const s: CredentialState = { ...cur, status: b.status, credential: b.credential ?? null, disclosures: b.disclosures ?? null };
+    this.saveCredential(s);
+    return s;
+  }
+
+  // ---------- индексаторы ----------
+
+  private iPath(did: Did) { return join(Node.paths(this.dir).indexers, `${fileOf(did)}.json`); }
+  indexer(did: Did): IndexerState {
+    if (!existsSync(this.iPath(did))) throw new Error(`индексатор ${did} неизвестен — сначала получите его схемы`);
+    return JSON.parse(readFileSync(this.iPath(did), 'utf8')) as IndexerState;
+  }
+  indexers(): IndexerState[] {
+    const d = Node.paths(this.dir).indexers;
+    return readdirSync(d).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(d, f), 'utf8')) as IndexerState);
+  }
+  private saveIndexer(s: IndexerState) { writeFileSync(this.iPath(s.did), JSON.stringify(s, null, 2) + '\n'); }
+
+  /** Получить схемы индексатора и запомнить их. */
+  async fetchSchemas(indexer: Did, url: string): Promise<IndexerState> {
+    const schemas = await fetchIndexerSchemas(this.channel(url), this.keys, indexer);
+    let prev: IndexerState | null = null;
+    try { prev = this.indexer(indexer); } catch { /* новый */ }
+    const s: IndexerState = { did: indexer, url, schemas, registered_at: prev?.registered_at ?? null, last_receipt: prev?.last_receipt ?? null };
+    this.saveIndexer(s);
+    return s;
+  }
+
+  /** Найти схему индексатора: по id или по имени (последняя версия с этим именем). */
+  schema(indexer: Did, ref: string): IndexerState['schemas'][number] {
+    const list = this.indexer(indexer).schemas;
+    const s = list.find(x => x.id === ref) ?? list.filter(x => x.name === ref).at(-1);
+    if (!s) throw new Error(`у индексатора нет схемы ${ref}`);
+    return s;
+  }
+
+  /** Опубликовать запись по схеме индексатора. Запись проверяется до подписи. */
+  async publish(indexer: Did, schemaRef: string, type: string, body: Json, visibility: Visibility = 'public'): Promise<SignedRecord> {
+    const s = this.schema(indexer, schemaRef);
+    const errors = validateBySchema(s.body, type, body);
+    if (errors.length) throw new Error(`запись не подходит под схему ${s.name}: ${errors.join('; ')}`);
+    return this.log.append({ type, schema: s.id, body, visibility });
+  }
+
+  /** Запись без схемы (служебная, не для индексаторов). */
+  note(type: string, body: Json, visibility: Visibility = 'public'): Promise<SignedRecord> {
+    return this.log.append({ type, body, visibility });
+  }
+
+  /** Зарегистрироваться у индексатора: адрес узла и паспорт с раскрытыми утверждениями. */
+  async register(indexer: Did, disclose: string[]): Promise<Receipt> {
+    const ix = this.indexer(indexer);
+    const url = this.config().public_url;
+    if (!url) throw new Error('не задан public_url — адрес, по которому индексатор заберёт журнал');
+    const cred = this.credentialState();
+    const body: Record<string, Json> = { url };
+    if (cred?.credential && cred.disclosures) {
+      body.credential = cred.credential as unknown as Json;
+      body.disclosures = selectDisclosures(cred.disclosures, disclose) as unknown as Json;
+    }
+    const r = await this.receive(ix, await request(this.channel(ix.url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_REGISTER, body, ttlMs: 60_000 }), MT_INDEXER_RECEIPT));
+    this.saveIndexer({ ...this.indexer(indexer), registered_at: new Date().toISOString(), last_receipt: r, disclose });
+    await this.watchIndexer(indexer);
+    return r;
+  }
+
+  private indexerSubs = new Map<Did, StreamSubscription>();
+  private receiptListeners = new Set<(r: Receipt) => void>();
+
+  /** Квитанции индексаторов в момент выдачи: индексатор сам забирает новые записи узла по подписке. */
+  onReceipt(fn: (r: Receipt) => void): () => void { this.receiptListeners.add(fn); return () => this.receiptListeners.delete(fn); }
+
+  /**
+   * Завести зеркало своего журнала в хранилище (spec 13): хранилище подписывается на журнал узла и отдаёт его за
+   * узел — когда узел не на связи или читателей слишком много. Список зеркал — публичной записью aox.storage.
+   */
+  async useStorage(storage: Did, url: string): Promise<StorageReceipt> {
+    const pub = this.config().public_url;
+    if (!pub) throw new Error('не задан public_url — адрес, по которому хранилище заберёт журнал');
+    const r = await askMirror(this.channel(url), this.keys, storage, pub);
+    // продлевать до срока, пока узел работает (разовый триггер, не опрос; таймер не держит процесс)
+    this.mirrorKeepers.get(storage)?.stop();
+    this.mirrorKeepers.set(storage, keepMirror(this.channel(url), this.keys, storage, pub, r));
+    const known = mirrorsOf(await this.log.list());
+    if (!known.some(m => m.did === storage && m.url === url)) await this.log.append({ type: RT_STORAGE, body: { mirrors: [...known.filter(m => m.did !== storage), { did: storage, url }] } as unknown as Json });
+    await this.syncClosed(storage, this.channel(url));
+    return r;
+  }
+
+  private mirrorKeepers = new Map<Did, { stop(): void }>();
+  /** Зеркала, которым уходят запечатанные копии закрытых записей (адресаты прочтут их, пока узел не на связи). spec 13 */
+  private storageMirrors: { did: Did; channel: Requester }[] = [];
+  private closedSync: { stop(): void } | null = null;
+  private async syncClosed(storage: Did, channel: Requester) {
+    this.storageMirrors = [...this.storageMirrors.filter(m => m.did !== storage), { did: storage, channel }];
+    if (!this.closedSync) { const s = mirrorClosedRecords(this.log, this.keys, () => this.storageMirrors); this.closedSync = s; await s.ready; }
+    else await sendSealedCopies(channel, this.keys, storage, await this.log.list());
+  }
+
+  /** Подписаны ли мы сейчас на квитанции этого индексатора. */
+  watching(indexer: Did): boolean { return this.indexerSubs.has(indexer); }
+  /** Дождаться квитанции индексатора, покрывающей запись: по событию квитанции, без опроса. Нужна подписка (watchIndexer). */
+  indexedBy(indexer: Did, record: SignedRecord): Promise<Receipt> {
+    const last = this.indexer(indexer).last_receipt;
+    if (last && last.seq >= record.seq) return Promise.resolve(last);
+    return new Promise(res => { const off = this.onReceipt(r => { if (r.indexer === indexer && r.seq >= record.seq) { off(); res(r); } }); });
+  }
+
+  /** Получать квитанции индексатора сразу (WebSocket). */
+  async watchIndexer(indexer: Did): Promise<void> {
+    if (this.indexerSubs.has(indexer)) return;
+    const ix = this.indexer(indexer);
+    const sub = subscribeStream(ix.url, this.keys, indexer, MT_INDEXER_WATCH, null, {
+      onEvent: async (env: Envelope) => {
+        if (env.type !== MT_INDEXER_RECEIPT || env.body === null) return;
+        try {
+          const r = await this.receive(this.indexer(indexer), env);
+          this.saveIndexer({ ...this.indexer(indexer), last_receipt: r });
+          for (const fn of this.receiptListeners) { try { fn(r); } catch { /* */ } }
+        } catch (e) { console.error(`квитанция индексатора не принята: ${(e as Error).message}`); }
+      },
+      onClose: () => this.indexerSubs.delete(indexer),
+      onError: () => this.indexerSubs.delete(indexer),
+    });
+    this.indexerSubs.set(indexer, sub);
+    await sub.ready.catch(() => {});
+  }
+
+  /** При запуске узла: снова представиться индексаторам, у которых узел зарегистрирован, — они переподпишутся на журнал. */
+  async reconnectIndexers(disclose: string[] = ['organization']): Promise<void> {
+    for (const ix of this.indexers()) if (ix.registered_at) await this.register(ix.did, ix.disclose ?? disclose).catch(e => console.error(`индексатор ${ix.did}: ${(e as Error).message}`));
+  }
+
+  stopIndexers(): void { for (const s of this.indexerSubs.values()) s.close(); this.indexerSubs.clear(); }
+
+  private async receive(ix: IndexerState, env: { body: Json }): Promise<Receipt> {
+    const v = verifyReceipt(env.body);
+    if (!v.ok) throw new Error(`квитанция не прошла проверку: ${v.errors.join('; ')}`);
+    const r = v.receipt;
+    const head = await this.log.head();
+    if (r.indexer !== ix.did || r.author !== this.did) throw new Error('квитанция не о нас или не от этого индексатора');
+    if (!head || r.seq > head.seq) throw new Error('квитанция на записи, которых у нас нет');
+    const mine = await this.log.get(r.seq);
+    if (!mine || recordId(mine) !== r.head) throw new Error('индексатор видит другую историю журнала');
+    return r;
+  }
+
+  // ---------- сообщения ----------
+
+  saveClosure(c: Closure) { mkdirSync(join(this.dir, 'closures'), { recursive: true }); writeFileSync(join(this.dir, 'closures', `${c.agreement.replace(':', '-')}.json`), JSON.stringify(c, null, 2) + '\n'); }
+  closure(agreement: string): Closure | null {
+    const p = join(this.dir, 'closures', `${agreement.replace(':', '-')}.json`);
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Closure : null;
+  }
+
+  /**
+   * Отзыв о стороне закрытой сделки (например, об арбитре или покупателе): справка сети, связь стороны
+   * с ключом её роли и наша подпись ключом своей роли; запись в журнал и копия индексаторам.
+   */
+  async review(input: { agreement: string; role: string; rating: number; text: string }) {
+    const d = this.deals().deal(input.agreement as HashId);
+    if (!d) throw new Error('нет такой сделки');
+    const offer = d.agreement.offer;
+    const cert = await this.chain().closureCert(input.agreement);
+    const subject = offer.roles[input.role];
+    if (!subject) throw new Error(`в сделке нет роли ${input.role}`);
+    const link = offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (offer.author === subject ? offer : null);
+    if (!link) throw new Error('нечем связать сторону с ключом её роли');
+    const mine = rolesOf(offer, this.did).filter(r => r !== input.role);
+    if (!mine.length) throw new Error('мы не сторона этой сделки');
+    const record = await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author: { role: mine[0]!, key: this.chain().keyFor(input.agreement) } });
+    for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), this.keys, ix.did, record); } catch { /* */ } }
+    return record;
+  }
+
+  /** Подключиться к сети AOX: кошелёк, ключи сделок, события своих сделок — по подписке. */
+  async connectChain(o: { url: string; chain: string }): Promise<Party> {
+    if (this.party) return this.party;
+    // сделки, принятые без связи с сетью, — ключи наших ролей и их условия: до снимка, чтобы чужой план не прошёл
+    const p = await Party.open({ dir: join(this.dir, 'chain'), keys: this.keys, url: o.url, chain: o.chain, prepare: x => this.deals().bindAll(x) });
+    this.party = p;
+    p.on(e => {
+      if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
+      if (e.kind === 'closed') this.release(e.escrow);
+      for (const fn of this.escrowListeners.keys()) { try { fn(e); } catch { /* */ } }
+    });
+    // пропущенное, пока узел был не на связи, — тем, кто переносит повтор
+    for (const [fn, o] of this.escrowListeners) if (o.replay) p.replay(fn);
+    return p;
+  }
+  private chain(): Party { if (!this.party) throw new Error('узел не подключён к сети AOX'); return this.party; }
+
+  /** Сменить ключи (spec 01 §Смена ключей): did тот же; запись о смене — в журнал, подключённому к сети — объявление сети. */
+  rotateKeys(o: { nextPath?: string; afterPath?: string } = {}) {
+    const party = this.party;
+    return rotateParticipantKeys(Node.paths(this.dir).keys, this.keys, this.log, { ...o, ...(party ? { announce: () => party.client.send('keys.rotate', {}) } : {}) });
+  }
+  /** Закрытый адрес узла для выплат (сообщается в котировках). */
+  payTo(): ShieldedAddress { return this.chain().address; }
+
+  /** Привязать свой паспорт к счёту в сети: операции считаются по лимиту паспорта (у организации он больше). */
+  async bindPassport(): Promise<TxResult> {
+    const c = this.credentialState();
+    if (!c?.credential) throw new Error('у узла нет паспорта');
+    return this.chain().client.send('passport.bind', { credential: c.credential, disclosures: [] } as unknown as Json);
+  }
+
+  /** Зарегистрировать выданный передаваемый документ в сети (ADR 0016): владелец — одноразовый ключ, предел передач. */
+  registerDocument(doc: UnsignedDocument): Promise<TxResult> {
+    return this.chain().client.send('document.register', { tag: holdingTag(doc), holder: doc.holder, transfers: doc.transfers });
+  }
+  /** Кто держит передаваемый документ сейчас. */
+  documentHolding(doc: UnsignedDocument) { const c = this.chain().client; return documentHolding(c.url, doc, c.keys.did); }
+
+  /** Сколько раз документ владельца уже погашен в сети и когда можно следующий раз (ADR 0014). */
+  documentUseState(doc: UnsignedDocument) { return documentUseState(this.chain().client.url, doc); }
+
+  /** Погасить документ ещё раз: следующий свободный номер; сеть не примет повтор и погашение раньше интервала. */
+  async useDocument(doc: UnsignedDocument): Promise<TxResult & { n: number | null }> {
+    const st = await this.documentUseState(doc);
+    if (st.next === null) return { id: '' as HashId, ok: false, error: 'документ уже погашен полностью', height: 0, n: null };
+    const r = await this.chain().client.send('document.use', documentUseBody(doc, st.next));
+    return { ...r, n: st.next };
+  }
+  /** Одноразовый ключ сделки по ссылке (например, id запроса котировки). */
+  dealKey(ref: string): Did { return this.chain().dealKey(ref).did; }
+
+  /**
+   * Подтверждение встречи по ближнему каналу (ADR 0026): вызов устройству другой стороны (with), её токен — на наш вызов и
+   * только для нашего ключа роли. Кладётся в факт как cosign.
+   */
+  async meet(agreementId: HashId, link: ProximityLink, opts: { with: string; role?: string; about?: string }): Promise<MeetingToken> {
+    const d = this.deals().deal(agreementId);
+    if (!d || d.status !== 'concluded') throw new Error('нет заключённого соглашения с таким id');
+    const my = rolesOf(d.agreement.offer, this.did);
+    const role = opts.role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!role || !my.includes(role)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    const keys = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+    const peerKey = keys[opts.with];
+    if (!peerKey) throw new Error(`в сделке нет ключа роли ${opts.with}`);
+    const { token } = await requestMeeting(link, { key: this.chain().keyFor(agreementId), role, with: opts.with, escrow: agreementId, peerKey, ...(opts.about !== undefined ? { about: opts.about } : {}) });
+    return token;
+  }
+
+  /**
+   * Ответить на вызов встречи по ближнему каналу (ADR 0026): терминал узла подтверждает, что сторона сделки рядом —
+   * например, покупатель принёс товар на возврат. confirm — решение узла (товар осмотрен). null — отказ.
+   */
+  answerMeeting(link: ProximityLink, confirm: (r: MeetingRequest) => boolean | Promise<boolean>): Promise<MeetingToken | null> {
+    const p = this.party;
+    const deals: MeetingDeal[] = !p ? [] : this.deals().deals().flatMap(d => {
+      if (d.status !== 'concluded') return [];
+      const s = p.deal(d.id), role = rolesOf(d.agreement.offer, this.did)[0];
+      const peers = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+      return s && !s.closed && role ? [{ escrow: d.id, role, key: p.keyFor(d.id), peers }] : [];
+    });
+    return answerMeetingCore(link, { deals, confirm });
+  }
+
+  /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, взнос, покрытие). */
+  async deposit(agreementId: HashId, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+    return this.chain().deposit(agreementId, role, currency, lines, cond);
+  }
+
+  /**
+   * Изменения по нашим сделкам в сети — в момент, когда они произошли. replay — сразу и при каждом подключении к сети
+   * получить снимок открытых сделок (что произошло, пока узел был не на связи); обработчик должен переносить повтор.
+   */
+  onEscrow(fn: (e: DealEvent) => void, o: { replay?: boolean } = {}): () => void {
+    this.escrowListeners.set(fn, { replay: !!o.replay });
+    if (o.replay) this.party?.replay(fn);
+    return () => this.escrowListeners.delete(fn);
+  }
+
+  stopWatching(): void { this.party?.close(); this.party = null; }
+  /** Есть ли в сделке строка выплаты payout, внесённая ролью (для повтора событий: не вносить второй раз). */
+  hasLine(escrow: string, payout: number, role: string): boolean { return (this.party?.deal(escrow)?.lines ?? []).some(l => l?.payout === payout && l.funder === role); }
+  /** Есть ли в сделке факт event роли (для повтора событий: не подавать второй раз). */
+  hasFact(escrow: string, event: string, role: string): boolean { return (this.party?.deal(escrow)?.facts ?? []).some(f => f.event === event && f.role === role); }
+
+  /** Факт исполнения по заключённому соглашению; amounts — скрытые суммы (открытия — указанным сторонам). */
+  async fact(agreementId: HashId, event: string, data: Record<string, Json> = {}, role?: string, amounts: Record<string, { value: number; to: Did[] }> = {}): Promise<TxResult> {
+    const d = this.deals().deal(agreementId);
+    if (!d || d.status !== 'concluded') throw new Error('нет заключённого соглашения с таким id');
+    const my = rolesOf(d.agreement.offer, this.did);
+    const r = role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!r || !my.includes(r)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    return this.chain().fact(agreementId, r, event, data, amounts);
+  }
+
+  // ---------- сотрудники (spec 01 §Сотрудники организации, ADR 0063) ----------
+
+  staff(): StaffMember[] { return this.config().staff ?? []; }
+  addStaff(did: Did, name?: string): void {
+    if (this.staff().some(s => s.did === did)) return;
+    this.setConfig({ staff: [...this.staff(), { did, ...(name ? { name } : {}) }] });
+  }
+  /** Исключить сотрудника: все его поручения сняты, поток закрыт. Выданные ключи открытых сделок остаются у устройства —
+   *  поэтому узел видит каждый факт своих сделок в сети сразу и может открыть спор. */
+  removeStaff(did: Did): void {
+    for (const [escrow, d] of Object.entries(this.duties())) if (d.staff === did) this.release(escrow);
+    this.setConfig({ staff: this.staff().filter(s => s.did !== did) });
+    for (const s of this.staffSinks.get(did) ?? []) s('aox.error', { code: 'forbidden', message: 'сотрудник исключён' });
+    this.staffSinks.delete(did);
+  }
+  /** Поручения: id сделки → кому. */
+  duties(): Record<string, StaffDuty> { const f = Node.paths(this.dir).duties; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+  private saveDuties(d: Record<string, StaffDuty>) { writeFileSync(Node.paths(this.dir).duties, JSON.stringify(d, null, 2) + '\n', { mode: 0o600 }); }
+  private staffSinks = new Map<Did, Set<(type: string, body: Json) => void>>();
+
+  private async assignmentOf(escrow: string, d: StaffDuty) {
+    const deal = this.deals().deal(escrow as HashId)!;
+    const peers = ((deal.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
+    return staffAssignment(d.staff, { escrow, role: d.role, seed: this.chain().dealSeed(escrow), peers, ...(d.task !== undefined ? { task: d.task } : {}) });
+  }
+
+  /**
+   * Поручить сделку сотруднику: его устройство сразу получает ключ нашей роли в этой сделке (запечатан для него) и
+   * подписывает им встречу и факты. Ключа организации у сотрудника нет; ключ сделки годится только для неё и
+   * снимается по её закрытию. Передать другому — снять с прежнего (выданный ключ у прежнего остаётся до закрытия).
+   */
+  async assign(agreementId: HashId, staff: Did, o: { role?: string; task?: Json } = {}): Promise<void> {
+    if (!this.staff().some(s => s.did === staff)) throw new Error('это не наш сотрудник');
+    const d = this.deals().deal(agreementId);
+    if (!d || d.status !== 'concluded') throw new Error('нет заключённого соглашения с таким id');
+    if (this.chain().deal(agreementId)?.closed) throw new Error('сделка закрыта');
+    const my = rolesOf(d.agreement.offer, this.did);
+    const role = o.role ?? (my.length === 1 ? my[0]! : undefined);
+    if (!role || !my.includes(role)) throw new Error(`укажите роль: ${my.join(', ')}`);
+    const all = this.duties(), prev = all[agreementId];
+    if (prev && prev.staff !== staff) this.release(agreementId);
+    const duty: StaffDuty = { staff, role, at: new Date().toISOString(), ...(o.task !== undefined ? { task: o.task } : {}) };
+    this.saveDuties({ ...this.duties(), [agreementId]: duty });
+    const a = await this.assignmentOf(agreementId, duty);
+    for (const s of this.staffSinks.get(staff) ?? []) s(MT_STAFF_ASSIGN, { tasks: [a] } as unknown as Json);
+  }
+
+  /** Снять поручение (сделка закрыта или передана): устройство сотрудника стирает ключ. */
+  release(escrow: string): void {
+    const all = this.duties(), d = all[escrow];
+    if (!d) return;
+    delete all[escrow];
+    this.saveDuties(all);
+    for (const s of this.staffSinks.get(d.staff) ?? []) s(MT_STAFF_RELEASE, { escrow });
+  }
+
+  /** Потоки узла: устройство сотрудника получает поручения в момент выдачи. */
+  streams(): Record<string, StreamHandler> {
+    return {
+      [MT_STAFF_WATCH]: (env, send) => {
+        if (!this.staff().some(s => s.did === env.from)) { send('aox.error', { code: 'forbidden', message: 'это не наш сотрудник' }); return; }
+        let set = this.staffSinks.get(env.from); if (!set) this.staffSinks.set(env.from, set = new Set());
+        set.add(send);
+        void (async () => {
+          const tasks = [];
+          for (const [escrow, d] of Object.entries(this.duties())) if (d.staff === env.from) { try { tasks.push(await this.assignmentOf(escrow, d)); } catch { /* */ } }
+          send(MT_STAFF_ASSIGN, { tasks } as unknown as Json);
+        })();
+        return () => { set!.delete(send); };
+      },
+    };
+  }
+
+  /** Сделки узла: котировки и соглашения с поведением конкретного узла. */
+  /** Клиент сделок (ядро): узел сам предлагает соглашение и платит — например, ставка на торгах (ADR 0084). */
+  client(): DealClient<Party> { return new DealClient(join(this.dir, 'client'), this.keys, url => new HttpChannelX(url), this.party); }
+
+  /**
+   * Как узел проверяет доверенности в сделках (spec 04 §Сделка по доверенности): паспорта подписавших — по картине
+   * доверия узла, отзыв — разовым запросом к сети в момент предложения. authority — кому узел доверяет назначать
+   * представителей по закону. Отдать в behavior.powers.
+   */
+  powerCheck(view: () => TrustView, authority?: PowerCheck['authority']): PowerCheck {
+    return { view, ...(authority ? { authority } : {}), revoked: async doc => {
+      if (!this.party) throw new Error('узел не подключён к сети: отзыв доверенности не проверить');
+      return !!(await documentRevocation(this.party.client.url, doc));
+    } };
+  }
+
+  deals(behavior: DealBehavior = {}): Deals {
+    return new Deals(this.dir, this.keys, behavior, () => this.party);
+  }
+
+  handlers(behavior?: DealBehavior): Record<string, MessageHandler> {
+    // В v0 узел отдаёт журнал целиком; закрытые данные сделок хранятся не в журнале, а в data/agreements (spec 02, 04).
+    return {
+      [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
+      // паспорт — любому, кто спросит, но раскрывается только то, что узел согласен показывать (spec 09 §Предъявление)
+      [MT_PRESENT_REQUEST]: async env => {
+        const c = this.credentialState();
+        if (!c?.credential || !c.disclosures) throw new AoxError('not_found', 'у узла нет паспорта');
+        const want = ((env.body as { claims?: unknown } | null)?.claims ?? []) as unknown[];
+        const allowed = this.config().present_claims ?? DEFAULT_PRESENT_CLAIMS;
+        const names = want.filter((n): n is string => typeof n === 'string' && allowed.includes(n));
+        return replyTo(this.keys, env, { type: MT_PRESENT, body: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, names) } as unknown as Json, ttlMs: 60_000 });
+      },
+      // схемы, по которым узел пишет записи: агент без индексатора проверит по ним каталог сам
+      [MT_SCHEMAS_GET]: async env => {
+        const bodies = new Map<string, SchemaBody>();
+        for (const ix of this.indexers()) for (const s of ix.schemas) bodies.set(s.id, s.body);
+        return replyTo(this.keys, env, { type: MT_SCHEMAS, body: { schemas: [...bodies.values()] } as unknown as Json });
+      },
+      ...(behavior ? this.deals(behavior).handlers() : {}),
+    };
+  }
+}

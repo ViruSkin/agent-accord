@@ -1,0 +1,69 @@
+{
+  "v": 0,
+  "name": "health-card",
+  "version": "0.1",
+  "description": "Пример формата медкарты клиники: виды документов, которые клиника выдаёт пациенту. Формат — дело клиники, не ядра (ADR 0014).",
+  "record_types": {
+    "health.rx": {
+      "description": "Рецепт: назначение лекарства",
+      "fields": {
+        "inn": {
+          "type": "string",
+          "required": true,
+          "description": "международное непатентованное название"
+        },
+        "form": {
+          "type": "string",
+          "required": true
+        },
+        "dose": {
+          "type": "string",
+          "required": true
+        },
+        "quantity": {
+          "type": "integer",
+          "required": true,
+          "min": 1,
+          "description": "упаковок на одну выдачу"
+        },
+        "instructions": {
+          "type": "text"
+        },
+        "diagnosis": {
+          "type": "text",
+          "description": "аптеке не показывается"
+        },
+        "patient_name": {
+          "type": "string"
+        }
+      }
+    },
+    "health.allergy": {
+      "description": "Аллергия",
+      "fields": {
+        "substance": {
+          "type": "string",
+          "required": true
+        },
+        "reaction": {
+          "type": "text"
+        }
+      }
+    },
+    "health.visit": {
+      "description": "Приём врача",
+      "fields": {
+        "specialty": {
+          "type": "string",
+          "required": true
+        },
+        "summary": {
+          "type": "text"
+        },
+        "diagnosis": {
+          "type": "text"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+---
+import Base from '../layouts/Base.astro';
+import { text } from '../content/site';
+import type { Lang } from '../i18n';
+const { lang } = Astro.props as { lang: Lang };
+const e = text[lang].ex;
+const layers = text[lang].home.layers;
+---
+<Base lang={lang} title={e.title} page="examples">
+  <section class="bg-gradient-to-b from-indigo-50/70 to-white py-20"><div class="wrap"><h1 class="mb-5 text-4xl font-bold tracking-tight md:text-5xl">{e.h1}</h1><p class="max-w-3xl text-xl text-slate-600">{e.lead}</p></div></section>
+  <section class="block-sec"><div class="wrap">
+    <div class="grid gap-4 md:grid-cols-3">{layers.cards.map((c, i) => (
+      <div class:list={['rounded-2xl border p-5', i === 1 ? 'border-indigo-300 bg-indigo-50/60' : 'border-slate-200 bg-white']}>
+        <div class="text-xs font-semibold uppercase tracking-wider text-accent">{c.k}</div><div class="mt-1 font-semibold">{c.h}</div>
+      </div>
+    ))}</div>
+  </div></section>
+  <section class="block-sec"><div class="wrap grid gap-6">
+    {e.spheres.map(x => (
+      <div class="card p-7">
+        <div class="mb-1.5 text-xs font-semibold uppercase tracking-wider text-accent">{x.k}</div>
+        <h3 class="!text-2xl">{x.h}</h3>
+        <p class="mb-5 mt-1 max-w-3xl">{x.p}</p>
+        <div class="grid gap-6 md:grid-cols-2">
+          <div><div class="mb-2 text-sm font-semibold text-slate-900">{e.usesH}</div><ul>{x.uses.map(u => <li>{u}</li>)}</ul></div>
+          <div><div class="mb-2 text-sm font-semibold text-slate-900">{e.addsH}</div><ul>{x.adds.map(u => <li>{u}</li>)}</ul></div>
+        </div>
+      </div>
+    ))}
+  </div></section>
+  <section class="block-sec"><div class="wrap max-w-4xl">
+    <h2 class="h2">{e.third.h}</h2><p class="sub !mb-4">{e.third.p}</p>
+    <ol class="list-decimal space-y-2 pl-6 text-slate-700">{e.third.steps.map(s => <li>{s}</li>)}</ol>
+    <p class="mt-8 rounded-xl bg-slate-100 p-4 text-[15px] text-slate-600">{e.note}</p>
+  </div></section>
+</Base>

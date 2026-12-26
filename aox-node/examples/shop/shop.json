@@ -1,0 +1,265 @@
+{
+  "organization_claims": {
+    "legal_name": "ООО «Пример-Хозтовары»",
+    "registration_number": "0000000000000",
+    "address": "г. Пример, ул. Складская, 7"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "shop": {
+    "name": "Пример-Хозтовары",
+    "description": "Товары для дома и ремонта. Доставка своими курьерами по городу.",
+    "contacts": {
+      "phone": "+0 000 000-00-00",
+      "email": "shop@example.org",
+      "site": "https://example.org"
+    },
+    "delivery": {
+      "own": true,
+      "partners": []
+    }
+  },
+  "locations": [
+    {
+      "code": "store-1",
+      "name": "Магазин на Центральной",
+      "kind": "store",
+      "address": "ул. Центральная, 1",
+      "geo": {
+        "lat_e6": 55751000,
+        "lon_e6": 37618000
+      },
+      "hours": "Mo-Su 09:00-21:00"
+    },
+    {
+      "code": "wh-1",
+      "name": "Склад",
+      "kind": "warehouse",
+      "address": "ул. Складская, 7",
+      "geo": {
+        "lat_e6": 55690000,
+        "lon_e6": 37550000
+      },
+      "hours": "Mo-Fr 08:00-18:00"
+    }
+  ],
+  "listings": [
+    {
+      "product_code": "lamp-e27-9w",
+      "title": "Лампа светодиодная E27, 9 Вт",
+      "brand": "Светоряд",
+      "category": "lighting.bulbs",
+      "sale_unit": "piece",
+      "variants": [
+        {
+          "sku": "lamp-e27-9w-2700",
+          "attributes": {
+            "color_temp_k": 2700
+          },
+          "price": {
+            "amount": 15900,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "store-1",
+              "quantity": 40
+            },
+            {
+              "location": "wh-1",
+              "quantity": 300
+            }
+          ],
+          "package": {
+            "weight_g": 60,
+            "length_mm": 60,
+            "width_mm": 60,
+            "height_mm": 110,
+            "fragile": true
+          }
+        },
+        {
+          "sku": "lamp-e27-9w-4000",
+          "attributes": {
+            "color_temp_k": 4000
+          },
+          "price": {
+            "amount": 15900,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "wh-1",
+              "quantity": 120
+            }
+          ],
+          "package": {
+            "weight_g": 60,
+            "length_mm": 60,
+            "width_mm": 60,
+            "height_mm": 110,
+            "fragile": true
+          }
+        }
+      ],
+      "specs": {
+        "socket": "e27",
+        "power_w": 9
+      }
+    },
+    {
+      "product_code": "paint-int-white",
+      "title": "Краска интерьерная, белая матовая",
+      "brand": "Кистень",
+      "category": "paint.interior",
+      "sale_unit": "packed",
+      "measure": {
+        "unit": "ml"
+      },
+      "variants": [
+        {
+          "sku": "paint-int-white-0.9",
+          "attributes": {
+            "volume": 900
+          },
+          "quantity": 900,
+          "price": {
+            "amount": 64900,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "store-1",
+              "quantity": 12
+            }
+          ],
+          "package": {
+            "weight_g": 1200,
+            "length_mm": 110,
+            "width_mm": 110,
+            "height_mm": 120
+          }
+        },
+        {
+          "sku": "paint-int-white-2.5",
+          "attributes": {
+            "volume": 2500
+          },
+          "quantity": 2500,
+          "price": {
+            "amount": 149000,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "store-1",
+              "quantity": 5
+            },
+            {
+              "location": "wh-1",
+              "quantity": 60
+            }
+          ],
+          "package": {
+            "weight_g": 3300,
+            "length_mm": 160,
+            "width_mm": 160,
+            "height_mm": 190
+          }
+        }
+      ],
+      "specs": {
+        "finish": "matte"
+      }
+    },
+    {
+      "product_code": "screws-wood-4x40",
+      "title": "Саморезы по дереву 4×40, на развес",
+      "category": "fasteners.screws",
+      "sale_unit": "weight",
+      "measure": {
+        "unit": "g",
+        "tolerance_pct": 5
+      },
+      "variants": [
+        {
+          "sku": "screws-wood-4x40-zn",
+          "attributes": {
+            "coating": "zinc"
+          },
+          "price": {
+            "amount": 42000,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "wh-1",
+              "quantity": 25000
+            }
+          ],
+          "package": {
+            "weight_g": 1000,
+            "length_mm": 150,
+            "width_mm": 100,
+            "height_mm": 50
+          }
+        }
+      ]
+    },
+    {
+      "product_code": "hose-garden-1-2",
+      "title": "Шланг садовый 1/2\"",
+      "brand": "Полив",
+      "category": "garden.hoses",
+      "sale_unit": "piece",
+      "variants": [
+        {
+          "sku": "hose-12-15m",
+          "attributes": {
+            "length": 15
+          },
+          "price": {
+            "amount": 89000,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "wh-1",
+              "quantity": 8
+            }
+          ],
+          "package": {
+            "weight_g": 2200,
+            "length_mm": 350,
+            "width_mm": 350,
+            "height_mm": 80
+          }
+        },
+        {
+          "sku": "hose-12-25m",
+          "attributes": {
+            "length": 25
+          },
+          "price": {
+            "amount": 129000,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "wh-1",
+              "quantity": 0
+            }
+          ],
+          "package": {
+            "weight_g": 3500,
+            "length_mm": 400,
+            "width_mm": 400,
+            "height_mm": 100
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+{
+  "v": 0,
+  "name": "lease",
+  "version": "0.1",
+  "description": "Пример схемы индексатора аренды жилья на месяцы: хозяева и жильё",
+  "record_types": {
+    "lease.landlord": {
+      "description": "Карточка хозяина: агентство или частник",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "company",
+            "private"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        }
+      }
+    },
+    "lease.unit": {
+      "description": "Жильё на месяцы: цена месяца, залог, где",
+      "key": "unit",
+      "fields": {
+        "unit": {
+          "type": "string",
+          "required": true,
+          "max": 128
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "apartment",
+            "house",
+            "room"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "rooms": {
+          "type": "integer",
+          "min": 0,
+          "max": 50,
+          "filter": "range"
+        },
+        "area_m2": {
+          "type": "integer",
+          "min": 1,
+          "filter": "range"
+        },
+        "rent": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "deposit": {
+          "type": "money",
+          "required": true
+        },
+        "auction": {
+          "type": "object",
+          "description": "сдаётся с торгов (ADR 0084): ставка — цена месяца на срок months; задаток участия зачитывается в первый месяц",
+          "fields": {
+            "lot": { "type": "string", "required": true },
+            "months": { "type": "integer", "required": true },
+            "closes_at": { "type": "datetime", "required": true },
+            "min_rent": { "type": "integer", "required": true },
+            "deposit": { "type": "integer", "required": true }
+          }
+        },
+        "location": {
+          "type": "geo",
+          "required": true,
+          "filter": true
+        },
+        "furnished": {
+          "type": "boolean",
+          "filter": true
+        }
+      }
+    }
+  }
+}

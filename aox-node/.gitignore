@@ -1,0 +1,8 @@
+node_modules/
+data/
+.test-data/
+.DS_Store
+*.swp
+.env
+.env.*
+.pids/

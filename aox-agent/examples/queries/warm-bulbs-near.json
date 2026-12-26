@@ -1,0 +1,22 @@
+{
+  "schema": "goods",
+  "type": "commerce.listing",
+  "filters": [
+    {
+      "path": "category",
+      "op": "eq",
+      "value": "lighting.bulbs"
+    },
+    {
+      "path": "variants.attributes.color_temp_k",
+      "op": "eq",
+      "value": 2700
+    }
+  ],
+  "near": {
+    "lat_e6": 55755000,
+    "lon_e6": 37620000,
+    "radius_m": 15000
+  },
+  "group": "variant"
+}

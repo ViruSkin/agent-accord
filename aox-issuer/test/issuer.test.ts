@@ -1,0 +1,70 @@
+import { expect, test, afterAll } from 'bun:test';
+import { rmSync } from 'node:fs';
+import { generateKeyPair, hashId, type KeyPair } from 'aox-core';
+import { ChainNode, Party, shutdownZk, type PlanPublic, type DealEvent } from '../../aox-chain/src/index.ts';
+import { world } from '../../aox-chain/test/helpers.ts';
+import { Issuer, MemoryAccounts, issuerServe, payFromAccount, cashOut, fundFromAccount } from '../src/index.ts';
+
+const dir = new URL('../.test-data/issuer/', import.meta.url).pathname;
+rmSync(dir, { recursive: true, force: true });
+const W = world(1);
+const node = new ChainNode({ dir: dir + 'n0', genesis: W.g, keys: W.nodes[0]!, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
+const parties: Party[] = [];
+const open = async (k: KeyPair, name: string) => { const p = await Party.open({ dir: dir + name, keys: k, url: node.url, chain: W.g.chain }); parties.push(p); return p; };
+const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
+
+const verifier = await open(W.verifier, 'verifier');
+await verifier.client.must('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+const accounts = new MemoryAccounts();
+const issuer = new Issuer(await open(W.issuerA, 'bank'), accounts, { currencies: ['THB'], max_fund: 100_000_00 });
+const srv = issuerServe(issuer, 0);
+const bank = { did: issuer.did, url: `http://127.0.0.1:${srv.port}` };
+afterAll(async () => { srv.stop(true); parties.forEach(p => p.close()); node.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
+
+test('оплата со счёта: недостающее выпускается в момент блокировки; получатель выводит выплату на свой счёт', async () => {
+  const B = await open(generateKeyPair(), 'buyer'), S = await open(generateKeyPair(), 'shop');
+  accounts.open(B.did, 'THB', 3_000_00); accounts.open(S.did, 'THB');
+  payFromAccount(B, bank);
+  expect(B.wallet.balance('THB')).toBe(0);                    // в кошельке ничего: платим прямо со счёта
+  const kb = B.dealKey('offer'), ks = S.dealKey('quote'), id = hashId({ deal: crypto.randomUUID() });
+  B.bind('offer', id); S.bind('quote', id);
+  const plan: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'received', by: 'buyer' } }],
+    refund_all: { all: [{ deadline: { ms: 3600_000 } }, { not: { fact: 'received', by: 'buyer' } }] } };
+  const line = when(S, e => e.escrow === id && e.kind === 'line');
+  expect((await B.lock(id, { plan, keys: { buyer: kb.did, seller: ks.did }, currency: 'THB', lines: [{ cap: 1_200_00, to: S.address }] })).ok).toBe(true);
+  expect((await line).line!.opening!.cap).toBe(1_200_00);
+  expect(accounts.balance(B.did, 'THB')).toBe(1_800_00);       // списано ровно столько, сколько заблокировано
+  expect(B.wallet.balance('THB')).toBe(0);
+  const closed = when(S, e => e.escrow === id && e.kind === 'closed');
+  expect((await B.fact(id, 'buyer', 'received')).ok).toBe(true);
+  await closed;
+  await S.wallet.waitBalance('THB', 1_200_00);
+  // магазин выводит выплату на счёт: в сети гашение без имени держателя, банку — секрет
+  expect(await cashOut(S, bank, 1_200_00, 'THB')).toEqual({ amount: 1_200_00, currency: 'THB' });
+  expect(accounts.balance(S.did, 'THB')).toBe(1_200_00);
+  expect(S.wallet.balance('THB')).toBe(0);
+  const red = issuer.party.client.account!.redemptions.find(r => r.amount === 1_200_00)!;
+  expect(red.paid_at).not.toBeNull();
+}, 120_000);
+
+test('отказы: на счёте не хватает — блокировка не проходит, счёт не тронут; чужой секрет гашения; повтор вывода', async () => {
+  const B = await open(generateKeyPair(), 'poor'), S = await open(generateKeyPair(), 'shop2');
+  accounts.open(B.did, 'THB', 100_00);
+  payFromAccount(B, bank);
+  const kb = B.dealKey('o'), ks = S.dealKey('q'), id = hashId({ deal: crypto.randomUUID() });
+  B.bind('o', id); S.bind('q', id);
+  const plan: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'received', by: 'buyer' } }], refund_all: { deadline: { ms: 3600_000 } } };
+  await expect(B.lock(id, { plan, keys: { buyer: kb.did, seller: ks.did }, currency: 'THB', lines: [{ cap: 500_00, to: S.address }] })).rejects.toThrow(/не хватает/);
+  expect(accounts.balance(B.did, 'THB')).toBe(100_00);
+  await expect(fundFromAccount(B, bank, 50_00, 'USD')).rejects.toThrow(/не выпускаем/);
+  await expect(fundFromAccount(generateKeyPair() as never, bank, 1, 'THB')).rejects.toThrow();
+  // вывод: гашение есть, но секрет чужой — не зачислять
+  await fundFromAccount(B, bank, 60_00, 'THB');
+  await B.wallet.waitBalance('THB', 60_00);
+  const r = await B.wallet.redeem(issuer.did, 60_00, 'THB');
+  expect(r.ok).toBe(true);
+  await expect(issuer.cashOut(B.did, { redemption: r.id, secret: '0'.repeat(64) })).rejects.toThrow(/секрет/);
+  expect((await issuer.cashOut(B.did, { redemption: r.id, secret: r.secret })).amount).toBe(60_00);
+  await expect(issuer.cashOut(B.did, { redemption: r.id, secret: r.secret })).rejects.toThrow(/уже выплачено/);
+  expect(accounts.balance(B.did, 'THB')).toBe(100_00);         // 100 − 60 выпущено + 60 выведено
+}, 120_000);
