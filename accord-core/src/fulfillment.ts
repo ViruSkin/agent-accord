@@ -269,7 +269,7 @@ export function forfeitedRoles(plan: EscrowPlan, facts: ReceivedFact[]): string[
 export function payoutAmount(po: Payout, facts: ReceivedFact[]): number {
   if (!po.amount_from) return po.cap;
   for (const s of Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from]) {
-    const f = lastFact(facts, s.fact, s.by);
+    const f = firstFact(facts, s.fact, s.by);
     if (!f) continue;
     const v = (f.fact.data as Record<string, unknown> | null)?.[s.field];
     // нет поля или не целое — 0 (spec 05 §Этапы); сеть такой факт и не примет (amountFieldErrors)
@@ -277,6 +277,13 @@ export function payoutAmount(po: Payout, facts: ReceivedFact[]): number {
   }
   return po.cap;
 }
+
+/**
+ * Сумму роль называет один раз (spec 05, ADR 0106): второй такой же факт сменил бы её, когда срок возражения, который
+ * считается от первого, уже почти вышел.
+ */
+export const namesAmount = (plan: Pick<EscrowPlan, 'payouts'>, fact: { event: string; role: string }): boolean =>
+  plan.payouts.some(po => (po.amount_from ? (Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from]) : []).some(s => s.fact === fact.event && s.by === fact.role));
 
 /**
  * Факт, из которого план берёт сумму выплаты (amount_from), ДОЛЖЕН нести каждое такое поле: без него нельзя понять,

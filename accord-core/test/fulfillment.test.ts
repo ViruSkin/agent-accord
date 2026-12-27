@@ -104,5 +104,6 @@ describe('план эскроу', () => {
     expect(payoutAmount(po, [])).toBe(1000);
     expect(payoutAmount(po, [rf(b, 'maker', 'made', 0, { amount: 870 })])).toBe(870);
     expect(payoutAmount(po, [rf(b, 'maker', 'made', 0, { amount: 5000 })])).toBe(1000);
+    expect(payoutAmount(po, [rf(b, 'maker', 'made', 0, { amount: 100 }), rf(b, 'maker', 'made', 1, { amount: 900 })])).toBe(100);   // названное один раз не меняется (ADR 0106)
   });
 });
