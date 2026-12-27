@@ -1,4 +1,4 @@
-// Позиция каталога по схеме goods v0.3 (aox-indexer/examples/goods-indexer). Деньги — в сатангах (1/100 бата).
+// Позиция каталога по схеме goods v0.3 (accord-indexer/examples/goods-indexer). Деньги — в сатангах (1/100 бата).
 export interface Money { amount: number; currency: string }
 export interface Package { weight_g: number; length_mm: number; width_mm: number; height_mm: number; fragile?: boolean; storage?: 'ambient' | 'cold' | 'frozen' }
 export interface Variant { sku: string; attributes: Record<string, string | number | boolean | string[]>; quantity?: number; price: Money; package: Package; stock: { location: string; quantity: number }[] }

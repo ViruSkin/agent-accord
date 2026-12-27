@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { generateWorld } from './spec.ts';
 import { startSimWorld } from './world.ts';
 
-const HELP = `aox-sim — сгенерированный мир AOX
+const HELP = `accord-sim — сгенерированный мир Accord
 
   generate [--seed 42] [--out out/world.json]   описание мира: магазины, каталоги, перевозчики, покупатели
   world [--seed 42] [--data data/world] [--observer ws://127.0.0.1:7950/tap]
@@ -34,7 +34,7 @@ switch (cmd) {
     const w = await startSimWorld(generateWorld({ seed }), { dir: o.data ?? 'data/world', log: s => console.log('  ' + s), ...(o.observer ? { observer: o.observer } : {}) });
     console.log('\nМир поднят. Участники:');
     for (const p of w.participants) console.log(`  ${p.role.padEnd(10)} ${p.name.padEnd(44)} ${p.url}`);
-    if (process.env.AOX_SIM_EXIT) { w.stop(); process.exit(0); }
+    if (process.env.ACCORD_SIM_EXIT) { w.stop(); process.exit(0); }
     process.on('SIGINT', () => { w.stop(); process.exit(0); });
     process.on('SIGTERM', () => { w.stop(); process.exit(0); });
     break;

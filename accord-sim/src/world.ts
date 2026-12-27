@@ -2,23 +2,23 @@
 // покупатели с паспортами и деньгами. Участники — настоящий код соседних репозиториев, общение — по HTTP.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, TrustFeed, generateKeyPair, tapTo, tap, toB64u, type Did, type Json, type KeyPair, type Envelope } from 'aox-core';
-import { Accreditor, startServer as accServe } from '../../aox-accreditor/src/index.ts';
-import { statePolicy } from '../../aox-accreditor/examples/state/policy.ts';
-import { Verifier, startServer as verServe } from '../../aox-verifier/src/index.ts';
-import { notaryPolicy } from '../../aox-verifier/examples/notary/policy.ts';
-import { Indexer, startServer as ixServe } from '../../aox-indexer/src/index.ts';
-import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress, type DealEvent } from '../../aox-chain/src/index.ts';
-import { Node, startServer as nodeServe } from '../../aox-node/src/index.ts';
-import { publishCatalog, type ShopFile } from '../../aox-node/examples/shop/publish-catalog.ts';
-import { shopBehavior } from '../../aox-node/examples/shop/shop-service.ts';
-import { carrierBehavior, publishCard, type CarrierFile } from '../../aox-node/examples/carrier/carrier-service.ts';
-import { followAccreditedArbiters, type PlanPolicy, type InsuranceChoice } from '../../aox-node/examples/commerce.ts';
-import type { ArbiterChoice } from '../../aox-agent/examples/commerce/buy.ts';
-import { Agent } from '../../aox-agent/src/index.ts';
-import { Arbiter, startServer as arbiterServe } from '../../aox-arbiter/src/index.ts';
-import { Insurer, startServer as insurerServe } from '../../aox-insurer/src/index.ts';
-import { Issuer, MemoryAccounts, issuerServe, payFromAccount, type IssuerRef } from '../../aox-issuer/src/index.ts';
+import { HttpChannel, TrustFeed, generateKeyPair, tapTo, tap, toB64u, type Did, type Json, type KeyPair, type Envelope } from 'accord-core';
+import { Accreditor, startServer as accServe } from '../../accord-accreditor/src/index.ts';
+import { statePolicy } from '../../accord-accreditor/examples/state/policy.ts';
+import { Verifier, startServer as verServe } from '../../accord-verifier/src/index.ts';
+import { notaryPolicy } from '../../accord-verifier/examples/notary/policy.ts';
+import { Indexer, startServer as ixServe } from '../../accord-indexer/src/index.ts';
+import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress, type DealEvent } from '../../accord-chain/src/index.ts';
+import { Node, startServer as nodeServe } from '../../accord-node/src/index.ts';
+import { publishCatalog, type ShopFile } from '../../accord-node/examples/shop/publish-catalog.ts';
+import { shopBehavior } from '../../accord-node/examples/shop/shop-service.ts';
+import { carrierBehavior, publishCard, type CarrierFile } from '../../accord-node/examples/carrier/carrier-service.ts';
+import { followAccreditedArbiters, type PlanPolicy, type InsuranceChoice } from '../../accord-node/examples/commerce.ts';
+import type { ArbiterChoice } from '../../accord-agent/examples/commerce/buy.ts';
+import { Agent } from '../../accord-agent/src/index.ts';
+import { Arbiter, startServer as arbiterServe } from '../../accord-arbiter/src/index.ts';
+import { Insurer, startServer as insurerServe } from '../../accord-insurer/src/index.ts';
+import { Issuer, MemoryAccounts, issuerServe, payFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
 import type { WorldSpec, ShopSpec, CarrierSpec, BuyerSpec } from './spec.ts';
 
 const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathname;
@@ -31,12 +31,12 @@ export type Profile = Record<string, Json>;
 export interface Participant { id: string; role: string; name: string; did: Did; url: string; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number }; profile?: Profile }
 export interface SimOrg extends Participant { node: Node }
 export interface SimBuyer { id: string; spec: BuyerSpec; agent: Agent; arbiters: ArbiterChoice;
-  /** События сделок покупателя — сразу по подписке на сеть AOX. */
+  /** События сделок покупателя — сразу по подписке на сеть Accord. */
   onDeals(fn: (e: DealEvent) => void): () => void }
 export interface SimWorld {
   spec: WorldSpec;
   accreditor: Accreditor;
-  /** Сеть AOX мира: did сети (в соглашениях), адрес, имя; сам узел-валидатор. */
+  /** Сеть Accord мира: did сети (в соглашениях), адрес, имя; сам узел-валидатор. */
   chain: { did: Did; url: string; chain: string }; chainNode: ChainNode;
   /** Выпустить деньги мира в закрытый кошелёк. */
   mint(to: ShieldedAddress, amount: number): Promise<void>;
@@ -66,7 +66,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   reveal?: boolean;
 }): Promise<SimWorld> {
   // отвод включается до запуска участников: наблюдатель увидит и выдачу паспортов, и аккредитации
-  const tapConn = o.observer ? tapTo(o.observer, 'aox-sim') : null;
+  const tapConn = o.observer ? tapTo(o.observer, 'accord-sim') : null;
   const secrets = new Map<Did, KeyPair>();
   const log = o.log ?? (() => {});
   rmSync(o.dir, { recursive: true, force: true }); mkdirSync(o.dir, { recursive: true });
@@ -91,10 +91,10 @@ export async function startSimWorld(spec: WorldSpec, o: {
   await accDecision;
   log('доверие: аккредитор и верификатор');
 
-  // деньги: сеть AOX — свой валидатор, эмитент валюты мира с подтверждённым резервом
+  // деньги: сеть Accord — свой валидатор, эмитент валюты мира с подтверждённым резервом
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
-  const genesis: Genesis = { v: 0, chain: 'aox-sim', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
+  const genesis: Genesis = { v: 0, chain: 'accord-sim', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
@@ -115,7 +115,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const fund = (p: Party, amount: number) => { accounts.open(p.keys.did, cur, amount); payFromAccount(p, bankRef); };
   /** Участник в сети: его кошелёк — для баланса и пополнения; наблюдателю — события его сделок и баланс. */
   const joined = (did: Did, p: Party) => { parties.set(did, p); if (tapConn) bridge(did, p); return p; };
-  add({ id: 'chain', role: 'ledger', name: 'AOX network', did: chain.did, url: chain.url });
+  add({ id: 'chain', role: 'ledger', name: 'Accord network', did: chain.did, url: chain.url });
   add({ id: 'bank', role: 'issuer', name: 'Andaman Bank', did: issuer.did, url: bankRef.url });
 
   // отвод наблюдателю: сеть идёт по своему соединению, мимо конвертов — мир сам пересказывает, что видит каждый
@@ -167,7 +167,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   log('арбитры и страховщик');
 
   // индексаторы: общий и продуктовый — со своими схемами
-  const schema = async (p: string) => (await Bun.file(join(REPO('aox-indexer'), p)).json()) as Json;
+  const schema = async (p: string) => (await Bun.file(join(REPO('accord-indexer'), p)).json()) as Json;
   const ixCfg = { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'], chains: trustedChains };
   const mkIx = async (id: string, name: string, sch: Json) => {
     const ix = await Indexer.init(d(id), [sch as never], ixCfg);

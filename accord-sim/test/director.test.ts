@@ -1,6 +1,6 @@
 // Сценарии мира: каждая история доходит до своего исхода — сама, по событиям.
 import { expect, test, beforeAll, afterAll } from 'bun:test';
-import type { HashId } from 'aox-core';
+import type { HashId } from 'accord-core';
 import { generateWorld } from '../src/spec.ts';
 import { startSimWorld, type SimWorld } from '../src/world.ts';
 import { Director, type Story } from '../src/director.ts';
@@ -33,7 +33,7 @@ test('обычная покупка: передано, доставлено, п�
   const { id, out } = await story('happy', 0);
   expect(out.state).toBe('settled');
   expect(facts(0, id)).toContain('received');
-  const reviewed = new Promise<void>(res => { const t = () => (w.buyers[0]!.agent.log as { list(): Promise<{ type: string }[]> }).list().then(l => l.some(r => r.type === 'aox.review') ? res() : void 0); const off = w.buyers[0]!.agent.log.onAppend(() => { void t(); }); void t(); void off; });
+  const reviewed = new Promise<void>(res => { const t = () => (w.buyers[0]!.agent.log as { list(): Promise<{ type: string }[]> }).list().then(l => l.some(r => r.type === 'accord.review') ? res() : void 0); const off = w.buyers[0]!.agent.log.onAppend(() => { void t(); }); void t(); void off; });
   await reviewed;
 }, 60_000);
 
@@ -65,5 +65,5 @@ test('мировая: магазину 70%, остальное покупате�
 
 test('отзыв аккредитации арбитра виден в журнале аккредитора', async () => {
   await d.revokeArbiter();
-  expect((await w.accreditor.log.list()).some(r => r.type === 'aox.accreditation.revoke')).toBe(true);
+  expect((await w.accreditor.log.list()).some(r => r.type === 'accord.accreditation.revoke')).toBe(true);
 }, 60_000);

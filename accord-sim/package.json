@@ -1,10 +1,10 @@
 {
-  "name": "aox-sim",
+  "name": "accord-sim",
   "license": "Apache-2.0",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "AOX simulation: a generated world of shops, carriers, indexers and buyers for demos and the observer",
+  "description": "Accord simulation: a generated world of shops, carriers, indexers and buyers for demos and the observer",
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
@@ -13,7 +13,7 @@
     "sim": "bun src/run.ts"
   },
   "dependencies": {
-    "aox-core": "file:../aox-core",
+    "accord-core": "file:../accord-core",
     "@faker-js/faker": "^10.6.0"
   },
   "devDependencies": {

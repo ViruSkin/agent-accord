@@ -1,8 +1,8 @@
 // Мир целиком: покупки разных категорий — каждая уезжает подходящей доставкой.
 import { expect, test, beforeAll, afterAll, describe, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(60_000);
-import type { HashId } from 'aox-core';
-import { buy } from '../../aox-agent/examples/commerce/buy.ts';
+import type { HashId } from 'accord-core';
+import { buy } from '../../accord-agent/examples/commerce/buy.ts';
 import { generateWorld } from '../src/spec.ts';
 import { startSimWorld, type SimWorld } from '../src/world.ts';
 

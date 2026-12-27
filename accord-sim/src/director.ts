@@ -1,10 +1,10 @@
 // Режиссёр мира: боты-покупатели с разными нуждами и сценарии, которые иногда идут не по плану.
-// Магазины, курьеры и арбитры реагируют на события сети AOX и дел — сразу по подписке, с паузой,
+// Магазины, курьеры и арбитры реагируют на события сети Accord и дел — сразу по подписке, с паузой,
 // похожей на человеческую (паузы — темп сценария, а не проверка состояния по таймеру).
-import { openDispute, HttpChannel, proximityPair, type Did, type HashId, type Json } from 'aox-core';
-import type { DealEvent, PlanPublic } from '../../aox-chain/src/index.ts';
-import { quotePurchase, executePurchase, disputeDeposit } from '../../aox-agent/examples/commerce/buy.ts';
-import type { QueryTemplate } from '../../aox-agent/src/index.ts';
+import { openDispute, HttpChannel, proximityPair, type Did, type HashId, type Json } from 'accord-core';
+import type { DealEvent, PlanPublic } from '../../accord-chain/src/index.ts';
+import { quotePurchase, executePurchase, disputeDeposit } from '../../accord-agent/examples/commerce/buy.ts';
+import type { QueryTemplate } from '../../accord-agent/src/index.ts';
 import type { SimWorld, SimBuyer } from './world.ts';
 import { makeRand, type Rand } from './random.ts';
 

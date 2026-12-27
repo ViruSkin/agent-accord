@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
-import { validateBySchema, type SchemaBody } from 'aox-core';
+import { validateBySchema, type SchemaBody } from 'accord-core';
 import { generateWorld } from '../src/spec.ts';
 
 const today = new Date('2026-11-23T00:00:00Z');
-const goods = (await Bun.file(new URL('../../aox-indexer/examples/goods-indexer/schema.json', import.meta.url)).json()) as SchemaBody;
-const food = (await Bun.file(new URL('../../aox-indexer/examples/food-indexer/schema.json', import.meta.url)).json()) as SchemaBody;
+const goods = (await Bun.file(new URL('../../accord-indexer/examples/goods-indexer/schema.json', import.meta.url)).json()) as SchemaBody;
+const food = (await Bun.file(new URL('../../accord-indexer/examples/food-indexer/schema.json', import.meta.url)).json()) as SchemaBody;
 
 test('один seed — один и тот же мир; другой seed — другой', () => {
   expect(JSON.stringify(generateWorld({ seed: 7, today }))).toBe(JSON.stringify(generateWorld({ seed: 7, today })));
