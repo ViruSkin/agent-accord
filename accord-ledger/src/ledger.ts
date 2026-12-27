@@ -1,13 +1,13 @@
-// Симулятор сети расчётов AOX: счета, эскроу по соглашению, выплаты по фактам исполнения. spec: 05, ADR 0004
+// Симулятор сети расчётов Accord: счета, эскроу по соглашению, выплаты по фактам исполнения. spec: 05, ADR 0004
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, replyTo, AoxError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
+  createKeyFile, loadKeyFile, replyTo, AccordError, verifyAgreement, planErrors, planTotal, verifyFact, evalCond, payoutAmount, isDid,
   toB64u, signClosure, signStake, type Closure, type StakeReceipt, MT_LEDGER_STAKE, MT_LEDGER_STAKE_RESOLVE, MT_LEDGER_STAKE_RECEIPT,
   MT_LEDGER_TRANSFER, MT_LEDGER_ESCROW_OPEN, MT_LEDGER_FACT, MT_LEDGER_ACCOUNT, MT_LEDGER_ESCROW, MT_LEDGER_ESCROW_DEPOSIT, rolesOf, forfeitedRoles,
   type KeyPair, type Did, type HashId, type Json, type MessageHandler, type Agreement, type EscrowPlan, type ReceivedFact, type EscrowView, type EscrowState, type Cond, type EscrowChange, type StreamHandler,
   MT_LEDGER_SUBSCRIBE, MT_LEDGER_UPDATE,
-} from 'aox-core';
+} from 'accord-core';
 
 type Balances = Record<string, Record<string, number>>; // did → валюта → сумма
 
@@ -61,11 +61,11 @@ export class Ledger {
   private op(o: Record<string, Json>) { appendFileSync(Ledger.paths(this.dir).ops, JSON.stringify({ at: new Date(this.clock()).toISOString(), ...o }) + '\n'); }
 
   private move(from: Did | null, to: Did | null, amount: number, currency: string, why: string) {
-    if (!Number.isSafeInteger(amount) || amount < 0) throw new AoxError('bad_request', 'сумма: целое ≥ 0');
+    if (!Number.isSafeInteger(amount) || amount < 0) throw new AccordError('bad_request', 'сумма: целое ≥ 0');
     const b = this.balances();
     if (from) {
       const have = b[from]?.[currency] ?? 0;
-      if (have < amount) throw new AoxError('insufficient_funds', `недостаточно средств: есть ${have}, нужно ${amount} ${currency}`);
+      if (have < amount) throw new AccordError('insufficient_funds', `недостаточно средств: есть ${have}, нужно ${amount} ${currency}`);
       (b[from] ??= {})[currency] = have - amount;
     }
     if (to) (b[to] ??= {})[currency] = (b[to]?.[currency] ?? 0) + amount;
@@ -76,7 +76,7 @@ export class Ledger {
 
   /** Выпуск средств — только оператор симулятора (в концепте нет настоящих денег). */
   mint(to: Did, amount: number, currency: string) { if (!isDid(to)) throw new Error('did'); this.move(null, to, amount, currency, 'mint'); }
-  transfer(from: Did, to: Did, amount: number, currency: string) { if (!isDid(to)) throw new AoxError('bad_request', 'to: did'); this.move(from, to, amount, currency, 'transfer'); }
+  transfer(from: Did, to: Did, amount: number, currency: string) { if (!isDid(to)) throw new AccordError('bad_request', 'to: did'); this.move(from, to, amount, currency, 'transfer'); }
 
   // ---------- депозиты-гарантии вне сделок ----------
 
@@ -86,7 +86,7 @@ export class Ledger {
   /** Участник блокирует депозит в пользу получателя (например, арбитр — у аккредитора). */
   lockStake(from: Did, b: unknown): StakeReceipt {
     const x = b as { beneficiary?: unknown; amount?: unknown; currency?: unknown; purpose?: unknown } | null;
-    if (!isDid(x?.beneficiary) || !Number.isSafeInteger(x!.amount) || (x!.amount as number) <= 0 || typeof x!.currency !== 'string') throw new AoxError('bad_request', '{ beneficiary, amount, currency, purpose }');
+    if (!isDid(x?.beneficiary) || !Number.isSafeInteger(x!.amount) || (x!.amount as number) <= 0 || typeof x!.currency !== 'string') throw new AccordError('bad_request', '{ beneficiary, amount, currency, purpose }');
     this.move(from, null, x!.amount as number, x!.currency as string, 'stake_lock');
     const r = signStake(this.keys, { id: toB64u(crypto.getRandomValues(new Uint8Array(12))), party: from, beneficiary: x!.beneficiary as Did, amount: x!.amount as number,
       currency: x!.currency as string, purpose: String(x!.purpose ?? ''), at: new Date(this.clock()).toISOString(), state: 'locked' });
@@ -99,10 +99,10 @@ export class Ledger {
     const x = b as { id?: unknown; action?: unknown } | null;
     const all = this.stakes();
     const s = typeof x?.id === 'string' ? all[x.id] : undefined;
-    if (!s) throw new AoxError('not_found', 'нет такого депозита');
-    if (s.beneficiary !== from) throw new AoxError('forbidden', 'распоряжается депозитом только получатель');
-    if (s.state !== 'locked') throw new AoxError('conflict', 'депозитом уже распорядились');
-    if (x!.action !== 'release' && x!.action !== 'slash') throw new AoxError('bad_request', 'action: release | slash');
+    if (!s) throw new AccordError('not_found', 'нет такого депозита');
+    if (s.beneficiary !== from) throw new AccordError('forbidden', 'распоряжается депозитом только получатель');
+    if (s.state !== 'locked') throw new AccordError('conflict', 'депозитом уже распорядились');
+    if (x!.action !== 'release' && x!.action !== 'slash') throw new AccordError('bad_request', 'action: release | slash');
     this.move(null, x!.action === 'release' ? s.party : s.beneficiary, s.amount, s.currency, `stake_${x!.action}`);
     const { sig: _s, v: _v, ledger: _l, ...rest } = s;
     const r = signStake(this.keys, { ...rest, state: x!.action === 'release' ? 'released' : 'slashed', at: new Date(this.clock()).toISOString() });
@@ -120,15 +120,15 @@ export class Ledger {
   /** Плательщик блокирует сумму по заключённому соглашению. */
   openEscrow(from: Did, agreement: unknown): Escrow {
     const v = verifyAgreement(agreement);
-    if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
-    if (!v.complete) throw new AoxError('bad_request', 'соглашение не заключено: подписали не все');
+    if (!v.ok) throw new AccordError('bad_request', v.errors.join('; '));
+    if (!v.complete) throw new AccordError('bad_request', 'соглашение не заключено: подписали не все');
     const plan = (v.offer.terms as { payment?: unknown } | null)?.payment as EscrowPlan;
     const pe = planErrors(plan, v.offer);
-    if (pe.length) throw new AoxError('bad_request', `план оплаты: ${pe.join('; ')}`);
-    if (plan.ledger !== this.did) throw new AoxError('bad_request', 'план оплаты указывает другой леджер');
+    if (pe.length) throw new AccordError('bad_request', `план оплаты: ${pe.join('; ')}`);
+    if (plan.ledger !== this.did) throw new AccordError('bad_request', 'план оплаты указывает другой леджер');
     const payer = v.offer.roles[plan.payer]!;
-    if (payer !== from) throw new AoxError('forbidden', 'блокирует средства плательщик по соглашению');
-    if (this.escrow(v.id)) throw new AoxError('conflict', 'по этому соглашению средства уже заблокированы');
+    if (payer !== from) throw new AccordError('forbidden', 'блокирует средства плательщик по соглашению');
+    if (this.escrow(v.id)) throw new AccordError('conflict', 'по этому соглашению средства уже заблокированы');
     const total = planTotal(plan);
     this.move(payer, null, total, plan.currency, 'escrow_lock');
     const e: Escrow = { id: v.id, agreement: agreement as Agreement, plan, payer, locked: total, funded_at: this.clock(), facts: [], paid: {}, cancelled: {}, deposits: [], refunded: 0, state: 'locked' };
@@ -141,9 +141,9 @@ export class Ledger {
   addFact(fact: unknown): Escrow {
     const f = fact as { agreement?: HashId };
     const e = typeof f?.agreement === 'string' ? this.escrow(f.agreement) : null;
-    if (!e) throw new AoxError('not_found', 'по этому соглашению средства не блокировались');
+    if (!e) throw new AccordError('not_found', 'по этому соглашению средства не блокировались');
     const errs = verifyFact(fact, e.agreement.offer, e.id);
-    if (errs.length) throw new AoxError('bad_request', errs.join('; '));
+    if (errs.length) throw new AccordError('bad_request', errs.join('; '));
     const ff = fact as ReceivedFact['fact'];
     if (!e.facts.some(x => x.fact.sig === ff.sig)) {
       e.facts.push({ fact: ff, received_at: this.clock() });
@@ -156,13 +156,13 @@ export class Ledger {
   /** Залог стороны в открытую сделку (например, плата арбитру при споре). Возвращается при закрытии, если не удержан решением. */
   deposit(from: Did, agreement: unknown, amount: unknown, role?: unknown): Escrow {
     const e = typeof agreement === 'string' ? this.escrow(agreement as HashId) : null;
-    if (!e) throw new AoxError('not_found', 'нет такого эскроу');
-    if (e.state !== 'locked') throw new AoxError('conflict', 'сделка уже закрыта');
+    if (!e) throw new AccordError('not_found', 'нет такого эскроу');
+    if (e.state !== 'locked') throw new AccordError('conflict', 'сделка уже закрыта');
     const roles = rolesOf(e.agreement.offer, from);
-    if (!roles.length) throw new AoxError('forbidden', 'залог вносят стороны сделки');
+    if (!roles.length) throw new AccordError('forbidden', 'залог вносят стороны сделки');
     const r = typeof role === 'string' ? role : roles[0]!;
-    if (!roles.includes(r)) throw new AoxError('forbidden', 'вы не занимаете эту роль');
-    if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new AoxError('bad_request', 'сумма: целое > 0');
+    if (!roles.includes(r)) throw new AccordError('forbidden', 'вы не занимаете эту роль');
+    if (!Number.isSafeInteger(amount) || (amount as number) <= 0) throw new AccordError('bad_request', 'сумма: целое > 0');
     this.move(from, null, amount as number, e.plan.currency, 'escrow_deposit');
     e.deposits ??= [];
     e.deposits.push({ role: r, party: from, amount: amount as number, at: this.clock(), returned: null });
@@ -333,7 +333,7 @@ export class Ledger {
       },
       [MT_LEDGER_FACT]: async env => {
         const e = this.addFact((env.body as { fact?: unknown } | null)?.fact);
-        if (!party(e, env.from)) throw new AoxError('forbidden', 'факты присылают стороны соглашения');
+        if (!party(e, env.from)) throw new AccordError('forbidden', 'факты присылают стороны соглашения');
         return escrowReply(env, e);
       },
     };

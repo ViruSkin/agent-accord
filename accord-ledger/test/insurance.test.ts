@@ -1,7 +1,7 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, depositToEscrow, planErrors,
-  type EscrowPlan, type Agreement, type KeyPair } from 'aox-core';
+  type EscrowPlan, type Agreement, type KeyPair } from 'accord-core';
 import { Ledger, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/insurance/', import.meta.url).pathname;

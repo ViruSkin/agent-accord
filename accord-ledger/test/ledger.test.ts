@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { watchEscrows, type EscrowUpdate, generateKeyPair, createOffer, acceptOffer, offerId, signFact, HttpChannel, openEscrow, submitFact, ledgerTransfer, watchLedger, depositToEscrow, type AccountUpdate,
-  type EscrowPlan, type Agreement, type KeyPair } from 'aox-core';
+  type EscrowPlan, type Agreement, type KeyPair } from 'accord-core';
 import { Ledger, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ledger/', import.meta.url).pathname;

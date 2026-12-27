@@ -2,11 +2,11 @@
 import { parseArgs } from 'node:util';
 import { Ledger } from './ledger.ts';
 import { startServer } from './server.ts';
-import type { Did, HashId } from 'aox-core';
+import type { Did, HashId } from 'accord-core';
 
-const HELP = `aox-ledger — симулятор сети расчётов AOX (концепт: деньги ненастоящие)
+const HELP = `accord-ledger — симулятор сети расчётов Accord (концепт: деньги ненастоящие)
 
-Использование: bun run cli <команда> [параметры]    данные: --data <папка> или AOX_DATA (по умолчанию ./data)
+Использование: bun run cli <команда> [параметры]    данные: --data <папка> или ACCORD_DATA (по умолчанию ./data)
 
   init                                  создать ключи леджера
   info                                  did, число счетов и эскроу
@@ -19,7 +19,7 @@ const HELP = `aox-ledger — симулятор сети расчётов AOX (�
 
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, currency: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
-const dir = o.data ?? process.env.AOX_DATA ?? 'data';
+const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 
 try {
   switch (cmd) {

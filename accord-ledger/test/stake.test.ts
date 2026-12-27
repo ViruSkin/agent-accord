@@ -1,6 +1,6 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, HttpChannel, lockStake, resolveStake, verifyStake } from 'aox-core';
+import { generateKeyPair, HttpChannel, lockStake, resolveStake, verifyStake } from 'accord-core';
 import { Ledger, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/stake/', import.meta.url).pathname;
