@@ -1,0 +1,62 @@
+// Групповой тур у агента туриста (профиль tours/v0, ADR 0088): котировка гида на место — тур как в каталоге,
+// группа сети в котировке; запись — своя сделка, деньги в ней до решения. Итог группы приходит из сети: набралась —
+// тур состоится, оплата уйдёт гиду при встрече на месте; не набралась — всё назад само. До решения можно передумать.
+import type { Did, Json, Quote, HashId, ProximityLink } from 'accord-core';
+import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import type { Agent, Hit } from '../../src/agent.ts';
+import { PROFILE, tourPlan, type TourQuoteTerms, type Money } from './profile.ts';
+
+export interface ChainRef { did: Did; url: string; chain: string }
+export interface CheckedTrip { guide: Did; url: string; quote: Quote; terms: TourQuoteTerms }
+/** Итог записи: группа набралась (тур состоится) или всё вернулось (не набралась, отказ, отмена гидом). */
+export type TripOutcome = { result: 'reached'; count: number } | { result: 'refunded'; reason: string };
+
+/** Котировка по находке (tour.trip): тур, цена и пороги — как в каталоге, сроки идут по порядку. */
+export async function quoteTrip(agent: Agent, hit: Hit): Promise<CheckedTrip> {
+  if (!hit.url) throw new Error('у гида неизвестен адрес');
+  const listed = hit.record.body as unknown as { code: string; price: Money; min: number; max: number; starts_at: string };
+  const quote = await agent.deals.requestQuote(hit.author, hit.url, { trip: listed.code } as unknown as Json);
+  const t = quote.terms as unknown as TourQuoteTerms;
+  const tr = t.trip;
+  if (tr.code !== listed.code || tr.price.amount !== listed.price.amount || tr.price.currency !== listed.price.currency) throw new Error('котировка — не на этот тур или не по цене каталога');
+  if (tr.min !== listed.min || tr.max !== listed.max) throw new Error('порог группы не как в каталоге');
+  if (Math.abs(tr.starts_at - Date.parse(listed.starts_at)) > 60_000) throw new Error('начало тура не как в каталоге');
+  if (!(Date.now() < tr.decide_at && tr.decide_at <= tr.starts_at && tr.starts_at < tr.ends_at)) throw new Error('сроки тура не по порядку');
+  if (!/^sha256:[0-9a-f]{64}$/.test(t.group)) throw new Error('в котировке нет группы сети');
+  return { guide: hit.author, url: hit.url, quote, terms: t };
+}
+
+/**
+ * Записаться: соглашение и оплата места в свою сделку. outcome — итог группы для этой записи: решение сети в момент
+ * decide_at или возврат раньше (отказ до решения, отмена гидом).
+ */
+export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRef }): Promise<{ id: HashId; outcome: Promise<TripOutcome> }> {
+  await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
+  const ref = `tour:${c.quote.id}`, me = agent.dealKey(ref), t = c.terms;
+  const terms = {
+    trip: t.trip.code, guide_url: c.url,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.trip.price.currency, plan: tourPlan({ group: t.group, end_at: t.trip.ends_at }),
+      keys: { tourist: me, guide: t.deal_key }, pay_to: { tourist: agent.payTo(), guide: t.pay_to } },
+  } as unknown as Json;
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { tourist: agent.did, guide: c.guide }, terms, quotes: [c.quote], urls: { [c.guide]: c.url } });
+  if (!res.ok) throw new Error(`запись не принята: ${res.refusals.map(x => x.reason).join('; ')}`);
+  const id = res.id;
+  agent.party!.bind(ref, id);
+  let cancelled = false;
+  const outcome = new Promise<TripOutcome>(resolve => {
+    const off = agent.onDeals((e: DealEvent) => {
+      if (e.escrow !== id) return;
+      if (e.kind === 'fact' && (e.change.fact as { event?: string; role?: string } | null)?.event === 'cancel') cancelled = true;
+      if (e.kind === 'group') { off(); const n = Number(e.change.count); resolve(e.change.outcome === 'reached' ? { result: 'reached', count: n } : { result: 'refunded', reason: `группа не набралась: ${n} из ${t.trip.min}` }); }
+      else if (e.kind === 'closed' && (e.change.closure as { refunded?: boolean } | null)?.refunded) { off(); resolve({ result: 'refunded', reason: cancelled ? 'отказ до решения' : 'гид отменил тур' }); }
+    }, { replay: true });
+  });
+  const f = await agent.deals.fund(id, [{ cap: t.trip.price.amount, to: t.pay_to }]);
+  if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
+  return { id, outcome };
+}
+
+/** Передумать до решения: всё назад, место в группе освобождается. После решения — уже нельзя. */
+export const cancelBooking = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel', {}, 'tourist');
+/** На месте сбора: гид вызывает встречу по ближнему каналу (ADR 0026), устройство туриста подтверждает «пришёл». */
+export const arrive = (agent: Agent, id: HashId, link: ProximityLink) => agent.answerMeeting(link, r => r.escrow === id && r.peerRole === 'guide');
