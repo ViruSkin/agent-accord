@@ -5,13 +5,13 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, serveParticipant, replyTo, AoxError, subscribeLog, verifyChain, toB64u, isDid,
+  createKeyFile, loadKeyFile, serveParticipant, replyTo, AccordError, subscribeLog, verifyChain, toB64u, isDid,
   blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH, MT_STORAGE_LOG_CLOSED,
   MT_STORAGE_PUT, MT_STORAGE_UPLOAD, MT_STORAGE_RELEASE, MT_STORAGE_RELEASED, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
   type Beacon, type PossessionProof, Log, FileLogStorage, verifyWarrant, recordId, handleLogGet, MT_LOG_GET, MT_STORAGE_REMOVE, MT_STORAGE_REMOVED, RT_STORAGE_REMOVED, REMOVED_STATUS,
   type SignedRecord, type RedactedRecord,
   type KeyPair, type Did, type Json, type HashId, type LogHead, type LogSubscription, type MessageHandler, type StreamHandler, type SealedCopy,
-} from 'aox-core';
+} from 'accord-core';
 
 export interface StorageConfig {
   /** Кто может загружать файлы и заводить зеркала: список did (по договору хранения) или любой. */
@@ -90,10 +90,10 @@ export class Storage {
    */
   async remove(raw: unknown): Promise<SignedRecord> {
     const v = verifyWarrant(raw);
-    if (!v.ok) throw new AoxError('bad_request', v.errors.join('; '));
+    if (!v.ok) throw new AccordError('bad_request', v.errors.join('; '));
     const w = v.warrant, rmScope = w.scope.remove;
-    if (!this.cfg.courts.includes(w.issuer)) throw new AoxError('forbidden', 'ордер выдал не суд, которому доверяет хранилище');
-    if (w.to !== this.did || !rmScope) throw new AoxError('forbidden', 'ордер не на удаление в этом хранилище');
+    if (!this.cfg.courts.includes(w.issuer)) throw new AccordError('forbidden', 'ордер выдал не суд, которому доверяет хранилище');
+    if (w.to !== this.did || !rmScope) throw new AccordError('forbidden', 'ордер не на удаление в этом хранилище');
     const rm = this.removed();
     for (const b of rmScope.blobs ?? []) {
       rm.blobs[b] = v.id;
@@ -233,14 +233,14 @@ export class Storage {
    * Квота — та же, что у файлов.
    */
   private storeSealed(author: Did, raw: unknown): number {
-    if (!Array.isArray(raw) || raw.length > MAX_SEALED_PER_MESSAGE) throw new AoxError('bad_request', `copies: до ${MAX_SEALED_PER_MESSAGE} копий { seq, id, sealed }`);
+    if (!Array.isArray(raw) || raw.length > MAX_SEALED_PER_MESSAGE) throw new AccordError('bad_request', `copies: до ${MAX_SEALED_PER_MESSAGE} копий { seq, id, sealed }`);
     const have = new Set(this.sealedCopies(author).map(c => c.seq));
     const stubs = new Map(this.entries(author).map(e => [(e as { seq: number }).seq, e] as const));
     const fresh: SealedCopy[] = [];
     for (const c of raw) {
-      if (!isSealedCopy(c)) throw new AoxError('bad_request', 'копия — { seq, id, sealed }');
+      if (!isSealedCopy(c)) throw new AccordError('bad_request', 'копия — { seq, id, sealed }');
       const e = stubs.get(c.seq);
-      if (e && (!isRedacted(e) || e.id !== c.id)) throw new AoxError('bad_request', `на месте ${c.seq} другая запись`);
+      if (e && (!isRedacted(e) || e.id !== c.id)) throw new AccordError('bad_request', `на месте ${c.seq} другая запись`);
       if (have.has(c.seq)) continue;
       have.add(c.seq);
       fresh.push({ seq: c.seq, id: c.id, sealed: c.sealed });
@@ -248,7 +248,7 @@ export class Storage {
     if (!fresh.length) return 0;
     const lines = fresh.map(c => JSON.stringify(c)).join('\n') + '\n';
     const used = this.usage();
-    if ((used[author] ?? 0) + lines.length > this.cfg.quota_bytes) throw new AoxError('forbidden', 'квота владельца исчерпана');
+    if ((used[author] ?? 0) + lines.length > this.cfg.quota_bytes) throw new AccordError('forbidden', 'квота владельца исчерпана');
     appendFileSync(this.sealedFile(author), lines);
     used[author] = (used[author] ?? 0) + lines.length;
     writeFileSync(Storage.paths(this.dir).usage, JSON.stringify(used));
@@ -329,17 +329,17 @@ export class Storage {
     return {
       // владелец: «хочу загрузить файл с таким отпечатком» — токен на одну загрузку
       [MT_STORAGE_PUT]: async env => {
-        if (!this.allowed(env.from)) throw new AoxError('forbidden', 'нет договора хранения');
+        if (!this.allowed(env.from)) throw new AccordError('forbidden', 'нет договора хранения');
         const b = (env.body ?? {}) as { blob?: unknown; size?: unknown; checks?: unknown };
         const checks = b.checks === undefined ? undefined : Array.isArray(b.checks) && b.checks.length <= 1000 && b.checks.every(c => typeof c === 'string' && !Number.isNaN(Date.parse(c))) ? b.checks as string[] : null;
-        if (checks === null) throw new AoxError('bad_request', 'checks: сроки доказательств хранения (до 1000 дат)');
-        if (typeof b.blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(b.blob) || !Number.isSafeInteger(b.size) || (b.size as number) < 0 || (b.size as number) > MAX_BLOB_BYTES) throw new AoxError('bad_request', '{ blob, size ≤ 64 МБ, until }');
-        if (this.removed().blobs[b.blob]) throw new AoxError('forbidden', 'файл удалён по решению суда');
+        if (checks === null) throw new AccordError('bad_request', 'checks: сроки доказательств хранения (до 1000 дат)');
+        if (typeof b.blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(b.blob) || !Number.isSafeInteger(b.size) || (b.size as number) < 0 || (b.size as number) > MAX_BLOB_BYTES) throw new AccordError('bad_request', '{ blob, size ≤ 64 МБ, until }');
+        if (this.removed().blobs[b.blob]) throw new AccordError('forbidden', 'файл удалён по решению суда');
         // срок хранения — тот, что попросил владелец, но не дальше срока по договору хранилища (term_ms)
         const asked = (env.body as { until?: unknown }).until;
-        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AoxError('bad_request', 'until: срок хранения — дата в будущем');
+        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AccordError('bad_request', 'until: срок хранения — дата в будущем');
         const until = asked === undefined || Date.parse(asked) > Date.parse(this.until()) ? this.until() : new Date(Date.parse(asked)).toISOString();
-        if (checks?.some(c => Date.parse(c) > Date.parse(until))) throw new AoxError('bad_request', 'checks: срок доказательства позже конца хранения');
+        if (checks?.some(c => Date.parse(c) > Date.parse(until))) throw new AccordError('bad_request', 'checks: срок доказательства позже конца хранения');
         const token = toB64u(crypto.getRandomValues(new Uint8Array(18)));
         this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, until, expires: Date.now() + 60_000, ...(checks ? { checks } : {}) });
         return replyTo(this.keys, env, { type: MT_STORAGE_UPLOAD, body: { token, path: BLOB_PATH + b.blob } });
@@ -347,9 +347,9 @@ export class Storage {
       // владелец: «моё хранение этого файла больше не нужно» — только своё; ответ — квитанция об окончании
       [MT_STORAGE_RELEASE]: async env => {
         const blob = (env.body as { blob?: unknown } | null)?.blob;
-        if (typeof blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(blob)) throw new AoxError('bad_request', '{ blob }');
+        if (typeof blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(blob)) throw new AccordError('bad_request', '{ blob }');
         const h = this.holding(env.from, blob);
-        if (!h) throw new AoxError('not_found', 'у этого владельца нет хранения этого файла');
+        if (!h) throw new AccordError('not_found', 'у этого владельца нет хранения этого файла');
         // подписанный запрос владельца — доказательство в споре: сроки доказательств после отказа — не пропуск хранилища
         appendFileSync(join(this.dir, 'releases.jsonl'), JSON.stringify(env) + '\n');
         this.endHolding(env.from, blob);
@@ -362,12 +362,12 @@ export class Storage {
       [MT_LOG_GET]: async env => handleLogGet(this.keys, await this.logP, env),
       // автор: «держи зеркало моего журнала, забирай по этому адресу»
       [MT_STORAGE_MIRROR]: async env => {
-        if (!this.allowed(env.from)) throw new AoxError('forbidden', 'нет договора хранения');
+        if (!this.allowed(env.from)) throw new AccordError('forbidden', 'нет договора хранения');
         const url = (env.body as { url?: unknown } | null)?.url;
-        if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new AoxError('bad_request', 'url: адрес узла автора');
+        if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new AccordError('bad_request', 'url: адрес узла автора');
         // срок — запрошенный автором, но не дальше срока по договору хранилища; повторная просьба продлевает
         const asked = (env.body as { until?: unknown }).until;
-        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AoxError('bad_request', 'until: срок зеркала — дата в будущем');
+        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AccordError('bad_request', 'until: срок зеркала — дата в будущем');
         const until = asked === undefined || Date.parse(asked) > Date.parse(this.until()) ? this.until() : new Date(Date.parse(asked)).toISOString();
         const s = this.state();
         s[env.from] = { url, owner: env.from, head: s[env.from]?.head ?? null, until };
@@ -379,16 +379,16 @@ export class Storage {
       },
       // автор: запечатанные копии своих закрытых записей — адресаты прочтут их, когда автор не на связи
       [MT_STORAGE_SEALED]: async env => {
-        if (!this.state()[env.from]) throw new AoxError('forbidden', 'сначала storage.mirror: зеркала этого журнала здесь нет');
+        if (!this.state()[env.from]) throw new AccordError('forbidden', 'сначала storage.mirror: зеркала этого журнала здесь нет');
         const stored = this.storeSealed(env.from, (env.body as { copies?: unknown } | null)?.copies);
         return replyTo(this.keys, env, { type: MT_STORAGE_SEALED_STORED, body: { stored } });
       },
       // читатель: страница журнала автора из зеркала
       [MT_STORAGE_LOG_GET]: async env => {
         const b = (env.body ?? {}) as { author?: unknown; from_seq?: unknown; limit?: unknown };
-        if (!isDid(b.author)) throw new AoxError('bad_request', 'author: did');
+        if (!isDid(b.author)) throw new AccordError('bad_request', 'author: did');
         const all = this.entries(b.author);
-        if (!this.state()[b.author]) throw new AoxError('not_found', 'журнала этого автора здесь нет');
+        if (!this.state()[b.author]) throw new AccordError('not_found', 'журнала этого автора здесь нет');
         const from = Number.isSafeInteger(b.from_seq) && (b.from_seq as number) >= 0 ? b.from_seq as number : 0;
         const limit = Math.min(Number.isSafeInteger(b.limit) && (b.limit as number) > 0 ? b.limit as number : 100, 200);
         const page = all.filter(e => { const s = (e as { seq: number }).seq; return s >= from && s < from + limit; });
@@ -407,7 +407,7 @@ export class Storage {
         const b = (env.body ?? {}) as { blob?: unknown; owner?: unknown };
         const blob = b.blob, owner = isDid(b.owner) ? b.owner : undefined;
         const holders = typeof blob === 'string' ? Object.entries(this.holdings()[blob] ?? {}).filter(([o, h]) => h.checks?.length && (!owner || o === owner)) : [];
-        if (typeof blob !== 'string' || (b.owner !== undefined && !owner) || !holders.length) { send('aox.error', { code: 'not_found', message: 'сроков доказательств для этого файла нет' }); return; }
+        if (typeof blob !== 'string' || (b.owner !== undefined && !owner) || !holders.length) { send('accord.error', { code: 'not_found', message: 'сроков доказательств для этого файла нет' }); return; }
         send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: this.proofs(blob, owner) as unknown as Json });
         const fn = (p: PossessionProof[]) => { const mine = owner ? p.filter(x => x.owner === owner) : p; if (mine.length) send(MT_STORAGE_POSSESSION_PUSH, { blob, proofs: mine as unknown as Json }); };
         let set = this.proofReaders.get(blob); if (!set) this.proofReaders.set(blob, set = new Set());
@@ -417,7 +417,7 @@ export class Storage {
       // читатель: подписка на журнал автора через зеркало — новое приходит сразу, как его получило зеркало
       [MT_STORAGE_LOG_SUBSCRIBE]: (env, send) => {
         const b = (env.body ?? {}) as { author?: unknown; from_seq?: unknown };
-        if (!isDid(b.author) || !this.state()[b.author]) { send('aox.error', { code: 'not_found', message: 'журнала этого автора здесь нет' }); return; }
+        if (!isDid(b.author) || !this.state()[b.author]) { send('accord.error', { code: 'not_found', message: 'журнала этого автора здесь нет' }); return; }
         const author = b.author;
         const from = Number.isSafeInteger(b.from_seq) ? b.from_seq as number : 0;
         send(MT_STORAGE_LOG_PUSH, { author, records: this.entries(author).filter(e => (e as { seq: number }).seq >= from) as Json, head: (this.state()[author]?.head ?? null) as unknown as Json,
@@ -480,7 +480,7 @@ export class Storage {
     const log = { list: (a?: number, b?: number) => this.logP.then(l => l.list(a, b)), head: () => this.logP.then(l => l.head()),
       onAppend: (fn: (r: SignedRecord) => void) => { this.appendFns.add(fn); return () => { this.appendFns.delete(fn); }; } } as unknown as Log;
     const srv = serveParticipant({ keys: this.keys, handlers: { ...this.handlers(), ...(o.extra ?? {}) }, streams: this.streams(), log, port: o.port, ...(o.hostname ? { hostname: o.hostname } : {}),
-      info: { role: 'storage', name: 'Хранилище AOX' },
+      info: { role: 'storage', name: 'Хранилище Accord' },
       routes: { [BLOB_PATH + '*']: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
     // сроки хранения — разовыми триггерами; истёкшие, пока служба была выключена, кончаются сразу
     for (const [blob, hs] of Object.entries(this.holdings())) for (const owner of Object.keys(hs)) this.armExpiry(owner as Did, blob);

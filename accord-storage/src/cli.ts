@@ -2,7 +2,7 @@
 //   bun src/cli.ts init  --data <папка> [--owners did1,did2] [--term-days 30] [--quota-mb 1024] [--courts did1,did2]
 //   bun src/cli.ts serve --data <папка> --port 7800 [--host 127.0.0.1]
 import { parseArgs } from 'node:util';
-import type { Did } from 'aox-core';
+import type { Did } from 'accord-core';
 import { Storage } from './storage.ts';
 
 const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, owners: { type: 'string' }, 'term-days': { type: 'string' }, 'quota-mb': { type: 'string' }, courts: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' } } });

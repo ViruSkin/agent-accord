@@ -1,4 +1,4 @@
-# aox-storage — хранилище
+# accord-storage — хранилище
 
 Роль ядра (spec 13, ADR 0032): держит и раздаёт за участника то, что он не может или не хочет раздавать сам.
 
@@ -19,7 +19,7 @@
 ```bash
 bun install
 bun test
-bun run cli init  --data data/storage --owners did:aox:…,did:aox:… --term-days 30 --quota-mb 1024
+bun run cli init  --data data/storage --owners did:accord:…,did:accord:… --term-days 30 --quota-mb 1024
 bun run cli serve --data data/storage --port 7800
 ```
 
