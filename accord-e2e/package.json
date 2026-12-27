@@ -1,0 +1,22 @@
+{
+  "name": "accord-e2e",
+  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Accord end-to-end scenarios: all participants from sibling repositories",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "demo": "bun src/demo.ts",
+    "local": "bun src/local.ts"
+  },
+  "devDependencies": {
+    "@a2a-js/sdk": "^1.3.0",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2",
+    "zod": "^4.6.7"
+  },
+  "dependencies": {}
+}
