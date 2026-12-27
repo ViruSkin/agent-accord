@@ -1,0 +1,188 @@
+{
+  "description": "Accord: мета-схема индексатора и проверка данных по ней. См. spec/03-indexer.md, ADR 0005",
+  "schema": {
+    "v": 0,
+    "name": "tool-rental-demo",
+    "version": "1",
+    "record_types": {
+      "demo.point": {
+        "key": "code",
+        "fields": {
+          "code": {
+            "type": "string",
+            "required": true
+          },
+          "geo": {
+            "type": "geo",
+            "required": true,
+            "filter": true
+          }
+        }
+      },
+      "demo.tool": {
+        "key": "code",
+        "fields": {
+          "code": {
+            "type": "string",
+            "required": true
+          },
+          "title": {
+            "type": "text",
+            "required": true,
+            "search": true
+          },
+          "kind": {
+            "type": "enum",
+            "values": [
+              "drill",
+              "saw"
+            ],
+            "filter": true
+          },
+          "since": {
+            "type": "datetime",
+            "filter": "range"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "fields": {
+                "props": {
+                  "type": "map",
+                  "filter": true
+                },
+                "price": {
+                  "type": "money",
+                  "filter": "range",
+                  "required": true
+                }
+              }
+            }
+          }
+        },
+        "variants": {
+          "field": "options",
+          "attributes": "props",
+          "axes": [
+            "power",
+            "color"
+          ]
+        }
+      }
+    }
+  },
+  "schema_id": "sha256:6936b422fd21c89aced0787fbb5f1bac26194ab7755b596aa29d05ac27db7b9f",
+  "schema_errors_expected": [],
+  "invalid_schemas": [
+    {
+      "reason": "неизвестный тип поля",
+      "schema": {
+        "v": 0,
+        "name": "tool-rental-demo",
+        "version": "1",
+        "record_types": {
+          "x": {
+            "key": "code",
+            "fields": {
+              "code": {
+                "type": "blob"
+              }
+            }
+          }
+        }
+      },
+      "expected_errors": true
+    },
+    {
+      "reason": "ключ записи — не поле",
+      "schema": {
+        "v": 0,
+        "name": "tool-rental-demo",
+        "version": "1",
+        "record_types": {
+          "x": {
+            "key": "nope",
+            "fields": {
+              "code": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "expected_errors": true
+    }
+  ],
+  "data": [
+    {
+      "name": "корректный инструмент",
+      "type": "demo.tool",
+      "body": {
+        "code": "d1",
+        "title": "Дрель ударная",
+        "kind": "drill",
+        "since": "2026-01-01T00:00:00Z",
+        "options": [
+          {
+            "props": {
+              "power": 600,
+              "color": "blue"
+            },
+            "price": {
+              "amount": 50000,
+              "currency": "XTS"
+            }
+          },
+          {
+            "props": {
+              "power": 900,
+              "color": "red"
+            },
+            "price": {
+              "amount": 80000,
+              "currency": "XTS"
+            }
+          }
+        ]
+      },
+      "expected_ok": true
+    },
+    {
+      "name": "нет обязательного title",
+      "type": "demo.tool",
+      "body": {
+        "code": "x",
+        "kind": "drill"
+      },
+      "expected_ok": false
+    },
+    {
+      "name": "значение вне enum",
+      "type": "demo.tool",
+      "body": {
+        "code": "x",
+        "title": "t",
+        "kind": "hammer"
+      },
+      "expected_ok": false
+    },
+    {
+      "name": "деньги без валюты",
+      "type": "demo.tool",
+      "body": {
+        "code": "x",
+        "title": "t",
+        "options": [
+          {
+            "props": {},
+            "price": {
+              "amount": 1
+            }
+          }
+        ]
+      },
+      "expected_ok": false
+    }
+  ]
+}
