@@ -1,5 +1,5 @@
-// Что ходит между источниками (мир симуляции, процессы с AOX_TAP), хабом и экраном.
-import type { Did, TapEvent } from 'aox-core';
+// Что ходит между источниками (мир симуляции, процессы с ACCORD_TAP), хабом и экраном.
+import type { Did, TapEvent } from 'accord-core';
 
 export type Geo = { lat_e6: number; lon_e6: number };
 

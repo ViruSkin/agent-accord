@@ -83,7 +83,7 @@ export class WorldStore {
     this.msgs.clear(); this.msgList = []; this.orders.clear(); this.orderAlias.clear(); this.orderList = []
     this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.records = []; this.recSeen.clear()
   }
-  name(did: Did | null | undefined) { return did ? this.byDid.get(did)?.name ?? did.slice(8, 16) + '…' : '—' }
+  name(did: Did | null | undefined) { return did ? this.byDid.get(did)?.name ?? did.slice(did.lastIndexOf(':') + 1).slice(0, 8) + '…' : '—' }
   role(did: Did | null | undefined) { return did ? this.byDid.get(did)?.role ?? '' : '' }
   currency() { return this.registry.world?.currency ?? 'THB' }
 
@@ -132,7 +132,7 @@ export class WorldStore {
       if (!m) { m = new Map(); this.listings.set(r.author, m) }
       m.set(b.product_code, { author: r.author, seq: r.seq, at, body: b })
     }
-    if (r.type === 'aox.review') {
+    if (r.type === 'accord.review') {
       const o = typeof b.agreement === 'string' ? this.order(b.agreement) : undefined
       if (o && !o.reviews.some(x => x.role === b.role)) { o.reviews.push({ role: String(b.role), rating: Number(b.rating), text: String(b.text ?? ''), at }); o.updatedAt = at }
     }
@@ -158,7 +158,7 @@ export class WorldStore {
       case 'ledger.account': case 'chain.balance': if (typeof b.did === 'string') this.balances.set(b.did, obj(b.balances) as Record<string, number>); return
       case 'chain.bank': if (typeof b.did === 'string') this.bank.set(b.did, obj(b.balances) as Record<string, number>); return
       case 'chain.deal': return this.chainDeal(m, b)
-      case 'indexer.search': case 'indexer.results': case 'node.quote.request': case 'node.quote': case 'aox.error': this.trailStep(m); return
+      case 'indexer.search': case 'indexer.results': case 'node.quote.request': case 'node.quote': case 'accord.error': this.trailStep(m); return
       case 'agreement.propose': return this.propose(m, e)
       case 'agreement.accept': {
         const o = env.reply_to ? this.order(env.reply_to) : undefined
@@ -193,7 +193,7 @@ export class WorldStore {
     let o = this.orders.get(id)
     if (!o) {
       const t = obj(offer.terms), d = obj(t.delivery), pay = obj(t.payment)
-      // в сети AOX товар и цены в предложении запечатаны для сторон — открыто они есть в котировках магазина и доставки
+      // в сети Accord товар и цены в предложении запечатаны для сторон — открыто они есть в котировках магазина и доставки
       const quotes = (offer.quotes as Body[] | undefined) ?? []
       const qt = (role: string) => obj(quotes.find(q => q.issuer === obj(offer.roles)[role])?.terms)
       const st = Array.isArray(t.items) ? t : qt('seller')
@@ -227,7 +227,7 @@ export class WorldStore {
   }
 
   /**
-   * Событие сделки в сети AOX, как его увидел участник: блокировка, строки, факты, закрытие. Суммы в сети скрыты —
+   * Событие сделки в сети Accord, как его увидел участник: блокировка, строки, факты, закрытие. Суммы в сети скрыты —
    * в состоянии сделки только то, что видно всем (кто заблокировал, факты, итог).
    */
   private chainDeal(m: Msg, b: Body) {
@@ -305,7 +305,7 @@ export class WorldStore {
       } else if (role === 'carrier') tr.steps.push({ at: m.at, kind: 'quote', text: this.name(who) + ': delivery ' + fmt(amt(t.price), cur) + ', about ' + String(t.eta_hours) + ' h', who, msg: m.key })
       else if (role === 'arbiter') tr.steps.push({ at: m.at, kind: 'quote', text: this.name(who) + ': would judge a dispute for ' + fmt(amt(t.fee), cur), who, msg: m.key })
       else if (role === 'insurer') tr.steps.push({ at: m.at, kind: 'quote', text: this.name(who) + ': cargo insurance ' + fmt(amt(t.premium), cur), who, msg: m.key })
-    } else if (env.type === 'aox.error' && buyer === env.to) {
+    } else if (env.type === 'accord.error' && buyer === env.to) {
       tr.steps.push({ at: m.at, kind: 'declined', text: this.name(who) + ' declined: ' + errorText(String(b.code ?? '')), who, msg: m.key })
     }
   }

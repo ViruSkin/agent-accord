@@ -14,8 +14,8 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "paths": {
-      "aox-core": [
-        "../aox-core/src/index.ts"
+      "accord-core": [
+        "../accord-core/src/index.ts"
       ]
     }
   },

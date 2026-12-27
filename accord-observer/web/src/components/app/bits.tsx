@@ -59,7 +59,7 @@ export const paidTo = (o: Order, role: string) => (o.escrow?.payouts ?? []).redu
 /** Paid to a role from another party's deposit (e.g. insurer → seller), with the payer role. */
 export const compensation = (o: Order, role: string) => (o.escrow?.payouts ?? []).reduce((s, p, i) => s + (p.role === role && o.plan[i]?.from_deposit ? p.paid ?? 0 : 0), 0)
 export const depositOf = (o: Order, role: string) => (o.escrow?.deposits ?? []).filter(d => d.role === role).reduce((s, d) => s + d.amount, 0)
-export const shortDid = (did: string) => did.slice(8, 14) + '…' + did.slice(-4)
+export const shortDid = (did: string) => did.slice(did.lastIndexOf(':') + 1).slice(0, 6) + '…' + did.slice(-4)
 
 export function Row({ k, v, strong }: { k: React.ReactNode; v: React.ReactNode; strong?: boolean }) {
   return <div className={cn('flex items-baseline justify-between gap-4 py-0.5', strong && 'font-semibold')}><span className={strong ? '' : 'text-muted-foreground'}>{k}</span><span className="text-right">{v}</span></div>

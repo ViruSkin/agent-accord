@@ -59,7 +59,7 @@ function BuyerOrder() {
               <Row k="Delivery" v={<Money v={o.delivery?.price} cur={cur} />} />
               <Row k="Total" v={<Money v={o.total} cur={cur} />} strong />
               <div className="my-2 rounded bg-muted p-2 text-xs text-muted-foreground">
-                {!e ? 'Waiting for payment…' : !done ? '🔐 ' + fmt(e.locked, cur) + ' is held in escrow by the AOX network. The shop and courier get paid only when the delivery is confirmed — or the deadline passes with no complaint.'
+                {!e ? 'Waiting for payment…' : !done ? '🔐 ' + fmt(e.locked, cur) + ' is held in escrow by the Accord network. The shop and courier get paid only when the delivery is confirmed — or the deadline passes with no complaint.'
                   : 'Escrow closed: ' + (e.state === 'refunded' ? 'money returned to you.' : 'paid out according to the agreement.')}
               </div>
               {done ? <>

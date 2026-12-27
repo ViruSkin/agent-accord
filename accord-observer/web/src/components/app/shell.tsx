@@ -17,7 +17,7 @@ export function Shell({ me, title, subtitle, children, wide }: { me?: Participan
     <div className="min-h-screen bg-muted/30 text-foreground">
       <header className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
         <div className={(wide ? 'max-w-7xl' : 'max-w-6xl') + ' mx-auto flex items-center gap-3 px-4 py-2'}>
-          <Link to="/" className="font-semibold tracking-tight">AOX <span className="text-muted-foreground">· {store.registry.world?.name ?? 'demo'}</span></Link>
+          <Link to="/" className="font-semibold tracking-tight">Accord <span className="text-muted-foreground">· {store.registry.world?.name ?? 'demo'}</span></Link>
           <Badge variant={status === 'live' ? 'default' : 'secondary'} className="text-[10px]">{replay ? 'replay' : status === 'live' ? '● live' : status}</Badge>
           <div className="ml-auto flex items-center gap-2">
             <span className="hidden text-xs text-muted-foreground sm:inline">View as</span>

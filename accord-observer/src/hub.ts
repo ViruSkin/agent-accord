@@ -3,7 +3,7 @@
 // Это инструмент демонстрации, вне протокола: в нём оказываются все сообщения всех участников.
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, openSync, readSync, closeSync, fstatSync, watch, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { isSealed, unseal, keyPairFromSeed, fromB64u, type Did, type KeyPair, type TapEvent } from 'aox-core';
+import { isSealed, unseal, keyPairFromSeed, fromB64u, type Did, type KeyPair, type TapEvent } from 'accord-core';
 import type { ObservedEvent, Registry, SourceMessage, ViewerMessage, ViewerRequest } from './types.ts';
 
 type Sock = { send(s: string): unknown; data: { kind: 'tap' | 'live'; source?: string } };
@@ -13,7 +13,7 @@ export interface HubOptions {
   /** Писать поток в файл (JSONL) — потом можно проиграть. */
   record?: string;
   /**
-   * Папка отвода отдельных процессов (AOX_TAP_DIR): у каждого процесса свой файл <pid>.jsonl,
+   * Папка отвода отдельных процессов (ACCORD_TAP_DIR): у каждого процесса свой файл <pid>.jsonl,
    * плюс registry.json — кто есть кто. Новые строки хаб читает по уведомлению файловой системы.
    */
   watchDir?: string;
@@ -96,7 +96,7 @@ export function startHub(o: HubOptions) {
       const cors = { 'access-control-allow-origin': '*' };
       if (u.pathname === '/registry') return Response.json(publicRegistry(), { headers: cors });
       if (u.pathname === '/events') return Response.json(events.slice(Math.max(0, Number(u.searchParams.get('after') ?? 0) - base)), { headers: cors });
-      return new Response('AOX observer hub: WebSocket /tap (sources), /live (viewers); GET /registry, /events', { headers: cors });
+      return new Response('Accord observer hub: WebSocket /tap (sources), /live (viewers); GET /registry, /events', { headers: cors });
     },
     websocket: {
       open(ws) {

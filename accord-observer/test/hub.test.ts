@@ -1,12 +1,12 @@
 // Хаб наблюдателя на живом мире симуляции: всё, что участники отправляют и записывают, приходит в хаб.
 import { expect, test, beforeAll, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import type { HashId } from 'aox-core';
+import type { HashId } from 'accord-core';
 import { startHub } from '../src/hub.ts';
 import type { ViewerMessage } from '../src/types.ts';
-import { generateWorld } from '../../aox-sim/src/spec.ts';
-import { startSimWorld, type SimWorld } from '../../aox-sim/src/world.ts';
-import { buy } from '../../aox-agent/examples/commerce/buy.ts';
+import { generateWorld } from '../../accord-sim/src/spec.ts';
+import { startSimWorld, type SimWorld } from '../../accord-sim/src/world.ts';
+import { buy } from '../../accord-agent/examples/commerce/buy.ts';
 import { WorldStore } from '../web/src/lib/store.ts';
 import { describe as label } from '../web/src/lib/labels.ts';
 
@@ -46,7 +46,7 @@ test('реестр: все участники с ролями, местами н
 test('видны все ступени сделки: котировки, предложение, события сети, записи журналов', async () => {
   await until(e => e.envelope?.type === 'chain.deal' && JSON.stringify(e.envelope.body).includes(deal));
   const types = new Set(hub.events().filter(e => !e.ref).map(e => e.envelope?.type ?? `record:${e.record!.type}`));
-  for (const t of ['verifier.apply', 'accreditor.apply', 'node.quote.request', 'node.quote', 'agreement.propose', 'chain.deal', 'chain.balance', 'indexer.search', 'aox.log.push', 'record:commerce.listing', 'record:aox.accreditation'])
+  for (const t of ['verifier.apply', 'accreditor.apply', 'node.quote.request', 'node.quote', 'agreement.propose', 'chain.deal', 'chain.balance', 'indexer.search', 'accord.log.push', 'record:commerce.listing', 'record:accord.accreditation'])
     expect(types.has(t)).toBe(true);
 });
 

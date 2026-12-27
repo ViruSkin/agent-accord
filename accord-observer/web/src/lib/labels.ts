@@ -16,7 +16,7 @@ export function category(type: string): Category {
   if (/^(node\.quote|agreement)/.test(type)) return 'deal'
   if (/^(ledger|chain|issuer)\./.test(type)) return 'money'
   if (/^arbiter\./.test(type)) return 'dispute'
-  if (/^aox\.log/.test(type)) return 'journal'
+  if (/^accord\.log/.test(type)) return 'journal'
   return 'other'
 }
 
@@ -43,8 +43,8 @@ export function describe(env: Envelope): string {
     case 'indexer.schema_list': return 'index schemas'
     case 'indexer.watch': return 'asks the index to follow its journal'
     case 'verifier.watch': case 'accreditor.watch': return 'waits for the decision'
-    case 'aox.log.get': return 'reads a journal'
-    case 'aox.log.records': return `journal records: ${(b.records as unknown[] | undefined)?.length ?? 0}`
+    case 'accord.log.get': return 'reads a journal'
+    case 'accord.log.records': return `journal records: ${(b.records as unknown[] | undefined)?.length ?? 0}`
     case 'ledger.stake.receipt': return 'stake receipt'
     case 'ledger.stake.resolve': return 'resolves a stake'
     case 'agreement.propose': return `proposes a deal to ${Object.keys(obj(obj(b.offer).roles)).length} parties`
@@ -67,9 +67,9 @@ export function describe(env: Envelope): string {
     case 'ledger.stake': return `locks a stake of ${money(b.amount)}`
     case 'arbiter.dispute': return `opens a dispute: "${b.statement}"`
     case 'arbiter.case': return `case ${b.status}`
-    case 'aox.log.subscribe': return 'subscribes to the journal'
-    case 'aox.log.push': return `journal: ${(b.records as unknown[] | undefined)?.length ?? 0} new record(s)`
-    case 'aox.error': return 'declined: ' + errorText(String(b.code))
+    case 'accord.log.subscribe': return 'subscribes to the journal'
+    case 'accord.log.push': return `journal: ${(b.records as unknown[] | undefined)?.length ?? 0} new record(s)`
+    case 'accord.error': return 'declined: ' + errorText(String(b.code))
     default: return env.type
   }
 }

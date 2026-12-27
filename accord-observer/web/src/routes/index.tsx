@@ -35,7 +35,7 @@ function Home() {
   return (
     <Shell title={'Live demo — ' + (store.registry.world?.name ?? '…')}
       subtitle={<>Every person, shop and courier here runs its own AI agent. The agents find each other through open indexes, agree on deals and pay through escrow — no marketplace in the middle. Pick someone to see the world through their eyes. <Link to="/network" className="underline">Network view</Link> shows every signed message.</>}>
-      {!ps.length ? <p className="text-sm text-muted-foreground">Connecting to the world… (start it with <code>bun run sim</code> in aox-sim)</p> : (
+      {!ps.length ? <p className="text-sm text-muted-foreground">Connecting to the world… (start it with <code>bun run sim</code> in accord-sim)</p> : (
         <div className="grid gap-4 md:grid-cols-3">
           {col('People', 'Shopping app: what they ordered and where it is', 'buyer', p => String((p as ParticipantInfo & { profile?: { area?: string } }).profile?.area ?? ''))}
           {col('Shops', 'Seller center: incoming orders, catalog, payouts', 'shop', p => String((p as ParticipantInfo & { profile?: { description?: string } }).profile?.description ?? ''))}
