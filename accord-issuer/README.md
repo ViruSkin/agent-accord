@@ -1,11 +1,11 @@
-# aox-issuer — фреймворк эмитента AOX
+# accord-issuer — фреймворк эмитента Accord
 
-Эмитент — банк, который выпускает валюту AOX (¤THB, ¤RUB) один к одному за национальную валюту и гасит её обратно.
+Эмитент — банк, который выпускает валюту Accord (¤THB, ¤RUB) один к одному за национальную валюту и гасит её обратно.
 Этот фреймворк добавляет к эмитенту **счета клиентов**. С счёта клиент платит в момент сделки, на счёт выводит
 выплаты. Отдельного режима «банковская оплата» нет: расчёт всегда идёт через эскроу сети, банк только выпускает
 и гасит.
 
-Спецификация: `aox-protocol/spec/12-network.md` §Счёт у эмитента. Решение: `aox-project/decisions/0102-pay-from-issuer-account.md`.
+Спецификация: `accord-protocol/spec/12-network.md` §Счёт у эмитента. Решение: `accord-project/decisions/0102-pay-from-issuer-account.md`.
 
 ## Как работает
 1. **Оплата со счёта** (`issuer.fund`). Сторона блокирует оплату или вносит залог, а в кошельке не хватает.
@@ -18,7 +18,7 @@
 
 ## API
 - `new Issuer(party, accounts, { currencies, max_fund?, redemption_wait_ms? })`. `party` — сторона эмитента в
-  сети (`Party` из `aox-chain`) с аккредитацией эмитента и действующим резервом. `accounts` — учёт банка
+  сети (`Party` из `accord-chain`) с аккредитацией эмитента и действующим резервом. `accounts` — учёт банка
   (интерфейс `Accounts`: `debit`, `credit`).
 - `issuerServe(issuer, port)` — служба: конверты `issuer.fund` и `issuer.cashout`.
 - `MemoryAccounts` — счета в памяти для примеров и тестов; `FileAccounts(file)` — то же в файле, для службы в
@@ -29,23 +29,23 @@
   - `cashOut(party, bank, amount, currency)` — вывести на счёт.
 
   Агент человека делает это через `agent.setBankAccount(bank)`, `agent.fundFromBank` и `agent.cashOut(amount, currency)`;
-  ИИ-агент — через шлюз: `aox_money`, `aox_bank_set`, `aox_bank_fund`, `aox_cash_out` (с подтверждением человека).
+  ИИ-агент — через шлюз: `accord_money`, `accord_bank_set`, `accord_bank_fund`, `accord_cash_out` (с подтверждением человека).
 
 ## Командная строка
 ```bash
 bun run cli open <did> --data data --amount 1000000        # открыть счёт или зачислить (служба остановлена)
-bun run cli serve --data data --keys <ключи эмитента> --chain http://127.0.0.1:7600 --chain-id aox-local --port 7920
+bun run cli serve --data data --keys <ключи эмитента> --chain http://127.0.0.1:7600 --chain-id accord-local --port 7920
 bun run cli accounts --data data                           # счета и остатки
 ```
-Служба печатает каждое изменение остатка; при отводе ядра (`AOX_TAP_DIR`) отдаёт его наблюдателю как выписку
-клиенту (`chain.bank`). Клиент — `bank-set`, `bank-fund`, `cash-out` в командной строке `aox-agent`.
+Служба печатает каждое изменение остатка; при отводе ядра (`ACCORD_TAP_DIR`) отдаёт его наблюдателю как выписку
+клиенту (`chain.bank`). Клиент — `bank-set`, `bank-fund`, `cash-out` в командной строке `accord-agent`.
 
 ## Проверка
 ```bash
 bun install
 bun test        # оплата со счёта при блокировке, вывод выплаты на счёт, отказы
 ```
-Сквозной сценарий — `aox-e2e/test/bank.test.ts`: покупка с пустым кошельком прямо со счёта, магазин выводит
+Сквозной сценарий — `accord-e2e/test/bank.test.ts`: покупка с пустым кошельком прямо со счёта, магазин выводит
 выручку.
 
 ## Лицензия

@@ -1,6 +1,6 @@
 // Сторона клиента: оплата со счёта в банке-эмитенте в момент сделки и вывод на счёт (spec 12 §Счёт у эмитента).
-import { createEnvelope, request, HttpChannel, type Did } from 'aox-core';
-import type { Party } from '../../aox-chain/src/index.ts';
+import { createEnvelope, request, HttpChannel, type Did } from 'accord-core';
+import type { Party } from '../../accord-chain/src/index.ts';
 import { MT_ISSUER_CASHED, MT_ISSUER_CASHOUT, MT_ISSUER_FUND, MT_ISSUER_FUNDED } from './bank.ts';
 
 export interface IssuerRef { did: Did; url: string }

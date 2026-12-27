@@ -1,8 +1,8 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, hashId, type KeyPair } from 'aox-core';
-import { ChainNode, Party, shutdownZk, type PlanPublic, type DealEvent } from '../../aox-chain/src/index.ts';
-import { world } from '../../aox-chain/test/helpers.ts';
+import { generateKeyPair, hashId, type KeyPair } from 'accord-core';
+import { ChainNode, Party, shutdownZk, type PlanPublic, type DealEvent } from '../../accord-chain/src/index.ts';
+import { world } from '../../accord-chain/test/helpers.ts';
 import { Issuer, MemoryAccounts, issuerServe, payFromAccount, cashOut, fundFromAccount } from '../src/index.ts';
 
 const dir = new URL('../.test-data/issuer/', import.meta.url).pathname;

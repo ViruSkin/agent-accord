@@ -2,8 +2,8 @@
 import { parseArgs } from 'node:util';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadKeyFile, tap, tapActive, toB64u, type Did, type Envelope, type Json } from 'aox-core';
-import { Party, shutdownZk } from '../../aox-chain/src/index.ts';
+import { loadKeyFile, tap, tapActive, toB64u, type Did, type Envelope, type Json } from 'accord-core';
+import { Party, shutdownZk } from '../../accord-chain/src/index.ts';
 import { FileAccounts } from './accounts.ts';
 import { Issuer, issuerServe } from './bank.ts';
 

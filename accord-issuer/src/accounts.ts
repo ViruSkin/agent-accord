@@ -1,7 +1,7 @@
-// Счета клиентов в национальной валюте — учёт самого банка, вне сети AOX (spec 12 §Счёт у эмитента, ADR 0102).
+// Счета клиентов в национальной валюте — учёт самого банка, вне сети Accord (spec 12 §Счёт у эмитента, ADR 0102).
 // Фреймворк не знает, как банк ведёт счета: он вызывает списание и зачисление через этот интерфейс.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import type { Did } from 'aox-core';
+import type { Did } from 'accord-core';
 
 export interface Accounts {
   /** Списать с счёта клиента; false — счёта нет или на нём не хватает. ref — операция банка (для выписки). */
