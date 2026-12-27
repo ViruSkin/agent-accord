@@ -1,13 +1,13 @@
-# aox-arbiter — фреймворк арбитра AOX
+# accord-arbiter — фреймворк арбитра Accord
 
 Арбитр разрешает спор по соглашению. Его указывают в соглашении заранее, и он подписывает
 согласие, как любая сторона. Арбитр — организация, поэтому построен на фреймворке узла
-(`aox-node`): журнал, паспорт, сделки, подписка на сеть AOX.
+(`accord-node`): журнал, паспорт, сделки, подписка на сеть Accord.
 
-Спецификация: `aox-protocol/spec/06-arbitration.md`.
+Спецификация: `accord-protocol/spec/06-arbitration.md`.
 
 ## Аккредитация
-1. `aox-node chain --data <папка арбитра> --url <узел сети> --id <имя сети>` — подключиться к сети.
+1. `accord-node chain --data <папка арбитра> --url <узел сети> --id <имя сети>` — подключиться к сети.
 2. `cli apply-accreditation --accreditor <did>=<url> --stake <сумма> --currency RUB --name <имя>` —
    депозит в пользу аккредитора (открытая операция сети `stake.lock`) и заявка. Аккредитор
    видит депозит по подписке на сеть.
@@ -56,7 +56,7 @@
 ```bash
 bun install
 bun run cli init --public-url http://127.0.0.1:7800 --name "Третейский арбитр №1" --bracket 100000:2000 --bracket 1000000:15000 --bracket 10000000:80000 --bracket :200000 --currency RUB
-(cd ../aox-node && bun run cli chain --data ../aox-arbiter/data --url http://127.0.0.1:7600 --id aox-local)
+(cd ../accord-node && bun run cli chain --data ../accord-arbiter/data --url http://127.0.0.1:7600 --id accord-local)
 bun run cli serve --port 7800
 bun run cli cases
 bun run cli show <id-сделки>

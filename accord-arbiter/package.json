@@ -1,10 +1,10 @@
 {
-  "name": "aox-arbiter",
+  "name": "accord-arbiter",
   "license": "Apache-2.0",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "AOX arbiter framework: accepts the arbiter role in agreements, takes disputes and evidence, rules by signed fact",
+  "description": "Accord arbiter framework: accepts the arbiter role in agreements, takes disputes and evidence, rules by signed fact",
   "main": "src/index.ts",
   "types": "src/index.ts",
   "scripts": {
@@ -13,7 +13,7 @@
     "cli": "bun src/cli.ts"
   },
   "dependencies": {
-    "aox-core": "file:../aox-core"
+    "accord-core": "file:../accord-core"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, createOffer, HttpChannel, request, createEnvelope, unseal, arbiterQuoteRequest, MT_AGREEMENT_PROPOSE, MT_QUOTE_REQUEST, MT_QUOTE, type Quote, type Did } from 'aox-core';
-import { ChainNode, DEFAULT_PARAMS, shutdownZk, type PlanPublic } from '../../aox-chain/src/index.ts';
+import { generateKeyPair, createOffer, HttpChannel, request, createEnvelope, unseal, arbiterQuoteRequest, MT_AGREEMENT_PROPOSE, MT_QUOTE_REQUEST, MT_QUOTE, type Quote, type Did } from 'accord-core';
+import { ChainNode, DEFAULT_PARAMS, shutdownZk, type PlanPublic } from '../../accord-chain/src/index.ts';
 import { Arbiter, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/arb/', import.meta.url).pathname;
@@ -41,7 +41,7 @@ describe('арбитр', () => {
     expect(t.fee).toEqual({ amount: 500, currency: 'XTS' });   // корзина «до 50 000»: одна плата на всю корзину
     expect(await unseal(t.total, client)).toEqual({ amount: 10000, currency: 'XTS' });
     await expect(unseal(t.total, master)).rejects.toThrow();
-    expect(t.deal_key).toMatch(/^did:aox:z/);
+    expect(t.deal_key).toMatch(/^did:accord:z/);
     await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: {} }), MT_QUOTE)).rejects.toThrow(/сумма сделки/);
   });
 

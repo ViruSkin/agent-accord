@@ -1,19 +1,19 @@
 // Фреймворк арбитра: принимает роль арбитра в соглашениях, ведёт дела по спорам, выносит решение
 // подписанным фактом «ruling» — по нему леджер выплачивает сразу. spec: 06
-// Арбитр — организация, поэтому он построен на фреймворке узла (aox-node): журнал, паспорт, сделки, подписка на леджер.
+// Арбитр — организация, поэтому он построен на фреймворке узла (accord-node): журнал, паспорт, сделки, подписка на леджер.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  replyTo, AoxError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
+  replyTo, AccordError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
   type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
-} from 'aox-core';
-import type { DealEvent, PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
+} from 'accord-core';
+import type { DealEvent, PlanPublic, ShieldedAddress } from '../../accord-chain/src/index.ts';
 
-/** Оплата в соглашении: закрытое эскроу сети AOX (план без сумм). */
+/** Оплата в соглашении: закрытое эскроу сети Accord (план без сумм). */
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
 const paymentOf = (offer: Offer) => (offer.terms as { payment?: ChainPayment } | null)?.payment;
-import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
+import { Node, type DealBehavior } from '../../accord-node/src/index.ts';
 
 const fname = (id: string) => id.replace(':', '-');
 
@@ -70,11 +70,11 @@ export class Arbiter {
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
   }
 
-  /** Заявка аккредитору: депозит-гарантия в сети AOX в его пользу (открытая операция) и заявка с адресом арбитра. */
+  /** Заявка аккредитору: депозит-гарантия в сети Accord в его пользу (открытая операция) и заявка с адресом арбитра. */
   async applyForAccreditation(input: { accreditor: Did; url: string; stake: number; currency: string; name: string }) {
     const pub = this.node.config().public_url;
     if (!pub) throw new Error('не задан public_url арбитра');
-    if (!this.node.party) throw new Error('арбитр не подключён к сети AOX');
+    if (!this.node.party) throw new Error('арбитр не подключён к сети Accord');
     const r = await this.node.party.client.send('stake.lock', { beneficiary: input.accreditor, amount: input.stake, currency: input.currency, purpose: 'arbiter accreditation' });
     if (!r.ok) throw new Error(`депозит не заблокирован: ${r.error}`);
     const stake = { id: r.id };
@@ -121,9 +121,9 @@ export class Arbiter {
   /** Заключённая сделка, где мы арбитр, и роль запрашивающего в ней. */
   private deal(id: HashId, from: Did): { offer: Offer; roles: string[] } {
     const d = this.node.deals().deal(id);
-    if (!d || d.status !== 'concluded') throw new AoxError('not_found', 'нет заключённой сделки с нами в роли арбитра');
+    if (!d || d.status !== 'concluded') throw new AccordError('not_found', 'нет заключённой сделки с нами в роли арбитра');
     const roles = rolesOf(d.agreement.offer, from);
-    if (!roles.length) throw new AoxError('forbidden', 'вы не сторона этой сделки');
+    if (!roles.length) throw new AccordError('forbidden', 'вы не сторона этой сделки');
     return { offer: d.agreement.offer, roles };
   }
 
@@ -131,10 +131,10 @@ export class Arbiter {
 
   dispute(from: Did, body: unknown): ArbiterCase {
     const b = body as { agreement?: HashId; statement?: string; data?: Json };
-    if (typeof b?.agreement !== 'string' || typeof b.statement !== 'string' || !b.statement.trim()) throw new AoxError('bad_request', '{ agreement, statement }');
+    if (typeof b?.agreement !== 'string' || typeof b.statement !== 'string' || !b.statement.trim()) throw new AccordError('bad_request', '{ agreement, statement }');
     this.deal(b.agreement, from);
     const c = this.case(b.agreement) ?? this.blank(b.agreement);
-    if (c.status === 'ruled') throw new AoxError('conflict', 'решение по делу уже вынесено');
+    if (c.status === 'ruled') throw new AccordError('conflict', 'решение по делу уже вынесено');
     if (!c.opened_by) Object.assign(c, { opened_by: from, statement: b.statement, opened_at: new Date().toISOString() });
     else c.evidence.push({ from, text: b.statement, data: b.data ?? null, at: new Date().toISOString() });
     this.save(c);
@@ -143,10 +143,10 @@ export class Arbiter {
 
   evidence(from: Did, body: unknown): ArbiterCase {
     const b = body as { agreement?: HashId; text?: string; data?: Json };
-    if (typeof b?.agreement !== 'string' || typeof b.text !== 'string') throw new AoxError('bad_request', '{ agreement, text }');
+    if (typeof b?.agreement !== 'string' || typeof b.text !== 'string') throw new AccordError('bad_request', '{ agreement, text }');
     this.deal(b.agreement, from);
     const c = this.case(b.agreement) ?? this.blank(b.agreement);
-    if (c.status === 'ruled') throw new AoxError('conflict', 'решение по делу уже вынесено');
+    if (c.status === 'ruled') throw new AccordError('conflict', 'решение по делу уже вынесено');
     c.evidence.push({ from, text: b.text, data: b.data ?? null, at: new Date().toISOString() });
     this.save(c);
     return c;
@@ -197,24 +197,24 @@ export class Arbiter {
       async quote(req) {
         const t = tariff();
         let total: DealTotal;
-        try { total = await arbiterRequestTotal(req.body, self.node.keys); } catch (e) { throw new AoxError('bad_request', `сумма сделки: ${(e as Error).message}`); }
-        if (total.currency !== t.currency) throw new AoxError('bad_request', `сумма сделки — в валюте ${t.currency}`);
+        try { total = await arbiterRequestTotal(req.body, self.node.keys); } catch (e) { throw new AccordError('bad_request', `сумма сделки: ${(e as Error).message}`); }
+        if (total.currency !== t.currency) throw new AccordError('bad_request', `сумма сделки — в валюте ${t.currency}`);
         const fee = tariffFee(t, total.amount);
-        if (fee === null) throw new AoxError('forbidden', 'сумма сделки выше нашего тарифа');
+        if (fee === null) throw new AccordError('forbidden', 'сумма сделки выше нашего тарифа');
         // плата открыта (её сверяют все стороны) и одна на всю корзину — выдаёт только диапазон суммы;
         // сама сумма — только покупателю и нам
         return { profile: 'arbiter/v0', terms: { fee: { amount: fee, currency: t.currency }, total: await seal(total as unknown as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
           deal_key: self.node.dealKey(`quote:${req.id}`), pay_to: self.node.payTo() as unknown as Json }, ttlMs: 10 * 60_000 };
       },
       async accept(offer, ctx) {
-        if (!ctx.roles.includes(ARBITER_ROLE)) throw new AoxError('forbidden', 'мы в соглашениях только арбитр');
+        if (!ctx.roles.includes(ARBITER_ROLE)) throw new AccordError('forbidden', 'мы в соглашениях только арбитр');
         const p = paymentOf(offer);
-        if (!p?.plan || !p.plan.payouts.every(x => hasRuling(x.release))) throw new AoxError('forbidden', 'в плане оплаты решение арбитра должно освобождать каждую выплату');
+        if (!p?.plan || !p.plan.payouts.every(x => hasRuling(x.release))) throw new AccordError('forbidden', 'в плане оплаты решение арбитра должно освобождать каждую выплату');
         const q = ctx.myQuotes[0];
-        if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
+        if (!q) throw new AccordError('forbidden', 'в предложении нет нашей котировки');
         const qt = q.terms as unknown as { fee: { amount: number; currency: string }; deal_key: Did; pay_to: ShieldedAddress };
-        if (qt.fee.amount > 0 && (!p.plan.payouts.some(x => x.to === ARBITER_ROLE) || p.currency !== qt.fee.currency)) throw new AoxError('forbidden', 'в плане оплаты нет нашей платы');
-        if (p.keys?.[ARBITER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[ARBITER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключ или адрес арбитра — не из нашей котировки');
+        if (qt.fee.amount > 0 && (!p.plan.payouts.some(x => x.to === ARBITER_ROLE) || p.currency !== qt.fee.currency)) throw new AccordError('forbidden', 'в плане оплаты нет нашей платы');
+        if (p.keys?.[ARBITER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[ARBITER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'ключ или адрес арбитра — не из нашей котировки');
         if (extra.accept) await extra.accept(offer, ctx);
       },
       escrow: (e: DealEvent) => {
