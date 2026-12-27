@@ -1,13 +1,13 @@
-# aox-insurer — фреймворк страховщика AOX
+# accord-insurer — фреймворк страховщика Accord
 
 Страховщик за взнос берёт на себя риск стороны сделки. Его обязательство **обеспечено
 депозитом**: как только оплата заблокирована, он вносит в закрытое эскроу всё покрытие.
 Возмещение сеть выплачивает из этого депозита по факту независимой стороны — например, по
 решению арбитра. Поэтому проверять платёжеспособность страховщика и аккредитовать его не нужно.
-Страховщик — организация, построен на фреймворке узла (`aox-node`).
+Страховщик — организация, построен на фреймворке узла (`accord-node`).
 
-Спецификация: `aox-protocol/spec/06-arbitration.md` (страховщик), `05` (выплаты из залога роли).
-Решение: `aox-project/decisions/0008-insurer-collateralized.md`.
+Спецификация: `accord-protocol/spec/06-arbitration.md` (страховщик), `05` (выплаты из залога роли).
+Решение: `accord-project/decisions/0008-insurer-collateralized.md`.
 
 ## Как работает
 1. **Котировка** `{ coverage, insured }` → взнос по тарифу (процент от покрытия, от min до max),
@@ -33,13 +33,13 @@
 ## Запуск
 ```bash
 bun run cli init --public-url http://127.0.0.1:7900 --name "Страховщик" --percent 1 --min 1000 --max 100000 --max-coverage 1000000 --currency RUB --arbiter <did арбитра>
-(cd ../aox-node && bun run cli chain --data ../aox-insurer/data --url http://127.0.0.1:7600 --id aox-local)
+(cd ../accord-node && bun run cli chain --data ../accord-insurer/data --url http://127.0.0.1:7600 --id accord-local)
 bun run cli serve --port 7900
 bun run cli deals
 ```
-Пример в торговле — страховка груза магазина: `aox-node/examples/shop` (`--insurer <did>=<url>`).
+Пример в торговле — страховка груза магазина: `accord-node/examples/shop` (`--insurer <did>=<url>`).
 Пример в медицине — ДМС: [examples/health](examples/health/health-insurer.ts), полис — документ у владельца, страховая
-вносит свою долю приёма залогом в сделку. Сценарии — `aox-e2e`.
+вносит свою долю приёма залогом в сделку. Сценарии — `accord-e2e`.
 
 ## Лицензия
 [Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных

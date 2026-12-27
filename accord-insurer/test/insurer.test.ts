@@ -1,7 +1,7 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, createOffer, unseal, type Offer, type Did, type Json } from 'aox-core';
-import { ChainNode, DEFAULT_PARAMS, shutdownZk } from '../../aox-chain/src/index.ts';
+import { generateKeyPair, createOffer, unseal, type Offer, type Did, type Json } from 'accord-core';
+import { ChainNode, DEFAULT_PARAMS, shutdownZk } from '../../accord-chain/src/index.ts';
 import { Insurer, coverageState, type CoverLine } from '../src/index.ts';
 
 const dir = new URL('../.test-data/insurer/', import.meta.url).pathname;

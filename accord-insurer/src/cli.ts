@@ -1,12 +1,12 @@
 // Командная строка страховщика.
 import { parseArgs } from 'node:util';
-import type { Did } from 'aox-core';
+import type { Did } from 'accord-core';
 import { Insurer } from './insurer.ts';
 import { startServer } from './server.ts';
 
-const HELP = `aox-insurer — страховщик AOX
+const HELP = `accord-insurer — страховщик Accord
 
-Использование: bun run cli <команда> [параметры]    данные: --data <папка> или AOX_DATA (по умолчанию ./data)
+Использование: bun run cli <команда> [параметры]    данные: --data <папка> или ACCORD_DATA (по умолчанию ./data)
 
   init [--public-url http://127.0.0.1:7900] [--name <название>] --percent 1 [--min 1000] [--max 100000] [--currency RUB] --max-coverage <сумма> --arbiter <did> [--arbiter <did> …]
                                   тариф: процент от покрытия, не меньше min и не больше max (минимальные единицы);
@@ -17,7 +17,7 @@ const HELP = `aox-insurer — страховщик AOX
 const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: {
   data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' },
   percent: { type: 'string' }, min: { type: 'string' }, max: { type: 'string' }, currency: { type: 'string' }, 'max-coverage': { type: 'string' }, arbiter: { type: 'string', multiple: true } } });
-const dir = o.data ?? process.env.AOX_DATA ?? 'data';
+const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 try {
   switch (cmd) {
     case 'init': {

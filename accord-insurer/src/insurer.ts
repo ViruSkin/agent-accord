@@ -2,18 +2,18 @@
 // его собственным залогом в закрытом эскроу сделки (строка «возмещение»): её забирает застрахованный по
 // факту независимой стороны (решению арбитра), поэтому платёжеспособность страховщика проверять не нужно.
 // Покрытие и взнос запечатаны для покупателя, застрахованного и страховщика: курьер их не видит.
-// Страховщик — организация: построен на фреймворке узла (aox-node). spec: 05 (выплаты из залога роли), 06 §Страховщик.
+// Страховщик — организация: построен на фреймворке узла (accord-node). spec: 05 (выплаты из залога роли), 06 §Страховщик.
 // Покрытие вносится только когда (spec 06 §Страховщик, §Спор): застрахованный внёс взнос не меньше котировки, а плата
 // арбитру обеспечена залогом другой стороны — иначе решения, по которому выплачивается возмещение, может не быть.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, percentFee, seal, unseal, isSealed, type PercentTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'aox-core';
-import type { DealEvent, PlanPublic, ShieldedAddress } from '../../aox-chain/src/index.ts';
+import { AccordError, percentFee, seal, unseal, isSealed, type PercentTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'accord-core';
+import type { DealEvent, PlanPublic, ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
 const paymentOf = (offer: Offer) => (offer.terms as { payment?: ChainPayment } | null)?.payment;
 interface Part { coverage: { amount: number; currency: string }; premium: { amount: number; currency: string } }
-import { Node, type DealBehavior } from '../../aox-node/src/index.ts';
+import { Node, type DealBehavior } from '../../accord-node/src/index.ts';
 
 export const INSURER_ROLE = 'insurer';
 
@@ -120,42 +120,42 @@ export class Insurer {
         const c = cfg();
         const b = req.body as { coverage?: { amount?: number; currency?: string }; insured?: string } | null;
         if (!b?.coverage || !Number.isSafeInteger(b.coverage.amount) || b.coverage.currency !== c.tariff.currency || typeof b.insured !== 'string')
-          throw new AoxError('bad_request', `{ coverage: { amount, currency: "${c.tariff.currency}" }, insured: did }`);
-        if (b.coverage.amount! > c.max_coverage) throw new AoxError('forbidden', `покрытие больше ${c.max_coverage}`);
+          throw new AccordError('bad_request', `{ coverage: { amount, currency: "${c.tariff.currency}" }, insured: did }`);
+        if (b.coverage.amount! > c.max_coverage) throw new AccordError('forbidden', `покрытие больше ${c.max_coverage}`);
         const part = { coverage: b.coverage, premium: { amount: percentFee(c.tariff, b.coverage.amount!), currency: c.tariff.currency } };
         return { profile: 'insurer/v0', ttlMs: 10 * 60_000, terms: { sealed: await seal(part as unknown as Json, [...new Set([req.from, b.insured as Did, me])]) as unknown as Json, insured: b.insured, tariff: c.tariff as unknown as Json,
           deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json } };
       },
       async accept(offer: Offer, ctx) {
-        if (!ctx.roles.includes(INSURER_ROLE) || ctx.roles.length !== 1) throw new AoxError('forbidden', 'мы в соглашениях только страховщик');
+        if (!ctx.roles.includes(INSURER_ROLE) || ctx.roles.length !== 1) throw new AccordError('forbidden', 'мы в соглашениях только страховщик');
         const trusted = new Set<Did>([...(cfg().arbiters ?? []), ...(opts.arbiters ?? [])]);
         const q = ctx.myQuotes[0];
-        if (!q) throw new AoxError('forbidden', 'в предложении нет нашей котировки');
+        if (!q) throw new AccordError('forbidden', 'в предложении нет нашей котировки');
         const qt = q.terms as unknown as { insured: Did; deal_key: Did; pay_to: ShieldedAddress };
         const part = await self.part(q);
-        if (!part) throw new AoxError('forbidden', 'наша котировка не открывается');
+        if (!part) throw new AccordError('forbidden', 'наша котировка не открывается');
         const insuredRole = Object.entries(offer.roles).find(([, d]) => d === qt.insured)?.[0];
-        if (!insuredRole) throw new AoxError('forbidden', 'застрахованный — не сторона сделки');
+        if (!insuredRole) throw new AccordError('forbidden', 'застрахованный — не сторона сделки');
         const p = paymentOf(offer);
-        if (!p?.plan || p.currency !== part.premium.currency) throw new AoxError('forbidden', 'нет плана оплаты в нашей валюте');
+        if (!p?.plan || p.currency !== part.premium.currency) throw new AccordError('forbidden', 'нет плана оплаты в нашей валюте');
         // в закрытом эскроу залог привязан к строке: наше покрытие не пойдёт на плату арбитру и не будет удержано по forfeit (spec 05, 12)
-        if (p.mode !== 'chain-escrow') throw new AoxError('forbidden', 'оплата — только закрытым эскроу сети AOX: там наш залог служит лишь возмещению');
+        if (p.mode !== 'chain-escrow') throw new AccordError('forbidden', 'оплата — только закрытым эскроу сети Accord: там наш залог служит лишь возмещению');
         const premium = p.plan.payouts.find(x => x.to === INSURER_ROLE);
-        if (!premium || premium.from_deposit !== insuredRole || premium.amount_from !== undefined) throw new AoxError('forbidden', 'в плане нет нашего взноса из залога застрахованного');
+        if (!premium || premium.from_deposit !== insuredRole || premium.amount_from !== undefined) throw new AccordError('forbidden', 'в плане нет нашего взноса из залога застрахованного');
         const claims = p.plan.payouts.filter(x => x.from_deposit === INSURER_ROLE);
-        if (!claims.length || claims.some(x => x.to !== insuredRole)) throw new AoxError('forbidden', 'возмещение — только застрахованному');
-        if (!claims.every(x => independentRelease(x.release, offer.roles, me, qt.insured))) throw new AoxError('forbidden', 'возмещение — только по факту независимой стороны (решению арбитра)');
+        if (!claims.length || claims.some(x => x.to !== insuredRole)) throw new AccordError('forbidden', 'возмещение — только застрахованному');
+        if (!claims.every(x => independentRelease(x.release, offer.roles, me, qt.insured))) throw new AccordError('forbidden', 'возмещение — только по факту независимой стороны (решению арбитра)');
         // решает арбитр, которому мы доверяем (spec 06 §Страховщик): и выплату, и её сумму
         const deciders = new Set(claims.map(x => (x.release as { by: string }).by));
-        if ([...deciders].some(r => !trusted.has(offer.roles[r]!))) throw new AoxError('forbidden', 'арбитр не из нашего списка доверенных');
+        if ([...deciders].some(r => !trusted.has(offer.roles[r]!))) throw new AccordError('forbidden', 'арбитр не из нашего списка доверенных');
         const sources = claims.flatMap(x => x.amount_from === undefined ? [] : Array.isArray(x.amount_from) ? x.amount_from : [x.amount_from]);
-        if (sources.some(s => !deciders.has(s.by))) throw new AoxError('forbidden', 'сумму возмещения назначает только доверенный арбитр');
+        if (sources.some(s => !deciders.has(s.by))) throw new AccordError('forbidden', 'сумму возмещения назначает только доверенный арбитр');
         // взнос нам — всегда, когда платим возмещение: без отмены и с освобождением не уже, чем у возмещения
-        if (premium.cancel !== undefined || !claims.every(x => implies(x.release, premium.release))) throw new AoxError('forbidden', 'взнос должен выплачиваться всегда, когда выплачивается возмещение');
+        if (premium.cancel !== undefined || !claims.every(x => implies(x.release, premium.release))) throw new AccordError('forbidden', 'взнос должен выплачиваться всегда, когда выплачивается возмещение');
         // плата арбитру — из залогов сторон, не из нашего: без неё решения может не быть (spec 06 §Спор, §Решение)
         for (const r of deciders) if (!p.plan.payouts.some(x => x.to === r && (x.from_deposits || (x.from_deposit !== undefined && x.from_deposit !== INSURER_ROLE))))
-          throw new AoxError('forbidden', 'в плане нет платы арбитру из залогов сторон');
-        if (p.keys?.[INSURER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[INSURER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AoxError('forbidden', 'ключ или адрес страховщика — не из нашей котировки');
+          throw new AccordError('forbidden', 'в плане нет платы арбитру из залогов сторон');
+        if (p.keys?.[INSURER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[INSURER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'ключ или адрес страховщика — не из нашей котировки');
         if (extra.accept) await extra.accept(offer, ctx);
       },
       // покрытие — залог в строку возмещения застрахованному: вносим, как только застрахованный внёс взнос и

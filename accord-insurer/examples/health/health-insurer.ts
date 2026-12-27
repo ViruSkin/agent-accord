@@ -4,11 +4,11 @@
 // клиника получает её по тем же правилам, что и долю пациента. Остаток — пациенту. Лимит — у страховой, вне сети.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AoxError, seal, unseal, draftDocument, signDocument, verifyDocumentPresentation, verifyQuote, replyTo, selectDisclosures, hashId,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type Quote, type TrustView, type HeldDocument, type MessageHandler, type PresentationBody } from 'aox-core';
-import type { DealEvent } from '../../../aox-chain/src/index.ts';
-import type { Node, DealBehavior } from '../../../aox-node/src/index.ts';
-import { PROFILE, clinicPlan, samePlan, payoutIndex, type ClinicQuoteTerms, type ClinicPayment, type PricePart, type SharePart, type Money } from '../../../aox-node/examples/clinic/profile.ts';
+import { AccordError, seal, unseal, draftDocument, signDocument, verifyDocumentPresentation, verifyQuote, replyTo, selectDisclosures, hashId,
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type Quote, type TrustView, type HeldDocument, type MessageHandler, type PresentationBody } from 'accord-core';
+import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import type { Node, DealBehavior } from '../../../accord-node/src/index.ts';
+import { PROFILE, clinicPlan, samePlan, payoutIndex, type ClinicQuoteTerms, type ClinicPayment, type PricePart, type SharePart, type Money } from '../../../accord-node/examples/clinic/profile.ts';
 
 export const POLICY_TYPE = 'insurance.health.policy';
 /** Условия полиса: категории услуг, исключения, годовой лимит, доля пациента (%). */
@@ -57,22 +57,22 @@ export class HealthInsurer {
       quote: async req => {
         const b = (req.body ?? {}) as { policy?: unknown; clinic_quote?: unknown };
         const pv = verifyDocumentPresentation(b.policy, req.from, this.opts.view);
-        if (!pv.ok) throw new AoxError('forbidden', `полис: ${pv.errors.join('; ')}`);
-        if (pv.document.type !== POLICY_TYPE || pv.document.sigs[0]?.by !== this.did) throw new AoxError('forbidden', 'это не наш полис');
+        if (!pv.ok) throw new AccordError('forbidden', `полис: ${pv.errors.join('; ')}`);
+        if (pv.document.type !== POLICY_TYPE || pv.document.sigs[0]?.by !== this.did) throw new AccordError('forbidden', 'это не наш полис');
         const terms = pv.fields as unknown as PolicyTerms;
-        if (!Array.isArray(terms.covers) || !terms.annual_limit || typeof terms.copay_pct !== 'number') throw new AoxError('bad_request', 'покажите поля полиса: covers, excludes, annual_limit, copay_pct');
+        if (!Array.isArray(terms.covers) || !terms.annual_limit || typeof terms.copay_pct !== 'number') throw new AccordError('bad_request', 'покажите поля полиса: covers, excludes, annual_limit, copay_pct');
         const cq = b.clinic_quote as Quote;
-        if (!cq || !verifyQuote(cq, { to: req.from }).ok || cq.profile !== PROFILE) throw new AoxError('bad_request', 'нужна действующая котировка клиники на вас');
-        if (!this.opts.clinics.includes(cq.issuer)) throw new AoxError('not_offered', 'эта клиника не в нашей сети');
+        if (!cq || !verifyQuote(cq, { to: req.from }).ok || cq.profile !== PROFILE) throw new AccordError('bad_request', 'нужна действующая котировка клиники на вас');
+        if (!this.opts.clinics.includes(cq.issuer)) throw new AccordError('not_offered', 'эта клиника не в нашей сети');
         const ct = cq.terms as unknown as ClinicQuoteTerms;
-        if (ct.insurer !== this.did) throw new AoxError('bad_request', 'котировка клиники должна называть нас страховой');
+        if (ct.insurer !== this.did) throw new AccordError('bad_request', 'котировка клиники должна называть нас страховой');
         const cat = ct.service.category;
-        if ((terms.excludes ?? []).includes(cat) || !terms.covers.includes(cat)) throw new AoxError('not_covered', `полис не покрывает: ${cat}`);
+        if ((terms.excludes ?? []).includes(cat) || !terms.covers.includes(cat)) throw new AccordError('not_covered', `полис не покрывает: ${cat}`);
         const price = (await unseal(ct.price as never, this.node.keys) as unknown as PricePart).price;
-        if (price.currency !== terms.annual_limit.currency) throw new AoxError('bad_request', 'валюта лимита другая');
+        if (price.currency !== terms.annual_limit.currency) throw new AccordError('bad_request', 'валюта лимита другая');
         const left = this.remaining(pv.document.id, terms.annual_limit.amount);
         const insured = Math.min(Math.floor(price.amount * (100 - terms.copay_pct) / 100), Math.max(0, left));
-        if (insured <= 0) throw new AoxError('limit_exhausted', 'годовой лимит полиса исчерпан');
+        if (insured <= 0) throw new AccordError('limit_exhausted', 'годовой лимит полиса исчерпан');
         const share: SharePart = { insured: { amount: insured, currency: price.currency }, patient: { amount: price.amount - insured, currency: price.currency } };
         // обещанное держим до конца сделки (или до срока гарантии, если сделки не будет)
         const l = this.ledger(), key = hashId({ policy: pv.document.id });
@@ -83,14 +83,14 @@ export class HealthInsurer {
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() as unknown as Json } };
       },
       accept: async (offer, ctx) => {
-        if (!ctx.roles.includes('insurer') || ctx.roles.length !== 1) throw new AoxError('forbidden', 'мы в приёме только страховая');
+        if (!ctx.roles.includes('insurer') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'мы в приёме только страховая');
         const q = ctx.myQuotes[0];
-        if (!q) throw new AoxError('forbidden', 'в предложении нет нашей гарантии');
+        if (!q) throw new AccordError('forbidden', 'в предложении нет нашей гарантии');
         const cq = offer.quotes.find(x => x.id === (q.terms as Record<string, Json>).clinic_quote);
-        if (!cq || offer.roles.clinic !== cq.issuer) throw new AoxError('forbidden', 'клиника не та, на которую гарантия');
+        if (!cq || offer.roles.clinic !== cq.issuer) throw new AccordError('forbidden', 'клиника не та, на которую гарантия');
         const p = (offer.terms as Record<string, Json>).payment as unknown as ClinicPayment;
-        if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, clinicPlan({ ...(cq.terms as unknown as ClinicQuoteTerms).plan, insured: true }))) throw new AoxError('forbidden', `план не по профилю ${PROFILE}`);
-        if (p.keys?.insurer !== (q.terms as Record<string, Json>).deal_key) throw new AoxError('forbidden', 'ключ страховой — из гарантии');
+        if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, clinicPlan({ ...(cq.terms as unknown as ClinicQuoteTerms).plan, insured: true }))) throw new AccordError('forbidden', `план не по профилю ${PROFILE}`);
+        if (p.keys?.insurer !== (q.terms as Record<string, Json>).deal_key) throw new AccordError('forbidden', 'ключ страховой — из гарантии');
       },
       concluded: async a => {
         // сделка заключена: обещанное держим до её конца
@@ -136,8 +136,8 @@ export class HealthInsurer {
 // bun examples/health/health-insurer.ts policy <did человека> --data <папка> --covers therapy,diagnostics --excludes dentistry --limit 5000000 --copay 10
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
-  const { Node, startServer } = await import('../../../aox-node/src/index.ts');
-  const { TrustFeed } = await import('aox-core');
+  const { Node, startServer } = await import('../../../accord-node/src/index.ts');
+  const { TrustFeed } = await import('accord-core');
   const { values: o, positionals: [cmd, holder] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' },
     accreditor: { type: 'string', multiple: true }, clinic: { type: 'string', multiple: true }, covers: { type: 'string' }, excludes: { type: 'string' }, limit: { type: 'string' }, copay: { type: 'string' }, currency: { type: 'string' } } });
   const node = await Node.open(o.data ?? 'data/health-insurer');
