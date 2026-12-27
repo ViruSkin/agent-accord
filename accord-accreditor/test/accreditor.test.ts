@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, HttpChannel, request, createEnvelope, fetchLog, TrustView, issueCredential, verifyCredential, AoxError } from 'aox-core';
-import { subscribeStream, type Envelope } from 'aox-core';
+import { generateKeyPair, HttpChannel, request, createEnvelope, fetchLog, TrustView, issueCredential, verifyCredential, AccordError } from 'accord-core';
+import { subscribeStream, type Envelope } from 'accord-core';
 import { Accreditor, MT_APPLY, MT_WATCH, MT_APPLICATION } from '../src/accreditor.ts';
 import { startServer } from '../src/server.ts';
 
@@ -74,6 +74,6 @@ describe('аккредитор', () => {
     await acc.reject(id, 'нет документов');
     expect(acc.applications().find(a => a.id === id)).toBeUndefined();
     await expect(acc.reject(id, 'снова')).rejects.toThrow();
-    expect(() => acc.application('нет-такой')).toThrow(AoxError);
+    expect(() => acc.application('нет-такой')).toThrow(AccordError);
   });
 });

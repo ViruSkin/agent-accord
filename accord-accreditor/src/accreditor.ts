@@ -2,12 +2,12 @@
 // как решать — правила конкретного аккредитора (AccreditorPolicy, примеры в examples/). spec: 09, 06
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ChainClient } from '../../aox-chain/src/index.ts';
+import { ChainClient } from '../../accord-chain/src/index.ts';
 import {
-  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AoxError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, anchorKey, ANCHOR_SPHERE_RE,
+  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, anchorKey, ANCHOR_SPHERE_RE,
   TrustView, CREDENTIAL_KINDS, MT_ANCHOR_REQUEST, MT_ANCHOR,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
-} from 'aox-core';
+} from 'accord-core';
 
 export const MT_APPLY = 'accreditor.apply';
 export const MT_APPLICATION = 'accreditor.application';
@@ -23,7 +23,7 @@ export interface Application {
   role: ApplicantRole;
   /** did заявителя (для совместимости поле называется verifier). */
   verifier: Did;
-  /** Для арбитра: депозит-гарантия в сети AOX в пользу аккредитора (id операции stake.lock). */
+  /** Для арбитра: депозит-гарантия в сети Accord в пользу аккредитора (id операции stake.lock). */
   stake: StakeRef | null;
   name: string;
   kinds: CredentialKind[];
@@ -38,7 +38,7 @@ export interface Application {
 
 const KINDS: readonly CredentialKind[] = CREDENTIAL_KINDS;
 
-/** Депозит-гарантия в сети AOX: в какой сети и какой операцией заблокирован. Сумму аккредитор видит сам по подписке. */
+/** Депозит-гарантия в сети Accord: в какой сети и какой операцией заблокирован. Сумму аккредитор видит сам по подписке. */
 export interface StakeRef { chain: Did; id: string; amount: number; currency: string }
 
 /** Решение по заявке: аккредитовать сразу (на days дней), отказать или оставить оператору. */
@@ -80,7 +80,7 @@ export class Accreditor {
 
   get did(): Did { return this.keys.did; }
 
-  /** Настройки: сеть AOX, где арбитры держат депозит, и его минимальный размер. */
+  /** Настройки: сеть Accord, где арбитры держат депозит, и его минимальный размер. */
   config(): { chain: { did: Did; url: string; chain: string } | null; arbiter_min_stake: { amount: number; currency: string } } {
     const p = Accreditor.paths(this.dir).config;
     const c = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
@@ -92,7 +92,7 @@ export class Accreditor {
   async connectChain(): Promise<ChainClient> {
     if (this.chainClient) return this.chainClient;
     const c = this.config().chain;
-    if (!c) throw new Error('не задана сеть AOX для депозитов');
+    if (!c) throw new Error('не задана сеть Accord для депозитов');
     this.chainClient = await ChainClient.connect(c.url, this.keys, c.chain);
     return this.chainClient;
   }
@@ -123,7 +123,7 @@ export class Accreditor {
   }
 
   application(id: string): Application {
-    if (!/^[A-Za-z0-9_-]{22}$/.test(id) || !existsSync(this.appPath(id))) throw new AoxError('not_found', `нет заявки ${id}`);
+    if (!/^[A-Za-z0-9_-]{22}$/.test(id) || !existsSync(this.appPath(id))) throw new AccordError('not_found', `нет заявки ${id}`);
     return JSON.parse(readFileSync(this.appPath(id), 'utf8')) as Application;
   }
 
@@ -131,25 +131,25 @@ export class Accreditor {
 
   async apply(verifier: Did, body: unknown, now = new Date()): Promise<Application> {
     const b = (body ?? {}) as { name?: unknown; kinds?: unknown; contact?: unknown; url?: unknown; role?: unknown; stake?: unknown };
-    if (typeof b.name !== 'string' || !b.name.trim()) throw new AoxError('bad_request', 'name: обязательная строка');
+    if (typeof b.name !== 'string' || !b.name.trim()) throw new AccordError('bad_request', 'name: обязательная строка');
     const role: ApplicantRole = b.role === 'arbiter' ? 'arbiter' : 'verifier';
-    if (this.policy.roles && !this.policy.roles.includes(role)) throw new AoxError('forbidden', `аккредитуем только: ${this.policy.roles.join(', ')}`);
+    if (this.policy.roles && !this.policy.roles.includes(role)) throw new AccordError('forbidden', `аккредитуем только: ${this.policy.roles.join(', ')}`);
     let stake: StakeRef | null = null;
     if (role === 'arbiter') {
-      // арбитр: адрес обязателен, депозит — в сети AOX в нашу пользу (видим его сами по подписке), не меньше минимума
-      if (typeof b.url !== 'string') throw new AoxError('bad_request', 'url: адрес арбитра обязателен');
+      // арбитр: адрес обязателен, депозит — в сети Accord в нашу пользу (видим его сами по подписке), не меньше минимума
+      if (typeof b.url !== 'string') throw new AccordError('bad_request', 'url: адрес арбитра обязателен');
       const cfg = this.config();
-      if (!cfg.chain) throw new AoxError('forbidden', 'аккредитор не принимает арбитров: не задана сеть для депозитов');
+      if (!cfg.chain) throw new AccordError('forbidden', 'аккредитор не принимает арбитров: не задана сеть для депозитов');
       const id = (b.stake as { id?: unknown } | null)?.id;
-      if (typeof id !== 'string') throw new AoxError('bad_request', 'stake: { id операции stake.lock }');
+      if (typeof id !== 'string') throw new AccordError('bad_request', 'stake: { id операции stake.lock }');
       const s = await this.stakeSeen(id);
-      if (!s) throw new AoxError('bad_request', 'депозита с таким id в нашу пользу нет');
-      if (s.party !== verifier || s.beneficiary !== this.did || s.state !== 'locked') throw new AoxError('bad_request', 'депозит должен быть заблокирован заявителем в пользу аккредитора');
-      if (s.currency !== cfg.arbiter_min_stake.currency || s.amount < cfg.arbiter_min_stake.amount) throw new AoxError('bad_request', `депозит не меньше ${cfg.arbiter_min_stake.amount} ${cfg.arbiter_min_stake.currency}`);
+      if (!s) throw new AccordError('bad_request', 'депозита с таким id в нашу пользу нет');
+      if (s.party !== verifier || s.beneficiary !== this.did || s.state !== 'locked') throw new AccordError('bad_request', 'депозит должен быть заблокирован заявителем в пользу аккредитора');
+      if (s.currency !== cfg.arbiter_min_stake.currency || s.amount < cfg.arbiter_min_stake.amount) throw new AccordError('bad_request', `депозит не меньше ${cfg.arbiter_min_stake.amount} ${cfg.arbiter_min_stake.currency}`);
       stake = { chain: cfg.chain.did, id: s.id, amount: s.amount, currency: s.currency };
     }
     const kinds = role === 'arbiter' ? ['organization'] : Array.isArray(b.kinds) && b.kinds.length ? b.kinds : null;
-    if (!kinds || !kinds.every(k => KINDS.includes(k as CredentialKind))) throw new AoxError('bad_request', 'kinds: список person | organization | vehicle');
+    if (!kinds || !kinds.every(k => KINDS.includes(k as CredentialKind))) throw new AccordError('bad_request', 'kinds: список person | organization | vehicle');
     const pending = this.applications().find(a => a.verifier === verifier);
     if (pending) return pending;
     const a: Application = {
@@ -245,13 +245,13 @@ export class Accreditor {
    */
   async anchor(from: Did, body: unknown, now = new Date()): Promise<string> {
     const b = (body ?? {}) as { sphere?: unknown; blinded?: unknown };
-    if (typeof b.sphere !== 'string' || !ANCHOR_SPHERE_RE.test(b.sphere)) throw new AoxError('bad_request', 'sphere: имя сферы');
-    if (typeof b.blinded !== 'string' || b.blinded.length > 64) throw new AoxError('bad_request', 'blinded: ослеплённый номер документа (OPRF), номер в открытую не принимается');
+    if (typeof b.sphere !== 'string' || !ANCHOR_SPHERE_RE.test(b.sphere)) throw new AccordError('bad_request', 'sphere: имя сферы');
+    if (typeof b.blinded !== 'string' || b.blinded.length > 64) throw new AccordError('bad_request', 'blinded: ослеплённый номер документа (OPRF), номер в открытую не принимается');
     const view = new TrustView([this.did]);
     view.ingest(await this.log.list());
-    if (!KINDS.some(k => view.accreditationFor(from, k, now))) throw new AoxError('forbidden', 'якорь выдаётся только аккредитованному верификатору');
+    if (!KINDS.some(k => view.accreditationFor(from, k, now))) throw new AccordError('forbidden', 'якорь выдаётся только аккредитованному верификатору');
     try { return evaluateAnchor(anchorKey(this.anchorSeed(), b.sphere), b.blinded); }
-    catch { throw new AoxError('bad_request', 'blinded: не точка группы'); }
+    catch { throw new AccordError('bad_request', 'blinded: не точка группы'); }
   }
 
   private body(a: Application): Record<string, Json> { return { id: a.id, status: a.status, accreditation: a.accreditation, reason: a.reason }; }

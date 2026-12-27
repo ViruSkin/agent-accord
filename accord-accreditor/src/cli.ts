@@ -2,21 +2,21 @@
 import { parseArgs } from 'node:util';
 import { Accreditor } from './accreditor.ts';
 import { startServer } from './server.ts';
-import { rotateParticipantKeys, type CredentialKind, type Did } from 'aox-core';
+import { rotateParticipantKeys, type CredentialKind, type Did } from 'accord-core';
 
-const HELP = `aox-accreditor — аккредитор AOX (концепт: один, в роли государства)
+const HELP = `accord-accreditor — аккредитор Accord (концепт: один, в роли государства)
 
-Использование: bun run cli <команда> [параметры]    данные: --data <папка> или AOX_DATA (по умолчанию ./data)
+Использование: bun run cli <команда> [параметры]    данные: --data <папка> или ACCORD_DATA (по умолчанию ./data)
 
   init                              создать ключи и пустой журнал
   info                              did, число записей
-  serve [--port 7100] [--host 127.0.0.1]   принимать сообщения (POST /aox/v0/messages)
+  serve [--port 7100] [--host 127.0.0.1]   принимать сообщения (POST /accord/v0/messages)
   applications [--all]              заявки верификаторов (по умолчанию — ожидающие)
   approve <id> [--days 365] [--kinds person,organization]   одобрить: запись аккредитации в журнал
   reject <id> --reason <текст>      отклонить заявку
   revoke <did> --reason <текст> [--since <RFC 3339>] [--slash]   отозвать аккредитацию (верификатора или арбитра) с даты;
                                     --slash — изъять депозит арбитра
-  arbiters --chain <did сети>=<url узла> --chain-id <имя> --min-stake <сумма> [--currency THB]   принимать заявки арбитров с депозитом в сети AOX
+  arbiters --chain <did сети>=<url узла> --chain-id <имя> --min-stake <сумма> [--currency THB]   принимать заявки арбитров с депозитом в сети Accord
   log                               показать журнал
   keys rotate [--next <файл>] [--after <файл>]   сменить ключи (did тот же): запись о смене — в журнал
 `;
@@ -28,7 +28,7 @@ const { values: o, positionals: [cmd, arg] } = parseArgs({
     days: { type: 'string' }, slash: { type: 'boolean' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, 'min-stake': { type: 'string' }, currency: { type: 'string' }, kinds: { type: 'string' }, reason: { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
-const dir = o.data ?? process.env.AOX_DATA ?? 'data';
+const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 const need = (v: string | undefined, what: string): string => { if (!v) { console.error(`нужно указать ${what}`); process.exit(2); } return v; };
 
 try {

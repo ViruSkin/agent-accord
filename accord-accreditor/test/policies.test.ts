@@ -1,7 +1,7 @@
 // Примеры правил аккредитора: решения в момент заявки.
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, HttpChannel, request, createEnvelope } from 'aox-core';
+import { generateKeyPair, HttpChannel, request, createEnvelope } from 'accord-core';
 import { Accreditor, startServer, MT_APPLY, MT_APPLICATION, type Application } from '../src/index.ts';
 import { statePolicy } from '../examples/state/policy.ts';
 import { stakeOnlyPolicy } from '../examples/stake-only/policy.ts';
