@@ -2,10 +2,10 @@
 // Орган аудита: init — ключи и журнал; serve — принимать запросы по ордерам. spec 11, ADR 0023
 import { parseArgs } from 'node:util';
 import { Auditor } from './auditor.ts';
-import { startServer } from '../../aox-node/src/index.ts';
-import type { Did } from 'aox-core';
+import { startServer } from '../../accord-node/src/index.ts';
+import type { Did } from 'accord-core';
 
-const HELP = `aox-auditor — орган аудита (суд, налоговая, центральный банк)
+const HELP = `accord-auditor — орган аудита (суд, налоговая, центральный банк)
   init --name <имя> [--court <did> …]     ключи и журнал органа; чьим ордерам доверять
   serve --chain-url <url> [--port 7900]   раскрывать доли по ордерам; копии операций — у этого узла сети
   courts --court <did> …                  сменить список судов

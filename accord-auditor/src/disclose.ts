@@ -1,6 +1,6 @@
 // Тот, кого назвал ордер (например, налоговая): собирает доли органов и открывает копии операций (spec 11).
-import { HttpChannel, request, createEnvelope, unseal, openAudit, isSealed, tagFinder, MT_AUDIT_DISCLOSE, MT_AUDIT_SHARES, type KeyPair, type Did, type Warrant, type HashId } from 'aox-core';
-import { auditCopies, auditTags, auditConfig, auditPayloadErrors, type AuditCopy, type AuditPayload } from '../../aox-chain/src/index.ts';
+import { HttpChannel, request, createEnvelope, unseal, openAudit, isSealed, tagFinder, MT_AUDIT_DISCLOSE, MT_AUDIT_SHARES, type KeyPair, type Did, type Warrant, type HashId } from 'accord-core';
+import { auditCopies, auditTags, auditConfig, auditPayloadErrors, type AuditCopy, type AuditPayload } from '../../accord-chain/src/index.ts';
 
 export interface Disclosed { copy: AuditCopy; payload: AuditPayload; /** копия не сходится с операцией в сети — почему */ errors: string[] }
 

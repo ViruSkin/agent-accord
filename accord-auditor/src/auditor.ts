@@ -1,15 +1,15 @@
 // Фреймворк органа аудита (spec 11, ADR 0023): суд, налоговая, центральный банк — у каждого своя доля каждой копии
 // закрытой операции. Орган отдаёт долю только по ордеру того, кому доверяет выдавать ордера, только тому, кого ордер
 // назвал, и записывает каждое раскрытие в свой журнал — сколько раз и по чьим ордерам открывали, видно всем.
-// Орган — организация, поэтому построен на фреймворке узла (aox-node): журнал, паспорт, сервер.
+// Орган — организация, поэтому построен на фреймворке узла (accord-node): журнал, паспорт, сервер.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  replyTo, AoxError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_TAGKEY, auditTagKey, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED,
+  replyTo, AccordError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_TAGKEY, auditTagKey, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED,
   type Did, type Json, type MessageHandler, type Warrant,
-} from 'aox-core';
-import { auditCopies } from '../../aox-chain/src/index.ts';
-import { Node } from '../../aox-node/src/index.ts';
+} from 'accord-core';
+import { auditCopies } from '../../accord-chain/src/index.ts';
+import { Node } from '../../accord-node/src/index.ts';
 
 export interface AuditorConfig {
   /** Кому орган доверяет выдавать ордера (суды юрисдикции). */
@@ -43,22 +43,22 @@ export class Auditor {
    */
   async disclose(from: Did, raw: unknown): Promise<{ shares: { tx: string; share: Json }[]; record: string; tagkey?: Json }> {
     const v = verifyWarrant(raw);
-    if (!v.ok) throw new AoxError('forbidden', v.errors.join('; '));
+    if (!v.ok) throw new AccordError('forbidden', v.errors.join('; '));
     const w: Warrant = v.warrant;
-    if (!this.config().courts.includes(w.issuer)) throw new AoxError('forbidden', 'ордер выдал не тот, чьим ордерам мы доверяем');
-    if (from !== w.to) throw new AoxError('forbidden', 'доли отдаются только тому, кого назвал ордер');
+    if (!this.config().courts.includes(w.issuer)) throw new AccordError('forbidden', 'ордер выдал не тот, чьим ордерам мы доверяем');
+    if (from !== w.to) throw new AccordError('forbidden', 'доли отдаются только тому, кого назвал ордер');
     // поиск по человеку: только ключ метки этого человека; кого ищут, в журнал не пишется (журнал виден всем) — только ордер
     if (w.scope.person) {
       const tagkey = await seal({ key: auditTagKey(this.keys, w.scope.person) }, [w.to]) as unknown as Json;
       const record = await this.node.log.append({ type: RT_AUDIT_DISCLOSED, body: { warrant: v.id, issuer: w.issuer, to: w.to, txs: [], search: true, at: new Date().toISOString() } as unknown as Json });
       return { shares: [], record: recordId(record), tagkey };
     }
-    if (!this.chainUrl) throw new AoxError('unavailable', 'орган не подключён к сети');
+    if (!this.chainUrl) throw new AccordError('unavailable', 'орган не подключён к сети');
     const copies = await auditCopies(this.chainUrl, { ...(w.scope.escrow ? { escrow: w.scope.escrow } : {}), ...(w.scope.txs ? { txs: w.scope.txs } : {}) });
-    if (!copies.length) throw new AoxError('not_found', 'по ордеру нет ни одной операции');
+    if (!copies.length) throw new AccordError('not_found', 'по ордеру нет ни одной операции');
     // доля — в копии той юрисдикции, где мы орган; копии других юрисдикций нам не открыть
     const mine = copies.flatMap(c => { const s = Object.values(c.sealed).find(x => x.shares.some(sh => sh.to === this.did)); return s ? [{ tx: c.tx, s }] : []; });
-    if (!mine.length) throw new AoxError('not_found', 'по ордеру нет ни одной операции нашей юрисдикции');
+    if (!mine.length) throw new AccordError('not_found', 'по ордеру нет ни одной операции нашей юрисдикции');
     const shares = await Promise.all(mine.map(async c => ({ tx: c.tx, share: await seal((await openAuditShare(c.s, this.keys)) as unknown as Json, [w.to]) as unknown as Json })));
     const record = await this.node.log.append({ type: RT_AUDIT_DISCLOSED, body: { warrant: v.id, issuer: w.issuer, to: w.to, txs: mine.map(c => c.tx), at: new Date().toISOString() } as unknown as Json });
     return { shares, record: recordId(record) };
@@ -71,12 +71,12 @@ export class Auditor {
     return {
       // ключ метки — только самому человеку (did из подписи конверта), запечатан для него
       [MT_AUDIT_TAGKEY]: async env => {
-        if (!verifyEnvelope(env).ok) throw new AoxError('forbidden', 'конверт не проверен');
+        if (!verifyEnvelope(env).ok) throw new AccordError('forbidden', 'конверт не проверен');
         return replyTo(this.keys, env, { type: MT_AUDIT_TAGKEY, body: { sealed: await seal({ key: auditTagKey(this.keys, env.from) }, [env.from]) } as unknown as Json });
       },
       [MT_AUDIT_DISCLOSE]: async env => {
         // набор ключей запросившего нужен, чтобы запечатать доли для него: он — в подписи конверта
-        if (!verifyEnvelope(env).ok) throw new AoxError('forbidden', 'конверт не проверен');
+        if (!verifyEnvelope(env).ok) throw new AccordError('forbidden', 'конверт не проверен');
         return replyTo(this.keys, env, { type: MT_AUDIT_SHARES, body: (await this.disclose(env.from, (env.body as { warrant?: unknown } | null)?.warrant)) as unknown as Json });
       },
     };
