@@ -1,0 +1,6 @@
+[package]
+name = "moveout"
+type = "bin"
+authors = ["Accord"]
+
+[dependencies]

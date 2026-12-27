@@ -1,0 +1,6 @@
+[package]
+name = "person"
+type = "bin"
+authors = ["Accord"]
+
+[dependencies]

@@ -1,6 +1,0 @@
-[package]
-name = "groupsum"
-type = "bin"
-authors = ["AOX"]
-
-[dependencies]
