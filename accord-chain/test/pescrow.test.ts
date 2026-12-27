@@ -62,6 +62,8 @@ describe('закрытое эскроу: забирает тот, кому по�
     // магазин собрал на ฿1 420 (сумма скрыта в факте), передал; курьер довёз; покупатель молчит
     const amt = commitAmount(1_420_00);
     await d.cs.must('shield.escrow.fact', { fact: signFact(d.ks, { agreement: d.id as never, role: 'seller', event: 'picked', data: { amount: amt.cm } }) as never });
+    // сумму называют один раз: сменить её под конец срока возражения сеть не даст (ADR 0106)
+    expect((await d.cs.send('shield.escrow.fact', { fact: signFact(d.ks, { agreement: d.id as never, role: 'seller', event: 'picked', data: { amount: commitAmount(1_500_00).cm } }) as never })).error).toMatch(/уже названа/);
     await d.cs.must('shield.escrow.fact', { fact: signFact(d.ks, { agreement: d.id as never, role: 'seller', event: 'handed_over' }) as never });
     const released0 = when(d.cs, 'released', 0), released1 = when(d.cc, 'released', 1);
     await d.cc.must('shield.escrow.fact', { fact: signFact(d.kc, { agreement: d.id as never, role: 'carrier', event: 'delivered' }) as never });

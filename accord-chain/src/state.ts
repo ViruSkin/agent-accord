@@ -3,7 +3,7 @@
 // время — только часы сети (время блока), никаких Date.now() и случайностей.
 import {
   verifyAgreement, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
-   planTotal, verifyFact, evalCond, groupRefs, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, rolesOf, isDid, hashId,
+   planTotal, verifyFact, evalCond, groupRefs, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, rolesOf, isDid, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotationTimes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'accord-core';
@@ -1195,6 +1195,7 @@ export class Machine {
     if (!verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'подпись факта не сходится');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
     if (f!.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === f!.role)) fail('conflict', 'решение по делу уже вынесено: второе не допускается');
+    if (namesAmount(e!.plan as unknown as EscrowPlan, f!) && e!.facts.some(x => x.fact.event === f!.event && x.fact.role === f!.role)) fail('conflict', 'сумма этим фактом уже названа: второй раз нельзя');
     const amt = amountFieldErrors(e!.plan as unknown as EscrowPlan, f!, isFieldHex);
     if (amt.length) fail('bad_request', amt.join('; '));
     // подтверждение встречи в факте (ADR 0012): подпись другой роли её ключом в этой сделке, свежая по часам сети
@@ -1480,6 +1481,7 @@ export class Machine {
     if (e!.facts.some(x => x.fact.sig === ff.sig)) return;
     if (e!.state !== 'locked') fail('conflict', 'сделка закрыта');
     if (ff.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === ff.role)) fail('conflict', 'решение по делу уже вынесено: второе не допускается');
+    if (namesAmount(e!.plan, ff) && e!.facts.some(x => x.fact.event === ff.event && x.fact.role === ff.role)) fail('conflict', 'сумма этим фактом уже названа: второй раз нельзя');
     const amt = amountFieldErrors(e!.plan, ff, v => Number.isSafeInteger(v) && (v as number) >= 0);
     if (amt.length) fail('bad_request', amt.join('; '));
     // подтверждение встречи (spec 05 cosigned): подпись другой роли её did в этой сделке, свежая по часам сети — как в закрытом
