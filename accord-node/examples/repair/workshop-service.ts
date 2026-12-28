@@ -64,7 +64,7 @@ export class Workshop {
         const offer = this.node.deals().deal(e.escrow as HashId)?.agreement.offer, q = offer?.quotes.find(x => x.issuer === this.did);
         if (!offer || !q) return;
         const qt = q.terms as unknown as QuoteTerms, t = offer.terms as Record<string, Json>, p = t.payment as unknown as RepairPayment;
-        if (e.kind === 'line' && e.line?.payout === PAYOUT.work && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === PAYOUT.work && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           if (e.line.opening.cap !== qt.limit.amount) { this.opts.log?.(`the limit for ${e.escrow} is wrong — not taking the item in`); return; }
           if (!this.job(e.escrow)) this.save(e.escrow, { customer: offer.roles.customer!, terms: qt });
           if (this.node.hasLine(e.escrow, PAYOUT.value, 'workshop')) return;

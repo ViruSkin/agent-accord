@@ -68,7 +68,7 @@ export class Parking {
         const offer = this.node.deals().deal(e.escrow as HashId)?.agreement.offer, s = this.stay(e.escrow);
         if (!offer || !s) return;
         if (e.kind === 'closed' || e.kind === 'unpaid' || factBy(e, 'left', 'parking')) this.release(e.escrow);
-        if (e.kind === 'line' && e.line?.payout === PAYOUT.fee && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === PAYOUT.fee && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           if (e.line.opening.cap !== s.terms.cap) { this.opts.log?.(`the cap for ${e.escrow} is wrong — not letting in`); return; }
           this.save(e.escrow, { ...s, paid: true });
           if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'parking')) return;

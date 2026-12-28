@@ -83,7 +83,7 @@ export class Organizer {
           if (st.joined.delete(e.escrow) && st.proof?.includes(e.escrow)) { st.proof = null; return this.prove(st); }
           return;
         }
-        if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || e.line?.payout !== 0 || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const op = e.line.opening, pl = (d.agreement.offer.terms as Record<string, Json>).pledge as unknown as Pledge;
         if (st.joined.has(e.escrow) || this.joining.has(e.escrow)) return;
         if (op.currency !== qt.campaign.target.currency || op.cap !== pl.amount) { this.opts.log?.(`the pledge for ${e.escrow} is wrong — not admitting it to the campaign`); return; }

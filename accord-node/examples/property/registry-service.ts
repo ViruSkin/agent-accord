@@ -153,7 +153,7 @@ export class Registry {
           await this.maybe(e.escrow as HashId);
           return;
         }
-        if (e.kind !== 'line' || e.line?.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || !e.line?.opening || !this.node.paysUs(e.line?.opening.recipient.owner)) return;
         const c = this.case(e.escrow), d = this.node.deals().deal(e.escrow as HashId);
         if (!c || !d) return;
         const qt = d.agreement.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as RegistryQuoteTerms;

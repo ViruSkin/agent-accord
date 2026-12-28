@@ -56,7 +56,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
     replay: true,
     async escrow(e: DealEvent) {
       // opening of our line: check it against the price in the quote and make the guarantee deposit (the arbiter's fee)
-      if (e.kind !== 'line' || !e.line?.opening || e.line.payout !== PAYOUT.carrier || e.line.opening.recipient.owner !== node.payTo().owner) return;
+      if (e.kind !== 'line' || !e.line?.opening || e.line.payout !== PAYOUT.carrier || !node.paysUs(e.line.opening.recipient.owner)) return;
       const d = node.deals().deal(e.escrow as HashId);
       if (!d) return;
       const offer = d.agreement.offer, t = offer.terms as Body, p = t.payment as unknown as ChainPayment;

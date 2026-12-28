@@ -86,7 +86,7 @@ export class TransitNetwork {
       replay: true,
       escrow: async (e: DealEvent) => {
         const p = this.passes[e.escrow], t = this.termsOf(e.escrow);
-        if (!p || !t || e.kind !== 'line' || e.line?.payout !== PAYOUT.fee || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (!p || !t || e.kind !== 'line' || e.line?.payout !== PAYOUT.fee || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         if (e.line.opening.cap !== t.day.day_max) { this.opts.log?.(`the amount for ${e.escrow} is wrong — no tokens`); return; }
         if (!p.paid) this.savePass(e.escrow, { ...p, paid: true });
         if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'network')) return;

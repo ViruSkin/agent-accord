@@ -138,7 +138,7 @@ export class ClinicDesk {
         const price = await unseal((q.terms as unknown as ClinicQuoteTerms).price as never, this.node.keys) as unknown as PricePart;
         const iq = offer.roles.insurer ? offer.quotes.find(x => x.issuer === offer.roles.insurer) : undefined;
         const share = iq ? (await unseal((iq.terms as Record<string, Json>).share as never, this.node.keys) as unknown as SharePart).patient.amount : price.price.amount;
-        const got = (payout: number) => this.node.party!.myLines(e.escrow).find(l => l.payout === payout && l.opening!.recipient.owner === this.node.payTo().owner)?.opening!.cap;
+        const got = (payout: number) => this.node.party!.myLines(e.escrow).find(l => l.payout === payout && this.node.paysUs(l.opening!.recipient.owner))?.opening!.cap;
         const paid = got(ix.patient), reserve = got(ix.no_show);
         if ((paid === undefined && share > 0) || reserve === undefined) return;
         if ((paid ?? 0) !== share || reserve !== price.no_show_fee.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — no visit`); return; }

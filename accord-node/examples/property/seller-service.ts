@@ -159,7 +159,7 @@ export class Seller {
             credit: { deal: e.escrow, start, schedule: qt.installments.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } });
         }
         if (e.kind === 'closed' || e.kind === 'unpaid') this.release(qt.property, e.escrow);
-        if (e.kind !== 'line' || !e.line || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || !e.line || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const credit = !!offer.roles.creditor, E = qt.earnest?.amount ?? 0, EL = earnestLines(qt, credit), XL = extraLines(qt, credit);
         const cq = credit ? offer.quotes.find(x => x.issuer === offer.roles.creditor) : undefined;
         const loan = (cq?.terms as unknown as CreditQuoteTerms | undefined)?.amount.amount ?? 0;

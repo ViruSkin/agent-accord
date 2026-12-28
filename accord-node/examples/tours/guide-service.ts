@@ -79,7 +79,7 @@ export class Guide {
           return;
         }
         if (e.kind === 'closed') { st.joined.delete(e.escrow); return; }
-        if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || e.line?.payout !== 0 || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const op = e.line.opening;
         if (op.currency !== qt.trip.price.currency || op.cap !== qt.trip.price.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — not admitting it to the group`); return; }
         // repeated event (snapshot after connecting): already admitted or being admitted — do not ask twice

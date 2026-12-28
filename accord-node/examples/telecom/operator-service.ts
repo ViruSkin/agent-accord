@@ -203,7 +203,7 @@ export class Operator {
         const offer = dl.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as TelecomPayment;
         const q = offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
-        const mine = e.kind === 'line' && e.line?.payout === PAYOUT.fee && e.line.opening?.recipient.owner === this.node.payTo().owner;
+        const mine = e.kind === 'line' && e.line?.payout === PAYOUT.fee && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner);
         if (typeof t.telecom === 'string') {
           if (!mine) return;
           const d = this.deal(t.telecom), { period: k, bill } = q.terms as unknown as PeriodQuoteTerms;

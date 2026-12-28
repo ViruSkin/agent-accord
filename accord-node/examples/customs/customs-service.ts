@@ -74,7 +74,7 @@ export class Customs {
       // the duty is locked exactly by the quote — release: a document for the buyer, the fact cleared
       replay: true,
       escrow: async (e: DealEvent) => {
-        if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner)) return;
+        if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner))) return;
         const d = this.decl(e.escrow);
         if (!d || d.released || this.node.hasFact(e.escrow, 'cleared', 'customs')) return;
         if (e.line.opening.cap !== d.duty) { this.opts.log?.(`declaration ${e.escrow}: wrong duty`); return; }

@@ -63,7 +63,7 @@ export class Holder {
       },
       replay: true,
       escrow: async (e: DealEvent) => {
-        if (e.kind !== 'line' || e.line?.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || !e.line?.opening || !this.node.paysUs(e.line?.opening.recipient.owner)) return;
         const x = this.place(e.escrow), n = payoutsOf(x.t.plan.legs.length);
         if (e.line.payout !== n.fare(x.leg)) return;
         const own = x.offer.quotes.find(q => q.issuer === this.did)!.terms as unknown as LegQuoteTerms;

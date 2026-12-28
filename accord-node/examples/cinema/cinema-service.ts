@@ -28,7 +28,7 @@ export interface CinemaOptions {
 }
 interface Session { id: string; title: string; hall: { id: string; name: string; rows: number; seats: number }; starts_at: number; duration_min: number; price: Money; rules: TicketRules }
 interface Sold { [session: string]: { [seat: string]: { deal: string; anchor: string } } }
-interface Issued { [deal: string]: { buyer: Did; session: string; docs: HeldDocument[]; voided?: boolean } }
+interface Issued { [deal: string]: { buyer: Did; session: string; docs: HeldDocument[]; /** The return is accepted, the tickets are being voided: it is brought to the end whatever happens. */ voiding?: boolean; voided?: boolean } }
 
 export class Cinema {
   readonly sessions = new Map<string, Session>();
@@ -147,7 +147,7 @@ export class Cinema {
         const offer = d.agreement.offer, q = offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
         const qt = q.terms as unknown as TicketsQuoteTerms;
-        if (e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === 0 && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
           if (e.line.opening.cap !== price.total.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — not issuing tickets`); return; }
           await this.issueTickets(e.escrow as HashId, offer.roles.buyer!, qt);
@@ -189,20 +189,30 @@ export class Cinema {
     this.opts.log?.(r.ok ? `tickets for ${id} issued: ${qt.seats.join(', ')}` : `"issued" not accepted: ${r.error}`);
   }
 
+  private mark(id: string, m: { voiding?: boolean; voided?: boolean }) { const all = this.issued(); all[id] = { ...all[id]!, ...m }; this.save('tickets-issued.json', all); }
   /** Return to the box office by the screening's rules: in time, tickets not transferred and not used — void them and confirm. */
   private async handleReturn(id: HashId, qt: TicketsQuoteTerms) {
-    const s = this.sessions.get(qt.session.id)!, all = this.issued(), it = all[id];
+    const s = this.sessions.get(qt.session.id)!, it = this.issued()[id];
     const refuse = (reason: string) => this.node.fact(id, 'return_refused', { reason });
-    if (!it || it.voided) return;
-    if (s.rules.settle !== 'after_start') return refuse('by the screening rules the cinema already has the money — no refund through the deal');
-    if (Date.now() > s.starts_at - s.rules.return_before_ms) return refuse('the return term has passed');
-    for (const h of it.docs) {
-      if (h.document.transfers > 0 && (await this.node.documentHolding(h.document))?.hops) return refuse('the ticket was already transferred to someone else — only its current holder can return it');
-      if ((await this.node.documentUseState(h.document)).used) return refuse('the ticket has already been used');
+    if (!it || this.node.hasFact(id, 'return_accepted', 'organizer') || this.node.hasFact(id, 'return_refused', 'organizer')) return;
+    if (!it.voiding && !it.voided) {
+      if (s.rules.settle !== 'after_start') return refuse('by the screening rules the cinema already has the money — no refund through the deal');
+      if (Date.now() > s.starts_at - s.rules.return_before_ms) return refuse('the return term has passed');
+      for (const h of it.docs) {
+        if (h.document.transfers > 0 && (await this.node.documentHolding(h.document))?.hops) return refuse('the ticket was already transferred to someone else — only its current holder can return it');
+        if ((await this.node.documentUseState(h.document)).used) return refuse('the ticket has already been used');
+      }
+      this.mark(id, { voiding: true });                                    // from now on the turnstile does not let these tickets in
     }
-    for (const h of it.docs) await this.node.useDocument(h.document);      // the tickets are void: nobody can enter with them any more
-    it.voided = true; this.save('tickets-issued.json', all);
-    this.free(id, qt);
+    if (!it.voided) {
+      for (const h of it.docs) {                                           // the tickets are void: nobody can enter with them any more
+        if ((await this.node.documentUseState(h.document)).next === null) continue;        // done before a restart
+        const r = await this.node.useDocument(h.document);
+        if (!r.ok) { this.opts.log?.(`return ${id}: the ticket is not voided yet: ${r.error}`); return; }     // the event comes again on the next start
+      }
+      this.mark(id, { voided: true });
+      this.free(id, qt);
+    }
     const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
     const fee = Math.round(price.total.amount * s.rules.return_fee_pct / 100);
     const offer = this.node.deals().deal(id)!.agreement.offer;
@@ -215,7 +225,7 @@ export class Cinema {
    * (for a transferable one — by the network). The ticket use is recorded in the network: it does not work a second time.
    */
   async admit(link: ProximityLink): Promise<{ ok: true; ticket: Record<string, Json> } | { ok: false; error: string }> {
-    const live = Object.values(this.issued()).filter(it => !it.voided).flatMap(it => it.docs);
+    const live = Object.values(this.issued()).filter(it => !it.voided && !it.voiding).flatMap(it => it.docs);
     const tagOf = (d: Document) => d.transfers > 0 ? holdingTag(d) : documentDigest(d);
     const byTag = new Map(live.map(h => [tagOf(h.document), h] as const));
     let tag: HashId;

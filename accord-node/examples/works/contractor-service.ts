@@ -164,7 +164,7 @@ export class Contractor {
       },
       replay: true,
       escrow: async (e: DealEvent) => {
-        if (e.kind !== 'line' || !e.line || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || !e.line || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d) return;
         const offer = d.agreement.offer, p = (offer.terms as unknown as { payment: WorksPayment }).payment;

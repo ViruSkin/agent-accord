@@ -265,7 +265,7 @@ export class Venue {
       if (ord && typeof salt === 'string' && orderCommit({ market: p.market, ...ord, salt }) === o.commit) { o.order = { side: ord.side, qty: ord.qty, limit: ord.limit }; o.salt = salt; }
       const op = f.data?.cover ? await decryptFor<LineOpening>(f.data.cover as never, this.node.party!.keys) : null;
       const line = this.node.party!.deal(e.escrow)?.lines.find(l => l?.payout === ORDER_PAYOUT.venue);
-      if (op && line && op.recipient.owner === this.node.payTo().owner && Wallet.checkOpening(op, line.cm) && this.node.party!.learnOpening(e.escrow, op)) o.cover = op;
+      if (op && line && this.node.paysUs(op.recipient.owner) && Wallet.checkOpening(op, line.cm) && this.node.party!.learnOpening(e.escrow, op)) o.cover = op;
       this.save(p);
     }
     // the investor disputed the mark — deposit the guarantee of the arbiter's fee (it is taken from the loser)
@@ -277,7 +277,7 @@ export class Venue {
       this.opts.log?.(`dispute over order ${e.escrow}: arbiter guarantee ${r.ok ? 'deposited' : `not deposited: ${r.error}`}`);
     }
     // the penalty from the cover comes to us by the plan (or as much as the arbiter awarded): pass it on to those affected
-    if (e.kind === 'released' && e.line?.payout === ORDER_PAYOUT.venue && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+    if (e.kind === 'released' && e.line?.payout === ORDER_PAYOUT.venue && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
       const view = this.node.party!.deal(e.escrow);
       const src = [...(view?.facts ?? [])].reverse().find(x => (x.event === 'ruling' && x.role === 'arbiter') || (x.event === 'defaulted' && x.role === 'venue'));
       const cm = (src?.data as { deposit?: string; penalty?: string } | undefined)?.[src?.event === 'ruling' ? 'deposit' : 'penalty'];

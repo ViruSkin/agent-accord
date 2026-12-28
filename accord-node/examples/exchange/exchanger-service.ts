@@ -107,7 +107,7 @@ export class Exchanger {
         if (!q) return;
         const t = q.terms as unknown as ExchangeQuoteTerms;
         if (e.kind === 'closed' || e.kind === 'unpaid') { this.held.delete(`deal:${t.hold}`); this.saveHeld(); return; }
-        if (e.kind !== 'line' || e.line?.payout !== PAYOUT.exchanger || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || e.line?.payout !== PAYOUT.exchanger || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const op = e.line.opening;
         if (op.currency !== t.give.currency || op.cap !== t.give.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — not making the deposit`); return; }
         // repeated event (snapshot after connecting): the deposit is already there or being made — do not make it twice
