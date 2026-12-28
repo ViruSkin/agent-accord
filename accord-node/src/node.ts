@@ -11,12 +11,12 @@ import { rotateParticipantKeys,
   type Credential, type Disclosure, type Channel, type Visibility, type UnsignedDocument, holdingTag,
   MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AccordError,
   MT_STAFF_WATCH, MT_STAFF_ASSIGN, MT_STAFF_RELEASE, staffAssignment, type StreamHandler,
-  DealClient, HttpChannel as HttpChannelX, type PowerCheck, type TrustView,
+  DealClient, HttpChannel as HttpChannelX, type PowerCheck, type PowerScope, type HeldDocument, issuePower, type TrustView,
   atTime, parseTime, writeJson, readJson, type Offer, type Agreement, offerId, CONCLUDE_GRACE_MS,
   drawnQuote, type ArbiterCandidate, type ArbiterCase, dealRoles,
 } from 'accord-core';
 
-import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, type DealEvent, type TxResult, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, documentRevokeBody, type DealEvent, type TxResult, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 export interface NodeConfig {
@@ -564,6 +564,22 @@ export class Node {
   /** Node deals: quotes and agreements with the behavior of a specific node. */
   /** Deal client (core): the node itself offers an agreement and pays — for example, a bid in an auction (ADR 0084). */
   client(): DealClient<Party> { return new DealClient(join(this.dir, 'client'), this.keys, url => new HttpChannelX(url), this.party); }
+
+  /** A power of attorney from the organization to a person who buys or sells in its name (spec 04 §Deal by power of attorney), signed with its passport. */
+  grantPower(representative: Did, scope: PowerScope, o: { ttlMs: number; disclose?: string[] }): HeldDocument {
+    const c = this.credentialState();
+    if (!c?.credential || !c.disclosures) throw new Error('a power of attorney is signed with a passport: there is no passport');
+    const h = issuePower(this.keys, { representative, scope, ttlMs: o.ttlMs, signer: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, o.disclose ?? ['organization', 'legal_name']) } });
+    writeJson(join(this.dir, 'powers-granted.json'), [...this.powersGranted(), h]);
+    return h;
+  }
+  powersGranted(): HeldDocument[] { return readJson<HeldDocument[]>(join(this.dir, 'powers-granted.json'), []); }
+  /** From this block on nobody accepts it; concluded deals stand. */
+  revokePower(id: string): Promise<TxResult> {
+    const h = this.powersGranted().find(x => x.document.id === id);
+    if (!h) throw new Error('we did not issue such a power of attorney');
+    return this.chain().client.send('document.revoke', documentRevokeBody(h.document));
+  }
 
   /**
    * How the node checks powers of attorney in deals (spec 04 §Deal by power of attorney): signers' passports — by the node's

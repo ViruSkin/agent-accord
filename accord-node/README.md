@@ -130,6 +130,8 @@ Specification: `accord-protocol/spec/02`, `03`, `04`, `05`, `09`, profile `comme
 - [examples/payroll](examples/payroll/employer-payroll.ts) — wages: contracts, the pay locked at the start of a period, shares, leave, notice (profile payroll/v0, ADR 0123).
 - [examples/benefits](examples/benefits/agency-service.ts) — state payments by a document, in money or in shares, and a public total (profile benefits/v0, ADR 0124).
 - [examples/appointment](examples/appointment/salon-service.ts) — a salon: free times, bookings, moves, a replaced master (profile appointment/v0, ADR 0125).
+
+An organization's people buy and sell in its name: `grantPower(did, { profiles, roles }, { ttlMs })`, `powersGranted()`, `revokePower(id)` (spec 04, ADR 0128).
 - [examples/fund](examples/fund/organizer-service.ts) — a fundraising campaign organizer (profile fund/v0, ADR 0089).
 - [examples/media](examples/media/media-service.ts) — a digital service with subscriptions and purchases (profile media/v0, ADR 0017).
 - [examples/news](examples/news/newsroom.ts) — a news source on an organization's node (ADR 0020).
