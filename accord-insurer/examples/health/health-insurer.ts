@@ -1,7 +1,7 @@
-// Пример: медицинская страховая (ДМС) в сфере clinic/v0 (ADR 0015). Полис — документ у владельца (ADR 0014): что
-// покрывается, что нет (например, стоматология), годовой лимит, доля пациента. Перед записью агент пациента просит
-// гарантию на конкретный приём: страховая считает свою долю с учётом остатка лимита и вносит её залогом в сделку —
-// клиника получает её по тем же правилам, что и долю пациента. Остаток — пациенту. Лимит — у страховой, вне сети.
+// Example: a health insurer (voluntary health insurance) in the sphere clinic/v0 (ADR 0015). The policy is a holder document (ADR 0014): what
+// is covered, what is not (for example, dentistry), the annual limit, the patient's share. Before booking, the patient's agent asks for
+// a guarantee for a specific visit: the insurer calculates its share given the rest of the limit and places it as a deposit in the deal —
+// the clinic receives it under the same rules as the patient's share. The rest is for the patient to pay. The limit is kept by the insurer, off the network.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, seal, unseal, draftDocument, signDocument, verifyDocumentPresentation, verifyQuote, replyTo, selectDisclosures, hashId,
@@ -11,9 +11,9 @@ import type { Node, DealBehavior } from '../../../accord-node/src/index.ts';
 import { PROFILE, clinicPlan, samePlan, payoutIndex, type ClinicQuoteTerms, type ClinicPayment, type PricePart, type SharePart, type Money } from '../../../accord-node/examples/clinic/profile.ts';
 
 export const POLICY_TYPE = 'insurance.health.policy';
-/** Условия полиса: категории услуг, исключения, годовой лимит, доля пациента (%). */
+/** Policy terms: service categories, exclusions, annual limit, the patient's share (%). */
 export interface PolicyTerms { plan: string; covers: string[]; excludes: string[]; annual_limit: Money; copay_pct: number }
-/** Лимиты полисов: выплачено и обещанное (по запросам гарантий; до срока гарантии или до конца сделки). */
+/** Policy limits: paid and promised (for guarantee requests; until the guarantee expires or the deal ends). */
 interface Ledger { [policy: string]: { spent: number; held: Record<string, { amount: number; until: number }> } }
 
 export class HealthInsurer {
@@ -25,18 +25,18 @@ export class HealthInsurer {
   private saveLedger(l: Ledger) { writeFileSync(this.file(), JSON.stringify(l, null, 2) + '\n'); }
   private issued(): HeldDocument[] { return existsSync(this.issuedFile()) ? JSON.parse(readFileSync(this.issuedFile(), 'utf8')) as HeldDocument[] : []; }
 
-  /** Выдать полис человеку: документ, подписанный страховой; паспорт страховой — приложен. */
+  /** Issue a policy to a person: a document signed by the insurer, with the insurer's passport attached. */
   issuePolicy(holder: Did, terms: PolicyTerms, ttlMs = 365 * 86_400_000): HeldDocument {
     if (!(terms.copay_pct >= 1 && terms.copay_pct <= 100)) throw new Error('copay_pct: 1..100');
     const { document, disclosures } = draftDocument({ type: POLICY_TYPE, holder, fields: terms as unknown as Record<string, Json>, ttlMs });
     const c = this.node.credentialState();
-    if (!c?.credential || !c.disclosures) throw new Error('у страховой нет паспорта');
+    if (!c?.credential || !c.disclosures) throw new Error('the insurer has no passport');
     const signer: PresentationBody = { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['legal_name', 'organization']) };
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [signer] };
     writeFileSync(this.issuedFile(), JSON.stringify([...this.issued(), held]));
     return held;
   }
-  /** Остаток лимита по полису (с учётом обещанного в действующих гарантиях). */
+  /** The rest of the policy limit (counting what is promised in valid guarantees). */
   remaining(policyId: string, limit: number) {
     const e = this.ledger()[hashId({ policy: policyId })];
     const now = Date.now();
@@ -45,7 +45,7 @@ export class HealthInsurer {
 
   handlers(): Record<string, MessageHandler> {
     return {
-      // владелец забирает свои полисы: ответ запечатан для него
+      // the holder collects their policies: the response is sealed for them
       [MT_DOCUMENT_FETCH]: async env => replyTo(this.node.keys, env, { type: MT_DOCUMENTS,
         body: { sealed: await seal({ documents: this.issued().filter(h => h.document.holder === env.from) as unknown as Json }, [env.from]) } as unknown as Json }),
     };
@@ -53,28 +53,28 @@ export class HealthInsurer {
 
   behavior(): DealBehavior {
     return {
-      /** Гарантия на приём: { policy (предъявление полиса), clinic_quote (котировка клиники, цена запечатана и для нас) }. */
+      /** Guarantee for a visit: { policy (presentation of the policy), clinic_quote (the clinic's quote, with the price sealed for us too) }. */
       quote: async req => {
         const b = (req.body ?? {}) as { policy?: unknown; clinic_quote?: unknown };
         const pv = verifyDocumentPresentation(b.policy, req.from, this.opts.view);
-        if (!pv.ok) throw new AccordError('forbidden', `полис: ${pv.errors.join('; ')}`);
-        if (pv.document.type !== POLICY_TYPE || pv.document.sigs[0]?.by !== this.did) throw new AccordError('forbidden', 'это не наш полис');
+        if (!pv.ok) throw new AccordError('forbidden', `policy: ${pv.errors.join('; ')}`);
+        if (pv.document.type !== POLICY_TYPE || pv.document.sigs[0]?.by !== this.did) throw new AccordError('forbidden', 'this is not our policy');
         const terms = pv.fields as unknown as PolicyTerms;
-        if (!Array.isArray(terms.covers) || !terms.annual_limit || typeof terms.copay_pct !== 'number') throw new AccordError('bad_request', 'покажите поля полиса: covers, excludes, annual_limit, copay_pct');
+        if (!Array.isArray(terms.covers) || !terms.annual_limit || typeof terms.copay_pct !== 'number') throw new AccordError('bad_request', 'show the policy fields: covers, excludes, annual_limit, copay_pct');
         const cq = b.clinic_quote as Quote;
-        if (!cq || !verifyQuote(cq, { to: req.from }).ok || cq.profile !== PROFILE) throw new AccordError('bad_request', 'нужна действующая котировка клиники на вас');
-        if (!this.opts.clinics.includes(cq.issuer)) throw new AccordError('not_offered', 'эта клиника не в нашей сети');
+        if (!cq || !verifyQuote(cq, { to: req.from }).ok || cq.profile !== PROFILE) throw new AccordError('bad_request', 'a valid clinic quote issued to you is required');
+        if (!this.opts.clinics.includes(cq.issuer)) throw new AccordError('not_offered', 'this clinic is not in our network');
         const ct = cq.terms as unknown as ClinicQuoteTerms;
-        if (ct.insurer !== this.did) throw new AccordError('bad_request', 'котировка клиники должна называть нас страховой');
+        if (ct.insurer !== this.did) throw new AccordError('bad_request', 'the clinic\'s quote must name us as the insurer');
         const cat = ct.service.category;
-        if ((terms.excludes ?? []).includes(cat) || !terms.covers.includes(cat)) throw new AccordError('not_covered', `полис не покрывает: ${cat}`);
+        if ((terms.excludes ?? []).includes(cat) || !terms.covers.includes(cat)) throw new AccordError('not_covered', `the policy does not cover: ${cat}`);
         const price = (await unseal(ct.price as never, this.node.keys) as unknown as PricePart).price;
-        if (price.currency !== terms.annual_limit.currency) throw new AccordError('bad_request', 'валюта лимита другая');
+        if (price.currency !== terms.annual_limit.currency) throw new AccordError('bad_request', 'the currency of the limit is different');
         const left = this.remaining(pv.document.id, terms.annual_limit.amount);
         const insured = Math.min(Math.floor(price.amount * (100 - terms.copay_pct) / 100), Math.max(0, left));
-        if (insured <= 0) throw new AccordError('limit_exhausted', 'годовой лимит полиса исчерпан');
+        if (insured <= 0) throw new AccordError('limit_exhausted', 'the annual policy limit is exhausted');
         const share: SharePart = { insured: { amount: insured, currency: price.currency }, patient: { amount: price.amount - insured, currency: price.currency } };
-        // обещанное держим до конца сделки (или до срока гарантии, если сделки не будет)
+        // the promised amount is held until the deal ends (or until the guarantee expires if there is no deal)
         const l = this.ledger(), key = hashId({ policy: pv.document.id });
         (l[key] ??= { spent: 0, held: {} }).held[req.id] = { amount: insured, until: Date.now() + 10 * 60_000 };
         this.saveLedger(l);
@@ -83,17 +83,17 @@ export class HealthInsurer {
           deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() as unknown as Json } };
       },
       accept: async (offer, ctx) => {
-        if (!ctx.roles.includes('insurer') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'мы в приёме только страховая');
+        if (!ctx.roles.includes('insurer') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'in a visit we act only as the insurer');
         const q = ctx.myQuotes[0];
-        if (!q) throw new AccordError('forbidden', 'в предложении нет нашей гарантии');
+        if (!q) throw new AccordError('forbidden', 'the offer does not contain our guarantee');
         const cq = offer.quotes.find(x => x.id === (q.terms as Record<string, Json>).clinic_quote);
-        if (!cq || offer.roles.clinic !== cq.issuer) throw new AccordError('forbidden', 'клиника не та, на которую гарантия');
+        if (!cq || offer.roles.clinic !== cq.issuer) throw new AccordError('forbidden', 'the clinic is not the one the guarantee is for');
         const p = (offer.terms as Record<string, Json>).payment as unknown as ClinicPayment;
-        if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, clinicPlan({ ...(cq.terms as unknown as ClinicQuoteTerms).plan, insured: true }))) throw new AccordError('forbidden', `план не по профилю ${PROFILE}`);
-        if (p.keys?.insurer !== (q.terms as Record<string, Json>).deal_key) throw new AccordError('forbidden', 'ключ страховой — из гарантии');
+        if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, clinicPlan({ ...(cq.terms as unknown as ClinicQuoteTerms).plan, insured: true }))) throw new AccordError('forbidden', `the plan does not follow the profile ${PROFILE}`);
+        if (p.keys?.insurer !== (q.terms as Record<string, Json>).deal_key) throw new AccordError('forbidden', 'the insurer\'s key must be the one from the guarantee');
       },
       concluded: async a => {
-        // сделка заключена: обещанное держим до её конца
+        // the deal is concluded: the promised amount is held until it ends
         const qt = a.offer.quotes.find(x => x.issuer === this.did)!.terms as Record<string, Json>;
         const l = this.ledger(), h = l[qt.policy as string]?.held[qt.hold as string];
         if (h) { h.until = Number.MAX_SAFE_INTEGER; this.saveLedger(l); }
@@ -108,15 +108,15 @@ export class HealthInsurer {
         const ix = payoutIndex(true);
         const share = await unseal(qt.share as never, this.node.keys) as unknown as SharePart;
         if (e.kind === 'opened' && !this.deposited.has(e.escrow)) {
-          // пациент внёс свою долю — вносим нашу: её получит клиника по правилам приёма, при неявке или срыве — вернётся нам
+          // the patient has deposited their share — we deposit ours: the clinic receives it under the visit rules; on a no-show or cancellation it returns to us
           this.deposited.add(e.escrow);
           const r = await this.node.deposit(e.escrow as HashId, 'insurer', p.currency, [{ payout: ix.insured, cap: share.insured.amount, to: p.pay_to.clinic! }]).catch(err => ({ ok: false, error: (err as Error).message }));
-          this.opts.log?.(r.ok ? `гарантия по ${e.escrow}: внесено ${share.insured.amount}` : `гарантия не внесена: ${(r as { error?: string }).error}`);
+          this.opts.log?.(r.ok ? `guarantee for ${e.escrow}: ${share.insured.amount} deposited` : `guarantee was not deposited: ${(r as { error?: string }).error}`);
         }
-        // наша строка ушла клинике (выплата по правилам приёма или решению арбитра)
+        // our line went to the clinic (a payout under the visit rules or by an arbiter's ruling)
         if (e.kind === 'released' && e.line?.payout === ix.insured) this.paid.add(e.escrow);
         if (e.kind === 'closed') {
-          // лимит: выплачено клинике — списываем, иначе обещанное освобождается
+          // limit: if the clinic was paid, we write it off, otherwise the promised amount is released
           const paid = this.paid.has(e.escrow);
           const l = this.ledger(), entry = l[qt.policy as string];
           if (entry) {
@@ -132,8 +132,8 @@ export class HealthInsurer {
   private paid = new Set<string>();
 }
 
-// bun examples/health/health-insurer.ts serve  --data <папка> --port 7910 --chain <did>=<url> --chain-id <имя> --accreditor <did>=<url> --clinic <did> …
-// bun examples/health/health-insurer.ts policy <did человека> --data <папка> --covers therapy,diagnostics --excludes dentistry --limit 5000000 --copay 10
+// bun examples/health/health-insurer.ts serve  --data <folder> --port 7910 --chain <did>=<url> --chain-id <name> --accreditor <did>=<url> --clinic <did> …
+// bun examples/health/health-insurer.ts policy <did of the person> --data <folder> --covers therapy,diagnostics --excludes dentistry --limit 5000000 --copay 10
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { Node, startServer } = await import('../../../accord-node/src/index.ts');
@@ -143,15 +143,15 @@ if (import.meta.main) {
   const node = await Node.open(o.data ?? 'data/health-insurer');
   if (cmd === 'policy') {
     const hi = new HealthInsurer(node, { view: new TrustFeed(node.keys, {}).view, clinics: [], chains: [] });
-    const h = hi.issuePolicy(holder as Did, { plan: 'ДМС', covers: (o.covers ?? 'therapy').split(','), excludes: o.excludes ? o.excludes.split(',') : [], annual_limit: { amount: Number(o.limit ?? 5_000_000), currency: o.currency ?? 'RUB' }, copay_pct: Number(o.copay ?? 10) });
-    console.log(`полис выдан: ${h.document.id}; человек заберёт его сам`);
+    const h = hi.issuePolicy(holder as Did, { plan: 'Health insurance', covers: (o.covers ?? 'therapy').split(','), excludes: o.excludes ? o.excludes.split(',') : [], annual_limit: { amount: Number(o.limit ?? 5_000_000), currency: o.currency ?? 'RUB' }, copay_pct: Number(o.copay ?? 10) });
+    console.log(`policy issued: ${h.document.id}; the person will collect it themselves`);
     process.exit(0);
   }
-  if (cmd !== 'serve' || !o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('команды: serve --chain <did>=<url> --chain-id <имя> --accreditor <did>=<url> --clinic <did> | policy <did>'); process.exit(2); }
+  if (cmd !== 'serve' || !o.chain?.includes('=') || !o['chain-id'] || !o.accreditor?.length) { console.error('commands: serve --chain <did>=<url> --chain-id <name> --accreditor <did>=<url> --clinic <did> | policy <did>'); process.exit(2); }
   const feed = new TrustFeed(node.keys, Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>, { verifiers: true });
   await feed.start();
   const hi = new HealthInsurer(node, { view: feed.view, clinics: (o.clinic ?? []) as Did[], chains: [o.chain.slice(0, o.chain.indexOf('=')) as Did], log: s => console.log(`${new Date().toISOString()}  ${s}`) });
   await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
   const s = startServer(node, Number(o.port ?? 7910), o.host ?? '127.0.0.1', { behavior: hi.behavior(), extra: hi.handlers() });
-  console.log(`страховая ${node.did} принимает запросы гарантий на http://${s.hostname}:${s.port}`);
+  console.log(`insurer ${node.did} is accepting guarantee requests on http://${s.hostname}:${s.port}`);
 }

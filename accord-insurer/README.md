@@ -1,46 +1,46 @@
-# accord-insurer — фреймворк страховщика Accord
+# accord-insurer — the Accord insurer framework
 
-Страховщик за взнос берёт на себя риск стороны сделки. Его обязательство **обеспечено
-депозитом**: как только оплата заблокирована, он вносит в закрытое эскроу всё покрытие.
-Возмещение сеть выплачивает из этого депозита по факту независимой стороны — например, по
-решению арбитра. Поэтому проверять платёжеспособность страховщика и аккредитовать его не нужно.
-Страховщик — организация, построен на фреймворке узла (`accord-node`).
+For a premium, an insurer takes on the risk of a party to a deal. Its obligation is **secured by a
+deposit**: as soon as the payment is locked, it deposits the full coverage into the shielded escrow.
+The network pays the indemnity out of this deposit on a fact of an independent party — for example, on
+an arbiter's ruling. So there is no need to check the insurer's solvency or to accredit it.
+An insurer is an organization, built on the node framework (`accord-node`).
 
-Спецификация: `accord-protocol/spec/06-arbitration.md` (страховщик), `05` (выплаты из залога роли).
-Решение: `accord-project/decisions/0008-insurer-collateralized.md`.
+Specification: `accord-protocol/spec/06-arbitration.md` (insurer), `05` (payouts from a role's deposit).
+Decision: `accord-project/decisions/0008-insurer-collateralized.md`.
 
-## Как работает
-1. **Котировка** `{ coverage, insured }` → взнос по тарифу (процент от покрытия, от min до max),
-   не больше `max_coverage`. Покрытие и взнос запечатаны для покупателя, застрахованного
-   (в торговле — магазина) и самого страховщика; открыты ключ сделки и адрес для выплат.
-2. **Согласие** — только если:
-   - в соглашении наша котировка, а застрахованный — сторона сделки;
-   - взнос нам идёт из залога застрахованного, в нашей валюте;
-   - возмещение из нашего залога — только застрахованному;
-   - возмещение освобождается фактом независимой стороны (решением арбитра) из нашего списка
-     доверенных арбитров (`arbiters` в `insurer.json`, `--arbiter`, или живой список в `startServer(…, { arbiters })`);
-     сумму возмещения (`amount_from`) тоже назначает только он;
-   - взнос не отменяется и выплачивается всегда, когда выплачивается возмещение;
-   - в плане есть плата арбитру из залогов сторон (не из нашего);
-   - оплата — закрытым эскроу (`chain-escrow`): там наш залог привязан к строке возмещения;
-   - ключ сделки и адрес для выплат страховщика — из нашей котировки.
-3. **Депозит покрытия** — по событиям сделки (без опроса), как только застрахованный внёс взнос
-   не меньше котировки и кто-то из сторон (не страховщик) внёс залог под плату арбитру: страховщик
-   вносит покрытие в строку возмещения из своего закрытого кошелька. Взнос меньше котировки — покрытия не будет.
-4. **Без страхового случая** депозит возвращается, взнос остаётся страховщику. Обе строки
-   страховщик забирает сам.
+## How it works
+1. **Quote** `{ coverage, insured }` → a premium under the tariff (a percentage of the coverage, from min to max),
+   for no more than `max_coverage`. The coverage and the premium are sealed for the buyer, the insured
+   (in commerce, the shop) and the insurer itself; the deal key and the payout address are open.
+2. **Acceptance** — only if:
+   - the agreement contains our quote, and the insured is a party to the deal;
+   - the premium comes to us from the insured's deposit, in our currency;
+   - the indemnity from our deposit goes only to the insured;
+   - the indemnity is released by a fact of an independent party (an arbiter's ruling) from our list of
+     trusted arbiters (`arbiters` in `insurer.json`, `--arbiter`, or a live list in `startServer(…, { arbiters })`);
+     the indemnity amount (`amount_from`) is also set only by that arbiter;
+   - the premium has no cancel and is paid out whenever the indemnity is paid out;
+   - the plan has an arbiter's fee from the parties' deposits (not from ours);
+   - the payment is shielded escrow (`chain-escrow`): there our deposit is tied to the indemnity line;
+   - the insurer's deal key and payout address are from our quote.
+3. **Coverage deposit** — on deal events (without polling), as soon as the insured has deposited a premium
+   of at least the quoted one and one of the parties (not the insurer) has made a deposit for the arbiter's fee: the insurer
+   deposits the coverage into the indemnity line from its shielded wallet. If the premium is less than the quoted one, there will be no coverage.
+4. **Without an insured event** the deposit is returned and the premium stays with the insurer. The insurer claims
+   both lines itself.
 
-## Запуск
+## Running
 ```bash
-bun run cli init --public-url http://127.0.0.1:7900 --name "Страховщик" --percent 1 --min 1000 --max 100000 --max-coverage 1000000 --currency RUB --arbiter <did арбитра>
+bun run cli init --public-url http://127.0.0.1:7900 --name "Insurer" --percent 1 --min 1000 --max 100000 --max-coverage 1000000 --currency RUB --arbiter <arbiter did>
 (cd ../accord-node && bun run cli chain --data ../accord-insurer/data --url http://127.0.0.1:7600 --id accord-local)
 bun run cli serve --port 7900
 bun run cli deals
 ```
-Пример в торговле — страховка груза магазина: `accord-node/examples/shop` (`--insurer <did>=<url>`).
-Пример в медицине — ДМС: [examples/health](examples/health/health-insurer.ts), полис — документ у владельца, страховая
-вносит свою долю приёма залогом в сделку. Сценарии — `accord-e2e`.
+An example in commerce is insurance of a shop's cargo: `accord-node/examples/shop` (`--insurer <did>=<url>`).
+An example in healthcare is voluntary health insurance: [examples/health](examples/health/health-insurer.ts); the policy is a holder document, and the insurer
+places its share of the visit as a deposit in the deal. The scenarios are in `accord-e2e`.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
+systems; the license includes a patent grant from the contributors.
