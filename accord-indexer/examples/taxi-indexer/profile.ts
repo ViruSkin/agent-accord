@@ -1,7 +1,7 @@
 // Profile taxi/v0 (accord-protocol/spec/domains/taxi): payment plan, driver shift, car passport, cells, fees.
 // The same for all sides of the sphere: copies in accord-node/examples/taxi, accord-agent/examples/taxi, accord-indexer/examples/taxi-indexer. ADR 0012
-import { canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote, parseTime,
-  type Did, type KeyPair, type TrustView, type Credential, type Disclosure, type Json, type Offer, type Quote, type ArbiterFeeCap } from 'accord-core';
+import { canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, parseTime,
+  type Did, type KeyPair, type TrustView, type Credential, type Disclosure, type Json, type ArbiterFeeCap } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'taxi/v0';
@@ -120,31 +120,4 @@ export interface CarQuoteTerms {
 
 /** Default cap on the arbiter's fee: at most 300 ₽ — each side can check it without knowing the price. */
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 2_000, max: 30_000 };
-export const arbiterSeed = (request: string, carQuote: string) => `${request}|${carQuote}`;
-
-/** Filtering and the lot are the same on both sides: common arbiters → fee within each side's cap → draw by lot. */
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, pick: pickArbiter(eligible, input.seed) };
-}
-
-/** The car checks the arbiter in the offer: quotes from all common arbiters are attached, and the chosen one is the one drawn by lot. */
-export function checkRideArbiter(offer: Offer, carQuote: Quote, me: { arbiters: Did[]; require?: boolean }): number | null {
-  const t = offer.terms as Record<string, Json>, ct = carQuote.terms as unknown as CarQuoteTerms;
-  const fees = new Map<Did, number>();
-  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-    const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
-    fees.set(q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount);
-  }
-  const lists = [ct.arbiters, (t.arbiter_pool ?? []) as Did[]];
-  const { pool, pick } = drawArbiter({ lists, caps: [ct.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(ct.request, carQuote.id) });
-  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
-  const arb = offer.roles.arbiter ?? null;
-  if (arb !== pick) throw new Error(pick ? 'the arbiter must be drawn by lot from the common ones' : 'there is no suitable common arbiter — the trip goes without an arbiter');
-  if (!arb) { if (me.require || ct.require_arbiter) throw new Error('we do not drive without an arbiter'); return null; }
-  if (!me.arbiters.includes(arb)) throw new Error('the arbiter is not on our list');
-  return fees.get(arb)!;
-}
 export interface TaxiPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
