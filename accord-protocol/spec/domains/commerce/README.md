@@ -131,6 +131,8 @@ The rule from section 04: each party gets its own part. Status: implemented in t
 ## Payment in commerce/v1 — shielded escrow of the Accord Network
 - **In the quote** each party (shop, carrier, arbiter, insurer) gives a one-time deal key
   `deal_key` and a shielded payout address `pay_to`.
+- **Kinds of tax** (ADR 0135): a shop MAY put the terms of tax into the sealed goods of its quote (`tax: { parts, salt }`, the shares are the prices by kinds and add up to `goods_max_total`) and their hash into the open part (`tax`). Then the seller's payout
+  has this hash in the plan; the buyer MUST check that the terms fit it and MUST put them into the opening of the shop's line.
 - **In the agreement** `terms.payment = { mode: "chain-escrow", chain, chain_url, currency, plan, keys, pay_to }`.
   The plan has no amounts, the payout numbers are the same for everyone:
 

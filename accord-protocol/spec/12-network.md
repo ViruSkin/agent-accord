@@ -77,7 +77,7 @@ code — is part of executing the block.
 | `shield.escrow.open`, `shield.escrow.deposit`, `shield.escrow.fact`, `shield.escrow.claim` | role keys | shielded escrow |
 | `shield.escrow.move` | a role key in the destination deal | line move (§Line move) |
 | `shield.escrow.spend` | a role key in the destination deal | spending by power of attorney (§Spending by power of attorney) |
-| `tax.rate` `{ currency, bp, treasury }` | the tax authority of the currency's jurisdiction | the rate of tax in a deal (§Tax in deal) |
+| `tax.rate` `{ currency, rates, treasury }` | the tax authority of the currency's jurisdiction | the rates of tax in a deal (§Tax in deal) |
 | `vote.open` `{ ballot, title, options, close_at }` | anyone (the organizer) | open a ballot (§Secret ballot) |
 | `vote.cast` `{ ballot, choice, proof, inputs }` | a one-time key | a secret vote (§Secret ballot) |
 | `shield.move.out` | a one-time key (into a deal — a role key of the destination) | hidden move, back to oneself after the deadline (§Hidden move) |
@@ -342,6 +342,7 @@ is added to `s[j mod 3]`, the permutation is applied after every third and after
 | TAXARG | 27 | the point where the sealing is checked |
 | TAXSEAL | 28 | the secret of a sealing |
 | TAXNOTE | 29 | the randomness of a tax note (1) and the mask of its amount (2) |
+| TAXTERMS | 30 | the terms of tax of a payout |
 
 Bytes to field: `fieldOf(b)` = SHA-256(b) as a big-endian integer modulo Fr. The currency `asset` is the bytes of the
 ISO 4217 code as a big-endian integer. The deal `escrow` is `fieldOf(UTF-8 id)`. A field element in
@@ -609,16 +610,19 @@ the address. It belongs to ordinary wallets; joint purses go by their own rules.
 
 ## Tax in deal (ADR 0099)
 Tax is withheld at the moment of payout, not from a report.
-- **Rate.** `tax.rate { currency, bp, treasury: { did, owner, key } }` — from an authority of a jurisdiction with `tax: true`
-  (section 11 §Auditors) whose jurisdiction includes the currency; `bp` — 0…10000 basis points; `treasury` — the
-  treasury's shielded address and its key for sealings. A new rate for a currency replaces the previous one; the table has at most 8 currencies. The
+- **Rate.** `tax.rate { currency, rates: [{ kind, bp }], treasury: { did, owner, key } }` — from an authority of a jurisdiction with `tax: true`
+  (section 11 §Auditors) whose jurisdiction includes the currency; `rates` — 1 to 8 different kinds (ADR 0135), the first one is the ordinary; `kind` — `[a-z][a-z0-9_.-]{0,30}`,
+  `bp` — 0…10000 basis points; `treasury` — the
+  treasury's shielded address and its key for sealings. A new list for a currency replaces the previous one; the table has at most 8 currencies. The
   table is in the state root (`["tax"]`) and available by the `/tax` request.
-- **A taxable payout** is `payouts[i].tax: true` in the plan. The recipient MUST claim its line with the `claimtax` circuit:
-  added to the public inputs of `claim` are `tax_cm` — the hash of the current rate table (Poseidon2, tag 15, over the rows
-  `(currency, bp, treasury owner, key_cm)`, empty ones are zeros), `cm_tax` — the tax note, `tax_ct` and `tax_seen` (below). The circuit takes the rate for the
-  line's currency (zero if there is none), tax = ⌊payout × bp / 10000⌋: the recipient gets the payout less the tax, the
-  treasury gets the tax as a separate note; a refund (mode 1) is not taxed. The transaction carries two encrypted notes and `sealed` — the third note sealed for the treasury,
-  and the audit copy includes the tax too.
+- **Terms of tax** `{ parts: [{ kind, share }], salt }`: what a payout is for — 1 to 4 parts, `share` — an integer > 0 (for example, the price of the part), the sum up to 2⁵³ − 1.
+  Their hash is `H([kind₁, share₁, …, kind₄, share₄, salt], TAXTERMS)`: a kind is the bytes of its name as a big-endian integer, empty places are zeros.
+- **A taxable payout** has this hash in `payouts[i].tax`. The opening of its line carries the terms (`tax`). A recipient MUST NOT take an opening without the terms of the plan for a payment: the payout could not be claimed.
+- **The claim.** The recipient MUST claim the line with the `claimtax` circuit: added to the public inputs of `claim` are `tax_cm` — the hash of the current rate table (Poseidon2, tag 15, over 8 rows
+  `(currency, treasury owner, key_cm, (kind, bp) × 8)`, empty places are zeros), `tax_terms` — the hash from the plan, `cm_tax` — the tax note, `tax_ct` and `tax_seen` (below). The payout is cut into the parts by the borders `⌊payout × (share₁ + … + shareᵢ) / Σ share⌋`,
+  so that together they are exactly the payout; the tax is the sum of `⌊part × bp / 10000⌋` at the rate of the part's kind. A kind that is not in the row is taxed at the first rate; a currency that is not in the table is not taxed.
+  The recipient gets the payout less the tax, the treasury the tax as a separate note. A refund (mode 1) is not taxed and does not need the terms. The transaction carries two encrypted notes and `sealed` — the third note sealed for the treasury;
+  the audit copy includes the tax and the terms.
 - **The treasury's key** (ADR 0134): base64url of an ML-KEM-1024 encapsulation key (1568 bytes, FIPS 203) ‖ a point `P` of Grumpkin (x, y — 32 bytes each, big-endian). The network MUST refuse a key with a coefficient
   not below q = 3329, a point off the curve or zero. `key_cm = H([k₀…k₂₄₃, P.x, P.y], TAXKEY)`, where `k` are the coefficients of t₀…t₃ and then of M₀₀, M₀₁, …, M₃₃ (`M_ij` = Â[j][i] after the inverse transform), 12 bits each, 21 in an element, the first one the lowest.
 - **The sealing** is the encryption K-PKE of FIPS 203 without `Compress`, modulo (x²⁵⁶ + 1, q): `u_i = Σ_j M_ij·r_j + e_i`, `v = Σ_j t_j·r_j + e₄ + 1665·m`, the coefficients of `r` and `e` are −2…2, `m` — 256 random bits; and
@@ -628,9 +632,10 @@ Tax is withheld at the moment of payout, not from a report.
 - A currency without a rate is sealed for the first row of the table, with a zero. While the table is empty the key is arbitrary.
 - The network MUST compute `tax_ct` from `sealed` itself and refuse bytes that are not a sealing (length, a coefficient not below q, a point off the curve). In the event `pool` the tax note has no encrypted part and carries `seen: { v: tax_seen, line, tax: sealed }`.
 - **The treasury's wallet** MUST try every such note, and after being away — all it has missed; the note is its own if the commitment matches for one of its currencies.
-- The network MUST reject a claim of a taxable line with a different `tax_cm` (not the current table) and a claim of a
+- The network MUST reject a claim of a taxable line with a different `tax_cm` (not the current table), with `tax_terms` other than in the plan, and a claim of a
   non-taxable one with tax fields. If the rate changed before the claim, the recipient fetches the table again (by a
   one-time request, not by polling).
+- The network does not check that a kind fits what is sold: that is a matter for the tax authority and a warrant.
 - Who declares a payout taxable is decided by the sphere profile and the law of the jurisdiction; the network only guarantees
   that what was declared is withheld. The tax authority sees turnover not declared taxable in the turnover report
   (section 11) and by warrant.
@@ -843,7 +848,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["doc_revoked", tag, who]` | the time a document was revoked (by the network's clock) |
 | `["pool"]` | `{ size, frontier, root, supply }` — the note tree |
 | `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed }` |
-| `["tax"]` | the rates of tax in a deal `[{ currency, bp, owner, key_cm, key, treasury, by, at }]`; while there are no rates there is no leaf |
+| `["tax"]` | the rates of tax in a deal `[{ currency, rates, owner, key_cm, key, treasury, by, at }]`; while there are no rates there is no leaf |
 | `["pool_root", root]` | `true` — a root the note tree has had |
 | `["nullifier", nullifier]` | `true` |
 | `["ticket_tree", participant]` | `{ size, root }` — the review ticket tree (§Review tickets) |
