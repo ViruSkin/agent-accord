@@ -47,3 +47,12 @@ export async function dismiss(company: Enterprise, director: Agent, purse: strin
   }
   return director.purses.remove(purse, who);
 }
+
+export interface Department { name: string; /** Enterprise people who set the budget and see everything; the first of them sends it. */ managers: PurseMember[]; /** Decides within the department: any sum the budget has. */ head: PurseMember; buyers?: Buyer[]; amount: PurseMoney; period?: 'month' | number }
+/** A department with a budget of its own out of the enterprise's purse (ADR 0129): it cannot spend more than that, what is left goes back. Propose it as the first manager. */
+export function departmentCharter(manager: Agent, purse: string, d: Department): PurseCharter {
+  const of = d.managers.map(m => m.did), rest = 'managers';
+  return { name: d.name, members: [...d.managers, d.head, ...(d.buyers ?? []).map(b => b.member)], share: 'none', change: { of, votes: of.length },
+    budget: manager.purses.budgetFrom(purse, d.amount, { rule: rest, period: d.period ?? 'month' }),
+    rules: [...(d.buyers ?? []).map(aloneRule), { name: 'head of the department', of: [d.head.did], votes: 1 }, { name: rest, of, votes: 1 }] };
+}
