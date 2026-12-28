@@ -84,12 +84,23 @@ describe('the common house', () => {
     await firm.node.party!.wallet.waitUntil(() => firm.node.party!.wallet.balance(CUR) >= before + 100_000);
   });
 
-  test('a flat is sold: the new owner has the vote and the share, the former one has none', async () => {
+  test('a flat is sold: the new owner has the vote and the share; the money moves to a purse the former one cannot see', async () => {
+    expect((await bob.purses.put(id, m(100_000), 'the elevator')).error ?? '').toBe('');
+    await purseIs(ann, 100_000);
+    const before = id;
     flatSold(ann.purses, id, cat.did, person(dan, 'Dan'));
     await answer(dan, 'invites you');
     await answer(bob, 'proposes');
-    await dan.purses.until(() => dan.purses.ids().includes(id));
-    await cat.purses.until(() => !cat.purses.ids().includes(id));
+    id = await dan.purses.until(() => dan.purses.ids()[0]) as string;
+    expect(id).not.toBe(before);
+    await cat.purses.until(() => !cat.purses.ids().length);
+    for (const a of [ann, bob]) await a.purses.until(() => a.purses.ids().includes(id) && a.purses.ids().length === 1);
+    await Promise.all([ann, bob, dan].map(a => purseIs(a, 100_000)));
+    expect(cat.party!.purseWallet(before).balances()).toEqual({});
+    // the contractor gives the second stage back: the refund comes to the former purse and goes on to the new one
+    expect((await firm.node.fact(order, 'stop', { reason: 'no material' })).ok).toBe(true);
+    await Promise.all([ann, bob, dan].map(a => purseIs(a, 300_000)));
+    await expect(pay(firm)).rejects.toThrow(/no rule/);                       // the right to pay for the roof was used: it has not come back
     const c = dan.purses.charter(id);
     expect(c.members.map(x => x.name).sort()).toEqual(['Ann', 'Bob', 'Dan']);
     expect((c.change as { weights: Record<string, number> }).weights[dan.did]).toBe(25);

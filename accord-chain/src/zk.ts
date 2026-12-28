@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // the BN254 field modulus (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -103,6 +103,10 @@ export const purseOwner = (owner: bigint, purse: string) => hash([owner, escrowF
 export const limitCommitment = (max: bigint, asset: bigint, salt: bigint) => hash([max, asset, salt], TAG.LIMIT);
 /** Instead of a limit: the purse merges its own notes, nothing leaves it. */
 export const PURSE_MERGE = 1n;
+/** Instead of a limit: the money moves whole to the purse that replaces this one, to the owner the network names (ADR 0131). */
+export const PURSE_MOVE = 2n;
+/** The randomness of a merged or moved note is fixed by what was spent: any member can recompute the note. */
+export const purseRho = (sk: bigint, nf: [string, string]) => hash([sk, unhex(nf[0]), unhex(nf[1])], TAG.RHO);
 /** A hidden amount in a fact (for example, the actual amount after picking an order, or the share in an arbiter's ruling). */
 export const amountCommitment = (value: bigint, blind: bigint) => hash([value, blind], TAG.AMOUNT);
 /** A deal as a field element. */
@@ -186,7 +190,7 @@ export const transferPublic = (p: PublicInputs, binding: string): string[] => [p
 export const lockPublic = (p: LockInputs, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond, binding];
 /** The purse's variants: the purse and the limit of the rule are public inputs. */
 export const purseLockPublic = (p: LockInputs, purse: string, limit: string, binding: string): string[] => [...lockPublic(p, binding).slice(0, -1), hex(escrowField(purse)), limit, binding];
-export const pursePayPublic = (p: PublicInputs, purse: string, limit: string, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(escrowField(purse)), limit, binding];
+export const pursePayPublic = (p: PublicInputs, purse: string, limit: string, to: string, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(escrowField(purse)), limit, to, binding];
 export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
 export const personPublic = (p: PersonInputs): string[] => [p.root, hex(BigInt(p.scope)), p.nf, p.msg];
 export const groupSumPublic = (p: GroupSumInputs): string[] => {

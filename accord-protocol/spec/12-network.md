@@ -88,7 +88,7 @@ code — is part of executing the block.
 | `fact.post` `{ topic, values }` | anyone | a common fact (§Common facts) |
 | `purse.open` `{ members, rules, change }` | a member's key | open a joint purse (§Joint purse) |
 | `purse.change` `{ purse, members, rules, change, votes }` | a one-time key | new members or rules by the votes of the present ones (§Joint purse) |
-| `purse.motion` `{ purse, terms, note, close_at, vote }` | a one-time key | a proposal to the assembly of a purse (§Assembly, ADR 0130) |
+| `purse.motion` `{ purse, terms, move?, note, close_at, vote }` | a one-time key | a proposal to the assembly of a purse (§Assembly, ADR 0130) |
 | `purse.vote` `{ motion, yes, vote }` | a one-time key | a member's vote on it |
 
 An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (three capital letters).
@@ -527,10 +527,14 @@ Money of several participants that is spent only by votes. The network counts th
   notes; whoever knows `sk` sees the notes but MUST NOT be able to spend them without votes.
 - **The hidden limit** is `H(max, asset, salt; LIMIT)`. It binds the currency too.
 - **Spending.** `shield.escrow.open`, `shield.escrow.deposit` (the circuit `purselock`) and `shield.transfer` (the circuit `pursepay`: up to two
-  notes in, one note out, the change is the purse's again) carry `purse: { id, rule, limit, votes }`. The purse and `limit` are public
-  inputs: `0` — the rule has no limit; `1` — the purse's own notes are merged and nothing leaves it; otherwise the proof shows that the
+  notes in, one note out, the change is the purse's again) carry `purse: { id, rule, limit, votes, to? }`. The purse and `limit` are public
+  inputs: `0` — the rule has no limit; `1` — the purse's own notes are merged and nothing leaves it; `2` — they move to the
+  purse that replaces this one (§Assembly); otherwise the proof shows that the
   amount is not above the hidden limit. The network MUST refuse a `limit` other than the one of the rule, an operation above the pace of
   the rule, and an operation without enough votes. A merge (`rule: "merge"`) needs one vote of any member and does not count as spending.
+  `pursepay` has one more public input, `to`: the owner for a move, `0` otherwise.
+- **A merge and a move** put the whole of the notes spent into one note with `rho = H(sk, nf[0], nf[1]; RHO)` (tag 18). A member's wallet MUST compute this note
+  from the notes spent and not depend on the encrypted part.
 - **A vote** is `{ by, sig }` — a signature of a voting key over `"accord/purse-vote/v1\n"` ‖ JCS({ chain, purse, n, act }); `n` is how many
   times the terms have changed, so votes given under former terms do not count. `act` is one of:
   - `{ act: "lock", escrow, terms, line_cm, line_index }` — on opening; `terms` is the hash of `{ plan, keys }`; for a deposit
@@ -542,15 +546,15 @@ Money of several participants that is spent only by votes. The network counts th
 - **In a deal** the payer of the lines is the purse, so everything that comes back is the purse's; any member claims it.
   A line of a purse is not moved to another deal (§Line move, §Hidden move, §Spending by power of attorney apply to the recipient's side
   only: an allowance paid from a purse works, and its remainder returns to the purse).
-- **Change.** `purse.change` replaces members, rules and `change`, and increases `n`; `paid` and `spent` stay. `used` stays for the rules that
-  are byte for byte the same (JCS) and is cleared for the others: a right for once does not come back with a change elsewhere. The money stays where it is.
+- **Change.** `purse.change` replaces members, rules and `change`, and increases `n`; `paid` and `spent` stay. `used` stays for the rules with
+  the same `limit` hash, and among those without a limit for the ones that are byte for byte the same (JCS); it is cleared for the others: a right for once does not come back with a change elsewhere. The money stays where it is.
 - **Event** `purse` `{ purse, change: opened | changed | spent, by, rule, escrow, cms }`. `spent` in the state counts operations that took
   money out: a member who knows of fewer sees that something has not been told.
 
 ## Assembly (ADR 0130)
 All members of a purse decide by weight. `change: { weights, bp }`: `weights` — a non-negative integer up to 10^9 for every member in the order of
 `members`, at least one above zero; `bp` — 0…9999. Such a purse is changed only by a motion: `purse.change` MUST be refused.
-- **`purse.motion`** `{ purse, terms, note, close_at, vote }`: `terms` — complete new `{ members, rules, change }`, or `null` for a decision in words; `note` — the hash of the text;
+- **`purse.motion`** `{ purse, terms, move?, note, close_at, vote }`: `terms` — complete new `{ members, rules, change }`, or `null` for a decision in words; `note` — the hash of the text;
   `close_at` — after the current time; `vote` — of any member, counted as a "yes". The id of the motion is the id of the transaction. At most 32 open motions of one purse.
 - **`purse.vote`** `{ motion, yes, vote }`: once per member; it cannot be taken back.
 - **The outcome** is decided in the block of the vote: adopted — "yes" is more than `bp` / 10000 of all the weight (not of those who voted); rejected — it can no longer be reached.
@@ -558,6 +562,11 @@ All members of a purse decide by weight. `change: { weights, bp }`: `weights` �
 - **Adopted terms are in force at once**, by the rules of §Joint purse "Change". Every other open motion of the purse becomes `void`: it was proposed and voted for under other terms.
 - State `motions[id]` `{ purse, n, terms, note, by, opened_at, close_at, voted, yes, no, state: open | adopted | rejected | void }`; event `motion` `{ motion, purse, state, yes, no }`
   on every vote and at the end. Votes and weights are visible as those of one-time keys.
+- **Replacement (ADR 0131).** Instead of terms (`terms: null`) a motion may carry `move: { purse, base }`: a purse already opened, with unchanged terms, nothing spent and at least one of the
+  same voting keys; `base = H(sk)` of its members' secret. The act of the vote then has `move` too. On adoption the network checks the purse again (otherwise the motion is `void`), and in
+  the same block the former purse gets `moved: { purse, to }` with `to = H(base, purse; PURSE)`; its `members` are only those who are in the new one, it has no rules, `n` increases, and `used` passes
+  to the same rules of the new purse. After that the network MUST refuse every spending from it, change and motion except `rule: "move"`, `limit: 2`, `to` equal to `moved.to`, with one
+  vote for `{ act: "move", cm }`. A move does not count as spending. Refunds of earlier deals still come to the former purse and move on the same way.
 
 ## Tax in deal (ADR 0099)
 Tax is withheld at the moment of payout, not from a report.
@@ -799,7 +808,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["group", id]` | a threshold group: organizer, `min`, `max`, `decide_at`, admitted deals, outcome (§Groups, ADR 0088) |
 | `["posted", did, topic]` | a common fact: `{ values, at }` (§Common facts, ADR 0112) |
 | `["motion", id]` | a motion of an assembly (§Assembly, ADR 0130) |
-| `["purse", id]` | a joint purse: `{ members, rules, change, n, used, paid, spent }` (§Joint purse, ADR 0127) |
+| `["purse", id]` | a joint purse: `{ members, rules, change, n, used, paid, spent, moved? }` (§Joint purse, ADR 0127) |
 
 The exact set of fields in each value is as in the descriptions of the transactions above; an implementation that adds something
 new to the state MUST create a leaf for it (otherwise the root will not reflect the change). An implementation SHOULD

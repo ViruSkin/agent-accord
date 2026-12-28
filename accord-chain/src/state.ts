@@ -10,9 +10,9 @@ import {
 } from 'accord-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
-import { appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs, PURSE_MERGE } from './zk.ts';
+import { appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
-import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_VOTES, MAX_OPEN_MOTIONS, type PurseMotion, type PurseTerms, type PurseRule, type PurseState } from './purse.ts';
+import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_VOTES, MAX_OPEN_MOTIONS, type PurseMotion, type PurseMove, type PurseTerms, type PurseRule, type PurseState } from './purse.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
 import { trackState, checkpoint } from './merkle.ts';
 
@@ -1499,28 +1499,58 @@ export class Machine {
     const b = tx.body as Record<string, unknown>, id = b.purse as string, p = typeof id === 'string' ? this.s.purses?.[id] : undefined;
     if (!p) fail('not_found', 'no such purse');
     if ('weights' in p!.change) fail('forbidden', 'the members of this purse decide by a motion');
+    if (p!.moved) fail('conflict', 'the purse has been replaced');
     const terms = this.purseTerms(b), by = this.countVotes(id, p!, purseAct.change(terms), b.votes, p!.change as { of: Did[]; min: number });
     this.setTerms(id, p!, terms, by);
   }
+  /**
+   * How often the new rules have already been used: a rule with the same hidden limit is the same right, whoever may use it now; without a
+   * limit — the one that stays as it was. So a right for once does not come back with a change elsewhere.
+   */
+  private usedBy(p: PurseState, rules: PurseRule[]): Record<string, number[]> {
+    const used: Record<string, number[]> = {}, key = (r: PurseRule) => r.limit ?? canonicalString(r as unknown as Json), before = new Map<string, number[]>();
+    p.rules.forEach((r, i) => { const u = p.used[String(i)]; if (u) before.set(key(r), [...(before.get(key(r)) ?? []), ...u].sort((a, b) => a - b)); });
+    rules.forEach((r, i) => { const u = before.get(key(r)); if (u) used[String(i)] = [...u]; });
+    return used;
+  }
   private setTerms(id: string, p: PurseState, terms: PurseTerms, by: Did[]) {
     const was = p.members;
-    // a rule that stays as it was remembers its uses: a change elsewhere does not make a right for once usable again
-    const used: Record<string, number[]> = {}, before = new Map(p.rules.map((r, i) => [canonicalString(r as unknown as Json), i]));
-    terms.rules.forEach((r, i) => { const k = before.get(canonicalString(r as unknown as Json)), u = k === undefined ? undefined : p.used[String(k)]; if (u) used[String(i)] = u; });
+    const used = this.usedBy(p, terms.rules);
     // votes given before the change are for the former rules: they no longer count
     this.s.purses![id] = { ...terms, n: p.n + 1, used, paid: p.paid, spent: p.spent };
+    this.termsChanged(id, was, terms.members, by);
+  }
+  private termsChanged(id: string, was: Did[], now: Did[], by: Did[]) {
     for (const [mid, m] of Object.entries(this.s.motions ?? {})) if (m.purse === id && m.state === 'open') { m.state = 'void'; this.tellMotion(mid, m); }
-    this.emit({ kind: 'purse', purse: id, change: 'changed', by, rule: null, escrow: null, cms: [], to: [...new Set([...was, ...terms.members])], all: true });
+    this.emit({ kind: 'purse', purse: id, change: 'changed', by, rule: null, escrow: null, cms: [], to: [...new Set([...was, ...now])], all: true });
+  }
+  /** The purse that replaces this one: opened already, nobody has changed its terms, some of the members are the same. */
+  private heir(id: string, move: PurseMove): PurseState | null {
+    const q = this.s.purses?.[move.purse], p = this.s.purses![id]!;
+    return q && move.purse !== id && q.n === 0 && !q.moved && !q.spent && q.members.some(d => p.members.includes(d)) ? q : null;
+  }
+  /** The money of the purse goes to the heir and nowhere else; those who are not in the heir have no vote here any more. */
+  private replace(id: string, move: PurseMove): boolean {
+    const p = this.s.purses![id]!, q = this.heir(id, move);
+    if (!q) return false;
+    const members = p.members.filter(d => q.members.includes(d));
+    q.used = this.usedBy(p, q.rules);
+    this.s.purses![id] = { members, rules: [], change: { of: members, min: 1 }, n: p.n + 1, used: {}, paid: p.paid, spent: p.spent, moved: { purse: move.purse, to: hex(purseOwner(unhex(move.base), move.purse)) } };
+    this.termsChanged(id, p.members, members, []);
+    return true;
   }
   // ---------- the members' assembly (spec 12 §Assembly, ADR 0130) ----------
   private tellMotion(id: string, m: PurseMotion) { this.emit({ kind: 'motion', motion: id, purse: m.purse, state: m.state, yes: m.yes, no: m.no, to: this.s.purses![m.purse]!.members, all: true }); }
   private openMotion(tx: Tx, id: HashId) {
     const b = tx.body as Record<string, unknown>, purse = b.purse as string, p = typeof purse === 'string' ? this.s.purses?.[purse] : undefined;
     if (!p) fail('not_found', 'no such purse');
+    if (p!.moved) fail('conflict', 'the purse has been replaced');
     if (!('weights' in p!.change)) fail('bad_request', 'this purse has no assembly');
     if (typeof b.note !== 'string' || !HASH_ID_RE.test(b.note)) fail('bad_request', 'note: the hash of the text');
     if (!Number.isSafeInteger(b.close_at) || (b.close_at as number) <= this.time) fail('bad_request', 'close_at: after now');
-    const terms = b.terms === null ? null : this.purseTerms((b.terms ?? {}) as Record<string, unknown>), act = { terms, note: b.note as string, close_at: b.close_at as number };
+    const move = b.move as PurseMove | undefined;
+    if (move !== undefined && (b.terms !== null || typeof move?.purse !== 'string' || !isFieldHex(move.base) || Object.keys(move).length !== 2 || !this.heir(purse, move))) fail('bad_request', 'move: { purse, base } of an untouched purse with some of the same members, terms: null');
+    const terms = b.terms === null ? null : this.purseTerms((b.terms ?? {}) as Record<string, unknown>), act = { terms, ...(move ? { move } : {}), note: b.note as string, close_at: b.close_at as number };
     const [by] = this.countVotes(purse, p!, purseAct.motion(act), [b.vote], { of: p!.members, min: 1 });
     if (Object.values(this.s.motions ?? {}).filter(m => m.purse === purse && m.state === 'open').length >= MAX_OPEN_MOTIONS) fail('conflict', 'too many open motions');
     const m: PurseMotion = { purse, n: p!.n, ...act, by: by!, opened_at: this.time, voted: {}, yes: 0, no: 0, state: 'open' };
@@ -1543,15 +1573,22 @@ export class Machine {
     if (yes) m.yes += w; else m.no += w;
     if (m.yes * 10_000 > all * bp) m.state = 'adopted';
     else if ((all - m.no) * 10_000 <= all * bp) m.state = 'rejected';
+    if (m.state === 'adopted' && m.move && !this.replace(m.purse, m.move)) m.state = 'void';     // the heir is not what it was when proposed
     this.tellMotion(id, m);
     if (m.state === 'adopted' && m.terms) this.setTerms(m.purse, p, m.terms, []);
   }
 
   /** Money leaves a purse: the rule, its limit and pace, the votes for exactly these outputs. merge — the purse's own notes put together. */
   private votedPurse(raw: unknown, act: (merge: boolean) => Json, escrow: string | null, cms: string[]) {
-    const b = (raw ?? {}) as { id?: unknown; rule?: unknown; limit?: unknown; votes?: unknown };
+    const b = (raw ?? {}) as { id?: unknown; rule?: unknown; limit?: unknown; votes?: unknown; to?: unknown };
     const id = b.id as string, p = typeof id === 'string' ? this.s.purses?.[id] : undefined;
     if (!p) fail('not_found', 'no such purse');
+    if (p!.moved) {
+      if (b.rule !== 'move' || escrow !== null || b.limit !== hex(PURSE_MOVE) || b.to !== p!.moved.to) fail('forbidden', 'the purse has been replaced: its money only moves to the new one');
+      this.countVotes(id, p!, purseAct.move(cms[0]!), b.votes, { of: p!.members, min: 1 });
+      return;
+    }
+    if (b.to !== undefined) fail('bad_request', 'to: only for a purse that has been replaced');
     if (b.rule === 'merge' && escrow === null) {
       if (b.limit !== hex(PURSE_MERGE)) fail('bad_request', 'limit: a merge');
       this.countVotes(id, p!, act(true), b.votes, { of: p!.members, min: 1 });

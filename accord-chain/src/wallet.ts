@@ -4,7 +4,7 @@ import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-pe
 import { searchScope, searchPersonMessage } from './search-person.ts';
 import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
 import { MemberTree } from './members.ts';
-import { assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
+import { PURSE_MOVE, purseRho, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
@@ -62,6 +62,12 @@ export class Wallet {
   private notes = new Map<string, OwnNote>();
   private spent = new Set<string>();
   private client: ChainClient | null = null;
+  /** The wallet of the purse that replaces this one (ADR 0131). */
+  private heir: Wallet | null = null;
+  /** Every tag of the network in order: which notes one operation spent. Kept for purses only. */
+  private spentLog: string[] = [];
+  /** The hash of the common secret of a purse's members (spec 12 §Assembly). */
+  get base(): string { return hex(ownerOf(this.sk)); }
   private queue: Promise<void> = Promise.resolve();
   private waiters = new Set<() => void>();
   /** Anonymous limit: the participant's secret, their limit per minute, the list's leaves and the operation counter by minute. */
@@ -207,6 +213,45 @@ export class Wallet {
     // nullifiers come last: whoever waits for a spend will also see the new notes of the same block
     for (const nf of nullifiers) this.spent.add(nf);
     for (const n of this.notes.values()) n.spent = this.spent.has(n.nf);
+    if (this.purse) { const from = Math.max(0, this.spentLog.length - 1); this.spentLog.push(...nullifiers); this.recompute(from); }
+  }
+  /**
+   * Merging and moving take one member, and the encrypted part of the note is that member's word. The note itself is fixed by what was
+   * spent, so we do not depend on it: from the notes spent we compute the new one and look for it in the tree.
+   */
+  private recompute(from: number) {
+    const byNf = new Map([...this.notes.values()].map(n => [n.nf, n]));
+    let where: Map<bigint, number> | null = null;
+    for (let i = from; i + 1 < this.spentLog.length; i++) {
+      const nf: [string, string] = [this.spentLog[i]!, this.spentLog[i + 1]!], ins = nf.map(x => byNf.get(x)).filter(x => x !== undefined);
+      if (!ins.length || ins.some(x => x.currency !== ins[0]!.currency)) continue;
+      const value = ins.reduce((s, x) => s + x.value, 0), currency = ins[0]!.currency, rho = purseRho(this.sk, nf);
+      for (const w of this.heir ? [this, this.heir] : [this as Wallet]) {
+        const cm = noteCommitment(BigInt(value), assetField(currency), w.owner, rho);
+        if (w.notes.has(hex(cm))) continue;
+        where ??= new Map(this.leaves.map((x, k) => [x, k]));
+        const index = where.get(cm);
+        if (index === undefined) continue;
+        const n: OwnNote = { value, currency, rho, cm, index, nf: hex(nullifierOf(w.sk, cm)), spent: false };
+        n.spent = this.spent.has(n.nf); w.notes.set(hex(cm), n);
+        if (w === this) byNf.set(n.nf, n); else w.wake();
+      }
+    }
+  }
+  /** Our purse has been replaced by this one: from now on what leaves here is looked for there. */
+  async inherit(to: Wallet): Promise<void> { if (!this.purse || !to.purse || this.heir === to) return; await this.queue; await to.queue; this.heir = to; this.recompute(0); }
+  /** Move everything a replaced purse holds to the one that replaces it: up to two notes at a time, whole. The network refuses any other address. */
+  async moveAll(): Promise<void> {
+    const to = this.heir;
+    if (!to) throw new Error('the purse has not been replaced');
+    for (const currency of Object.keys(this.balances())) for (;;) {
+      await this.queue;
+      const ins = this.unspent(currency).slice(0, 2);
+      if (!ins.length) break;
+      const r = await this.withReserved(ins, async () => this.submit('shield.transfer', await this.build('shield.transfer', { inputs: ins, outs: [{ to: to.address, value: ins.reduce((s, n) => s + n.value, 0) }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n, move: true }), ins.map(n => n.nf)));
+      // another member has moved the same notes a moment earlier
+      if (!r.ok) { if (!/already spent/.test(r.error ?? '')) throw new Error(r.error ?? 'the network did not accept the move'); await this.until(() => ins.some(n => this.spent.has(n.nf))); }
+    }
   }
 
   /** Something the waiting ones may depend on has changed (a deal of the party): let them look again. */
@@ -275,7 +320,7 @@ export class Wallet {
   }
 
   /** A wallet operation: the body and the key to sign it with (for shielded spends, a one-time key if the passport is enrolled in the list). */
-  private async build(type: TxType, o: { inputs: OwnNote[]; outs: { to: ShieldedAddress; value: number; rho?: string }[]; currency: string; pubIn: number; pubOut: number; pubAsset: bigint; purse?: { rule: number; limit?: PurseLimit | null; votes: PurseVote[] } }, extra: Record<string, unknown> = {}): Promise<{ body: Record<string, unknown>; signer: KeyPair; anon: boolean }> {
+  private async build(type: TxType, o: { inputs: OwnNote[]; outs: { to: ShieldedAddress; value: number; rho?: string }[]; currency: string; pubIn: number; pubOut: number; pubAsset: bigint; /** to the purse that replaces this one */ move?: boolean; purse?: { rule: number; limit?: PurseLimit | null; votes: PurseVote[] } }, extra: Record<string, unknown> = {}): Promise<{ body: Record<string, unknown>; signer: KeyPair; anon: boolean }> {
     if (!this.client) throw new Error('the wallet is not connected');
     // shielded spends go without the sender's name if the passport is enrolled in the list (issuance and top-up are open by nature)
     const anon = this.anonymous && (type === 'shield.transfer' || type === 'shield.withdraw' || type === 'shield.redeem');
@@ -293,7 +338,8 @@ export class Wallet {
       const path = n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH);
       return { cm, nf: nullifierOf(this.sk, cm), path, index: n.value ? n.index : 0 };
     });
-    const outData = outs.map(x => { const rho = x.rho ? unhex(x.rho) : rand(); return { ...x, rho, cm: noteCommitment(BigInt(x.value), asset, unhex(x.to.owner), rho) }; });
+    const whole = this.purse && !o.purse;                                    // a merge or a move of a purse's own notes
+    const outData = outs.map((x, i) => { const rho = whole && i === 0 ? purseRho(this.sk, [hex(inData[0]!.nf), hex(inData[1]!.nf)]) : x.rho ? unhex(x.rho) : rand(); return { ...x, rho, cm: noteCommitment(BigInt(x.value), asset, unhex(x.to.owner), rho) }; });
     const pub: PublicInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm: [hex(outData[0]!.cm), hex(outData[1]!.cm)],
       pub_in: o.pubIn, pub_out: o.pubOut, asset: hex(o.pubAsset) };
     const witness = {
@@ -308,10 +354,10 @@ export class Wallet {
     if (this.purse) {
       if (type !== 'shield.transfer' || outs[1]!.to.owner !== hex(this.owner)) throw new Error('a joint purse only pays to an address or into a deal');
       const { in_value, in_rho, in_index, in_path, out_value, out_rho, root: r0, nf, cm, sk, asset: a0 } = witness;
-      const limit = o.purse ? purseLimitCm(o.purse.limit) : hex(PURSE_MERGE);
-      const votes = o.purse ? o.purse.votes : [this.purse.merge(purseAct.pay(pub.cm[0], true))];
-      const w = { sk, asset: a0, in_value, in_rho, in_index, in_path, out_value, out_owner: outs[0]!.to.owner, out_rho, limit_max: String(o.purse?.limit?.max ?? 0), limit_salt: o.purse?.limit?.salt ?? hex(0n), root: r0, nf, cm, purse: hex(escrowField(this.purse.id)), limit };
-      return { body: await this.proven('pursepay', type, signer, w, b => pursePayPublic(pub, this.purse!.id, limit, b), { ...extra, inputs: pub, notes, ...audit, purse: { id: this.purse.id, rule: o.purse ? o.purse.rule : 'merge', limit, votes } }), signer, anon };
+      const limit = o.purse ? purseLimitCm(o.purse.limit) : hex(o.move ? PURSE_MOVE : PURSE_MERGE), to = o.move ? outs[0]!.to.owner : hex(0n);
+      const votes = o.purse ? o.purse.votes : [this.purse.merge(o.move ? purseAct.move(pub.cm[0]) : purseAct.pay(pub.cm[0], true))];
+      const w = { sk, asset: a0, in_value, in_rho, in_index, in_path, out_value, out_owner: outs[0]!.to.owner, out_rho, limit_max: String(o.purse?.limit?.max ?? 0), limit_salt: o.purse?.limit?.salt ?? hex(0n), root: r0, nf, cm, purse: hex(escrowField(this.purse.id)), limit, to };
+      return { body: await this.proven('pursepay', type, signer, w, b => pursePayPublic(pub, this.purse!.id, limit, to, b), { ...extra, inputs: pub, notes, ...audit, purse: { id: this.purse.id, rule: o.purse ? o.purse.rule : o.move ? 'move' : 'merge', limit, votes, ...(o.move ? { to } : {}) } }), signer, anon };
     }
     return { body: await this.proven('transfer', type, signer, witness, b => transferPublic(pub, b), { ...extra, inputs: pub, notes, ...audit }), signer, anon };
   }
