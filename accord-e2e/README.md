@@ -6,6 +6,9 @@ HTTP. The repositories must be side by side (`../accord-core`, `../accord-accred
 `../accord-arbiter`, `../accord-insurer`, `../accord-gateway`).
 Code is imported from them directly, so the latest version is always used.
 
+New here? Start with the [getting started guide](../accord-project/docs/getting-started.md): your own shop, agent and
+service (`examples/start/`) in the network of `bun run demo`.
+
 ## What is brought up (`src/world.ts`)
 
 | Participant | Source |

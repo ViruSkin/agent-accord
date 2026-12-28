@@ -1,0 +1,24 @@
+{
+  "organization_claims": { "legal_name": "My First Shop" },
+  "disclose": ["organization", "legal_name"],
+  "shop": { "name": "My First Shop", "description": "The shop from the getting started guide" },
+  "locations": [
+    { "code": "main", "name": "Main store", "kind": "store", "address": "1 Central St", "geo": { "lat_e6": 55751000, "lon_e6": 37618000 } }
+  ],
+  "listings": [
+    {
+      "product_code": "mug",
+      "title": "Handmade blue mug",
+      "category": "home.kitchen",
+      "sale_unit": "piece",
+      "variants": [
+        {
+          "sku": "mug-blue",
+          "price": { "amount": 45000, "currency": "RUB" },
+          "stock": [{ "location": "main", "quantity": 20 }],
+          "package": { "weight_g": 400, "length_mm": 120, "width_mm": 120, "height_mm": 110, "fragile": true }
+        }
+      ]
+    }
+  ]
+}
