@@ -88,6 +88,7 @@ All organizations get passports from the verifier and register with the indexers
     - `gov.test.ts` — the "government services" sphere (ADR 0039, profile gov/v0)
     - `health.test.ts` — the "pharmacy and health card" sphere (ADR 0014)
     - `hire.test.ts` — the "hiring" sphere (ADR 0040, profile hire/v0)
+    - `jobs.test.ts` — the job board (ADR 0126, profile hire/v0): an anonymous card with a genuine license, an invitation, a contract, new vacancies at once, the same through the gateway
     - `keys.test.ts` — key rotation (spec 01 §Key rotation, ADR 0022)
     - `lease.test.ts` — the "home lease" sphere (ADR 0037, profile lease/v0)
     - `device.test.ts` — device agents: a purchase while the owner is offline, a question that waits for the owner, the limit, revocation, meeting the courier, a dispute, a repair order, parking (ADR 0110)
