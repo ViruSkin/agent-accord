@@ -131,3 +131,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0111. A subscription comes back after a break](0111-connection-recovery.md) — accepted
 - [0112. Common facts and the "travel" sphere](0112-common-facts-and-travel.md) — accepted
 - [0113. The "parcels" sphere](0113-domain-parcel.md) — accepted
+- [0114. One-time blind tokens and the "city transport" sphere](0114-one-time-tokens-and-transit.md) — accepted

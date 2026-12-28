@@ -143,6 +143,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Escrow line | One payout of a shielded escrow: a hash of the amount, currency, recipient and payer. The network marks when it can be claimed; the recipient claims it with a proof. | ✅ |
 | Threshold group | A group of deals on the network: the organizer opens it with a threshold `min`, a limit `max` and a decision time, and admits deals whose plan refers to it. At the decision time the network counts the deals admitted and not refunded: at least `min` — the group has filled (`reached`), otherwise it has not (`failed`); the plans' conditions trigger by themselves (ADR 0088). For a group by amount the threshold is an amount in a currency: the organizer proves "contributions are not below the goal" from the hidden conditions of the locks, and the network does not see the amounts (ADR 0089). | ✅ |
 | Common fact | A record a participant posts on the network once: a topic and whole numbers. Every deal whose plan refers to it is settled in the same block. Whom to believe is chosen by the parties in the plan; a posted fact is not corrected (ADR 0112). | ✅ |
+| One-time token | A bearer mark from a batch issued blindly: the issuer recognizes it as its own and cannot tell whom it gave it to; it proves that the whole batch is made with its published key (ADR 0114). | ✅ |
 | Hidden deposit condition | A hash of the minimum amount, the currency and a salt in the plan (`deposited.commit`): the deposit proof shows that the deposit meets it, while the network sees neither the amount nor the currency (ADR 0087). | ✅ |
 | Deal key | The key with which a party signs the transactions of one shielded deal on the network instead of its did. | ✅ |
 | One-time wallet | A shielded wallet on a new one-time key: it pays in a deal without naming the owner's did or address; the transaction limit and the audit copy are the owner's (spec 12, ADR 0066). | ✅ |
@@ -417,6 +418,14 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Leg | One holder of a parcel on its way: a courier, a sorting line, a parcel locker. Answers for the parcel from taking it to handing it on. |
 | Hand-over act | The seal, the weight and visible defects at a hand-over: drawn up by the giver, checked and signed by the taker. |
 | Parcel locker | A device with its own key that holds parcels: a leg like the others. |
+
+## Sphere "City transport" (transit)
+
+| Term | Definition |
+|---|---|
+| City network | Issues the tokens of the day, marks used ones for all operators, bills the passenger and shares the money. |
+| Operator | A metro or a bus company: its gates take a token per ride and do not know the passenger. |
+| Daily maximum | The most a passenger pays per day, however many rides and whichever operators. |
 
 ## Sphere "Utilities" (utility)
 
