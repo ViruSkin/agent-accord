@@ -1,74 +1,83 @@
-# Сфера «доска объявлений» — профиль board/v0
+# Sphere "classifieds board" — profile board/v0
 
-ADR 0018. Реализация: площадка — `accord-indexer/examples/board/` (индексатор со своими правилами; данные — `board.json`),
-агент человека — `accord-agent/examples/board/`, шлюз — `accord-gateway/examples/board/`, сценарии — `accord-e2e/test/board.test.ts`.
+ADR 0018. Implementation: the board — `accord-indexer/examples/board/` (an indexer with its own rules; data —
+`board.json`), the person's agent — `accord-agent/examples/board/`, the gateway — `accord-gateway/examples/board/`,
+scenarios — `accord-e2e/test/board.test.ts`.
 
-## Роли
-- Залог за объявление: `author`, `host` (площадка), `arbiter` — профиль bond/v0 (../bond).
-- Сделка: `buyer`, `seller`; в безопасной — ещё `arbiter`. Обе стороны могут быть людьми; продавцу-человеку свой узел не нужен — котировки и
-  соглашения ведёт его агент (шлюз).
+## Roles
+- Listing deposit: `author`, `host` (the board), `arbiter` — profile bond/v0 (../bond).
+- Deal: `buyer`, `seller`; in a safe deal also `arbiter`. Both parties may be people; a seller who is a person does not
+  need a node of their own — quotes and agreements are handled by their agent (gateway).
 
-## Объявление
-Запись `board.listing` в журнале автора (ключ — `code`), схема `board`:
-- `title`, `text`, `price`, `zone` (примерное место встречи);
-- `object` — якорь объекта `схема:номер`, если у вещи есть свой номер;
-- `deals` — какие сделки предлагает продавец: `safe`, `direct`;
-- `haggle` — торг уместен (только знак; порог продавца в объявление не попадает);
-- `deposit` — id сделки залога с площадкой;
+## Listing
+A record `board.listing` in the author's journal (key — `code`), schema `board`:
+- `title`, `text`, `price`, `zone` (approximate meeting place);
+- `object` — an object anchor `scheme:number`, if the item has its own number;
+- `deals` — which deals the seller offers: `safe`, `direct`;
+- `haggle` — haggling is welcome (only a sign; the seller's floor does not go into the listing);
+- `deposit` — the id of the deposit deal with the board;
 - `status` (`active` | `closed`), `until`.
 
-Снять объявление — новая запись с тем же `code` и `status: closed`.
+To take a listing down, publish a new record with the same `code` and `status: closed`.
 
-## Правила площадки (пример)
-Площадка принимает и показывает объявление, только если:
-- у автора паспорт человека с якорем сферы `board` (`anchor_board`) или паспорт организации;
-- залог заблокирован в сделке с площадкой и не меньше её правил;
-- у этого якоря не больше `max_active` действующих объявлений и `max_per_hour` новых за час — по всем его аккаунтам;
-- у этого якоря нет другого действующего объявления с тем же `object`.
+## Board rules (example)
+The board accepts and shows a listing only if:
+- the author has a person's passport with an anchor of the sphere `board` (`anchor_board`) or an organization passport;
+- the deposit is locked in a deal with the board and is not less than its rules require;
+- this anchor has no more than `max_active` active listings and `max_per_hour` new ones per hour — across all its
+  accounts;
+- this anchor has no other active listing with the same `object`.
 
-Отказ — с причиной в квитанции. Объявления с одним `object` от разных авторов агент покупателя показывает одной карточкой.
+A refusal comes with a reason in the receipt. The buyer's agent shows listings with the same `object` from different
+authors as one card.
 
-## Залог
-Профиль bond/v0 (../bond, ADR 0021): `what: { listing: code }`, срок — `listing_ms`, потолок платы арбитру —
-`arbiter_fee_max`. На объявление жалуются площадке; спор открывает площадка своим залогом за арбитра. Неправ автор —
-залог у площадки, объявление больше не показывается: залога за ним нет.
+## Deposit
+Profile bond/v0 (../bond, ADR 0021): `what: { listing: code }`, the term is `listing_ms`, the arbiter's fee ceiling is
+`arbiter_fee_max`. Complaints about a listing go to the board; the board opens the dispute with its own deposit for the
+arbiter. If the author is at fault, the deposit goes to the board and the listing is no longer shown: there is no
+deposit behind it.
 
-## Сделка
-Котировка продавца по объявлению: `{ what: { listing, title, price }, deal, deal_key, pay_to, times: { meet_ms, confirm_ms }, arbiters?, arbiter_fee_max? }`.
-- `direct` — только подписанная договорённость, расчёт вне сети.
-- `safe` — покупатель блокирует цену. Выплата продавцу — `received` покупателя, или `handed` продавца с подписью
-  покупателя (подтверждение встречи по ближнему каналу: телефон продавца вызывает, телефон покупателя отвечает;
-  `near: true`, ADR 0012, 0026) и после него `confirm_ms` без `disputed`, или мировой исход `settlement`.
-  Полный возврат — если к `meet_ms` нет ни `handed` с подтверждением, ни `received`.
-- Арбитр безопасной сделки — жребием (`pickArbiter`, зерно `sale|<id котировки продавца>`) среди общих арбитров с
-  платой не выше потолков обеих сторон (по умолчанию — десятая часть цены); котировки всех общих — в `arbiter_quotes`,
-  продавец ДОЛЖЕН проверить жребий. Спор — `disputed` покупателя: выплата по сроку останавливается, покупатель вносит
-  плату арбитру залогом, продавец — свою, увидев спор. Решение `ruling`: `seller` — сколько получает продавец (остаток —
-  покупателю), `forfeit` — чей залог платит арбитру.
+## Deal
+The seller's quote for a listing: `{ what: { listing, title, price }, deal, deal_key, pay_to, times: { meet_ms,
+confirm_ms }, arbiters?, arbiter_fee_max? }`.
+- `direct` — only a signed arrangement, settlement outside the network.
+- `safe` — the buyer locks the price. The payout to the seller happens on the buyer's `received`, or on the seller's
+  `handed` with the buyer's signature (a meeting proof over the near channel: the seller's phone challenges, the buyer's
+  phone answers; `near: true`, ADR 0012, 0026) followed by `confirm_ms` without `disputed`, or on an amicable settlement
+  `settlement`. A full refund happens if by `meet_ms` there is neither `handed` with a proof nor `received`.
+- The arbiter of a safe deal is drawn by lot (`pickArbiter`, seed `sale|<seller quote id>`) from the common arbiters
+  whose fee is not above the ceilings of both parties (by default, a tenth of the price); the quotes of all common ones
+  are in `arbiter_quotes`, the seller MUST check the draw. A dispute is the buyer's `disputed`: the payout by deadline
+  stops, the buyer deposits the arbiter's fee, and the seller deposits its own on seeing the dispute. The ruling
+  `ruling`: `seller` — how much the seller gets (the remainder goes to the buyer), `forfeit` — whose deposit pays the
+  arbiter.
 
-### Продажа по доверенности (ADR 0098)
-Продавец МОЖЕТ продавать вещь доверителя (доверенность на `board`, роль `seller`). Тогда в котировке — `for`: did
-доверителя, а `pay_to` — его адрес; в согласии продавца — доверенность. Покупатель проверяет её до заключения и
-требует согласия именно от имени `for`. Деньги по сделке забирает доверитель.
+### Sale under a power of attorney (ADR 0098)
+The seller MAY sell an item belonging to a principal (a power of attorney for `board`, role `seller`). Then the quote
+contains `for`: the principal's did, and `pay_to` is the principal's address; the seller's acceptance contains the power
+of attorney. The buyer checks it before concluding the deal and requires acceptance precisely on behalf of `for`. The
+principal collects the money from the deal.
 
-## Торг
-Запрос котировки МОЖЕТ содержать `offer` — цену покупателя. Котировка в ответ — с ценой после торга в `what.price` и
-`bargain: { asked, offered, answer }`, где `answer`: `accepted` (согласен на предложенную), `counter` (встречная цена),
-`last` (цена последняя), `no_haggle` (без торга, цена объявления). Купить можно по любой действующей котировке
-продавца: продавец соглашается только на то, что сам котировал, так что цену после торга подделать нельзя.
+## Haggling
+A quote request MAY contain `offer` — the buyer's price. The quote in response has the price after haggling in
+`what.price` and `bargain: { asked, offered, answer }`, where `answer` is: `accepted` (agrees to the offered price),
+`counter` (a counter price), `last` (the final price), `no_haggle` (no haggling, the listing price). It is possible to
+buy by any valid quote of the seller: the seller accepts only what it has quoted itself, so the price after haggling
+cannot be forged.
 
-Как торговаться, решает продавец. В примере правило человека для своего ИИ — порог `floor` и число встречных цен
-`rounds`; оно хранится у агента продавца и наружу не выходит:
-- предложение не ниже порога — принято;
-- ниже — встречная цена посередине между прежней и предложенной, но не ниже порога;
-- встречные цены одному покупателю кончились — прежняя цена последняя.
+The seller decides how to haggle. In the example, the person's rule for their AI is a floor `floor` and a number of
+counter prices `rounds`; it is kept by the seller's agent and is not disclosed:
+- an offer not below the floor is accepted;
+- below it — a counter price halfway between the previous price and the offered one, but not below the floor;
+- when the counter prices for one buyer run out, the previous price is final.
 
-О каждом предложении агент сообщает человеку (в шлюзе — событие `board.offer`). Человек МОЖЕТ в любой момент поменять
-или снять порог.
+The agent informs the person of every offer (in the gateway, the event `board.offer`). The person MAY change
+or remove the floor at any time.
 
-## Торги (ADR 0084)
-Продавец МОЖЕТ продавать с торгов (spec 05 §Торги): лот `board:<code>`, в объявлении — `auction { lot, closes_at,
-min_price, deposit }` (цена объявления — минимальная). Организатор — агент продавца. До итога котировку продажи не
-дают; после — только победителю (`{ listing, deal: "safe", lot }`): `what.price` — цена из итога за вычетом задатка,
-`what.credit` — задаток, `what.auction` — лот. Цена заблокирована — продавец подаёт `bought`; продажа состоялась —
-`credited` (задаток — продавцу); деньги вернулись покупателю — `settled` (задаток — тоже).
+## Auction (ADR 0084)
+The seller MAY sell by auction (spec 05 §Auction): the lot is `board:<code>`, the listing contains
+`auction { lot, closes_at, min_price, deposit }` (the listing price is the minimum). The organizer is the seller's
+agent. Before the result no sale quote is given; after it, only to the winner (`{ listing, deal: "safe", lot }`):
+`what.price` — the price from the result less the bid deposit, `what.credit` — the bid deposit, `what.auction` — the
+lot. When the price is locked, the seller submits `bought`; when the sale has taken place, `credited` (the bid deposit
+goes to the seller); when the money has been returned to the buyer, `settled` (the bid deposit is returned too).

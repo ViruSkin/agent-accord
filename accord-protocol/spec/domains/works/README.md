@@ -1,115 +1,136 @@
-# Профиль `works` — работы по договору (v0)
+# Profile `works` — contract work (v0)
 
-Статус: черновик v0, реализован (сквозные сценарии — `accord-e2e`). Решение — `accord-project/decisions/0036-domain-works.md`. Реализация:
-`accord-node/examples/works/` (исполнитель), `accord-agent/examples/works/` (заказчик),
-`accord-indexer/examples/works-indexer/` (каталог), `accord-verifier/examples/works-registry/` (реестр с допусками).
+Status: draft v0, implemented (end-to-end scenarios — `accord-e2e`). Decision —
+`accord-project/decisions/0036-domain-works.md`. Implementation: `accord-node/examples/works/` (contractor),
+`accord-agent/examples/works/` (client), `accord-indexer/examples/works-indexer/` (catalog),
+`accord-verifier/examples/works-registry/` (registry with permits).
 
-Мастер на дом и удалённая работа — одна сфера: разница только в том, чем подтверждается результат (фото или файлы).
+A tradesperson at home and remote work are one sphere: the only difference is what proves the result (photos or files).
 
-## Роли
-| Роль | Кто | Через что действует |
+## Roles
+| Role | Who | Acts through |
 |---|---|---|
-| `client` | Заказчик: человек или организация | Агент |
-| `contractor` | Исполнитель: мастер, бригада, студия | Узел исполнителя |
-| `arbiter` | Арбитр — обязателен, общий для сторон, по жребию | Узел арбитра |
+| `client` | Client: a person or an organization | Agent |
+| `contractor` | Contractor: a tradesperson, a crew, a studio | The contractor's node |
+| `arbiter` | Arbiter — mandatory, common to the parties, drawn by lot | The arbiter's node |
 
-## Паспорта (раздел 09)
-- **Исполнитель** — паспорт человека (`human`, `anchor` сферы `works`) или организации (`legal_name`).
-- **Допуск** — утверждение в паспорте исполнителя: `permit_electric` (электрика), `permit_gas` (газ). Без него
-  исполнитель НЕ ДОЛЖЕН брать работу этого вида, агент заказчика ДОЛЖЕН проверить допуск по паспорту в котировке.
+## Passports (section 09)
+- **Contractor** — a passport of a person (`human`, `anchor` of the sphere `works`) or of an organization (`legal_name`).
+- **Permit** — a claim in the contractor's passport: `permit_electric` (electrical work), `permit_gas` (gas). Without it
+  the contractor MUST NOT take work of that kind, and the client's agent MUST check the permit by the passport in the
+  quote.
 
-## Каталог (схема индексатора `works`)
-- `works.contractor` — карточка: название, вид (`company` | `private`), описание.
-- `works.service` (ключ — `code`): вид работ `trade`, название, цена «от» (`price_from`), место и радиус выезда
-  (`location`, `radius_m`), удалённо (`remote`).
-- Виды работ v0: `plumbing`, `electric`, `gas`, `tiling`, `painting`, `design`, `code`, `text`, `translation`.
+## Catalog (indexer schema `works`)
+- `works.contractor` — a card: name, kind (`company` | `private`), description.
+- `works.service` (key — `code`): kind of work `trade`, name, price "from" (`price_from`), place and travel radius
+  (`location`, `radius_m`), remote (`remote`).
+- Kinds of work in v0: `plumbing`, `electric`, `gas`, `tiling`, `painting`, `design`, `code`, `text`, `translation`.
 
-## Сценарий
-1. **Поиск**: мастер рядом — `near`; удалённый — `remote: true`.
-2. **Смета** — котировка `{ trade, job }`:
-   - этапы `stages: [{ title, due_ms, accept_ms, on_site? }]`, до 4: срок сдачи от блокировки оплаты (растёт от этапа
-     к этапу) и срок проверки; `on_site: true` — сдача на месте (ниже);
-   - цены этапов и итог запечатаны для заказчика и исполнителя (`prices`);
-   - паспорт исполнителя с выборочным раскрытием (`credential`), в том числе допуски;
-   - арбитры и потолок платы, `deal_key`, `pay_to`.
-3. **Соглашение**: арбитр — по жребию; оплата всех этапов блокируется сразу, по строке на этап. Исполнитель
-   проверяет, что строка каждого этапа — на цену из сметы, и вносит гарантию платы арбитру.
-4. **Сдача этапа** — факт `done_k` (`k` с единицы), `data.about` — хеш **акта этапа**:
-   `{ stage, title, summary, photos: [хеш], files: [{ name, id }], at }`, `id` — отпечаток файла (как в хранилище,
-   раздел 13). Акт и файлы заказчик забирает у исполнителя сообщением `works.act` `{ agreement }`.
-5. **Принятие** — факт `accepted_k` с тем же `about`. Агент заказчика ДОЛЖЕН принимать этап, только если акт у
-   исполнителя — тот, что сдан в сеть, и каждый файл сходится с актом. Молчание в срок проверки — принято.
-5а. **Сдача на месте** (`on_site`, ADR 0076) — работа дома у заказчика. Акт этапа заказчик забирает той же `works.act`;
-   агент ДОЛЖЕН сверить файлы и подтвердить встречу по ближнему каналу (05 §Встреча) только под хеш этого акта.
-   Исполнитель пишет `done_k` с `about` — хешем акта — и подтверждением встречи `cosign`. Встреча — и сдача, и
-   принятие: `accepted_k` не нужен, молчанием этап на месте не принимается. `done_k` без встречи этап не сдаёт.
-6. **Остановка** — факт `stop` `{ reason }` любой стороны: несданные этапы отменяются.
-7. **Спор** — факт `disputed` от любой стороны; заказчик вносит залог — плату арбитру. Решение `ruling`:
-   `stage_1`…`stage_4` (скрытые суммы), `forfeit`, `reason`.
+## Scenario
+1. **Search**: a tradesperson nearby — `near`; a remote one — `remote: true`.
+2. **Estimate** — the quote `{ trade, job }`:
+   - stages `stages: [{ title, due_ms, accept_ms, on_site? }]`, up to 4: the delivery deadline from the payment lock (it
+     grows from stage to stage) and the review period; `on_site: true` — on-site handover (below);
+   - the stage prices and the total are sealed for the client and the contractor (`prices`);
+   - the contractor's passport with selective disclosure (`credential`), including permits;
+   - arbiters and the fee ceiling, `deal_key`, `pay_to`.
+3. **Agreement**: the arbiter is drawn by lot; the payment for all stages is locked at once, one line per stage. The
+   contractor checks that the line of each stage is for the price in the estimate and posts the guarantee of the
+   arbiter's fee.
+4. **Stage delivery** — the fact `done_k` (`k` starts from one), `data.about` is the hash of the **stage act**:
+   `{ stage, title, summary, photos: [hash], files: [{ name, id }], at }`, `id` is the file digest (as in storage,
+   section 13). The client collects the act and the files from the contractor with the message `works.act`
+   `{ agreement }`.
+5. **Acceptance** — the fact `accepted_k` with the same `about`. The client's agent MUST accept a stage only if the
+   contractor's act is the one submitted to the network and every file matches the act. Silence during the review period
+   means accepted.
+5a. **On-site handover** (`on_site`, ADR 0076) — work at the client's home. The client collects the stage act with the
+   same `works.act`; the agent MUST check the files and confirm the meeting over the near channel (05 §Meeting) only
+   over the hash of this act. The contractor writes `done_k` with `about` — the hash of the act — and the meeting proof
+   `cosign`. The meeting is both delivery and acceptance: `accepted_k` is not needed, and an on-site stage is not
+   accepted by silence. `done_k` without a meeting does not deliver the stage.
+6. **Stop** — the fact `stop` `{ reason }` by either party: undelivered stages are cancelled.
+7. **Dispute** — the fact `disputed` by either party; the client makes a deposit — the arbiter's fee. The ruling `ruling`:
+   `stage_1`…`stage_4` (hidden amounts), `forfeit`, `reason`.
 
-## Оплата (план `works/v0`)
-По общему правилу этапов (раздел 05 §Этапы):
-- выплата исполнителю на каждый этап: сумма — из решения арбитра, иначе цена этапа;
-- освобождается принятием, молчанием после сдачи (без спора) или решением арбитра; этап на месте — только
-  `{ cosigned: { fact: done_k, by: contractor, with: client, near: true } }` или решением арбитра, и сдан он тоже
-  только так;
-- отменяется, если этап не сдан, спора нет, а работу остановили или просрочен этот или прежний несданный этап;
-- `refund_all` — то же для первого этапа: ничего не сдано — всё назад;
-- **плата арбитру** — из залогов: исполнитель вносит гарантию сразу, заказчик — открывая спор; платит проигравший;
-  без спора отменяется, когда каждый этап оплачен или отменён.
+## Payment (plan `works/v0`)
+By the general rule of stages (section 05 §Stages):
+- a payout to the contractor for each stage: the amount comes from the arbiter's ruling, otherwise it is the stage price;
+- it is released by acceptance, by silence after delivery (without a dispute) or by the arbiter's ruling; an on-site
+  stage only by `{ cosigned: { fact: done_k, by: contractor, with: client, near: true } }` or by the arbiter's ruling,
+  and it is also delivered only in this way;
+- it is cancelled if the stage is not delivered, there is no dispute, and the work was stopped or this or an earlier
+  undelivered stage is overdue;
+- `refund_all` is the same for the first stage: nothing delivered — everything goes back;
+- **arbiter's fee** — from the deposits: the contractor posts the guarantee at once, the client when opening a dispute;
+  the loser pays; without a dispute it is cancelled when every stage is paid or cancelled.
 
-## Гарантия после сдачи (ADR 0042)
-- Исполнитель МОЖЕТ дать гарантию: в котировке `warranty { ms, fix_ms }`, удержание `prices.retention` — часть
-  цены последнего этапа (итог для заказчика тот же). Удержание — своя строка, поэтому этапов с гарантией не больше трёх.
-- Удержание — исполнителю, когда последний этап принят и с его сдачи прошло `ms` без претензии и спора.
-- **Претензия** — факт заказчика `defect { what }` в гарантийный срок. Исполнитель исправляет — факт `fixed`;
-  заказчик принимает (`fix_accepted`) или молчит `accept_ms` — удержание исполнителю. Не исправил за `fix_ms` —
-  удержание заказчику. Спор — к арбитру, поле решения `retention`.
+## Warranty after delivery (ADR 0042)
+- The contractor MAY give a warranty: `warranty { ms, fix_ms }` in the quote, the retention `prices.retention` is part
+  of the price of the last stage (the total for the client is the same). The retention is a separate line, so there are
+  no more than three stages with a warranty.
+- The retention goes to the contractor when the last stage is accepted and `ms` has passed since its delivery without a
+  claim or a dispute.
+- **Claim** — the client's fact `defect { what }` within the warranty period. The contractor repairs it — the fact
+  `fixed`; the client accepts (`fix_accepted`) or stays silent for `accept_ms` — the retention goes to the contractor.
+  If it is not repaired within `fix_ms`, the retention goes to the client. A dispute goes to the arbiter, ruling field
+  `retention`.
 
-## Доп. смета (ADR 0042)
-Изменение работы по ходу — отдельная сделка `works/v0` с `change_of: <id основной>`: свои этапы, своя оплата.
-Исполнитель даёт котировку `{ trade, job, change_of }` только заказчику незакрытой основной работы; арбитр — тот же,
-что в основной, без жребия. Уменьшение работы — остановка (`stop`) несданных этапов. Сделки живут отдельно: остановка
-основной не трогает доп. смету.
+## Change order (ADR 0042)
+A change to the work along the way is a separate deal `works/v0` with `change_of: <id of the main one>`: its own stages,
+its own payment. The contractor gives a quote `{ trade, job, change_of }` only to the client of an unclosed main job;
+the arbiter is the same as in the main deal, without a draw. A reduction of the work is a stop (`stop`) of undelivered
+stages. The deals live separately: stopping the main one does not affect the change order.
 
-## Предварительный договор и задаток (ADR 0079)
-Заказчик МОЖЕТ забронировать исполнителя заранее: `preliminary: true` в запросе сметы. Исполнитель, который согласен,
-отвечает `earnest: { amount, due_ms, counter_ms }` (задаток — меньше цены первого этапа); не согласен — отказывает.
-План — общее правило (spec 05 §Задаток) поверх плана этапов: `to = contractor`, `rest` — итог без задатка, `counter` —
-задаток, `success` — первый этап принят, `fault` — исполнитель остановил работу, не сдав первый этап. Номера выплат:
-после выплаты арбитру — задаток и встречный задаток; номер выплаты арбитру — число этапов (+1 с удержанием).
-- При открытии заказчик блокирует только задаток; исполнитель вносит встречный задаток и гарантию платы арбитру.
-- К `due_ms` заказчик вносит остаток залогом: первый этап за вычетом задатка, остальные этапы и удержание. Исполнитель
-  начинает работу только после этого; сроки этапов считаются от срока остатка.
-- Заказчик отказался (`withdraw`) или не внёс остаток — задаток исполнителю. `stop` до оплаты остатка задаток не
-  возвращает (`refund_all` действует только после оплаты). Исполнитель отказался — заказчику задаток вдвое.
+## Preliminary agreement and earnest money (ADR 0079)
+The client MAY book the contractor in advance: `preliminary: true` in the estimate request. A contractor that agrees
+answers with `earnest: { amount, due_ms, counter_ms }` (the earnest money is less than the price of the first stage);
+one that does not agree refuses. The plan is the general rule (spec 05 §Earnest money) on top of the stage plan:
+`to = contractor`, `rest` — the total without the earnest money, `counter` — the earnest money, `success` — the first
+stage is accepted, `fault` — the contractor stopped the work without delivering the first stage. Payout numbers: after
+the payout to the arbiter come the earnest money and the counter-earnest; the number of the payout to the arbiter is the
+number of stages (+1 with a retention).
+- On opening, the client locks only the earnest money; the contractor posts the counter-earnest and the guarantee of the
+  arbiter's fee.
+- By `due_ms` the client pays the balance as a deposit: the first stage less the earnest money, the other stages and the
+  retention. The contractor starts work only after that; the stage deadlines are counted from the balance deadline.
+- If the client withdraws (`withdraw`) or does not pay the balance, the earnest money goes to the contractor. `stop`
+  before the balance is paid does not return the earnest money (`refund_all` takes effect only after payment). If the
+  contractor withdraws, the client gets double the earnest money.
 
-## Тендер — обратные торги заказчика (ADR 0084)
-Заказчик МОЖЕТ выбрать исполнителя торгами (spec 05 §Торги, `reverse`): лот с `about: { trade, job }`, потолком
-`max_price` и задатком участия; организатор — агент заказчика (его сервер сообщений принимает ставки). Исполнитель
-ставит цену всей работы. Итог — исполнитель-победитель даёт смету только организатору этого лота и только на ту же
-работу (`{ trade, job, lot }`): `tender` — лот, итог цен — его ставка (цены этапов его сметы приведены к ставке
-пропорционально). Агент заказчика ДОЛЖЕН сверить итог сметы со ставкой. Договор заключён и оплачен — заказчик подаёт
-`settled`, задаток победителю назад; не взял работу к сроку выкупа — задаток заказчику.
+## Tender — the client's reverse auction (ADR 0084)
+The client MAY choose the contractor by auction (spec 05 §Auction, `reverse`): a lot with `about: { trade, job }`, the
+ceiling `max_price` and a bid deposit; the organizer is the client's agent (its message server accepts bids). The
+contractor bids a price for the whole job. The result: the winning contractor gives an estimate only to the organizer of
+this lot and only for the same job (`{ trade, job, lot }`): `tender` — the lot, the total of the prices — its bid (the
+stage prices of its estimate are scaled to the bid proportionally). The client's agent MUST check the estimate total
+against the bid. When the contract is concluded and paid, the client submits `settled` and the bid deposit goes back to
+the winner; if the winner has not taken the job by the purchase deadline, the bid deposit goes to the client.
 
-## Длинная работа — больше 4 этапов (перенос строки, ADR 0094)
-Смета МОЖЕТ быть длиннее 4 этапов (до 7, с гарантией — до 6) — не по тендеру и не доп. смета. Тогда в котировке
-`stages` — первые 3 этапа, `next` — остальные (сроки — от оплаты продолжения), цены — `prices.next`.
-- **Гарантия** — у последнего этапа, то есть в продолжении: удержание едет туда в строке продолжения (её сумма — этапы
-  `next` плюс удержание), в первой сделке гарантии нет; смета продолжения повторяет `warranty` и `retention`.
-- **Задаток** (предварительный договор) — в первой сделке, в счёт её первого этапа; остаток включает строку продолжения.
-- Заказчик блокирует сразу всю сумму: строки трёх этапов и **строку продолжения** — сумма этапов `next`. Её выплата
-  исполнителю — только решением арбитра (поле `next`); отменяется — работу остановили, последний этап первой сделки
-  не сдан к сроку или заказчик не продолжил к `continueBy` (срок сдачи последнего этапа плюс две проверки); `move` —
-  после факта `continue` исполнителя.
-- Продолжение — своя сделка `works/v0` с `continues: <id первой>`: смета `{ trade, job, continues }` — этапы и цены
-  ровно из первой сделки, арбитр — тот же. Исполнитель, заключив её, отмечает в первой сделке `continue { moves:
-  [{ escrow, terms }] }`, `terms = hashId({ plan, keys })` продолжения.
-- Агент заказчика ДОЛЖЕН сверить, что этапы и цены продолжения — из первой сделки, и что `continue` назвал именно его
-  соглашение с его планом и ключами; тогда переносит строку продолжения туда целиком: строки этапов продолжения.
-  Деньги не выходят из эскроу: исполнитель с начала видит, что заблокирована вся работа.
+## Long works — more than 4 stages (line move, ADR 0094)
+An estimate MAY be longer than 4 stages (up to 7, with a warranty up to 6) — not under a tender and not as a change
+order. Then in the quote `stages` holds the first 3 stages, `next` the rest (deadlines count from the payment of the
+continuation), and the prices are in `prices.next`.
+- **Warranty** — on the last stage, that is, in the continuation: the retention travels there in the continuation line
+  (its amount is the `next` stages plus the retention), there is no warranty in the first deal; the estimate of the
+  continuation repeats `warranty` and `retention`.
+- **Earnest money** (preliminary agreement) — in the first deal, towards its first stage; the balance includes the
+  continuation line.
+- The client locks the whole amount at once: the lines of the three stages and the **continuation line** — the sum of
+  the `next` stages. Its payout to the contractor is only by the arbiter's ruling (field `next`); it is cancelled if the
+  work was stopped, the last stage of the first deal was not delivered by the deadline, or the client did not continue
+  by `continueBy` (the delivery deadline of the last stage plus two review periods); `move` — after the contractor's
+  fact `continue`.
+- The continuation is its own deal `works/v0` with `continues: <id of the first>`: the estimate
+  `{ trade, job, continues }` has stages and prices exactly from the first deal, the arbiter is the same. Having
+  concluded it, the contractor marks in the first deal `continue { moves: [{ escrow, terms }] }`,
+  `terms = hashId({ plan, keys })` of the continuation.
+- The client's agent MUST check that the stages and prices of the continuation are from the first deal and that
+  `continue` named precisely its agreement with its plan and keys; then it moves the continuation line there in full, as
+  the lines of the continuation stages. The money does not leave escrow: from the start the contractor sees that the
+  whole job is locked.
 
-## Отложено
-- Материалы заказчика.
-- Длинная работа по тендеру; больше 7 этапов; шлюз для ИИ.
-- Сдача на месте без заказчика (дача, офис) — подтверждение доверенного лица.
+## Deferred
+- The client's materials.
+- Long works under a tender; more than 7 stages; a gateway for AIs.
+- On-site handover without the client (a country house, an office) — confirmation by a trusted person.

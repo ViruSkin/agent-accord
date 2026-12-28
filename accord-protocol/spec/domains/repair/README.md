@@ -1,51 +1,55 @@
-# Сфера «ремонт вещей и химчистка» — профиль repair/v0
+# Sphere "repair of belongings and dry cleaning" — profile repair/v0
 
-ADR 0108. Реализация: `accord-node/examples/repair/` (мастерская), `accord-agent/examples/repair/` (заказчик), сценарии —
-`accord-e2e/test/repair.test.ts`.
+ADR 0108. Implementation: `accord-node/examples/repair/` (workshop), `accord-agent/examples/repair/` (customer),
+scenarios — `accord-e2e/test/repair.test.ts`.
 
-## Роли
-- `customer` — заказчик (человек через агента), плательщик.
-- `workshop` — мастерская или химчистка (узел), отвечает за вещь залогом.
-- `arbiter` — обязателен, выбор — жребием из общих.
+## Roles
+- `customer` — the customer (a person through an agent), the payer.
+- `workshop` — a workshop or a dry cleaner (a node), answers for the item with a deposit.
+- `arbiter` — mandatory, drawn by lot from the common ones.
 
-## Котировка
-Запрос `{ item, work, value }`: вещь, что сделать, её ценность. Ответ: `item, work, limit` (предел цены), `inspection`
-(плата за осмотр, не больше `limit`), `value`, `plan { handover_ms, return_ms, pickup_ms, claim_ms }`, арбитры,
-`deal_key`, `pay_to`. Мастерская МОЖЕТ отказаться от вещи или работы.
+## Quote
+Request `{ item, work, value }`: the item, what to do, its declared value. Response: `item, work, limit` (the price
+limit), `inspection` (the inspection fee, not more than `limit`), `value`,
+`plan { handover_ms, return_ms, pickup_ms, claim_ms }`, arbiters, `deal_key`, `pay_to`. The workshop MAY refuse an item
+or a job.
 
-## План оплаты
+## Payment plan
 ```
-handed, returned = cosigned near этот факт by workshop with customer
+handed, returned = cosigned near this fact by workshop with customer
 accepted = all [returned, fact accepted by customer, not disputed]
 silent   = all [returned, after returned claim_ms, not disputed]
 idle     = all [handed, ready, after ready pickup_ms, not returned, not disputed]
 lost     = all [handed, deadline return_ms, not returned, not ready, not disputed]
 payouts:
-  0 → workshop  amount_from: ruling.price | ready.price   release: any [ready и (accepted или silent), idle, ruling]
-                cancel: any [lost, (accepted или silent) без ready]
-  1 → customer  из залога workshop (value)  amount_from: ruling.value   release: any [lost, ruling]   cancel: any [accepted, silent, idle]
+  0 → workshop  amount_from: ruling.price | ready.price   release: any [ready and (accepted or silent), idle, ruling]
+                cancel: any [lost, (accepted or silent) without ready]
+  1 → customer  from the deposit of workshop (value)  amount_from: ruling.value   release: any [lost, ruling]   cancel: any [accepted, silent, idle]
   2 → arbiter   from_deposits   release: ruling   cancel: any [accepted, silent, idle, lost]
 refund_all: all [not handed, not disputed, any [deadline handover_ms, cancel by customer, cancel by workshop]]
 dispute_event: disputed;  forfeit_from: ruling.forfeit
 ```
 
-## Порядок
-1. Заказчик блокирует `limit`. Мастерская вносит залог `value` заказчику и гарантию платы арбитру.
-2. Передача: акт `{ kind: handover, item, photos, defects, at }`, факт `handed { about }` со встречей. Агент НЕ ДОЛЖЕН
-   подтверждать передачу, пока залога `value` на адрес заказчика нет.
-3. Смета `{ work, price, ready_by }`, `price ≤ limit`; факт `estimate { about }` — её отпечаток. Заказчик отвечает фактом
-   `decided { about, ok }`. Без согласия мастерская НЕ ДОЛЖНА начинать работу.
-4. Факт `ready { price }` (скрыто, открытие — заказчику): `price` сметы при `ok = true`, иначе `inspection`. Агент ДОЛЖЕН
-   сверить сумму по событию и при расхождении (или без открытия) сразу подать спор.
-5. Возврат: акт `{ kind: return, item, photos, defects, done, at }`, факт `returned { about }` со встречей. Заказчик
-   подаёт `accepted` или молчит до `claim_ms`; вещь испорчена — `disputed`.
-6. После `idle` мастерская ДОЛЖНА хранить вещь и отдать её заказчику по требованию.
+## Procedure
+1. The customer locks `limit`. The workshop makes the deposit `value` to the customer and posts the guarantee of the
+   arbiter's fee.
+2. Handover: the act `{ kind: handover, item, photos, defects, at }`, the fact `handed { about }` with a meeting. The
+   agent MUST NOT confirm the handover until there is a deposit `value` to the customer's address.
+3. The estimate `{ work, price, ready_by }`, `price ≤ limit`; the fact `estimate { about }` is its digest. The customer
+   answers with the fact `decided { about, ok }`. Without consent the workshop MUST NOT start the work.
+4. The fact `ready { price }` (hidden, the opening goes to the customer): the estimate's `price` if `ok = true`,
+   otherwise `inspection`. The agent MUST check the amount on the event and, if it does not match (or there is no
+   opening), open a dispute at once.
+5. Return: the act `{ kind: return, item, photos, defects, done, at }`, the fact `returned { about }` with a meeting.
+   The customer submits `accepted` or stays silent until `claim_ms`; if the item is damaged — `disputed`.
+6. After `idle` the workshop MUST keep the item and give it to the customer on demand.
 
-Сообщения: `repair.act` — акт, ждущий подписи, и акт приёма; `repair.estimate` — смета. Отвечают только заказчику сделки.
+Messages: `repair.act` — the act waiting for a signature, and the acceptance act; `repair.estimate` — the estimate. They
+are served only to the customer of the deal.
 
-## Факты
-`handed`, `estimate`, `ready`, `returned` (мастерская), `decided`, `accepted` (заказчик), `cancel`, `disputed` (обе стороны),
-`ruling { price, value }` (арбитр).
+## Facts
+`handed`, `estimate`, `ready`, `returned` (workshop), `decided`, `accepted` (customer), `cancel`, `disputed` (both
+parties), `ruling { price, value }` (arbiter).
 
-## Отложено
-Поиск у индексатора, передача через курьера, предоплата за запчасти, гарантия на работу, невостребованные вещи.
+## Deferred
+Search at an indexer, handover through a courier, prepayment for parts, warranty on the work, unclaimed items.

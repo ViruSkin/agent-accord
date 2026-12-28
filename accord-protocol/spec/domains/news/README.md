@@ -1,94 +1,97 @@
-# Сфера «новости» — профиль news/v0
+# Sphere "news" — profile news/v0
 
-ADR 0020. Реализация:
-- индексатор — `accord-indexer/examples/news/`: схема `schema.json`, правила `news-service.ts`, данные `news.json`;
-- источник — `accord-node/examples/news/newsroom.ts`;
-- агент человека — `accord-agent/examples/news/`;
-- шлюз — `accord-gateway/examples/news/`;
-- сценарии — `accord-e2e/test/news.test.ts`.
+ADR 0020. Implementation:
+- indexer — `accord-indexer/examples/news/`: schema `schema.json`, rules `news-service.ts`, data `news.json`;
+- source — `accord-node/examples/news/newsroom.ts`;
+- the person's agent — `accord-agent/examples/news/`;
+- gateway — `accord-gateway/examples/news/`;
+- scenarios — `accord-e2e/test/news.test.ts`.
 
-Сделок в сфере нет: только записи, подписки и отклики (02 §Отклик).
+There are no deals in this sphere: only records, subscriptions and responses (02 §Response).
 
-## Записи (схема news)
-- `news.source` — карточка источника (`code: "card"`): название, о чём, зона охвата, языки.
-- `news.fact` — факт (ключ `code`):
-  - `what`, `kind` (вид события, уточнение через точку);
+## Records (schema news)
+- `news.source` — the source's card (`code: "card"`): name, subject, coverage area, languages.
+- `news.fact` — a fact (key `code`):
+  - `what`, `kind` (kind of event, refined after a dot);
   - `topics`, `tags`;
-  - `zone` и `place`, `happened_at`, `lang`;
-  - `based_on` — записи, на которых факт основан (чужой факт — значит, пересказ);
-  - `evidence` — хеши снимков и документов, ссылки;
-  - `bond` — залог очевидца (bond/v0) у этого индексатора;
-  - `captures` — свидетельства съёмки (09 §Свидетельство съёмки): устройство подписало снимок из `evidence`, время и место;
+  - `zone` and `place`, `happened_at`, `lang`;
+  - `based_on` — records the fact is based on (someone else's fact means it is a retelling);
+  - `evidence` — hashes of images and documents, links;
+  - `bond` — a witness bond (bond/v0) at this indexer;
+  - `captures` — capture proofs (09 §Capture proof): the device signed an image from `evidence`, the time and the place;
   - `status` (`published` | `withdrawn`), `note`.
-- `news.story` — материал (ключ `code`):
-  - `title`, `text` (у платного — вступление);
-  - `price` — платный материал: полный текст продаёт источник (покупка навсегда, профиль media/v0, ADR 0017);
+- `news.story` — a story (key `code`):
+  - `title`, `text` (for a paid one, the introduction);
+  - `price` — a paid story: the source sells the full text (a purchase forever, profile media/v0, ADR 0017);
   - `form` (`report` | `analysis` | `opinion`);
-  - `facts` — ссылки на факты;
+  - `facts` — references to facts;
   - `topics`, `tags`, `zone`, `lang`, `status`, `note`.
 
-- `news.translation` — перевод (ключ `code`): `of` — запись, `lang`, `title?`, `text`. Подписывает переводчик.
+- `news.translation` — a translation (key `code`): `of` — the record, `lang`, `title?`, `text`. Signed by the translator.
 
-**Правка** — новая запись с тем же `code` и `note`: что изменено. **Отзыв** — `status: withdrawn` и причина в `note`.
-Прежние версии остаются в журнале источника; агент показывает историю.
+**Correction** — a new record with the same `code` and a `note`: what has changed. **Withdrawal** — `status: withdrawn`
+and the reason in `note`. Previous versions remain in the source's journal; the agent shows the history.
 
-## Подписки
-- На источник — свой список узлов агента (03 §Без индексатора): журнал редакции напрямую.
-- На тему — подписка на запрос у индексатора (03 §Подписка на запрос); место события — `near.on: "record"`.
+## Subscriptions
+- To a source — the agent's own node list (03 §Without an indexer): the newsroom's journal directly.
+- To a topic — a query subscription at an indexer (03 §Query subscription); the place of the event is `near.on: "record"`.
 
-## Событие и независимые подтверждения (агент)
-Факты склеиваются в одно событие, если совпадает `kind`, время — в пределах окна, а место:
-- в пределах радиуса;
-- либо, если координат нет, совпадает название места.
+## Event and independent confirmations (agent)
+Facts are merged into one event if `kind` matches, the time is within a window, and the place is:
+- within a radius;
+- or, if there are no coordinates, the place name matches.
 
-Независимые подтверждения — число разных якорей среди фактов, которые не пересказывают чужой факт того же события.
-Якорь:
-- для человека — `anchor_news`;
-- для организации — `org:` и регистрационный номер.
+Independent confirmations are the number of different anchors among the facts that do not retell someone else's fact
+about the same event. The anchor is:
+- for a person — `anchor_news`;
+- for an organization — `org:` and the registration number.
 
-## Правила индексатора (пример)
-- Отклик — только о записи, которая есть у индексатора, и с верным `about_author`.
-- Ответ — только на комментарий о той же записи.
-- Реакция и проверка — о записи, а не об отклике.
-- Комментарии — не больше `comments_per_hour` в час на якорь.
-- Реакция и проверка — одна на запись от якоря: с другого аккаунта того же человека не принимаются.
-- Реакции — из словаря `reactions`.
-- Человек без паспорта организации — очевидец:
-  - публикует факты и переводы, материалы и карточку источника — нет;
-  - факт — с `zone` и хотя бы одним `evidence`;
-  - не больше `witness_facts_per_hour` новых фактов в час на якорь.
-- Свидетельство съёмки в факте — от кого угодно — должно проверяться, а его снимок — быть среди `evidence`.
-- Залог очевидца по выбору (`witness_bond`, профиль bond/v0, `what: { witness: true }`): один на срок, факт ссылается
-  на него в `bond`. С залогом — не больше `witness_bond.facts_per_hour` в час. Неправ очевидец по решению арбитра —
-  факты под этим залогом не показываются.
+## Indexer rules (example)
+- A response is only about a record that the indexer has, and with a correct `about_author`.
+- A reply is only to a comment about the same record.
+- A reaction and a check are about a record, not about a response.
+- Comments — no more than `comments_per_hour` per hour per anchor.
+- A reaction and a check — one per record per anchor: those from another account of the same person are not accepted.
+- Reactions come from the `reactions` vocabulary.
+- A person without an organization passport is an eyewitness:
+  - they publish facts and translations, but not stories or a source card;
+  - a fact has a `zone` and at least one `evidence`;
+  - no more than `witness_facts_per_hour` new facts per hour per anchor.
+- A capture proof in a fact, whoever it comes from, must verify, and its image must be among `evidence`.
+- An optional witness bond (`witness_bond`, profile bond/v0, `what: { witness: true }`): one per term, the fact refers
+  to it in `bond`. With a bond — no more than `witness_bond.facts_per_hour` per hour. If the arbiter rules that the
+  eyewitness is at fault, the facts under this bond are not shown.
 
-## Свидетельство съёмки (агент)
-Агент проверяет свидетельство своей картиной доверия: производитель аккредитован у тех, кому верит человек, паспорт
-устройства не отозван. Факт подкреплён снимком, если снято рядом с местом факта (по умолчанию до 1 км) и в пределах окна
-от его времени. В карточке события — сколько фактов так подкреплены.
+## Capture proof (agent)
+The agent checks a capture proof with its own trust view: the manufacturer is accredited by those the person trusts, the
+device passport is not revoked. A fact is backed by an image if it was captured near the place of the fact (up to 1 km
+by default) and within the window around its time. The event card shows how many facts are backed in this way.
 
-## Платные материалы (агент)
-У человека есть правило: сколько в месяц и не дороже скольки за материал. В его пределах агент покупает сам.
-- Сверх правила — только с согласия человека.
-- Купленное повторно не оплачивается: доступ — именной документ навсегда.
+## Paid stories (agent)
+The person has a rule: how much per month and the maximum price per story. Within it the agent buys by itself.
+- Beyond the rule — only with the person's consent.
+- What has been bought is not paid for again: access is a named document, forever.
 
-## Отложенная публикация (источник)
-Разовый триггер на срок. До срока записи нет в журнале источника. Задачи переживают перезапуск узла.
+## Scheduled publication (source)
+A one-shot trigger at the set time. Before that time the record is not in the source's journal. The tasks survive a node
+restart.
 
-## Отклики у источника
-Источник подписан на запрос у индексатора: отклики, где `about_author` — он сам. Каждый проверяет сам и хранит у себя —
-показать на своём сайте, ответить. Ответ источника — обычный комментарий с `parent`; агент помечает его «от источника»
-(автор комментария — автор записи). Удалить чужой отклик источник не может, только не показывать у себя.
+## Responses at the source
+The source has a query subscription at the indexer: responses where `about_author` is the source itself. It checks each
+one itself and stores it — to show on its own site, to reply. A reply from the source is an ordinary comment with
+`parent`; the agent marks it "from the source" (the comment's author is the record's author). The source cannot delete
+someone else's response, only not show it on its side.
 
-## Эмбарго (источник и партнёр)
-Сообщения узлов:
-- `news.embargo` — `{ sealed }`: запечатанные для партнёра `{ code, kind, at, body }`, конверт подписан источником;
-- `news.embargo.lifted` — `{ record }`: в срок источник публикует запись и шлёт партнёру саму подписанную запись;
-- `news.ack` — ответ партнёра.
+## Embargo (source and partner)
+Node messages:
+- `news.embargo` — `{ sealed }`: `{ code, kind, at, body }` sealed for the partner, the envelope is signed by the source;
+- `news.embargo.lifted` — `{ record }`: at the set time the source publishes the record and sends the partner the signed
+  record itself;
+- `news.ack` — the partner's reply.
 
-До срока записи нет в журнале источника. Партнёр готовит перевод или свой материал и публикует его по вести о выходе,
-не по своему таймеру. Эмбарго — договорённость: кому отдано, источник знает точно; копия у партнёра подписана и
-запечатана только для него.
+Before the set time the record is not in the source's journal. The partner prepares a translation or its own story and
+publishes it on the news of the release, not by its own timer. An embargo is an arrangement: the source knows exactly
+who it was given to; the partner's copy is signed and sealed only for that partner.
 
-## Отложено
-- След утечки под эмбарго.
+## Deferred
+- Tracing a leak under embargo.

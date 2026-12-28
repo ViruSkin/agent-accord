@@ -1,60 +1,61 @@
-# Сфера «билеты» — профиль tickets/v0 (пример: кинотеатр)
+# Sphere "tickets" — profile tickets/v0 (example: a cinema)
 
-ADR 0016. Реализация: `accord-node/examples/cinema/` (организатор), `accord-agent/examples/cinema/` (зритель),
-сценарии — `accord-e2e/test/cinema.test.ts`.
+ADR 0016. Implementation: `accord-node/examples/cinema/` (organizer), `accord-agent/examples/cinema/` (spectator),
+scenarios — `accord-e2e/test/cinema.test.ts`.
 
-## Роли
-`buyer`, `organizer`. Арбитра в v0 нет.
+## Roles
+`buyer`, `organizer`. There is no arbiter in v0.
 
-## Каталог
-Схема `events` (`accord-indexer/examples/events-indexer/schema.json`):
-- `event.venue` — площадка;
-- `event.session` — сеанс: код, название, вид, площадка, зал, начало, цена, вид билета (`transferable` или `named`).
+## Catalog
+Schema `events` (`accord-indexer/examples/events-indexer/schema.json`):
+- `event.venue` — a venue;
+- `event.session` — a session: code, name, kind, venue, hall, start, price, ticket kind (`transferable` or `named`).
 
-## Котировка
-Запрос — `{ session, seats | count, holders, person }`:
-- `holders` — одноразовый ключ владельца на каждый билет;
-- `person` — паспорт человека с `human` и `anchor` от реестра, которому доверяет организатор.
+## Quote
+The request is `{ session, seats | count, holders, person }`:
+- `holders` — a one-time holder key for each ticket;
+- `person` — a person's passport with `human` and `anchor` from a registry the organizer trusts.
 
-Организатор ДОЛЖЕН считать билеты на сеанс по якорю (проданные и в резерве) и не давать больше `per_person`.
+The organizer MUST count tickets for a session by anchor (sold and reserved) and not give more than `per_person`.
 
-В ответе:
-- места;
-- цена (запечатана для покупателя и организатора);
-- правила `{ transfers, per_person, settle, return_before_ms, return_fee_pct }`;
-- сроки плана `{ issue_ms, start_ms }`.
+The response contains:
+- seats;
+- the price (sealed for the buyer and the organizer);
+- rules `{ transfers, per_person, settle, return_before_ms, return_fee_pct }`;
+- plan periods `{ issue_ms, start_ms }`.
 
-## Билет
-Документ у владельца (spec 09) вида `event.ticket`:
-- поля: название, площадка, зал, ряд, место, начало;
-- `uses: { count: 1 }`, `transfers` — по правилам;
-- подписан организатором.
+## Ticket
+A holder document (spec 09) of kind `event.ticket`:
+- fields: name, venue, hall, row, seat, start;
+- `uses: { count: 1 }`, `transfers` — by the rules;
+- signed by the organizer.
 
-Передаваемый билет организатор ДОЛЖЕН зарегистрировать в сети (`document.register`) до факта `issued`.
+The organizer MUST register a transferable ticket in the network (`document.register`) before the fact `issued`.
 
-## Факты
+## Facts
 - `organizer`:
   - `issued`;
   - `cancelled`;
-  - `return_accepted` (скрытая сумма `fee` — удержание);
+  - `return_accepted` (hidden amount `fee` — the amount withheld);
   - `return_refused` (`reason`).
 - `buyer`: `return`.
 
-## План оплаты
-Одна выплата организатору из блокировки покупателя:
-- `on_issue`: по `issued`;
+## Payment plan
+One payout to the organizer from the buyer's lock:
+- `on_issue`: on `issued`;
 - `after_start`:
-  - по сроку `start_ms`, если `issued` и нет ни `cancelled`, ни `return_accepted`;
-  - при `return_accepted` — только `fee`, остальное покупателю;
-  - `cancelled` — всё покупателю.
+  - at the deadline `start_ms`, if there is `issued` and neither `cancelled` nor `return_accepted`;
+  - on `return_accepted` — only `fee`, the rest goes to the buyer;
+  - `cancelled` — everything goes to the buyer.
 
-Полный возврат — если `issued` нет к сроку `issue_ms`.
+A full refund happens if there is no `issued` by the deadline `issue_ms`.
 
-## Вход
-Турникет организатора вызывает телефон зрителя по ближнему каналу (spec 09 §Вход по ближнему каналу, ADR 0027);
-картинкой код не показывают. Организатор ДОЛЖЕН:
-1. проверить код владения: подпись, свежесть, `for` — это он, `challenge` — его вызов, круг — рядом;
-2. сверить подписавшего с владельцем по сети (у именного — с `holder` документа);
-3. погасить билет (`document.use`).
+## Entry
+The organizer's turnstile challenges the spectator's phone over the near channel (spec 09 §Entry over the near channel,
+ADR 0027); the code is not shown as a picture. The organizer MUST:
+1. check the holder proof: the signature, the freshness, `for` is the organizer, `challenge` is its own challenge, the
+   round is nearby;
+2. check the signer against the holder in the network (for a named ticket, against the document's `holder`);
+3. record the document use (`document.use`).
 
-Повторное погашение сеть не примет.
+The network will not accept a repeated use.

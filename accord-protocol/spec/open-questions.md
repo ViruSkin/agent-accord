@@ -1,103 +1,125 @@
-# Открытые вопросы
+# Open questions
 
-Сводный список. Решённый вопрос переносится в ADR (`accord-project/decisions/`) или в текст спецификации и
-вычёркивается здесь со ссылкой. Ревизия перед черновиком 1.0 — ADR 0030; сверка спецификации с кодом — ADR 0035. Раздел 12 «Сеть Accord» написан: блокирующих черновик вопросов нет.
+The consolidated list. A resolved question is moved to an ADR (`accord-project/decisions/`) or to the text of the
+specification and struck out here with a link. The review before draft 1.0 is ADR 0030; the check of the specification
+against the code is ADR 0035. Section 12 "Accord Network" is written: there are no questions blocking the draft.
 
-## Решено
-- [x] ~~Алгоритм подписи~~ → гибрид Ed25519 + ML-DSA-87, у корней ещё SLH-DSA (ADR 0019)
-- [x] ~~Формат идентификатора участника~~ → did:accord — хеш набора ключей (ADR 0019); смена ключей (ADR 0022)
-- [x] ~~Каноническая сериализация записей~~ → JCS, только целые числа (ADR 0007)
-- [x] ~~Мета-схема~~ → 03 §Мета-схема v0
-- [x] ~~Закрытые записи в журнале~~ → 02 §Закрытые записи: заглушка на месте записи (ADR 0029)
-- [x] ~~Как найти адрес и журнал по did~~ → без глобального реестра: карточка по ссылке, аккредитация, индексатор (01, 10, ADR 0030)
-- [x] ~~Канал связи~~ → HTTP и WebSocket (ADR 0003, раздел 10)
-- [x] ~~Формат подписанного конверта~~ → раздел 10
-- [x] ~~Шифрование для получателя~~ → запечатанные значения в теле (04); весь конверт не шифруется (ADR 0030)
-- [x] ~~Каталог типов сообщений ядра~~ → 10 §Каталог
-- [x] ~~Модель делегирования~~ → протокол не передаёт подпись; рамки ИИ — шлюз; ключ роли на сделку (01, ADR 0030)
-- [x] ~~Язык запросов к индексатору~~ → 03 §Поиск
-- [x] ~~Честность индексатора~~ → квитанции, подписанные ответы, проверяемый порядок, доказательство пропуска (03, ADR 0025)
-- [x] ~~Абстракция платёжных систем~~ → план эскроу и язык условий (05)
-- [x] ~~Публичность операций и приватность~~ → закрытые кошельки, открыты только выпуск и гашение (ADR 0009)
-- [x] ~~Подтверждение встречи~~ → ближний канал, `near` (05, ADR 0026); вход по документу (09, ADR 0027)
-- [x] ~~Подписка на журналы в реальном времени~~ → 10 §WebSocket
-- [x] ~~Где живёт журнал человека без связи~~ → у его шлюза (02, ADR 0030)
-- [x] ~~Последствия развилки~~ → 02 §Развилка (ADR 0030)
-- [x] ~~Хранение дерева состояния~~ → узлы дерева хранятся, после блока пересчитываются только задетые листья (12 §Корень состояния, ADR 0031)
-- [x] ~~Доказательство двойного голосования~~ → `validator.equivocation`: роль снята, депозит изъят (12 §Двойной голос, ADR 0034)
-- [x] ~~Развилка в реализации~~ → индексатор находит доказательство сам и принимает от других, выдаёт его вместо записей (02, 03)
-- [x] ~~Порядок сбора подписей~~ → 04 §Обмен сообщениями
-- [x] ~~Встречные предложения и отмена~~ → торг котировками, отмена сроком (04, ADR 0030)
-- [x] ~~Арбитраж~~ → 06; тарифы корзинами (ADR 0024)
-- [x] ~~Реестр профилей сфер~~ → без центрального реестра, версия в имени (08, ADR 0030)
-- [x] ~~Аудит государством~~ → копия для аудита и ордер (11, ADR 0023)
-- [x] ~~Устройство сети и её нормативное описание~~ → раздел 12 «Сеть Accord», эталонные примеры `chain.json`
-- [x] ~~Строение состояния сети~~ → корень состояния — разреженное дерево Меркла с нормативными листьями (12, ADR 0031)
+## Resolved
+- [x] ~~Signature algorithm~~ → hybrid Ed25519 + ML-DSA-87, plus SLH-DSA for roots (ADR 0019)
+- [x] ~~Participant identifier format~~ → did:accord — a hash of the key set (ADR 0019); key rotation (ADR 0022)
+- [x] ~~Canonical serialization of records~~ → JCS, integers only (ADR 0007)
+- [x] ~~Meta-schema~~ → 03 §Meta-schema v0
+- [x] ~~Private records in the journal~~ → 02 §Private records: a redacted record in place of the record (ADR 0029)
+- [x] ~~How to find an address and journal by did~~ → without a global registry: a card by link, accreditation, indexer
+  (01, 10, ADR 0030)
+- [x] ~~Channel~~ → HTTP and WebSocket (ADR 0003, section 10)
+- [x] ~~Format of the signed envelope~~ → section 10
+- [x] ~~Encryption for the recipient~~ → sealed values in the body (04); the whole envelope is not encrypted (ADR 0030)
+- [x] ~~Catalog of core message types~~ → 10 §Catalog
+- [x] ~~Delegation model~~ → the protocol does not transfer signing; limits for the AI are the gateway; a role key per
+  deal (01, ADR 0030)
+- [x] ~~Query language for the indexer~~ → 03 §Search
+- [x] ~~Indexer honesty~~ → receipts, signed responses, verifiable order, omission proof (03, ADR 0025)
+- [x] ~~Abstraction of payment systems~~ → escrow plan and condition language (05)
+- [x] ~~Publicity of transactions and privacy~~ → shielded wallets, only issuance and redemption are open (ADR 0009)
+- [x] ~~Meeting proof~~ → near channel, `near` (05, ADR 0026); entry with a document (09, ADR 0027)
+- [x] ~~Real-time subscription to journals~~ → 10 §WebSocket
+- [x] ~~Where a person's journal lives when offline~~ → at their gateway (02, ADR 0030)
+- [x] ~~Consequences of a fork~~ → 02 §Fork (ADR 0030)
+- [x] ~~Storing the state tree~~ → tree nodes are stored, and after a block only the affected leaves are recomputed (12
+  §State root, ADR 0031)
+- [x] ~~Proof of double voting~~ → `validator.equivocation`: the role is removed, the stake is slashed (12
+  §Equivocation, ADR 0034)
+- [x] ~~Forks in the implementation~~ → an indexer finds the proof itself and accepts it from others, and serves it
+  instead of the records (02, 03)
+- [x] ~~Order of collecting signatures~~ → 04 §Message exchange
+- [x] ~~Counteroffers and cancellation~~ → haggling by quotes, cancellation by term (04, ADR 0030)
+- [x] ~~Arbitration~~ → 06; tariffs by brackets (ADR 0024)
+- [x] ~~Registry of sphere profiles~~ → no central registry, the version is in the name (08, ADR 0030)
+- [x] ~~Audit by the state~~ → audit copy and warrant (11, ADR 0023)
+- [x] ~~Design of the network and its normative description~~ → section 12 "Accord Network", test vectors `chain.json`
+- [x] ~~Structure of the network state~~ → the state root is a sparse Merkle tree with normative leaves (12, ADR 0031)
 
-- [x] ~~Индексатор читает автора через зеркало~~ → по обрыву подписки — на зеркало (03 п. 8)
-- [x] ~~Закрытые записи для адресатов, когда автор не на связи~~ → запечатанные копии со скрытыми получателями (13)
-- [x] ~~Частичное исполнение и этапы~~ → 05 §Этапы, пример — профиль works (ADR 0036)
-- [x] ~~Атомарность составного заказа~~ → 04 §Составной заказ: подтверждение всеми, граница — начало исполнения (ADR 0038)
-- [x] ~~Частота повторов AP2 (`frequency`)~~ → 14 §Ограничения: по календарным датам; регулярные платежи — 05 (ADR 0037)
-- [x] ~~Список анонимного лимита на большой сети~~ → 12 §Анонимный отправитель: дерево с хранением узлов, корни — окно в две минуты
-- [x] ~~Отчёт организации о своих оборотах~~ → 11 §Отчёт об оборотах: записи выплат в сети, проверка по доказательству листа; полнота — по ордеру (ADR 0049)
-- [x] ~~Версия профиля в заключённой сделке~~ → 08 §Версии профиля: живёт по версии заключения; переход — новым соглашением всех сторон (ADR 0050)
-- [x] ~~Поиск операций человека по ордеру~~ → 11 §Поиск по человеку: случайные метки по наборам из k органов, ордер на поиск (ADR 0051); верность метки в операции — вместе с постквантовыми доказательствами
-- [x] ~~Несколько юрисдикций~~ → 11 §Юрисдикции: органы, порог и валюты у каждой; копии по юрисдикциям (ADR 0052); копия страны валюты у закрытых переводов — вместе с постквантовыми доказательствами
-- [x] ~~Отзывы без связывания автора с покупками~~ → 07 §Анонимный отзыв: подпись ключом роли, привязка ключа сделки (ADR 0053)
-- [x] ~~Спам и мусорные записи~~ → 03 §Правила приёма: публичные правила, лимиты на человека по якорю, залог (ADR 0054)
-- [x] ~~Экономика индексаторов~~ → 03 §Подписка на поиск: публичные тарифы, пропуск на одноразовый ключ (ADR 0055)
-- [x] ~~Доказательство хранения без запроса~~ → 13 §Доказательство хранения: сроки договора, вызов от маяка сети (12 §Маяк, ADR 0056)
-- [x] ~~Накрутка через сделки между своими did~~ → 07 §Голос человека: метка по схеме анонимного лимита, один человек — один голос (ADR 0057)
+- [x] ~~An indexer reads an author through a mirror~~ → on a broken subscription it goes to the mirror (03 item 8)
+- [x] ~~Private records for addressees when the author is offline~~ → sealed copies with hidden recipients (13)
+- [x] ~~Partial fulfillment and stages~~ → 05 §Stages, example — the works profile (ADR 0036)
+- [x] ~~Atomicity of a composite order~~ → 04 §Composite order: confirmation by all, the boundary is the start of
+  fulfillment (ADR 0038)
+- [x] ~~AP2 recurrence frequency (`frequency`)~~ → 14 §Constraints: by calendar dates; recurring payments — 05 (ADR
+  0037)
+- [x] ~~The anonymous limit list on a large network~~ → 12 §Anonymous sender: a tree with stored nodes, roots in a
+  two-minute window
+- [x] ~~An organization's report on its turnover~~ → 11 §Turnover report: payout notes in the network, verification by
+  leaf proof; completeness — by warrant (ADR 0049)
+- [x] ~~Profile version in a concluded deal~~ → 08 §Profile versions: a deal lives by the version it was concluded with;
+  migration is by a new agreement of all parties (ADR 0050)
+- [x] ~~Finding a person's transactions by warrant~~ → 11 §Search by person: random tags by sets of k auditors, a search
+  warrant (ADR 0051); correctness of the tag in the transaction — together with post-quantum proofs
+- [x] ~~Several jurisdictions~~ → 11 §Jurisdictions: each has its own auditors, threshold and currencies; copies by
+  jurisdiction (ADR 0052); the copy for the currency's country on shielded transfers — together with post-quantum proofs
+- [x] ~~Reviews without linking the author to purchases~~ → 07 §Anonymous review: signature with the role key, deal key
+  binding (ADR 0053)
+- [x] ~~Spam and junk records~~ → 03 §Admission rules: public rules, limits per person by anchor, bond (ADR 0054)
+- [x] ~~Economics of indexers~~ → 03 §Search subscription: public pricing, a pass to a one-time key (ADR 0055)
+- [x] ~~Proof of storage without a request~~ → 13 §Proof of storage: contract deadlines, a challenge from the network
+  beacon (12 §Beacon, ADR 0056)
+- [x] ~~Rating manipulation through deals between one's own dids~~ → 07 §Person's vote: a tag under the anonymous limit
+  circuit, one person — one vote (ADR 0057)
 
-## Открыто: приватность
-- [x] **Несвязываемые предъявления паспорта** (09 §Несвязываемость, ADR 0065): пачка копий паспорта на одноразовые
-  ключи владельца, одна копия — один проверяющий; на обычных гибридных подписях, постквантово. Ограничение: отзыв
-  называет копии вместе.
-- [x] **Якорь без раскрытия номера документа** (09 §Якорь репутации, ADR 0067): OPRF по RFC 9497, вход ослеплён —
-  аккредитор номера не видит, безусловно.
-- [ ] **Постквантовый ключ якоря** (09 §Якорь репутации). Тайна ключа сферы держится на дискретном логарифме:
-  квантовый аккредитованный верификатор мог бы его вычислить и перебирать номера. Нужен постквантовый OPRF.
-  Стандарта нет, на 2026-12-16 есть только исследования: LeOPaRd (решётки, ePrint 2024/1615), AESOP (на AES, SHA-256
-  и ML-KEM, ePrint 2026/3223), OPRF на «Crypto Dark Matter» (ePrint 2026/533, IEEE S&P 2026) и прототипы. В CFRG
-  черновика постквантового OPRF нет; черновик гибридного PAKE (draft-vos-cfrg-pqpake) называет его пробелом. Ждём,
-  пока какой-нибудь из них дойдёт до CFRG.
-- [x] **Несвязываемая оплата поиска** (03 §Подписка на поиск, ADR 0066): сделку ведёт одноразовая личность — ключ
-  пропуска, платит одноразовый кошелёк с анонимным лимитом по паспорту владельца. Слепая подпись не нужна.
-- [x] **Скрыть автора отзыва и от того, о ком отзыв** (07 §Скрытый отзыв, ADR 0064): билет по закрытой сделке в дереве
-  участника, отзыв доказывает билет по схеме `person`, не называя сделку. Доказательство — на UltraHonk, постквантовая
-  стойкость — общий вопрос ниже.
+## Open: privacy
+- [x] **Unlinkable passport presentations** (09 §Unlinkability, ADR 0065): a copy batch of a passport to the holder's
+  one-time keys, one copy — one verifying party; on ordinary hybrid signatures, post-quantum. Limitation: a revocation
+  names the copies together.
+- [x] **An anchor without disclosing the document number** (09 §Reputation anchor, ADR 0067): OPRF per RFC 9497, the
+  input is blinded — the accreditor does not see the number, unconditionally.
+- [ ] **Post-quantum anchor key** (09 §Reputation anchor). The secrecy of the sphere key rests on the discrete
+  logarithm: a quantum accredited verifier could compute it and try numbers by brute force. A post-quantum OPRF is
+  needed. There is no standard; as of 2026-12-16 there is only research: LeOPaRd (lattices, ePrint 2024/1615), AESOP (on
+  AES, SHA-256 and ML-KEM, ePrint 2026/3223), an OPRF on "Crypto Dark Matter" (ePrint 2026/533, IEEE S&P 2026) and
+  prototypes. CFRG has no draft of a post-quantum OPRF; the hybrid PAKE draft (draft-vos-cfrg-pqpake) calls it a gap. We
+  are waiting for one of them to reach CFRG.
+- [x] **Unlinkable payment for search** (03 §Search subscription, ADR 0066): the deal is conducted by a one-time
+  identity — the pass key — and paid from a one-time wallet with an anonymous limit on the owner's passport. A blind
+  signature is not needed.
+- [x] **Hiding a review's author from the subject of the review too** (07 §Hidden review, ADR 0064): a ticket for a
+  closed deal in the participant's tree; the review proves the ticket under the `person` circuit without naming the
+  deal. The proof is on UltraHonk; post-quantum security is a general question, below.
 
-## Открыто: экономика и защита
-- [x] ~~Сговор настоящих людей в репутации~~ → 07 §Круг доверия: отзывы своих весят больше, анонимные узнаются по закрытой отметке (ADR 0059)
-- [x] ~~Фиксированный `k` в метке человека~~ → 12 §Метка человека: схема `person` без номера, одна метка на паспорт (ADR 0060)
+## Open: economics and protection
+- [x] ~~Collusion of real people in reputation~~ → 07 §Trust circle: reviews by one's own people weigh more, anonymous
+  ones are recognized by a private mark (ADR 0059)
+- [x] ~~Fixed `k` in the person tag~~ → 12 §Person tag: the `person` circuit without a counter, one tag per passport
+  (ADR 0060)
 
-## Открыто: сеть и деньги (ADR 0009, 0023)
-- [ ] **Постквантовая стойкость доказательств сети.** UltraHonk держится на эллиптических кривых: квантовый
-  компьютер мог бы подделать доказательство (выпуск денег из воздуха). Открытия сумм и копии для аудита уже под
-  гибридным ML-KEM. Ждём зрелых постквантовых систем доказательств (на хешах — STARK) с приемлемым размером. На
-  2026-12-16 бэкенда на хешах для Noir нет; есть zkVM на хешах (Magnetar, ePrint 2026/2423) — переход на него значил бы
-  переписать схемы, а не сменить бэкенд.
-- [x] **Эмитенты одной валюты** (12 §Деньги эмитентов, ADR 0068): одна валюта — метка эмитента в записи связывала бы
-  переводы; уход эмитента — позиция с резервом к правопреемнику (`issuer.succession`, `issuer.assume`); недостача
-  видна в сети. Кто покрывает её сверх депозита и как банки рассчитываются (через центральный банк или напрямую) —
-  право и регулятор, протоколу всё равно.
+## Open: network and money (ADR 0009, 0023)
+- [ ] **Post-quantum security of the network's proofs.** UltraHonk rests on elliptic curves: a quantum
+  computer could forge a proof (issuing money out of thin air). Openings of amounts and audit copies are already under
+  hybrid ML-KEM. We are waiting for mature post-quantum proof systems (hash-based — STARK) of acceptable size. As of
+  2026-12-16 there is no hash-based backend for Noir; there are hash-based zkVMs (Magnetar, ePrint 2026/2423) — moving
+  to one would mean rewriting the circuits, not replacing the backend.
+- [x] **Issuers of one currency** (12 §Issuers' money, ADR 0068): one currency — an issuer mark in a note would link
+  transfers; when an issuer leaves, its position goes with the reserve to a successor (`issuer.succession`,
+  `issuer.assume`); a shortfall is visible in the network. Who covers it beyond the stake and how banks settle with each
+  other (through a central bank or directly) is a matter of law and the regulator; the protocol does not care.
 
-## Открыто: AP2 (14, ADR 0033)
-- [x] **Привязка AP2 v0.2 к A2A** (14 §A2A, ADR 0074). Нормативной страницы для v0.2 у AP2 по-прежнему нет
-  (v0.2.0 вышла 2026-04-28), поэтому берём URI и ключи частей из её эталонной реализации и сравниваем URI точно.
-  Когда AP2 опубликует привязку, сверить.
-- [x] **Мандаты от удостоверения человека** (14 §Мандаты от удостоверения человека, ADR 0069): верификатор выдаёт
-  удостоверение `accord.user.1` на ключ устройства человека, мандаты подписывает устройство (KB-SD-JWT поверх удостоверения,
-  запрос в духе OpenID4VP). Обе подписи гибридные (`ACCORD-HYBRID`); на ES256 остаётся только закрытие агентом.
+## Open: AP2 (14, ADR 0033)
+- [x] **Binding AP2 v0.2 to A2A** (14 §A2A, ADR 0074). AP2 still has no normative page for v0.2
+  (v0.2.0 came out on 2026-04-28), so we take the URI and part keys from its reference implementation and compare the
+  URI exactly. When AP2 publishes a binding, check against it.
+- [x] **Mandates from a user credential** (14 §Mandates from a user credential, ADR 0069): the verifier issues a
+  credential `accord.user.1` to the key of the person's device, and the device signs the mandates (a KB-SD-JWT on top of
+  the credential, a request in the style of OpenID4VP). Both signatures are hybrid (`ACCORD-HYBRID`); only closing by
+  the agent stays on ES256.
 
-## Открыто: остальное
-- [x] **Право на удаление** (02): по ордеру суда у хранилищ (13 §Удаление по решению суда, ADR 0061) и у индексаторов
-  (03 §Удаление по решению суда, ADR 0062), с записью об исполнении в журнале исполнителя. Копии у тех, кто не признаёт
-  суд, и в чужих кэшах — вопрос права, а не протокола: ордер обязывает только адресата.
-- [x] **Подписи сотрудников организации** (01 §Сотрудники организации, ADR 0063): устройство сотрудника получает от
-  узла ключ роли одной сделки (`staff.watch` → `staff.assign`), по закрытию — `staff.release`; ключа организации у
-  сотрудника нет.
-- [ ] **Замер расстояния на уровне радио** (UWB) для встречи и входа; вход без связи (ADR 0026, 0027).
-- [x] **Встреча без связи** (05 §Встреча по ближнему каналу, ADR 0090): токен ближнего канала без срока жизни, не раньше
-  блокировки сделки; сроки плана — по приходу факта.
+## Open: other
+- [x] **Right to erasure** (02): by court warrant at storages (13 §Removal by court decision, ADR 0061) and at indexers
+  (03 §Removal by court decision, ADR 0062), with a record of execution in the executor's journal. Copies held by those
+  who do not recognize the court, and in other parties' caches, are a question of law, not of the protocol: a warrant
+  binds only its addressee.
+- [x] **Signatures of organization staff** (01 §Organization staff, ADR 0063): a staff member's device receives from
+  the node the role key of one deal (`staff.watch` → `staff.assign`), and `staff.release` on closing; the staff member
+  does not have the organization's key.
+- [ ] **Distance measurement at the radio level** (UWB) for meetings and entry; entry without connectivity (ADR 0026,
+  0027).
+- [x] **Meeting without connectivity** (05 §Meeting over the near channel, ADR 0090): a near channel token with no
+  lifetime, no earlier than the deal's lock; the plan's deadlines go by the arrival of the fact.

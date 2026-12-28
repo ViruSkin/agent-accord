@@ -1,34 +1,34 @@
-# Сфера «групповые туры» — профиль tours/v0
+# Sphere "group tours" — profile tours/v0
 
-ADR 0088. Реализация: `accord-node/examples/tours/` (гид), `accord-agent/examples/tours/` (турист),
-реестр — `accord-verifier/examples/tours-registry`, каталог — `accord-indexer/examples/tours-indexer`,
-сценарии — `accord-e2e/test/tours.test.ts`, сеть — `accord-chain/test/group.test.ts`.
+ADR 0088. Implementation: `accord-node/examples/tours/` (guide), `accord-agent/examples/tours/` (tourist),
+registry — `accord-verifier/examples/tours-registry`, catalog — `accord-indexer/examples/tours-indexer`,
+scenarios — `accord-e2e/test/tours.test.ts`, network — `accord-chain/test/group.test.ts`.
 
-## Роли
-- `tourist` — плательщик: одно место — одна сделка.
-- `guide` — организация (гид, турбюро) с паспортом, привязанным в сети: открывает группы.
+## Roles
+- `tourist` — the payer: one seat is one deal.
+- `guide` — an organization (a guide, a tour operator) with a passport bound in the network: opens groups.
 
-Арбитра в v0 нет.
+There is no arbiter in v0.
 
-## Каталог
-Схема `tours`:
-- `tour.guide` — карточка гида;
-- `tour.trip` (ключ `code`) — название, место сбора `place`, начало `starts_at`, `duration_min`, цена места,
-  пороги `min`, `max`.
+## Catalog
+Schema `tours`:
+- `tour.guide` — the guide's card;
+- `tour.trip` (key `code`) — name, meeting point `place`, start `starts_at`, `duration_min`, price per seat,
+  thresholds `min`, `max`.
 
-Занятых мест в каталоге НЕТ: их считает сеть.
+The catalog does NOT show taken seats: the network counts them.
 
-## Тур и группа
-На каждый тур гид открывает группу сети (`group.open`, раздел 12 §Группы) с `min`, `max` и `decide_at` — до
-начала тура.
+## Trip and group
+For each trip the guide opens a network group (`group.open`, section 12 §Groups) with `min`, `max` and `decide_at` —
+before the start of the trip.
 
-## Котировка
-Запрос — `{ trip: code }`. В ответе: `trip` (код, название, место, `starts_at`, `ends_at`, `decide_at`, цена,
-`min`, `max`), `group`, `hold`, `deal_key`, `pay_to`. Гид НЕ ДОЛЖЕН котировать, если группа решена или мест
-(допущенные плюс удержанные котировки) уже `max`. Агент ДОЛЖЕН сверить тур с каталогом и порядок сроков
-`now < decide_at ≤ starts_at < ends_at`.
+## Quote
+The request is `{ trip: code }`. The response contains: `trip` (code, name, place, `starts_at`, `ends_at`, `decide_at`,
+price, `min`, `max`), `group`, `hold`, `deal_key`, `pay_to`. The guide MUST NOT quote if the group is decided or the
+number of seats (admitted plus held quotes) is already `max`. The agent MUST check the trip against the catalog and the
+order of the times `now < decide_at ≤ starts_at < ends_at`.
 
-## План
+## Plan
 ```
 reached = group { id, reached }      failed = group { id, failed }
 met     = cosigned { checked_in, by: guide, with: tourist, near: true }
@@ -38,17 +38,20 @@ refund_all: any[ failed,
                  all[fact cancel by tourist, not reached, not failed],
                  all[time at ends_at, not met] ]
 ```
-Гид ДОЛЖЕН принимать только этот план (с группой и `ends_at` своей котировки).
+The guide MUST accept only this plan (with the group and `ends_at` of its own quote).
 
-## Исполнение
-1. Турист блокирует строку гиду на цену места.
-2. Гид по открытию строки проверяет сумму и валюту и допускает сделку в группу (`group.join`). Неверная
-   оплата не допускается — в момент решения такой сделке всё назад.
-3. До решения турист МОЖЕТ отказаться фактом `cancel`: всё назад, место свободно.
-4. В момент решения сеть фиксирует итог: `failed` — всем назад; `reached` — тур состоится.
-5. На месте сбора гид и турист встречаются по ближнему каналу, гид пишет `checked_in` с подтверждением — оплата
-   гиду. Кто не пришёл до `ends_at` — тому назад.
-6. Гид МОЖЕТ отменить тур фактом `cancelled` в каждой сделке: назад всем, кто ещё не встретился.
+## Fulfillment
+1. The tourist locks a line to the guide for the price of a seat.
+2. From the opening of the line the guide checks the amount and the currency and admits the deal to the group
+   (`group.join`). An incorrect payment is not admitted — at the moment of the decision everything in such a deal goes
+   back.
+3. Before the decision the tourist MAY withdraw with the fact `cancel`: everything goes back, the seat is free.
+4. At the moment of the decision the network records the outcome: `failed` — everyone gets their money back; `reached` —
+   the trip takes place.
+5. At the meeting point the guide and the tourist meet over the near channel and the guide writes `checked_in` with the
+   proof — the guide is paid. Whoever has not come by `ends_at` gets their money back.
+6. The guide MAY cancel the trip with the fact `cancelled` in each deal: the money goes back to everyone who has not met
+   the guide yet.
 
-## Отложено
-Неустойка за неявку, частичный возврат при поздней отмене, ограничения возраста и снаряжения, переход в другую группу.
+## Deferred
+A no-show penalty, a partial refund on late cancellation, age and equipment restrictions, moving to another group.

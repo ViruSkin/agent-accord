@@ -1,181 +1,198 @@
-# Профиль `telecom` — связь: мобильный оператор и интернет на дом (v0)
+# Profile `telecom` — telecom: a mobile operator and home internet (v0)
 
-Статус: черновик v0, реализован (сквозные сценарии — `accord-e2e`). Решение — `accord-project/decisions/0075-domain-telecom.md`. Реализация:
-`accord-node/examples/telecom/` (оператор), `accord-agent/examples/telecom/` (абонент), `accord-indexer/examples/telecom-indexer/`
-(каталог), `accord-verifier/examples/telecom-registry/` (реестр абонентов и операторов), сквозной тест
-`accord-e2e/test/telecom.test.ts`: мобильная связь, интернет на дом с актом подключения,
-экстренный вызов (`accord-node/examples/telecom/emergency.ts` — служба).
+Status: draft v0, implemented (end-to-end scenarios — `accord-e2e`). Decision —
+`accord-project/decisions/0075-domain-telecom.md`. Implementation: `accord-node/examples/telecom/` (operator),
+`accord-agent/examples/telecom/` (subscriber), `accord-indexer/examples/telecom-indexer/` (catalog),
+`accord-verifier/examples/telecom-registry/` (registry of subscribers and operators), end-to-end test
+`accord-e2e/test/telecom.test.ts`: mobile service, home internet with a connection act, an emergency call
+(`accord-node/examples/telecom/emergency.ts` — the service).
 
-Тариф продаёт скорость, объём по умолчанию безлимитный. Качество меряет одна сторона, поэтому новое для сфер —
-**двусторонний замер** скорости (подписывают точка замера оператора и устройство абонента) и **двусторонний
-счётчик** расхода (для пакетов и честного использования). Ядро не меняется: платежи за период — по разделу 05
-§Регулярные платежи, компенсации и долги — выплаты из залогов, профиль eSIM — документ (раздел 09).
+A plan sells speed; the volume is unlimited by default. Quality is measured by one side only, so what is new for spheres
+is the **two-sided measurement** of speed (signed by the operator's probe and the subscriber's device) and the
+**two-sided meter** of usage (for packages and fair use). The core does not change: period payments follow section 05
+§Recurring payments, compensation and debts are payouts from deposits, the eSIM profile is a document (section 09).
 
-Только eSIM: пластиковой SIM-карты в профиле нет.
+eSIM only: the profile has no plastic SIM card.
 
-## Роли
-| Роль | Кто | Через что действует |
+## Roles
+| Role | Who | Acts through |
 |---|---|---|
-| `subscriber` | Абонент: человек | Агент; устройство абонента (телефон, роутер) ведёт свой счётчик |
-| `operator` | Оператор связи: мобильный оператор или провайдер | Узел оператора |
-| `arbiter` | Арбитр — обязателен в договоре, общий для сторон, по жребию | Узел арбитра |
+| `subscriber` | Subscriber: a person | Agent; the subscriber's device (phone, router) keeps its own meter |
+| `operator` | Operator: a mobile operator or a provider | The operator's node |
+| `arbiter` | Arbiter — mandatory in the contract, common to the parties, drawn by lot | The arbiter's node |
 
-## Паспорта и документы
-- **Оператор** — паспорт организации с утверждением `telecom_license` от реестра своей юрисдикции. Агент абонента
-  ДОЛЖЕН проверить его в котировке.
-- **Абонент** — паспорт человека (`human`, `anchor` сферы `telecom`). Регистрация по закону — паспорт с раскрытием
-  только полей, которые оператор назвал в котировке (`requires.fields`), в условиях соглашения
-  (`subscriber_credential`), запечатан для оператора. Агент НЕ ДОЛЖЕН раскрывать полей сверх названных. Принимает ли оператор паспорт чужой
-  юрисдикции, решает его доверие к аккредиторам.
-- **Номера телефона нет.** Адрес человека — его идентификатор (`did` агента), он не зависит от оператора. Звонки и
-  сообщения — обычный трафик к агенту и устройству через любой действующий профиль. Перейти к другому оператору —
-  заключить с ним договор; переносить нечего.
-- **Профиль eSIM** `telecom.sim` — документ у абонента `{ plan, agreement, activation }`. `activation`
-  (данные активации профиля) запечатан для ключа устройства из соглашения (`device`). Подписывает оператор.
-  По окончании договора оператор отзывает профиль: `document.revoke` (раздел 09 §Отзыв).
+## Passports and documents
+- **Operator** — an organization passport with the claim `telecom_license` from the registry of its jurisdiction. The
+  subscriber's agent MUST check it in the quote.
+- **Subscriber** — a person's passport (`human`, `anchor` of the sphere `telecom`). Registration required by law is a
+  passport disclosing only the fields the operator named in the quote (`requires.fields`), in the agreement terms
+  (`subscriber_credential`), sealed for the operator. The agent MUST NOT disclose fields beyond those named. Whether the
+  operator accepts a passport of another jurisdiction is decided by its trust in accreditors.
+- **There is no phone number.** A person's address is their identifier (the agent's `did`), it does not depend on the
+  operator. Calls and messages are ordinary traffic to the agent and the device through any active profile. To switch to
+  another operator is to conclude a contract with it; there is nothing to port.
+- **eSIM profile** `telecom.sim` — a document held by the subscriber `{ plan, agreement, activation }`. `activation`
+  (the profile activation data) is sealed for the device key from the agreement (`device`). Signed by the operator.
+  When the contract ends the operator revokes the profile: `document.revoke` (section 09 §Revocation).
 
-## Каталог (схема индексатора `telecom`)
-- `telecom.operator` — название, страна, вид (`mobile` | `home`).
-- `telecom.plan` (ключ — `code`): вид, зона покрытия (`zone`), период `period_ms` (день, неделя, месяц), плата
-  `fee` и:
-  - `speed { down_mbps, up_mbps }` — полоса абонента; `priority` — `standard` | `high`;
-  - `guarantee { min_down_mbps, min_up_mbps, min_signal?, free_hours, per_hour }` — наименьшая скорость (для мобильной
-    связи — при сигнале не хуже `min_signal`, дБм), допустимые часы без гарантии за период, компенсация за час сверх;
-  - `fair_use?` `{ after_gb, down_mbps }` — после `after_gb` за период скорость не ниже `down_mbps`;
-  - `allowance_mb?` — пакет трафика, МБ; нет поля — безлимит. С пакетом — `overage_per_mb` (цена МБ сверх пакета в
-    валюте `fee`; 0 или нет поля — сверх пакета нельзя) и наибольший лимит перерасхода `max_cap`.
-  - Счётчик один — трафик. Звонков и сообщений как отдельных услуг нет: это обычный трафик поверх профиля.
+## Catalog (indexer schema `telecom`)
+- `telecom.operator` — name, country, kind (`mobile` | `home`).
+- `telecom.plan` (key — `code`): kind, coverage area (`zone`), period `period_ms` (day, week, month), fee
+  `fee` and:
+  - `speed { down_mbps, up_mbps }` — the subscriber's bandwidth; `priority` — `standard` | `high`;
+  - `guarantee { min_down_mbps, min_up_mbps, min_signal?, free_hours, per_hour }` — the minimum speed (for mobile
+    service, with a signal not worse than `min_signal`, dBm), the allowed hours without guarantee per period, the
+    compensation per hour beyond them;
+  - `fair_use?` `{ after_gb, down_mbps }` — after `after_gb` in a period the speed is not below `down_mbps`;
+  - `allowance_mb?` — a data package, MB; without the field, unlimited. With a package — `overage_per_mb` (the price of
+    an MB beyond the package in the currency of `fee`; 0 or no field — the package cannot be exceeded) and the maximum
+    overage cap `max_cap`.
+  - There is a single meter — data traffic. There are no calls and messages as separate services: they are ordinary
+    traffic over the profile.
 
-## Договор
-1. **Котировка** `{ plan, periods, area }`:
-   - `area` — участок абонента: для интернета на дом — точка подключения, для мобильной связи — домашний участок зоны;
-   - условия тарифа — как в каталоге, цена запечатана для сторон (`price`);
-   - `requires.fields` — поля паспорта по закону;
-   - точка замера `probe { url, key }` — в сети оператора;
-   - допуск счётчика `tolerance_bp` (базисные пункты, не больше 500), если есть пакеты или `fair_use`;
-   - начало `from`, сроки `timing { activate_ms, period_ms, claim_ms, hour_ms }`; `hour_ms` — единица гарантии,
-     час (3 600 000);
-   - залоги: оператора `operator_deposit` (под компенсации; не меньше `fee` — наибольшей компенсации за период),
-     абонента `subscriber_deposit` (только с пакетами, не больше `max_cap`; иначе 0);
-   - паспорт оператора `credential` (с `telecom_license`), арбитры и потолок, `deal_key`, `pay_to`.
+## Contract
+1. **Quote** `{ plan, periods, area }`:
+   - `area` — the subscriber's area: for home internet, the connection point; for mobile service, the home area of the
+     zone;
+   - the plan terms are as in the catalog, the price is sealed for the parties (`price`);
+   - `requires.fields` — passport fields required by law;
+   - the probe `probe { url, key }` — in the operator's network;
+   - the meter tolerance `tolerance_bp` (basis points, not more than 500), if there are packages or `fair_use`;
+   - the start `from`, periods `timing { activate_ms, period_ms, claim_ms, hour_ms }`; `hour_ms` is the guarantee unit,
+     an hour (3 600 000);
+   - deposits: the operator's `operator_deposit` (for compensation; not less than `fee`, the maximum compensation per
+     period), the subscriber's `subscriber_deposit` (only with packages, not more than `max_cap`; otherwise 0);
+   - the operator's passport `credential` (with `telecom_license`), arbiters and the ceiling, `deal_key`, `pay_to`.
 
-   Агент абонента ДОЛЖЕН проверить, что плата и цены не выше, а скорость и гарантия не ниже, чем в каталоге, а
-   лицензия оператора — от реестра.
-2. **Соглашение**: роли `subscriber`, `operator`, `arbiter` (жребий). В условиях — `device` (ключ устройства),
-   **лимит перерасхода** `cap` (с пакетами; не больше `max_cap`; его ставит человек), паспорт. Абонент блокирует плату первого периода и вносит свой залог, оператор — залог под компенсации и гарантию
-   платы арбитру.
-3. **Подключение** — факт `activated` оператора, `about` — отпечаток профиля eSIM. Агент забирает профиль
-   (`accord.document.fetch`), сверяет с отпечатком и отдаёт устройству. Плата первого периода уходит оператору.
-   Интернет на дом: вместо профиля — **акт подключения** `{ kind: 'connect', area, photos, at }`. Абонент забирает его
-   сообщением `telecom.act { agreement }` и подтверждает встречу с мастером по ближнему каналу (05 §Встреча) под хеш акта;
-   агент ДОЛЖЕН сверить `area` со своим адресом. В плане оплаты `activated` для интернета на дом — со встречей
-   (`cosigned`, `near`) — сдача на месте (ADR 0076). Подключить дольше `activate_ms` — всё назад.
-4. **Периоды** `k = 1…periods−1` — по 05 §Регулярные платежи. В день `from + k·period_ms` агент абонента
-   запрашивает котировку `{ telecom, period: k }` и заключает соглашение периода (роли `subscriber`, `operator`):
-   - плата периода `fee`;
-   - строка `overage` за период `k−1` (§Расход; только с пакетами);
-   - строка `compensation` за период `k−1` (§Часы без гарантии) — вычитается, не больше `fee`;
-   - итог `fee + overage − compensation`, деньги оператору сразу.
+   The subscriber's agent MUST check that the fee and prices are not higher, and the speed and guarantee not lower, than
+   in the catalog, and that the operator's license is from the registry.
+2. **Agreement**: roles `subscriber`, `operator`, `arbiter` (by lot). The terms contain `device` (the device key), the
+   **overage cap** `cap` (with packages; not more than `max_cap`; set by the person), the passport. The subscriber locks
+   the fee of the first period and makes its deposit, the operator makes the deposit for compensation and posts the
+   guarantee of the arbiter's fee.
+3. **Connection** — the operator's fact `activated`, `about` is the digest of the eSIM profile. The agent collects the
+   profile (`accord.document.fetch`), checks it against the digest and gives it to the device. The fee of the first
+   period goes to the operator. Home internet: instead of a profile there is a **connection act**
+   `{ kind: 'connect', area, photos, at }`. The subscriber collects it with the message `telecom.act { agreement }` and
+   confirms the meeting with the technician over the near channel (05 §Meeting) over the hash of the act; the agent MUST
+   check `area` against its own address. In the payment plan `activated` for home internet comes with a meeting
+   (`cosigned`, `near`) — an on-site handover (ADR 0076). If connecting takes longer than `activate_ms`, everything goes
+   back.
+4. **Periods** `k = 1…periods−1` — by 05 §Recurring payments. On the day `from + k·period_ms` the subscriber's agent
+   requests a quote `{ telecom, period: k }` and concludes the period's agreement (roles `subscriber`, `operator`):
+   - the period fee `fee`;
+   - the line `overage` for period `k−1` (§Usage; only with packages);
+   - the line `compensation` for period `k−1` (§Hours without guarantee) — subtracted, not more than `fee`;
+   - the total `fee + overage − compensation`, the money goes to the operator at once.
 
-   Агент ДОЛЖЕН сам пересчитать `overage` и `compensation` и НЕ ДОЛЖЕН подписывать соглашение, если они не
-   сходятся: тогда — факт `disputed` в основном соглашении. `periods` можно не задавать (до отмены): продление —
-   по согласию человека, как в `media` (ADR 0017).
-5. **Окончание** — факт `ended` абонента: договор кончается в конце текущего периода, следующего соглашения нет.
-   Ровно в конце периода (разовый триггер; без `ended` — в конце срока `periods`) оператор записывает **акт
-   окончания** — факт `closing { period, hours }` со скрытыми суммами `compensation` и `overage` (только с
-   пакетами), открытыми обеим сторонам. Агент ДОЛЖЕН пересчитать часы и суммы сам: сходится — факт `closing_ok`,
-   нет — `disputed`. Оператору — `overage` из залога абонента, абоненту — `compensation` из залога оператора.
-   Затем оператор отзывает профиль eSIM и шлёт подписчику `telecom.closed`.
-6. **Спор** — факт `disputed` любой стороны; спорящий вносит плату арбитру. Решение `ruling`: `to_operator` (из
-   залога абонента), `to_subscriber` (из залога оператора), `forfeit`, `reason`.
+   The agent MUST recompute `overage` and `compensation` itself and MUST NOT sign the agreement if they do not
+   match: in that case, the fact `disputed` in the main agreement. `periods` may be omitted (until cancelled): renewal is
+   by the person's consent, as in `media` (ADR 0017).
+5. **End** — the subscriber's fact `ended`: the contract ends at the end of the current period, there is no next
+   agreement. Exactly at the end of the period (a one-shot trigger; without `ended`, at the end of the term `periods`)
+   the operator records the **closing act** — the fact `closing { period, hours }` with the hidden amounts
+   `compensation` and `overage` (only with packages), opened to both parties. The agent MUST recompute the hours and
+   amounts itself: if they match — the fact `closing_ok`, if not — `disputed`. The operator gets `overage` from the
+   subscriber's deposit, the subscriber gets `compensation` from the operator's deposit. Then the operator revokes the
+   eSIM profile and sends the subscriber of the stream `telecom.closed`.
+6. **Dispute** — the fact `disputed` by either party; the disputing party deposits the arbiter's fee. The ruling
+   `ruling`: `to_operator` (from the subscriber's deposit), `to_subscriber` (from the operator's deposit), `forfeit`,
+   `reason`.
 
-## Подписка
-`telecom.watch { agreement, after? }` — постоянное соединение агента с оператором. Первое событие —
-`telecom.watching`, затем записи после `after` и все простои. Дальше `telecom.usage`, `telecom.threshold`,
-`telecom.outage` и `telecom.closed` приходят сразу, как появились. Опроса нет. Агент без связи переподключается и
-получает пропущенное с последнего `seq`.
+## Subscription
+`telecom.watch { agreement, after? }` — a persistent connection from the agent to the operator. The first event is
+`telecom.watching`, then the records after `after` and all outages. After that `telecom.usage`, `telecom.threshold`,
+`telecom.outage` and `telecom.closed` arrive as soon as they appear. There is no polling. An agent that lost the
+connection reconnects and receives what it missed since the last `seq`.
 
-## Скорость
-- **Точка замера** оператора принимает `telecom.probe { agreement, nonce, dir: 'down' | 'up' }` от устройства из
-  соглашения (`device`) и гонит или принимает поток 10 секунд. Затем она подписывает **замер**
-  `telecom.probe.result { agreement, nonce, dir, bytes, ms, mbps, signal?, area, at }`: что видела сама. `signal` и
-  `area` вписывает оператор: уровень сигнала и участок он видит со своей стороны. Устройство подписывает тот же замер
-  своим ключом, со своим `mbps` — получается замер обеих сторон.
-- Точка замера НЕ ДОЛЖНА отказывать устройству из соглашения чаще одного раза в час на направление и НЕ ДОЛЖНА давать
-  ему поток лучше обычного: замер идёт тем же путём, что весь трафик абонента.
-- Замер запускается событием: устройство видит, что настоящая нагрузка упёрлась в полосу ниже гарантии, или просит
-  человек. По таймеру замеров нет. В час засчитывается один замер на направление — худший.
-- Замер **нарушает гарантию**, если меньшая из двух скоростей (точки и устройства) ниже `min_down_mbps` или
-  `min_up_mbps`, а для мобильной связи ещё и `signal` не хуже `min_signal`. После честного использования
-  (`fair_use`, по записям) гарантированная скорость — `fair_use.down_mbps`.
-- Агент отправляет замеры оператору сразу: `telecom.probe.claim { agreement, results }`; оператор отвечает
-  `telecom.probe.claimed`. Свой подписанный замер оператор оспорить не может, только подпись устройства.
+## Speed
+- The operator's **probe** accepts `telecom.probe { agreement, nonce, dir: 'down' | 'up' }` from the device in the
+  agreement (`device`) and sends or receives a stream for 10 seconds. It then signs a **measurement**
+  `telecom.probe.result { agreement, nonce, dir, bytes, ms, mbps, signal?, area, at
+  }`: what it saw itself. `signal` and `area` are filled in by the operator: it sees the signal level and the area from
+  its side. The device signs the same measurement with its key, with its own `mbps` — this gives a measurement by both
+  sides.
+- The probe MUST NOT refuse the device from the agreement more often than once an hour per direction and MUST NOT give
+  it a better stream than usual: the measurement takes the same path as all the subscriber's traffic.
+- A measurement is started by an event: the device sees that real load has hit a bandwidth below the guarantee, or the
+  person asks for it. There are no measurements by timer. One measurement per direction counts per hour — the worst.
+- A measurement **violates the guarantee** if the lower of the two speeds (the probe's and the device's) is below
+  `min_down_mbps` or `min_up_mbps`, and for mobile service also `signal` is not worse than `min_signal`. After fair use
+  (`fair_use`, by the records) the guaranteed speed is `fair_use.down_mbps`.
+- The agent sends measurements to the operator at once: `telecom.probe.claim { agreement, results }`; the operator replies
+  `telecom.probe.claimed`. The operator cannot contest its own signed measurement, only the device's signature.
 
-## Расход
-Записи расхода нужны, только если в тарифе есть пакеты или `fair_use`; в безлимите без `fair_use` их нет.
-- **Запись расхода** `telecom.usage` — подписана ключом оператора:
-  `{ agreement, period, seq, amount, total, prev, at }`. `amount` — порция трафика в байтах, `total` — нарастающий
-  итог за период, `prev` — хеш прошлой записи (у первой записи периода — хеш последней записи прошлого периода или
-  `null`). Порция — сеанс или объём не больше 100 МБ.
-  - Адресов, собеседников и места в записи НЕТ. Оператор, которому их хранить велит закон, держит их
-    у себя; раскрытие — только по ордеру (раздел 11 §Ордер).
-  - Оператор НЕ ДОЛЖЕН брать плату за расход без записи, а сверх лимита перерасхода — ни за какой. Дойдя до лимита,
-    он ДОЛЖЕН прекратить услугу сверх пакета: по своим записям периода считает, сколько ещё вмещает пакет и лимит
-    `cap`, и последнюю порцию урезает до остатка. Запись, дошедшая до
-    лимита, — последняя, с порогом `cap`. Без цены сверх пакета лимит — сам пакет.
-- **Ответ на запись** `{ agreement, seq, record, ok, own? }` — подписан агентом абонента (`record` — хеш записи).
-  Агент сверяет запись со счётчиком устройства: `ok: true`, если итог расходится не больше чем на `tolerance_bp`,
-  иначе `ok: false` и `own` — свой итог. Агент отправляет ответы сразу: `telecom.usage.ack { agreement, acks }` →
-  `telecom.usage.acked { accepted }`.
-- Записи без ответа в счёт не идут. Оператор МОЖЕТ не давать расход сверх пакета, пока прошлые записи без ответа.
-- **Счёт за перерасход** за период — по последней записи с ответом: подтверждена — `billed` =
-  её `total`, оспорена — `billed = min(total, ⌊own × (10 000 + tolerance_bp) / 10 000⌋)`. Затем
-  `overage = min(cap, ⌈max(0, billed − пакет) / 1 МБ⌉ × overage_per_mb)`, 1 МБ = 10⁶ байт. Разницу между записями и `billed` оператор
-  МОЖЕТ требовать у арбитра, доводы — записи и подтверждения обеих сторон.
-- **Честное использование.** Снизить скорость по `fair_use` оператор МОЖЕТ только после записи, на которой итог
-  трафика дошёл до `after_gb`. Снижение без неё — нарушение гарантии скорости (§Скорость).
-- **Порог** `telecom.threshold { reached: 'allowance' | 'cap' | 'fair_use' }` — оператор шлёт его вместе с записью,
-  пересёкшей порог. Агент говорит человеку.
-- **Лимит перерасхода** человек меняет сам: `telecom.cap { agreement, cap }` от агента абонента (не больше
-  `max_cap` и залога абонента), действует сразу; оператор подтверждает `telecom.cap.set`. Поднятый лимит
-  снова открывает услугу сверх пакета в том же периоде.
+## Usage
+Usage records are needed only if the plan has packages or `fair_use`; an unlimited plan without `fair_use` has none.
+- **Usage record** `telecom.usage` — signed with the operator's key:
+  `{ agreement, period, seq, amount, total, prev, at }`. `amount` is a portion of traffic in bytes, `total` is the
+  running total for the period, `prev` is the hash of the previous record (for the first record of a period, the hash of
+  the last record of the previous period or `null`). A portion is a session or a volume of no more than 100 MB.
+  - The record contains NO addresses, correspondents or location. An operator required by law to store them keeps them
+    on its side; disclosure is only by warrant (section 11 §Warrant).
+  - The operator MUST NOT charge for usage without a record, nor for any usage beyond the overage cap. On reaching the
+    cap it MUST stop the service beyond the package: from its own records of the period it computes how much more the
+    package and the cap `cap` can hold, and trims the last portion to the remainder. The record that reaches the cap is
+    the last one, with the threshold `cap`. Without a price beyond the package, the limit is the package itself.
+- **Reply to a record** `{ agreement, seq, record, ok, own? }` — signed by the subscriber's agent (`record` is the hash
+  of the record). The agent checks the record against the device's meter: `ok: true` if the total differs by no more
+  than `tolerance_bp`, otherwise `ok: false` and `own` — its own total. The agent sends replies at once:
+  `telecom.usage.ack { agreement, acks }` → `telecom.usage.acked { accepted }`.
+- Records without a reply do not go into the bill. The operator MAY withhold usage beyond the package while earlier
+  records have no reply.
+- The **overage bill** for a period is computed from the last record with a reply: if confirmed, `billed` = its `total`;
+  if contested, `billed = min(total, ⌊own × (10 000 + tolerance_bp) / 10 000⌋)`. Then
+  `overage = min(cap, ⌈max(0, billed − package) / 1 MB⌉ × overage_per_mb)`, 1 MB = 10⁶ bytes. The operator MAY claim the
+  difference between the records and `billed` from the arbiter; the arguments are the records and acknowledgements of
+  both sides.
+- **Fair use.** The operator MAY reduce the speed under `fair_use` only after the record at which the traffic
+  total reached `after_gb`. A reduction without it is a violation of the speed guarantee (§Speed).
+- **Threshold** `telecom.threshold { reached: 'allowance' | 'cap' | 'fair_use' }` — the operator sends it together with
+  the record that crossed the threshold. The agent tells the person.
+- The person changes the **overage cap** themselves: `telecom.cap { agreement, cap }` from the subscriber's agent (not
+  more than `max_cap` and the subscriber's deposit), it takes effect at once; the operator confirms with
+  `telecom.cap.set`. A raised cap opens the service beyond the package again in the same period.
 
-## Часы без гарантии
-- **Простой** `telecom.outage { areas, from, to? }` — запись в журнале оператора, открыто, без абонентов. Оператор
-  ДОЛЖЕН записать начало простоя участка, как только знает о нём, и конец — по окончании. Подписчики получают её по
-  `telecom.watch`.
-- **Час без гарантии** — час с признанным простоем участка абонента или с замером, нарушающим гарантию (§Скорость).
-  Неполный час считается целым, один час — один раз, даже если в нём и простой, и медленный замер.
-- **Компенсация** за период: часы без гарантии сверх `free_hours`, умноженные на `per_hour`, но не больше `fee`.
-- **Непризнанный простой.** Устройство абонента подписывает отметки `telecom.down { from, to }`, когда связь вернулась.
-  С ними агент открывает спор. Отметки многих абонентов того же участка — разных людей по меткам человека (раздел 12)
-  — довод для арбитра. Выплата — из залога оператора.
+## Hours without guarantee
+- **Outage** `telecom.outage { areas, from, to? }` — a record in the operator's journal, open, without subscribers. The
+  operator MUST record the start of an outage in an area as soon as it knows of it, and the end when it is over. Those
+  subscribed receive it through `telecom.watch`.
+- **Hour without guarantee** — an hour with an acknowledged outage in the subscriber's area or with a measurement that
+  violates the guarantee (§Speed). An incomplete hour counts as a whole one, and one hour counts once even if it
+  contains both an outage and a slow measurement.
+- **Compensation** for a period: the hours without guarantee beyond `free_hours` multiplied by `per_hour`, but not more
+  than `fee`.
+- **Unacknowledged outage.** The subscriber's device signs marks `telecom.down { from, to }` when the connection has
+  returned. The agent opens a dispute with them. Marks from many subscribers in the same area — different people by
+  their person tags (section 12) — are an argument for the arbiter. The payout comes from the operator's deposit.
 
-## Оплата (план `telecom/v0`)
-- **Первый период** — оператору при подключении (`activated`) или по решению арбитра.
-- **Из залога абонента** (`from_deposit: subscriber`) — оператору `overage` из акта окончания, когда прошёл срок
-  претензии `claim_ms` без спора; иначе по решению арбитра.
-- **Из залога оператора** (`from_deposit: operator`) — абоненту `compensation` из акта окончания или по решению
-  арбитра.
-- **Плата арбитру** — из залогов; без спора отменяется.
-- **Всё назад** — если не подключили к `activate_ms` и спора нет.
-- **План периода** — одна выплата оператору, освобождается сразу (`deadline: 0`).
+## Payment (plan `telecom/v0`)
+- **First period** — to the operator on connection (`activated`) or by the arbiter's ruling.
+- **From the subscriber's deposit** (`from_deposit: subscriber`) — to the operator, `overage` from the closing act, once
+  the claim period `claim_ms` has passed without a dispute; otherwise by the arbiter's ruling.
+- **From the operator's deposit** (`from_deposit: operator`) — to the subscriber, `compensation` from the closing act or
+  by the arbiter's ruling.
+- **Arbiter's fee** — from the deposits; cancelled without a dispute.
+- **Everything back** — if there is no connection by `activate_ms` and no dispute.
+- **Period plan** — one payout to the operator, released at once (`deadline: 0`).
 
-## Экстренный вызов
-- **Экстренная служба** — организация с утверждением `agency: emergency` в паспорте. Оператор ДОЛЖЕН проверить
-  паспорт службы, прежде чем пропускать к ней вызовы, и знает, какие участки она обслуживает.
-- Вызов — без договора, паспорта и платы, с любого ключа устройства. Оператор ДОЛЖЕН принимать его от любого
-  устройства в своей сети:
-  - `telecom.emergency.services { area }` → `{ services: [{ did, name }] }` — службы участка;
-  - `telecom.emergency { area, call }`, где `call` — конверт `emergency.call { text }`, подписанный устройством и
-    адресованный службе. Оператор передаёт его службе вместе с **отметкой соты** — подписанной им
-    `{ operator, caller, call, area, at }` — и возвращает ответ службы `{ answer }`, подписанный ею.
-- Оператор НЕ ДОЛЖЕН пропускать без договора что-либо, кроме вызова к экстренной службе участка: бесплатный канал —
-  не обычный интернет.
-- Служба ДОЛЖНА проверить подпись звонящего и отметку соты: место вызова она знает от сети, а не со слов. Устройство
-  ДОЛЖНО проверить, что ответ подписан службой.
+## Emergency call
+- **Emergency service** — an organization with the claim `agency: emergency` in its passport. The operator MUST check
+  the service's passport before letting calls through to it, and knows which areas it serves.
+- A call needs no contract, passport or payment, and may come from any device key. The operator MUST accept it from any
+  device in its network:
+  - `telecom.emergency.services { area }` → `{ services: [{ did, name }] }` — the services of the area;
+  - `telecom.emergency { area, call }`, where `call` is an envelope `emergency.call { text }` signed by the device and
+    addressed to the service. The operator passes it to the service together with a **cell note** — signed by the
+    operator, `{ operator, caller, call, area, at }` — and returns the service's reply `{ answer }`, signed by the
+    service.
+- Without a contract the operator MUST NOT let anything through except a call to an emergency service of the area: the
+  free channel is not ordinary internet access.
+- The service MUST check the caller's signature and the cell note: it knows the place of the call from the network, not
+  from what is said. The device MUST check that the reply is signed by the service.
 
-## Отложено
-- Смена тарифа посреди периода (сейчас — новым договором), несколько профилей и семейные тарифы, оборудование.
-- Задержка и потери пакетов в гарантии, выделенные срезы сети под приложения, учёт простоя по месту устройства в поездке по своей стране, шлюз для ИИ.
-- Защита экстренного канала от ложных вызовов с одноразовых ключей.
+## Deferred
+- Changing the plan in the middle of a period (currently by a new contract), several profiles and family plans, equipment.
+- Latency and packet loss in the guarantee, dedicated network slices for applications, accounting for outages by the
+  device's location when travelling within one's own country, a gateway for AIs.
+- Protection of the emergency channel against false calls from one-time keys.

@@ -1,174 +1,197 @@
-# 13. Хранилище
+# 13. Storage
 
-Статус: **v0**. Реализация: ядро — `accord-core/src/storage.ts`, служба — `accord-storage`. Решение: ADR 0032.
+Status: **v0**. Implementation: core — `accord-core/src/storage.ts`, service — `accord-storage`. Decision: ADR 0032.
 
-## Назначение
-Хранилище держит и раздаёт за участника то, что он не может или не хочет раздавать сам:
-- **зеркало журнала** — когда узел или устройство не на связи, или читателей больше, чем выдержит узел (витрина
-  магазина с миллионом покупателей, канал с большой аудиторией, журнал человека, чей шлюз выключен);
-- **файлы** — фото, видео, документы к записям и сделкам.
+## Purpose
+Storage holds and serves on behalf of a participant what the participant cannot or does not want to serve itself:
+- a **journal mirror** — when a node or device is offline, or there are more readers than the node can withstand (the
+  storefront of a shop with a million buyers, a channel with a large audience, the journal of a person whose gateway is
+  off);
+- **files** — photos, videos, documents attached to records and deals.
 
-Хранилищу **не нужно доверять**: записи журнала подписаны автором и проверяются цепочкой (раздел 02), файл
-проверяется по отпечатку. Хранилище может только отказать или отстать — тогда читатель идёт к другому зеркалу.
+Storage **does not need to be trusted**: journal records are signed by the author and verified as a chain (section 02),
+a file is verified by its digest. Storage can only refuse or lag behind — then the reader goes to another mirror.
 
-## Файлы
-- **Отпечаток** файла — `"sha256:"` и SHA-256 содержимого. Это адрес файла в любом хранилище и кэше; в записях и
-  документах ссылаются на отпечаток, а не на сервер.
-- **Раздача:** `GET /blob/<отпечаток>` — байты файла. Содержимое по адресу не меняется никогда, поэтому ответ
-  СЛЕДУЕТ отдавать с вечным кэшем (`Cache-Control: public, max-age=31536000, immutable`): любой CDN или сосед
-  может раздавать копию. Получатель ДОЛЖЕН сверить отпечаток полученных байтов.
-- **Загрузка** — два шага:
-  1. сообщение `storage.put { blob, size, until }` от владельца → `storage.upload { token, path }`;
-  2. `POST /blob/<отпечаток>?token=…` с байтами → квитанция. Токен одноразовый и живёт минуту; отпечаток и размер
-     ДОЛЖНЫ совпасть с подписанными. Подпись не кладётся в заголовок HTTP: постквантовая подпись туда не помещается.
-- Закрытый файл владелец шифрует сам до загрузки (запечатанные данные, раздел 04): хранилище хранит шифр.
-- Предел файла v0 — 64 МБ; квота — по договору хранения.
+## Files
+- **The digest** of a file is `"sha256:"` and the SHA-256 of its content. It is the file's address in any storage or
+  cache; records and documents refer to the digest, not to a server.
+- **Serving:** `GET /blob/<digest>` — the bytes of the file. The content at an address never changes, so the response
+  SHOULD be served with permanent caching (`Cache-Control: public, max-age=31536000, immutable`): any CDN or neighbor
+  can serve a copy. The recipient MUST check the digest of the bytes received.
+- **Upload** takes two steps:
+  1. the message `storage.put { blob, size, until }` from the owner → `storage.upload { token, path }`;
+  2. `POST /blob/<digest>?token=…` with the bytes → a receipt. The token is one-time and lives for a minute; the digest
+     and size MUST match the signed ones. The signature is not put in an HTTP header: a post-quantum signature does not
+     fit there.
+- The owner encrypts a private file itself before uploading (sealed data, section 04): the storage keeps the ciphertext.
+- The v0 file limit is 64 MB; the quota is per the storage contract.
 
-## Квитанция хранилища
-`{ v: 0, storage, owner, blob?, size?, root?, checks?, author?, head?, until, at, released?, sig }`, подпись хранилища над
-`"accord/storage-receipt/v0\n"` ‖ JCS(без `sig` и пустых полей). Квитанция — обязательство хранилища держать и
-отдавать файл (`blob`) или зеркало журнала (`author`, `head` — голова на момент квитанции) до `until`. Это
-доказательство в споре (раздел 06). У файла `root` — корень дерева кусков (§Доказательство хранения), `checks` — сроки
-доказательств из договора; владелец ДОЛЖЕН сверить `root` со своим файлом.
-- Обязательство даётся паре (`owner`, `blob`). Если один файл хранят несколько владельцев, срок, квота, доказательства
-  и удаление у каждого свои; хранилище НЕ ДОЛЖНО стирать файл, пока у него есть хотя бы одно действующее хранение.
-- `until` в `storage.put` — запрошенный срок: хранилище МОЖЕТ сократить его до своего предела и ДОЛЖНО показать
-  итоговый срок в квитанции. `until` в прошлом и `checks` позже `until` — `bad_request`. Повторная загрузка тем же
-  владельцем продлевает только его хранение.
-- Конец срока — разовый триггер ровно в `until`: хранение кончается, квота возвращается владельцу.
-- **Отказ владельца.** `storage.release { blob }` от владельца → `storage.released` — квитанция об окончании: та же
-  квитанция с `released: true` и `until` = `at`. Кончается только хранение отправителя (`owner` — `from` сообщения),
-  квота возвращается сразу; хранения других владельцев того же файла остаются. Нет хранения этого владельца — `not_found`.
-  Подписанный запрос владельца хранилище СЛЕДУЕТ сохранить: в споре по договору хранения он доказывает, что сроки
-  доказательств после отказа — не пропуск хранилища.
+## Storage receipt
+`{ v: 0, storage, owner, blob?, size?, root?, checks?, author?, head?, until, at, released?, sig }`, the storage's
+signature over `"accord/storage-receipt/v0\n"` ‖ JCS(without `sig` and empty fields). The receipt is the storage's
+obligation to hold and serve the file (`blob`) or the journal mirror (`author`, `head` — the head at the moment of the
+receipt) until `until`. It is evidence in a dispute (section 06). For a file, `root` is the root of the chunk tree
+(§Proof of storage) and `checks` are the proof deadlines from the contract; the owner MUST check `root` against its
+file.
+- The obligation is given to the pair (`owner`, `blob`). If one file is stored for several owners, each has its own
+  term, quota, proofs and removal; the storage MUST NOT erase the file while it has at least one storage of it in force.
+- `until` in `storage.put` is the requested term: the storage MAY shorten it to its own limit and MUST show the
+  resulting term in the receipt. `until` in the past and `checks` later than `until` — `bad_request`. A repeated upload
+  by the same owner extends only that owner's storage.
+- The end of the term is a one-shot trigger exactly at `until`: the storage of the file ends and the quota is returned
+  to the owner.
+- **Release by the owner.** `storage.release { blob }` from the owner → `storage.released` — a receipt of termination:
+  the same receipt with `released: true` and `until` = `at`. Only the sender's storage ends (`owner` is the message's
+  `from`), and the quota is returned immediately; other owners' storage of the same file remains. If this owner has no
+  storage — `not_found`. The storage SHOULD keep the owner's signed request: in a dispute under a storage contract it
+  proves that the proof deadlines after the release were not missed by the storage.
 
-## Зеркало журнала
-- **Завести:** автор шлёт `storage.mirror { url }` — адрес, где хранилище заберёт журнал (узел, шлюз). Ответ
-  `storage.mirroring` — квитанция с `author`. Хранилище подписывается на журнал (раздел 02, по событию, без опроса)
-  и хранит цепочку **как получило**: закрытые записи — заглушками (02 §Закрытые записи). Содержимого закрытых
-  записей хранилище не видит; адресаты получают их у автора или запечатанной копией (ниже).
-- **Срок зеркала.** `storage.mirror { url, until? }`: `until` — запрошенный срок; хранилище МОЖЕТ сократить его до своего
-  предела и ДОЛЖНО показать итог в квитанции; `until` в прошлом — `bad_request`. Повторная просьба продлевает срок.
-  Ровно в `until` — разовый триггер, не опрос: хранилище перестаёт забирать журнал, стирает свою копию и запечатанные
-  копии (квота — назад автору), каждому подписчику шлёт последнее событие `storage.log.closed { author, reason:
-  "expired" }`; дальше чтение — `not_found`. Молча закрывать подписку хранилище НЕ ДОЛЖНО.
-- **Продление.** Автору, который хочет держать зеркало, СЛЕДУЕТ попросить снова до конца срока — разовым триггером от
-  `until` квитанции (за половину остатка, но не раньше чем за сутки), а не по расписанию.
-- **Автор ушёл со связи** — зеркало отдаёт то, что есть. **Вернулся** — снова шлёт `storage.mirror`, и зеркало
-  дозабирает новое от своей головы. Повторных подключений по таймеру нет.
-- **Где зеркала:** автор публикует в своём журнале запись `accord.storage { mirrors: [{ did, url }] }`; действует
-  последняя. Индексатор, принявший эту запись, ДОЛЖЕН сообщать зеркала автора в выдаче (`authors[did].mirrors`,
-  раздел 03), чтобы читатель нашёл их, даже когда автор недоступен.
-- **Читать:** `storage.log.get { author, from_seq, limit }` → `storage.log.records { author, head, records }`;
-  подписка — `storage.log.subscribe { author, from_seq }` → `storage.log.push { author, records, head }`, последнее событие —
-  `storage.log.closed` (§Срок зеркала выше).
-  Читатель ДОЛЖЕН проверить цепочку (подписи автора, заглушки на своих местах) как у прямого чтения.
-- **Свежесть.** Зеркало может отстать, но не подделать. Читатель СЛЕДУЕТ брать самую длинную проверенную цепочку
-  из нескольких источников (сам автор и его зеркала).
+## Journal mirror
+- **Setting up:** the author sends `storage.mirror { url }` — the address where the storage will fetch the journal
+  (node, gateway). The response `storage.mirroring` is a receipt with `author`. The storage subscribes to the journal
+  (section 02, by event, without polling) and keeps the chain **as it received it**: private records as redacted records
+  (02 §Private records). The storage does not see the content of private records; the addressees get them from the
+  author or as a sealed copy (below).
+- **Mirror term.** `storage.mirror { url, until? }`: `until` is the requested term; the storage MAY shorten it to its
+  own limit and MUST show the result in the receipt; `until` in the past — `bad_request`. A repeated request extends the
+  term. Exactly at `until` there is a one-shot trigger, not polling: the storage stops fetching the journal, erases its
+  copy and the sealed copies (the quota goes back to the author), and sends each subscriber the last event
+  `storage.log.closed { author, reason: "expired" }`; after that, reading gives `not_found`. The storage MUST NOT close
+  a subscription silently.
+- **Extension.** An author that wants to keep the mirror SHOULD ask again before the end of the term — by a one-shot
+  trigger from the receipt's `until` (at half of the remainder, but no earlier than a day before), not on a schedule.
+- **The author went offline** — the mirror serves what it has. **The author came back** — it sends `storage.mirror`
+  again, and the mirror fetches the rest from its own head. There are no reconnections on a timer.
+- **Where the mirrors are:** the author publishes a record `accord.storage { mirrors: [{ did, url }] }` in its journal;
+  the latest one is in force. An indexer that has accepted this record MUST report the author's mirrors in its results
+  (`authors[did].mirrors`, section 03) so that a reader can find them even when the author is unavailable.
+- **Reading:** `storage.log.get { author, from_seq, limit }` → `storage.log.records { author, head, records }`;
+  subscription — `storage.log.subscribe { author, from_seq }` → `storage.log.push { author, records, head }`, the last
+  event is `storage.log.closed` (§Mirror term above).
+  The reader MUST verify the chain (the author's signatures, redacted records in their places) as with direct reading.
+- **Freshness.** A mirror can lag behind but cannot forge. The reader SHOULD take the longest verified chain
+  from several sources (the author itself and its mirrors).
 
-## Закрытые записи у зеркала
-Адресат закрытой записи должен прочитать её и тогда, когда автор не на связи (шлюз человека выключен, узел упал).
-- **Копия.** Автор, у которого есть зеркала, ДОЛЖЕН отправлять им `storage.sealed { copies: [{ seq, id, sealed }] }`
-  для каждой записи с `visibility: { to }`: `sealed` — сама подписанная запись, запечатанная для её адресатов **со
-  скрытыми получателями** (04 §Закрытые условия), `id` — id записи (как у заглушки). Копии уже сделанных записей — при
-  заведении зеркала, новых — в момент записи (по событию журнала). Ответ — `storage.sealed.stored { stored }`.
-- **Хранилище** принимает копии только от автора журнала, у которого есть зеркало, одну на место цепочки; если
-  заглушка на этом месте уже есть, `id` ДОЛЖЕН совпасть. Копии считаются в квоту владельца. Кто адресат и что внутри,
-  хранилище не знает.
-- **Выдача.** `storage.log.records` и `storage.log.push` несут `sealed` — копии для мест страницы. Копия может прийти
-  позже заглушки — тогда отдельной порцией `storage.log.push { records: [], sealed }`.
-- **Читатель** пробует открыть копии своим ключом и ДОЛЖЕН принять открытую, только если это подписанная автором
-  запись, адресованная ему, с тем же `seq` и тем же `id`, что у заглушки в проверенной цепочке. Так зеркало не может
-  подсунуть другую запись: `id` заглушки подтверждает `prev` следующей записи автора.
-- Хранилище видит число и размер закрытых записей и число адресатов каждой (по числу капсул) — то же, что видит по
-  заглушкам.
+## Private records at a mirror
+The addressee of a private record must be able to read it even when the author is offline (the person's gateway is off,
+the node is down).
+- **Copy.** An author that has mirrors MUST send them `storage.sealed { copies: [{ seq, id, sealed }] }`
+  for each record with `visibility: { to }`: `sealed` is the signed record itself, sealed for its addressees **with
+  hidden recipients** (04 §Private terms), `id` is the record id (as in the redacted record). Copies of records already
+  made are sent when the mirror is set up, copies of new ones at the moment of the record (on the journal event). The
+  response is `storage.sealed.stored { stored }`.
+- **The storage** accepts copies only from the author of a journal it mirrors, one per place in the chain; if
+  there is already a redacted record in that place, `id` MUST match. Copies count toward the owner's quota. The storage
+  does not know who the addressee is or what is inside.
+- **Serving.** `storage.log.records` and `storage.log.push` carry `sealed` — the copies for the places on the page. A
+  copy may arrive later than the redacted record — then in a separate batch `storage.log.push { records: [], sealed }`.
+- **The reader** tries to open the copies with its key and MUST accept an opened one only if it is a record signed by
+  the author and addressed to the reader, with the same `seq` and the same `id` as the redacted record in the verified
+  chain. This way a mirror cannot slip in a different record: the `id` of the redacted record is confirmed by the `prev`
+  of the author's next record.
+- The storage sees the number and size of private records and the number of addressees of each (by the number of
+  capsules) — the same as it sees from the redacted records.
 
-## Доказательство хранения
-Хранилище само, без запроса владельца, доказывает в сроки из договора, что держит файл. Проверка не по таймеру
-проверяющего: срок — условие договора (разовый триггер), случайность — маяк сети, который до срока не знает никто.
-- **Куски.** Файл делится на куски по 4096 байт (последний короче). Лист — SHA-256(`0x00` ‖ номер куска u32 BE ‖
-  кусок), узел — SHA-256(`0x01` ‖ левый ‖ правый), нечётный узел поднимается без пары. `root` — `"sha256:"` и hex
-  корня; при загрузке он попадает в квитанцию, и владельцу для проверки файл больше не нужен.
-- **Сроки.** `storage.put` МОЖЕТ нести `checks` — даты доказательств (до 1000); хранилище подписывает их в квитанции.
-- **Вызов.** Для срока T маяк — id первого блока сети со временем не раньше T (раздел 12 §Маяк). Номера кусков: для
-  j = 0, 1, … берётся SHA-256(`"accord/possession/v1\n"` ‖ `сеть|маяк|root|T|j`), первые 4 байта как u32 BE по модулю
-  числа кусков, пока не наберётся k = 64 разных (или все куски). Маяк один на срок — подобрать удобный нельзя.
-- **Доказательство** `{ v: 1, storage, owner, blob, root, size, check, beacon, chunks: [{ i, data, path }], sig }`,
-  подпись хранилища `"accord/possession/v1\n"` ‖ JCS(без `sig`); `path` — соседи от листа к корню (пустая строка —
-  соседа нет). Проверка: подпись, корень и размер — из квитанции, маяк — тот, что сеть дала на этот срок, куски — ровно
-  выбранные маяком и сходятся с корнем. Держит долю f файла — пройдёт с вероятностью f^64.
-- Проверяющий ДОЛЖЕН сверить `owner` доказательства с владельцем, чьё хранение проверяет: доказательство для другого
-  владельца того же файла не засчитывается.
-- Доказательство относится к хранению (`owner`, `blob`): сроки у каждого владельца свои, `owner` подписан в самом
-  доказательстве, и получатель ДОЛЖЕН его сверить.
-- **Доставка — событием.** `storage.possession.subscribe { blob, owner? }` → `storage.possession.push { blob, proofs }`: прошлые
-  сразу, новые — в момент, когда сделаны. Нет доказательства к сроку — нарушение; в договоре хранения хеш
-  доказательства хранилище сообщает фактом `held_k` в сеть, и время блока факта доказывает, что успело (§Договор хранения).
-- **Пределы.** Хранилище, которое не держит файл, а успевает скачать его у другого, пройдёт. Против этого — у каждого
-  хранилища своя копия: закрытый файл владелец шифрует для каждого хранилища своим ключом (§Файлы), и взять чужую
-  нельзя. Публичный файл одинаков везде: доказательство показывает, что файл доступен хранилищу, а не что копия своя.
+## Proof of storage
+The storage itself, without a request from the owner, proves at the deadlines from the contract that it holds the file.
+The check is not on the verifying party's timer: the deadline is a contract condition (a one-shot trigger), and the
+randomness is the network beacon, which no one knows before the deadline.
+- **Chunks.** The file is divided into chunks of 4096 bytes (the last one is shorter). A leaf is SHA-256(`0x00` ‖ chunk
+  number u32 BE ‖ chunk), a node is SHA-256(`0x01` ‖ left ‖ right), and an odd node moves up without a pair. `root` is
+  `"sha256:"` and the hex of the root; it goes into the receipt on upload, and the owner no longer needs the file for
+  checking.
+- **Deadlines.** `storage.put` MAY carry `checks` — the dates of the proofs (up to 1000); the storage signs them in the
+  receipt.
+- **Challenge.** For a deadline T the beacon is the id of the first network block with a time no earlier than T (section
+  12 §Beacon). Chunk numbers: for j = 0, 1, … take SHA-256(`"accord/possession/v1\n"` ‖ `network|beacon|root|T|j`), the
+  first 4 bytes as u32 BE modulo the number of chunks, until k = 64 distinct ones (or all the chunks) are collected.
+  There is one beacon per deadline — a convenient one cannot be picked.
+- **The proof** is `{ v: 1, storage, owner, blob, root, size, check, beacon, chunks: [{ i, data, path }], sig }`,
+  the storage's signature is over `"accord/possession/v1\n"` ‖ JCS(without `sig`); `path` is the siblings from the leaf
+  to the root (an empty string means there is no sibling). Verification: the signature; the root and size are from the
+  receipt; the beacon is the one the network gave for this deadline; the chunks are exactly those selected by the beacon
+  and match the root. If a fraction f of the file is held, it passes with probability f^64.
+- The verifying party MUST check the proof's `owner` against the owner whose storage it is checking: a proof for another
+  owner of the same file does not count.
+- A proof relates to a storage (`owner`, `blob`): each owner has its own deadlines, `owner` is signed in the
+  proof itself, and the recipient MUST check it.
+- **Delivery is by event.** `storage.possession.subscribe { blob, owner? }` →
+  `storage.possession.push { blob, proofs }`: past ones immediately, new ones at the moment they are made. No proof by
+  the deadline is a violation; under a storage contract the storage reports the hash of the proof to the network with a
+  `held_k` fact, and the time of the fact's block proves that it was in time (§Storage contract).
+- **Limits.** A storage that does not hold the file but manages to download it from another in time will pass. The
+  answer to this is for each storage to have its own copy: the owner encrypts a private file for each storage with a
+  separate key (§Files), so another storage's copy is of no use. A public file is the same everywhere: the proof shows
+  that the file is available to the storage, not that the copy is its own.
 
-## Нагрузка
-- Публичная витрина — записи журнала: их раздают зеркала и индексаторы. Узел автора отвечает только на то, что
-  нельзя раздать копией: котировки и соглашения (раздел 04), подписанные под конкретного покупателя.
-- Файлы — через хранилища и любые кэши по отпечатку.
-- Узел СЛЕДУЕТ держать за несколькими зеркалами у разных хранилищ: отказ одного не лишает витрины, а отключить
-  участника, договорившись с одним хранилищем, нельзя.
+## Load
+- A public storefront is journal records: mirrors and indexers serve them. The author's node answers only what
+  cannot be served as a copy: quotes and agreements (section 04), signed for a particular buyer.
+- Files go through storages and any caches by digest.
+- A node SHOULD be kept behind several mirrors at different storages: the failure of one does not take the storefront
+  down, and a participant cannot be shut off by an arrangement with one storage.
 
-## Договор хранения (профиль storage/v0, ADR 0058)
-Соглашение (раздел 04) с ролями `owner` (платит), `storage`, `arbiter`; сроки доказательств — этапы (раздел 05 §Этапы).
-- **Котировка хранилища.** Запрос `{ blob, size, checks_ms, window_ms, review_ms }`: сроки доказательств от блокировки
-  оплаты (до 4), окно после срока, срок проверки владельцем. Условия — те же и `price_per_check`, `stake` (залог
-  хранилища), `arbiters`, `arbiter_fee_max`, `deal_key`, `pay_to`. Арбитр — жребием среди общих (зерно
-  `storage|<id котировки>`), хранилище ДОЛЖНО проверить жребий.
-- **План.** За каждый срок k — выплата хранилищу `price_per_check`:
-  - освобождает факт владельца `accepted_k` или срок проверки после `held_k` хранилища без спора;
-  - отменяется, если прошли срок и окно, а `held_k` нет. Срок сам — дедлайн плана: сеть делает блок ровно к сроку, и
-    этот блок — маяк срока (раздел 12 §Маяк);
-  - залог хранилища (`from_deposit: storage`) — владельцу только по решению арбитра (поле `owner`), без спора
-    возвращается; плата арбитру — из залогов сторон; решение назначает сумму каждому сроку (`stage_k`);
-  - все сроки пропущены — всё назад владельцу.
-- **Исполнение.** Владелец блокирует оплату за все сроки; хранилище по событию блокировки вносит залог. Владелец
-  загружает файл с `checks` = время блокировки + `checks_ms` (§Доказательство хранения). К каждому сроку хранилище само
-  делает доказательство и сообщает фактом `held_k { proof: hashId(доказательства) }` — время блока факта доказывает,
-  что успело; `held_k` засчитывается, только если `owner` доказательства — владелец сделки. Агент владельца получает факт и доказательство по событию, проверяет по маяку и корню из квитанции:
-  верно — `accepted_k` (выплата сразу), неверно — говорит человеку; спор — у арбитра (раздел 06).
-- Реализация: хранилище — `accord-storage/examples/contract`, владелец — `accord-agent/examples/storage`.
-- Проверка по жалобе остаётся: владелец или арбитр в споре может сам запросить файл или зеркало.
+## Storage contract (profile storage/v0, ADR 0058)
+An agreement (section 04) with the roles `owner` (pays), `storage`, `arbiter`; the proof deadlines are stages (section
+05 §Stages).
+- **The storage's quote.** The request is `{ blob, size, checks_ms, window_ms, review_ms }`: the proof deadlines from
+  the payment lock (up to 4), the window after a deadline, the period for the owner's check. The terms are the same plus
+  `price_per_check`, `stake` (the storage's deposit), `arbiters`, `arbiter_fee_max`, `deal_key`, `pay_to`. The arbiter
+  is drawn by lot among the common ones (seed `storage|<quote id>`), and the storage MUST verify the draw.
+- **The plan.** For each deadline k there is a payout `price_per_check` to the storage:
+  - it is released by the owner's fact `accepted_k` or by the check period elapsing after the storage's `held_k` without
+    a dispute;
+  - it is canceled if the deadline and the window have passed and there is no `held_k`. The deadline itself is a
+    deadline of the plan: the network makes a block exactly at the deadline, and that block is the beacon of the
+    deadline (section 12 §Beacon);
+  - the storage's deposit (`from_deposit: storage`) goes to the owner only by the arbiter's ruling (field `owner`), and
+    is returned if there is no dispute; the arbiter's fee is from the parties' deposits; the ruling assigns an amount to
+    each deadline (`stage_k`);
+  - if all deadlines are missed, everything goes back to the owner.
+- **Performance.** The owner locks payment for all deadlines; the storage makes its deposit on the lock event. The owner
+  uploads the file with `checks` = the lock time + `checks_ms` (§Proof of storage). By each deadline the storage itself
+  makes a proof and reports it with the fact `held_k { proof: hashId(proof) }` — the time of the fact's block proves
+  that it was in time; `held_k` counts only if the proof's `owner` is the owner in the deal. The owner's agent receives
+  the fact and the proof by event and verifies them against the beacon and the root from the receipt: if correct —
+  `accepted_k` (payout at once); if not — it tells the person; a dispute goes to the arbiter (section 06).
+- Implementation: storage — `accord-storage/examples/contract`, owner — `accord-agent/examples/storage`.
+- Checking on complaint remains: the owner, or the arbiter in a dispute, can request the file or mirror themselves.
 
-## Удаление по решению суда (ADR 0061)
-Подписанную запись и файл по отпечатку нельзя стереть у всех: копии остаются в чужих кэшах. Хранилище может перестать
-их держать и отдавать — по ордеру суда, и только так.
-- **Ордер** — тот же, что у аудита (раздел 11 §Ордер), с `scope.remove = { blobs?, records?, author? }`: отпечатки
-  файлов и id записей журнала `author` (вместе до 100); `to` — хранилище, которое исполняет.
-- `storage.remove { warrant }` → `storage.removed { record }`. Доставить ордер может кто угодно — решает подпись суда.
-  Хранилище ДОЛЖНО проверить ордер (подпись, срок), что выдал его суд из списка хранилища (`courts`, юрисдикция
-  хранилища) и что `to` — это оно. Иначе — `forbidden`.
-- **Исполнение.** Файл стирается; `GET /blob/<отпечаток>` отвечает 451 (RFC 7725) с id ордера, `storage.put` и
-  загрузка того же отпечатка — отказ. Запись журнала в зеркале заменяется заглушкой (раздел 02 §Закрытые записи), и
-  её запечатанные копии стираются: цепочка сходится, содержимого нет. Пришедшая снова от автора — снова заглушкой.
-- **Прозрачность.** Хранилище ДОЛЖНО записать исполнение в свой журнал: `storage.removed { warrant, blobs, records,
-  author?, at }`. Сколько раз и по чьим ордерам удаляли, видят все подписчики.
-- Ордер кончает хранения всех владельцев файла.
-- Договор хранения (§Договор хранения) по удалённому файлу: доказательств больше не будет; запись об исполнении —
-  довод хранилища у арбитра.
+## Removal by court decision (ADR 0061)
+A signed record and a file by digest cannot be erased from everyone: copies remain in other parties' caches. A storage
+can stop holding and serving them — by a court warrant, and only that way.
+- **The warrant** is the same as for audit (section 11 §Warrant), with `scope.remove = { blobs?, records?, author? }`:
+  file digests and ids of records in the journal of `author` (up to 100 together); `to` is the storage that executes it.
+- `storage.remove { warrant }` → `storage.removed { record }`. Anyone can deliver the warrant — the court's signature is
+  what counts. The storage MUST check the warrant (signature, term), that it was issued by a court on the storage's list
+  (`courts`, the storage's jurisdiction) and that `to` is this storage. Otherwise — `forbidden`.
+- **Execution.** The file is erased; `GET /blob/<digest>` answers 451 (RFC 7725) with the warrant id, and `storage.put`
+  and an upload of the same digest are refused. A journal record in a mirror is replaced with a redacted record (section
+  02 §Private records), and its sealed copies are erased: the chain verifies, the content is gone. If it arrives from
+  the author again, it becomes a redacted record again.
+- **Transparency.** The storage MUST record the execution in its journal:
+  `storage.removed { warrant, blobs, records, author?, at }`. How many times and on whose warrants things were removed
+  is visible to all subscribers.
+- The warrant ends the storage of the file for all its owners.
+- A storage contract (§Storage contract) for a removed file: there will be no more proofs; the record of execution is
+  the storage's argument before the arbiter.
 
-## Сообщения
-| Запрос → ответ | Кто | Что |
+## Messages
+| Request → reply | Who | What |
 |---|---|---|
-| `storage.put` → `storage.upload` | владелец | разрешение загрузить файл |
-| `POST /blob/<отпечаток>?token=` → квитанция | владелец | байты файла |
-| `storage.release` → `storage.released` | владелец | досрочно кончить своё хранение файла |
-| `GET /blob/<отпечаток>` | любой | файл |
-| `storage.mirror` → `storage.mirroring` | автор | завести, обновить или продлить зеркало журнала (`until`) |
-| `storage.log.get` → `storage.log.records` | любой | страница журнала из зеркала |
-| `storage.log.subscribe` → `storage.log.push` (подписка), конец — `storage.log.closed` | любой | новое из зеркала сразу; конец зеркала |
-| `storage.sealed` → `storage.sealed.stored` | автор | запечатанные для адресатов копии закрытых записей |
-| `storage.possession.subscribe` → `storage.possession.push` (подписка) | любой | доказательства хранения файла |
-| `storage.remove` → `storage.removed` | кто угодно с ордером суда | удалить файлы и записи зеркала |
+| `storage.put` → `storage.upload` | owner | permission to upload a file |
+| `POST /blob/<digest>?token=` → receipt | owner | the bytes of the file |
+| `storage.release` → `storage.released` | owner | end one's own storage of a file early |
+| `GET /blob/<digest>` | anyone | the file |
+| `storage.mirror` → `storage.mirroring` | author | set up, refresh or extend a journal mirror (`until`) |
+| `storage.log.get` → `storage.log.records` | anyone | a journal page from the mirror |
+| `storage.log.subscribe` → `storage.log.push` (subscription), end — `storage.log.closed` | anyone | anything new from the mirror immediately; the end of the mirror |
+| `storage.sealed` → `storage.sealed.stored` | author | copies of private records sealed for the addressees |
+| `storage.possession.subscribe` → `storage.possession.push` (subscription) | anyone | proofs of storage of a file |
+| `storage.remove` → `storage.removed` | anyone with a court warrant | remove files and mirror records |
 
-Записи журнала: `accord.storage { mirrors }` (у автора); `storage.removed` (у хранилища).
+Journal records: `accord.storage { mirrors }` (the author's); `storage.removed` (the storage's).
 
-## Открытые вопросы
-- Копии удалённого в чужих кэшах и у индексаторов остаются: ордер обязывает только того, кому выдан (раздел 02 §Право на
-  удаление).
+## Open questions
+- Copies of what was removed remain in other parties' caches and at indexers: a warrant binds only the one it is issued
+  to (open-questions.md, "Right to erasure").

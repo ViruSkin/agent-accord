@@ -1,66 +1,71 @@
-# Профиль `food` — еда из ресторанов с доставкой (v0)
+# Profile `food` — restaurant food with delivery (v0)
 
-Статус: черновик v0, реализован (сквозные сценарии — `accord-e2e`). Решение — `accord-project/decisions/0038-domain-food.md`. Реализация:
-`accord-node/examples/food/` (кухня, курьер), `accord-agent/examples/food/` (покупатель),
-`accord-indexer/examples/meals-indexer/` (каталог), `accord-verifier/examples/food-registry/` (реестр кухонь и курьеров).
+Status: draft v0, implemented (end-to-end scenarios — `accord-e2e`). Decision —
+`accord-project/decisions/0038-domain-food.md`. Implementation: `accord-node/examples/food/` (kitchen, courier),
+`accord-agent/examples/food/` (buyer), `accord-indexer/examples/meals-indexer/` (catalog),
+`accord-verifier/examples/food-registry/` (registry of kitchens and couriers).
 
-Новое для ядра — **составной заказ** с атомарностью подтверждением (раздел 04).
+New for the core — a **composite order** with atomicity by confirmation (section 04).
 
-## Роли
-| Роль | Кто | Через что действует |
+## Roles
+| Role | Who | Acts through |
 |---|---|---|
-| `buyer` | Покупатель: человек | Агент |
-| `kitchen_1`…`kitchen_3` | Кухни: ресторан, кафе, тёмная кухня | Узел кухни |
-| `courier` | Курьер: человек или служба | Узел курьера |
+| `buyer` | Buyer: a person | Agent |
+| `kitchen_1`…`kitchen_3` | Kitchens: a restaurant, a café, a dark kitchen | The kitchen's node |
+| `courier` | Courier: a person or a service | The courier's node |
 
-Арбитра в v0 нет (см. «Отложено»).
+There is no arbiter in v0 (see "Deferred").
 
-## Паспорта
-- **Кухня** — паспорт организации; **санитарный допуск** — утверждение `food_license`. Агент покупателя ДОЛЖЕН
-  проверить его по паспорту в котировке и не заказывать у кухни без допуска.
-- **Курьер** — паспорт человека или организации.
+## Passports
+- **Kitchen** — an organization passport; the **food license** is the claim `food_license`. The buyer's agent MUST
+  check it by the passport in the quote and not order from a kitchen without a license.
+- **Courier** — a passport of a person or an organization.
 
-## Каталог (схема индексатора `meals`)
-- `meals.kitchen` — название, кухня (`thai`, `japanese`, `italian`, `indian`, `burgers`, `vegan`, `desserts`, `coffee`), место.
-- `meals.dish` (ключ — `code`): название, кухня, цена, вегетарианское, место кухни.
-- `meals.courier` — место, радиус, цена за поездку.
+## Catalog (indexer schema `meals`)
+- `meals.kitchen` — name, cuisine (`thai`, `japanese`, `italian`, `indian`, `burgers`, `vegan`, `desserts`, `coffee`),
+  place.
+- `meals.dish` (key — `code`): name, kitchen, price, vegetarian or not, the kitchen's place.
+- `meals.courier` — place, radius, price per trip.
 
-## Сценарий
-1. **Котировки**: у каждой кухни — `{ items: [{ code, qty }] }` (цены позиций и итог запечатаны для покупателя и
-   кухни, время приготовления `cook_ms`, паспорт); у курьера — `{ pickups }` (цена запечатана).
-2. **Соглашение** — одно на всех: роли `buyer`, `kitchen_k`, `courier`; сроки `timing { accept_ms, ready_ms,
-   deliver_ms }` от блокировки; адреса кухонь — курьеру; адрес доставки запечатан только для курьера. Кухня
-   отказывается, если не успевает приготовить (`ready_ms − accept_ms < cook_ms`), курьер — если не успевает довезти.
-3. **Оплата** блокируется сразу: строка каждой кухне и курьеру.
-4. **Подтверждение**: каждая сторона проверяет свою строку и ставит факт `accepted`. Когда подтвердили все, кухни
-   начинают готовить — по событию сети.
-5. **Пакет** `{ part, kitchen, items, seal, at }`: курьер забирает его сообщением `food.bag` и ставит `picked_k`
-   (`about` — хеш пакета).
-6. **Вручение** — факт `delivered_k` с подтверждением встречи покупателя по ближнему каналу под этот пакет.
-   Агент покупателя ДОЛЖЕН подтверждать только пакет своей кухни с теми позициями, что заказаны у неё.
+## Scenario
+1. **Quotes**: from each kitchen — `{ items: [{ code, qty }] }` (item prices and the total are sealed for the buyer and
+   the kitchen, cooking time `cook_ms`, passport); from the courier — `{ pickups }` (the price is sealed).
+2. **Agreement** — one for all: roles `buyer`, `kitchen_k`, `courier`; periods
+   `timing { accept_ms, ready_ms, deliver_ms }` from the lock; the kitchens' addresses go to the courier; the delivery
+   address is sealed only for the courier. A kitchen refuses if it cannot cook in time
+   (`ready_ms − accept_ms < cook_ms`), the courier if it cannot deliver in time.
+3. **Payment** is locked at once: a line for each kitchen and for the courier.
+4. **Confirmation**: each party checks its line and submits the fact `accepted`. When all have confirmed, the kitchens
+   start cooking — on the network event.
+5. **Bag** `{ part, kitchen, items, seal, at }`: the courier collects it with the message `food.bag` and submits
+   `picked_k` (`about` — the hash of the bag).
+6. **Delivery** — the fact `delivered_k` with the buyer's meeting proof over the near channel over this bag.
+   The buyer's agent MUST confirm only the bag of its own kitchen with the items ordered from that kitchen.
 
-## Оплата (план `food/v0`)
-- **Кухне k** — когда её пакет вручён, или когда курьер его забрал и прошёл срок доставки (дальше пакет — забота
-  курьера). Отменяется, если пакет не забран к `ready_ms`.
-- **Курьеру** — когда вручён хоть один пакет; отменяется, если к `deliver_ms` не вручено ничего.
-- **Всё назад** — если к `accept_ms` подтвердили не все.
-- До 3 кухонь: плательщик блокирует выплаты одной операцией — до 4 строк, одна — курьеру.
+## Payment (plan `food/v0`)
+- **To kitchen k** — when its bag is delivered, or when the courier has picked it up and the delivery period has passed
+  (from then on the bag is the courier's concern). Cancelled if the bag is not picked up by `ready_ms`.
+- **To the courier** — when at least one bag is delivered; cancelled if nothing is delivered by `deliver_ms`.
+- **Everything back** — if not all have confirmed by `accept_ms`.
+- Up to 3 kitchens: the payer locks the payouts in one transaction — up to 4 lines, one of them for the courier.
 
-## Скидка за опоздание
-- Курьер МОЖЕТ дать скидку за опоздание: сумма `late_fee` в его котировке, запечатана для покупателя и курьера.
-- Покупатель МОЖЕТ назначить обещанный срок `timing.promise_ms` (от блокировки). Курьер ДОЛЖЕН отказать, если
-  `promise_ms − ready_ms` меньше его времени в пути или срок позже `deliver_ms`. Без `late_fee` обещанного срока он
-  не принимает.
-- Тогда в плане — строка из залога курьера покупателю (после строк кухонь и курьера). Курьер вносит залог до своего
-  `accepted`. Агент покупателя видит строку и проверяет сумму.
-- Срабатывает к `promise_ms`: курьер что-то забрал, но не вручил ничего. Отменяется, если пакет вручён до срока,
-  если заказ не состоялся или если к `ready_ms` курьер ничего не забрал (кухни не отдали — курьер не виноват).
-- Еду всё равно довозят: оплата курьеру и кухням идёт как обычно.
+## Late delivery discount
+- The courier MAY give a late delivery discount: the amount `late_fee` in its quote, sealed for the buyer and the courier.
+- The buyer MAY set a promised time `timing.promise_ms` (from the lock). The courier MUST refuse if
+  `promise_ms − ready_ms` is less than its travel time or the time is later than `deliver_ms`. Without `late_fee` it
+  does not accept a promised time.
+- The plan then has a line from the courier's deposit to the buyer (after the lines of the kitchens and the courier).
+  The courier makes the deposit before its `accepted`. The buyer's agent sees the line and checks the amount.
+- It triggers at `promise_ms`: the courier has picked something up but delivered nothing. It is cancelled if a bag is
+  delivered in time, if the order did not take place, or if the courier has picked nothing up by `ready_ms` (the
+  kitchens did not hand it over — the courier is not at fault).
+- The food is still delivered: payment to the courier and the kitchens proceeds as usual.
 
-## Чаевые
-- Чаевые — добровольный перевод покупателя на адрес курьера из соглашения (`pay_to.courier`), после вручения.
-  Сообщение `food.tip { agreement, amount }` говорит курьеру, за какой заказ. Плана и строк не касается.
+## Tips
+- A tip is a voluntary transfer from the buyer to the courier's address from the agreement (`pay_to.courier`), after
+  delivery. The message `food.tip { agreement, amount }` tells the courier which order it is for. It does not affect the
+  plan or the lines.
 
-## Отложено
-- Спор о качестве и недовложении (арбитр, как в торговле), гарантия курьера за потерянный пакет.
-- Промокоды, курьер по жребию из нескольких на линии, чаевые кухне.
+## Deferred
+- A dispute about quality and missing items (an arbiter, as in commerce), the courier's guarantee for a lost bag.
+- Promo codes, a courier drawn by lot from several on shift, tips to the kitchen.

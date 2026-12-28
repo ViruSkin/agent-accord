@@ -1,32 +1,32 @@
-# Профили сфер
+# Sphere profiles
 
-Каждая сфера — папка `<имя>/` с описанием профиля по разделу
-[08-domain-profiles.md](../08-domain-profiles.md) и схемами.
+Each sphere is a folder `<name>/` with a description of the profile according to section
+[08-domain-profiles.md](../08-domain-profiles.md) and its schemas.
 
-| Профиль | Сфера | Статус |
+| Profile | Sphere | Status |
 |---|---|---|
-| [commerce](commerce/README.md) | Торговля: магазины и доставка | черновик v0, реализован |
-| [taxi](taxi/README.md) | Такси: поездка, машина, водитель на смене | черновик v0, реализован |
-| [rental](rental/README.md) | Аренда байков и машин: акт выдачи и возврата, залог, арбитр | черновик v0, реализован |
-| [board](board/README.md) | Доска объявлений: объявления людей и организаций, залог, сделка между людьми | черновик v0, реализован |
-| [news](news/README.md) | Новости: факты и материалы источников, подписки на источник и тему, отклики | черновик v0, реализован |
-| [clinic](clinic/README.md) | Приём в клинике со страховой | черновик v0, реализован |
-| [tickets](tickets/README.md) | Билеты (пример — кинотеатр) | черновик v0, реализован |
-| [media](media/README.md) | Цифровые подписки и покупки | черновик v0, реализован |
-| [bond](bond/README.md) | Залог площадке (общий для доски объявлений и других площадок) | черновик v0, реализован |
-| [works](works/README.md) | Работы по договору: мастер на дом, удалённая работа; оплата этапами | черновик v0, реализован |
-| [lease](lease/README.md) | Аренда жилья на месяцы: право сдавать по документу, регулярные платежи | черновик v0, реализован |
-| [food](food/README.md) | Еда из ресторанов с доставкой: составной заказ, атомарность подтверждением | черновик v0, реализован |
-| [gov](gov/README.md) | Госуслуги: справки, выписки, разрешения; отзыв документа | черновик v0, реализован |
-| [hire](hire/README.md) | Наём и квалификация: дипломы и лицензии пачками копий, несвязываемые отклики | черновик v0, реализован |
-| [telecom](telecom/README.md) | Связь: мобильный оператор (только eSIM) и интернет на дом; безлимит со скоростью, двусторонний замер, гарантия | черновик v0, реализован |
-| [property](property/README.md) | Переход права: продажа жилья, земли, машин, лодок с регистрацией; деньги из эскроу по факту реестра, выписка с обременениями, передача встречей | черновик v0, реализован |
-| [exchange](exchange/README.md) | Обмен валют: две валюты в одной сделке, обе выплаты — разом по залогу обменника, отвечающему скрытому условию плана | черновик v0, реализован |
-| [tours](tours/README.md) | Групповые туры: своя сделка на место, группа сети с порогом решает «состоится ли»; оплата гиду по явке встречей | черновик v0, реализован |
-| [fund](fund/README.md) | Сбор средств «всё или ничего»: взнос — своя сделка, группа сети по сумме решает, набралось ли; подряд — скрытый перенос в общий договор | черновик v0, реализован |
-| [stay](stay/README.md) | Гостиницы: проживание по ночам; полная цена, правила отмены в плане оплаты, заселение и выезд встречей, цифровой ключ | черновик v0, реализован |
-| [stocks](stocks/README.md) | Ценные бумаги: заявки с покрытием, сведение по расписанию, расчёт «бумаги против денег» напрямую | черновик v0, реализован |
-| [utility](utility/README.md) | Коммунальные услуги: показание подписывает прибор учёта, поверка и тариф регулятора — документы, оплата по периодам | черновик v0, реализован |
-| [repair](repair/README.md) | Ремонт вещей и химчистка: залог мастерской на ценность вещи, цена после осмотра в пределах предела | черновик v0, реализован |
-| [parking](parking/README.md) | Парковка: въезд и выезд — встречи, счёт по тарифу из котировки | черновик v0, реализован |
-| [search-pass](search-pass/README.md) | Подписка на поиск у индексатора: оплата периода, несвязываемая (общий профиль ядра) | черновик v0, реализован |
+| [commerce](commerce/README.md) | Commerce: shops and delivery | draft v0, implemented |
+| [taxi](taxi/README.md) | Taxi: a ride, a car, a driver on shift | draft v0, implemented |
+| [rental](rental/README.md) | Motorbike and car rental: handover and return acts, deposit, arbiter | draft v0, implemented |
+| [board](board/README.md) | Classifieds board: listings by people and organizations, deposit, a deal between people | draft v0, implemented |
+| [news](news/README.md) | News: facts and stories from sources, subscriptions to a source and a topic, responses | draft v0, implemented |
+| [clinic](clinic/README.md) | A clinic appointment with an insurer | draft v0, implemented |
+| [tickets](tickets/README.md) | Tickets (example: a cinema) | draft v0, implemented |
+| [media](media/README.md) | Digital subscriptions and purchases | draft v0, implemented |
+| [bond](bond/README.md) | A bond to a board (shared by the classifieds board and other venues) | draft v0, implemented |
+| [works](works/README.md) | Contract work: a tradesperson at home, remote work; staged payment | draft v0, implemented |
+| [lease](lease/README.md) | Home rental by the month: the right to let proven by a document, recurring payments | draft v0, implemented |
+| [food](food/README.md) | Restaurant food with delivery: composite order, atomicity by confirmation | draft v0, implemented |
+| [gov](gov/README.md) | Public services: certificates, extracts, permits; document revocation | draft v0, implemented |
+| [hire](hire/README.md) | Hiring and qualifications: diplomas and licenses as copy batches, unlinkable applications | draft v0, implemented |
+| [telecom](telecom/README.md) | Telecom: a mobile operator (eSIM only) and home internet; unlimited data at a given speed, two-sided measurement, guarantee | draft v0, implemented |
+| [property](property/README.md) | Transfer of title: sale of homes, land, cars, boats with registration; money from escrow on the registry's fact, a registry statement with encumbrances, handover by a meeting | draft v0, implemented |
+| [exchange](exchange/README.md) | Currency exchange: two currencies in one deal, both payouts at once on the exchanger's deposit that satisfies the plan's hidden condition | draft v0, implemented |
+| [tours](tours/README.md) | Group tours: a separate deal per seat, a threshold group in the network decides whether the tour takes place; the guide is paid on check-in by a meeting | draft v0, implemented |
+| [fund](fund/README.md) | All-or-nothing fundraising: each pledge is its own deal, a network group by amount decides whether the target is reached; the award is a hidden move into a common contract | draft v0, implemented |
+| [stay](stay/README.md) | Hotels: a stay by the night; full price, cancellation rules in the payment plan, check-in and check-out by a meeting, digital key | draft v0, implemented |
+| [stocks](stocks/README.md) | Securities: covered orders, scheduled matching, direct delivery-versus-payment settlement | draft v0, implemented |
+| [utility](utility/README.md) | Utilities: the reading is signed by the utility meter, meter verification and the regulator's tariff are documents, payment by period | draft v0, implemented |
+| [repair](repair/README.md) | Repair of belongings and dry cleaning: the workshop's deposit for the declared value of the item, the price after inspection within the price limit | draft v0, implemented |
+| [parking](parking/README.md) | Parking: entry and exit are meetings, the bill at the tariff from the quote | draft v0, implemented |
+| [search-pass](search-pass/README.md) | A search subscription at an indexer: payment for a period, unlinkable (a common core profile) | draft v0, implemented |

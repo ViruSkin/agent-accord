@@ -1,349 +1,362 @@
-# 03. Индексаторы и поиск
+# 03. Indexers and search
 
-## Назначение
-Как публичные записи становятся находимыми, не превращая индексатор в посредника.
+## Purpose
+How public records become findable without turning the indexer into an intermediary.
 
-## Схемы индексатора (ADR 0005)
-- Индексатор ДОЛЖЕН публиковать схемы данных, которые он принимает, как подписанные
-  записи `accord.schema` с версией.
-- **Идентификатор схемы — хеш её тела**: `sha256:` + hex(SHA-256(JCS(тело))). Одна и та же
-  схема у разных индексаторов имеет один id. Участник публикует данные под неё один
-  раз и регистрируется у всех таких индексаторов.
-- Схема ДОЛЖНА быть описана на **мета-схеме** протокола. Она указывает:
-  - поля, типы, единицы;
-  - обязательные поля;
-  - поля для поиска и фильтрации;
-  - **оси вариантов**;
-  - условия индексатора.
-- Участник, регистрирующий данные, ДОЛЖЕН ссылаться на хеш схемы в своих записях.
-- Индексатор МОЖЕТ взять схему другого индексатора без изменений: id совпадёт.
-- Запрос агента ДОЛЖЕН указывать схему, по которой он построен.
+## Indexer schemas (ADR 0005)
+- An indexer MUST publish the data schemas it accepts as signed
+  `accord.schema` records with a version.
+- **The schema identifier is the hash of its body**: `sha256:` + hex(SHA-256(JCS(body))). The same
+  schema at different indexers has one id. A participant publishes data under it
+  once and registers with all such indexers.
+- A schema MUST be described in the protocol's **meta-schema**. It specifies:
+  - fields, types, units;
+  - required fields;
+  - fields for search and filtering;
+  - **variant axes**;
+  - the indexer's terms.
+- A participant registering data MUST refer to the schema hash in its records.
+- An indexer MAY take another indexer's schema unchanged: the id will match.
+- An agent's request MUST specify the schema it is built on.
 
-### Мета-схема v0
-Схема — тело записи `accord.schema` в журнале индексатора:
-`{ v: 0, name, version, record_types: { <тип записи>: { fields, key?, variants? } }, terms?, description? }`.
+### Meta-schema v0
+A schema is the body of an `accord.schema` record in the indexer's journal:
+`{ v: 0, name, version, record_types: { <record type>: { fields, key?, variants? } }, terms?, description? }`.
 
-Типы полей:
+Field types:
 
-| Тип | Значение |
+| Type | Value |
 |---|---|
-| `string`, `text` | строка; `text` — для текстового поиска |
-| `integer`, `boolean` | безопасное целое; логическое |
-| `enum` | одна из строк `values` |
+| `string`, `text` | string; `text` is for text search |
+| `integer`, `boolean` | safe integer; boolean |
+| `enum` | one of the strings in `values` |
 | `datetime` | RFC 3339 UTC |
-| `did`, `ref`, `url` | идентичность; id записи; http(s)-адрес |
-| `money` | `{ amount, currency }`: amount — целое в минимальных единицах, currency — три заглавные буквы |
-| `geo` | `{ lat_e6, lon_e6 }`: градусы × 10⁶, целые |
-| `object` | вложенные `fields` |
-| `array` | элементы `items` |
-| `map` | свободные свойства `{ имя: строка | целое | boolean | [строка, …] }` (список — для `set` и `none`) |
+| `did`, `ref`, `url` | identity; record id; http(s) address |
+| `money` | `{ amount, currency }`: amount is an integer in minimal units, currency is three capital letters |
+| `geo` | `{ lat_e6, lon_e6 }`: degrees × 10⁶, integers |
+| `object` | nested `fields` |
+| `array` | elements described by `items` |
+| `map` | free-form attributes `{ name: string | integer | boolean | [string, …] }` (a list is for `set` and `none`) |
 
-Свойства поля: `required`, `filter` (`true` или `"range"` для integer, money, datetime),
-`search`, `min` и `max` (для чисел — значение, для строк и массивов — длина),
+Field properties: `required`, `filter` (`true`, or `"range"` for integer, money, datetime),
+`search`, `min` and `max` (the value for numbers, the length for strings and arrays),
 `unit`, `description`.
 
-- Поля, не описанные в схеме, НЕ ДОПУСКАЮТСЯ. Для свободных свойств служит `map`.
-- `key` — обязательное поле типа `string`, `ref` или `did`, по которому новые записи **заменяют** старые.
-  Действует последняя по `seq` запись автора с тем же типом и ключом.
-- `variants: { field, attributes, axes }` — где лежат варианты (массив объектов), в каком
-  поле `map` их свойства и какие ключи этих свойств служат осями вариантов.
-- Типы записей схемы НЕ ДОЛЖНЫ начинаться с `accord.`: это пространство ядра.
+- Fields not described in the schema are NOT ALLOWED. `map` serves for free-form attributes.
+- `key` is a required field of type `string`, `ref` or `did` by which new records **replace** old ones.
+  The author's record with the highest `seq` among those of the same type and key is in force.
+- `variants: { field, attributes, axes }` — where the variants are (an array of objects), which
+  `map` field holds their attributes, and which keys of those attributes serve as variant axes.
+- Record types of a schema MUST NOT start with `accord.`: that is the core's namespace.
 
-Пример схемы — `accord-indexer/examples/goods-indexer/schema.json`. Это пример, а не
-стандарт.
+A sample schema is `accord-indexer/examples/goods-indexer/schema.json`. It is an example, not a
+standard.
 
-### Варианты и уровень выдачи
-Если схема объявляет оси вариантов, запрос МОЖЕТ не задавать часть осей. Тогда индексатор
-группирует выдачу по товару, а не по варианту. Пример: «настольные лампы в стиле лофт» без
-размера — агент видит модели и рисунки, а размер выбирают потом.
+### Variants and result level
+If a schema declares variant axes, a request MAY leave some of the axes unset. The indexer then
+groups results by product rather than by variant. Example: "loft-style table lamps" without
+a size — the agent sees models and patterns, and the size is chosen later.
 
-## Регистрация и синхронизация (v0)
-1. Участник получает схемы: `indexer.schemas` → `indexer.schema_list` `{ schemas: [записи] }`.
-2. Участник публикует записи в **своём** журнале с `schema` = id схемы индексатора.
-3. Регистрация: `indexer.register`, тело `{ url, credential?, disclosures? }`. `url` —
-   адрес узла для `accord.log.get`. Паспорт и утверждения — по требованиям индексатора.
-4. Индексатор проверяет паспорт (раздел 09), сам забирает журнал узла, проверяет цепочку
-   от известной ему головы и берёт публичные записи по своим схемам. Записи без схемы
-   и закрытые записи он пропускает.
-5. Ответ — `indexer.receipt` с **квитанцией**.
-6. Дальше индексатор **подписан на журнал участника** (раздел 10). Новые записи приходят
-   сразу, на каждую порцию выдаётся квитанция. Участник получает квитанции по подписке
-   `indexer.watch`. Если история не продолжает известную голову, подписка закрывается,
-   участник исключается из поиска, а повторная регистрация даёт ошибку `chain_mismatch`.
-7. При перезапуске узел снова представляется индексаторам (`indexer.register`), и они
-   переподписываются от своей головы.
-8. **Автор не на связи.** Если подписка на журнал участника оборвалась, а у него есть зеркала (`accord.storage`,
-   раздел 13), индексатору СЛЕДУЕТ сразу, по событию обрыва, подписаться на журнал через зеркало и продолжить от своей
-   головы: витрина остаётся в поиске, а новое, что зеркало получит от автора, доходит без автора. Проверка — та же
-   (подписи автора, цепочка). Зеркало отдало неверное — виновато зеркало, а не автор: индексатор переходит к
-   следующему источнику, участника не исключает. Вернувшийся автор снова представляется (п. 7) — индексатор
-   переподписывается на него самого. Повторов по таймеру нет.
+## Registration and synchronization (v0)
+1. The participant obtains the schemas: `indexer.schemas` → `indexer.schema_list` `{ schemas: [records] }`.
+2. The participant publishes records in **its own** journal with `schema` = the id of the indexer's schema.
+3. Registration: `indexer.register`, body `{ url, credential?, disclosures? }`. `url` is
+   the node's address for `accord.log.get`. The passport and claims are as the indexer requires.
+4. The indexer checks the passport (section 09), fetches the node's journal itself, verifies the chain
+   from the head it knows and takes the public records under its schemas. It skips records without a schema
+   and private records.
+5. The response is `indexer.receipt` with a **receipt**.
+6. From then on the indexer is **subscribed to the participant's journal** (section 10). New records arrive
+   immediately, and a receipt is issued for each batch. The participant gets receipts through the
+   `indexer.watch` subscription. If the history does not continue the known head, the subscription is closed,
+   the participant is excluded from search, and a repeated registration gives the error `chain_mismatch`.
+7. On restart the node introduces itself to the indexers again (`indexer.register`), and they
+   resubscribe from the head they hold.
+8. **The author is offline.** If the subscription to a participant's journal broke off and the participant has mirrors
+   (`accord.storage`, section 13), the indexer SHOULD immediately, on the disconnect event, subscribe to the journal
+   through a mirror and continue from its own head: the storefront stays in search, and anything new that the mirror
+   receives from the author arrives without the author. The verification is the same (author's signatures, chain). If a
+   mirror served something wrong, the mirror is at fault, not the author: the indexer moves on to the next source and
+   does not exclude the participant. When the author returns, it introduces itself again (item 7), and the indexer
+   resubscribes to the author itself. There are no retries on a timer.
 
-### Квитанция (v0)
-Отдельный подписанный документ:
+### Receipt (v0)
+A separate signed document:
 `{ v: 0, indexer, author, seq, head, accepted: [id…], rejected: [{ id, errors }…], accepted_at, sig }`.
-Подпись: `"accord/receipt/v0\n"` ‖ JCS(квитанция без `sig`).
+Signature: `"accord/receipt/v0\n"` ‖ JCS(receipt without `sig`).
 
-Участнику СЛЕДУЕТ проверять, что `head` совпадает с id его собственной записи `seq`:
-так он убеждается, что индексатор видит ту же историю.
+The participant SHOULD check that `head` matches the id of its own record `seq`:
+this is how it makes sure that the indexer sees the same history.
 
-### Правила индексатора (v0.1)
-Поверх схемы индексатор МОЖЕТ применять свои правила приёма и показа (ADR 0018):
-- отказать в записи, которая прошла схему, — причины ДОЛЖНЫ быть в квитанции (`rejected[].errors`);
-- не показывать принятую запись, пока не выполнено условие (например, пока действует залог).
+### Indexer rules (v0.1)
+On top of the schema an indexer MAY apply its own rules for acceptance and display (ADR 0018):
+- refuse a record that passed the schema — the reasons MUST be in the receipt (`rejected[].errors`);
+- not show an accepted record until a condition is met (for example, while a deposit is in force).
 
-Правила — дело индексатора: протокол задаёт только то, что отказ виден автору. Автору СЛЕДУЕТ ждать квитанцию именно
-на свою запись (поток `indexer.watch`): запись может прийти к индексатору по подписке раньше повторной регистрации.
+The rules are the indexer's business: the protocol only requires that the refusal be visible to the author. The author
+SHOULD wait for the receipt for that very record (the `indexer.watch` stream): the record may reach the indexer by
+subscription before the repeated registration.
 
-### Отзывы паспортов
-Индексатору СЛЕДУЕТ быть подписанным на журналы доверенных аккредиторов и верификаторов
-(раздел 10). При отзыве паспорта участника или аккредитации его верификатора участник
-сразу исключается из поиска и синхронизации до повторной регистрации.
-- Обрыв подписки на журнал доверия — событие, а не тишина: индексатор, который требует паспорт, ДОЛЖЕН до
-  восстановления отвечать на поиск `unavailable` и закрыть подписки на запрос (`indexer.query.closed`).
-  Восстанавливает подписку от известной головы и проверяет непрерывность по `seq`; паспорта сверяет заново.
+### Passport revocations
+An indexer SHOULD be subscribed to the journals of trusted accreditors and verifiers
+(section 10). When a participant's passport or its verifier's accreditation is revoked, the participant
+is immediately excluded from search and synchronization until it registers again.
+- A broken subscription to a trust journal is an event, not silence: until it is restored, an indexer that requires a
+  passport MUST answer searches with `unavailable` and close query subscriptions (`indexer.query.closed`).
+  It restores the subscription from the known head and verifies continuity by `seq`; it re-checks the passports.
 
-### Как индексатор находит верификаторов
-Адрес верификатора берётся из записи аккредитации (поле `url`). Адреса доверенных
-аккредиторов — в настройках индексатора.
+### How an indexer finds verifiers
+A verifier's address is taken from the accreditation record (field `url`). The addresses of trusted
+accreditors are in the indexer's settings.
 
-## Поиск (v0)
+## Search (v0)
 
-### Запрос
-Сообщение `indexer.search`, тело:
+### Request
+Message `indexer.search`, body:
 
 ```
-{ v: 0, schema: <id схемы>, type: <тип записи>,
+{ v: 0, schema: <schema id>, type: <record type>,
   filters?: [ { path, op: "eq", value } | { path, op: "in", values } | { path, op: "range", min?, max?, currency? } ],
-  text?: "слова", near?: { lat_e6, lon_e6, radius_m, on?: "author" | "record" }, group?: "object" | "variant", sort?, after?, limit? }
+  text?: "words", near?: { lat_e6, lon_e6, radius_m, on?: "author" | "record" }, group?: "object" | "variant", sort?, after?, limit? }
 ```
 
-- `path` — путь по полям схемы через точку. Массивы проходятся насквозь, после поля
-  `map` идёт имя свойства (например, `variants.attributes.size`). Фильтровать можно
-  только по полям с `filter`. `range` — для полей с `filter: "range"` и для свойств
-  `map`. Для денег `range` требует `currency`.
-- Все фильтры должны выполняться одновременно. Фильтры по вариантам выполняются **на
-  одном и том же варианте**.
-- `text` — все слова должны встретиться в полях с `search: true` (без учёта регистра).
-- `near` — в пределах радиуса должна быть точка `geo` (`filter: true`) самой записи или записей контекста автора
-  (записи других типов той же схемы, см. `records` ниже): по ним агент и пересчитывает `distance_m`. Это зона поиска, а не
-  точный адрес. `on: "record"` — в пределах радиуса должно быть место **самой найденной
-  записи** (событие, факт), а не любая точка автора (ADR 0020).
-- `group: "variant"` — по строке выдачи на каждый подходящий вариант.
-- `sort` (v0.2) — порядок выдачи, см. §Порядок выдачи.
-- `limit` — по умолчанию 50, максимум 200.
-- `after` — курсор `{ key, id, variants }`: ключ порядка, `id` и `variants` последней строки прежней страницы; в `key`
-  столько значений, сколько ключей порядка у запроса. Страница ДОЛЖНА содержать первые `limit` совпадений строго после
-  курсора, без курсора — с начала выдачи. Других способов листать нет (номера строки `offset` в протоколе нет): курсор
-  входит в запрос, а значит, в подписанный `query_hash`, поэтому строку на стыке страниц нельзя выбросить незаметно
-  (§Порядок выдачи, доказательство пропуска). В подписке на запрос `after` НЕ ДОЛЖЕН быть — `bad_request`.
+- `path` is a dot-separated path through the schema's fields. Arrays are traversed; after a
+  `map` field comes the attribute name (for example, `variants.attributes.size`). Only
+  fields with `filter` can be filtered on. `range` is for fields with `filter: "range"` and for
+  `map` attributes. For money, `range` requires `currency`.
+- All filters must hold at once. Filters on variants must hold **on
+  one and the same variant**.
+- `text` — all the words must occur in fields with `search: true` (case-insensitive).
+- `near` — within the radius there must be a `geo` point (`filter: true`) of the record itself or of the author's
+  context records (records of other types of the same schema, see `records` below): the agent recomputes `distance_m`
+  from the same ones. This is a search area, not an exact address. `on: "record"` — within the radius there must be the
+  place **of the found record itself** (an event, a fact), not just any location of the author (ADR 0020).
+- `group: "variant"` — one result row for each matching variant.
+- `sort` (v0.2) — the result order, see §Result order.
+- `limit` — 50 by default, maximum 200.
+- `after` — a cursor `{ key, id, variants }`: the sort key, `id` and `variants` of the last row of the previous page;
+  `key` has as many values as the request has sort keys. A page MUST contain the first `limit` matches strictly after
+  the cursor, or from the start of the results if there is no cursor. There is no other way to page (the protocol has no
+  row number `offset`): the cursor is part of the request and therefore of the signed `query_hash`, so a row at the page
+  boundary cannot be dropped unnoticed (§Result order, omission proof). In a query subscription `after` MUST NOT be
+  present — `bad_request`.
 
-### Подписка на запрос (v0.1, ADR 0020)
-Поток `indexer.query.watch` (10 §Потоки), тело открытия — запрос поиска. Индексатор проверяет запрос и отвечает
-`indexer.query.watching` `{ query_hash, until? }`, дальше на каждую новую принятую запись под запрос (с учётом правил
-показа, паспорта автора и зоны) — `indexer.query.match` `{ query_hash, n, record, context, author: { claims, url } }`,
-`n` — номер события по порядку: пропуск виден подписчику.
-- Открытие подписки — один поиск по правилам §Подписка на поиск (без пропуска и квоты — `payment_required`).
-  Подписка живёт до `until` пропуска и закрывается ровно в этот момент.
-- Поток кончается событием `indexer.query.closed { query_hash, reason, sent }` (`sent` — сколько совпадений
-  отправлено). Молча закрывать поток индексатор НЕ ДОЛЖЕН.
-- Агент ДОЛЖЕН проверить запись сам: подпись, что она под запрос и в зоне. Записи-контекст — только того же автора и схемы.
-- Прошлые совпадения поток не присылает — их даёт обычный поиск. Агенту СЛЕДУЕТ сначала открыть поток, потом искать.
-- Индексатор НЕ ДОЛЖЕН требовать периодических переспросов: событие уходит в момент приёма записи.
+### Query subscription (v0.1, ADR 0020)
+The stream `indexer.query.watch` (10 §Channels); the opening body is a search request. The indexer validates the request
+and answers `indexer.query.watching` `{ query_hash, until? }`, then for each newly accepted record matching the request
+(subject to the display rules, the author's passport and the area) — `indexer.query.match`
+`{ query_hash, n, record, context, author: { claims, url } }`, where `n` is the sequence number of the event: the
+subscriber can see a gap.
+- Opening a subscription counts as one search under the rules of §Search subscription (without a pass or quota —
+  `payment_required`). The subscription lives until the pass's `until` and closes exactly at that moment.
+- The stream ends with the event `indexer.query.closed { query_hash, reason, sent }` (`sent` — how many matches
+  were sent). The indexer MUST NOT close the stream silently.
+- The agent MUST verify the record itself: the signature, that it matches the request and is in the area. Context
+  records are only those of the same author and schema.
+- The stream does not send past matches — an ordinary search gives those. The agent SHOULD open the stream first and
+  search afterwards.
+- The indexer MUST NOT require periodic re-asking: the event goes out at the moment the record is accepted.
 
-### Ответ
-`indexer.results`, тело `{ response, records }`:
-- `response` — подписанный индексатором документ `{ v, indexer, query_hash, at, total,
-  items: [{ id, author, variants, distance_m, key }], more, authors, sig }`.
-  `key` — значения ключей порядка строки (§Порядок выдачи). `total` — все совпадения запроса без учёта курсора.
-  `more: true` — после последней строки есть ещё совпадения; следующая страница — тот же запрос с `after` = последняя
-  строка (`id`, `variants`, `key`).
-  Подпись: `"accord/search/v0\n"` ‖ JCS(без `sig`). `query_hash` — hashId запроса.
-  `authors` — утверждения паспортов авторов, раскрытые при регистрации, адрес узла (`url`) и зеркала журнала
-  (`mirrors`, из записи автора `accord.storage`, раздел 13), если они есть.
-- `records` — сами записи из `items` и **контекст** их авторов: действующие записи других
-  типов той же схемы (например, карточка и точки).
-- `forks` (если есть) — доказательства развилки авторов, чьи записи подошли бы под запрос (02 §Развилка). Их
-  записей в `items` нет. Доказательство проверяется само по себе, подписью индексатора не покрыто; не
-  доказательство — ответ отклоняется.
-- Индексатор ДОЛЖЕН возвращать **все** совпадения по фильтру. `total` — их число.
-  Порядок — **проверяемый** (§Порядок выдачи), а не подсказка.
-- В выдачу попадают только действующие версии объектов (по `key`) и только авторы с
-  непросроченным паспортом.
+### Response
+`indexer.results`, body `{ response, records }`:
+- `response` — a document signed by the indexer: `{ v, indexer, query_hash, at, total, items: [{ id, author, variants,
+  distance_m, key }], more, authors, sig }`. `key` — the values of the row's sort keys (§Result order). `total` — all
+  matches of the request, disregarding the cursor. `more: true` — there are more matches after the last row; the next
+  page is the same request with `after` = the last row (`id`, `variants`, `key`). Signature: `"accord/search/v0\n"` ‖
+  JCS(without `sig`). `query_hash` is the hashId of the request. `authors` — the authors' passport claims disclosed at
+  registration, the node's address (`url`) and the journal mirrors (`mirrors`, from the author's `accord.storage`
+  record, section 13), if any.
+- `records` — the records from `items` themselves and the **context** of their authors: records in force of other
+  types of the same schema (for example, the profile and locations).
+- `forks` (if any) — fork proofs for authors whose records would match the request (02 §Fork). Their
+  records are not in `items`. A proof is verified on its own and is not covered by the indexer's signature; if it is not
+  a proof, the response is rejected.
+- The indexer MUST return **all** matches for the filter. `total` is their number.
+  The order is **verifiable** (§Result order), not a hint.
+- Results include only the versions of objects in force (by `key`) and only authors with an
+  unexpired passport.
 
-### Проверка агентом
-Агент ДОЛЖЕН проверить:
-- подпись ответа и `query_hash`;
-- подпись каждой записи;
-- что каждая запись подходит под запрос, включая указанные варианты;
-- при `near` — что автор в зоне, по его собственным подписанным записям, и что `distance_m`
-  совпадает с расстоянием по этим записям;
-- что `key` каждой строки совпадает с пересчитанным по записи, строки идут строго по порядку
-  запроса, а при `after` первая строка стоит строго после курсора;
-- для нескольких страниц одной выдачи (**стык**) — что запросы те же, кроме `after` и `limit`; у прежней страницы
-  `more: true`; курсор следующей — ровно последняя строка прежней; каждый ответ подписан на свой запрос.
+### Verification by the agent
+The agent MUST verify:
+- the response signature and `query_hash`;
+- the signature of each record;
+- that each record matches the request, including the variants listed;
+- with `near` — that the author is in the area, according to the author's own signed records, and that `distance_m`
+  matches the distance computed from those records;
+- that the `key` of each row matches the one recomputed from the record, the rows are strictly in the
+  request's order, and with `after` the first row is strictly after the cursor;
+- for several pages of one result set (the **page boundary**) — that the requests are the same except for `after` and
+  `limit`; the previous page has `more: true`; the cursor of the next one is exactly the last row of the previous one;
+  each response is signed for its own request.
 
-### Порядок выдачи (v0.2, ADR 0025)
-Платное место в выдаче или «случайное» отставание конкурента на третью страницу — то же скрытие,
-только мягче. Поэтому порядок задаёт **запрос**, а не индексатор, и агент проверяет его сам.
-- `sort: [ключ, …]` — от 1 до 3 ключей. Ключ: `{ by: "distance" }` (по возрастанию, только с
-  `near`) или `{ path, dir?: "asc" | "desc", currency? }` — поле с `filter` типа integer, money,
-  datetime, string, enum или свойство map. Для денег `currency` обязательна; сумма в другой валюте —
-  без значения.
-- Без `sort` — по расстоянию, если задан `near`, иначе без ключей.
-- **Значение ключа строки** — по подписанной записи: наименьшее (asc) или наибольшее (desc) из
-  значений поля; для поля варианта — среди вариантов этой строки; дата — миллисекунды. Нет значения
-  — `null`, такие строки идут **в конец** при любом направлении. Числа раньше строк, строки — по
-  кодам символов, без правил языка.
-- **Равенство решает id записи** (по кодам символов), затем номер варианта. Так порядок полный: у
-  одного запроса над одними записями ровно одна правильная выдача.
-- Индексатор ДОЛЖЕН сортировать так и класть значения ключей в `key` каждой строки.
-- **Доказательство пропуска.** Если запись подходит под запрос, стоит по порядку строго после курсора запроса (без
-  курсора — с начала выдачи) и, если у страницы `more: true`, до её последней строки, а на странице её нет, то подписанный
-  ответ вместе с квитанцией о приёме этой записи до `at` ответа — доказательство, что индексатор её скрыл. Его можно
-  опубликовать как утверждение об индексаторе (07). Курсор подписан вместе с запросом, а стык страниц проверяется,
-  поэтому доказательство покрывает и строки на границе страниц.
-- Порядок по «релевантности», смыслу или изображению — расширения поверх: их ключ агент проверить не
-  может, и такие выдачи — подсказка, а не доказательство.
+### Result order (v0.2, ADR 0025)
+A paid place in the results, or a competitor "accidentally" slipping to page three, is the same concealment,
+only softer. So the order is set by the **request**, not the indexer, and the agent verifies it itself.
+- `sort: [key, …]` — 1 to 3 keys. A key is `{ by: "distance" }` (ascending, only with
+  `near`) or `{ path, dir?: "asc" | "desc", currency? }` — a field with `filter` of type integer, money,
+  datetime, string, enum or a map attribute. For money `currency` is mandatory; an amount in another currency counts as
+  no value.
+- Without `sort` — by distance if `near` is set, otherwise without keys.
+- **The key value of a row** is taken from the signed record: the smallest (asc) or largest (desc) of the
+  field's values; for a variant field, among the variants of that row; a date is in milliseconds. No value
+  is `null`, and such rows go **last** in either direction. Numbers come before strings, strings are ordered by
+  character codes, without language rules.
+- **Ties are broken by the record id** (by character codes), then by the variant number. So the order is total: for
+  one request over the same records there is exactly one correct result.
+- The indexer MUST sort this way and put the key values in the `key` of each row.
+- **Omission proof.** If a record matches the request, stands in order strictly after the request's cursor (without a
+  cursor, from the start of the results) and, if the page has `more: true`, before its last row, but is not on the page,
+  then the signed response together with a receipt for accepting that record before the response's `at` is proof that
+  the indexer concealed it. It can be published as a claim about the indexer (07). The cursor is signed together with
+  the request, and the page boundary is verified, so the proof also covers rows at the edge of pages.
+- Ordering by "relevance", meaning or image is an extension on top: the agent cannot verify such a
+  key, and such results are a hint, not proof.
 
-Ответ, не прошедший проверку, отбрасывается целиком. Подписанные ответы СЛЕДУЕТ сохранять:
-это доказательство на случай спора об индексаторе.
+A response that fails verification is discarded entirely. Signed responses SHOULD be kept:
+they are evidence in case of a dispute about the indexer.
 
-### Сравнение индексаторов
-Агент МОЖЕТ спросить несколько индексаторов с одной схемой и сравнить выдачи. Запись,
-которую показал один и не показал другой, — **сигнал**, а не доказательство: участник мог
-не регистрироваться у второго, или его копии там устарели.
+### Comparing indexers
+An agent MAY ask several indexers with the same schema and compare the results. A record
+that one showed and another did not is a **signal**, not proof: the participant may
+not have registered with the second one, or its copies there may be out of date.
 
-## Разделение труда
-- **Агент** понимает человека: свободный текст, фото, «покажи 10 штук», «как в прошлый
-  раз». Он превращает просьбу в один или несколько **структурированных запросов**.
-- **Индексатор** только находит записи по структурированному запросу: категория,
-  товар или штрихкод, свойства, зона поиска, текст. Выбор он не делает.
-- Индексатор МОЖЕТ поддерживать нечёткий или смысловой поиск (по тексту, по
-  изображению), но результат и в этом случае — кандидаты, а не решение.
+## Division of labor
+- **The agent** understands the person: free text, photos, "show me 10", "same as last
+  time". It turns the request into one or more **structured requests**.
+- **The indexer** only finds records by a structured request: category,
+  product or barcode, attributes, search area, text. It does not make the choice.
+- An indexer MAY support fuzzy or semantic search (by text, by
+  image), but even then the result is candidates, not a decision.
 
-## Без индексатора: свой список узлов (ADR 0011)
-- Индексатор для сделки не обязателен. Агент МОЖЕТ знать узлы сам: человек добавляет их по ссылке.
-- Узел ДОЛЖЕН отдавать схемы, по которым пишет записи: `accord.schemas.get` → `accord.schemas`, тело
-  `{ schemas: [тело схемы] }`. Агент ДОЛЖЕН сам вычислить id схемы как хеш тела.
-- Агент ДОЛЖЕН проверить паспорт узла (предъявление по запросу, раздел 09) по своим доверенным
-  аккредиторам. Ему СЛЕДУЕТ быть подписанным на журналы аккредиторов и верификаторов, как индексатору
-  (§Отзывы паспортов): узел с отозванным паспортом выпадает из списка сразу.
-- Агент ищет по копиям записей своего списка тем же сопоставлением, что и при проверке ответа
-  индексатора (§Проверка агентом). В сравнении индексаторов свой список не участвует.
+## Without an indexer: own node list (ADR 0011)
+- An indexer is not required for a deal. An agent MAY know nodes itself: the person adds them by link.
+- A node MUST serve the schemas it writes records under: `accord.schemas.get` → `accord.schemas`, body
+  `{ schemas: [schema body] }`. The agent MUST compute the schema id itself as the hash of the body.
+- The agent MUST check the node's passport (presentation on request, section 09) against its trusted
+  accreditors. It SHOULD be subscribed to the journals of accreditors and verifiers, like an indexer
+  (§Passport revocations): a node with a revoked passport drops out of the list immediately.
+- The agent searches the copies of the records of its list with the same matching as when verifying an
+  indexer's response (§Verification by the agent). The own node list does not take part in comparing indexers.
 
-## Требования (черновик)
-- Индексатор ДОЛЖЕН хранить записи вместе с подписями, чтобы агент мог проверить их сам.
-- Агент ДОЛЖЕН проверять подписи и актуальность (не отозвана ли запись) полученных
-  от индексатора записей.
-- Агент МОЖЕТ опрашивать несколько индексаторов и объединять результаты.
-- Участник МОЖЕТ сам отправлять индексаторам новые записи (push) или индексатор сам
-  забирает журналы (pull).
-- Агент НЕ ДОЛЖЕН сообщать индексатору точный адрес. Для географии — только **зона
-  поиска** (район, грубая точка).
+## Requirements (draft)
+- An indexer MUST store records together with their signatures so that the agent can verify them itself.
+- An agent MUST verify the signatures and currency (whether the record has been revoked) of the records received
+  from an indexer.
+- An agent MAY query several indexers and merge the results.
+- A participant MAY send new records to indexers itself (push), or the indexer
+  fetches the journals itself (pull).
+- An agent MUST NOT tell an indexer an exact address. For geography — only a **search
+  area** (a district, a coarse point).
 
-## Честность индексатора (черновик)
+## Indexer honesty (draft)
 
-Доказать, что индексатор показал **всё**, в общем случае нельзя. Но можно сделать
-скрытие товаров обнаружимым и доказуемым:
+In general it is impossible to prove that an indexer showed **everything**. But concealment of
+goods can be made detectable and provable:
 
-1. **Квитанция.** Принимая записи, индексатор ДОЛЖЕН вернуть подписанную квитанцию:
-   «журнал дочитан до записи X, приняты такие-то» (см. §Квитанция). Так у магазина появляется доказательство, что
-   индексатор знал о товаре.
-2. **Подписанный ответ.** Ответ на поиск ДОЛЖЕН быть подписан индексатором и содержать
-   хеш запроса и время. Тогда ответ нельзя потом отрицать.
-3. **Проверяемый порядок.** Ответ — полный набор совпадений по фильтру (постранично) в
-   порядке, который задал запрос и который агент пересчитывает по записям (§Порядок выдачи).
-   Пропуск совпадения — нарушение, а не «так отсортировалось».
-4. **Самопроверка магазина.** Узел магазина МОЖЕТ искать свои товары у индексатора — например,
-   подписавшись на свой же запрос (§Подписка на запрос) или когда сомневается в выдаче. Квитанция
-   плюс подписанный ответ, в котором товар должен стоять внутри страницы, но его нет, — готовое
-   доказательство.
-   Его можно опубликовать как утверждение об индексаторе (раздел 07).
-5. **Перекрёстная проверка.** Агент МОЖЕТ сравнивать ответы нескольких индексаторов.
-   Расхождения — сигнал для репутации индексатора.
-6. **Обязательство на снимок** (позже). Индексатор публикует корень дерева Меркла
-   всех принятых записей. Это позволяет проверять полноту выборочно.
+1. **Receipt.** On accepting records, the indexer MUST return a signed receipt:
+   "the journal has been read up to record X, such and such were accepted" (see §Receipt). This gives the shop proof
+   that the indexer knew about the product.
+2. **Signed response.** A search response MUST be signed by the indexer and contain
+   the request hash and the time. The response then cannot be denied later.
+3. **Verifiable order.** The response is the full set of matches for the filter (page by page) in the
+   order that the request set and that the agent recomputes from the records (§Result order).
+   Omitting a match is a violation, not "that is how it got sorted".
+4. **Self-check by the shop.** A shop's node MAY search for its own products at the indexer — for example,
+   by subscribing to its own request (§Query subscription) or when it doubts the results. The receipt
+   plus a signed response in which the product should be within the page but is not make a ready
+   proof.
+   It can be published as a claim about the indexer (section 07).
+5. **Cross-check.** An agent MAY compare the responses of several indexers.
+   Discrepancies are a signal for the indexer's reputation.
+6. **Snapshot commitment** (later). The indexer publishes the root of a Merkle tree
+   of all accepted records. This allows completeness to be checked by sampling.
 
-## Правила приёма (v0)
-Общий механизм против спама и мусора: индексатор принимает записи по **публичным правилам**, а не по усмотрению.
-- Правила — запись `accord.admission` в журнале индексатора: `{ rules: [правило, …] }`, действует последняя. Запрос
-  `indexer.admission` → ответ `indexer.admission_rules` с `{ rules }`: агент автора видит правила до публикации.
-- Правило одного типа записей: `{ type, who?, anchor?, key?, active?, per_hour?, unique?, bond? }`:
-  - `who` — виды паспорта, с которыми запись принимается;
-  - `anchor` — сфера якоря (ADR 0012): все лимиты считаются **на человека** по утверждению `anchor_<сфера>`,
-    сколько бы аккаунтов у него ни было; организация — по регистрационному номеру. Без якоря — отказ;
-  - `key` — поле, по которому запись обновляется: новая версия той же записи не считается новой;
-  - `active` — действующих записей на человека; `per_hour` — новых записей в час на человека (время — приёма
-    индексатором, не время в записи); `unique` — поле, значение которого у человека одно среди действующих;
-  - `bond: { field, deposit }` — залог за запись по профилю bond/v0: в поле `field` — id сделки с индексатором. Без
-    заблокированного залога запись не принимается и не показывается.
-- Проверка лимита и учёт новой записи ДОЛЖНЫ быть атомарны по якорю человека: два аккаунта одного человека,
-  регистрирующиеся одновременно, не проходят лимит оба.
-- Индексатор ДОЛЖЕН отказывать только по опубликованным правилам и схемам; отказ с причиной — в квитанции.
-  Снять свою запись можно всегда.
-- Что считается «действующей», знает сфера (срок, статус); правила — общие. Пример: доска объявлений
+## Admission rules (v0)
+A general mechanism against spam and junk: an indexer accepts records by **public rules**, not at its discretion.
+- The rules are an `accord.admission` record in the indexer's journal: `{ rules: [rule, …] }`, the latest one is in
+  force. The request `indexer.admission` → the response `indexer.admission_rules` with `{ rules }`: the author's agent
+  sees the rules before publishing.
+- A rule for one record type: `{ type, who?, anchor?, key?, active?, per_hour?, unique?, bond? }`:
+  - `who` — the passport kinds with which the record is accepted;
+  - `anchor` — the anchor's sphere (ADR 0012): all limits are counted **per person** by the claim `anchor_<sphere>`,
+    however many accounts they have; an organization is counted by its registration number. Without an anchor — refusal;
+  - `key` — the field by which the record is updated: a new version of the same record does not count as a new one;
+  - `active` — records in force per person; `per_hour` — new records per hour per person (the time is that of acceptance
+    by the indexer, not the time in the record); `unique` — a field whose value is unique among a person's records in
+    force;
+  - `bond: { field, deposit }` — a bond for the record under the bond/v0 profile: the field `field` holds the id of the
+    deal with the indexer. Without a locked bond the record is neither accepted nor shown.
+- Checking the limit and counting the new record MUST be atomic per person anchor: two accounts of one person
+  registering at the same time do not both get past the limit.
+- An indexer MUST refuse only under its published rules and schemas; the refusal with its reason is in the receipt.
+  Authors can always take down their own record.
+- What counts as "in force" is known to the sphere (term, status); the rules are general. Example: a classifieds board
   (`accord-indexer/examples/board`).
-- Цена спама — люди и деньги, а не аккаунты: новый did ничего не даёт, якорь один на документ; залог теряется по
-  решению арбитра.
+- The price of spam is people and money, not accounts: a new did gives nothing, there is one anchor per identity
+  document; the bond is lost by an arbiter's ruling.
 
-## Подписка на поиск (v0)
-Работу индексатора оплачивает тот, кто ищет (ADR 0011, 0055). Регистрация участников и место в выдаче не продаются.
-- **Тарифы** — запись `accord.pricing` в журнале индексатора, действует последняя:
+## Search subscription (v0)
+The indexer's work is paid for by whoever searches (ADR 0011, 0055). Participants' registration and places in the
+results are not for sale.
+- **Pricing** — an `accord.pricing` record in the indexer's journal, the latest one is in force:
   `{ free_per_hour: n | null, plans: [{ id, title, period_ms, price: { amount, currency }, searches: n | null }] }`.
-  Запрос `indexer.pricing` → `indexer.pricing.list` с теми же тарифами.
-- **Пропуск** — `{ v: 1, issuer, holder, plan, from, until, searches, sig }`, подпись индексатора
-  `"accord/search-pass/v1\n"` ‖ JCS(без `sig`). `holder` — одноразовый ключ агента, не его did; `searches` — сколько
-  поисков в периоде (null — без счёта). Владелец берёт пропуск запросом `indexer.pass` → `indexer.pass.issued`,
-  подписанным ключом `holder`.
-- **Поиск по пропуску** подписан ключом `holder`. Индексатор пускает к поиску, если у отправителя действующий
-  пропуск с остатком поисков или не исчерпана бесплатная квота в час (`free_per_hour`, по отправителю); иначе
-  отказ `payment_required`. Каждая страница — один поиск.
-- Выдача НЕ ДОЛЖНА зависеть от того, платит ли спрашивающий: правила полноты и порядка (§Честность) те же, ответ
-  проверяется так же.
-- Индексатор НЕ ДОЛЖЕН брать плату за регистрацию и место в выдаче: порядок задаёт запрос, и агент его пересчитывает.
-- Как принять оплату, решает индексатор. Пример — профиль `search-pass/v0` (`spec/domains/search-pass`): сделка
-  через эскроу сети, выплата индексатору по факту «пропуск выдан».
-- **Несвязываемая оплата (ADR 0066).** Агенту СЛЕДУЕТ вести сделку оплаты от одноразовой личности — ключа
-  `holder`: от него запрос котировки, предложение и роль плательщика; платить — из одноразового кошелька того же
-  ключа (раздел 12 §Закрытые кошельки). Тогда индексатор видит поиски ключа пропуска и его оплату, но не did человека,
-  не его адрес и не связь с другими пропусками. Индексатор НЕ ДОЛЖЕН требовать паспорт плательщика.
-- Что остаётся видно: число поисков и время по одному пропуску (это один период одного ключа) и сетевой адрес, если
-  агент не скрывает его сам.
+  The request `indexer.pricing` → `indexer.pricing.list` with the same pricing.
+- **Search pass** — `{ v: 1, issuer, holder, plan, from, until, searches, sig }`, the indexer's signature is over
+  `"accord/search-pass/v1\n"` ‖ JCS(without `sig`). `holder` is the agent's one-time key, not its did; `searches` is how
+  many searches there are in the period (null — uncounted). The holder obtains the pass with the request `indexer.pass`
+  → `indexer.pass.issued`, signed with the `holder` key.
+- **A search with a pass** is signed with the `holder` key. The indexer admits a search if the sender has a valid
+  pass with searches left or has not exhausted the free hourly quota (`free_per_hour`, per sender); otherwise it
+  refuses with `payment_required`. Each page is one search.
+- Results MUST NOT depend on whether the requester pays: the completeness and order rules (§Indexer honesty) are the
+  same, and the response is verified in the same way.
+- An indexer MUST NOT charge for registration or for a place in the results: the request sets the order, and the agent
+  recomputes it.
+- How to take payment is up to the indexer. An example is the `search-pass/v0` profile (`spec/domains/search-pass`): a
+  deal through network escrow, with the payout to the indexer on the fact "pass issued".
+- **Unlinkable payment (ADR 0066).** The agent SHOULD conduct the payment deal under a one-time identity — the
+  `holder` key: it is used for the quote request, the offer and the payer role; and pay from a one-time wallet of the
+  same key (section 12 §Shielded wallets). The indexer then sees the searches of the pass key and its payment, but not
+  the person's did, their address or any link to other passes. The indexer MUST NOT require the payer's passport.
+- What remains visible: the number of searches and their times on one pass (that is one period of one key) and the
+  network address, if the agent does not hide it itself.
 
-## Удаление по решению суда (v0, ADR 0062)
-Индексатор держит копии чужих записей и выдаёт их в поиске. Перестать держать и выдавать запись он может по ордеру
-суда, и только так. Механизм тот же, что у хранилища (раздел 13 §Удаление по решению суда).
-- **Ордер** — раздел 11 §Ордер с `scope.remove = { records, author }`: id записей журнала `author` (до 100); `to` —
-  индексатор. Файлов индексатор не держит: ордер без `records` — `bad_request`.
-- `indexer.remove { warrant }` → `indexer.removed { record }`. Доставить ордер может кто угодно, решает подпись суда.
-  Индексатор ДОЛЖЕН проверить ордер (подпись, срок), что ордер выдал суд из списка индексатора (`courts`, юрисдикция
-  индексатора) и что `to` — это он. Иначе — `forbidden`.
-- **Исполнение.** Копии записей стираются. Индексатор больше НЕ ДОЛЖЕН выдавать их в поиске, в подписке на запрос и
-  среди отзывов. Пришедшая снова от автора запись не принимается: в квитанции она стоит в `rejected` с причиной
-  «удалено по решению суда» и id ордера — в том числе запись, которая принималась в момент прихода ордера. Запись `accord.review`, подписанная ключом роли, удаляется так же: `author` в
-  ордере — этот ключ.
-- **Прозрачность.** Индексатор ДОЛЖЕН записать исполнение в свой журнал:
-  `indexer.removed { warrant, records, author, at }`. Любой видит, что, когда и по чьему ордеру перестало выдаваться.
-- Чтобы найти запись снова, автору придётся опубликовать её заново, и новая запись получит новый id. Если в ней то же
-  содержимое, нужен новый ордер: суд решает о содержимом, а протокол исполняет его по id.
+## Removal by court decision (v0, ADR 0062)
+An indexer holds copies of other people's records and serves them in search. It can stop holding and serving a record by
+a court warrant, and only that way. The mechanism is the same as for storage (section 13 §Removal by court decision).
+- **The warrant** is as in section 11 §Warrant with `scope.remove = { records, author }`: ids of records in the journal
+  of `author` (up to 100); `to` is the indexer. An indexer holds no files: a warrant without `records` — `bad_request`.
+- `indexer.remove { warrant }` → `indexer.removed { record }`. Anyone can deliver the warrant; the court's signature is
+  what counts. The indexer MUST check the warrant (signature, term), that it was issued by a court on the indexer's list
+  (`courts`, the indexer's jurisdiction) and that `to` is this indexer. Otherwise — `forbidden`.
+- **Execution.** The copies of the records are erased. The indexer MUST NOT serve them any longer in search, in a query
+  subscription or among reviews. A record that arrives from the author again is not accepted: in the receipt it appears
+  in `rejected` with the reason "removed by court decision" and the warrant id — including a record that was being
+  accepted at the moment the warrant arrived. An `accord.review` record signed with a role key is removed in the same
+  way: `author` in the warrant is that key.
+- **Transparency.** The indexer MUST record the execution in its journal:
+  `indexer.removed { warrant, records, author, at }`. Anyone can see what stopped being served, when and by whose
+  warrant.
+- For the record to be found again, the author would have to publish it anew, and the new record will get a new id. If
+  it has the same content, a new warrant is needed: the court decides on content, while the protocol executes by id.
 
-## Открытые вопросы
-- Ранжирование, смысловой поиск и поиск по изображениям — расширения поверх v0.
-- Если индексатор обязан отдавать полный набор, как ограничивать огромные выдачи.
+## Open questions
+- Ranking, semantic search and image search are extensions on top of v0.
+- If an indexer must return the full set, how should huge results be limited?
 
-## Атрибуты по категориям (v0)
-- Тип записи МОЖЕТ описать `attribute_sets: { by, listing_field?, sets }`:
-  - `by` — поле-дискриминатор (например, `category`);
-  - `listing_field` — поле-map позиции для её атрибутов;
-  - `sets` — наборы по значениям дискриминатора.
-- **Категории иерархичны через точку.** Для `apparel.shoes` действуют наборы `apparel` и `apparel.shoes`:
-  уточнённый дополняет и переопределяет общий.
-- **Набор:** `{ listing?, variant?, strict? }`. Атрибут — `{ type, required?, values?, min?, max?, unit?, axis?, filter? }`.
-  - Типы: `string`, `integer`, `boolean`, `enum`, `date` (ГГГГ-ММ-ДД), `set` (список значений из `values`).
-  - `axis` — ось варианта (размер, цвет, объём). Допускается только для атрибута варианта из `variants.axes`.
-  - `strict` — неописанные атрибуты не принимаются.
-- Индексатор ДОЛЖЕН проверять атрибуты при приёме записи. Если для значения дискриминатора нет ни
-  одного набора, атрибуты не проверяются.
-- **Поиск:** фильтр `none` — ни одно значение по пути не из списка (например, «без орехов»: `specs.allergens`).
-  Если значения нет, запись подходит.
+## Attributes by category (v0)
+- A record type MAY describe `attribute_sets: { by, listing_field?, sets }`:
+  - `by` — the discriminator field (for example, `category`);
+  - `listing_field` — the listing's map field for its attributes;
+  - `sets` — sets by discriminator value.
+- **Categories are hierarchical, separated by dots.** For `apparel.shoes` the sets `apparel` and `apparel.shoes` apply:
+  the more specific one adds to and overrides the general one.
+- **A set:** `{ listing?, variant?, strict? }`. An attribute is
+  `{ type, required?, values?, min?, max?, unit?, axis?, filter? }`.
+  - Types: `string`, `integer`, `boolean`, `enum`, `date` (YYYY-MM-DD), `set` (a list of values from `values`).
+  - `axis` — a variant axis (size, color, volume). Allowed only for a variant attribute from `variants.axes`.
+  - `strict` — undescribed attributes are not accepted.
+- The indexer MUST check attributes when accepting a record. If there is not a single set for the discriminator
+  value, attributes are not checked.
+- **Search:** the `none` filter — no value along the path is in the list (for example, "without nuts":
+  `specs.allergens`). If there is no value, the record matches.

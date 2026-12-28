@@ -1,100 +1,104 @@
-# Профиль `rental` — аренда байков и машин (v0)
+# Profile `rental` — motorbike and car rental (v0)
 
-Статус: черновик v0, реализован (сквозные сценарии — `accord-e2e`). Решение — `accord-project/decisions/0013-domain-rental.md`.
+Status: draft v0, implemented (end-to-end scenarios — `accord-e2e`). Decision —
+`accord-project/decisions/0013-domain-rental.md`.
 
-## Роли
-| Роль | Кто | Через что действует |
+## Roles
+| Role | Who | Acts through |
 |---|---|---|
-| `renter` | Человек | Агент |
-| `owner` | Прокат (организация) или частник (человек) | Узел арендодателя |
-| `arbiter` | Арбитр — обязателен, общий для сторон, по жребию | Узел арбитра |
+| `renter` | A person | Agent |
+| `owner` | A rental company (organization) or a private owner (person) | The owner's node |
+| `arbiter` | Arbiter — mandatory, common to the parties, drawn by lot | The arbiter's node |
 
-## Паспорта (раздел 09)
-- **Единица транспорта** — паспорт `vehicle` на её ключ. Утверждения:
+## Passports (section 09)
+- **Rental vehicle** — a `vehicle` passport for its key. Claims:
   - `plate`, `category` (`A` | `B`), `model`;
-  - `inspection_until` — техосмотр;
-  - `anchor` — якорь по VIN;
-  - `keeper` — did арендодателя.
-- **Арендатор** — паспорт человека с `human`, `anchor` (сфера `rental`) и категориями прав `license_a`,
-  `license_b`. В предложении он запечатан для арендодателя (`renter_credential`).
-- **Арендодатель** — паспорт организации или человека.
+  - `inspection_until` — roadworthiness inspection;
+  - `anchor` — an anchor by VIN;
+  - `keeper` — the owner's did.
+- **Renter** — a person's passport with `human`, `anchor` (sphere `rental`) and the driving license categories
+  `license_a`, `license_b`. In the offer it is sealed for the owner (`renter_credential`).
+- **Owner** — a passport of an organization or a person.
 
-## Каталог (схема индексатора `rental`)
-- `rental.owner` — карточка: название, вид (`company` | `private`).
-- `rental.vehicle` (ключ — `plate`):
+## Catalog (indexer schema `rental`)
+- `rental.owner` — a card: name, kind (`company` | `private`).
+- `rental.vehicle` (key — `plate`):
   - `category`, `kind` (`scooter` | `motorbike` | `car`), `model`;
   - `price_per_day`, `deposit`;
   - `location`, `transmission`, `seats`.
 
-## Сценарий
-1. **Поиск** у индексатора проката или в своём списке узлов.
-2. **Котировка** `{ plate, from, days }`:
-   - цена за сутки, залог, итог за дни — всё запечатано для арендатора и арендодателя;
-   - паспорт единицы транспорта;
-   - сроки плана: `handover_ms` — выдать не позже, `return_ms` — вернуть не позже (от блокировки);
-   - `day_ms` — длина суток для доплаты;
-   - арбитры и потолок платы;
+## Scenario
+1. **Search** at a rental indexer or in one's own node list.
+2. **Quote** `{ plate, from, days }`:
+   - the price per day, the deposit, the total for the days — all sealed for the renter and the owner;
+   - the passport of the rental vehicle;
+   - plan periods: `handover_ms` — hand over no later than, `return_ms` — return no later than (from the lock);
+   - `day_ms` — the length of a day for the surcharge;
+   - arbiters and the fee ceiling;
    - `deal_key`, `pay_to`.
-3. **Соглашение.** Паспорт арендатора запечатан для арендодателя; арбитр — по жребию. Блокируется плата за
-   дни. Арендатор сразу вносит залог.
-4. **Выдача** — факт `handed` от арендодателя:
-   - `about` — хеш акта выдачи (фото, пробег, топливо);
-   - `cosign` — подтверждение встречи арендатора с тем же `about`, полученное по ближнему каналу (`near: true`,
-     05 §Встреча по ближнему каналу).
-5. **Возврат** — факт `returned`, тоже с `about` и `cosign`. В акте — плата за фактические дни (`rent`)
-   и доплата за опоздание (`overtime`). Суммы в факте — скрытые; открытия получают обе стороны.
-6. **Претензия** — `damage` от арендодателя в течение `claim_ms` после возврата; спор (`disputed`) —
-   от любой стороны. Решает арбитр (`ruling`).
+3. **Agreement.** The renter's passport is sealed for the owner; the arbiter is drawn by lot. The fee for
+   the days is locked. The renter makes the deposit at once.
+4. **Handover** — the fact `handed` from the owner:
+   - `about` — the hash of the handover act (photos, mileage, fuel);
+   - `cosign` — the renter's meeting proof with the same `about`, obtained over the near channel (`near: true`,
+     05 §Meeting over the near channel).
+5. **Return** — the fact `returned`, also with `about` and `cosign`. The act contains the fee for the actual days (`rent`)
+   and the surcharge for lateness (`overtime`). The amounts in the fact are hidden; both parties receive the openings.
+6. **Damage claim** — `damage` from the owner within `claim_ms` after the return; a dispute (`disputed`) —
+   from either party. The arbiter decides (`ruling`).
 
-## Продление на ходу
-- Арендодатель МОЖЕТ разрешить продление в котировке: `plan.extend_ms` — на сколько дольше можно держать транспорт.
-  Нет поля — продления нет.
-- Арендатор подписывает факт `extended { until }`. `until` — не позже конца брони плюс `extend_ms`. Арендодатель
-  подписывает тот же факт, если транспорт на эти дни свободен и лишние сутки покрываются залогом. Цена суток — та же,
-  что в брони.
-- Общий факт (`agree`) сдвигает «невозврат» на `return_ms + extend_ms`. Без общего факта срок прежний.
-- Плата за лишние сутки — `overtime` из акта возврата, из залога. Пересчитывать новую блокировку не нужно.
-- Дольше, чем позволяет `extend_ms`, или дороже залога — новая бронь.
+## Rental extension
+- The owner MAY allow an extension in the quote: `plan.extend_ms` — how much longer the vehicle may be kept.
+  Without the field there is no extension.
+- The renter signs the fact `extended { until }`. `until` is no later than the end of the booking plus `extend_ms`. The
+  owner signs the same fact if the vehicle is free on those days and the extra days are covered by the deposit. The
+  price per day is the same as in the booking.
+- The joint fact (`agree`) moves "no return" to `return_ms + extend_ms`. Without a joint fact the deadline stays as it
+  was.
+- The fee for the extra days is `overtime` from the return act, out of the deposit. No new lock needs to be calculated.
+- Longer than `extend_ms` allows, or more expensive than the deposit — a new booking.
 
-## Штраф после возврата
-- Штраф (камера, парковка) приходит владельцу транспорта уже после возврата. Арендодатель в течение `claim_ms`
-  подаёт факт `fine`. В факте — отпечаток документа штрафа (`about`), сам документ остаётся у арендодателя.
-- Арендатор забирает документ у арендодателя (`rental.fine { agreement }`) и проверяет его сам:
-  - документ подписан организацией с утверждением `traffic_authority` — правом выписывать штрафы;
-  - отпечаток совпадает с фактом;
-  - номер — тот, что в брони;
-  - время нарушения — между актом выдачи и актом возврата;
-  - сумма — в валюте залога.
-- Всё сходится — арендатор подаёт `fine_settled` со скрытым полем `deposit`: доплата по акту плюс штраф. Залог
-  освобождается сразу, остаток возвращается арендатору. Не сходится — спор, решает арбитр. Пока есть `fine` без
-  `fine_settled`, залог сам не освобождается.
+## Post-return fine
+- A fine (camera, parking) reaches the vehicle's owner after the return. Within `claim_ms` the owner submits the fact
+  `fine`. The fact contains the digest of the fine document (`about`), the document itself stays with the owner.
+- The renter collects the document from the owner (`rental.fine { agreement }`) and checks it:
+  - the document is signed by an organization with the claim `traffic_authority` — the right to issue fines;
+  - the digest matches the fact;
+  - the plate is the one in the booking;
+  - the time of the violation is between the handover act and the return act;
+  - the amount is in the currency of the deposit.
+- If everything matches, the renter submits `fine_settled` with the hidden field `deposit`: the surcharge by the act
+  plus the fine. The deposit is released at once, the remainder is returned to the renter. If something does not match,
+  there is a dispute and the arbiter decides. While there is a `fine` without `fine_settled`, the deposit is not
+  released by itself.
 
-## Оплата (план `rental/v0`)
-- **Плата** (`rent`) — арендодателю из блокировки. Сумма — из решения арбитра, иначе из акта возврата
-  (не больше заблокированного, остаток — арендатору). Освобождается:
-  - после подтверждённого возврата;
-  - при невозврате;
-  - решением арбитра.
-- **Из залога** — арендодателю. Сумма — из решения арбитра, иначе из `fine_settled` арендатора, иначе `overtime`
-  из акта возврата (обычно 0), при невозврате — весь залог. Освобождается:
-  - через `claim_ms` после подтверждённого возврата без претензии, штрафа и спора;
-  - признанием штрафа (`fine_settled`);
-  - при невозврате;
-  - решением арбитра.
-- **Невозврат** — к `return_ms` (с продлением — `return_ms + extend_ms`) нет подтверждённого возврата и спора.
-- **Не выдали** — к `handover_ms` нет подтверждённой выдачи: всё возвращается арендатору.
-- **Отмена** арендатором до выдачи — бесплатно.
-- **Плата арбитру** — из залогов: арендодатель вносит гарантию сразу, арендатор — открывая спор. Платит
-  проигравший. Без спора плата отменяется.
+## Payment (plan `rental/v0`)
+- **Fee** (`rent`) — to the owner from the lock. The amount comes from the arbiter's ruling, otherwise from the return act
+  (not more than the locked amount, the remainder goes to the renter). It is released:
+  - after a confirmed return;
+  - on no return;
+  - by the arbiter's ruling.
+- **From the deposit** — to the owner. The amount comes from the arbiter's ruling, otherwise from the renter's
+  `fine_settled`, otherwise `overtime` from the return act (usually 0); on no return, the whole deposit. It is released:
+  - `claim_ms` after a confirmed return without a damage claim, a fine or a dispute;
+  - by acknowledging the fine (`fine_settled`);
+  - on no return;
+  - by the arbiter's ruling.
+- **No return** — by `return_ms` (with an extension — `return_ms + extend_ms`) there is no confirmed return and no
+  dispute.
+- **Not handed over** — by `handover_ms` there is no confirmed handover: everything is returned to the renter.
+- **Cancellation** by the renter before handover is free.
+- **Arbiter's fee** — from the deposits: the owner posts the guarantee at once, the renter when opening a dispute. The
+  loser pays. Without a dispute the fee is cancelled.
 
-## Подтверждение встречи с актом
-Токен встречи (spec 05, ADR 0012) МОЖЕТ содержать `about` — хеш того, что подтверждается. Тогда факт ДОЛЖЕН
-содержать поле `about` с тем же значением, и сеть ДОЛЖНА это проверить. Так подпись арендатора покрывает
-акт выдачи и акт возврата. Вызов встречи несёт тот же `about`; устройство арендатора ДОЛЖНО подтверждать его,
-только если арендатор уже проверил этот акт (фото, пробег, суммы), — подменённый акт подтверждения не получит
+## Meeting proof with an act
+A meeting token (spec 05, ADR 0012) MAY contain `about` — the hash of what is being confirmed. Then the fact MUST
+contain the field `about` with the same value, and the network MUST check this. In this way the renter's signature covers
+the handover act and the return act. The meeting challenge carries the same `about`; the renter's device MUST confirm it
+only if the renter has already checked this act (photos, mileage, amounts) — a substituted act will not be confirmed
 (ADR 0026).
 
-## Отложено
-- Доставка к клиенту.
-- Страховка сверх залога.
-- Штраф больше залога, несколько штрафов по одной аренде.
+## Deferred
+- Delivery to the client.
+- Insurance beyond the deposit.
+- A fine greater than the deposit, several fines for one rental.

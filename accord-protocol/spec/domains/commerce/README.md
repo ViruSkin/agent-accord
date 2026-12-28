@@ -1,223 +1,228 @@
-# Профиль `commerce` — торговля с доставкой
+# Profile `commerce` — commerce with delivery
 
-Статус: черновик v0, реализован (сквозные сценарии — `accord-e2e`). Решения в `accord-project/decisions/`: 0002 (сфера), 0003 (канал связи),
-0004 (оплата), 0005 (схемы задаёт индексатор).
+Status: draft v0, implemented (end-to-end scenarios — `accord-e2e`). Decisions in `accord-project/decisions/`: 0002
+(sphere), 0003 (channel), 0004 (payment), 0005 (schemas are defined by the indexer).
 
-Профиль описывает **сделку**. Данные каталога описывает схема индексатора товаров.
-Раздел «Пример схемы» ниже — образец такой схемы, а не обязательный стандарт.
+The profile describes the **deal**. Catalog data is described by the schema of the product indexer.
+The section "Example schema" below is a sample of such a schema, not a mandatory standard.
 
-## Роли
+## Roles
 
-| Роль | Кто | Через что действует |
+| Role | Who | Acts through |
 |---|---|---|
-| `buyer` | Человек | Агент |
-| `seller` | Магазин; в составном заказе их несколько | Узел магазина |
-| `carrier` | Служба доставки; при международной доставке их цепочка (плечи) | Узел службы доставки |
-| `arbiter` | Арбитр на случай спора, указан заранее | Узел арбитра (`accord-arbiter`) |
+| `buyer` | A person | Agent |
+| `seller` | A shop; a composite order has several | The shop's node |
+| `carrier` | A carrier; in international delivery, a chain of them (legs) | The carrier's node |
+| `arbiter` | An arbiter in case of a dispute, named in advance | The arbiter's node (`accord-arbiter`) |
 
-Если доставляет сам магазин, роли `seller` и `carrier` у одного участника.
+If the shop delivers itself, one participant holds the roles `seller` and `carrier`.
 
-## Паспорта (раздел 09)
-- Индексатор МОЖЕТ требовать паспорт организации при регистрации магазина или службы
-  доставки.
-- Агент МОЖЕТ требовать паспорт организации у продавца и перевозчика до сделки.
-- Магазин МОЖЕТ требовать паспорт агента у покупателя.
+## Passports (section 09)
+- An indexer MAY require an organization passport when a shop or a carrier
+  registers.
+- An agent MAY require an organization passport from the seller and the carrier before a deal.
+- A shop MAY require an agent passport from the buyer.
 
-## Сценарий
+## Scenario
 
-1. **Схема.** Узел магазина запрашивает у индексатора его схему товаров и приводит
-   свои данные к ней.
-2. **Регистрация.** Магазин публикует в своём журнале и передаёт индексатору
-   карточку магазина, точки (склады, филиалы) и позиции каталога со ссылкой на
-   хеш схемы. На каждую запись получает квитанцию. Обновления цены и наличия —
-   новые записи. Служба доставки регистрируется так же у своего индексатора.
-3. **Запрос человека.** Свободный текст, список покупок, «подбери и покажи несколько»,
-   фото — что угодно. Всё это разбирает агент и строит
-   структурированные запросы по схеме индексатора с **зоной поиска** вместо адреса.
-4. **Поиск.** Индексатор возвращает подписанный ответ. Если оси вариантов не заданы,
-   выдача группируется по товарам.
-5. **Выбор и план заказа.** Агент выбирает товары и решает, как собрать заказ
-   (см. «Составной заказ»). Если человек просил «покажи», агент ждёт его выбора.
-6. **Котировки.** Агент напрямую спрашивает актуальные цены, наличие и резерв у узлов
-   магазинов, а стоимость и сроки — у узлов служб доставки.
-7. **Соглашение.** Подписывают все роли (раздел 04). Каждая роль видит только свою часть
-   (см. «Кто что видит»), адрес — тем, кому он нужен (см. «Адрес»).
-8. **Оплата.** Покупатель блокирует сумму в эскроу (для весового товара — максимум с допуском).
-9. **Исполнение.** Факты исполнения:
-   - `seller`: `picked` — собрано, с фактическим весом и суммой, если товар весовой;
-   - `seller`: `handed_over` — передано в доставку;
-   - `carrier`: `picked_up`, `in_transit`, передача следующему плечу, `delivered`. Передавая заказ из рук в руки,
-     курьер кладёт в `delivered` **подтверждение встречи** покупателя, полученное по ближнему каналу: курьер у двери вызывает телефон покупателя, тот подтверждает (`near: true`, ADR 0012, 0026). Выплата по сроку
-     подтверждения (покупатель молчит) — только при `delivered` с подтверждением встречи; без него — только по
-     `received` покупателя, мировому исходу или решению арбитра;
+1. **Schema.** The shop's node requests the indexer's product schema and converts
+   its data to it.
+2. **Registration.** The shop publishes in its journal, and passes to the indexer,
+   a shop profile, locations (warehouses, branches) and catalog listings that refer to
+   the schema hash. It gets a receipt for each record. Price and stock updates are
+   new records. A carrier registers with its own indexer in the same way.
+3. **The person's request.** Free text, a shopping list, "pick a few and show me",
+   a photo — anything. The agent interprets all of it and builds
+   structured queries by the indexer's schema with a **search area** instead of an address.
+4. **Search.** The indexer returns a signed response. If the variant axes are not set,
+   results are grouped by product.
+5. **Choice and order plan.** The agent chooses products and decides how to assemble the order
+   (see "Composite order"). If the person asked to "show me", the agent waits for their choice.
+6. **Quotes.** The agent asks the shops' nodes directly for current prices, stock and a reserve,
+   and the carriers' nodes for cost and delivery times.
+7. **Agreement.** All roles sign (section 04). Each role sees only its own part
+   (see "Who sees what"), the address goes to those who need it (see "Address").
+8. **Payment.** The buyer locks the amount in escrow (for goods sold by weight, the maximum including the tolerance).
+9. **Fulfillment.** Facts of fulfillment:
+   - `seller`: `picked` — assembled, with the actual weight and amount if the product is sold by weight;
+   - `seller`: `handed_over` — handed over for delivery;
+   - `carrier`: `picked_up`, `in_transit`, transfer to the next leg, `delivered`. When handing the order over in person,
+     the courier puts into `delivered` the buyer's **meeting proof**, obtained over the near channel: at the door the
+     courier challenges the buyer's phone and the buyer confirms (`near: true`, ADR 0012, 0026). A payout by the
+     confirmation deadline (the buyer is silent) happens only on `delivered` with a meeting proof; without it, only on
+     the buyer's `received`, an amicable settlement or the arbiter's ruling;
    - `buyer`: `received`.
-10. **Расчёт и утверждения.** Леджер выплачивает каждому получателю его долю.
-    Покупатель оставляет утверждения о магазинах и доставке.
+10. **Settlement and statements.** The ledger pays each recipient its share.
+    The buyer leaves statements about the shops and the delivery.
 
-## Единицы продажи: штучные, фасованные, весовые
+## Sale units: piece, packaged, by weight
 
-| Вид | Пример | Как продаётся | Цена в схеме |
+| Kind | Example | How it is sold | Price in the schema |
 |---|---|---|---|
-| Штучный | Кроссовки, футболка | Целыми штуками | за штуку |
-| Фасованный | Сок 0,95 л и 1 л; крупа 800 г | Штуками, количество в упаковке фиксировано | за штуку + **цена за единицу меры** (за литр, за кг) для сравнения |
-| Весовой | Сыр, фрукты, мясо | Заказывается примерное количество | за кг (л, м) + **допуск** (например ±10%) |
+| Piece | Trainers, a T-shirt | In whole pieces | per piece |
+| Packaged | Juice 0.95 l and 1 l; cereal 800 g | By piece, the quantity in the package is fixed | per piece + **price per unit of measure** (per litre, per kg) for comparison |
+| By weight | Cheese, fruit, meat | An approximate quantity is ordered | per kg (l, m) + **tolerance** (for example ±10%) |
 
-- **Разные упаковки одного продукта** (0,9 л и 1 л) — варианты с осью «объём». Агент
-  сравнивает их по цене за литр.
-- **Весовой товар.** В соглашении — заказанное количество, цена за кг и допуск. В эскроу
-  блокируется сумма по верхней границе допуска. При сборке магазин подписывает факт
-  `picked` с фактическим весом и суммой. Выплачивается фактическая сумма, разница
-  возвращается.
+- **Different packages of one product** (0.9 l and 1 l) are variants with the axis "volume". The agent
+  compares them by price per litre.
+- **Goods sold by weight.** The agreement holds the ordered quantity, the price per kg and the tolerance. Escrow
+  locks the amount at the upper bound of the tolerance. When assembling the order the shop signs the fact
+  `picked` with the actual weight and amount. The actual amount is paid out, the difference
+  is returned.
 
-## Точки (склады, филиалы)
+## Locations (warehouses, branches)
 
-- Магазин — один участник, у него может быть много **точек**. Каждая точка — запись с
-  адресом и временем работы.
-- Наличие и, возможно, цена указываются **по точкам**. Индексатор ищет с учётом зоны
-  поиска и находит ближайшие точки.
-- В соглашении указывается точка отгрузки.
+- A shop is one participant and may have many **locations**. Each location is a record with
+  an address and opening hours.
+- Stock and possibly the price are given **per location**. The indexer searches with the search
+  area in mind and finds the nearest locations.
+- The agreement names the dispatch location.
 
-## Срочность и составной заказ
+## Urgency and composite order
 
-Каждая позиция в схеме МОЖЕТ иметь **ограничения доставки**: максимальный срок, условия
-хранения (холод, заморозка), хрупкость. У продуктов это «быстро и с холодом», у футболки
-с другого континента ограничений нет.
+Every listing in the schema MAY have **delivery constraints**: maximum time, storage
+conditions (cold, frozen), fragility. For groceries it is "fast and cold"; a T-shirt
+from another continent has no constraints.
 
-Как собрать заказ, решает **агент**. Протокол даёт три варианта:
+How to assemble the order is decided by the **agent**. The protocol offers three options:
 
-| Вариант | Как | Когда разумно |
+| Option | How | When it makes sense |
 |---|---|---|
-| **Одна точка** | Всё из одного магазина, одна доставка | Скоропортящееся, есть почти всё в одном месте |
-| **Несколько заказов** | Отдельное соглашение с каждым магазином и своей доставкой | Товары с разными сроками (продукты сегодня, футболка через неделю) |
-| **Сборный маршрут** | Одна служба доставки забирает из нескольких точек: соглашение с N продавцами и одним перевозчиком | Несколько магазинов рядом, нужна одна доставка |
+| **One location** | Everything from one shop, one delivery | Perishables, almost everything is available in one place |
+| **Several orders** | A separate agreement with each shop and its own delivery | Products with different time frames (groceries today, a T-shirt in a week) |
+| **Combined route** | One carrier collects from several locations: an agreement with N sellers and one carrier | Several shops close to each other, one delivery is needed |
 
-Агент сравнивает варианты по цене, сроку и ограничениям. Служба доставки в котировке
-сообщает, может ли она взять сборный маршрут и соблюсти условия хранения.
+The agent compares the options by price, time and constraints. In its quote the carrier
+states whether it can take a combined route and meet the storage conditions.
 
-## Адрес
+## Address
 
-- Индексатор видит только **зону поиска**.
-- Точный адрес зашифрован в соглашении **для тех ролей, которым он нужен**. Состав
-  задаёт способ доставки:
-  - местная курьерская доставка — только курьер;
-  - международная доставка — может потребоваться и магазину (таможенная декларация),
-    и каждому плечу доставки.
-- Требования к адресу (что нужно: адрес, имя, телефон; кому) служба доставки указывает
-  в своей котировке. Агент видит их до подписания и решает, согласен ли.
+- The indexer sees only the **search area**.
+- The exact address is encrypted in the agreement **for the roles that need it**. Which ones
+  depends on the delivery method:
+  - local courier delivery — only the courier;
+  - international delivery — the shop may need it too (customs declaration),
+    and so may each delivery leg.
+- The carrier states its address requirements (what is needed: address, name, phone; and for whom)
+  in its quote. The agent sees them before signing and decides whether to agree.
 
-## Кто что видит (v1)
-Правило из раздела 04: каждой стороне — её часть. Статус: реализовано в профиле `commerce/v1`
-(`accord-node/examples/commerce.ts`, `accord-agent/examples/commerce/`), оплата — закрытое эскроу сети Accord.
+## Who sees what (v1)
+The rule from section 04: each party gets its own part. Status: implemented in the profile `commerce/v1`
+(`accord-node/examples/commerce.ts`, `accord-agent/examples/commerce/`), payment is shielded escrow of the Accord Network.
 
-| Роль | Видит | Не видит |
+| Role | Sees | Does not see |
 |---|---|---|
-| `buyer` | всё: это его заказ | — |
-| `seller` | свои товары и их цену, свою выплату, посылку, кто везёт | адрес покупателя (кроме международной доставки), оплату доставки, чужие товары в составном заказе |
-| `carrier` | посылку, точку отгрузки, адрес и телефон получателя, свою выплату, объявленную ценность (если отвечает за груз) | состав и цену товаров, выплаты другим |
-| `insurer` | сумму покрытия и свой взнос | состав, адрес, остальные выплаты |
-| `arbiter` | свою плату; при споре — то, что раскрыли стороны | до спора — ничего, кроме ролей |
+| `buyer` | everything: it is their order | — |
+| `seller` | its own products and their price, its payout, the parcel, who carries it | the buyer's address (except in international delivery), the delivery payment, other sellers' products in a composite order |
+| `carrier` | the parcel, the dispatch location, the recipient's address and phone, its payout, the declared value (if it is liable for the cargo) | the contents and prices of the products, payouts to others |
+| `insurer` | the coverage amount and its premium | the contents, the address, other payouts |
+| `arbiter` | its fee; in a dispute, what the parties have disclosed | before a dispute — nothing except the roles |
 
-- В котировке магазина открыта **посылка** (её сверяют магазин и перевозчик), а **состав и
-  цены** запечатаны для покупателя и магазина.
-- В котировке перевозчика **цена доставки** запечатана для покупателя и перевозчика.
-- **Объявленная ценность** (`parcel.declared_value`) — как на почте: верхняя граница
-  стоимости груза, без состава. Указывается, только если перевозчик в карточке объявил, что
-  отвечает за груз (`liability: declared_value`). По ней он решает, брать ли посылку и как
-  её везти. Если груз страхует страховщик, а перевозчик отвечает лишь своей оплатой,
-  объявленная ценность не нужна.
-- **Ограничения перевозки** (например, литиевые батареи) — открытые признаки посылки, без
-  названия товара.
+- In the shop's quote the **parcel** is open (the shop and the carrier check it against each other), while the
+  **contents and prices** are sealed for the buyer and the shop.
+- In the carrier's quote the **delivery price** is sealed for the buyer and the carrier.
+- The **declared value** (`parcel.declared_value`) is as in the post: an upper bound of the cargo's value, without its
+  contents. It is stated only if the carrier has declared in its card that it is liable for the cargo
+  (`liability: declared_value`). The carrier uses it to decide whether to take the parcel and how to carry it. If the
+  cargo is insured by an insurer and the carrier is liable only up to its own payment, the declared value is not needed.
+- **Transport restrictions** (for example, lithium batteries) are open attributes of the parcel, without
+  the product name.
 
-## Оплата в commerce/v1 — закрытое эскроу сети Accord
-- **В котировке** каждая сторона (магазин, перевозчик, арбитр, страховщик) сообщает одноразовый ключ
-  сделки `deal_key` и закрытый адрес для выплат `pay_to`.
-- **В соглашении** `terms.payment = { mode: "chain-escrow", chain, chain_url, currency, plan, keys, pay_to }`.
-  План без сумм, номера выплат одинаковы у всех:
+## Payment in commerce/v1 — shielded escrow of the Accord Network
+- **In the quote** each party (shop, carrier, arbiter, insurer) gives a one-time deal key
+  `deal_key` and a shielded payout address `pay_to`.
+- **In the agreement** `terms.payment = { mode: "chain-escrow", chain, chain_url, currency, plan, keys, pay_to }`.
+  The plan has no amounts, the payout numbers are the same for everyone:
 
-  | № | Кому | Откуда | Когда |
+  | No. | To | From | When |
   |---|---|---|---|
-  | 0 | магазину | блокировка покупателя | «получил», срок после «доставлено» без спора, мировая, решение арбитра |
-  | 1 | доставке | блокировка покупателя | так же |
-  | 2 | арбитру | залоги сторон (платит проигравшая) | решение арбитра; без спора отменяется |
-  | 3 | страховщику | залог магазина | как 0 |
-  | 4 | магазину (возмещение) | залог страховщика | только решение арбитра |
+  | 0 | the shop | the buyer's lock | "received", the period after "delivered" without a dispute, an amicable settlement, the arbiter's ruling |
+  | 1 | the carrier | the buyer's lock | the same |
+  | 2 | the arbiter | the parties' deposits (the loser pays) | the arbiter's ruling; cancelled without a dispute |
+  | 3 | the insurer | the shop's deposit | as 0 |
+  | 4 | the shop (indemnity) | the insurer's deposit | only the arbiter's ruling |
 
-  Полный возврат — если магазин не передал заказ к сроку или покупатель отменил заказ до передачи (§Отмена).
-- **Суммы — в строках.** Покупатель блокирует строки 0 и 1. Магазин и доставка, получив открытие
-  своей строки и сверив сумму с котировкой, сами вносят залоги: плату арбитру, а магазин ещё и
-  страховой взнос. Страховщик вносит покрытие. Свою строку каждая сторона забирает сама.
-- **Суммы в фактах** — фактическая сумма сборки, доли в решении арбитра, мировая — хеши. Открытия
-  получают те, кого сумма касается.
-- **Арбитр по жребию** годен, если его плата не больше абсолютного потолка (`max`) каждой стороны.
-  Сумму сделки знать не нужно; она запечатана в котировке арбитра для покупателя.
+  A full refund happens if the shop has not handed the order over by the deadline or the buyer cancelled the order
+  before handover (§Cancellation).
+- **Amounts are in the lines.** The buyer locks lines 0 and 1. The shop and the carrier, having received the opening of
+  their line and checked the amount against the quote, make their deposits themselves: the arbiter's fee, and for the
+  shop also the insurance premium. The insurer deposits the coverage. Each party collects its own line itself.
+- **Amounts in facts** — the actual amount after assembly, the shares in the arbiter's ruling, the amicable settlement —
+  are hashes. The openings go to those the amount concerns.
+- **An arbiter drawn by lot** is eligible if its fee is not greater than the absolute ceiling (`max`) of each party.
+  The deal amount does not need to be known; it is sealed in the arbiter's quote for the buyer.
 
-## Самовывоз (v1)
-Магазин МОЖЕТ отдавать заказ в своей точке вместо доставки. Это способ получения в той же сфере, а не отдельная сфера.
+## Pickup (v1)
+A shop MAY hand over an order at its own location instead of delivering it. This is a way of receiving goods within the
+same sphere, not a separate sphere.
 
-- **Что объявляет магазин.** Способы получения задаёт магазин (`delivery`, `pickup` или оба). У позиции МОЖЕТ быть
-  поле `fulfillment` — только эти способы для неё (например, товар только самовывозом); нет поля — как у магазина.
-  Самовывоз — только из точек вида `store` и `pickup`, не со склада.
-- **Котировка.** Покупатель просит `{ items, fulfillment: "pickup", near }`; `near` — его зона. Магазин выбирает
-  ближайшую точку, где есть всё, и указывает её в котировке открыто: `fulfillment: "pickup"`, `pickup_at` (код, название,
-  координаты, адрес, часы). Посылки и страховки груза нет.
-- **Соглашение.** Роли — `buyer`, `seller` и, если есть общий, `arbiter`. Других ролей НЕ ДОЛЖНО быть. Адреса нет.
-  В условиях: `fulfillment: "pickup"`, `pickup.at` — точка из котировки магазина; магазин ДОЛЖЕН сверить её со своей котировкой.
-  Жребий арбитра — по зерну `<id котировки магазина>|pickup`, отсев — по потолкам магазина и покупателя.
-- **Факты исполнения:**
-  - `seller`: `picked` — для весовых, как при доставке; `ready` — заказ готов к выдаче;
-  - `seller`: `collected` — выдан. Магазин кладёт в него **подтверждение встречи** покупателя, полученное у
-    прилавка по ближнему каналу: терминал вызывает телефон покупателя, тот подтверждает (`near: true`, ADR 0012, 0026);
+- **What the shop declares.** The shop defines the ways of receiving an order (`delivery`, `pickup` or both). A listing
+  MAY have the field `fulfillment` — only these ways for it (for example, a product for pickup only); without the field,
+  the shop's ways apply. Pickup is only from locations of kind `store` and `pickup`, not from a warehouse.
+- **Quote.** The buyer requests `{ items, fulfillment: "pickup", near }`; `near` is their area. The shop chooses the
+  nearest location that has everything and states it openly in the quote: `fulfillment: "pickup"`, `pickup_at` (code,
+  name, coordinates, address, hours). There is no parcel and no cargo insurance.
+- **Agreement.** The roles are `buyer`, `seller` and, if there is a common one, `arbiter`. There MUST NOT be other
+  roles. There is no address. In the terms: `fulfillment: "pickup"`, `pickup.at` — the location from the shop's quote;
+  the shop MUST check it against its quote. The arbiter is drawn with the seed `<shop quote id>|pickup`, screening is by
+  the ceilings of the shop and the buyer.
+- **Facts of fulfillment:**
+  - `seller`: `picked` — for goods sold by weight, as with delivery; `ready` — the order is ready for collection;
+  - `seller`: `collected` — handed over. The shop puts into it the buyer's **meeting proof**, obtained at the counter
+    over the near channel: the terminal challenges the buyer's phone and the buyer confirms (`near: true`, ADR 0012,
+    0026);
   - `buyer`: `received`.
-- **План оплаты** (номера выплат):
+- **Payment plan** (payout numbers):
 
-  | № | Кому | Откуда | Когда |
+  | No. | To | From | When |
   |---|---|---|---|
-  | 0 | магазину | блокировка покупателя | «получил»; срок после `collected` с подтверждением встречи без спора; мировая покупателя и магазина; решение арбитра |
-  | 1 | арбитру | залоги сторон (платит проигравшая) | решение арбитра; без спора отменяется |
+  | 0 | the shop | the buyer's lock | "received"; the period after `collected` with a meeting proof without a dispute; an amicable settlement of the buyer and the shop; the arbiter's ruling |
+  | 1 | the arbiter | the parties' deposits (the loser pays) | the arbiter's ruling; cancelled without a dispute |
 
-  **Полный возврат**, если заказ не выдан (нет ни `collected` с подтверждением встречи, ни `received`) и:
-  - магазин не подписал `ready` к сроку `handover_ms`;
-  - или покупатель не забрал заказ к сроку `pickup_ms` (по умолчанию 5 суток с блокировки).
+  **Full refund**, if the order has not been handed over (there is neither `collected` with a meeting proof nor
+  `received`) and:
+  - the shop has not signed `ready` by the deadline `handover_ms`;
+  - or the buyer has not collected the order by the deadline `pickup_ms` (5 days from the lock by default).
 
-  - или покупатель отменил заказ (`cancel`) до выдачи.
+  - or the buyer cancelled the order (`cancel`) before it was handed over.
 
-  Оба срока — разовые триггеры сети. «Выдано» без кода покупателя возврату не мешает.
+  Both deadlines are one-shot triggers of the network. "Handed over" without the buyer's code does not prevent a refund.
 
-## Позиции «по документу» (v1)
-ADR 0014. Позиция МОЖЕТ продаваться только по документу владельца (spec 09 §Документы у владельца) — например, рецепт
-в аптеке. В позиции: `requires_document: { type, fields, quantity_field? }`.
-- Покупатель кладёт в запрос котировки `documents` — предъявления документов, только нужные поля.
-- Магазин ДОЛЖЕН проверить:
-  - документ, его владельца (тот, кто запрашивает) и паспорта подписавших;
-  - совпадение `fields` и количество не больше `quantity_field`;
-  - своё правило о подписавших;
-  - что документ ещё можно погасить.
-- Магазин ДОЛЖЕН погасить документ в сети перед тем, как отдать товар (`collected` или `handed_over`). Не погасилось —
-  товар не отдаётся, сделка вернёт деньги по сроку.
+## Listings that require a document (v1)
+ADR 0014. A listing MAY be sold only against a holder document (spec 09 §Holder documents) — for example, a prescription
+in a pharmacy. In the listing: `requires_document: { type, fields, quantity_field? }`.
+- The buyer puts `documents` into the quote request — presentations of documents, only the fields needed.
+- The shop MUST check:
+  - the document, its holder (the one making the request) and the signers' passports;
+  - that `fields` match and the quantity is not greater than `quantity_field`;
+  - its own rule about signers;
+  - that the document can still be used.
+- The shop MUST record the document use in the network before giving the goods away (`collected` or `handed_over`). If
+  the use is not accepted, the goods are not given away and the deal returns the money by the deadline.
 
-## Международная доставка — цепочка плеч
+## International delivery — a chain of legs
 
 ```
-Магазин ─► плечо 1: магистральный перевозчик ─► плечо 2: сортировочный центр ─► плечо 3: местный курьер ─► покупатель
+Shop ─► leg 1: long-haul carrier ─► leg 2: sorting center ─► leg 3: local courier ─► buyer
 ```
 
-- Каждое плечо — отдельная роль `carrier` в соглашении со своей долей оплаты.
-- Передача между плечами — факты исполнения обеих сторон: «передал» и «принял».
-- Эскроу выплачивает каждому плечу его долю после подтверждения его участка или в
-  конце, по условиям соглашения.
+- Each leg is a separate `carrier` role in the agreement with its own share of the payment.
+- A transfer between legs is recorded by facts of fulfillment from both sides: "handed over" and "accepted".
+- Escrow pays each leg its share after its section is confirmed or at
+  the end, according to the agreement terms.
 
-## Пример схемы индексатора товаров (набросок)
+## Example schema of a product indexer (sketch)
 
-Рабочий вариант — `accord-indexer/examples/goods-indexer/schema.json`, на мета-схеме v0
-(раздел 03). Набросок ниже — исходная идея.
+The working version is `accord-indexer/examples/goods-indexer/schema.json`, based on meta-schema v0
+(section 03). The sketch below is the original idea.
 
 ```yaml
-schema: shop-goods/v0          # идентификатор = хеш содержимого
+schema: shop-goods/v0          # identifier = hash of the contents
 category: apparel.tshirt
 fields:
   brand:        { type: string, filter: true }
   title:        { type: text,   search: true }
-  print:        { type: string, filter: true }          # тематика принта
+  print:        { type: string, filter: true }          # theme of the print
   images:       { type: image[], search: semantic }
   size:         { type: enum[XS,S,M,L,XL,XXL], filter: true }
   color:        { type: color, filter: true }
@@ -225,61 +230,65 @@ fields:
   price:        { type: money, per: piece, filter: range }
   stock:        { type: integer, per: location }
   delivery_constraints: { max_hours: integer?, storage: enum[ambient,cold,frozen]? }
-variant_axes: [size, color]    # можно искать без них — выдача сгруппируется по товару
+variant_axes: [size, color]    # can be searched without them — results are then grouped by product
 required: [brand, title, price, sale_unit]
 terms: { max_listings: 100000, update_min_interval: 60s }
 ```
 
-## Решено
-- **Замены при сборке** (нужного варианта нет, есть похожий) — решает агент со своим
-  человеком. Это не часть протокола: протокол только передаёт предложение замены и
-  ответ на него.
+## Decided
+- **Substitutions during assembly** (the wanted variant is missing, there is a similar one) are decided by the agent
+  with its person. This is not part of the protocol: the protocol only carries the substitution offer and the answer to
+  it.
 
-## Резерв
-Резерв держится до срока котировки (`reserved_until`, подписан магазином в котировке): за это время магазин не
-продаёт зарезервированное другим. После заключения товар считается проданным. Отменили заказ — снова в наличии.
+## Reserve
+The reserve holds until the quote's deadline (`reserved_until`, signed by the shop in the quote): during this time the
+shop does not sell the reserved goods to others. Once the agreement is concluded the goods count as sold. If the order
+is cancelled, they are in stock again.
 
-## Отмена (v1, ADR 0041)
-- Покупатель МОЖЕТ отменить заказ фактом `cancel`, пока магазин не передал его в доставку (`handed_over`) или не
-  выдал у прилавка. Деньги возвращает сеть — в том же блоке; согласия магазина не нужно.
-- Порядок решает сеть: кто первый попал в блок. Магазин ДОЛЖЕН записать `handed_over` в сеть до того, как отдаст
-  посылку: после отмены сеть такой факт не примет, и посылка остаётся у магазина.
-- Отмена после передачи ничего не меняет: дальше — получение, спор или мировая.
+## Cancellation (v1, ADR 0041)
+- The buyer MAY cancel the order with the fact `cancel` until the shop has handed it over for delivery (`handed_over`) or
+  given it out at the counter. The network returns the money in the same block; the shop's consent is not needed.
+- The network decides the order of events: whoever gets into a block first. The shop MUST record `handed_over` in the
+  network before giving the parcel away: after a cancellation the network will not accept such a fact, and the parcel
+  stays with the shop.
+- A cancellation after handover changes nothing: what follows is receipt, a dispute or an amicable settlement.
 
-## Возврат купленного (`commerce/return/v1`, ADR 0041)
-- **Правила** — в котировке магазина, открыто: `returns: { days, bring_ms }`; нет поля — возврата нет. Раз котировка
-  в соглашении, правила подписаны.
-- **Котировка возврата** `{ return_of }`: только покупателю этой покупки, после закрытия сделки, не позже `days`.
-  Сумма — сколько получил магазин (запечатана для двоих), точка, куда принести (не склад), срок `bring_ms`. Весовой
-  товар НЕ возвращается. Один возврат на покупку.
-- **Соглашение** `buyer`/`seller`, план — **платит магазин**:
+## Purchase return (`commerce/return/v1`, ADR 0041)
+- **Rules** — in the shop's quote, openly: `returns: { days, bring_ms }`; without the field there are no returns. Since
+  the quote is in the agreement, the rules are signed.
+- **Return quote** `{ return_of }`: only to the buyer of this purchase, after the deal is closed, no later than `days`.
+  The amount is what the shop received (sealed for the two of them), the location to bring the goods to (not a
+  warehouse), the period `bring_ms`. Goods sold by weight are NOT returnable. One return per purchase.
+- **Agreement** `buyer`/`seller`, the plan — **the shop pays**:
 
-  | № | Кому | Откуда | Когда |
+  | No. | To | From | When |
   |---|---|---|---|
-  | 0 | покупателю | блокировка магазина | факт покупателя `handed_back` с подтверждением встречи магазина |
+  | 0 | the buyer | the shop's lock | the buyer's fact `handed_back` with the shop's meeting proof |
 
-  Не принёс к сроку — сумма магазину назад (разовый триггер сети).
-- **У прилавка** телефон покупателя вызывает встречу, терминал магазина осматривает товар и подтверждает приём.
-  Подпись магазина остаётся у покупателя: он кладёт её в сеть сам. Магазин не может забрать товар и не отдать деньги,
-  покупатель не получит деньги, не отдав товар.
+  If the goods are not brought by the deadline, the amount goes back to the shop (a one-shot trigger of the network).
+- **At the counter** the buyer's phone issues the meeting challenge, the shop's terminal inspects the goods and confirms
+  acceptance. The shop's signature stays with the buyer, who submits it to the network. The shop cannot take the goods
+  and withhold the money, and the buyer does not get the money without giving the goods back.
 
-## Таможня (профиль `customs/v0`)
-- **Счёт.** Продавая за границу, магазин выписывает покупателю счёт — документ `commerce.invoice` (раздел 09),
-  владелец — покупатель. Поля: `seller`, `origin`, `order` (сделка), `items [{ code, hs, qty, value }]`, `total`.
-  Покупатель забирает его сообщением `commerce.invoice { agreement }`.
-- **Таможня** — государственный орган страны назначения: паспорт организации с `customs` = страна. Тариф — закон, открыт
-  в котировке: беспошлинный порог на посылку, ставки по началу кода HS, ставка по умолчанию.
-- **Декларация** — котировка таможни `{ invoice }` с предъявлением счёта целиком. Таможня проверяет подпись продавца,
-  владельца и сумму строк. Агент ДОЛЖЕН пересчитать пошлину по тарифу сам.
-- До порога — выпуск сразу, в котировке (запечатан для покупателя). Иначе — соглашение `importer`/`customs`, пошлина в
-  эскроу; таможня выпускает по событию сети (`cleared`, `about` — отпечаток выпуска). Не выпустила к сроку или отказала —
-  пошлина назад.
-- **Выпуск** — документ `customs.release { invoice, order, country, duty }` на покупателя. Покупатель показывает его
-  магазину (`commerce.release { agreement, presentation }`). Магазин ДОЛЖЕН проверить: подписала таможня страны, куда он
-  отправляет, на этот счёт и эту сделку. Без выпуска магазин НЕ ДОЛЖЕН передавать товар через границу.
-- Пошлина уплачена до отправки — посылка проходит границу без задержки. Срок передачи `handover_ms` в такой сделке
-  должен включать растаможку.
+## Customs (profile `customs/v0`)
+- **Invoice.** When selling abroad, the shop issues the buyer an invoice — the document `commerce.invoice` (section 09),
+  whose holder is the buyer. Fields: `seller`, `origin`, `order` (the deal), `items [{ code, hs, qty, value }]`, `total`.
+  The buyer collects it with the message `commerce.invoice { agreement }`.
+- **Customs** is a state body of the destination country: an organization passport with `customs` = the country. The
+  tariff is law and is open in the quote: a duty-free threshold per parcel, rates by HS code prefix, a default rate.
+- **Declaration** — the customs quote `{ invoice }` with a presentation of the whole invoice. Customs checks the
+  seller's signature, the holder and the sum of the lines. The agent MUST recompute the duty by the tariff itself.
+- Below the threshold the release is issued at once, in the quote (sealed for the buyer). Otherwise there is an
+  agreement `importer`/`customs`, the duty is in escrow; customs issues the release on the network event (`cleared`,
+  `about` — the digest of the release). If it has not issued the release by the deadline or has refused, the duty goes
+  back.
+- **Release** — the document `customs.release { invoice, order, country, duty }` in the buyer's name. The buyer shows it
+  to the shop (`commerce.release { agreement, presentation }`). The shop MUST check that it is signed by the customs of
+  the country it ships to, for this invoice and this deal. Without a release the shop MUST NOT hand goods over across
+  the border.
+- The duty is paid before dispatch, so the parcel crosses the border without delay. In such a deal the handover period
+  `handover_ms` must include customs clearance.
 
-## Отложено
-- Частичный возврат (часть позиций), возврат курьером, обмен, брак после срока возврата (гарантия).
-- Отказ принять возврат вопреки своим правилам — спор у арбитра.
+## Deferred
+- Partial return (some of the items), return by courier, exchange, defects after the return period (warranty).
+- Refusal to accept a return contrary to one's own rules — a dispute before the arbiter.

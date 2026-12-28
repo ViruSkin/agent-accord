@@ -1,47 +1,49 @@
-# Эталонные примеры
+# Test vectors
 
-Данные, на которых любая реализация протокола обязана давать одинаковый результат. По ним другая команда проверяет
-свою реализацию (на любом языке) без нашего кода: прочитать файл, выполнить проверки из описания, сравнить с
+Data on which every implementation of the protocol must produce the same result. Another team uses them to check
+its implementation (in any language) without our code: read the file, run the checks from the description, compare with
 `expected`.
 
-## Общие правила
-- **Ключи** выводятся из `seed_hex` (spec 01): реализация ДОЛЖНА получить тот же `did`. Подписи Ed25519
-  детерминированы, ML-DSA — нет (защита от атак по сбоям), поэтому подписи **проверяют**, а не сравнивают байты.
-- **Время** проверки задано в файле (`verify_at`, `now`, `received_at` — миллисекунды или ISO 8601). Сроки
-  проверяются на это время, а не на текущее.
-- `expected_ok: true` — проверка проходит без ошибок; `false` — реализация ДОЛЖНА отклонить. Текст ошибки не
-  нормативен: важен только исход.
-- `"Infinity"` в JSON — бесконечность (плата арбитра, которую не берут).
-- Записанные сеансы (ближний канал) содержат случайные вызовы и IV: их **проверяют**, а не воспроизводят.
+## General rules
+- **Keys** are derived from `seed_hex` (spec 01): an implementation MUST obtain the same `did`. Ed25519 signatures
+  are deterministic, ML-DSA signatures are not (protection against fault attacks), so signatures are **verified** rather
+  than compared byte by byte.
+- **The time** of the check is given in the file (`verify_at`, `now`, `received_at` — milliseconds or ISO 8601).
+  Deadlines are checked against that time, not the current one.
+- `expected_ok: true` — the check passes without errors; `false` — the implementation MUST reject. The error text is not
+  normative: only the outcome matters.
+- `"Infinity"` in JSON is infinity (the fee of an arbiter who is not taken).
+- Recorded sessions (near channel) contain random challenges and IVs: they are **verified**, not reproduced.
 
-## Файлы
-| Файл | Раздел | Что проверить |
+## Files
+| File | Section | What to check |
 |---|---|---|
-| `v0/records.json` | 02 | Байты для подписи, каноническая форма (JCS), id записи; некорректные записи отклоняются |
-| `v0/logs.json` | 02 §Журнал | Целые цепочки и продолжение от головы; пропуски, перестановки, подмены; развилки обнаруживаются |
-| `v0/envelopes.json` | 10 | Запрос и ответ; подменённое тело, чужой получатель, подпись записи вместо конверта, долгий срок — отказ |
-| `v0/credentials.json` | 09 | Аккредитация, паспорт, предъявление с раскрытием одного утверждения, отзыв |
-| `v0/identity.json` | 01 §Смена ключей | did первого набора; запись о смене проходит (проверяющий знает первый набор); подпись после смены проверяется по did без знания о смене (история — в подписи); подменённые смены — отказ |
-| `v0/agreements.json` | 04 | Байты подписи и id предложения; соглашение: полное, неполное (`missing`), подменённые условия, чужое согласие, согласие на другое предложение |
-| `v0/fulfillment.json` | 05 | План без ошибок, неверные планы; факты проходят, подделанные — нет; таблица условий `evalCond(cond, facts, funded_at, now)`; суммы выплат; подтверждения встречи (на вызов, для другой стороны, другой акт, устаревшее, чужой ключ); `cosigned` с `near` и без |
-| `v0/proximity.json` | 05 §Встреча по ближнему каналу, 09 §Вход по ближнему каналу | Подсказки и ключи канала из (escrow или метка, challenge); записи сеансов встречи и входа: подписи вызовов, `mac` каждого pong, расшифровка токена и кода владения ключом канала, их проверка |
-| `v0/documents.json` | 09 | Документ с двумя подписями по порядку; отпечаток, метки погашения и владения; неверные документы; коды владения (`for`, `challenge`, держатель, срок) |
-| `v0/schema.json` | 03, ADR 0005 | id схемы; схема без ошибок, неверные схемы; данные по схеме |
-| `v0/search.json` | 03, ADR 0025 | Проверка запросов; для каждого запроса и записи — совпадение, варианты, расстояние, ключ порядка; порядок выдачи; подписанные ответы (честный, переставленный, с подделанным ключом); стык страниц; доказательство пропуска |
-| `v0/arbitration.json` | 06, ADR 0024 | Тарифы корзинами (правила ×2, неубывание, открытая — последней); плата по сумме; плата по котировке; процент; потолок; жребий арбитра (не зависит от порядка списка) |
-| `v0/audit.json` | 11, ADR 0023 | Шамир в GF(256): любые k долей дают секрет, k−1 — нет; копия для аудита открывается двумя органами из трёх, одним — нет, другой порядок органов — отказ; ордер: в срок, после срока, подменённый |
-| `v0/logs-redacted.json` | 02 §Закрытые записи | Выдача журнала чужому и адресату: заглушки на месте закрытых записей, цепочка проверяется; подменённая заглушка — отказ |
-| `v0/chain.json` | 12 | Генезис и его хеш; блоки исполняются от генезиса: итоги операций (успех, `over_reserve`, `insufficient_funds`, `duplicate`, `rate_limited`), балансы и корни состояний; листья состояния, доказательства присутствия и отсутствия; хеш Poseidon2, поле из байтов, валюта, дерево записей, запись, метка траты, строка эскроу, лист анонимного лимита. Генерирует `accord-chain` (`bun run gen-vectors`) |
-| `v0/chain-run.json` | 12, 11 | Живая сеть из 4 узлов, 36 блоков: закрытые кошельки (выпуск, перевод, вывод, внесение, гашение) с доказательствами UltraHonk, анонимный отправитель (список и доказательство лимита), закрытое эскроу со спором и решением скрытыми суммами, отказ второму решению (`conflict`), билет скрытого отзыва о продавце по привязке ключа сделки и отказ второму билету роли, копии для аудита (2 из 3 органов), документы (регистрация, передача, погашение, отзыв), правопреемник эмитента (резерв, назначение аккредитором, принятие), отзыв паспорта, смена ключей (`keys.rotate`), двойной голос валидатора с изъятием депозита. Перед каждым блоком проверяются доказательства, затем итоги и корни; лист каждого вида и доказательства для них. Вместе с `chain.json` покрыты все виды листьев. Генерирует `accord-chain` (`bun run gen-vectors:run`); доказательства случайны: после выпуска файл не перегенерируют |
-| `v0/reputation.json` | 07 | Справка о закрытии: больше 2/3 валидаторов — да, 2 из 4 — нет; репутация по отзывам (отзыв со слабой справкой не считается) |
+| `v0/records.json` | 02 | Bytes to sign, canonical form (JCS), record id; invalid records are rejected |
+| `v0/logs.json` | 02 §Journal | Whole chains and continuation from the head; gaps, reorderings, substitutions; forks are detected |
+| `v0/envelopes.json` | 10 | Request and response; substituted body, wrong recipient, a record signature instead of an envelope signature, a long lifetime — refusal |
+| `v0/credentials.json` | 09 | Accreditation, passport, presentation disclosing one claim, revocation |
+| `v0/identity.json` | 01 §Key rotation | did of the first set; the rotation record passes (the verifier knows the first set); a signature made after the rotation is verified by did without knowing about the rotation (the history is in the signature); forged rotations — refusal |
+| `v0/agreements.json` | 04 | Signature bytes and offer id; agreement: complete, incomplete (`missing`), substituted terms, someone else's acceptance, acceptance of a different offer |
+| `v0/fulfillment.json` | 05 | A plan without errors, invalid plans; facts pass, forged ones do not; the condition table `evalCond(cond, facts, funded_at, now)`; payout amounts; meeting proofs (for a challenge, for the other party, a different act, stale, someone else's key); `cosigned` with and without `near` |
+| `v0/proximity.json` | 05 §Meeting over the near channel, 09 §Entry over the near channel | Hints and channel keys from (escrow or label, challenge); recordings of meeting and entry sessions: signatures of the challenges, the `mac` of each pong, decryption of the token and of the holder proof with the channel key, their verification |
+| `v0/documents.json` | 09 | A document with two signatures in order; digest, use and holding tags; invalid documents; holder proofs (`for`, `challenge`, holder, lifetime) |
+| `v0/schema.json` | 03, ADR 0005 | Schema id; a schema without errors, invalid schemas; data against a schema |
+| `v0/search.json` | 03, ADR 0025 | Request validation; for each request and record — match, variants, distance, sort key; result order; signed responses (honest, reordered, with a forged key); page boundary; omission proof |
+| `v0/arbitration.json` | 06, ADR 0024 | Fees by bracket (the ×2 rules, non-decreasing, the open bracket last); fee by amount; fee by quote; percentage; cap; arbiter draw (does not depend on list order) |
+| `v0/audit.json` | 11, ADR 0023 | Shamir over GF(256): any k shares give the secret, k−1 do not; an audit copy is opened by two auditors out of three, not by one, a different order of auditors — refusal; warrant: within its term, after its term, substituted |
+| `v0/logs-redacted.json` | 02 §Private records | Serving the journal to an outsider and to an addressee: redacted records in place of private records, the chain verifies; a substituted redacted record — refusal |
+| `v0/chain.json` | 12 | Genesis and its hash; blocks are executed from genesis: transaction results (success, `over_reserve`, `insufficient_funds`, `duplicate`, `rate_limited`), balances and state roots; state leaves, proofs of presence and absence; Poseidon2 hash, field from bytes, currency, note tree, note, nullifier, escrow line, anonymous limit leaf. Generated by `accord-chain` (`bun run gen-vectors`) |
+| `v0/chain-run.json` | 12, 11 | A live network of 4 nodes, 36 blocks: shielded wallets (issuance, transfer, withdrawal, deposit, redemption) with UltraHonk proofs, an anonymous sender (membership list and limit proof), shielded escrow with a dispute and a ruling in hidden amounts, refusal of a second ruling (`conflict`), a hidden review ticket about the seller by deal key binding and refusal of the role's second ticket, audit copies (2 of 3 auditors), documents (registration, transfer, use, revocation), issuer successor (reserve, appointment by the accreditor, acceptance), passport revocation, key rotation (`keys.rotate`), validator equivocation with slashing of the stake. Before each block the proofs are checked, then the results and roots; a leaf of each kind and the proofs for them. Together with `chain.json` all leaf kinds are covered. Generated by `accord-chain` (`bun run gen-vectors:run`); the proofs are random: after release the file is not regenerated |
+| `v0/reputation.json` | 07 | Closure certificate: more than 2/3 of validators — yes, 2 of 4 — no; reputation from reviews (a review with a weak certificate is not counted) |
 
-## Как пользоваться
-- В `accord-core` их проверяют `test/vectors.test.ts` и `test/vectors-sections.test.ts`. Папку можно подменить:
-  `ACCORD_VECTORS_DIR=<папка>/ bun test test/vectors-sections.test.ts`.
-- Записи ближнего канала `vectors-sections.test.ts` проверяет по описанию в спецификации (ключ, подсказка, кадры),
-  а не функциями ядра. Так проверяется и сама спецификация: если описание неполно, проверка не сойдётся.
+## How to use
+- In `accord-core` they are checked by `test/vectors.test.ts` and `test/vectors-sections.test.ts`. The directory can be
+  replaced: `ACCORD_VECTORS_DIR=<directory>/ bun test test/vectors-sections.test.ts`.
+- `vectors-sections.test.ts` checks the near channel recordings from the description in the specification (key, hint,
+  frames), not with core functions. This also tests the specification itself: if the description is incomplete, the
+  check will not come out right.
 
-## Генерация
-Файлы генерирует `accord-core`: `bun run gen-vectors` (записи, журналы, конверты, паспорта) и
-`bun run gen-vectors:sections` (остальные разделы); сеть — `accord-chain`: `bun run gen-vectors`. После генерации их нужно просмотреть. Менять выпущенные
-примеры нельзя: изменение означает новую версию формата.
+## Generation
+The files are generated by `accord-core`: `bun run gen-vectors` (records, journals, envelopes, passports) and
+`bun run gen-vectors:sections` (the other sections); the network ones by `accord-chain`: `bun run gen-vectors`. They
+must be reviewed after generation. Released vectors must not be changed: a change means a new version of the format.

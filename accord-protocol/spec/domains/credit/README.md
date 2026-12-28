@@ -1,52 +1,57 @@
-# Сфера «кредит под залог» — профиль credit/v0
+# Sphere "loan against collateral" — profile credit/v0
 
-ADR 0101. Реализация: `accord-node/examples/lender/` (кредитор), `accord-agent/examples/credit/` (заёмщик),
-сценарии — `accord-e2e/test/credit.test.ts`.
+ADR 0101. Implementation: `accord-node/examples/lender/` (lender), `accord-agent/examples/credit/` (borrower),
+scenarios — `accord-e2e/test/credit.test.ts`.
 
-## Роли
-- `borrower` — плательщик: блокирует залог, вносит взносы.
-- `lender` — организация с утверждением `lender_license`: вносит сумму кредита залогом.
+## Roles
+- `borrower` — the payer: locks the collateral, pays the installments.
+- `lender` — an organization with the claim `lender_license`: provides the loan amount as a deposit.
 
-Арбитра нет: выдачу, погашение и взыскание залога решает сеть по плану.
+There is no arbiter: disbursement, repayment and forfeiture of the collateral are decided by the network according to
+the plan.
 
-## Котировка
-Запрос — `{ amount, currency, installments }`. В ответе:
-- `principal` — сумма кредита, `collateral` — залог, `rate_bp` — ставка за весь срок;
-- `schedule: { installments, period_ms, grace_ms, fund_ms }` — взносы по порядку (сумма с процентами поровну,
-  остаток — в последний), период между сроками, отсрочка после срока, срок внесения суммы кредита;
-- `salts: { principal, installments[] }` — соли скрытых условий;
-- `credential` — паспорт кредитора с `legal_name`, `organization`, `lender_license`;
+## Quote
+The request is `{ amount, currency, installments }`. The response contains:
+- `principal` — the loan amount, `collateral` — the collateral, `rate_bp` — the rate for the whole term;
+- `schedule: { installments, period_ms, grace_ms, fund_ms }` — the installments in order (the amount with interest in
+  equal parts, the remainder in the last one), the period between due dates, the grace period after a due date, the
+  deadline for providing the loan amount;
+- `salts: { principal, installments[] }` — the salts of the hidden conditions;
+- `credential` — the lender's passport with `legal_name`, `organization`, `lender_license`;
 - `deal_key`, `pay_to`.
 
-Агент заёмщика ДОЛЖЕН проверить паспорт и `lender_license`, что сумма и число взносов — те, что просили, что
-взносы сходятся со ставкой и что `fund_ms` меньше периода. Потолки суммы возврата и залога задаёт человек.
+The borrower's agent MUST check the passport and `lender_license`, that the amount and the number of installments are
+those requested, that the installments match the rate, and that `fund_ms` is less than the period. The ceilings of the
+repayment amount and the collateral are set by the person.
 
-## План оплаты
+## Payment plan
 ```
 c_P   = H([principal, asset, salts.principal], COND);  c_k = H([installments[k], asset, salts.installments[k]], COND)
 funded  = deposited { by: lender, min: 1, commit: c_P }
 paid(k) = deposited { by: borrower, min: 1, commit: c_k }
 missed  = any_k all: [ deadline (k+1)·period_ms + grace_ms, not paid(k) ]
 payouts:
-  0 → lender    (строка заёмщика — залог)        release: all [funded, missed]   cancel: all_k paid(k)
-  1 → borrower  (from_deposit lender — кредит)   release: funded
-  2+k → lender  (from_deposit borrower — взнос)  release: paid(k)                cancel: all [missed, not paid(k)]
+  0 → lender    (borrower's line — collateral)        release: all [funded, missed]   cancel: all_k paid(k)
+  1 → borrower  (from_deposit lender — loan)          release: funded
+  2+k → lender  (from_deposit borrower — installment)  release: paid(k)                cancel: all [missed, not paid(k)]
 refund_all: all: [ deadline fund_ms, not funded ]
 ```
-Сроки — от блокировки залога. Ни сумм, ни валют в плане нет.
+Deadlines count from the lock of the collateral. The plan contains neither amounts nor currencies.
 
-## Порядок
-1. Заёмщик блокирует залог (выплата 0).
-2. Кредитор ДОЛЖЕН сверить открытие залога (валюта и сумма не меньше `collateral`) и только тогда внести сумму
-   кредита — выплату 1 заёмщику с доказательством условия `c_P`. Сеть сразу отмечает её к выплате.
-3. Перед каждым сроком агент заёмщика вносит взнос k (выплата 2+k, условие `c_k`) разовым триггером — не опросом;
-   сеть сразу отмечает его к выплате кредитору.
-4. Все взносы внесены — залог возвращается заёмщику. Взнос не внесён к сроку с отсрочкой — залог кредитору,
-   невнесённые взносы больше не нужны. Сумму кредита не внесли к `fund_ms` — залог назад.
+## Procedure
+1. The borrower locks the collateral (payout 0).
+2. The lender MUST check the opening of the collateral (the currency, and an amount not less than `collateral`) and only
+   then provide the loan amount — payout 1 to the borrower with a proof of the condition `c_P`. The network marks it for
+   payout at once.
+3. Before each due date the borrower's agent pays installment k (payout 2+k, condition `c_k`) by a one-shot trigger, not
+   by polling; the network marks it for payout to the lender at once.
+4. When all installments are paid, the collateral returns to the borrower. If an installment is not paid by the due date
+   plus the grace period, the collateral goes to the lender and the unpaid installments are no longer due. If the loan
+   amount is not provided by `fund_ms`, the collateral goes back.
 
-## Факты
-Нет.
+## Facts
+None.
 
-## Отложено
-Досрочное погашение, залог в другом активе (бумаги, другая валюта), рассрочка в магазине (сумма кредита — продавцу),
-кредит без залога (по репутации), частичное взыскание.
+## Deferred
+Early repayment, collateral in another asset (securities, another currency), installments at a shop (the loan amount
+goes to the seller), a loan without collateral (by reputation), partial forfeiture.

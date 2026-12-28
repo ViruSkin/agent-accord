@@ -1,110 +1,113 @@
-# 06. Арбитраж
+# 06. Arbitration
 
-## Назначение
-Как разрешается спор по соглашению, если стороны не согласны.
+## Purpose
+How a dispute under an agreement is resolved if the parties disagree.
 
-## Арбитр в соглашении (v0)
-- Арбитр — участник с ролью `arbiter` в соглашении. Его указывают **заранее**, в
-  предложении. Арбитр ДОЛЖЕН подписать согласие, как любая сторона.
-- **Арбитр по желанию.** Протокол не требует арбитра. Требовать его или нет — правило каждой
-  стороны. Без арбитра спор закрывается только мировым исходом (05, условие `agree`).
-- **Выбор — из общих, жребием.** Каждая сторона сообщает, каких арбитров принимает
-  (магазин и доставка — в котировках, покупатель — в условиях). Арбитр ДОЛЖЕН быть из общих
-  для всех. Конкретный выбирается жребием, который проверит любая сторона: список
-  сортируется, индекс — первые 6 байт SHA-256(seed) по модулю длины, seed — данные сделки
-  (например, id котировок). Подобрать удобного арбитра под сделку не может ни одна сторона,
-  а дорогого — отсеют потолки.
-  Сторона, у которой арбитр выбран не по жребию, ДОЛЖНА отказаться.
-- **Плата арбитру — по его тарифу, корзинами.** Плата в котировке открыта: её видят все стороны,
-  чтобы повторить отсев. Поэтому тариф — не процент от суммы (он выдал бы саму сумму), а
-  **корзины** по сумме сделки (ADR 0024):
-  `tariff: { currency, brackets: [{ upto, fee }, …] }`. Сделка на сумму до `upto` включительно
-  (и выше границы прежней корзины) платит `fee` — одну плату на всю корзину. `upto: null` —
-  последняя корзина, без верхней границы; если её нет, сделку дороже последней границы арбитр
-  НЕ ДОЛЖЕН брать.
-  - Границы ДОЛЖНЫ строго расти, и каждая следующая ДОЛЖНА быть не меньше чем вдвое выше
-    прежней; плата НЕ ДОЛЖНА убывать с суммой; корзин — не больше 16. Узкие корзины выдавали бы
-    сумму. Арбитру СЛЕДУЕТ брать границы шире — например, через порядок (×10).
-  - Сторона, которая получила котировку с тарифом, нарушающим эти правила, ДОЛЖНА считать
-    такого арбитра неподходящим.
-  - Плату для конкретной сделки арбитр называет в котировке, сумма сделки приходит в запросе и
-    запечатана для запросившего и арбитра. Запросивший сверяет плату с тарифом по сумме.
-  - Открытая плата выдаёт только корзину — диапазон суммы, а не её саму.
-  Плата вносится в план оплаты заранее. Если спора нет, выплата арбитру отменяется (`cancel`),
-  и никто ничего не платит.
-- **Потолок у каждой стороны.** Сторона сообщает, сколько готова платить арбитру: не больше
-  доли от суммы сделки и не больше суммы (`arbiter_fee_cap: { bp, max }`).
-- **Отсев до жребия.** Жребий тянется только среди общих арбитров, чья плата укладывается в
-  потолки **всех** сторон. Чтобы отсев могла повторить любая сторона, в предложение кладутся
-  подписанные котировки **всех** общих арбитров. Без котировки хотя бы одного общего арбитра
-  сторона ДОЛЖНА отказаться.
-- Арбитру СЛЕДУЕТ соглашаться, только если его решение действительно может изменить
-  выплаты: в плане оплаты (05) каждая выплата освобождается в том числе решением арбитра.
+## The arbiter in the agreement (v0)
+- The arbiter is a participant with the role `arbiter` in the agreement. It is named **in advance**, in the
+  offer. The arbiter MUST sign an acceptance, like any party.
+- **An arbiter is optional.** The protocol does not require one. Whether to require one is each party's
+  own rule. Without an arbiter a dispute is closed only by an amicable settlement (05, condition `agree`).
+- **Choice — from the common ones, by lot.** Each party states which arbiters it accepts
+  (the shop and the carrier in their quotes, the buyer in the terms). The arbiter MUST be among those common
+  to all. The specific one is drawn by lot, which any party can verify: the list
+  is sorted, the index is the first 6 bytes of SHA-256(seed) modulo the length, and the seed is data of the deal
+  (for example, the quote ids). No party can pick a convenient arbiter for a deal,
+  and an expensive one is screened out by the caps.
+  A party for which the arbiter was not chosen by lot MUST refuse.
+- **The arbiter's fee follows its tariff, by brackets.** The fee in the quote is open: all parties see it
+  in order to repeat the screening. So the tariff is not a percentage of the amount (that would reveal the amount
+  itself) but **brackets** by deal amount (ADR 0024):
+  `tariff: { currency, brackets: [{ upto, fee }, …] }`. A deal for an amount up to and including `upto`
+  (and above the limit of the previous bracket) pays `fee` — one fee for the whole bracket. `upto: null` is the
+  last bracket, with no upper limit; if there is none, the arbiter MUST NOT take a deal above the
+  last limit.
+  - The limits MUST be strictly increasing, and each next one MUST be at least twice
+    the previous one; the fee MUST NOT decrease with the amount; there are no more than 16 brackets. Narrow brackets
+    would reveal the amount. The arbiter SHOULD choose wider limits — for example, an order of magnitude apart (×10).
+  - A party that has received a quote with a tariff that violates these rules MUST treat
+    such an arbiter as unsuitable.
+  - The arbiter names the fee for a particular deal in its quote; the deal amount comes in the request and
+    is sealed for the requester and the arbiter. The requester checks the fee against the tariff by the amount.
+  - An open fee reveals only the bracket — a range of the amount, not the amount itself.
+  The fee is entered in the payment plan in advance. If there is no dispute, the payout to the arbiter is canceled
+  (`cancel`) and no one pays anything.
+- **Each party has a cap.** A party states how much it is willing to pay the arbiter: no more than
+  a share of the deal amount and no more than a sum (`arbiter_fee_cap: { bp, max }`).
+- **Screening before the draw.** The lot is drawn only among the common arbiters whose fee fits the
+  caps of **all** parties. So that any party can repeat the screening, the offer includes
+  the signed quotes of **all** common arbiters. Without the quote of even one common arbiter,
+  a party MUST refuse.
+- An arbiter SHOULD accept only if its ruling can really change the
+  payouts: in the payment plan (05) every payout can be released by the arbiter's ruling, among other things.
 
-## Спор (v0)
-1. Сторона подписывает факт по профилю сферы (например, `disputed`): автоматическая
-   выплата по сроку останавливается.
-2. Открывший спор вносит **залог** — плату арбитру (залог в эскроу сделки: `shield.escrow.deposit`, у открытого — `escrow.deposit`, раздел 12). Другая
-   сторона, чтобы оспорить, тоже вносит залог.
-3. Сторона шлёт арбитру `arbiter.dispute` `{ agreement, statement, data? }`. Ответ — дело
+## Dispute (v0)
+1. A party signs a fact per the sphere profile (for example, `disputed`): the automatic
+   payout by deadline stops.
+2. The one who opened the dispute makes a **deposit** — the arbiter's fee (a deposit into the deal's escrow:
+   `shield.escrow.deposit`, or `escrow.deposit` for open escrow, section 12). To contest it, the other party also makes
+   a deposit.
+3. A party sends the arbiter `arbiter.dispute` `{ agreement, statement, data? }`. The response is the case
    (`arbiter.case`).
-4. Стороны присылают объяснения и доказательства: `arbiter.evidence` `{ agreement, text, data? }`.
-   Посторонних арбитр НЕ ДОЛЖЕН допускать к делу.
-5. Все подписанные факты по сделке арбитр получает от леджера по подписке, как любая сторона.
-6. Сторона может следить за делом потоком `arbiter.watch` `{ agreement }`.
+4. The parties send explanations and evidence: `arbiter.evidence` `{ agreement, text, data? }`.
+   The arbiter MUST NOT admit outsiders to the case.
+5. The arbiter receives all signed facts of the deal from the ledger by subscription, like any party.
+6. A party can follow the case with the stream `arbiter.watch` `{ agreement }`.
 
-## Решение (v0)
-- Решение — **факт исполнения** `ruling` от роли `arbiter` (05), данные:
-  `{ forfeit: [<роли>], reason }`. Суммы по ролям — скрытые суммы факта (закрытое эскроу, раздел 12): их
-  открытия получают только те, кого сумма касается. Роли, которым решение суммы не назначает, получают 0.
-- **Платит проигравший:** `forfeit` — чьи залоги удержать. Плата арбитру выплачивается из
-  залогов (`from_deposits`), залоги остальных возвращаются.
-- **Залог-гарантия.** Профиль сферы МОЖЕТ требовать от сторон-исполнителей залог-гарантию
-  в размере платы арбитру сразу после блокировки оплаты (условие `deposited`, раздел 05).
-  Не внёс к сроку — полный возврат плательщику. Тогда «платит проигравший» выполнимо
-  всегда: есть из чего удержать.
-- План оплаты берёт сумму выплаты из решения, если оно есть (`amount_from` — список
-  источников, первым идёт решение арбитра). Остаток сеть возвращает плательщику.
-- Решение окончательно: второе решение по тому же делу НЕ ДОПУСКАЕТСЯ — сеть отклоняет второй факт `ruling`
-  той же роли (`conflict`).
-- Сеть применяет решение в момент получения, стороны узнают о нём по подписке.
+## Ruling (v0)
+- A ruling is a **fulfillment attestation** `ruling` from the role `arbiter` (05), with the data
+  `{ forfeit: [<roles>], reason }`. The amounts per role are the fact's hidden amounts (shielded escrow, section 12):
+  only those concerned by an amount receive its opening. Roles to which the ruling assigns no amount get 0.
+- **The loser pays:** `forfeit` — whose deposits to withhold. The arbiter's fee is paid out of the
+  deposits (`from_deposits`), and the others' deposits are returned.
+- **Guarantee deposit.** A sphere profile MAY require the performing parties to make a guarantee deposit
+  equal to the arbiter's fee right after the payment is locked (condition `deposited`, section 05).
+  If it is not made by the deadline — a full refund to the payer. Then "the loser pays" is always
+  feasible: there is something to withhold from.
+- The payment plan takes the payout amount from the ruling, if there is one (`amount_from` is a list
+  of sources, with the arbiter's ruling first). The network returns the remainder to the payer.
+- A ruling is final: a second ruling in the same case is NOT ALLOWED — the network rejects a second `ruling` fact
+  from the same role (`conflict`).
+- The network applies the ruling at the moment it is received, and the parties learn of it by subscription.
 
-## Отложено
-- Сроки на заявление и ответ сторон.
-- Апелляция.
-- Доступ арбитра к закрытым данным сделки (например, к запечатанному адресу).
-- Поиск арбитров через индексатор вместо списков доверенных.
+## Deferred
+- Deadlines for the parties' statement and response.
+- Appeal.
+- The arbiter's access to private data of the deal (for example, to a sealed address).
+- Finding arbiters through an indexer instead of trusted lists.
 
-## Аккредитация арбитров (v0)
-- Арбитр блокирует в сети **депозит в пользу аккредитора** (`stake.lock`, раздел 12) и получает
-  подписанную расписку: `{ v, ledger, id, party, beneficiary, amount, currency, purpose, at, state, sig }`,
-  подпись `"accord/stake/v0\n"` ‖ JCS(без `sig`). Распоряжаться депозитом (`stake.resolve`:
-  `release` | `slash`) может только получатель.
-- Заявка аккредитору: `accreditor.apply { role: "arbiter", name, url, stake }`. Аккредитор ДОЛЖЕН
-  проверить расписку (свой доверенный леджер, заявитель = `party`, он сам = `beneficiary`,
-  `state = locked`, сумма не ниже минимума). Отказ — депозит возвращается.
-- Одобрение — запись `accord.accreditation.arbiter` в журнале аккредитора:
-  `{ arbiter, valid_from, valid_until, url, name, stake }`. Отзыв — запись
-  `accord.accreditation.revoke`; за предвзятость или нарушение аккредитор МОЖЕТ изъять депозит.
-- **Список арбитров стороны** — все, кого сейчас аккредитовали её доверенные аккредиторы.
-  Стороны подписаны на журналы аккредиторов (раздел 03): отозванный арбитр выпадает из выбора
-  у всех в тот же момент, без опроса. Адрес арбитра берётся из аккредитации.
+## Accreditation of arbiters (v0)
+- An arbiter locks a **stake in favor of the accreditor** in the network (`stake.lock`, section 12) and gets
+  a signed receipt: `{ v, ledger, id, party, beneficiary, amount, currency, purpose, at, state, sig }`,
+  signature `"accord/stake/v0\n"` ‖ JCS(without `sig`). Only the beneficiary can dispose of the stake (`stake.resolve`:
+  `release` | `slash`).
+- Application to the accreditor: `accreditor.apply { role: "arbiter", name, url, stake }`. The accreditor MUST
+  check the receipt (a ledger it trusts, the applicant = `party`, itself = `beneficiary`,
+  `state = locked`, the amount not below the minimum). On refusal the stake is returned.
+- Approval is an `accord.accreditation.arbiter` record in the accreditor's journal:
+  `{ arbiter, valid_from, valid_until, url, name, stake }`. Revocation is an
+  `accord.accreditation.revoke` record; for bias or a violation the accreditor MAY slash the stake.
+- **A party's list of arbiters** is everyone currently accredited by its trusted accreditors.
+  The parties are subscribed to the accreditors' journals (section 03): a revoked arbiter drops out of the choice
+  for everyone at the same moment, without polling. The arbiter's address is taken from the accreditation.
 
-## Страховщик (v0)
-- Страховщик — отдельная роль в соглашении (`insurer`). Он берёт риск стороны за взнос. Его
-  обязательство **обеспечено депозитом** в эскроу сделки на всё покрытие, поэтому
-  платёжеспособность страховщика проверять не нужно, а аккредитация ему не нужна.
-- Котировка страховщика: `{ coverage, premium, insured }` — покрытие, взнос, кто застрахован.
-- Страховщик ДОЛЖЕН соглашаться, только если:
-  - взнос в плане совпадает с котировкой;
-  - сумма выплат из его залога (`from_deposit: insurer`) равна покрытию;
-  - возмещение идёт только застрахованному;
-  - возмещение освобождается только фактом независимой стороны — не его самого и не застрахованного (например, решением арбитра);
-  - этот арбитр — из списка доверенных страховщика (ведётся по подписке на журналы аккредиторов), и сумму возмещения
-    (`amount_from`) назначает только он;
-  - у выплаты взноса нет `cancel`, и она выполняется всегда, когда выполняется возмещение;
-  - в плане есть плата арбитру из залогов сторон (`from_deposits` или `from_deposit` другой роли), не из его залога.
-- Покрытие страховщик ДОЛЖЕН вносить только после того, как застрахованный внёс взнос не меньше котировки и внесён
-  залог под плату арбитру; узнаёт он об этом по подписке на сделку, без опроса.
-- Страховщик НЕ МОЖЕТ быть арбитром в той же сделке: он заинтересован платить меньше.
-- Как в торговле — `spec/domains/commerce/README.md`.
+## Insurer (v0)
+- The insurer is a separate role in the agreement (`insurer`). It takes on a party's risk for a premium. Its
+  obligation is **secured by a deposit** in the deal's escrow for the full coverage, so
+  there is no need to check the insurer's solvency, and it needs no accreditation.
+- The insurer's quote: `{ coverage, premium, insured }` — the coverage, the premium, who is insured.
+- The insurer MUST accept only if:
+  - the premium in the plan matches the quote;
+  - the sum of the payouts from its deposit (`from_deposit: insurer`) equals the coverage;
+  - the indemnity goes only to the insured;
+  - the indemnity is released only by a fact of an independent party — not the insurer itself and not the insured (for
+    example, by an arbiter's ruling);
+  - that arbiter is on the insurer's trusted list (kept by subscription to the accreditors' journals), and only it
+    assigns the amount of the indemnity (`amount_from`);
+  - the premium payout has no `cancel` and is always made when the indemnity is made;
+  - the plan has the arbiter's fee paid from the parties' deposits (`from_deposits`, or `from_deposit` of another role),
+    not from the insurer's deposit.
+- The insurer MUST deposit the coverage only after the insured has deposited a premium of at least the quoted one and a
+  deposit for the arbiter's fee has been made; it learns of this through its subscription to the deal, without polling.
+- The insurer MUST NOT be the arbiter in the same deal: it has an interest in paying less.
+- For how this works in commerce, see `spec/domains/commerce/README.md`.

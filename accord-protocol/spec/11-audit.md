@@ -1,111 +1,129 @@
-# 11. Аудит по ордеру
+# 11. Audit by warrant
 
-ADR 0023. Реализация: ядро — `accord-core/src/audit.ts`, сеть — `accord-chain` (`audited`, `/audit`, `src/audit.ts`), органы —
-`accord-auditor`, сценарий — `accord-e2e/test/audit.test.ts`.
+ADR 0023. Implementation: core — `accord-core/src/audit.ts`, network — `accord-chain` (`audited`, `/audit`,
+`src/audit.ts`), auditors — `accord-auditor`, scenario — `accord-e2e/test/audit.test.ts`.
 
-## Назначение
-Закрытые кошельки и эскроу (spec 05) скрывают суммы и людей от сети, индексаторов и других участников. Государству
-юрисдикции нужно другое: собирать налоги и расследовать преступления. Раздел описывает, как органы юрисдикции могут
-открыть **конкретные** операции — вместе и по ордеру, — не получая доступа ко всем сразу.
+## Purpose
+Shielded wallets and escrow (spec 05) hide amounts and people from the network, indexers and other participants. The
+state of a jurisdiction needs something else: to collect taxes and investigate crimes. This section describes how the
+auditors of a jurisdiction can open **specific** transactions — together and by warrant — without gaining access to all
+of them at once.
 
-## Органы аудита
-Генезис сети МОЖЕТ задать органы аудита по юрисдикциям: `audit: { jurisdictions: [{ code, members: [{ did, name,
-keyset, url?, tax? }], k, currencies }] }`; `tax: true` — налоговый орган: ставит ставки налога в сделке (раздел 12 §Налог в сделке). Пример: юрисдикция `RU` — суд, налоговая, центральный банк, `k = 2`, валюта ¤RUB;
-юрисдикция `TH` — свой суд и налоговая, ¤THB. Наборы ключей органов — в генезисе, чтобы кошелёк шифровал им без запросов.
+## Auditors
+The network's genesis MAY define auditors by jurisdiction: `audit: { jurisdictions: [{ code, members: [{ did, name,
+keyset, url?, tax? }], k, currencies }] }`; `tax: true` is a tax authority: it sets the rates of tax in deal (section 12
+§Tax in deal). Example: jurisdiction `RU` — a court, a tax authority, a central bank, `k = 2`, currency ¤RUB;
+jurisdiction `TH` — its own court and tax authority, ¤THB. The auditors' key sets are in the genesis so that a wallet
+can encrypt to them without requests.
 
-## Юрисдикции
-- **Чьи копии.** Операция несёт копию и метку для каждой юрисдикции, которой она подлежит: юрисдикции валюты операции
-  (`currencies` — валюты эмитентов под ней) и своей юрисдикции владельца кошелька (по его паспорту), если она другая.
-  `body.audit = { код: копия }`, `body.audit_tag = { код: метка }` — по одним и тем же кодам; копия каждой юрисдикции —
-  долями только её органов, с её порогом.
-- **Каждая страна открывает только своё.** Органы юрисдикции раскрывают доли только по ордерам тех, кому сами
-  доверяют (своего суда), и только копий своей юрисдикции. Копия другой страны их долями не открывается.
-- **Что проверяет сеть.** Строение каждой копии и метки, коды — из генезиса, хотя бы одна копия. У операций с
-  открытой суммой (`shield.mint`, `shield.deposit`, `shield.withdraw`, `shield.redeem`) валюта видна: сеть ДОЛЖНА
-  требовать копию юрисдикции этой валюты. У закрытого перевода и операций эскроу валюта скрыта: пропущенную копию
-  страны валюты видно, когда копию другой страны открывают (в ней валюта и автор). Свою юрисдикцию автора сеть не
-  знает (автор не назван).
-- Эмитенты разных стран в одной сети — каждый под своей юрисдикцией; обмен валют — обычные сделки между людьми и
-  организациями.
+## Jurisdictions
+- **Whose copies.** A transaction carries a copy and a tag for each jurisdiction it is subject to: the jurisdiction of
+  the transaction's currency (`currencies` — the issuer currencies under it) and the wallet owner's own jurisdiction (by
+  their passport), if it is different. `body.audit = { code: copy }`, `body.audit_tag = { code: tag }` — with the same
+  codes; each jurisdiction's copy is in shares only for its own auditors, with its own threshold.
+- **Each country opens only its own.** A jurisdiction's auditors disclose shares only on warrants from those they
+  themselves trust (their own court), and only for copies of their own jurisdiction. Another country's copy cannot be
+  opened with their shares.
+- **What the network checks.** The structure of each copy and tag, that the codes are from the genesis, that there is at
+  least one copy. For transactions with an open amount (`shield.mint`, `shield.deposit`, `shield.withdraw`,
+  `shield.redeem`) the currency is visible: the network MUST require a copy for the jurisdiction of that currency. For a
+  shielded transfer and escrow transactions the currency is hidden: a missing copy for the currency's country becomes
+  visible when another country's copy is opened (it contains the currency and the author). The network does not know the
+  author's own jurisdiction (the author is not named).
+- Issuers from different countries in one network are each under their own jurisdiction; currency exchange is ordinary
+  deals between people and organizations.
 
-Если органы заданы, каждая закрытая операция (`shield.mint`, `shield.deposit`, `shield.transfer`, `shield.withdraw`,
-`shield.redeem`, `shield.escrow.open`, `shield.escrow.deposit`, `shield.escrow.claim`) ДОЛЖНА нести `audit` — **копии для
-аудита**. Сеть НЕ ДОЛЖНА принимать операцию без копий или с неверным строением. Сеть хранит копию вместе с открытыми
-обязательствами операции (`cms`) и сделкой (`escrow`) и отдаёт копии любому: `GET /audit?escrow=…` или `?tx=…`;
-`GET /audit` без параметров — юрисдикции, органы и пороги; `GET /audit/tags?from=&to=` — метки копий.
+If auditors are defined, every shielded transaction (`shield.mint`, `shield.deposit`, `shield.transfer`,
+`shield.withdraw`, `shield.redeem`, `shield.escrow.open`, `shield.escrow.deposit`, `shield.escrow.claim`) MUST carry
+`audit` — **audit copies**. The network MUST NOT accept a transaction without copies or with an invalid structure. The
+network stores the copy together with the transaction's open commitments (`cms`) and the deal (`escrow`) and serves
+copies to anyone: `GET /audit?escrow=…` or `?tx=…`; `GET /audit` without parameters — the jurisdictions, auditors and
+thresholds; `GET /audit/tags?from=&to=` — the tags of the copies.
 
-## Копия для аудита
+## Audit copy
 `{ v: 1, alg: "shamir-gf256+x25519-mlkem1024+aes256gcm", k, shares, nonce, ct }`:
-- содержимое (JCS) зашифровано AES-256-GCM ключом `K` (32 байта, свой у каждой копии), AAD `accord/audit/v1`;
-- `K` разделён по Шамиру над GF(256) (многочлен 0x11b) на `n` долей, `x` = 1…n по порядку органов юрисдикции, любые `k` восстанавливают `K`;
-- доля `i` — органу `i`: `{ to, x, epk, kct, nonce, ct }`, ключ — гибридное согласование (spec 01, info `audit-share`), доля — AES-256-GCM.
+- the content (JCS) is encrypted with AES-256-GCM with a key `K` (32 bytes, distinct for each copy), AAD
+  `accord/audit/v1`;
+- `K` is split by Shamir over GF(256) (polynomial 0x11b) into `n` shares, `x` = 1…n in the order of the jurisdiction's
+  auditors, any `k` of which recover `K`;
+- share `i` goes to auditor `i`: `{ to, x, epk, kct, nonce, ct }`, the key is by hybrid agreement (spec 01, info
+  `audit-share`), the share is AES-256-GCM.
 
-Мастер-ключа нет. Открыть одну копию — собрать `k` долей именно её; доли одной копии не открывают другие.
+There is no master key. To open one copy means to collect `k` shares of that very copy; the shares of one copy do not
+open others.
 
-**Содержимое** (`AuditPayload`) — кто сделал операцию (`by`, did владельца кошелька — в сети он не назван) и числа,
-из которых считаются её обязательства:
-- `pool` — выходы: кому (`to` did, `owner`), сколько, `rho`; открытые `pub_in`, `pub_out`;
-- `lock` — сдача и строки эскроу: кому, `cap`, номер выплаты, ослепление;
-- `claim` — выплата и остаток: кому, сколько, `rho`.
+**The content** (`AuditPayload`) is who made the transaction (`by`, the did of the wallet owner — not named in the
+network) and the numbers from which its commitments are computed:
+- `pool` — outputs: to whom (`to` did, `owner`), how much, `rho`; the open `pub_in`, `pub_out`;
+- `lock` — the change and the escrow lines: to whom, `cap`, payout number, blinding;
+- `claim` — the payout and the remainder: to whom, how much, `rho`.
 
-**Проверка копии.** Сеть содержимого не видит. Открывший копию ДОЛЖЕН пересчитать обязательства из её чисел и сверить
-с `cms` в сети: не сошлось — копия ложная. Сверяются **все** обязательства операции, по числу и по порядку (у
-блокировки — сдача и настоящие строки, без пустых мест доказательства); копия без выхода или строки — ложная, как и
-копия `lock`/`claim` о другой сделке. Операция подписана, обязательства в сети, поэтому ложная копия доказуема.
+**Checking a copy.** The network does not see the content. Whoever opened a copy MUST recompute the commitments from its
+numbers and check them against `cms` in the network: if they do not match, the copy is false. **All** commitments of the
+transaction are checked, by number and in order (for a lock — the change and the real lines, without the proof's empty
+slots); a copy missing an output or a line is false, as is a `lock`/`claim` copy about a different deal. The transaction
+is signed and the commitments are in the network, so a false copy is provable.
 
-## Ордер
-`{ v: 0, id, issuer, to, scope, reason, issued_at, expires_at, sig }`, подпись над `accord/warrant/v0\n` ‖ JCS(без `sig`):
-- `issuer` — кто выдал (суд); кому доверять выдавать ордера, решает каждый орган сам;
-- `to` — кому отдать доли (например, налоговая);
-- `scope` — `escrow` (все операции сделки), `txs` (до 100 операций), `person` (§Поиск по человеку) или `remove` —
-  удалить файлы и записи у хранилища (раздел 13 §Удаление по решению суда; `to` — хранилище), или `order` —
-  предписание адресату `to`: `{ action, object, for?, data? }` — действие над объектом в пользу участника `for`;
-  смысл действия задаёт сфера адресата (например, обращение взыскания в реестре прав, ADR 0083);
-- `reason` — основание.
+## Warrant
+`{ v: 0, id, issuer, to, scope, reason, issued_at, expires_at, sig }`, signed over `accord/warrant/v0\n` ‖ JCS(without
+`sig`):
+- `issuer` — who issued it (a court); each auditor decides for itself whom to trust to issue warrants;
+- `to` — whom to give the shares to (for example, a tax authority);
+- `scope` — `escrow` (all transactions of a deal), `txs` (up to 100 transactions), `person` (§Search by person) or
+  `remove` — remove files and records at a storage (section 13 §Removal by court decision; `to` is the storage), or
+  `order` — an order to the addressee `to`: `{ action, object, for?, data? }` — an action on an object in favor of
+  participant `for`; the meaning of the action is set by the addressee's sphere (for example, foreclosure in a title
+  registry, ADR 0083);
+- `reason` — the grounds.
 
-## Раскрытие
-`audit.disclose { warrant }` → `audit.shares { shares: [{ tx, share }], record }`. Орган ДОЛЖЕН:
-- проверить ордер (подпись, срок) и что выдал его тот, кому орган доверяет;
-- отдавать доли только тому, кого назвал ордер (`to` = отправитель конверта), запечатанными для него (spec 04);
-- записать раскрытие в свой журнал: `audit.disclosed { warrant, issuer, to, txs, at }`. Сколько раз и по чьим ордерам
-  открывали, видно всем подписчикам журнала органа.
+## Disclosure
+`audit.disclose { warrant }` → `audit.shares { shares: [{ tx, share }], record }`. The auditor MUST:
+- check the warrant (signature, term) and that it was issued by someone the auditor trusts;
+- give the shares only to the one named in the warrant (`to` = the envelope's sender), sealed for them (spec 04);
+- record the disclosure in its journal: `audit.disclosed { warrant, issuer, to, txs, at }`. How many times and on whose
+  warrants copies were opened is visible to all subscribers of the auditor's journal.
 
-## Поиск по человеку
-Найти операции одного человека, не открывая чужих копий.
-- **Ключ метки.** Орган `i` выдаёт человеку его ключ метки `h_i = HMAC(секрет органа, "accord/audit-tag/v0\n" ‖ did)`
-  сообщением `audit.tagkey` — только самому человеку (did — подпись конверта), запечатанным для него. Адрес органа —
-  `url` в генезисе (`audit.members`). Секрет органа — от его первого набора ключей: смена ключей метки не меняет.
-- **Метка операции.** Каждая операция, несущая копию для аудита, ДОЛЖНА нести `body.audit_tag = { r, t[] }`: `r` —
-  16 случайных байт; для каждого набора `S` из `k` органов (по возрастанию номеров в генезисе) ключ набора
-  `T_S = SHA-256("accord/audit-tag-set/v0\n" ‖ h_i, i ∈ S)` и `t_S = HMAC(T_S, r)`, первые 16 байт. Сеть проверяет
-  строение и хранит метку с копией.
-- **Что видит кто.** Метки одного человека случайны — посторонний и сеть их не свяжут. Один орган знает только свой
-  `h_i` — набора не собрать. Человек знает свои ключи — это ничего не раскрывает о других.
-- **Ордер на поиск** — `scope: { person: did }`. Орган отдаёт тому, кого назвал ордер, ключ метки этого человека,
-  запечатанным, и записывает в журнал поиск: ордер, кому, `search: true` — **без did искомого** (журнал виден всем).
-  Получив ключи `k` органов, тот собирает `T_S` и сверяет метки копий за период (`/audit/tags?from=&to=`). Результат —
-  id операций; ни одна копия не открыта. Открыть найденное — отдельный ордер `txs`.
-- **Ложная метка.** Сеть не может проверить, что метка верна. Открытая копия называет автора (`by`): органы сверяют
-  его метку — ложная метка доказуема, как ложная копия. Доказательство верности метки в операции — вместе с
-  постквантовыми доказательствами сети (open-questions).
+## Search by person
+Finding one person's transactions without opening other people's copies.
+- **Tag key.** Auditor `i` issues the person their tag key `h_i = HMAC(auditor's secret, "accord/audit-tag/v0\n" ‖ did)`
+  with the message `audit.tagkey` — only to that person (the did is that of the envelope signature), sealed for them.
+  The auditor's address is `url` in the genesis (`audit.members`). The auditor's secret comes from its first key set: a
+  key rotation does not change the tags.
+- **Audit tag.** Every transaction that carries an audit copy MUST carry `body.audit_tag = { r, t[] }`: `r` is
+  16 random bytes; for each set `S` of `k` auditors (in ascending order of their numbers in the genesis) the set key is
+  `T_S = SHA-256("accord/audit-tag-set/v0\n" ‖ h_i, i ∈ S)` and `t_S = HMAC(T_S, r)`, the first 16 bytes. The network
+  checks the structure and stores the tag with the copy.
+- **Who sees what.** One person's tags are random — an outsider and the network cannot link them. One auditor knows only
+  its own `h_i` — it cannot assemble a set. The person knows their own keys — that reveals nothing about others.
+- **A search warrant** is `scope: { person: did }`. The auditor gives the one named in the warrant this person's tag
+  key, sealed, and records the search in its journal: the warrant, to whom, `search: true` — **without the did of the
+  person searched for** (everyone can see the journal). Having received the keys of `k` auditors, that party assembles
+  `T_S` and checks the tags of the copies for the period (`/audit/tags?from=&to=`). The result is transaction ids; not a
+  single copy has been opened. Opening what was found takes a separate `txs` warrant.
+- **False tag.** The network cannot check that a tag is correct. An opened copy names the author (`by`): the auditors
+  check their tag — a false tag is provable, like a false copy. A proof of the tag's correctness in the transaction
+  comes together with the network's post-quantum proofs (open-questions).
 
-## Отчёт об оборотах
-Получатель выплат (обычно организация) отчитывается о своей выручке сам, без ордера и без раскрытия покупателей.
-`{ v: 0, chain, org, owner, currency, from, to, total, items: [{ escrow, line, value, rho }], at, sig }`, подпись `org` над
-`accord/turnover/v0\n` ‖ JCS(без `sig`). `owner` — владелец закрытого кошелька организации; `[from, to)` — период по
-времени сети.
-- Каждая строка — выплата из закрытой сделки: в сети у строки `line` эскроу `escrow` запомнена запись выплаты `pay`
-  (раздел 12 §Закрытое эскроу). Организация знает сумму и случайное этой записи — запись пришла ей.
-- Налоговая ДОЛЖНА проверить по доказательству листа `["pescrow", escrow]` под решением кворума валидаторов: строка
-  забрана по выплате (`mode = 0`) в этом периоде; `pay = H([value, asset, owner, rho], NOTE)`; строка не повторяется;
-  `total` — сумма строк.
-- В записи выплаты нет плательщика: покупатели в отчёте не появляются. Налоговая видит то же, что сеть видит о сделке
-  (план без сумм, одноразовые ключи ролей, факты), и сумму выплаты организации.
-- Полноту отчёт не доказывает: недоплату находит выборочная проверка по ордеру — копия блокировки называет получателя
-  каждой строки. За неполный отчёт отвечает организация по праву юрисдикции.
+## Turnover report
+A payee (usually an organization) reports its own revenue itself, without a warrant and without disclosing its buyers.
+`{ v: 0, chain, org, owner, currency, from, to, total, items: [{ escrow, line, value, rho }], at, sig }`, signed by
+`org` over `accord/turnover/v0\n` ‖ JCS(without `sig`). `owner` is the owner of the organization's shielded wallet;
+`[from, to)` is the period in network time.
+- Each item is a payout from a shielded deal: in the network, line `line` of escrow `escrow` has the payout note `pay`
+  recorded (section 12 §Shielded escrow). The organization knows the amount and randomness of this note — the note came
+  to it.
+- The tax authority MUST check, by a proof of the leaf `["pescrow", escrow]` under a decision by a quorum of validators:
+  the line was claimed as a payout (`mode = 0`) in this period; `pay = H([value, asset, owner, rho], NOTE)`; the line is
+  not repeated; `total` is the sum of the items.
+- The payout note does not contain the payer: buyers do not appear in the report. The tax authority sees what the
+  network sees about the deal (the plan without amounts, the one-time role keys, the facts) and the amount of the payout
+  to the organization.
+- The report does not prove completeness: underpayment is found by a spot check on a warrant — the copy of the lock
+  names the payee of each line. The organization is liable for an incomplete report under the law of the jurisdiction.
 
-## Чего раздел не даёт
-- **Поиска без ордера.** Найти операции человека можно только по ордеру на поиск и только с ключами `k` органов
-  (§Поиск по человеку). Отчёт о собственных оборотах — §Отчёт об оборотах.
-- **Своевременности.** Орган, к которому не пришёл ордер, ничего не открывает; порог защищает от одного органа, но не
-  от сговора `k` органов. Защита от сговора — журналы раскрытий и разные ведомства среди органов.
+## What this section does not provide
+- **Search without a warrant.** A person's transactions can be found only on a search warrant and only with the keys of
+  `k` auditors (§Search by person). For a report on one's own turnover see §Turnover report.
+- **Timeliness.** An auditor that has not received a warrant opens nothing; the threshold protects against one auditor,
+  but not against collusion of `k` auditors. The protection against collusion is the disclosure journals and having
+  different agencies among the auditors.

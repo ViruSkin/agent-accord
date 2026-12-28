@@ -1,265 +1,291 @@
-# 05. Исполнение и расчёт
+# 05. Fulfillment and settlement
 
-## Назначение
-Как фиксируется исполнение и как по нему выдаются деньги. Решение об оплате:
+## Purpose
+How fulfillment is recorded and how money is paid out on it. The payment decision:
 `accord-project/decisions/0004-payment-crypto-escrow.md`.
 
-## Факт исполнения (v0)
-`fact = { v: 0, agreement: <id соглашения>, party, role, event, data, at, sig }`.
-Подпись: `"accord/fact/v0\n"` ‖ JCS(без `sig`).
-- `role` ДОЛЖНА быть ролью `party` в соглашении.
-- Словарь `event` задаёт профиль сферы (`[a-z][a-z0-9_]*`). `data` — подробности,
-  например фактическая сумма.
-- Время для условий берётся **по часам леджера** — когда он получил факт, а не `at`
-  участника.
+## Fulfillment attestation (v0)
+`fact = { v: 0, agreement: <agreement id>, party, role, event, data, at, sig }`.
+Signature: `"accord/fact/v0\n"` ‖ JCS(without `sig`).
+- `role` MUST be a role of `party` in the agreement.
+- The vocabulary of `event` is set by the sphere profile (`[a-z][a-z0-9_]*`). `data` holds the details,
+  for example the actual amount.
+- The time for conditions is taken **by the ledger's clock** — when it received the fact, not the participant's
+  `at`.
 
-## План оплаты — эскроу (v0)
-Лежит в условиях соглашения: `terms.payment`. Его подписывают все стороны вместе с
-соглашением.
+## Payment plan — escrow (v0)
+It is in the agreement's terms: `terms.payment`. All parties sign it together with the
+agreement.
 
 ```
-{ mode: "escrow", ledger: <did леджера>, ledger_url?: <подсказка>, payer: <роль>, currency,
-  payouts: [ { to: <роль>, cap: <максимум>, amount_from?: { fact, by, field } | [ … ], release: <условие>,
-               cancel?: <условие>, from_deposits?: true } ],
-  refund_all: <условие>, forfeit_from?: { fact, by, field },
-  dispute_event?: <факт спора>, settlement_event?: <факт мирового исхода> }
+{ mode: "escrow", ledger: <ledger did>, ledger_url?: <hint>, payer: <role>, currency,
+  payouts: [ { to: <role>, cap: <maximum>, amount_from?: { fact, by, field } | [ … ], release: <condition>,
+               cancel?: <condition>, from_deposits?: true } ],
+  refund_all: <condition>, forfeit_from?: { fact, by, field },
+  dispute_event?: <dispute fact>, settlement_event?: <amicable settlement fact> }
 ```
 
-- Блокируется сумма всех `cap`, кроме выплат `from_deposits` — они идут из залогов сторон,
-  внесённых по ходу сделки (`shield.escrow.deposit`, у открытого эскроу — `escrow.deposit`, раздел 12).
-- `cancel` — выплата отменяется (не нужна), если условие выполнилось раньше `release`.
-- Сделка закрывается, когда каждая выплата выполнена или отменена. Залоги возвращаются
-  внёсшим, кроме ролей из поля `forfeit_from` (например, решения арбитра), остаток —
-  плательщику.
-- Выплата `to` происходит, когда выполнилось `release`. Сумма — `cap` или целое поле
-  `field` из факта `amount_from`, но не больше `cap`. Если `amount_from` — список, действует
-  первый источник, чей факт есть (например, сначала решение арбитра, раздел 06, потом
-  фактическая сумма продавца). Выплата **окончательна**.
-- Факт, который назван источником суммы (`amount_from`), ДОЛЖЕН нести каждое такое поле — целое ≥ 0 (в закрытом
-  эскроу — хеш суммы). Сеть ДОЛЖНА отклонить факт без поля: иначе «нет поля» читалось бы как «вся строка».
-- **Сумма, названная при встрече (ADR 0107).** Если факт несёт подтверждение встречи (`cosign`) и план берёт из него
-  суммы, в нём ДОЛЖНЫ быть `act` (хеш акта) и `about = sha256(JCS({ act, sums: { поле: значение } }))`, где `sums` — все
-  поля, из которых план берёт суммы (в закрытом эскроу — хеши). Сеть ДОЛЖНА пересчитать `about` и отклонить
-  несовпадение. Устройство, которое подтверждает встречу, ДОЛЖНО до подписи получить открытия этих хешей и сверить суммы.
-- Сумму роль называет **один раз**: второй факт того же события от той же роли, если план берёт из него сумму, сеть ДОЛЖНА
-  отклонить (ADR 0106). Иначе сумму можно было бы сменить в последний момент срока возражения (`after` считается от
-  первого факта). Ошибся — исправляет спор или решение арбитра.
-- Когда выполнены все выплаты, остаток возвращается плательщику.
-- Если `refund_all` выполнилось до первой выплаты, всё возвращается плательщику.
+- The sum of all `cap` is locked, except for `from_deposits` payouts — those come from the parties' deposits
+  made in the course of the deal (`shield.escrow.deposit`, or `escrow.deposit` for open escrow, section 12).
+- `cancel` — the payout is canceled (not needed) if the condition is met before `release`.
+- The deal closes when every payout has been made or canceled. Deposits are returned to those
+  who made them, except for the roles from the `forfeit_from` field (for example, of the arbiter's ruling); the
+  remainder goes to the payer.
+- The payout `to` happens when `release` is met. The amount is `cap` or the integer field
+  `field` from the `amount_from` fact, but no more than `cap`. If `amount_from` is a list, the
+  first source whose fact exists applies (for example, first the arbiter's ruling, section 06, then
+  the seller's actual amount). A payout is **final**.
+- A fact named as an amount source (`amount_from`) MUST carry every such field — an integer ≥ 0 (in shielded
+  escrow, the hash of the amount). The network MUST reject a fact without the field: otherwise "no field" would read as
+  "the whole line".
+- **An amount stated at a meeting (ADR 0107).** If a fact carries a meeting proof (`cosign`) and the plan takes amounts
+  from it, it MUST contain `act` (the hash of the act) and `about = sha256(JCS({ act, sums: { field: value } }))`, where
+  `sums` is all the fields from which the plan takes amounts (hashes in shielded escrow). The network MUST recompute
+  `about` and reject a mismatch. The device that confirms the meeting MUST obtain the openings of these hashes and check
+  the amounts before signing.
+- A role states an amount **once**: a second fact with the same event from the same role, if the plan takes an amount
+  from it, MUST be rejected by the network (ADR 0106). Otherwise the amount could be changed at the last moment of the
+  objection period (`after` is counted from the first fact). A mistake is corrected by a dispute or an arbiter's ruling.
+- When all payouts have been made, the remainder is returned to the payer.
+- If `refund_all` is met before the first payout, everything is returned to the payer.
 
-### Язык условий
-| Условие | Истинно, когда |
+### Condition language
+| Condition | True when |
 |---|---|
-| `{ fact, by }` | есть факт `fact` от роли `by` |
-| `{ all: [...] }`, `{ any: [...] }`, `{ not: … }` | и / или / не |
-| `{ after: { fact, by, ms } }` | с получения факта прошло `ms` |
-| `{ deadline: { ms } }` | с блокировки средств прошло `ms` |
-| `{ time: { at } }` | по часам сети наступил момент `at` (мс от эпохи) — общий для многих сделок срок (ADR 0088) |
-| `{ group: { id, outcome } }` | итог группы с порогом (раздел 12 §Группы): `reached` — группа решена, порог набран и сделка допущена в неё; `failed` — группа решена, а порог не набран или сделка не допущена. До решения ни то ни другое. План МОЖЕТ ссылаться не больше чем на одну группу (ADR 0088) |
-| `{ deposited: { by, min, commit? } }` | роль внесла в сделку залоги на сумму не меньше `min`; с `commit` (хеш скрытого условия: наименьшая сумма, валюта, соль — раздел 12 §Закрытое эскроу) засчитываются только залоги, доказательство которых отвечает этому хешу: валюта и сумма проверяются сетью, но ей не видны (ADR 0087) |
-| `{ agree: { fact, by: [роли] } }` | все роли подписали факт с **одинаковыми** данными (последние подписи) — мировой исход |
-| `{ cosigned: { fact, by, with, near? } }` | факт роли `by` несёт **подтверждение встречи** роли `with` (`data.cosign`): подпись ключом роли `with` в этой сделке: `"accord/meeting/v0\n"` ‖ JCS(`{ role, escrow, nonce, at, about?, challenge?, peer? }`). Токен без `challenge` — не старше 5 минут; токен ближнего канала (с `challenge` и `peer`) — без срока, но `at` не раньше блокировки сделки (минус минута на часы) и не позже времени сети плюс минута: встреча без связи уходит в сеть позже (ADR 0090). Сеть ДОЛЖНА проверить подпись при приёме факта и отклонить факт с неверной подписью; если в токене есть `peer`, он ДОЛЖЕН быть ключом роли `by` (ADR 0012). `near: true` — годится только токен, полученный по ближнему каналу (с `challenge`, §Встреча по ближнему каналу, ADR 0026) |
+| `{ fact, by }` | there is a fact `fact` from role `by` |
+| `{ all: [...] }`, `{ any: [...] }`, `{ not: … }` | and / or / not |
+| `{ after: { fact, by, ms } }` | `ms` has passed since the fact was received |
+| `{ deadline: { ms } }` | `ms` has passed since the funds were locked |
+| `{ time: { at } }` | the moment `at` (ms since the epoch) has come by the network's clock — a deadline shared by many deals (ADR 0088) |
+| `{ group: { id, outcome } }` | the outcome of a threshold group (section 12 §Groups): `reached` — the group is decided, the threshold is met and the deal is admitted to it; `failed` — the group is decided, and either the threshold is not met or the deal is not admitted. Before the decision, neither. A plan MAY refer to no more than one group (ADR 0088) |
+| `{ deposited: { by, min, commit? } }` | the role has made deposits into the deal for an amount of at least `min`; with `commit` (the hash of a hidden condition: minimum amount, currency, salt — section 12 §Shielded escrow) only deposits whose proof answers this hash count: the currency and amount are checked by the network but not visible to it (ADR 0087) |
+| `{ agree: { fact, by: [roles] } }` | all the roles have signed a fact with **identical** data (latest signatures) — an amicable settlement |
+| `{ cosigned: { fact, by, with, near? } }` | the fact of role `by` carries a **meeting proof** of role `with` (`data.cosign`): a signature with the key of role `with` in this deal: `"accord/meeting/v0\n"` ‖ JCS(`{ role, escrow, nonce, at, about?, challenge?, peer? }`). A token without `challenge` must be no older than 5 minutes; a near channel token (with `challenge` and `peer`) has no time limit, but its `at` must be no earlier than the deal's lock (minus a minute for clocks) and no later than network time plus a minute: a meeting without connectivity reaches the network later (ADR 0090). The network MUST verify the signature when accepting the fact and reject a fact with an invalid signature; if the token has `peer`, it MUST be the key of role `by` (ADR 0012). `near: true` — only a token obtained over the near channel qualifies (with `challenge`, §Meeting over the near channel, ADR 0026) |
 
-Расчёт детерминирован: одни и те же факты и время дают один результат у любой стороны.
+The calculation is deterministic: the same facts and time give the same result for any party.
 
-## Сеть
-Эскроу, залоги и выплаты исполняет сеть Accord — раздел 12 (§Открытое эскроу, §Закрытое эскроу). Условия считаются по
-времени сети; срок из договора срабатывает ровно к времени блока, без опроса. `currency` — код ISO 4217: в сети это
-валюта эмитента один к одному к национальной (`¤RUB`, ADR 0009).
+## Network
+Escrow, deposits and payouts are executed by the Accord Network — section 12 (§Open escrow, §Shielded escrow).
+Conditions are evaluated by network time; a contractual deadline fires exactly by the block time, without polling.
+`currency` is an ISO 4217 code: in the network it is an issuer's currency, one to one with the national one (`¤RUB`, ADR
+0009).
 
-- **Открытое эскроу** — суммы и стороны видны сети; для сделок, где приватность не нужна.
-- **Закрытое эскроу** — сеть видит условия плана, одноразовые ключи ролей и хеши строк, но не суммы и не людей;
-  «забирает тот, кому положено»: получатель сам забирает строку доказательством (раздел 12). План — до 8 выплат.
-- Стороны узнают о каждом изменении по подписке на узел сети (раздел 12 §Узел и участники): запросов состояния нет.
-- Сеть не видит соглашения: план и ключи ролей открытой в сети сделки каждая сторона ДОЛЖНА сверить с
-  `terms.payment` своего соглашения; сделку с другим планом или ключами сторона не признаёт и не исполняет. Условия
-  соглашений, заключённых без связи с сетью, сторона ДОЛЖНА записать до того, как примет снимок открытых сделок.
-- Факты принимаются, пока сделка не закрыта; подтверждение встречи (`cosigned`) сеть проверяет при приёме факта и в
-  открытом, и в закрытом эскроу.
-- Прежний симулятор `accord-ledger` (сообщения `ledger.*`) остаётся только для старого мира симуляции.
+- **Open escrow** — amounts and parties are visible to the network; for deals where privacy is not needed.
+- **Shielded escrow** — the network sees the plan's conditions, the one-time role keys and the hashes of the lines, but
+  neither amounts nor people; "whoever is entitled collects": the payee collects the line itself with a proof (section
+  12). A plan has up to 8 payouts.
+- The parties learn of every change through a subscription to a network node (section 12 §Node and participants): there
+  are no state queries.
+- The network does not see agreements: each party MUST check the plan and role keys of a deal opened in the network
+  against `terms.payment` of its agreement; a party does not recognize or perform a deal with a different plan or keys.
+  A party MUST write down the terms of agreements concluded without a connection to the network before it accepts a
+  snapshot of open deals.
+- Facts are accepted until the deal is closed; the network checks the meeting proof (`cosigned`) when accepting the
+  fact, in both open and shielded escrow.
+- The former simulator `accord-ledger` (`ledger.*` messages) remains only for the old simulation world.
 
-## Режимы расчёта (определяются профилем сферы)
-- Эскроу в леджере Accord — **первый реализованный режим**.
-- Банковская оплата отдельным режимом не стала: сторона платит со своего счёта у банка-эмитента, банк выпускает
-  недостающее в момент блокировки (раздел 12 §Счёт у эмитента, ADR 0102).
-- Без денег (обмен, бесплатный доступ).
+## Settlement modes (defined by the sphere profile)
+- Escrow in the Accord ledger — the **first mode implemented**.
+- Bank payment did not become a separate mode: a party pays from its account at the issuing bank, and the bank issues
+  what is missing at the moment of locking (section 12 §Issuer account, ADR 0102).
+- Without money (barter, free access).
 
-Спор решает арбитр (раздел 06): его решение — факт `ruling`, по нему сеть выплачивает сразу.
+A dispute is decided by the arbiter (section 06): its ruling is a `ruling` fact, and the network pays out on it
+immediately.
 
-## Этапы (v0, ADR 0036)
-Работа частями — **этапы**. Профиль сферы с этапами СЛЕДУЕТ строить план по этому правилу; ядро для этого ничего
-нового не вводит — только выплаты и язык условий.
-- Каждый этап — своя выплата исполнителю. Оплата всех этапов блокируется сразу при заключении.
-- Этап сдаётся фактом исполнителя (`done_k`, `data.about` — хеш акта этапа) и оплачивается, когда:
-  - заказчик принял его фактом `accepted_k` с тем же `about`, или
-  - после сдачи прошёл срок проверки (`after`), и спора нет.
-- Несданный этап **отменяется** (`cancel`), если работу остановили (факт `stop` любой стороны) или просрочен
-  этот либо любой прежний несданный этап (`deadline` от блокировки). Сданный этап остановкой не отменяется.
-  Деньги отменённых этапов возвращаются плательщику при закрытии.
-- Спор (`dispute_event`) замораживает всё невыплаченное: ни молчание, ни остановка, ни срок больше не действуют.
-  Решение арбитра одно на сделку (раздел 06) и ДОЛЖНО назначать сумму каждому невыплаченному этапу (поле
-  `stage_k`, нет поля — 0). Выплаченные этапы окончательны.
-- В закрытом эскроу плательщик блокирует свои выплаты одной операцией — до 4 строк, поэтому этапов до 4 (v0).
-- Пример — профиль `works/v0` (`domains/works`).
+## Stages (v0, ADR 0036)
+Work in parts is **stages**. A sphere profile with stages SHOULD build its plan by this rule; the core introduces
+nothing new for it — only payouts and the condition language.
+- Each stage is its own payout to the contractor. Payment for all stages is locked at once on conclusion.
+- A stage is handed over by the contractor's fact (`done_k`, `data.about` is the hash of the stage act) and is paid
+  when:
+  - the client has accepted it with an `accepted_k` fact with the same `about`, or
+  - the inspection period has passed since the handover (`after`) and there is no dispute.
+- A stage not handed over is **canceled** (`cancel`) if the work was stopped (a `stop` fact from either party) or if
+  this stage or any earlier stage not handed over is overdue (`deadline` from the lock). A stage that has been handed
+  over is not canceled by a stop. The money of canceled stages is returned to the payer on closing.
+- A dispute (`dispute_event`) freezes everything unpaid: neither silence, nor a stop, nor a deadline has effect any
+  longer. There is one arbiter's ruling per deal (section 06), and it MUST assign an amount to each unpaid stage (field
+  `stage_k`, no field means 0). Paid stages are final.
+- In shielded escrow the payer locks its payouts in one transaction — up to 4 lines, so there are up to 4 stages (v0).
+- An example is the `works/v0` profile (`domains/works`).
 
-## Регулярные платежи (v0, ADR 0037)
-Плата по графику (за месяц жилья, за период услуги) — **регулярные платежи**. Профилю СЛЕДУЕТ строить их так:
-- Основное соглашение — на весь срок: залог плательщика и то, что платится сразу. Каждый следующий платёж — **отдельное
-  соглашение** со ссылкой на основное и номер периода (`terms`), по котировке получателя на этот период; деньги —
-  получателю сразу при блокировке. Подписанное соглашение — квитанция за период.
-- Платит плательщик (его агент), а не получатель: получатель НЕ ДОЛЖЕН сам списывать. Агент платит **разовым
-  триггером** ровно в день оплаты из соглашения (не опросом) и только сумму из соглашения — это и есть согласие
-  человека; изменить сумму можно только новым соглашением. Не заплатил — агент говорит человеку.
-- Получатель ДОЛЖЕН отказать в платеже за период вне срока, за уже оплаченный и после окончания соглашения.
-- Неуплата не даёт получателю права списать сам: долг считается в акте окончания (подписан обеими сторонами) и
-  берётся из залога, иначе — решением арбитра.
-- Если платит ИИ по мандату AP2, частоту проверяет шлюз (раздел 14).
-- Пример — профиль `lease/v0` (`domains/lease`).
+## Recurring payments (v0, ADR 0037)
+Payment on a schedule (for a month of housing, for a service period) is **recurring payments**. A profile SHOULD build
+them like this:
+- The main agreement is for the whole term: the payer's deposit and what is paid immediately. Each subsequent payment is
+  a **separate agreement** with a reference to the main one and the period number (`terms`), on the payee's quote for
+  that period; the money goes to the payee immediately on locking. The signed agreement is the receipt for the period.
+- The payer (its agent) pays, not the payee: the payee MUST NOT debit by itself. The agent pays by a **one-shot
+  trigger** exactly on the payment day from the agreement (not by polling), and only the amount from the agreement —
+  that is precisely the person's consent; the amount can be changed only by a new agreement. If it did not pay, the
+  agent tells the person.
+- The payee MUST refuse a payment for a period outside the term, for one already paid, and after the agreement has
+  ended.
+- Non-payment does not give the payee the right to debit by itself: the debt is calculated in the termination act
+  (signed by both parties) and taken from the deposit, otherwise by an arbiter's ruling.
+- If an AI pays under an AP2 mandate, the gateway checks the frequency (section 14).
+- An example is the `lease/v0` profile (`domains/lease`).
 
-## Задаток и предварительный договор (v0, ADR 0079)
-Условия согласуют сейчас, а платят позже — **предварительный договор**: то же соглашение сферы со всеми условиями, но
-сразу блокируется только **задаток**, остаток плательщик вносит к сроку. Профиль строит свой обычный план и превращает
-его общим правилом (в ядре — `withEarnest`); стороны и сеть сверяют получившийся план как обычно.
+## Earnest money and preliminary agreement (v0, ADR 0079)
+The terms are agreed now and payment is made later — a **preliminary agreement**: the same sphere agreement with all its
+terms, but only the **earnest money** is locked right away, and the payer pays in the balance by a deadline. The profile
+builds its usual plan and transforms it by a common rule (`withEarnest` in the core); the parties and the network check
+the resulting plan as usual.
 
-Параметры: `to` — роль, которой задаток; `due_ms` — срок остатка, `counter_ms` — срок встречного задатка (оба от
-блокировки задатка, `counter_ms` < `due_ms`); `rest` — остаток; `counter` — встречный задаток; условия профиля
-`success` (исполнено для `to`, без решения арбитра), `void` (ни по чьей вине), `fault` (вина `to`).
+Parameters: `to` — the role that gets the earnest money; `due_ms` — the deadline for the balance, `counter_ms` — the
+deadline for the counter-earnest (both from the lock of the earnest money, `counter_ms` < `due_ms`); `rest` — the
+balance; `counter` — the counter-earnest; the profile's conditions `success` (fulfilled for `to`, without an arbiter's
+ruling), `void` (through no one's fault), `fault` (the fault of `to`).
 
-Правило (X — плательщик, R — `to`):
-- выплаты основного плана, которые X блокировал бы сразу, получают `from_deposit: X`; все `deadline` основного плана
-  (и `success`, `void`, `fault`) сдвигаются на `due_ms`;
-- «оплачено» — `{ deposited: { by: X, min: rest } }`; «встречный внесён» — `{ deposited: { by: R, min: counter } }`;
-- **отказ R** = встречный внесён ∧ (`withdraw` от R до оплаты ∨ `fault`);
-- **отказ X** = встречный внесён ∧ не оплачено ∧ не было отказа R ∧ (`withdraw` от X ∨ срок `due_ms`);
-- **не состоялось** = (срок `counter_ms` ∧ встречный не внесён) ∨ `{ agree: { fact: "release", by: [X, R] } }` ∨ `void`;
-- `refund_all` основного плана действует только после оплаты остатка: `(refund_all ∧ оплачено) ∨ не состоялось` —
-  иначе плательщик вернул бы задаток, не отказываясь (например, остановкой работы);
-- к `cancel` каждой выплаты основного плана добавляется «отказ X ∨ отказ R ∨ не состоялось» (у выплат
-  `from_deposits` — только без спора);
-- выплата **задатка** R (блокируется при открытии): `release` — отказ X ∨ `success` ∨ решение арбитра (поле
-  `earnest`); `cancel` — отказ R ∨ не состоялось;
-- выплата **встречного задатка** X из залога R: `release` — отказ R ∨ решение арбитра (поле `counter`); `cancel` —
-  отказ X ∨ `success` ∨ не состоялось.
+The rule (X is the payer, R is `to`):
+- payouts of the main plan that X would lock right away get `from_deposit: X`; every `deadline` of the main plan
+  (and of `success`, `void`, `fault`) is shifted by `due_ms`;
+- "paid" — `{ deposited: { by: X, min: rest } }`; "counter-earnest made" — `{ deposited: { by: R, min: counter } }`;
+- **R's withdrawal** = counter-earnest made ∧ (`withdraw` from R before payment ∨ `fault`);
+- **X's withdrawal** = counter-earnest made ∧ not paid ∧ there was no withdrawal by R ∧ (`withdraw` from X ∨ the
+  `due_ms` deadline);
+- **fell through** = (the `counter_ms` deadline ∧ counter-earnest not made) ∨
+  `{ agree: { fact: "release", by: [X, R] } }` ∨ `void`;
+- `refund_all` of the main plan applies only after the balance is paid: `(refund_all ∧ paid) ∨ fell through` —
+  otherwise the payer could get the earnest money back without withdrawing (for example, by stopping the work);
+- "X's withdrawal ∨ R's withdrawal ∨ fell through" is added to the `cancel` of each payout of the main plan (for
+  `from_deposits` payouts, only without a dispute);
+- the payout of the **earnest money** to R (locked on opening): `release` — X's withdrawal ∨ `success` ∨ an arbiter's
+  ruling (field `earnest`); `cancel` — R's withdrawal ∨ fell through;
+- the payout of the **counter-earnest** to X from R's deposit: `release` — R's withdrawal ∨ an arbiter's ruling (field
+  `counter`); `cancel` — X's withdrawal ∨ `success` ∨ fell through.
 
-Итог: X отказался или не заплатил — задаток R, встречный возвращается; R отказался — задаток назад и встречный X
-(вдвое); не состоялось — оба назад; исполнено — задаток R в счёт цены, встречный назад. Выплата основного плана для R
-ДОЛЖНА быть меньше на задаток: задаток — часть цены. Сети открываются нижние границы остатка и встречного задатка.
-Пример — профиль `property/v0` (`domains/property`).
+The outcome: X withdrew or did not pay — the earnest money goes to R, the counter-earnest is returned; R withdrew — the
+earnest money goes back and the counter-earnest goes to X (double); fell through — both go back; fulfilled — the earnest
+money goes to R toward the price, the counter-earnest goes back. The main plan's payout to R MUST be smaller by the
+earnest money: the earnest money is part of the price. The lower bounds of the balance and the counter-earnest are
+revealed to the network. An example is the `property/v0` profile (`domains/property`).
 
-## Открытые вопросы
-- Изменение условий по ходу сделки (новые этапы, другая цена) — сейчас только новым соглашением.
+## Open questions
+- Changing the terms in the course of a deal (new stages, a different price) — currently only by a new agreement.
 
-## Выплаты из залога роли (v0)
-- Выплата МОЖЕТ иметь `from_deposit: <роль>`: она идёт из залога этой роли, а не из блокировки
-  плательщика, и не входит в сумму блокировки.
-- Выплата не больше того, что эта роль внесла, за вычетом уже взятого из её залога.
-- При закрытии залог роли возвращается за вычетом таких выплат. Залог роли, которая обеспечивает свою выплату
-  `from_deposit` (покрытие страховщика), не идёт на выплаты `from_deposits` и не удерживается по `forfeit_from`.
-- Выплаты `from_deposits` (плата арбитру) берутся только из залогов: сначала ролей из `forfeit_from`, затем прочих по
-  порядку внесения, и не больше свободного остатка залогов; блокировку плательщика они не трогают.
-- В справку о закрытии (раздел 07) такие выплаты не входят: это не исход сделки.
-- Так устроено страхование: взнос страховщику — из залога застрахованного, возмещение —
-  из депозита страховщика (раздел 06).
+## Payouts from a role's deposit (v0)
+- A payout MAY have `from_deposit: <role>`: it comes from that role's deposit rather than from the payer's
+  lock, and is not included in the locked amount.
+- The payout is no more than what that role has deposited, less what has already been taken from its deposit.
+- On closing, the role's deposit is returned less such payouts. The deposit of a role that secures its own
+  `from_deposit` payout (the insurer's coverage) is not used for `from_deposits` payouts and is not withheld under
+  `forfeit_from`.
+- `from_deposits` payouts (the arbiter's fee) are taken only from deposits: first those of the roles from
+  `forfeit_from`, then the others in the order they were made, and no more than the free remainder of the deposits; they
+  do not touch the payer's lock.
+- Such payouts are not included in the closure certificate (section 07): they are not an outcome of the deal.
+- This is how insurance works: the insurer's premium comes from the insured's deposit, the indemnity
+  from the insurer's deposit (section 06).
 
-## Встреча по ближнему каналу (v1, ADR 0026)
-Подтверждение встречи передаётся между устройствами сторон рядом — по Bluetooth LE или NFC, а не картинкой.
-Картинку можно сфотографировать, переслать или выманить («пришлите код, оставлю у двери»), а токен,
-подписанный заранее, жил несколько минут у кого угодно. Здесь токен подписывается в ответ на свежий вызов
-другой стороны и годится только ей.
+## Meeting over the near channel (v1, ADR 0026)
+The meeting proof is passed between the parties' devices when they are next to each other — over Bluetooth LE or NFC,
+not as an image. An image can be photographed, forwarded or coaxed out of someone ("send me the code, I'll leave it at
+the door"), and a token signed in advance lived for several minutes in anyone's hands. Here the token is signed in
+response to a fresh challenge from the other party and is good only for that party.
 
-- **Метка.** Устройство человека МОЖЕТ рекламировать по BLE случайную метку, новую в каждом сеансе. По ней
-  НЕ ДОЛЖНО быть видно ни человека, ни сделку.
-- **Вызов** — кадр `{ t: "hello", v: 1, challenge, hint, box }` от стороны, чей факт понесёт подтверждение
-  (тот, кто отдаёт или принимает: курьер у двери, прилавок, ресепшен, продавец на встрече):
-  - `challenge` — 16 случайных байтов;
-  - `hint` = первые 16 байтов SHA-256(`"accord/meet-hint/v1\n"` ‖ escrow ‖ `"\n"` ‖ challenge) — по ней
-    устройство находит свою сделку;
-  - `box` — AES-256-GCM ключом K = SHA-256(`"accord/meet-key/v1\n"` ‖ escrow ‖ `"\n"` ‖ challenge), AAD
-    `"accord/meet/v1"`, внутри `{ role, with, at, about, sig }`. `sig` — подпись ключом роли `role` в этой
-    сделке над `"accord/meet-hello/v1\n"` ‖ JCS({ escrow, role, with, challenge, at, about? }).
-  Посторонний, не знающий id сделки, не узнаёт ни сделку, ни роли.
-- **Устройство человека** ДОЛЖНО:
-  - найти сделку по подсказке;
-  - проверить, что вызов обращён к его роли, подписан ключом названной роли из этой сделки и не старше
-    минуты;
-  - измерить круг (см. ниже);
-  - показать человеку, кто и по какой сделке рядом и какой акт подтверждается, и подписать токен **только
-    после его согласия**;
-  - если в вызове есть `about` (хеш акта), подтверждать только тот `about`, который человек уже посмотрел и
-    согласовал; вызов с другим `about` — отказ без вопроса.
-  Токен — подтверждение встречи (05) с полями `challenge` (из вызова) и `peer` (ключ роли вызывающего).
-  Ответ — кадр `{ t: "token", box }` тем же ключом K. Отказ — `{ t: "refuse", reason }`.
-- **Круг «пинг–понг».** Обе стороны меряют круг: `{ t: "ping", n }` → `{ t: "pong", mac }`, где
-  `mac` = первые 16 байтов SHA-256(`"accord/meet-pong/v1\n"` ‖ K ‖ n). Это 4 круга, наибольший — не больше
-  30 мс. Иначе сторона далеко, похоже на пересылку через сеть, и встреча НЕ ДОЛЖНА подтверждаться.
-  Программный замер — оценка; точнее — замер на уровне радио (дальномер UWB, если он есть у устройства).
-- **Проверяющий** ДОЛЖЕН проверить токен: подпись ключом роли `with`, свой `challenge` и свой ключ в
-  `peer`. Закрыть сеанс — кадр `{ t: "done" }`.
-- **Без связи** (ADR 0090). Вызов, круг и токен — только между устройствами: сеть для них не нужна. Устройство
-  без связи хранит токен и отправляет факт, как только связь появится; сеть примет токен ближнего канала любого
-  возраста, если он подписан после блокировки сделки. Сроки плана сеть считает по времени прихода факта: факт,
-  пришедший после срока (например, опоздания), срок уже не отменит — устройство СЛЕДУЕТ строить так, чтобы оно
-  отправляло факт при первой связи.
-- **ИИ этого не видит.** Согласие человека — на его устройстве или на личной странице шлюза, а не в ответах
-  ИИ.
-- Транспорт: кадр — JSON в UTF-8. BLE GATT, NFC ISO-DEP и т. п. — дело устройства, протокол задаёт только
-  кадры.
+- **Label.** A person's device MAY advertise a random label over BLE, new in every session. It
+  MUST NOT reveal either the person or the deal.
+- **Challenge** — a frame `{ t: "hello", v: 1, challenge, hint, box }` from the party whose fact will carry the proof
+  (the one handing over or receiving: a courier at the door, a counter, a reception desk, a seller at a meeting):
+  - `challenge` — 16 random bytes;
+  - `hint` = the first 16 bytes of SHA-256(`"accord/meet-hint/v1\n"` ‖ escrow ‖ `"\n"` ‖ challenge) — the device uses it
+    to find its deal;
+  - `box` — AES-256-GCM with the key K = SHA-256(`"accord/meet-key/v1\n"` ‖ escrow ‖ `"\n"` ‖ challenge), AAD
+    `"accord/meet/v1"`, containing `{ role, with, at, about, sig }`. `sig` is a signature with the key of role `role` in
+    this deal over `"accord/meet-hello/v1\n"` ‖ JCS({ escrow, role, with, challenge, at, about? }).
+  An outsider who does not know the deal id learns neither the deal nor the roles.
+- **The person's device** MUST:
+  - find the deal by the hint;
+  - check that the challenge is addressed to its role, is signed with the key of the named role from this deal and is no
+    older than a minute;
+  - measure the round trip (see below);
+  - show the person who is nearby, for which deal, and which act is being confirmed, and sign the token **only
+    after the person's consent**;
+  - if the challenge has `about` (the hash of the act), confirm only the `about` that the person has already viewed and
+    agreed to; a challenge with a different `about` is refused without asking.
+  The token is a meeting proof (05) with the fields `challenge` (from the challenge) and `peer` (the role key of the
+  challenger). The answer is a frame `{ t: "token", box }` with the same key K. A refusal is `{ t: "refuse", reason }`.
+- **The ping-pong round trip.** Both parties measure the round trip: `{ t: "ping", n }` → `{ t: "pong", mac }`, where
+  `mac` = the first 16 bytes of SHA-256(`"accord/meet-pong/v1\n"` ‖ K ‖ n). There are 4 round trips, and the longest
+  must be no more than 30 ms. Otherwise the party is far away, it looks like relaying over a network, and the meeting
+  MUST NOT be confirmed. Software measurement is an estimate; measurement at the radio level is more accurate (a UWB
+  ranging chip, if the device has one).
+- **The verifying party** MUST verify the token: the signature with the key of role `with`, its own `challenge` and its
+  own key in `peer`. The session is closed with a frame `{ t: "done" }`.
+- **Without connectivity** (ADR 0090). The challenge, the round trip and the token are only between the devices: they do
+  not need the network. A device without connectivity keeps the token and sends the fact as soon as connectivity
+  appears; the network accepts a near channel token of any age if it was signed after the deal was locked. The network
+  evaluates the plan's deadlines by the time the fact arrives: a fact that arrives after a deadline (for example, for
+  lateness) no longer cancels that deadline — the device SHOULD be built so that it sends the fact at the first
+  connection.
+- **The AI does not see this.** The person's consent is given on their device or on the gateway's personal page, not in
+  the AI's replies.
+- Transport: a frame is JSON in UTF-8. BLE GATT, NFC ISO-DEP and so on are up to the device; the protocol defines only
+  the frames.
 
-## Сведение заявок (v0, ADR 0092)
-Профиль `call-auction/v0` — общий для всех сфер, где много покупателей и продавцов одного актива встречаются в
-одной цене. Период `market` (строка площадки, своя на каждый период) закрывается в объявленный момент.
-- **Заявка** `{ side: "buy" | "sell", qty, limit }`: количество — целое > 0, предельная цена за единицу — целое ≥ 1.
-  До закрытия участник отдаёт площадке только отпечаток `commit = hashId({ market, side, qty, limit, salt })`; заявку
-  и соль раскрывает после закрытия, разовым триггером. Нераскрытая или не сошедшаяся с отпечатком заявка не
-  участвует.
-- **Цена периода** — одна для всех: из предельных цен заявок та, при которой объём `min(спрос, предложение)`
-  наибольший (спрос — покупки с пределом ≥ цены, предложение — продажи с пределом ≤ цены); из равных — с наименьшим
-  перекосом `|спрос − предложение|`; из равных и тут — при перевесе спроса наибольшая, иначе наименьшая.
-- **Распределение.** Очередь покупок — по пределу от высшего, продаж — от низшего; равные пределы — по отпечатку.
-  Каждая очередь исполняется до объёма периода, последняя заявка — частично. Исполнения `{ buy, sell, qty }` —
-  попарно по обеим очередям.
-- **Итог** `{ v, market, organizer, asset, currency, closed_at, orders: [{ deal, commit, order, salt }], price, fills,
-  sig }`, подпись над `accord/call-auction-result/v0\n` ‖ JCS. Участник ДОЛЖЕН проверить подпись, пересчитать цену и
-  исполнения по раскрытым заявкам (`verifyCallResult`) и найти свою заявку такой, какой он её раскрыл.
-- Площадка НЕ ДОЛЖНА принимать отпечатки после закрытия и раскрытия до него. Опередить заявку площадка не может:
-  до закрытия она видит только отпечатки.
+## Call auction (v0, ADR 0092)
+The `call-auction/v0` profile is common to all spheres where many buyers and sellers of one asset meet at
+one price. A period `market` (a string of the venue, distinct for each period) closes at an announced moment.
+- **An order** is `{ side: "buy" | "sell", qty, limit }`: the quantity is an integer > 0, the limit price per unit is an
+  integer ≥ 1. Before the close a participant gives the venue only the digest
+  `commit = hashId({ market, side, qty, limit, salt })`; it reveals the order and salt after the close, by a one-shot
+  trigger. An order that is not revealed or does not match its digest does not take part.
+- **The period price** is one for all: among the orders' limit prices, the one at which the volume `min(demand, supply)`
+  is largest (demand is purchases with a limit ≥ the price, supply is sales with a limit ≤ the price); among equals, the
+  one with the smallest imbalance `|demand − supply|`; if still equal, the highest when demand exceeds supply, otherwise
+  the lowest.
+- **Allocation.** The buy queue goes by limit from the highest, the sell queue from the lowest; equal limits go by
+  digest. Each queue is filled up to the period volume, the last order partially. Fills `{ buy, sell, qty }` are
+  made pairwise along both queues.
+- **The result** is `{ v, market, organizer, asset, currency, closed_at, orders: [{ deal, commit, order, salt }], price,
+  fills, sig }`, signed over `accord/call-auction-result/v0\n` ‖ JCS. A participant MUST verify the signature, recompute
+  the price and fills from the revealed orders (`verifyCallResult`) and find its own order exactly as it revealed it.
+- The venue MUST NOT accept digests after the close or reveals before it. The venue cannot front-run an order:
+  before the close it sees only digests.
 
-## Торги (v0, ADR 0084)
-Профиль `auction/v0` — общий для всех сфер. Лот организатора: `{ lot, currency, min_price, deposit, closes_at,
-reveal_ms, pay_ms, about?, reverse?, max_price?, reserve? }` (котировка `{ auction: lot }` → `{ lot, arbiters, deal_key, pay_to }`).
-`about` — что разыгрывается (описание организатора). Обратные торги (`reverse: true`): ставка — цена, за которую
-участник сделает работу; допустимы `min_price ≤ amount ≤ max_price`, выигрывает наименьшая (равные — меньший
-`commit`); `reverse` и `max_price` входят в подписанный итог, участник проверяет победителя по тому же правилу.
-Организатором и участником МОЖЕТ быть и агент человека, и узел.
-- Спор по итогу: участник, чей итог не сошёлся (подпись, раскрытия, правило, своя ставка, отметка won/lost не по
-  итогу), подаёт `disputed` и вносит плату арбитру (выплата 1); организатор ДОЛЖЕН внести такую же гарантию. Арбитр
-  видит факты сделки в сети (отметку с подписанным итогом и `reveal` участника) и проверяет их тем же правилом
-  (`auctionFindings`). Нарушение организатора — `deposit: 0`, `forfeit: [organizer]`: задаток назад, арбитру платит
-  организатор.
-- Сделка участника: роли `bidder`, `organizer`, `arbiter`; `terms: { lot, commit, reveal_ms }`, `commit = hashId({ lot,
-  amount, salt })`; `reveal_ms` — от блокировки до закрытия плюс окно раскрытия. Организатор ДОЛЖЕН отказать после
-  закрытия, при расхождении срока раскрытия с закрытием больше допуска и при повторе отпечатка.
-- План (`bidPlan`): задаток `deposit` организатору — `(срок раскрытия ∧ нет reveal)` ∨ `(won ∧ срок выкупа ∧ нет
-  settled ∧ нет bought)` ∨ `(won ∧ credited ∧ нет settled)` ∨ решение; назад — `lost` ∨ `settled` ∨ `(срок выкупа ∧ нет won ∧ reveal)`; всё — без спора. Плата арбитру
-  из залогов.
-- Участник ДОЛЖЕН раскрывать (факт `reveal { amount, salt }`) только после закрытия, разовым триггером.
-- Итог — разовым триггером после всех сроков раскрытия: `{ v, lot, organizer, closed_at, min_price, bids: [{ deal,
-  commit, amount, salt }], winner, price, sig }`, подпись над `accord/auction-result/v0\n` ‖ JCS. Победитель —
-  наибольшая раскрытая ставка ≥ `min_price`, при равенстве — меньший `commit`; цена — его ставка. Итог — в данных
-  фактов `won` (победителю) и `lost` (остальным раскрывшим). Агент участника ДОЛЖЕН проверить подпись, раскрытия,
-  правило и свою ставку.
-- Продажа победителю — сделка сферы: к оплате цена из итога за вычетом задатка (задаток зачитывается). Организатор
-  подаёт в сделке победителя `bought`, когда тот заблокировал остаток; `credited`, когда продажа состоялась (задаток —
-  организатору); `settled`, когда сорвалась (задаток — назад).
-- Резерв (`reserve: n`, входит в подписанный итог): после победителя `n` следующих по порядку ставок получают
-  `reserve` вместо `lost`. План: у ставки с `reserve` задаток назад к `reveal_ms + (n + 1) · pay_ms`, если нет
-  `bought` и `credited`; правила «выиграл и не выкупил» и «срок выкупа без won» к ней не применяются. Выкуп
-  победителя (или предыдущего резерва) не начат к его сроку или сорвался — организатор МОЖЕТ подать в сделке
-  следующего `won { result, after }`, где `after` — сделки перед ним по порядку итога; агент ДОЛЖЕН проверить, что
-  это тот же итог и порядок. Цена — его ставка, задаток зачитывается (`bought`/`credited`/`settled` как у
-  победителя). После `credited` организатор СЛЕДУЕТ подать `lost` остальным резервам. Отметка `reserve` не по
-  порядку итога — нарушение для арбитра (`auctionFindings`).
-- Перезапуск: организатор и участник ДОЛЖНЫ после подключения перечитать снимок своих открытых сделок торгов и снова
-  поставить разовые триггеры (итог, срок выкупа, раскрытие). Повтор события НЕ ДОЛЖЕН менять исход. Это общее
-  правило для любой стороны сделки, которая действует по событиям: после подключения — снимок открытых сделок (строки,
-  факты, залоги ролей с доказанной нижней границей), повтор безвреден.
+## Auction (v0, ADR 0084)
+The `auction/v0` profile is common to all spheres. The organizer's lot: `{ lot, currency, min_price, deposit, closes_at,
+reveal_ms, pay_ms, about?, reverse?, max_price?, reserve? }` (quote `{ auction: lot }` →
+`{ lot, arbiters, deal_key, pay_to }`). `about` is what is being auctioned (the organizer's description). Reverse
+auction (`reverse: true`): a bid is the price at which the participant will do the work;
+`min_price ≤ amount ≤ max_price` is allowed, the lowest wins (among equals, the smaller `commit`); `reverse` and
+`max_price` are part of the signed result, and a participant checks the winner by the same rule. The organizer and a
+participant MAY each be either a person's agent or a node.
+- Dispute over the result: a participant whose result does not check out (signature, reveals, rule, own bid, a won/lost
+  mark that does not follow the result) submits `disputed` and deposits the arbiter's fee (payout 1); the organizer MUST
+  deposit an equal guarantee. The arbiter sees the deal's facts in the network (the mark with the signed result and the
+  participant's `reveal`) and checks them by the same rule (`auctionFindings`). A violation by the organizer —
+  `deposit: 0`, `forfeit: [organizer]`: the bid deposit goes back, the organizer pays the arbiter.
+- The participant's deal: roles `bidder`, `organizer`, `arbiter`; `terms: { lot, commit, reveal_ms }`,
+  `commit = hashId({ lot, amount, salt })`; `reveal_ms` is from the lock to the close plus the reveal window. The
+  organizer MUST refuse after the close, when the reveal deadline differs from the close by more than the tolerance, and
+  when a digest is repeated.
+- The plan (`bidPlan`): the bid deposit `deposit` goes to the organizer on `(reveal deadline ∧ no reveal)` ∨
+  `(won ∧ purchase deadline ∧ no settled ∧ no bought)` ∨ `(won ∧ credited ∧ no settled)` ∨ ruling; back on `lost` ∨
+  `settled` ∨ `(purchase deadline ∧ no won ∧ reveal)`; all of it without a dispute. The arbiter's fee is paid from
+  deposits.
+- A participant MUST reveal (fact `reveal { amount, salt }`) only after the close, by a one-shot trigger.
+- The result is produced by a one-shot trigger after all reveal deadlines:
+  `{ v, lot, organizer, closed_at, min_price, bids: [{ deal, commit, amount, salt }], winner, price, sig }`, signed over
+  `accord/auction-result/v0\n` ‖ JCS. The winner is the highest revealed bid ≥ `min_price`, on a tie the smaller
+  `commit`; the price is its bid. The result is in the data of the facts `won` (to the winner) and `lost` (to the others
+  who revealed). The participant's agent MUST verify the signature, the reveals, the rule and its own bid.
+- The sale to the winner is a deal of the sphere: the amount due is the price from the result less the bid deposit (the
+  deposit is credited). In the winner's deal the organizer submits `bought` when the winner has locked the balance;
+  `credited` when the sale has gone through (the bid deposit goes to the organizer); `settled` when it has fallen
+  through (the bid deposit goes back).
+- Reserve (`reserve: n`, part of the signed result): after the winner, the next `n` bids in order get
+  `reserve` instead of `lost`. The plan: for a bid with `reserve` the bid deposit goes back by
+  `reveal_ms + (n + 1) · pay_ms` if there is no `bought` and no `credited`; the rules "won and did not purchase" and
+  "purchase deadline without won" do not apply to it. If the purchase by the winner (or the previous reserve) has not
+  started by its deadline or has fallen through, the organizer MAY submit, in the deal of the next one,
+  `won { result, after }`, where `after` is the deals before it in the result order; the agent MUST check that it is the
+  same result and order. The price is its bid, and the bid deposit is credited (`bought`/`credited`/`settled` as for the
+  winner). After `credited` the organizer SHOULD submit `lost` to the remaining reserves. A `reserve` mark out of the
+  result order is a violation for the arbiter (`auctionFindings`).
+- Restart: after connecting, the organizer and the participant MUST re-read the snapshot of their open auction deals and
+  set the one-shot triggers again (result, purchase deadline, reveal). A repeated event MUST NOT change the outcome.
+  This is a general rule for any party to a deal that acts on events: after connecting, take a snapshot of open deals
+  (lines, facts, role deposits with a proven lower bound); a repeat is harmless.

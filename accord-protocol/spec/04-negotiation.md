@@ -1,149 +1,157 @@
-# 04. Переговоры и соглашение
+# 04. Negotiation and agreement
 
-## Назначение
-Как стороны приходят к обязывающему соглашению. Ядро не знает, что продаётся: условия
-(`terms`) задаёт профиль сферы.
+## Purpose
+How the parties arrive at a binding agreement. The core does not know what is being sold: the terms
+(`terms`) are set by the sphere profile.
 
-## Стороны и роли
-- Соглашение МОЖЕТ быть многосторонним. Пример — покупатель, магазин и служба доставки
-  (профиль `commerce`).
-- Предложение ДОЛЖНО перечислять роли и участника на каждой роли. Один участник МОЖЕТ
-  занимать несколько ролей.
-- Набор ролей и смысл условий задаёт профиль сферы.
-- Исполнителем МОЖЕТ быть любой участник, в том числе агент человека без своего узла: котировки и согласия он ведёт
-  тем же обменом (`node.quote.request`, `agreement.propose`), отвечая по адресу своего агента (ADR 0018).
+## Parties and roles
+- An agreement MAY be multi-party. An example is a buyer, a shop and a carrier
+  (the `commerce` profile).
+- An offer MUST list the roles and the participant in each role. One participant MAY
+  hold several roles.
+- The set of roles and the meaning of the terms are set by the sphere profile.
+- The performer MAY be any participant, including a person's agent without a node of its own: it handles quotes and
+  acceptances through the same exchange (`node.quote.request`, `agreement.propose`), answering at its agent's address
+  (ADR 0018).
 
-## Котировка (v0)
-Подписанное обязательство узла держать условия до срока, в том числе резерв.
-- Запрос: `node.quote.request`, тело — по профилю сферы. Ответ: `node.quote`, тело `{ quote }`.
-- Котировка входит **в одно соглашение**: узел ДОЛЖЕН отказать (`conflict`) предложению с котировкой, которая уже
-  вошла в другое соглашение, — под один резерв второй сделки нет.
+## Quote (v0)
+A signed commitment by a node to hold the terms until a deadline, including a reservation.
+- Request: `node.quote.request`, the body is per the sphere profile. Response: `node.quote`, body `{ quote }`.
+- A quote goes into **one agreement**: the node MUST refuse (`conflict`) an offer with a quote that has already
+  gone into another agreement — there is no second deal on one reservation.
 - `quote = { v: 0, id, issuer, to, profile, request, terms, issued_at, expires_at, sig }`.
-  Подпись: `"accord/quote/v0\n"` ‖ JCS(без `sig`). `to` — кому выдана: передать котировку
-  другому нельзя.
-- Если в условиях есть ключ сделки `deal_key`, узел ДОЛЖЕН добавить в условия `deal_key_proof` — подпись
-  `"accord/deal-key/v1\n"` ‖ JCS(`{ deal_key, issuer }`): «этот ключ — мой», без адресата и условий. По ней сторону
-  связывают с ключом её роли, не раскрывая, кому была котировка (раздел 07 §Анонимный отзыв).
+  Signature: `"accord/quote/v0\n"` ‖ JCS(without `sig`). `to` is whom it was issued to: a quote cannot be passed
+  to someone else.
+- If the terms contain a deal key `deal_key`, the node MUST add `deal_key_proof` to the terms — a signature over
+  `"accord/deal-key/v1\n"` ‖ JCS(`{ deal_key, issuer }`): "this key is mine", without the addressee or the terms. It
+  links a party to its role key without revealing whom the quote was for (section 07 §Anonymous review).
 
-## Предложение (v0)
-`offer = { v: 0, id, author, profile, roles: { роль: did }, terms, quotes: [котировки], created_at, expires_at, principals?, sig }`.
-Подпись: `"accord/offer/v0\n"` ‖ JCS(без `sig`).
-- `principals` — роли, которые автор занимает за другого (§Сделка по доверенности); без доверенности поля нет.
-- Автор ДОЛЖЕН занимать одну из ролей. Его подпись предложения и есть его согласие.
-- `quotes` — котировки целиком, на которых построено предложение. Каждая ДОЛЖНА быть
-  выдана автору (`to` = `author`), исходить от стороны соглашения и действовать на
-  момент `created_at`. Так соглашение самодостаточно: для проверки ничего не нужно
-  запрашивать.
-- **Идентификатор** предложения и будущего соглашения — hashId подписанного предложения.
+## Offer (v0)
+`offer = { v: 0, id, author, profile, roles: { role: did }, terms, quotes: [quotes], created_at, expires_at,
+principals?, sig }`. Signature: `"accord/offer/v0\n"` ‖ JCS(without `sig`).
+- `principals` — the roles the author holds for someone else (§Deal by power of attorney); without a power of attorney
+  the field is absent.
+- The author MUST hold one of the roles. Its signature on the offer is its acceptance.
+- `quotes` — the full quotes on which the offer is built. Each MUST be
+  issued to the author (`to` = `author`), come from a party to the agreement and be valid at
+  the moment `created_at`. This makes the agreement self-contained: nothing needs to be requested
+  to verify it.
+- **The identifier** of the offer and of the future agreement is the hashId of the signed offer.
 
-## Согласие и соглашение (v0)
-- `acceptance = { v: 0, offer: <id предложения>, party, accepted_at, principal?, sig }`; `principal` — сторона
-  соглашается как представитель (§Сделка по доверенности). Подпись:
-  `"accord/acceptance/v0\n"` ‖ JCS(без `sig`).
-- **Соглашение** = `{ offer, acceptances }`. Оно заключено, когда согласие подписали все
-  участники, кроме автора, и каждое согласие дано до `expires_at` предложения.
-- Согласие одной стороны ничего не значит, пока не подписали все.
+## Acceptance and agreement (v0)
+- `acceptance = { v: 0, offer: <offer id>, party, accepted_at, principal?, sig }`; `principal` — the party
+  accepts as a representative (§Deal by power of attorney). Signature:
+  `"accord/acceptance/v0\n"` ‖ JCS(without `sig`).
+- **An agreement** = `{ offer, acceptances }`. It is concluded when all participants other than the author have
+  signed an acceptance and each acceptance was given before the offer's `expires_at`.
+- One party's acceptance means nothing until all have signed.
 
-## Обмен сообщениями (v0)
-1. Автор шлёт каждой стороне `agreement.propose` `{ offer }`.
-2. Сторона проверяет предложение и свои котировки в нём: выдавала ли она их и не истекли
-   ли они. Затем — условия по профилю. Ответ: `agreement.accept` `{ acceptance }` или
-   ошибка с причиной. То же предложение ещё раз (обрыв связи) — то же согласие; заключённую сделку повтор не
-   меняет.
-3. Если согласились все, автор шлёт каждой стороне `agreement.complete` `{ agreement }`.
-   Ответ — `agreement.stored`. Если кто-то отказал, соглашения нет, `complete` не
-   рассылается.
+## Message exchange (v0)
+1. The author sends each party `agreement.propose` `{ offer }`.
+2. The party checks the offer and its own quotes in it: whether it issued them and whether they
+   have expired. Then the terms, per the profile. Response: `agreement.accept` `{ acceptance }` or
+   an error with a reason. The same offer again (lost connection) gives the same acceptance; a repeat does not change a
+   concluded deal.
+3. If all have accepted, the author sends each party `agreement.complete` `{ agreement }`.
+   The response is `agreement.stored`. If anyone refused, there is no agreement, and `complete` is not
+   sent out.
 
-## Закрытые условия — запечатанные данные (v1)
-Часть условий видна не всем сторонам (например, точный адрес — только перевозчику).
-Такая часть кладётся в `terms` в запечатанном виде:
+## Private terms — sealed data (v1)
+Some of the terms are not visible to all parties (for example, the exact address is only for the carrier).
+Such a part is put in `terms` in sealed form:
 `{ v: 1, alg: "x25519-mlkem1024-hkdf-sha256-aes256gcm", recipients: [{ to, epk, kct, nonce, key }], nonce, ct }`.
-- Ключ содержимого — случайный, AES-256-GCM. Для каждого получателя он завёрнут ключом из
-  гибридного согласования X25519 + ML-KEM-1024 (spec 01 §Согласование ключа, назначение `sealed`).
-- Подпись предложения покрывает запечатанные данные. Подменить их незаметно нельзя.
-- **Скрытые получатели.** `to` МОЖЕТ отсутствовать во всех капсулах — тогда тот, кто хранит шифр, не знает, кому он;
-  порядок капсул случайный. Получатель пробует открыть каждую капсулу своим ключом (чужая не откроется: ключ
-  согласования связан с did получателя, AES-GCM не сойдётся). Так хранилище держит копии закрытых записей (раздел 13).
-  Число капсул выдаёт только число получателей.
+- The content key is random, AES-256-GCM. For each recipient it is wrapped with a key from
+  the hybrid X25519 + ML-KEM-1024 agreement (spec 01 §Key agreement, purpose `sealed`).
+- The offer's signature covers the sealed data. It cannot be substituted unnoticed.
+- **Hidden recipients.** `to` MAY be absent in all capsules — then whoever stores the ciphertext does not know whom it
+  is for; the order of the capsules is random. The recipient tries to open each capsule with its own key (someone else's
+  will not open: the agreement key is bound to the recipient's did, so AES-GCM will not verify). This is how storage
+  holds copies of private records (section 13). The number of capsules gives away only the number of recipients.
 
-## Кто что видит: каждой стороне — её часть (v0.1, направление)
-Статус: принято (ADR 0009). В примерах запечатаны адрес, состав и цены, `total_max`, сумма сделки в котировке
-арбитра, покрытие и взнос страховщика; суммы выплат — в скрытых строках закрытого эскроу (раздел 12).
+## Who sees what: to each party its own part (v0.1, direction)
+Status: accepted (ADR 0009). In the examples the sealed parts are the address, the contents and prices, `total_max`, the
+deal amount in the arbiter's quote, and the insurer's coverage and premium; payout amounts are in the hidden lines of
+shielded escrow (section 12).
 
-**Правило.** Сторона видит только то, что нужно ей для её обязательства и её выплаты.
-Всё остальное лежит в условиях запечатанным для тех, кому оно нужно. Что кому нужно в
-конкретной сфере, задаёт профиль сферы.
+**The rule.** A party sees only what it needs for its own obligations and its own payout.
+Everything else lies in the terms sealed for those who need it. Who needs what in a
+particular sphere is set by the sphere profile.
 
-- **Котировка.** Узел запечатывает чувствительную часть своей котировки (состав, цены)
-  для того, кому котировку выдал (`to`), и для себя. Открытой остаётся часть, которую
-  должны проверять другие стороны (например, посылка). Подпись узла покрывает и открытую,
-  и запечатанную часть.
-- **Предложение.** Автор запечатывает каждую часть условий для ролей, которым она
-  нужна: адрес — перевозчику, строчку плана оплаты — плательщику и получателю (раздел 05).
-- **Проверка.** Сторона проверяет подписи над всем предложением, свою котировку, открытые
-  части и то, что запечатано для неё. Чужие запечатанные части она не читает, но подменить
-  их нельзя: их покрывает подпись.
-- **Раскрытие арбитру.** При споре сторона передаёт арбитру ключ содержимого нужной
-  запечатанной части. Арбитр расшифровывает шифртекст, который лежит под подписью
-  соглашения, поэтому подделать раскрытое нельзя. Раскрывается только то, что относится
-  к спору.
+- **Quote.** The node seals the sensitive part of its quote (contents, prices)
+  for the one it issued the quote to (`to`) and for itself. What stays open is the part that
+  other parties must check (for example, the parcel). The node's signature covers both the open
+  and the sealed part.
+- **Offer.** The author seals each part of the terms for the roles that need
+  it: the address for the carrier, a payment plan line for the payer and the payee (section 05).
+- **Verification.** A party verifies the signatures over the whole offer, its own quote, the open
+  parts and whatever is sealed for it. It does not read parts sealed for others, but they cannot be
+  substituted: the signature covers them.
+- **Disclosure to the arbiter.** In a dispute a party gives the arbiter the content key of the relevant
+  sealed part. The arbiter decrypts the ciphertext that lies under the agreement's
+  signature, so what is disclosed cannot be forged. Only what relates to the dispute is
+  disclosed.
 
-## Составной заказ (v0, ADR 0038)
-Заказ у нескольких исполнителей сразу (две кухни и курьер, магазин и доставка) — **одно соглашение** со всеми
-сторонами и одна блокировка оплаты, по строке каждой стороне. Атомарность — **подтверждением**:
-- Каждый исполнитель, проверив свою строку, подтверждает заказ фактом `accepted` от своей роли.
-- Заказ **состоялся**, когда в сети есть `accepted` от всех исполнителей. Порядок фактов задаёт сеть, поэтому все
-  стороны видят одно и то же: состоялся заказ или нет. Исполнитель НЕ ДОЛЖЕН начинать исполнение (готовить, везти,
-  резервировать) до этого момента — он узнаёт о нём по событию сети, не опросом.
-- Не подтвердили все к сроку подтверждения — `refund_all`: деньги плательщику целиком, и никто ничего не начинал.
-- После подтверждения части живут отдельно: часть, не исполненная к своему сроку, отменяется (`cancel` своей
-  выплаты), остальные исполняются. Полная атомарность после начала исполнения невозможна: приготовленное не
-  «откатить», поэтому граница — подтверждение.
-- Профилю СЛЕДУЕТ строить план так: `refund_all: all[deadline, not all[accepted от каждого]]`, у каждой части —
-  своя выплата со своим `cancel`.
-- Пример — профиль `food/v0` (`domains/food`).
+## Composite order (v0, ADR 0038)
+An order from several performers at once (two kitchens and a courier, a shop and delivery) is **one agreement** with all
+the parties and one payment lock, with a line for each party. Atomicity comes from **confirmation**:
+- Each performer, having checked its line, confirms the order with an `accepted` fact from its role.
+- The order **is on** when the network has `accepted` from all performers. The network sets the order of facts, so all
+  parties see the same thing: whether the order is on or not. A performer MUST NOT start fulfillment (cooking,
+  transporting, reserving) before that moment — it learns of it from a network event, not by polling.
+- If not all have confirmed by the confirmation deadline — `refund_all`: the money goes back to the payer in full, and
+  no one has started anything.
+- After confirmation the parts live separately: a part not fulfilled by its deadline is canceled (`cancel` of its
+  payout), the rest are fulfilled. Full atomicity after fulfillment has begun is impossible: what has been cooked cannot
+  be "rolled back", so the boundary is the confirmation.
+- A profile SHOULD build the plan like this: `refund_all: all[deadline, not all[accepted from each]]`, and each part has
+  its own payout with its own `cancel`.
+- An example is the `food/v0` profile (`domains/food`).
 
-## Сделка по доверенности (v0, ADR 0096)
-Человек или организация заключает сделку за другого: родитель за ребёнка, опекун за пожилого, сын за мать по её
-просьбе.
-- **Доверенность** — документ у владельца (раздел 09 §Документы у владельца) вида `accord.power`. Владелец (`holder`) —
-  представитель. Поля (раскрываются все):
-  - `principal` — did доверителя;
-  - `basis` — `consent` (подписал сам доверитель) или `law` (назначил орган: опека, суд, реестр рождений);
-  - `profiles` — имена профилей сфер без версии, `roles` — роли; `"*"` — любые;
-  - срок — `expires_at` документа.
-- **В предложении** — `principals: { роль: { principal, power } }`, `power` — предъявление доверенности
-  `{ document, disclosures, signers }`. Роль ДОЛЖНА быть ролью автора, документ — выдан автору. Право подписи не
-  передаётся: сторона сделки — представитель, его ключи и деньги; соглашение называет, для кого заключено.
-- **Проверка.** Сторона, получившая такое предложение, ДОЛЖНА до согласия проверить каждую доверенность:
-  - документ и паспорта подписавших — по своей картине доверия (раздел 09);
-  - `consent` — среди подписавших есть `principal`; `law` — среди подписавших есть тот, кому проверяющий доверяет
-    назначать представителей (по утверждениям его паспорта; кому именно — решают правила сферы или проверяющего);
-  - профиль предложения и роль входят в пределы, срок не истёк;
-  - отзыва нет — разовым запросом к сети в момент проверки (`/revocations`, раздел 12).
+## Deal by power of attorney (v0, ADR 0096)
+A person or organization concludes a deal for someone else: a parent for a child, a guardian for an elderly person, a
+son for his mother at her request.
+- **A power of attorney** is a holder document (section 09 §Holder documents) of kind `accord.power`. The holder
+  (`holder`) is the representative. The fields (all are disclosed):
+  - `principal` — the principal's did;
+  - `basis` — `consent` (signed by the principal) or `law` (appointed by an authority: guardianship service, court,
+    birth registry);
+  - `profiles` — names of sphere profiles without a version, `roles` — roles; `"*"` means any;
+  - the term is the document's `expires_at`.
+- **In the offer** — `principals: { role: { principal, power } }`, where `power` is a presentation of the power of
+  attorney `{ document, disclosures, signers }`. The role MUST be a role of the author, and the document must be issued
+  to the author. The right to sign is not transferred: the party to the deal is the representative, with its own keys
+  and money; the agreement names whom it was concluded for.
+- **Verification.** A party that receives such an offer MUST check each power of attorney before accepting:
+  - the document and the signers' passports — against its own trust view (section 09);
+  - `consent` — `principal` is among the signers; `law` — among the signers is someone the verifying party trusts
+    to appoint representatives (by the claims of their passport; whom exactly is decided by the sphere's rules or the
+    verifying party);
+  - the offer's profile and the role are within the limits, the term has not expired;
+  - there is no revocation — by a one-off request to the network at the time of the check (`/revocations`, section 12).
 
-  Не проверяющая доверенности сторона ДОЛЖНА отказать такому предложению.
-- **Отзыв** — `document.revoke` от подписавшего (раздел 09 §Документы у владельца). Сделки, заключённые до отзыва,
-  остаются в силе.
-- **Результат сделки** у доверителя: документ, который выдаёт исполнитель, профиль сферы выписывает на ключ, данный
-  доверителем, и отдаёт доверителю по его запросу (`accord.document.fetch`).
-- **Деньги доверителя.** Представитель платит своими деньгами или из средств по доверенности: сумма, которую
-  доверитель положил в сеть на его имя и которую он тратит только переносом в сделки (раздел 12 §Трата по
-  доверенности, ADR 0097); возвраты и остаток — доверителю.
-- **У отвечающей стороны** (ADR 0098) — в согласии: `principal: { principal, power }`, на все роли этой стороны в
-  предложении; документ ДОЛЖЕН быть выдан ей. Подпись согласия его покрывает. Автор ДОЛЖЕН до `agreement.complete`
-  проверить доверенность так же (по каждой роли стороны); не проверяющий доверенности автор ДОЛЖЕН считать такое
-  согласие отказом. Если сторона заранее назвала доверителя (например, в котировке), согласие от другого имени или без
-  доверенности — тоже отказ. Деньги за сделку профиль направляет доверителю: адрес выплаты в котировке — его.
-- Кто за кого в заключённом соглашении — по `principals` предложения и `principal` согласий.
+  A party that does not check powers of attorney MUST refuse such an offer.
+- **Revocation** — `document.revoke` from a signer (section 09 §Holder documents). Deals concluded before the revocation
+  remain in force.
+- **The result of the deal** belongs to the principal: the sphere profile makes out the document issued by the performer
+  to a key given by the principal, and hands it to the principal at their request (`accord.document.fetch`).
+- **The principal's money.** The representative pays with its own money or from an allowance: an amount that the
+  principal has placed in the network in the representative's name and that the representative spends only by moving it
+  into deals (section 12 §Spending by power of attorney, ADR 0097); refunds and the remainder go to the principal.
+- **On the responding side** (ADR 0098) — in the acceptance: `principal: { principal, power }`, for all roles of that
+  party in the offer; the document MUST be issued to it. The acceptance signature covers it. Before `agreement.complete`
+  the author MUST check the power of attorney in the same way (for each role of the party); an author that does not
+  check powers of attorney MUST treat such an acceptance as a refusal. If the party named the principal in advance (for
+  example, in a quote), an acceptance in another name or without a power of attorney is also a refusal. The profile
+  directs the money for the deal to the principal: the payout address in the quote is the principal's.
+- Who acts for whom in a concluded agreement is given by the offer's `principals` and the acceptances' `principal`.
 
-## Где хранится
-В v0 соглашения хранятся у каждой стороны отдельно (`data/agreements`). Сторона МОЖЕТ сослаться на соглашение
-из своего журнала закрытой записью (раздел 02 §Закрытые записи): её читают только стороны.
+## Where it is stored
+In v0 agreements are stored by each party separately (`data/agreements`). A party MAY refer to an agreement
+from its journal with a private record (section 02 §Private records): only the parties can read it.
 
-## Решения (ADR 0030)
-- **Торг** — новыми котировками: исполнитель отвечает котировкой со встречной ценой (пример — доска объявлений).
-  Отдельного вида сообщения в ядре нет.
-- **Отмена предложения** — его срок (`expires_at`): автор ставит короткий срок и, если передумал, не продлевает.
-  Отзыва подписанного предложения нет: его нельзя отозвать у того, кто уже получил копию.
-- **Ссылка на соглашение в журналах сторон** — закрытой записью (раздел 02).
+## Decisions (ADR 0030)
+- **Haggling** is done with new quotes: the performer answers with a quote at a counter price (example: the classifieds
+  board). The core has no separate message kind for it.
+- **Canceling an offer** is its term (`expires_at`): the author sets a short term and, on changing their mind, does not
+  extend it. There is no revocation of a signed offer: it cannot be revoked from someone who already has a copy.
+- **A reference to the agreement in the parties' journals** is a private record (section 02).

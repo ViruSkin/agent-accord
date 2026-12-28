@@ -1,288 +1,307 @@
-# 09. Верификация и аккредитация
+# 09. Verification and accreditation
 
-Решение: `accord-project/decisions/0006-verifiers-and-accreditation.md`.
+Decision: `accord-project/decisions/0006-verifiers-and-accreditation.md`.
 
-## Назначение
-Как участник доказывает, что за его ключом стоит реальный человек или организация, и при
-этом не оставляет следов, по которым его можно отслеживать.
+## Purpose
+How a participant proves that a real person or organization stands behind its key, while
+leaving no traces by which it could be tracked.
 
-## Участники
-- **Аккредитор** — корень доверия. Ведёт **публичный** журнал аккредитаций
-  верификаторов. В концепте один, в роли государства.
-- **Верификатор** — проверяет человека (агента) или организацию (узел) и выдаёт
-  **паспорт**. Подписывает его своим ключом. Ведёт **публичный журнал отзывов**.
-- **Владелец** — хранит паспорт и раскрытые утверждения у себя (агент, узел).
-- **Проверяющий** — индексатор, магазин, агент, которому паспорт предъявили.
+## Participants
+- **Accreditor** — the root of trust. Keeps a **public** journal of accreditations
+  of verifiers. In the concept there is one, in the role of the state.
+- **Verifier** — checks a person (agent) or an organization (node) and issues a
+  **passport**. Signs it with its own key. Keeps a **public revocation log**.
+- **Holder** — keeps the passport and the disclosable claims itself (agent, node).
+- **Verifying party** — an indexer, shop or agent to whom the passport was presented.
 
-## Цепочка доверия
+## Chain of trust
 
 ```
-Аккредитор ──(запись accord.accreditation: «V аккредитован на виды ... с ... по ...»)──► Верификатор V
-Верификатор V ──(паспорт, подписан V)──► Владелец
-Проверяющий: подпись паспорта → V аккредитован на момент выдачи → аккредитор в моём списке доверенных
-             → аккредитация не отозвана на тот момент → паспорт не отозван и не просрочен
+Accreditor ──(accord.accreditation record: "V is accredited for kinds ... from ... to ...")──► Verifier V
+Verifier V ──(passport, signed by V)──► Holder
+Verifying party: passport signature → V was accredited at the time of issue → the accreditor is on my trusted list
+                 → the accreditation was not revoked at that time → the passport is not revoked and not expired
 ```
 
-Аккредитор не выдаёт верификатору отдельного ключа. Аккредитация связывает с ролью
-верификатора его собственный did.
+The accreditor does not issue the verifier a separate key. Accreditation binds the verifier's own did to the role of
+verifier.
 
-## Что публично, а что нет
+## What is public and what is not
 
-| Что | Где | Публично |
+| What | Where | Public |
 |---|---|---|
-| Аккредитации и их отзывы | Журнал аккредитора | Да: верификаторы — организации |
-| Выданные паспорта | На руках у владельца; у верификатора — внутренний учёт | **Нет** |
-| Отзывы паспортов | Журнал отзывов верификатора | Да, но только номер паспорта |
+| Accreditations and their revocations | Accreditor's journal | Yes: verifiers are organizations |
+| Issued passports | In the holder's hands; the verifier keeps internal records | **No** |
+| Passport revocations | Verifier's revocation log | Yes, but only the passport number |
 
-Номер паспорта — случайное значение. Тому, кто не видел сам паспорт, он ничего не говорит.
+The passport number is a random value. It says nothing to anyone who has not seen the passport itself.
 
-## Паспорт (v0)
+## Passport (v0)
 
-Паспорт — не запись журнала, а отдельный подписанный документ.
+A passport is not a journal record but a separate signed document.
 
-| Поле | Назначение |
+| Field | Purpose |
 |---|---|
 | `v` | `0` |
-| `id` | Случайные 16 байт, base64url. По нему паспорт отзывают |
-| `kind` | `person` (за агентом стоит человек), `organization` (за узлом стоит организация), `vehicle` (машина, ADR 0012) или `device` (устройство — камера, телефон; §Свидетельство съёмки) |
-| `issuer` | did верификатора |
-| `subject` | did владельца |
-| `audience` | `null` или did единственного получателя (**адресный паспорт**) |
-| `issued_at`, `expires_at` | Срок действия, RFC 3339 UTC |
-| `digests` | Отсортированные хеши утверждений, без повторов |
-| `sig` | Подпись верификатора: `"accord/credential/v0\n"` ‖ JCS(паспорт без `sig`) |
+| `id` | 16 random bytes, base64url. The passport is revoked by it |
+| `kind` | `person` (a person stands behind the agent), `organization` (an organization stands behind the node), `vehicle` (a vehicle, ADR 0012) or `device` (a device — camera, phone; §Capture proof) |
+| `issuer` | Verifier's did |
+| `subject` | Holder's did |
+| `audience` | `null` or the did of the only recipient (**audience-bound passport**) |
+| `issued_at`, `expires_at` | Validity period, RFC 3339 UTC |
+| `digests` | Sorted hashes of the claims, without repeats |
+| `sig` | Verifier's signature: `"accord/credential/v0\n"` ‖ JCS(passport without `sig`) |
 
-### Выборочное раскрытие
-- Каждое утверждение — `{ salt, name, value }`. Хеш утверждения —
-  `sha256:` + hex(SHA-256(JCS({ salt, name, value }))). Соль — случайные 16 байт.
-- В паспорте только хеши. Владелец хранит все утверждения и показывает выбранные.
-  Остальные нельзя узнать или подобрать: мешает соль.
-- Верификатор МОЖЕТ добавлять **пустышки** — хеши без утверждений. Тогда по числу хешей
-  не понять, сколько утверждений в паспорте.
-- Верификатору СЛЕДУЕТ выдавать производные утверждения («старше 18», «старше 21»),
-  чтобы не раскрывать дату рождения.
+### Selective disclosure
+- Each claim is `{ salt, name, value }`. The claim hash is
+  `sha256:` + hex(SHA-256(JCS({ salt, name, value }))). The salt is 16 random bytes.
+- The passport contains only hashes. The holder keeps all the claims and shows selected ones.
+  The others cannot be learned or guessed: the salt prevents it.
+- The verifier MAY add **decoys** — hashes without claims. Then the number of hashes does
+  not tell how many claims the passport has.
+- The verifier SHOULD issue derived claims ("over 18", "over 21")
+  so that the date of birth is not disclosed.
 
-Рекомендуемые имена утверждений (не обязательные):
+Recommended claim names (not mandatory):
 - `person`: `human`, `age_over_18`, `age_over_21`, `name`, `birth_date`, `address`,
   `document`;
 - `organization`: `organization`, `legal_name`, `registration_number`, `address`.
 
-### Предъявление
-- Предъявление — конверт (раздел 10) типа `accord.credential.present` от владельца
-  получателю. Тело: `{ credential, disclosures }`.
-- Проверяющий ДОЛЖЕН убедиться, что `from` конверта совпадает с `subject` паспорта.
-  Подпись конверта доказывает, что предъявляет сам владелец. `to` и срок конверта не
-  дают переслать предъявление третьим лицам.
-- Паспорт с утверждениями МОЖЕТ также лежать внутри других сообщений, например вместе
-  с предложением сделки. Правила проверки те же.
-- **Предъявление по запросу.** Проверяющий МОЖЕТ попросить предъявить паспорт: конверт
-  `accord.credential.request`, тело `{ claims: [имена утверждений] }`. Ответ — `accord.credential.present`
-  получателю-проверяющему. Владелец ДОЛЖЕН раскрыть не больше, чем согласен показывать всем, и МОЖЕТ
-  раскрыть меньше запрошенного. Узлу организации СЛЕДУЕТ отвечать на такой запрос: так агент проверяет
-  узел, найденный без индексатора (раздел 03, ADR 0011).
+### Presentation
+- A presentation is an envelope (section 10) of type `accord.credential.present` from the holder
+  to the recipient. Body: `{ credential, disclosures }`.
+- The verifying party MUST make sure that the envelope's `from` matches the passport's `subject`.
+  The envelope signature proves that the holder itself is presenting. The envelope's `to` and lifetime
+  prevent the presentation from being forwarded to third parties.
+- A passport with claims MAY also be inside other messages, for example together
+  with a deal offer. The verification rules are the same.
+- **Presentation on request.** The verifying party MAY ask for a passport to be presented: an
+  `accord.credential.request` envelope, body `{ claims: [claim names] }`. The response is `accord.credential.present`
+  to the verifying party as the recipient. The holder MUST disclose no more than it agrees to show everyone, and MAY
+  disclose less than requested. An organization's node SHOULD answer such a request: this is how an agent checks
+  a node found without an indexer (section 03, ADR 0011).
 
-### Адресный временный паспорт
-Для случаев, когда получателю нужны личные данные, например данные документа.
-Верификатор выдаёт паспорт с `audience` = did получателя, с коротким сроком и только с
-нужными утверждениями. При необходимости он заново проверяет человека. Другому
-получателю такой паспорт не подходит.
+### Audience-bound temporary passport
+For cases where the recipient needs personal data, for example identity document data.
+The verifier issues a passport with `audience` = the recipient's did, with a short lifetime and only with
+the required claims. If necessary, it checks the person again. Such a passport is not valid for
+another recipient.
 
-Раскрытое получатель уже знает. Агенту СЛЕДУЕТ по умолчанию раскрывать минимум и
-спрашивать человека перед раскрытием личных данных.
+What has been disclosed, the recipient already knows. By default the agent SHOULD disclose the minimum and
+ask the person before disclosing personal data.
 
-### Несвязываемость
-Если один did и один паспорт показывать везде, получатели могут сложить данные и
-связать действия человека.
+### Unlinkability
+If one did and one passport are shown everywhere, recipients can pool their data and
+link the person's actions.
 
-**Пачка копий паспорта (ADR 0065).** Верификатор выдаёт владельцу копии его паспорта на одноразовые ключи:
-- `verifier.copies { credential, disclosures, keys }` → `verifier.copies.issued { copies: [{ credential, disclosures }] }`.
-  Просит владелец: конверт от `subject` паспорта. `keys` — от 1 до 20 разных одноразовых ключей, не did владельца.
-  `disclosures` — утверждения из исходного паспорта, которые перейдут в копии. Значений утверждений верификатор после
-  выдачи не хранит, а каждое раскрытие сверяет с хешем в исходном паспорте. Верификатор ДОЛЖЕН отказать, если паспорт
-  не его, отозван, просрочен или адресный.
-- Копия — обычный паспорт (§Паспорт): `subject` — одноразовый ключ, свой `id`, свои соли, столько же пустышек, своя
-  подпись. `issued_at` — начало суток UTC, но не раньше общей для всего верификатора границы (например, его первого
-  выданного паспорта): иначе на этот момент он ещё мог не быть аккредитован. `expires_at` — начало суток окончания
-  исходного паспорта. Время у копий одно на всех владельцев за сутки и по нему не связывает.
-- Предъявление копии — как любого паспорта (§Предъявление): конверт подписан одноразовым ключом копии, проверка та
-  же. Проверяющему ничего нового не нужно.
-- Агенту СЛЕДУЕТ показывать каждую копию только одному проверяющему (тому же — ту же) и раскрывать минимум.
-  Уникальное утверждение (номер документа, имя), раскрытое двум проверяющим, связывает их само.
-- **Отзыв.** Верификатор запоминает id копий при паспорте и отзывает их той же записью:
-  `accord.credential.revoke { credential, reason, copies }`. Цена: после отзыва те, кто держит копии, могут узнать, что
-  копии были одного человека. До отзыва предъявления не связать.
-- Копий нужно много: каждая с постквантовой подписью, кончились — владелец просит новые. Связывания по
-  криптографии нет; доказательства с нулевым разглашением для этого не нужны.
+**Copy batch of a passport (ADR 0065).** The verifier issues the holder copies of its passport to one-time keys:
+- `verifier.copies { credential, disclosures, keys }` →
+  `verifier.copies.issued { copies: [{ credential, disclosures }] }`. The holder asks: the envelope is from the
+  passport's `subject`. `keys` — 1 to 20 distinct one-time keys, not the holder's did. `disclosures` — the claims from
+  the original passport that will pass into the copies. The verifier does not keep claim values after issuing, and
+  checks each disclosure against the hash in the original passport. The verifier MUST refuse if the passport is not its
+  own, or is revoked, expired or audience-bound.
+- A copy is an ordinary passport (§Passport): `subject` is a one-time key, with its own `id`, its own salts, the same
+  number of decoys and its own signature. `issued_at` is the start of the UTC day, but no earlier than a boundary common
+  to the whole verifier (for example, its first issued passport): otherwise it might not yet have been accredited at
+  that moment. `expires_at` is the start of the day on which the original passport ends. The time on copies is the same
+  for all holders within a day and does not link them.
+- A copy is presented like any passport (§Presentation): the envelope is signed with the copy's one-time key, and the
+  verification is the same. The verifying party needs nothing new.
+- The agent SHOULD show each copy to only one verifying party (the same copy to the same party) and disclose the
+  minimum. A unique claim (document number, name) disclosed to two verifying parties links them by itself.
+- **Revocation.** The verifier remembers the copies' ids with the passport and revokes them with the same record:
+  `accord.credential.revoke { credential, reason, copies }`. The price: after revocation, those who hold copies can
+  learn that the copies belonged to one person. Before revocation, presentations cannot be linked.
+- Many copies are needed, each with a post-quantum signature; when they run out, the holder asks for new ones. There is
+  no linking by cryptography; zero-knowledge proofs are not needed for this.
 
-**Пачка копий документа (ADR 0040).** Документ у владельца выдавший МОЖЕТ выдать пачкой копий
-(`draftDocumentBatch`): у каждой копии свой одноразовый ключ владельца, свой `id`, свои соли и пустышки, своя
-подпись. Время выдачи округлено до суток, срок — до целых суток. Тогда два проверяющих, получивших разные копии,
-не видят общего, кроме раскрытых полей и паспорта выдавшего.
-- Агенту СЛЕДУЕТ показывать каждую копию только одному проверяющему и раскрывать только требуемые поля; поле,
-  уникальное для человека (номер лицензии, номер зачётки), раскрытое двум проверяющим, связывает их само.
-- Копии кончились — владелец просит у выдавшего новые на новые ключи (своим did: выдано ему).
-- Код владения ДОЛЖЕН быть выписан на проверяющего и вызов, привязанный к обращению (`for`, `challenge`):
-  проверяющий не может переслать полученное другому от своего имени.
-- Отзыв — по метке статуса каждой копии; выдавший СЛЕДУЕТ отзывать все копии разом. Наблюдатель сети видит
-  только, что отозвано N меток одновременно, но не какие проверяющие их держат.
+**Copy batch of a document (ADR 0040).** The issuer of a holder document MAY issue it as a batch of copies
+(`draftDocumentBatch`): each copy has its own one-time holder key, its own `id`, its own salts and decoys and its own
+signature. The time of issue is rounded to a day, the expiry to whole days. Then two verifying parties that received
+different copies see nothing in common except the disclosed fields and the issuer's passport.
+- The agent SHOULD show each copy to only one verifying party and disclose only the required fields; a field
+  unique to the person (license number, student record number) disclosed to two verifying parties links them by itself.
+- When the copies run out, the holder asks the issuer for new ones to new keys (with its own did: they were issued to
+  it).
+- The holder proof MUST be made out to the verifying party and to a challenge tied to the request (`for`, `challenge`):
+  the verifying party cannot forward what it received to someone else in its own name.
+- Revocation is by the status tag of each copy; the issuer SHOULD revoke all copies at once. An observer of the network
+  sees only that N tags were revoked at the same time, not which verifying parties hold them.
 
-## Якорь репутации (v0, ADR 0012, 0067)
-Якорь — псевдоним человека в сфере по документу, который выдают раз в жизни: `anchor:<сфера>:<hex>`. Вычисляет его
-аккредитор своим ключом сферы, но номера документа он не видит: вход ослеплён (OPRF, RFC 9497, набор
-`ristretto255-SHA512`, режим OPRF).
-- Вход: `страна ‖ "|" ‖ номер` — страна ISO 3166 двумя буквами, номер без пробелов, заглавными, не длиннее 64.
-- Верификатор, проверив документ, ослепляет вход и шлёт `accreditor.anchor { sphere, blinded }`.
-  Аккредитор отвечает `accreditor.anchor_value { evaluated }`, верификатор снимает ослепление. Якорь — выход OPRF в hex.
-- Аккредитор ДОЛЖЕН отвечать только верификатору, аккредитованному им сейчас, и НЕ ДОЛЖЕН принимать номер в
-  открытую. Ключ сферы — `DeriveKeyPair(зерно аккредитора, "accord/anchor/v1/" ‖ сфера)`; зерно не покидает аккредитора.
-- Свойства:
-  - аккредитор не узнаёт ни номера, ни страны, и два запроса одного номера у него не связать: ослепление скрывает
-    вход безусловно, в том числе от квантового противника и задним числом;
-  - без ключа сферы якорь не вычислить, поэтому номера не перебрать: держатели паспортов и индексаторы видят якорь,
-    но не номер;
-  - у одного документа один якорь у всех верификаторов сферы, в разных сферах якоря разные.
-- Ограничение: тайна ключа сферы держится на задаче дискретного логарифма. Квантовый противник, получивший ответ
-  аккредитора на свой запрос (то есть аккредитованный верификатор), мог бы вычислить ключ и перебором номеров
-  узнавать, чей якорь. Открытый ключ поэтому не публикуется (режим проверяемого OPRF не используется). Замена на
-  постквантовый OPRF — открытый вопрос.
+## Reputation anchor (v0, ADR 0012, 0067)
+An anchor is a person's pseudonym in a sphere, based on a document that is issued once in a lifetime:
+`anchor:<sphere>:<hex>`. It is computed by the accreditor with its sphere key, but the accreditor does not see the
+document number: the input is blinded (OPRF, RFC 9497, suite `ristretto255-SHA512`, OPRF mode).
+- Input: `country ‖ "|" ‖ number` — the country as two ISO 3166 letters, the number without spaces, in capitals, no
+  longer than 64.
+- Having checked the document, the verifier blinds the input and sends `accreditor.anchor { sphere, blinded }`.
+  The accreditor answers `accreditor.anchor_value { evaluated }`, and the verifier removes the blinding. The anchor is
+  the OPRF output in hex.
+- The accreditor MUST answer only a verifier that it currently accredits, and MUST NOT accept a number in
+  the clear. The sphere key is `DeriveKeyPair(accreditor's seed, "accord/anchor/v1/" ‖ sphere)`; the seed never leaves
+  the accreditor.
+- Properties:
+  - the accreditor learns neither the number nor the country, and it cannot link two requests for the same number: the
+    blinding hides the input unconditionally, including from a quantum adversary and retroactively;
+  - without the sphere key the anchor cannot be computed, so numbers cannot be brute-forced: passport holders and
+    indexers see the anchor but not the number;
+  - one document has one anchor across all verifiers of a sphere, and the anchors differ between spheres.
+- Limitation: the secrecy of the sphere key rests on the discrete logarithm problem. A quantum adversary that obtained
+  the accreditor's answer to its own request (that is, an accredited verifier) could compute the key and, by trying
+  numbers, learn whose anchor it is. The public key is therefore not published (the verifiable OPRF mode is not used).
+  Replacement with a post-quantum OPRF is an open question.
 
-## Заявки и решения (v0)
-- Заявка: `verifier.apply` (на паспорт), `accreditor.apply` (на аккредитацию).
-- **Решение приходит само:** заявитель подписывается потоком `verifier.watch` /
-  `accreditor.watch` `{ id }`. Сначала приходит текущее состояние, затем решение
-  (`verifier.application` с паспортом и утверждениями, или `accreditor.application`) в
-  момент, когда оператор его принял. Запроса состояния заявки в протоколе нет: после
-  переподключения подписка сразу присылает текущее состояние.
+## Applications and decisions (v0)
+- Application: `verifier.apply` (for a passport), `accreditor.apply` (for accreditation).
+- **The decision comes by itself:** the applicant subscribes with the stream `verifier.watch` /
+  `accreditor.watch` `{ id }`. First comes the current state, then the decision
+  (`verifier.application` with the passport and claims, or `accreditor.application`) at
+  the moment the operator made it. The protocol has no request for the state of an application: after
+  reconnecting, the subscription immediately sends the current state.
 
-## Записи в публичных журналах (v0)
+## Records in public journals (v0)
 
-| Тип | Автор | Тело |
+| Type | Author | Body |
 |---|---|---|
-| `accord.accreditation` | аккредитор | `{ verifier, kinds: ["person" \| "organization" \| "vehicle" \| "device", …], valid_from, valid_until, deposit, name?, url? }`; `url` — адрес верификатора: по нему подписываются на его журнал (§Отзыв паспорта — как узнают) |
-| `accord.accreditation.revoke` | аккредитор | `{ accreditation: <id записи>, since, reason }` |
-| `accord.credential.revoke` | верификатор | `{ credential: <id паспорта>, reason }` |
+| `accord.accreditation` | accreditor | `{ verifier, kinds: ["person" \| "organization" \| "vehicle" \| "device", …], valid_from, valid_until, deposit, name?, url? }`; `url` is the verifier's address: it is used to subscribe to its journal (§Passport revocation — how it becomes known) |
+| `accord.accreditation.revoke` | accreditor | `{ accreditation: <record id>, since, reason }` |
+| `accord.credential.revoke` | verifier | `{ credential: <passport id>, reason }` |
 
-- `deposit` в концепте — только описание. Блокировка — в сети Accord позже.
-- `since` в отзыве аккредитации: паспорта, выданные **до** этой даты, остаются
-  действительными, выданные с неё — нет. Чтобы отменить всё, аккредитор указывает дату
-  начала аккредитации.
+- In the concept `deposit` is only a description. Locking it in the Accord Network comes later.
+- `since` in an accreditation revocation: passports issued **before** this date stay
+  valid, those issued from it on do not. To cancel everything, the accreditor gives the start date
+  of the accreditation.
 
-## Отзыв паспорта — как узнают
-- Журнал отзывов верификатора — публичная цепочка (раздел 02). Скрыть отзыв от одних
-  и показать другим нельзя: это развилка, а она доказуема.
-- Проверяющему СЛЕДУЕТ быть **подписанным по WebSocket** на журналы доверенных
-  аккредиторов и верификаторов (раздел 10). Тогда отзыв паспорта или аккредитации
-  приходит в момент публикации, а не при следующей проверке.
-- Перед важным шагом (подписание соглашения) проверяющему СЛЕДУЕТ обновить копию.
-- Паспортам СЛЕДУЕТ давать короткий срок жизни. Это ограничивает вред от пропущенного
-  отзыва.
-- Отзыв паспорта перечисляет в `copies` всё выданное по нему: копии (§Пачка копий паспорта) и удостоверения человека
-  для мандатов AP2 (14 §Мандаты от удостоверения человека). Они отзываются вместе с паспортом.
-- При краже ключа владелец заново проходит проверку у верификатора. Тот отзывает
-  старый паспорт и выдаёт новый на новый ключ.
-- Верификатор ДОЛЖЕН отметить паспорт отозванным раньше, чем допишет отзыв в журнал, и не выдавать по нему копий и
-  удостоверений с этой отметки: иначе копия, выданная, пока пишется отзыв, не попала бы в `copies` и осталась
-  действующей.
-- Подпись паспорта, копии и удостоверения проверяется набором ключей верификатора на время выдачи (`issued_at`,
-  `iat`; раздел 01 §Смена ключей).
+## Passport revocation — how it becomes known
+- A verifier's revocation log is a public chain (section 02). A revocation cannot be hidden from some
+  and shown to others: that is a fork, and a fork is provable.
+- The verifying party SHOULD be **subscribed over WebSocket** to the journals of trusted
+  accreditors and verifiers (section 10). Then the revocation of a passport or accreditation
+  arrives at the moment of publication, not at the next check.
+- Before an important step (signing an agreement) the verifying party SHOULD update its copy.
+- Passports SHOULD be given a short lifetime. This limits the harm from a missed
+  revocation.
+- A passport revocation lists in `copies` everything issued on the passport: copies (§Copy batch of a passport) and user
+  credentials for AP2 mandates (14 §Mandates from a user credential). They are revoked together with the passport.
+- If a key is stolen, the holder goes through the verifier's check again. The verifier revokes
+  the old passport and issues a new one to a new key.
+- The verifier MUST mark the passport as revoked before it finishes writing the revocation to the journal, and must not
+  issue copies or user credentials on it from that mark on: otherwise a copy issued while the revocation is being
+  written would not get into `copies` and would remain valid.
+- The signature of a passport, a copy or a user credential is verified with the verifier's key set at the time of issue
+  (`issued_at`, `iat`; section 01 §Key rotation).
 
-## Документы у владельца (v0)
-ADR 0014. Документ — запись о владельце, которую выдают одна или несколько сторон, а хранит и предъявляет владелец.
-Ядро не знает вида документа: вид и поля задаёт выдавший своей схемой (раздел 03).
+## Holder documents (v0)
+ADR 0014. A document is a record about its holder that is issued by one or more parties and kept and presented by the
+holder. The core does not know the kind of document: the kind and fields are set by the issuer with its own schema
+(section 03).
 
 ```
 { v: 0, id, type, schema, holder, issued_at, expires_at, digests, uses, transfers, sigs: [{ by, sig }] }
 ```
 
-- `type` — вид документа из схемы выдавшего; `schema` — id схемы или null.
-- `digests` — хеши полей с солью, как у паспорта: `H({ salt, name, value })`, отсортированы, МОГУТ быть пустышки.
-- `uses` — `{ count, interval_ms }` или null: сколько раз документ гасится и не чаще чем раз в сколько.
-- **Подписи по порядку.** Подпись i — над `"accord/document/v0\n" || JCS({ doc: <поля без sigs>, prev: sigs[0..i-1] })`:
-  каждая следующая подписывает документ поверх предыдущих. Одна сторона НЕ ДОЛЖНА подписывать дважды.
-- **Предъявление** — `{ document, disclosures, signers }` в конверте от владельца (`holder`):
-  - `disclosures` — только нужные поля;
-  - `signers` — паспорта подписавших с раскрытыми утверждениями; проверяются как паспорта (цепочка доверия выше).
+- `type` — the document kind from the issuer's schema; `schema` — the schema id or null.
+- `digests` — salted hashes of the fields, as in a passport: `H({ salt, name, value })`, sorted, and there MAY be
+  decoys.
+- `uses` — `{ count, interval_ms }` or null: how many times the document can be used and the minimum interval between
+  uses.
+- **Signatures in order.** Signature i is over
+  `"accord/document/v0\n" || JCS({ doc: <fields without sigs>, prev: sigs[0..i-1] })`: each next one signs the document
+  on top of the previous ones. One party MUST NOT sign twice.
+- **A presentation** is `{ document, disclosures, signers }` in an envelope from the holder (`holder`):
+  - `disclosures` — only the required fields;
+  - `signers` — the signers' passports with disclosed claims; they are verified as passports (chain of trust above).
 
-  Проверяющий ДОЛЖЕН проверить подписи, владельца, срок, поля и паспорта подписавших. Каких подписавших
-  требовать — решают правила сферы или самого проверяющего.
-- **Погашение.** Метка n-го погашения — `H({ document: H(<поля без sigs>), use: n })`. Операция сети `document.use`:
-  `{ tag, after?: { tag, ms } }`. Сеть ДОЛЖНА отвергать:
-  - повтор метки;
-  - `after` без принятой предыдущей метки;
-  - погашение раньше `ms` после предыдущего (по часам сети).
+  The verifying party MUST verify the signatures, the holder, the validity period, the fields and the signers'
+  passports. Which signers to require is decided by the rules of the sphere or of the verifying party itself.
+- **Document use.** The tag of the n-th use is `H({ document: H(<fields without sigs>), use: n })`. The network
+  transaction `document.use`: `{ tag, after?: { tag, ms } }`. The network MUST reject:
+  - a repeated tag;
+  - `after` without an accepted previous tag;
+  - a use earlier than `ms` after the previous one (by the network's clock).
 
-  Гасит выдающий товар или услугу — в момент выдачи.
-- **Передача (ADR 0016).** `transfers` — сколько раз документ можно передать; 0 — не передаётся.
-  - Передаваемый документ выдаётся на одноразовый ключ владельца. Выдавший ДОЛЖЕН зарегистрировать его в сети операцией
-    `document.register { tag: H({ document: H(<поля без sigs>), holding: true }), holder, transfers }`. Регистрация
-    ведётся по паре (выдавший, метка): чужая запись по той же метке места выдавшего не занимает.
-  - Передача — `document.transfer { tag, issuer, to }`. Её подписывает текущий владелец. Сеть ДОЛЖНА отвергать передачу не от
-    текущего владельца и сверх `transfers`.
-  - Проверяющий ДОЛЖЕН брать владельца передаваемого документа из сети — регистрацию подписанта документа, а не
-    из поля `holder`.
-- **Код владения.** `{ tag, at, nonce, by, for?, challenge?, sig }` — подпись по домену `"accord/holder-proof/v0\n"` над
-  JCS всех полей, кроме `sig`; строкой для передачи по сети — `accordhold:<base64url JSON>`.
-  - `tag` — метка передаваемого документа или отпечаток документа, если он не передаётся.
-  - `for` — кому выписан (проверяющий); `challenge` — вызов входа по ближнему каналу (ниже).
-  - Код годен 5 минут.
-  - Проверяющий ДОЛЖЕН сверить `by` с текущим владельцем и `for` — с собой; код без `for` НЕ ДОЛЖЕН приниматься.
-    `challenge` проверяющему СЛЕДУЕТ выдавать на каждое обращение и сверять: без него код можно повторить у того
-    же проверяющего в пределах 5 минут, поэтому без вызова проверяющий ДОЛЖЕН помнить `nonce` принятых кодов этот
-    срок.
-- **Вход по ближнему каналу (v1, ADR 0027).** На входе код не показывают картинкой: турникет выдавшего вызывает
-  телефон по Bluetooth LE или NFC (кадры и круг «пинг–понг» — как во встрече, 05 §Встреча по ближнему каналу).
-  - Вызов `{ t: "entry", v: 1, challenge, venue, at, sig }`: `venue` — ключ выдавшего, `sig` — его подпись над
-    `"accord/entry-hello/v1\n"` ‖ JCS({ venue, challenge, at }). Телефон ДОЛЖЕН проверить подпись и свежесть (минута) и
-    предлагать только документы, подписанные `venue`.
-  - Человек выбирает документ и соглашается; телефон шлёт `{ t: "present", hint }`, `hint` = первые 16 байтов
-    SHA-256(`"accord/entry-hint/v1\n"` ‖ tag ‖ `"\n"` ‖ challenge). По ней турникет находит документ среди выданных;
-    посторонний не узнаёт ни документ, ни владельца.
-  - Ключ канала K = SHA-256(`"accord/entry-key/v1\n"` ‖ tag ‖ `"\n"` ‖ challenge). Сначала круг меряет турникет, затем
-    (`{ t: "go" }`) — телефон; наибольший круг у каждого — не больше 30 мс.
-  - Телефон шлёт `{ t: "proof", box }` (AES-256-GCM ключом K): код владения с `for` = `venue` и этим `challenge`.
-    Турникет ДОЛЖЕН проверить его как код владения, `for` и `challenge`, затем погасить документ; ответ `done`
-    или `refuse`.
-- **Отзыв (ADR 0039).** Метка статуса — `H({ document: H(<поля без sigs>), status: true })`. Подписавший документ
-  отзывает его операцией сети `document.revoke { tag }` (раздел 12). Сеть хранит, кто отозвал; без документа метку с
-  ним не связать.
-  - Документ отозван, если в сети есть отзыв по его метке **от одного из подписавших**. Чужой отзыв по той же метке
-    ничего не значит.
-  - Проверяющий ДОЛЖЕН проверить отзыв в сети в момент предъявления (`/revocations`), если правила сферы или его
-    собственные этого требуют. Кто опирается на документ дольше (выдал по нему свой документ, держит открытым счёт),
-    ДОЛЖЕН узнавать об отзыве по событию `document` в подписке на сеть, а не перепроверять по таймеру.
-  - Выдавший документ на основании другого СЛЕДУЕТ отзывать свой, как только отозван документ-основание.
-  - Отзыв окончателен: вернуть документ — значит выдать новый.
-- **Доверенность** — документ вида `accord.power`, который знает ядро (раздел 04 §Сделка по доверенности, ADR 0096).
-- **Получение владельцем.** Сообщение `accord.document.fetch` от владельца выдавшему. Ответ `accord.documents` —
-  документы владельца, запечатанные для него.
+  The use is recorded by whoever provides the goods or service — at the moment of providing them.
+- **Transfer (ADR 0016).** `transfers` — how many times the document can be transferred; 0 means it is not transferable.
+  - A transferable document is issued to the holder's one-time key. The issuer MUST register it in the network with the
+    transaction `document.register { tag: H({ document: H(<fields without sigs>), holding: true }), holder, transfers
+    }`. Registration is kept by the pair (issuer, tag): someone else's entry under the same tag does not take the
+    issuer's place.
+  - A transfer is `document.transfer { tag, issuer, to }`. It is signed by the current holder. The network MUST reject a
+    transfer that is not from the current holder or exceeds `transfers`.
+  - The verifying party MUST take the holder of a transferable document from the network — from the registration by the
+    document's signer — and not from the `holder` field.
+- **Holder proof.** `{ tag, at, nonce, by, for?, challenge?, sig }` — a signature under the domain
+  `"accord/holder-proof/v0\n"` over the JCS of all fields except `sig`; as a string for transmission over a network it
+  is `accordhold:<base64url JSON>`.
+  - `tag` — the tag of a transferable document, or the document's digest if it is not transferable.
+  - `for` — whom it is made out to (the verifying party); `challenge` — the entry challenge over the near channel
+    (below).
+  - The proof is good for 5 minutes.
+  - The verifying party MUST check `by` against the current holder and `for` against itself; a proof without `for` MUST
+    NOT be accepted. The verifying party SHOULD issue a `challenge` for each request and check it: without it the proof
+    can be replayed to the same verifying party within 5 minutes, so without a challenge the verifying party MUST
+    remember the `nonce` of accepted proofs for that period.
+- **Entry over the near channel (v1, ADR 0027).** At an entrance the proof is not shown as an image: the issuer's
+  turnstile challenges the phone over Bluetooth LE or NFC (the frames and the ping-pong round trip are as in a meeting,
+  05 §Meeting over the near channel).
+  - The challenge is `{ t: "entry", v: 1, challenge, venue, at, sig }`: `venue` is the issuer's key, `sig` is its
+    signature over `"accord/entry-hello/v1\n"` ‖ JCS({ venue, challenge, at }). The phone MUST verify the signature and
+    freshness (a minute) and offer only documents signed by `venue`.
+  - The person chooses the document and consents; the phone sends `{ t: "present", hint }`, `hint` = the first 16 bytes
+    of SHA-256(`"accord/entry-hint/v1\n"` ‖ tag ‖ `"\n"` ‖ challenge). The turnstile uses it to find the document among
+    those issued; an outsider learns neither the document nor the holder.
+  - The channel key K = SHA-256(`"accord/entry-key/v1\n"` ‖ tag ‖ `"\n"` ‖ challenge). First the turnstile measures the
+    round trip, then (`{ t: "go" }`) the phone does; the longest round trip for each is no more than 30 ms.
+  - The phone sends `{ t: "proof", box }` (AES-256-GCM with the key K): a holder proof with `for` = `venue` and this
+    `challenge`. The turnstile MUST verify it as a holder proof, including `for` and `challenge`, and then record the
+    document use; the answer is `done` or `refuse`.
+- **Revocation (ADR 0039).** The status tag is `H({ document: H(<fields without sigs>), status: true })`. A signer of
+  the document revokes it with the network transaction `document.revoke { tag }` (section 12). The network stores who
+  revoked it; without the document the tag cannot be linked to it.
+  - A document is revoked if the network has a revocation under its tag **from one of the signers**. Someone else's
+    revocation under the same tag means nothing.
+  - The verifying party MUST check for a revocation in the network at the moment of presentation (`/revocations`) if the
+    rules of the sphere or its own require it. Whoever relies on the document for longer (issued its own document on it,
+    keeps an account open) MUST learn of a revocation from the `document` event in its network subscription, not by
+    re-checking on a timer.
+  - Whoever issued a document on the basis of another SHOULD revoke its own as soon as the supporting document is
+    revoked.
+  - A revocation is final: to restore a document means to issue a new one.
+- **Power of attorney** — a document of kind `accord.power`, which the core knows (section 04 §Deal by power of
+  attorney, ADR 0096).
+- **Collection by the holder.** The message `accord.document.fetch` from the holder to the issuer. The response
+  `accord.documents` is the holder's documents, sealed for the holder.
 
-## Свидетельство съёмки (v0)
-Устройство (камера, телефон) со своим ключом и паспортом `kind: device` подписывает в момент съёмки отпечаток снимка,
-время и место. Паспорт устройства выдаёт верификатор, аккредитованный на `device` (обычно производитель): ключ
-создаётся в защищённом модуле устройства и наружу не выходит. Ядро не знает, где свидетельство пригодится: оно
-доказывает только «этот файл снят этим устройством тогда-то и там-то».
+## Capture proof (v0)
+A device (camera, phone) with its own key and a passport of `kind: device` signs the digest of the picture,
+the time and the place at the moment of capture. The device passport is issued by a verifier accredited for `device`
+(usually the manufacturer): the key is created in the device's secure module and never leaves it. The core does not know
+where the proof will be useful: it proves only "this file was captured by this device at such a time and in such a
+place".
 
 ```
 { v: 0, device, hash, taken_at, zone, sig, credential, disclosures }
 ```
 
-- `hash` — sha256 файла снимка, `sha256:<hex>`; `zone` — `{ lat_e6, lon_e6 }` или null.
-- `sig` — подпись устройства: `"accord/capture/v0\n"` ‖ JCS({ v, device, hash, taken_at, zone }).
-- `credential`, `disclosures` — паспорт устройства и раскрытые утверждения (обычно производитель и модель).
+- `hash` — sha256 of the picture file, `sha256:<hex>`; `zone` — `{ lat_e6, lon_e6 }` or null.
+- `sig` — the device's signature: `"accord/capture/v0\n"` ‖ JCS({ v, device, hash, taken_at, zone }).
+- `credential`, `disclosures` — the device passport and disclosed claims (usually manufacturer and model).
 
-Проверяющий ДОЛЖЕН проверить подпись устройства и паспорт (§Цепочка доверия) на момент `taken_at`; `taken_at` НЕ
-ДОЛЖЕН быть из будущего (с допуском на часы). Отозванный паспорт устройства значит, что его ключу больше не верят:
-свидетельства с него НЕ ДОЛЖНЫ приниматься. Близко ли место и время к тому, что утверждает запись, решает тот, кто
-проверяет (правила сферы).
+The verifying party MUST verify the device signature and the passport (§Chain of trust) as of the moment `taken_at`;
+`taken_at` MUST NOT be in the future (with a tolerance for clocks). A revoked device passport means that its key is no
+longer trusted: proofs from it MUST NOT be accepted. Whether the place and time are close to what the record claims is
+decided by whoever is checking (the rules of the sphere).
 
-Строковая форма для полей записей: `"axc0."` ‖ base64url(JCS(свидетельство)).
+The string form for record fields: `"axc0."` ‖ base64url(JCS(proof)).
 
-## Эталонные примеры
+## Test vectors
 [../test-vectors/v0/credentials.json](../test-vectors/v0/credentials.json)
 
-## Отложено
-- Изъятие депозита: кто решает и по какой процедуре (связано с арбитром).
-- Один человек — несколько паспортов у разных верификаторов.
-- «Справка о действительности», которую владелец прикладывает сам (без запроса к сети в момент предъявления).
-- Отзыв документа от органа, который его не подписывал (суд отменяет разрешение), — через ордер (раздел 11).
-- Шифрование утверждений при передаче.
+## Deferred
+- Slashing of the stake: who decides and by what procedure (related to the arbiter).
+- One person — several passports from different verifiers.
+- A "certificate of validity" that the holder attaches itself (without a request to the network at the moment of
+  presentation).
+- Revocation of a document by an authority that did not sign it (a court cancels a permit) — by warrant (section 11).
+- Encryption of claims in transit.

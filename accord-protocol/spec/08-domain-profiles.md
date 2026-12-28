@@ -1,39 +1,41 @@
-# 08. Профили сфер
+# 08. Sphere profiles
 
-## Назначение
-Как сфера подключается к ядру, не меняя его.
+## Purpose
+How a sphere plugs into the core without changing it.
 
-## Кто что описывает (ADR 0005)
+## Who describes what (ADR 0005)
 
-| Что | Кто описывает | Где |
+| What | Who describes it | Where |
 |---|---|---|
-| Данные каталога: поля, свойства, варианты, фильтры | **Индексатор** | Его схемы (раздел 03) |
-| Сделка: роли, обязательства, факты исполнения, расчёт | **Профиль сферы** | `spec/domains/<имя>/` |
+| Catalog data: fields, attributes, variants, filters | **Indexer** | Its schemas (section 03) |
+| The deal: roles, obligations, fulfillment attestations, settlement | **Sphere profile** | `spec/domains/<name>/` |
 
-## Состав профиля сферы (черновик)
-1. Идентификатор и версия.
-2. **Роли** сделки и обязательства каждой роли.
-3. **Факты исполнения**: какие нужны, кто их подписывает, в каком порядке.
-4. **Режим расчёта** и условия выплат и возвратов (раздел 05).
-5. МОЖЕТ: словарь утверждений для репутации; пример схемы индексатора для сферы.
+## Contents of a sphere profile (draft)
+1. Identifier and version.
+2. **Roles** in the deal and the obligations of each role.
+3. **Fulfillment attestations**: which are needed, who signs them, in what order.
+4. **Settlement mode** and the conditions for payouts and refunds (section 05).
+5. MAY: a vocabulary of claims for reputation; a sample indexer schema for the sphere.
 
-## Требования
-- Профиль НЕ ДОЛЖЕН требовать изменений ядра. Если требует, это сигнал, что ядро
-  неполно; вопрос выносится в [open-questions.md](open-questions.md).
+## Requirements
+- A profile MUST NOT require changes to the core. If it does, that is a sign that the core is
+  incomplete; the question goes to [open-questions.md](open-questions.md).
 
-## Кто публикует профили (ADR 0030)
-Центрального реестра профилей нет. Профиль — имя с версией (`имя/vN`); его описание публикует автор, проверка —
-в участниках, которые его понимают. Индексатор МОЖЕТ собирать описания профилей, как схемы. Новая версия — новое
-имя: участник отвечает только на версии, которые знает.
+## Who publishes profiles (ADR 0030)
+There is no central registry of profiles. A profile is a name with a version (`name/vN`); its description is published
+by its author, and its checks are in the participants that understand it. An indexer MAY collect profile descriptions,
+as it does schemas. A new version is a new name: a participant answers only to the versions it knows.
 
-## Версии профиля в заключённых сделках
-- **Сделка живёт по версии, с которой заключена.** Профиль — часть подписанного предложения; ни одна сторона не
-  меняет его одна. Участник, перешедший на новую версию, МОЖЕТ отвечать на новые запросы только ей, но ДОЛЖЕН
-  обслуживать открытые сделки прежней версии до их закрытия: факты, сообщения, условия выплат.
-- **Переход — новым соглашением с согласия всех.** Новое соглашение несёт `terms.supersedes` = id прежнего; профиль —
-  того же имени другой версии; все стороны прежнего — стороны нового и подписали его (роли могут называться иначе,
-  могут добавиться новые стороны). Участник ДОЛЖЕН проверить это (`supersedeErrors` в ядре).
-- Прежняя сделка закрывается по своему плану — обычно взаимным согласием сторон (возврат плательщику); новая сделка
-  оплачивается по своему плану. Если план прежней не даёт закрыть её по согласию, она живёт по своей версии до конца.
-- Так же продлевают и пересматривают договор в одной версии (например, новый договор жилья — `renew_of`): ссылка
-  на прежнее соглашение — в условиях нового.
+## Profile versions in concluded deals
+- **A deal lives by the version it was concluded with.** The profile is part of the signed offer; no party can
+  change it alone. A participant that has moved to a new version MAY answer new requests only with it, but MUST
+  serve open deals of the former version until they close: facts, messages, payout conditions.
+- **Migration is by a new agreement with everyone's consent.** The new agreement carries `terms.supersedes` = the id of
+  the former one; the profile has the same name and a different version; all parties of the former agreement are parties
+  to the new one and have signed it (roles may be named differently, new parties may be added). A participant MUST check
+  this (`supersedeErrors` in the core).
+- The former deal closes under its own plan — usually by mutual consent of the parties (refund to the payer); the new
+  deal is paid under its own plan. If the plan of the former deal does not allow closing it by consent, it lives by its
+  version to the end.
+- A contract is extended and revised within one version in the same way (for example, a new housing lease — `renew_of`):
+  the reference to the former agreement is in the terms of the new one.

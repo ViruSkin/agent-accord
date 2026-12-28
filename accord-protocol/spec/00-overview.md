@@ -1,51 +1,54 @@
-# 00. Обзор
+# 00. Overview
 
-## Роли
+## Roles
 
-- **Участник** — владеет идентичностью и журналом.
-- **Агент** — ИИ, который представляет человека: ищет, выбирает, договаривается.
-- **Узел** — программа организации: хранит журнал, отвечает на запросы, подписывает.
-- **Индексатор** — собирает копии публичных записей, отвечает на поиск. Не источник истины.
-- **Верификатор** — проверяет участников и выдаёт паспорта (человек / организация).
-- **Аккредитор** — ведёт реестр верификаторов, хранит их депозиты.
-- **Арбитр** — участник, заранее указанный в соглашении для разрешения споров.
-- **Эмитент** — банк, выпускающий валюту сети один к одному к национальной под подтверждённый резерв (12).
-- **Валидатор** — аккредитованная организация, подтверждающая блоки сети Accord (12).
-- **Страховщик** — покрывает риск сделки депозитом в ней (06).
-- **Орган аудита** — суд, налоговая, центральный банк: раскрывает закрытую операцию только по ордеру и вместе с другими органами (11).
-- **Хранилище** — держит и раздаёт за участника файлы и зеркало его журнала; доверять ему не нужно (13).
-- **Шлюз** — служба человека для любого ИИ: ключи и подтверждения у человека, ИИ — только с его согласия (05, 10);
-  агентам, которые платят по AP2, выдаёт и проверяет мандаты (14).
+- **Participant** — owns an identity and a journal.
+- **Agent** — an AI that represents a person: searches, chooses, negotiates.
+- **Node** — an organization's program: keeps the journal, answers requests, signs.
+- **Indexer** — collects copies of public records, answers searches. Not a source of truth.
+- **Verifier** — checks participants and issues passports (person / organization).
+- **Accreditor** — maintains the registry of verifiers, holds their stakes.
+- **Arbiter** — a participant named in the agreement in advance to resolve disputes.
+- **Issuer** — a bank that issues a network currency one to one with the national currency against an attested reserve
+  (12).
+- **Validator** — an accredited organization that confirms blocks of the Accord Network (12).
+- **Insurer** — covers the risk of a deal with a deposit in it (06).
+- **Auditor** — a court, tax authority, central bank: discloses a shielded transaction only by warrant and together with
+  other auditors (11).
+- **Storage** — holds and serves files and a journal mirror on behalf of a participant; it does not need to be trusted
+  (13).
+- **Gateway** — a person's service for any AI: keys and confirmations stay with the person, the AI acts only with their
+  consent (05, 10); for agents that pay via AP2, it issues and checks mandates (14).
 
-Роли не исключают друг друга: организация может быть и участником, и индексатором, и арбитром.
+Roles are not mutually exclusive: an organization can be a participant, an indexer and an arbiter at once.
 
-## Жизненный цикл сделки
+## Deal life cycle
 
 ```
-публикация ─► поиск ─► предложение ─► согласие ─► исполнение ─► расчёт ─► утверждения
- (02)         (03)        (04)          (04)          (05)         (05)        (07)
-                                                         └──► спор ─► арбитраж (06)
+publication ─► search ─► offer ─► acceptance ─► fulfillment ─► settlement ─► claims
+   (02)         (03)     (04)        (04)          (05)           (05)        (07)
+                                                    └──► dispute ─► arbitration (06)
 ```
 
-Деньги, эскроу и погашение документов исполняет сеть Accord (12); государство видит закрытые операции только по
-ордеру (11).
+Money, escrow and document use are executed by the Accord Network (12); the state sees shielded transactions only by
+warrant (11).
 
-## Слои
+## Layers
 
-1. **Ядро** — идентичность, записи и журналы, индексаторы, соглашения, факты исполнения,
-   арбитраж, утверждения. Ничего не знает о сферах.
-2. **Профили сфер** — схемы данных, правила подтверждения исполнения, режимы оплаты (08).
-3. **Канал связи** — как сообщения передаются между участниками (не путать с доставкой
-   товаров). Протокол описывает подписанные сообщения, а не канал. Принято:
-   HTTP API + JSON как обязательный канал, WebSocket для обмена в реальном времени
-   (ADR 0003 в `accord-project`, раздел 10).
+1. **Core** — identity, records and journals, indexers, agreements, fulfillment attestations,
+   arbitration, claims. Knows nothing about spheres.
+2. **Sphere profiles** — data schemas, rules for confirming fulfillment, payment modes (08).
+3. **Channel** — how messages are passed between participants (not to be confused with delivery of
+   goods). The protocol describes signed messages, not the channel. Accepted:
+   HTTP API + JSON as the mandatory channel, WebSocket for real-time exchange
+   (ADR 0003 in `accord-project`, section 10).
 
-## Инварианты ядра
+## Core invariants
 
-- Любая значимая запись ДОЛЖНА быть подписана автором.
-- Проверка записи НЕ ДОЛЖНА требовать доверия к индексатору или иному посреднику.
-- Потеря любого индексатора НЕ ДОЛЖНА приводить к потере данных.
-- Ядро НЕ ДОЛЖНО содержать понятий, специфичных для конкретной сферы.
+- Every significant record MUST be signed by its author.
+- Verifying a record MUST NOT require trust in an indexer or any other intermediary.
+- The loss of any indexer MUST NOT lead to loss of data.
+- The core MUST NOT contain concepts specific to a particular sphere.
 
-## Открытые вопросы
-- ~~Формат подписанного конверта~~ → раздел 10.
+## Open questions
+- ~~Format of the signed envelope~~ → section 10.

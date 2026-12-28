@@ -1,179 +1,206 @@
-# Профиль `property/v0` — переход права
+# Profile `property/v0` — transfer of title
 
-Продажа имущества, право на которое записывает реестр: жильё, земля, машины, байки, лодки. Решение —
-[ADR 0078](../../../../accord-project/decisions/0078-domain-property.md). Ядро не меняется: регистрация — факт роли
-реестра, отказ и срок — отмена строк, передача вещи — сдача на месте ([ADR 0076](../../../../accord-project/decisions/0076-on-site-handover.md)).
+The sale of property whose title is recorded by a registry: homes, land, cars, motorbikes, boats. Decision — [ADR
+0078](../../../../accord-project/decisions/0078-domain-property.md). The core does not change: registration is a fact of
+the registry role, refusal and expiry are cancellations of lines, the transfer of the property itself is an on-site
+handover ([ADR 0076](../../../../accord-project/decisions/0076-on-site-handover.md)).
 
-## Роли
+## Roles
 
-| Роль | Кто | Что делает |
+| Role | Who | What they do |
 |---|---|---|
-| `seller` | человек или организация — владелец по реестру | котировка, передача вещи, заявка в реестр |
-| `buyer` | человек через агента или организация | платит; подтверждает передачу встречей |
-| `registry` | организация с утверждением `title_registry` | выписка, пошлина и сбор, регистрация или отказ |
-| `arbiter` | обязателен, жребием из общих (spec 10) | спор о передаче |
+| `seller` | a person or an organization — the owner according to the registry | quote, handover of the property, application to the registry |
+| `buyer` | a person through an agent, or an organization | pays; confirms the handover by a meeting |
+| `registry` | an organization with the claim `title_registry` | statement, duty and fee, registration or refusal |
+| `arbiter` | mandatory, drawn by lot from the common ones (spec 10) | a dispute over the handover |
 
-## Документ о собственности
+## Title document
 
-Тип `property.title` — один для всех сфер (им же показывают право сдавать жильё и принимать гостей). Владелец
-документа (`holder`) — владелец имущества. Поля: `property` (номер объекта в реестре), `kind` (`realty`, `land`,
-`vehicle`, `vessel`), `description` (адрес, номер кузова). Подписан реестром прав. При переходе реестр ДОЛЖЕН
-отозвать прежний документ в сети (`document.revoke`, spec 09) и выдать новый покупателю.
+The type `property.title` is one for all spheres (it is also used to show the right to let a home and to accept guests).
+The document's holder (`holder`) is the owner of the property. Fields: `property` (the object's number in the registry),
+`kind` (`realty`, `land`, `vehicle`, `vessel`), `description` (address, chassis number). Signed by the title registry.
+On a transfer the registry MUST revoke the previous document in the network (`document.revoke`, spec 09) and issue a new
+one to the buyer.
 
-## Каталог
+## Catalog
 
-Индексатор со схемой `property`, запись `property.listing` (ключ `property`): вид, описание, цена, место; у машины —
-марка, модель, год, пробег, у жилья — площадь. Право продавца индексатор не проверяет.
+An indexer with the schema `property`, record `property.listing` (key `property`): kind, description, price, place; for
+a car — make, model, year, mileage, for a home — floor area. The indexer does not check the seller's title.
 
-## Котировки
+## Quotes
 
-- **Продавец** (`SellerQuoteTerms`): `property`, `kind`, `description`, `price`, `handover_ms` (срок передачи от
-  блокировки оплаты), `title` — предъявление документа о собственности (поля `property`, `kind`, `description`),
-  `registry` (`did`, `url`) — реестр, выдавший документ, паспорт, арбитры и предел платы арбитру, `deal_key`, `pay_to`.
-- **Реестр** (`RegistryQuoteTerms`) на запрос `{ property, price }`:
-  - `statement` — **выписка**: `property`, `kind`, `description`, `owner` (ключ владельца, без имени), `title`
-    (отпечаток действующего документа), `encumbrances` (`pledge` — залог, `arrest` — арест; кто наложил, когда), `at`;
-  - `fee` — сбор, `duty` — пошлина (доля цены по закону), `term_ms` — срок регистрации от блокировки оплаты;
-  - `requires.fields` — какие поля паспорта покупателя нужны для записи; паспорт реестра, `deal_key`, `pay_to`.
+- **Seller** (`SellerQuoteTerms`): `property`, `kind`, `description`, `price`, `handover_ms` (the handover deadline from
+  the payment lock), `title` — a presentation of the title document (fields `property`, `kind`, `description`),
+  `registry` (`did`, `url`) — the registry that issued the document, the passport, arbiters and the arbiter's fee limit,
+  `deal_key`, `pay_to`.
+- **Registry** (`RegistryQuoteTerms`) for the request `{ property, price }`:
+  - `statement` — the **registry statement**: `property`, `kind`, `description`, `owner` (the owner's key, without a
+    name), `title` (the digest of the current document), `encumbrances` (`pledge`, `arrest` — a seizure; who imposed it,
+    when), `at`;
+  - `fee` — the fee, `duty` — the duty (a share of the price by law), `term_ms` — the registration period from the
+    payment lock;
+  - `requires.fields` — which fields of the buyer's passport are needed for the entry; the registry's passport,
+    `deal_key`, `pay_to`.
 
-Котировка подписана реестром, поэтому выписка в ней — подписанная и свежая.
+The quote is signed by the registry, so the statement in it is signed and fresh.
 
-## Проверки агента покупателя
+## Checks by the buyer's agent
 
-Агент ДОЛЖЕН отказаться от сделки, если:
-- документ о собственности предъявляет не продавец, он не `property.title`, подписан не реестром прав или на другой объект;
-- регистрировать предлагают не в реестре, подписавшем документ;
-- в выписке владелец — не продавец, отпечаток документа не совпадает с предъявленным (документ заменён или отозван),
-  есть обременение;
-- цена не как в объявлении, пошлина посчитана не с этой цены, `handover_ms` ≤ `term_ms`.
+The agent MUST refuse the deal if:
+- the title document is not presented by the seller, is not a `property.title`, is not signed by a title registry, or is
+  for another object;
+- registration is offered at a registry other than the one that signed the document;
+- in the statement the owner is not the seller, the document's digest does not match the one presented (the document was
+  replaced or revoked), or there is an encumbrance;
+- the price differs from the listing, the duty is not computed from this price, or `handover_ms` ≤ `term_ms`.
 
-Полная цена: `price + duty + fee` — показывается человеку до сделки.
+The full price, `price + duty + fee`, is shown to the person before the deal.
 
-## Соглашение
+## Agreement
 
-Роли `seller`, `buyer`, `registry`, `arbiter`; котировки продавца, реестра и арбитра. В `terms`: `property`,
-`buyer_credential` — паспорт покупателя, только `requires.fields`, запечатан для реестра, `payment` (`chain-escrow`).
-Согласие продавца — его подпись соглашения; отдельного заявления нет.
+Roles `seller`, `buyer`, `registry`, `arbiter`; the quotes of the seller, the registry and the arbiter. In `terms`:
+`property`, `buyer_credential` — the buyer's passport, only `requires.fields`, sealed for the registry, `payment`
+(`chain-escrow`). The seller's consent is its signature of the agreement; there is no separate application.
 
-Реестр ДОЛЖЕН отказать в согласии, если продавец сейчас не владелец по реестру, есть обременение, цена в котировке
-продавца не та, с которой считана пошлина, или план не совпадает с профилем.
+The registry MUST refuse acceptance if the seller is not the current owner according to the registry, there is an
+encumbrance, the price in the seller's quote is not the one the duty was computed from, or the plan does not match the
+profile.
 
-## План оплаты
+## Payment plan
 
-Плательщик `buyer`. Сроки — от блокировки оплаты: `register_ms` = `term_ms` реестра, `handover_ms` — продавца.
+The payer is `buyer`. Deadlines count from the payment lock: `register_ms` = the registry's `term_ms`, `handover_ms` is
+the seller's.
 
-| # | Кому | Освобождается | Отменяется |
+| # | To | Released | Cancelled |
 |---|---|---|---|
-| 0 | `seller` — цена | регистрация и передача без спора; или регистрация и срок передачи без спора; или решение арбитра (`price`) | отказ или срок без регистрации — если вещь не передана; если передана — после срока передачи; без спора |
-| 1 | `registry` — сбор | `registered` или решение (`fee`) | отказ или срок без регистрации |
-| 2 | `registry` — пошлина | `registered` или решение (`duty`) | то же |
-| 3 | `arbiter` (из залогов) | решение | нет спора и сделка завершилась |
+| 0 | `seller` — the price | registration and handover without a dispute; or registration and the handover deadline without a dispute; or the arbiter's ruling (`price`) | refusal or expiry without registration — if the property was not handed over; if it was, after the handover deadline; without a dispute |
+| 1 | `registry` — the fee | `registered` or the ruling (`fee`) | refusal or expiry without registration |
+| 2 | `registry` — the duty | `registered` or the ruling (`duty`) | the same |
+| 3 | `arbiter` (from the deposits) | the ruling | there is no dispute and the deal has ended |
 
-- `registered` (реестр): `{ about }` — отпечаток нового документа о собственности покупателя.
-- `refused` (реестр): `{ reason }`.
-- `handed` (продавец) с подтверждением встречи покупателя по ближнему каналу (`cosigned … near`) под хеш акта.
-- `disputed` (любая сторона), `ruling` (арбитр): `price`, `fee`, `duty`, `forfeit`.
-- `refund_all`: факт `refund` продавца — пока ничего не выплачено.
+- `registered` (registry): `{ about }` — the digest of the buyer's new title document.
+- `refused` (registry): `{ reason }`.
+- `handed` (seller) with the buyer's meeting proof over the near channel (`cosigned … near`) over the hash of the act.
+- `disputed` (any party), `ruling` (arbiter): `price`, `fee`, `duty`, `forfeit`.
+- `refund_all`: the seller's fact `refund` — while nothing has been paid out.
 
-## Шаги
+## Steps
 
-1. Агент находит объявление, берёт котировку продавца, проверяет документ о собственности.
-2. Агент берёт котировку реестра — выписку — и проверяет её (см. выше); выбирает арбитра жребием.
-3. Соглашение; покупатель блокирует цену, сбор и пошлину тремя строками.
-4. Продавец видит строку цены на свою сумму (её видит только он), вносит гарантию платы арбитру и подаёт реестру
-   заявку `property.register` `{ agreement }`.
-5. Реестр видит свои строки сбора и пошлины на суммы из котировки и заявку продавца. Регистрирует сразу или после
-   проверки человеком — в пределах `term_ms`.
-6. Регистрация: обременения проверяются ещё раз (появились — `refused`); прежний документ отозван в сети, новый —
-   у покупателя, факт `registered`. Сбор и пошлина уходят реестру.
-7. Передача вещи: продавец составляет акт (`property`, `items`, `photos`, `mileage_km`), устройство покупателя
-   подтверждает встречу только под акт на этот объект. Порядок шагов 6 и 7 любой.
-8. Есть регистрация и передача — цена продавцу. Передачи нет к сроку и спора нет — цена продавцу (ключи отданы без
-   акта). Не передали — покупатель открывает спор до срока передачи.
-9. Новый документ покупатель забирает у реестра (`document.fetch`) и сверяет с отпечатком в факте.
+1. The agent finds a listing, takes the seller's quote, checks the title document.
+2. The agent takes the registry's quote — the statement — and checks it (see above); chooses an arbiter by lot.
+3. Agreement; the buyer locks the price, the fee and the duty in three lines.
+4. The seller sees the price line for its amount (only the seller sees it), posts the guarantee of the arbiter's fee and
+   submits to the registry the application `property.register` `{ agreement }`.
+5. The registry sees its lines for the fee and the duty with the amounts from the quote, and the seller's application.
+   It registers at once or after a check by a person — within `term_ms`.
+6. Registration: encumbrances are checked once more (if any have appeared — `refused`); the previous document is revoked
+   in the network, the new one is with the buyer, the fact `registered`. The fee and the duty go to the registry.
+7. Handover of the property: the seller draws up an act (`property`, `items`, `photos`, `mileage_km`), the buyer's device
+   confirms the meeting only over an act for this object. Steps 6 and 7 may go in either order.
+8. With registration and handover, the price goes to the seller. If there is no handover by the deadline and no dispute,
+   the price goes to the seller (the keys were given without an act). If the property was not handed over, the buyer
+   opens a dispute before the handover deadline.
+9. The buyer collects the new document from the registry (`document.fetch`) and checks it against the digest in the fact.
 
-## Предварительный договор и задаток (ADR 0079)
+## Preliminary agreement and earnest money (ADR 0079)
 
-Покупатель МОЖЕТ попросить предварительный договор: в запросе котировки `preliminary: true`. Продавец, который
-согласен, отвечает `earnest: { amount, due_ms, counter_ms }`; не согласен — отказывает. План — общее правило
-(spec 05 §Задаток) поверх плана выше: `to = seller`, `rest` = цена − задаток + сбор + пошлина, `counter` = задаток,
-`success` — регистрация и передача без спора или регистрация и срок передачи без спора, `void` — отказ или срок
-реестра. Номера выплат: 4 — задаток, 5 — встречный задаток.
+The buyer MAY ask for a preliminary agreement: `preliminary: true` in the quote request. A seller that agrees answers
+with `earnest: { amount, due_ms, counter_ms }`; one that does not agree refuses. The plan is the general rule (spec 05
+§Earnest money) on top of the plan above: `to = seller`, `rest` = price − earnest money + fee + duty, `counter` = the
+earnest money, `success` — registration and handover without a dispute, or registration and the handover deadline
+without a dispute, `void` — the registry's refusal or expiry. Payout numbers: 4 — the earnest money, 5 — the
+counter-earnest.
 
-- При открытии покупатель блокирует только задаток. Продавец, увидев его на свою сумму, вносит встречный задаток
-  (выплата 5 покупателю) вместе с гарантией платы арбитру.
-- К сроку `due_ms` покупатель вносит остаток залогом: цена без задатка (выплата 0), сбор и пошлина (1, 2). Продавец
-  видит выплату 0 на сумму «цена − задаток» и подаёт заявку в реестр; дальше — шаги 5–9.
-- Сроки реестра и передачи считаются от срока остатка (сдвиг на `due_ms`).
-- Покупатель отказался (`withdraw`) или не внёс остаток — задаток продавцу; продавец отказался до оплаты остатка —
-  покупателю задаток назад и встречный задаток.
+- On opening, the buyer locks only the earnest money. The seller, having seen it for its amount, posts the counter-earnest
+  (payout 5 to the buyer) together with the guarantee of the arbiter's fee.
+- By the deadline `due_ms` the buyer pays the balance as a deposit: the price without the earnest money (payout 0), the
+  fee and the duty (1, 2). The seller sees payout 0 for the amount "price − earnest money" and applies to the registry;
+  then steps 5–9 follow.
+- The registry and handover deadlines count from the balance deadline (shifted by `due_ms`).
+- If the buyer withdraws (`withdraw`) or does not pay the balance, the earnest money goes to the seller; if the seller
+  withdraws before the balance is paid, the buyer gets the earnest money back and the counter-earnest.
 
-## Вещь в залоге (ADR 0080)
-- Продавец, чья вещь в залоге, указывает в котировке `payoff: { lender, url }`. Агент покупателя ДОЛЖЕН проверить, что
-  в выписке залог именно этого банка, а других обременений нет, и запросить котировку банка, приложив котировку
-  продавца (`seller_quote`). Банк НЕ ДОЛЖЕН называть сумму долга без подписанной котировки заёмщика на этот объект.
-- Котировка банка: `{ property, borrower, payoff, credential, deal_key, pay_to }`. `borrower` — продавец.
-- Роли: seller, buyer, registry, arbiter, lender. План: пятая выплата `payoff` (номер 4) банку, `amount_from` решения
-  арбитра `payoff`, release — `registered` или решение, cancel — как у пошлины. С задатком его выплаты идут после.
-- Строка цены продавцу — `price − payoff − задаток`; долг не меньше цены — сделки нет.
-- Банк, увидев на своей строке ровно сумму долга, ДОЛЖЕН подать факт `payoff_locked`. Реестр НЕ ДОЛЖЕН
-  регистрировать до этого факта; при регистрации снимает залог этого банка тем же действием. Другое обременение —
-  отказ.
+## Pledged property (ADR 0080)
+- A seller whose property is pledged states `payoff: { lender, url }` in the quote. The buyer's agent MUST check that
+  the pledge in the statement is of precisely this bank and that there are no other encumbrances, and request the bank's
+  quote, attaching the seller's quote (`seller_quote`). The bank MUST NOT state the amount of the debt without a signed
+  quote of the borrower for this object.
+- The bank's quote: `{ property, borrower, payoff, credential, deal_key, pay_to }`. `borrower` is the seller.
+- Roles: seller, buyer, registry, arbiter, lender. The plan: a fifth payout `payoff` (number 4) to the bank,
+  `amount_from` the arbiter's ruling `payoff`, release — `registered` or the ruling, cancel — as for the duty. With
+  earnest money, its payouts come after.
+- The price line to the seller is `price − payoff − earnest money`; if the debt is not less than the price, there is no
+  deal.
+- On seeing exactly the debt amount in its line, the bank MUST submit the fact `payoff_locked`. The registry MUST NOT
+  register before this fact; on registration it lifts this bank's pledge by the same action. Any other encumbrance means
+  a refusal.
 
-## Покупка в кредит (ADR 0081)
-- Агент покупателя запрашивает котировку банка: `{ credit: { property, amount }, seller_quote, registry_quote }`. Банк
-  ДОЛЖЕН проверить котировки и выписку (без обременений, кроме залога банка продавца) и не давать больше своей доли
-  цены. Котировка банка: `{ property, borrower, amount, credential, deal_key, pay_to }`, `borrower` — покупатель.
-- Роль `creditor`. План: выплата продавцу `from_deposit: creditor` после выплат погашения, `amount_from` решения
-  `loan`, release и cancel — как у цены. Строка цены покупателя — `price − payoff − loan`, ДОЛЖНА быть больше нуля.
-- Банк вносит кредит по событию открытия сделки. Продавец подаёт заявку в реестр, когда пришли обе части цены.
-- Реестр при регистрации ставит залог банка покупателя. Кредит и задаток в одной сделке — пока нет.
+## Purchase on credit (ADR 0081)
+- The buyer's agent requests the bank's quote: `{ credit: { property, amount }, seller_quote, registry_quote }`. The
+  bank MUST check the quotes and the statement (no encumbrances except the pledge of the seller's bank) and not lend
+  more than its share of the price. The bank's quote: `{ property, borrower, amount, credential, deal_key, pay_to }`,
+  `borrower` is the buyer.
+- Role `creditor`. The plan: a payout to the seller `from_deposit: creditor` after the payoff payouts, `amount_from` the
+  ruling `loan`, release and cancel as for the price. The buyer's price line is `price − payoff − loan` and MUST be
+  greater than zero.
+- The bank deposits the loan on the event of the deal opening. The seller applies to the registry when both parts of the
+  price have arrived.
+- On registration the registry records the pledge of the buyer's bank. A loan and earnest money in one deal are not
+  supported yet.
 
-## Погашение кредита (ADR 0082)
-- Котировка банка покупателя содержит `schedule: { period_ms, principal[], amounts[] }`; сумма `principal` ДОЛЖНА
-  равняться кредиту, `amounts[k] ≥ principal[k]`. Платёж k — в момент `start + (k+1)·period_ms`, `start` — время
-  факта `registered`.
-- Платёж — отдельное соглашение (spec 05 §Регулярные платежи): роли `borrower`, `creditor`; `terms: { credit, k }`,
-  `k` — номер или `"rest"`; план — одна выплата банку сразу. Котировка банка: `{ credit, k, amount, deal_key, pay_to }`.
-- Банк ДОЛЖЕН принимать только следующий неоплаченный платёж или остаток (`rest` — сумма неоплаченных `principal`).
-  Агент НЕ ДОЛЖЕН платить сумму, которой нет в графике.
-- Погашен — банк снимает свой залог сообщением реестру `property.lift { property, kind: "pledge" }`; реестр снимает
-  только залог отправителя.
+## Loan repayment (ADR 0082)
+- The quote of the buyer's bank contains `schedule: { period_ms, principal[], amounts[] }`; the sum of `principal` MUST
+  equal the loan, `amounts[k] ≥ principal[k]`. Payment k is at the moment `start + (k+1)·period_ms`, `start` is the time
+  of the fact `registered`.
+- A payment is a separate agreement (spec 05 §Recurring payments): roles `borrower`, `creditor`; `terms: { credit, k }`,
+  `k` is a number or `"rest"`; the plan is one immediate payout to the bank. The bank's quote:
+  `{ credit, k, amount, deal_key, pay_to }`.
+- The bank MUST accept only the next unpaid payment or the rest (`rest` — the sum of the unpaid `principal`).
+  The agent MUST NOT pay an amount that is not in the schedule.
+- When the loan is repaid, the bank lifts its pledge with the message `property.lift { property, kind: "pledge" }` to
+  the registry; the registry lifts only the sender's pledge.
 
-## Рассрочка от продавца (ADR 0085)
-- Покупатель просит у продавца котировку с `installments: amount`; продавец, если согласен, отвечает
-  `installments: { amount, schedule }` (amount — не больше его доли цены, график — как в §Погашение кредита).
-- Строка цены продавцу — `price − payoff − amount`; ДОЛЖНА быть больше нуля. Рассрочка вместе с кредитом или задатком —
-  пока нет.
-- Реестр при регистрации ставит залог продавца. Платежи — соглашения `borrower`/`creditor` (`creditor` — продавец) со
-  ссылкой на сделку покупки; погашено — продавец снимает залог (`property.lift`).
-- Просрочка — продавец МОЖЕТ обратить взыскание (§Обращение взыскания) как залогодержатель: ордер `for` — продавец.
+## Seller installments (ADR 0085)
+- The buyer asks the seller for a quote with `installments: amount`; the seller, if it agrees, answers with
+  `installments: { amount, schedule }` (amount is not more than its share of the price, the schedule is as in §Loan
+  repayment).
+- The price line to the seller is `price − payoff − amount`; it MUST be greater than zero. Installments together with a
+  loan or earnest money are not supported yet.
+- On registration the registry records the seller's pledge. The payments are `borrower`/`creditor` agreements
+  (`creditor` is the seller) with a reference to the purchase deal; when they are repaid, the seller lifts the pledge
+  (`property.lift`).
+- If a payment is overdue, the seller MAY foreclose (§Foreclosure) as the pledge holder: warrant `for` — the seller.
 
-## Обращение взыскания (ADR 0083)
-- Банк передаёт реестру `property.foreclose { warrant }`: ордер суда (раздел 11) со `scope.order = { action:
-  "foreclose", object: property, for: банк }`, `to` — реестр. Реестр ДОЛЖЕН проверить, что суд из его `courts` и на
-  объекте залог банка, и отмечает обременение `foreclosure`.
-- Котировка банка (`{ foreclosure: property }`): `{ property, kind, description, price, debt, owner, owner_pay_to,
-  warrant, registry, credential, deal_key, pay_to }`. Агент покупателя ДОЛЖЕН проверить ордер, суд, выписку
-  (владелец — `owner`, обременения — только этого банка) и `debt < price`.
-- Роли: buyer, seller (банк), registry; `keys.owner` — бывший владелец. План: долг банку, остаток (адрес владельца),
-  сбор, пошлина; долг, остаток и пошлина — одним залогом покупателя; выплаты — по `registered` и
-  `deposited { buyer, min: price + duty }`; отказ или срок — всё назад.
-- Реестр ДОЛЖЕН сверить `owner_pay_to` с адресом из сделки, которой объект записан на владельца, и регистрировать
-  только при доказанной сумме залога покупателя ≥ `price + duty`. Регистрация снимает залог и взыскание банка.
+## Foreclosure (ADR 0083)
+- The bank passes `property.foreclose { warrant }` to the registry: a court warrant (section 11) with
+  `scope.order = { action: "foreclose", object: property, for: bank }`, `to` — the registry. The registry MUST check
+  that the court is one of its `courts` and that the object carries the bank's pledge, and records the encumbrance
+  `foreclosure`.
+- The bank's quote (`{ foreclosure: property }`): `{ property, kind, description, price, debt, owner, owner_pay_to,
+  warrant, registry, credential, deal_key, pay_to }`. The buyer's agent MUST check the warrant, the court, the statement
+  (the owner is `owner`, the encumbrances are only this bank's) and `debt < price`.
+- Roles: buyer, seller (the bank), registry; `keys.owner` is the former owner. The plan: the debt to the bank, the
+  remainder (to the owner's address), the fee, the duty; the debt, the remainder and the duty are one deposit by the
+  buyer; the payouts are on `registered` and `deposited { buyer, min: price + duty }`; on refusal or expiry everything
+  goes back.
+- The registry MUST check `owner_pay_to` against the address from the deal by which the object was recorded to the
+  owner, and register only with a proven amount of the buyer's deposit ≥ `price + duty`. Registration lifts the bank's
+  pledge and foreclosure.
 
-## Торги при взыскании (ADR 0084)
-Банк МОЖЕТ продавать по взысканию с торгов (spec 05 §Торги): минимальная цена не ниже долга плюс единица; котировку
-продажи (`{ foreclosure: property }`) получает только победитель, цена — из итога, `credit` — его задаток: строка
-долга и доказанный залог покупателя меньше на эту сумму (остаток владельцу не меняется). Остаток заблокирован — банк
-подаёт `bought`, регистрация — `credited`, отказ — `settled`.
+## Foreclosure auction (ADR 0084)
+The bank MAY sell under foreclosure by auction (spec 05 §Auction): the minimum price is not below the debt plus one
+unit; only the winner gets the sale quote (`{ foreclosure: property }`), the price is from the result, `credit` is the
+winner's bid deposit: the debt line and the buyer's proven deposit are smaller by this amount (the remainder to the
+owner does not change). When the balance is locked, the bank submits `bought`; on registration, `credited`; on refusal,
+`settled`.
 
-## Обременения
+## Encumbrances
 
-Ведёт реестр. Залог — по заявлению залогодержателя, арест — по ордеру суда (как ADR 0061); снимает тот, кто наложил.
-С обременением реестр не даёт согласия и не регистрирует.
+Kept by the registry. A pledge is recorded at the pledge holder's request, a seizure by a court warrant (as in ADR
+0061); it is lifted by whoever imposed it. With an encumbrance the registry neither gives acceptance nor registers.
 
-## Отложено
+## Deferred
 
-Долг больше цены; кредит вместе с задатком; доли и совместная собственность; продажа по
-доверенности; обратная запись по решению арбитра; скрытые недостатки; продажа через доску объявлений; шлюз для ИИ.
+A debt greater than the price; a loan together with earnest money; shares and joint ownership; sale under a power of
+attorney; reversal of an entry by an arbiter's ruling; hidden defects; sale through a classifieds board; a gateway for
+AIs.

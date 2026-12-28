@@ -1,64 +1,64 @@
-# Сфера «обмен валют» — профиль exchange/v0
+# Sphere "currency exchange" — profile exchange/v0
 
-ADR 0087. Реализация: `accord-node/examples/exchange/` (обменник), `accord-agent/examples/exchange/` (клиент),
-реестр — `accord-verifier/examples/fx-registry`, каталог — `accord-indexer/examples/exchange-indexer`,
-сценарии — `accord-e2e/test/exchange.test.ts`.
+ADR 0087. Implementation: `accord-node/examples/exchange/` (exchanger), `accord-agent/examples/exchange/` (client),
+registry — `accord-verifier/examples/fx-registry`, catalog — `accord-indexer/examples/exchange-indexer`,
+scenarios — `accord-e2e/test/exchange.test.ts`.
 
-## Роли
-- `client` — плательщик: отдаёт свою валюту.
-- `exchanger` — организация с утверждением `fx_license` от реестра: выдаёт свою валюту залогом.
+## Roles
+- `client` — the payer: gives its currency.
+- `exchanger` — an organization with the claim `fx_license` from a registry: gives its currency as a deposit.
 
-Арбитра нет: исход проверяет сеть, спорить не о чем.
+There is no arbiter: the network checks the outcome, there is nothing to dispute.
 
-## Каталог
-Схема `exchange`:
-- `exchange.desk` — карточка обменника;
-- `exchange.pair` (ключ `pair`) — `give`, `get`, пределы суммы клиента `min`, `max`.
+## Catalog
+Schema `exchange`:
+- `exchange.desk` — the exchanger's card;
+- `exchange.pair` (key `pair`) — `give`, `get`, the limits of the client's amount `min`, `max`.
 
-Курса в каталоге НЕТ: только в котировке.
+There is NO rate in the catalog: only in the quote.
 
-## Котировка
-Запрос — `{ give: { amount, currency }, get: "валюта" }`. В ответе:
-- `give`, `get` — обе суммы; `get.amount = ⌊give.amount × rate_e6 / 10⁶⌋`;
-- `rate_e6` — курс;
-- `plan: { deposit_ms }` — срок залога обменника от блокировки;
-- `salt` — соль скрытого условия залога;
-- `hold` — котировка, под которую обменник держит сумму к выдаче;
-- `credential` — паспорт обменника с `legal_name`, `organization`, `fx_license`;
+## Quote
+The request is `{ give: { amount, currency }, get: "currency" }`. The response contains:
+- `give`, `get` — both amounts; `get.amount = ⌊give.amount × rate_e6 / 10⁶⌋`;
+- `rate_e6` — the rate;
+- `plan: { deposit_ms }` — the deadline for the exchanger's deposit, from the lock;
+- `salt` — the salt of the hidden deposit condition;
+- `hold` — the quote for which the exchanger holds the amount to be paid out;
+- `credential` — the exchanger's passport with `legal_name`, `organization`, `fx_license`;
 - `deal_key`, `pay_to`.
 
-Обменник НЕ ДОЛЖЕН котировать больше, чем у него есть в валюте выдачи за вычетом уже удержанного под котировки
-и открытые сделки.
+The exchanger MUST NOT quote more than it has in the payout currency less what is already held for quotes
+and open deals.
 
-Агент клиента ДОЛЖЕН проверить:
-- паспорт и `fx_license`;
-- что пара и сумма — те, что просили, а `get.amount` сходится с курсом;
-- что `deposit_ms` не больше его предела (в примере — 10 минут), а `salt` — не ноль.
+The client's agent MUST check:
+- the passport and `fx_license`;
+- that the pair and the amount are those requested, and `get.amount` matches the rate;
+- that `deposit_ms` is not greater than its limit (10 minutes in the example) and `salt` is not zero.
 
-## План оплаты
+## Payment plan
 ```
-commit = H([get.amount, asset(get.currency), salt], COND)          (spec 12 §Закрытое эскроу)
+commit = H([get.amount, asset(get.currency), salt], COND)          (spec 12 §Shielded escrow)
 done   = deposited { by: exchanger, min: 1, commit }
 payouts:
-  0 → exchanger  (строка клиента, валюта give)          release: done
-  1 → client     (from_deposit exchanger, валюта get)   release: done
+  0 → exchanger  (the client's line, currency give)     release: done
+  1 → client     (from_deposit exchanger, currency get) release: done
 refund_all: all: [ deadline deposit_ms, not done ]
 ```
-Ни валют, ни сумм в плане нет: только хеш условия.
+The plan contains neither currencies nor amounts: only the hash of the condition.
 
-## Порядок
-1. Клиент блокирует выплату 0 в своей валюте (`payment.currency = give.currency`).
-2. Обменник ДОЛЖЕН сверить открытие своей строки (валюта и сумма = `give`) и только тогда внести залог — выплату 1
-   в валюте `get` на сумму `get.amount` клиенту (`pay_to.client` из соглашения) с доказательством скрытого
-   условия (`cond = commit`).
-3. Сеть отмечает к выплате обе строки сразу. Клиенту ничего делать не нужно.
+## Procedure
+1. The client locks payout 0 in its currency (`payment.currency = give.currency`).
+2. The exchanger MUST check the opening of its line (currency and amount = `give`) and only then make the deposit —
+   payout 1 in the currency `get` for the amount `get.amount` to the client (`pay_to.client` from the agreement) with a
+   proof of the hidden condition (`cond = commit`).
+3. The network marks both lines for payout at once. The client does not need to do anything.
 
-Залог меньше или в другой валюте этим условием не доказать; без него залог условие не выполняет, и к сроку всё
-внесённое возвращается каждому.
+A smaller deposit or one in another currency cannot be proven against this condition; without the proof the deposit does
+not satisfy the condition, and at the deadline everything paid in is returned to each party.
 
-## Факты
-Нет.
+## Facts
+None.
 
-## Перезапуск
-Обменник переносит повтор событий (spec 05 §Перезапуск): по снимку после подключения он видит оплату, пришедшую без
-него, и вносит залог, если строки обменника в сделке ещё нет.
+## Restart
+The exchanger tolerates repeated events (spec 05 §Network): from the snapshot after connecting it sees a payment that
+arrived in its absence and makes the deposit if the deal does not yet have the exchanger's line.

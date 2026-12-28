@@ -1,23 +1,25 @@
-# Подписка на поиск — профиль search-pass/v0
+# Search subscription — profile search-pass/v0
 
-ADR 0055, spec 03 §Подписка на поиск. Оплата периода поиска у индексатора через эскроу сети. Реализация: агент —
-`accord-agent/examples/search-pass/`, индексатор — `accord-indexer/examples/search-pass/pass-desk.ts`.
+ADR 0055, spec 03 §Search subscription. Payment for a period of search at an indexer through the network's escrow.
+Implementation: agent — `accord-agent/examples/search-pass/`, indexer —
+`accord-indexer/examples/search-pass/pass-desk.ts`.
 
-## Роли
-`subscriber` (платит), `indexer`. `subscriber` СЛЕДУЕТ занимать ключом `holder`, а платить — из одноразового
-кошелька того же ключа (spec 03 §Подписка на поиск, ADR 0066); паспорт плательщика индексатор не требует.
+## Roles
+`subscriber` (pays), `indexer`. `subscriber` SHOULD be held by the `holder` key and paid for from the one-time
+wallet of the same key (spec 03 §Search subscription, ADR 0066); the indexer does not require the payer's passport.
 
-## Котировка индексатора
-Запрос: `{ plan, holder, after? }` — id тарифа, одноразовый ключ владельца пропуска, продлить встык с этого времени.
-Условия: `{ plan, holder, after, deal_key, pay_to }` — тариф целиком (цена открыта: тарифы публичны).
+## The indexer's quote
+Request: `{ plan, holder, after? }` — the tariff id, the one-time key of the pass holder, extend back to back from this
+time. Terms: `{ plan, holder, after, deal_key, pay_to }` — the whole tariff (the price is open: tariffs are public).
 
-## План
-- payer `subscriber`; выплата 0 — `indexer`, освобождает факт `issued` индексатора.
-- Полный возврат: срок 10 минут прошёл, а `issued` нет.
+## Plan
+- payer `subscriber`; payout 0 — `indexer`, released by the indexer's fact `issued`.
+- Full refund: the 10-minute deadline has passed and there is no `issued`.
 
-## Исполнение
-Индексатор видит в сети блокировку на сумму тарифа → выдаёт пропуск на `holder` → факт `issued` (выплата ему).
-Агент по событию `issued` забирает пропуск запросом `indexer.pass`, подписанным ключом `holder`.
+## Fulfillment
+The indexer sees in the network a lock for the amount of the tariff → issues a pass to `holder` → the fact `issued`
+(payout to the indexer). On the event `issued` the agent collects the pass with the request `indexer.pass` signed by the
+`holder` key.
 
-## Отложено
-- Продление по согласию «не дороже X» (как подписки media/v0).
+## Deferred
+- Renewal by consent "not more than X" (as with media/v0 subscriptions).

@@ -1,129 +1,131 @@
-# 01. Идентичность и ключи
+# 01. Identity and keys
 
-## Назначение
-Как участник обозначается в протоколе и как проверяются его подписи.
+## Purpose
+How a participant is identified in the protocol and how its signatures are verified.
 
-## Требования (черновик)
-- Идентичность участника ДОЛЖНА выводиться из его набора открытых ключей.
-- Участник ДОЛЖЕН иметь возможность сменить (ротировать) ключ без потери истории.
-- Право подписи протокол другому did не передаёт: рамки ИИ задаёт шлюз, узкое право на одну сделку — одноразовый
-  ключ роли (§Решения о поиске и делегировании, ADR 0030).
-- Смену ключей СЛЕДУЕТ публиковать записью в журнале участника (§Смена ключей).
+## Requirements (draft)
+- A participant's identity MUST be derived from its set of public keys.
+- A participant MUST be able to change (rotate) a key without losing history.
+- The protocol does not transfer the right to sign to another did: the limits for the AI are set by the gateway, and the
+  narrow right to a single deal is a one-time role key (§Decisions on lookup and delegation, ADR 0030).
+- A key rotation SHOULD be published as a record in the participant's journal (§Key rotation).
 
-## Связь с реальным миром
-Ключ сам по себе не говорит, кто за ним стоит. Это подтверждают паспорта верификаторов
-(раздел 09).
+## Connection to the real world
+A key by itself does not say who is behind it. That is confirmed by verifiers' passports
+(section 09).
 
-## Набор ключей (v1, ADR 0019)
-Участник — **набор ключей**, канонический JSON (JCS):
+## Key set (v1, ADR 0019)
+A participant is a **key set**, canonical JSON (JCS):
 `{ "v": 1, "sign": [{ "alg", "pk" }, …], "kem": [{ "alg", "pk" }, …], "next": "sha256:…" }`
-(`pk` — base64url без выравнивания).
-- `sign` ДОЛЖЕН содержать `ed25519` (32 байта) и `ml-dsa-87` (2592 байта) и МОЖЕТ содержать
-  `slh-dsa-sha2-256f` (64 байта) — в этом порядке, каждый не больше одного раза. Набор с
-  `slh-dsa-sha2-256f` — **корневой**. Корневой набор СЛЕДУЕТ иметь тем, чьи ключи живут долго и
-  подписывают редко: аккредиторам и эмитентам.
-- `kem` ДОЛЖЕН содержать `x25519` (32 байта) и `ml-kem-1024` (1568 байт) — в этом порядке.
-- `next` — `hashId` от `{ sign, kem }` следующего набора: смена ключей объявлена заранее, сами
-  ключи следующего набора до смены не показываются.
-- Других полей и алгоритмов нет. Набор с неизвестным алгоритмом, без обязательного ключа, с другим
-  порядком или длиной ключа НЕ ДОЛЖЕН приниматься.
+(`pk` is base64url without padding).
+- `sign` MUST contain `ed25519` (32 bytes) and `ml-dsa-87` (2592 bytes) and MAY contain
+  `slh-dsa-sha2-256f` (64 bytes) — in this order, each at most once. A set with
+  `slh-dsa-sha2-256f` is a **root key set**. Those whose keys live long and sign rarely SHOULD have a root key
+  set: accreditors and issuers.
+- `kem` MUST contain `x25519` (32 bytes) and `ml-kem-1024` (1568 bytes) — in this order.
+- `next` is the `hashId` of `{ sign, kem }` of the next set: the key rotation is declared in advance, while the
+  keys of the next set themselves are not shown until the rotation.
+- There are no other fields or algorithms. A set with an unknown algorithm, without a mandatory key, or with a different
+  order or key length MUST NOT be accepted.
 
-## Идентификатор
-`did:accord:z` + base58btc(SHA-256(канонические байты набора ключей)), 32 байта хеша.
+## Identifier
+`did:accord:z` + base58btc(SHA-256(canonical bytes of the key set)), 32 bytes of hash.
 
-## Подпись
-Подпись над байтами `M` (у каждого вида объектов свой префикс, например `accord/record/v0\n`):
-- вход каждого алгоритма — `accord/sig/v1\n` ‖ did подписанта ‖ `\n` ‖ `M`;
-- байты подписи: `AXS1` ‖ u32be(длина) ‖ канонический набор ключей ‖ для каждого ключа `sign` по
-  порядку: u32be(длина) ‖ подпись;
-- проверяющий ДОЛЖЕН убедиться, что набор корректен, его хеш даёт did подписанта, подписи есть по
-  всем ключам набора и **все** сходятся, лишних байтов нет. Подпись одними классическими ключами
-  НЕ ДОЛЖНА приниматься.
-- Ed25519 — RFC 8032; ML-DSA-87 — FIPS 204; SLH-DSA-SHA2-256f — FIPS 205 (чистый режим, пустой контекст).
-  Подписи ML-DSA и SLH-DSA СЛЕДУЕТ делать со случайностью (hedged): одна и та же подпись не повторяется.
+## Signature
+A signature over bytes `M` (each kind of object has its own prefix, for example `accord/record/v0\n`):
+- the input of each algorithm is `accord/sig/v1\n` ‖ signer's did ‖ `\n` ‖ `M`;
+- the signature bytes: `AXS1` ‖ u32be(length) ‖ canonical key set ‖ for each `sign` key in
+  order: u32be(length) ‖ signature;
+- the verifying party MUST make sure that the set is valid, its hash gives the signer's did, there are signatures for
+  all keys of the set and **all** of them verify, and there are no extra bytes. A signature by classical keys alone
+  MUST NOT be accepted.
+- Ed25519 — RFC 8032; ML-DSA-87 — FIPS 204; SLH-DSA-SHA2-256f — FIPS 205 (pure mode, empty context).
+  ML-DSA and SLH-DSA signatures SHOULD be made with randomness (hedged): the same signature never repeats.
 
-## Согласование ключа для шифрования
-Отправитель берёт ключи `kem` получателя из его набора (из любой его проверенной подписи):
-эфемерный X25519 → `epk`, ML-KEM-1024 encapsulate → `kct`; ключ —
-HKDF-SHA256(ikm = общий секрет X25519 ‖ секрет ML-KEM, salt = epk ‖ kct ‖ did получателя,
-info = `accord/kem/v1 ` + назначение), 32 байта.
+## Key agreement for encryption
+The sender takes the recipient's `kem` keys from its set (from any verified signature of the recipient):
+ephemeral X25519 → `epk`, ML-KEM-1024 encapsulate → `kct`; the key is
+HKDF-SHA256(ikm = X25519 shared secret ‖ ML-KEM secret, salt = epk ‖ kct ‖ recipient's did,
+info = `accord/kem/v1 ` + purpose), 32 bytes.
 
-## Главный секрет (рекомендация реализациям)
-Все ключи набора выводятся из 32 байт секрета: HKDF-SHA256(seed, info = `accord/key/v1 ` + имя
-алгоритма). Секрет следующего набора СЛЕДУЕТ создавать отдельно (**запасной секрет**) и хранить вне
-машины, где работает участник: тогда украденный секрет нынешнего набора не даёт сменить ключи за владельца.
-Если отдельного нет, он выводится как HKDF(seed, `accord/key/v1 next`); такая смена защищает от взлома
-алгоритма, но не от кражи секрета.
+## Master secret (recommendation for implementations)
+All keys of the set are derived from a 32-byte secret: HKDF-SHA256(seed, info = `accord/key/v1 ` + algorithm
+name). The secret of the next set SHOULD be created separately (the **next-key secret**) and stored off the
+machine where the participant runs: then a stolen secret of the current set does not let anyone rotate keys on the
+owner's behalf. If there is no separate one, it is derived as HKDF(seed, `accord/key/v1 next`); such a rotation protects
+against a broken algorithm, but not against theft of the secret.
 
-## Смена ключей (v1, ADR 0022)
-**Запись о смене** — `{ v: 1, did, n, prev, keys, at, sig }`:
-- `n` — номер нового набора (первый набор — 0), `prev` — `hashId` предыдущего набора;
-- `keys` — новый набор; `hashId({ sign, kem })` нового набора ДОЛЖЕН совпадать с `next` предыдущего;
-- `at` — время смены; не раньше времени предыдущей смены;
-- `sig` — подписи всеми ключами нового набора (u32be длина ‖ подпись, по порядку `sign`) над входом
-  `accord/sig/v1\n` ‖ did ‖ `\n` ‖ `accord/keys/v1\n` ‖ JCS(запись без `sig`).
+## Key rotation (v1, ADR 0022)
+A **rotation record** is `{ v: 1, did, n, prev, keys, at, sig }`:
+- `n` — the number of the new set (the first set is 0), `prev` — the `hashId` of the previous set;
+- `keys` — the new set; `hashId({ sign, kem })` of the new set MUST match `next` of the previous one;
+- `at` — the time of the rotation; not earlier than the time of the previous rotation;
+- `sig` — signatures by all keys of the new set (u32be length ‖ signature, in `sign` order) over the input
+  `accord/sig/v1\n` ‖ did ‖ `\n` ‖ `accord/keys/v1\n` ‖ JCS(record without `sig`).
 
-Прежние ключи запись не подписывают: они могут быть украдены. Сделать запись может только тот, у кого
-секрет объявленного набора.
+The former keys do not sign the record: they may be stolen. Only whoever holds the secret of the declared set can
+make the record.
 
-**История ключей** — первый набор (его хеш — did) и все записи о смене по порядку. Подпись после смены:
-`AXS2` ‖ u32be(длина) ‖ JCS(`{ inception, rotations }`) ‖ подписи нынешним набором (как в `AXS1`).
-Проверяющий ДОЛЖЕН проверить, что первый набор даёт did, каждая смена — на объявленный набор, подписана им,
-номера идут подряд; подписи сделаны последним набором истории. Подпись сама доказывает, что нынешний набор —
-от этого did: спрашивать никого не нужно.
+The **key history** is the first set (its hash is the did) and all rotation records in order. A signature after a
+rotation: `AXS2` ‖ u32be(length) ‖ JCS(`{ inception, rotations }`) ‖ signatures by the current set (as in `AXS1`).
+The verifying party MUST check that the first set gives the did, that each rotation is to the declared set and signed by
+it, that the numbers are consecutive, and that the signatures are made by the last set in the history. The signature
+itself proves that the current set belongs to this did: there is no need to ask anyone.
 
-**Подписи прежним набором.** Сделанное до смены остаётся верным: история не теряется. Узнав о смене
-(из любой подписи с историей или записи в журнале), проверяющий:
-- НЕ ДОЛЖЕН принимать конверт (spec 10) — живое сообщение — подписанный прежним набором;
-- НЕ ДОЛЖЕН принимать объект со своим временем (запись — `created_at`, котировка и паспорт — `issued_at`,
-  предложение — `created_at`, согласие — `accepted_at`, транзакция сети — `at`), подписанный набором,
-  который к этому времени уже сменён;
-- в журнале (spec 02) после записи о смене НЕ ДОЛЖЕН принимать записи, подписанные прежним набором,
-  какое бы время в них ни стояло. Подделать прошлое вор не может: запись «задним числом» — это развилка.
+**Signatures by a former set.** What was done before the rotation stays valid: history is not lost. Having learned of a
+rotation (from any signature with a history or from a record in the journal), the verifying party:
+- MUST NOT accept an envelope (spec 10) — a live message — signed by a former set;
+- MUST NOT accept an object that carries its own time (record — `created_at`, quote and passport — `issued_at`,
+  offer — `created_at`, acceptance — `accepted_at`, network transaction — `at`) signed by a set
+  that had already been rotated out by that time;
+- in a journal (spec 02), after the rotation record, MUST NOT accept records signed by a former set,
+  whatever time they carry. A thief cannot forge the past: a backdated record is a fork.
 
-Смену СЛЕДУЕТ публиковать записью `accord.keys.rotated` в своём журнале: подписчики узнают сразу. Набор для
-шифрования получателю — последний известный; данные, запечатанные до смены, владелец открывает прежними
-секретами, поэтому их СЛЕДУЕТ хранить.
+A rotation SHOULD be published as an `accord.keys.rotated` record in the participant's own journal: subscribers learn of
+it at once. The set used to encrypt to a recipient is the last known one; data sealed before the rotation is opened by
+the owner with the former secrets, so they SHOULD be kept.
 
-**Остаётся риск:** тот, кто ещё не узнал о смене, примет подпись прежним набором. Поэтому смену доставляют
-подпиской, а не ждут, пока о ней спросят.
+**A risk remains:** anyone who has not yet learned of the rotation will accept a signature by the former set. That is
+why a rotation is delivered by subscription rather than waiting until someone asks about it.
 
-- Запись `accord.keys.rotated` ДОЛЖНА быть публичной (раздел 02).
-- Участник, подключённый к сети, СЛЕДУЕТ сразу объявить смену сети операцией `keys.rotate` (раздел 12 §Смена
-  ключей): сеть проверяет подписи по сменам, записанным в её состоянии, а не по памяти узла.
-- Реализации участников любого вида ДОЛЖНЫ давать команду смены ключей (в эталонной — `keys rotate`).
+- The `accord.keys.rotated` record MUST be public (section 02).
+- A participant connected to the network SHOULD immediately announce the rotation to the network with a `keys.rotate`
+  transaction (section 12 §Key rotation): the network checks signatures against the rotations recorded in its state, not
+  against a node's memory.
+- Implementations of every kind of participant MUST provide a key rotation command (`keys rotate` in the reference one).
 
-## Решения о поиске и делегировании (ADR 0030)
-- **Журнал по did.** Глобального реестра «did → адрес» нет намеренно: он стал бы центром, который можно отключить
-  или подменить. Адрес узнают из ссылки на участника (раздел 10 §Знакомство по ссылке), из аккредитации
-  (`url`), из выдачи индексатора и из котировки. Достаточно одного источника: всё дальнейшее проверяется подписью.
-- **Делегирование.** Протокол не передаёт право подписи другому did. ИИ-агент — программа человека, ключи у
-  человека; ограничения для ИИ задаёт шлюз (подтверждения человека, ключи подключения ИИ). Для сделки сторона
-  получает одноразовый ключ роли (раздел 05) — это и есть узкое право «только на эту сделку». Действовать за другого
-  человека — по доверенности (раздел 04 §Сделка по доверенности, ADR 0096): представитель подписывает своим ключом,
-  а соглашение называет доверителя.
+## Decisions on lookup and delegation (ADR 0030)
+- **Journal by did.** There is deliberately no global "did → address" registry: it would become a center that could be
+  switched off or subverted. The address is learned from a link to the participant (section 10 §Introduction by link),
+  from the accreditation (`url`), from an indexer's results and from a quote. One source is enough: everything after
+  that is verified by signature.
+- **Delegation.** The protocol does not transfer the right to sign to another did. An AI agent is a person's program,
+  the keys are with the person; limits for the AI are set by the gateway (the person's confirmations, AI connection
+  keys). For a deal, a party gets a one-time role key (section 05) — this is exactly the narrow right "for this deal
+  only". Acting for another person is done by power of attorney (section 04 §Deal by power of attorney, ADR 0096): the
+  representative signs with its own key, and the agreement names the principal.
 
-## Сотрудники организации (v0, ADR 0063)
-Курьер у двери, кассир у прилавка, мастер на выезде подписывают за организацию: встречу (ADR 0026) и факты сделки.
-Ключ организации на их устройства НЕ ДОЛЖЕН попадать: украденный телефон давал бы всё. Права подписи другому did
-протокол не передаёт (§Решения о поиске и делегировании).
-- **Ключ роли — на поручение.** Узел организации передаёт устройству сотрудника одноразовый ключ своей роли в одной
-  сделке (раздел 05, `payment.keys`). Этим ключом устройство подписывает встречу и факты, как подписал бы сам узел.
-  Проверяющим ничего нового не нужно: подпись та же, что у стороны сделки.
-- **Сотрудник** — did устройства в закрытом списке узла. Устройство подписывается потоком `staff.watch` (конверт
-  подписан его ключом); узел ДОЛЖЕН отказать did не из списка.
-- `staff.assign { tasks: [{ escrow, role, key, peers, task? }] }` — поручения. `key` — секрет ключа роли (32 байта,
-  base64url), запечатанный для did сотрудника (раздел 02 §Запечатанные данные); `peers` — ключи ролей сделки;
-  `task` — задание для сотрудника, формат задаёт организация. При подписке узел ДОЛЖЕН сразу прислать все действующие
-  поручения, новые — в момент выдачи. Устройство ДОЛЖНО проверить, что ключ из секрета совпадает с `peers[role]`,
-  иначе поручение отбрасывается.
-- `staff.release { escrow }` — поручение снято: сделка закрыта, передана другому сотруднику или сотрудник исключён.
-  Устройство ДОЛЖНО стереть ключ.
-- Факт сотрудник подаёт в сеть своим подключением: транзакция подписана ключом роли (раздел 12), скрытых сумм в
-  таком факте нет. Факты со скрытыми суммами подаёт узел.
-- **Риск.** Выданный ключ отозвать нельзя: он ключ сделки. Украденное устройство даёт только открытые поручения на нём
-  и только в рамках роли. Узел получает каждый факт своих сделок из сети в момент записи (раздел 12) и может открыть
-  спор. Кто из сотрудников вёл сделку, знает только организация.
+## Organization staff (v0, ADR 0063)
+A courier at the door, a cashier at the counter, a technician on a call sign for the organization: the meeting (ADR
+0026) and the deal's facts. The organization's key MUST NOT get onto their devices: a stolen phone would give away
+everything. The protocol does not transfer the right to sign to another did (§Decisions on lookup and delegation).
+- **A role key per assignment.** The organization's node hands the staff member's device the one-time key of its role in
+  one deal (section 05, `payment.keys`). With this key the device signs the meeting and the facts just as the node
+  itself would. Verifying parties need nothing new: the signature is the same as that of a party to the deal.
+- **A staff member** is a device did in the node's private list. The device subscribes with the `staff.watch` stream
+  (the envelope is signed by its key); the node MUST refuse a did that is not on the list.
+- `staff.assign { tasks: [{ escrow, role, key, peers, task? }] }` — assignments. `key` is the secret of the role key (32
+  bytes, base64url), sealed for the staff member's did (section 02 §Private records); `peers` are the deal's role keys;
+  `task` is the task for the staff member, in a format set by the organization. On subscription the node MUST
+  immediately send all active assignments, and new ones at the moment they are issued. The device MUST check that the
+  key from the secret matches `peers[role]`, otherwise the assignment is discarded.
+- `staff.release { escrow }` — the assignment is withdrawn: the deal is closed, handed to another staff member, or the
+  staff member was removed. The device MUST erase the key.
+- The staff member submits a fact to the network over their own connection: the transaction is signed with the role key
+  (section 12), and there are no hidden amounts in such a fact. Facts with hidden amounts are submitted by the node.
+- **Risk.** An issued key cannot be revoked: it is the key of the deal. A stolen device gives only the open assignments
+  on it, and only within the role. The node receives every fact of its deals from the network at the moment it is
+  recorded (section 12) and can open a dispute. Which staff member handled the deal is known only to the organization.
 
-## Открытые вопросы
-Нет.
+## Open questions
+None.

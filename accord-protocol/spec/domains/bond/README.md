@@ -1,34 +1,36 @@
-# Залог площадке — профиль bond/v0
+# Bond to a board — profile bond/v0
 
-ADR 0021. Общий профиль для любой площадки, которой нужно, чтобы за записью стоял риск автора (доска объявлений,
-новости). Реализация: агент автора — `accord-agent/examples/bond/`, площадка — `accord-indexer/examples/bond/bond-desk.ts`.
+ADR 0021. A common profile for any board that needs the author's risk to stand behind a record (a classifieds board,
+news). Implementation: the author's agent — `accord-agent/examples/bond/`, the board —
+`accord-indexer/examples/bond/bond-desk.ts`.
 
-## Роли
-`author` (платит), `host` (площадка), `arbiter`.
+## Roles
+`author` (pays), `host` (the board), `arbiter`.
 
-## Котировка площадки
-`{ what, deposit, term_ms, arbiters, arbiter_fee_max, deal_key, pay_to, rules? }` — за что залог (`what` задаёт
-площадка: объявление, очевидец), сумма, срок, её арбитры, потолок платы арбитру, правила.
+## The board's quote
+`{ what, deposit, term_ms, arbiters, arbiter_fee_max, deal_key, pay_to, rules? }` — what the bond is for (`what` is
+defined by the board: a listing, an eyewitness), the amount, the term, its arbiters, the arbiter's fee ceiling, the
+rules.
 
-## Арбитр
-Автор запрашивает котировки всех общих арбитров (`total` — сумма залога) и прикладывает их к предложению
-(`arbiter_quotes`). Арбитр — жребий `pickArbiter` среди тех, чья плата не выше `arbiter_fee_max`, зерно
-`bond|<id котировки площадки>`. Площадка ДОЛЖНА проверить жребий.
+## Arbiter
+The author requests quotes from all common arbiters (`total` — the amount of the bond) and attaches them to the offer
+(`arbiter_quotes`). The arbiter is drawn by lot with `pickArbiter` from those whose fee is not above `arbiter_fee_max`,
+seed `bond|<board quote id>`. The board MUST check the draw.
 
-## План (выплаты)
-0. `host` — из залога автора, сумма из решения (`ruling.host`), освобождает решение арбитра.
-1. `arbiter` — из залогов сторон (`from_deposits`), освобождает решение; `forfeit_from: ruling.forfeit`.
+## Plan (payouts)
+0. `host` — from the author's deposit, the amount from the ruling (`ruling.host`), released by the arbiter's ruling.
+1. `arbiter` — from the parties' deposits (`from_deposits`), released by the ruling; `forfeit_from: ruling.forfeit`.
 
-Полный возврат автору: `withdrawn` автора или срок `term_ms` — только если площадка не заявила `disputed`;
-`released` площадки — всегда.
+Full refund to the author: the author's `withdrawn` or the term `term_ms` — only if the board has not declared `disputed`;
+the board's `released` — always.
 
-## Жалоба и спор
-- `bond.complaint` — `{ about, text, evidence }` площадке; ответ `bond.complaint.ok` — жалоба с `id`, `bond` (залог за
-  записью или null) и `status`.
-- Спор открывает площадка: залог `arbiter` (плата из котировки арбитра), факт `disputed`, заявление арбитру
-  (spec 06) с жалобой.
-- Решение — `ruling` с `host` и `forfeit`. `forfeit` содержит `author` — залог автора потерян.
+## Complaint and dispute
+- `bond.complaint` — `{ about, text, evidence }` to the board; the reply `bond.complaint.ok` — the complaint with its
+  `id`, `bond` (the bond behind the record, or null) and `status`.
+- The board opens the dispute: a deposit for `arbiter` (the fee from the arbiter's quote), the fact `disputed`, a
+  statement to the arbiter (spec 06) with the complaint.
+- The ruling is `ruling` with `host` and `forfeit`. If `forfeit` contains `author`, the author's deposit is lost.
 
-## Отложено
-- Залог жалобщика, спор без площадки.
-- Апелляция.
+## Deferred
+- A complainant's deposit, a dispute without the board.
+- Appeal.

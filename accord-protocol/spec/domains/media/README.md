@@ -1,49 +1,53 @@
-# Сфера «цифровые подписки и покупки» — профиль media/v0
+# Sphere "digital subscriptions and purchases" — profile media/v0
 
-ADR 0017. Реализация: `accord-node/examples/media/` (один фреймворк сервиса; данные: `video.json`, `music.json`, `channel.json`),
-`accord-agent/examples/media/`, сценарии — `accord-e2e/test/media.test.ts`.
+ADR 0017. Implementation: `accord-node/examples/media/` (one service framework; data: `video.json`, `music.json`,
+`channel.json`), `accord-agent/examples/media/`, scenarios — `accord-e2e/test/media.test.ts`.
 
-## Роли
+## Roles
 `buyer`, `provider`.
 
-## Каталог
-Схема `media`:
-- `media.service` — название, вид (`video`, `music`, `channel`), подписки;
-- `media.item` — фильм или трек: входит ли в подписку, цена, часы проката (`null` — навсегда).
+## Catalog
+Schema `media`:
+- `media.service` — name, kind (`video`, `music`, `channel`), subscriptions;
+- `media.item` — a film or a track: whether it is included in a subscription, price, rental hours (`null` — forever).
 
-## Котировка
-Запрос — `{ plan | item, holder, after? }`:
-- `holder` — одноразовый ключ владельца доступа;
-- `after` — продление: новый период начинается встык к концу прошлого, если опоздание меньше периода.
+## Quote
+The request is `{ plan | item, holder, after? }`:
+- `holder` — a one-time key of the access holder;
+- `after` — renewal: the new period starts back to back with the end of the previous one if the delay is less than a
+  period.
 
-В ответе — что покупается, цена (запечатана), `access: { from, until }`, ключ сделки и адрес выплат.
+The response contains what is being bought, the price (sealed), `access: { from, until }`, the deal key and the payout
+address.
 
-## Доступ
-Документ у владельца вида `media.access`, не передаётся. Поля:
+## Access
+A holder document of kind `media.access`, not transferable. Fields:
 - `service`;
-- `kind`: `subscription`, `rental` или `purchase`;
-- `plan` или `item`;
+- `kind`: `subscription`, `rental` or `purchase`;
+- `plan` or `item`;
 - `title`, `from`, `until`.
 
-## Покупка по доверенности
-Купить можно за другого — ребёнку, родителю (spec 04 §Сделка по доверенности, ADR 0096): в предложении
-`principals.buyer` с доверенностью на `media` в роли `buyer`, ключ владельца доступа (`holder` в запросе
-котировки) даёт доверитель. Платит представитель; документ доступа сервис отдаёт и покупателю, и доверителю
-(`accord.document.fetch`), пользоваться им может только владелец ключа. Сервис без правил проверки доверенностей такие
-покупки не принимает. Платить представитель может и из средств доверителя (spec 12 §Трата по доверенности, ADR 0097):
-сделка открывается тратой, а не блокировкой.
+## Purchase under a power of attorney
+It is possible to buy for someone else — a child, a parent (spec 04 §Deal by power of attorney, ADR 0096): the offer
+contains `principals.buyer` with a power of attorney for `media` in the role `buyer`, and the access holder key
+(`holder` in the quote request) is given by the principal. The representative pays; the service gives the access
+document both to the buyer and to the principal (`accord.document.fetch`), but only the owner of the key can use it. A
+service without rules for checking powers of attorney does not accept such purchases. The representative may also pay
+from the principal's funds (spec 12 §Spending by power of attorney, ADR 0097): the deal is opened by a spend, not by a
+lock.
 
-## План оплаты
-Одна выплата сервису по факту `issued`. Полный возврат — если `issued` нет к сроку.
+## Payment plan
+One payout to the service on the fact `issued`. A full refund happens if there is no `issued` by the deadline.
 
-## Сообщения
+## Messages
 - `media.play { item, proof }`:
-  - `proof` — код владения с `for` = отправитель;
-  - сервис ДОЛЖЕН проверить владельца, свежесть, `for`, что доступ действует сейчас и покрывает вещь.
-- `media.key { epoch, proof }` — ключ периода канала:
-  - выдаётся, если подписка действует до начала периода ключа или позже;
-  - запечатан для ключа владельца доступа.
-- Посты канала — записи `media.post { epoch, at, body }` в журнале автора; `body` зашифрован ключом периода.
+  - `proof` — a holder proof with `for` = the sender;
+  - the service MUST check the holder, the freshness, `for`, and that the access is valid now and covers the item.
+- `media.key { epoch, proof }` — the key of a channel period:
+  - it is issued if the subscription is valid up to the start of the key's period or later;
+  - it is sealed for the access holder's key.
+- Channel posts are records `media.post { epoch, at, body }` in the author's journal; `body` is encrypted with the
+  period key.
 
-## Продление
-Делает агент, а не сервис: разовый триггер в конце периода, в пределах согласия человека по цене.
+## Renewal
+Done by the agent, not the service: a one-shot trigger at the end of the period, within the person's consent on price.

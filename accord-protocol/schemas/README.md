@@ -1,5 +1,5 @@
-# Схемы ядра
+# Core schemas
 
-Машиночитаемые схемы типов ядра (запись, предложение, согласие, факт исполнения,
-спор, решение арбитра, утверждение). Формат схем выбирается вместе с канонической
-сериализацией (см. open-questions).
+Machine-readable schemas of the core types (record, offer, acceptance, fulfillment attestation,
+dispute, ruling, claim). The schema format is chosen together with the canonical
+serialization (see open-questions).
