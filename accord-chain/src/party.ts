@@ -8,7 +8,8 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
-import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress } from './wallet.ts';
+import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress, type PurseCall } from './wallet.ts';
+import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseVote } from './purse.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
@@ -58,6 +59,8 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   dids?: Record<string, Did>;
   /** Roles we were drawn for (ADR 0122): deal → the seat's secret, its payouts come to a wallet of that secret. */
   seats?: Record<string, string>;
+  /** Joint purses we are a member of: id → the members' common secret and the reference of our voting key. */
+  purses?: Record<string, { secret: string; ref: string }>;
   /** Which key set the wallet's spending key comes from (moveWallet). */
   wallet_gen?: number;
   /** Deals we know to be closed: on startup we do not ask for their outcome. */
@@ -83,7 +86,7 @@ export class Party {
   private former: Wallet[] = [];
   /** Whether an address owner is us: the present address or a former one (deals opened before the wallet moved). */
   owns(owner: string | undefined): boolean { return owner !== undefined && !!this.walletOf(owner); }
-  private walletOf(owner: string): Wallet | undefined { return [this.current, ...this.former, ...[...this.seats.values()].map(s => s.wallet)].find(w => w.address.owner === owner); }
+  private walletOf(owner: string): Wallet | undefined { return [this.current, ...this.former, ...[...this.seats.values()].map(s => s.wallet), ...[...this.purses.values()].map(p => p.wallet)].find(w => w.address.owner === owner); }
 
   /**
    * Payment from a bank account (spec 12 §Issuer account, ADR 0102): what the wallet lacks for a lock or
@@ -114,11 +117,14 @@ export class Party {
     const p = new Party(o.dir, o.keys, client, wallet);
     if (saved) p.saved = saved;
     o.prepare?.(p);
+    // the terms of a purse have changed: votes from now on are for the new ones
+    client.on(e => { if (e.kind === 'purse' && e.change === 'changed' && p.purses.has(e.purse as string)) void p.purseState(e.purse as string).catch(() => {}); });
     client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
     await wallet.attach(client);
     // former addresses: lines of deals opened before a move, a payment by an old quote, an interrupted move
     for (let gen = 0; gen < wallet.gen; gen++) { const w = new Wallet(o.keys, null, gen); await w.attach(client); p.former.push(w); }
     for (const [escrow, secret] of Object.entries(p.saved.seats ?? {})) await p.sit(escrow, fromB64u(secret));
+    for (const [id, x] of Object.entries(p.saved.purses ?? {})) await p.attachPurse(id, fromB64u(x.secret));
     for (const s of client.pescrows as PEscrow[]) p.load(s);
     await p.queue;
     await p.recoverHidden();
@@ -138,6 +144,63 @@ export class Party {
       ...(s.drawn ? [{ kind: 'drawn', role: s.plan.draw!.role, key: s.drawn }] : []),
       ...s.deposits.map(d => ({ kind: 'deposit', role: d.role, min: d.amount, lines: [] })),
       ...s.lines.flatMap((l, index) => l.state !== 'locked' ? [{ kind: l.state as string, index, cm: l.cm, src_cm: l.src_cm }] : [])];
+  }
+
+  // ---------- joint purse (spec 12 §Joint purse, ADR 0127) ----------
+  private purses = new Map<string, { keys: KeyPair; wallet: Wallet }>();
+  /**
+   * Which deals are paid from a purse, and how: asked at a lock or a deposit. null — from our own wallet. The rule and the votes are the
+   * business of whoever keeps the purse's agreement (accord-agent).
+   */
+  purseFor: ((o: { escrow: string; amount: number; currency: string }) => Promise<{ id: string; call: PurseCall } | null>) | null = null;
+  /** Our voting key: one per purse, unrelated to our did. */
+  purseKey(ref: string): Did { return this.dealKey(`purse:${ref}`).did; }
+  /** Open a purse on the network: the members' voting keys and the rules. The opener is not named if the passport is enrolled. */
+  async openPurse(terms: PurseTerms): Promise<TxResult & { purse: string }> {
+    const body = { ...terms } as unknown as Record<string, unknown>;
+    const r = await this.client.sendTx(this.wallet.anonymous ? await this.wallet.rateLimited('purse.open', body) : signTx(this.keys, { chain: this.client.chain, type: 'purse.open', body: body as Json }));
+    return { ...r, purse: r.id };
+  }
+  /** Take part in a purse: secret — the members' common one: it shows the money, but alone moves nothing. */
+  async joinPurse(id: string, secret: Uint8Array, ref: string): Promise<void> {
+    if (this.purses.has(id)) return;
+    (this.saved.purses ??= {})[id] = { secret: toB64u(secret), ref }; this.persist();
+    await this.attachPurse(id, secret);
+  }
+  private async attachPurse(id: string, secret: Uint8Array) {
+    const keys = keyPairFromSeed(secret);
+    const wallet = new Wallet(keys, this.wallet, 0, null, { id, merge: act => this.purseVote(id, this.purseN.get(id) ?? 0, act) });
+    await wallet.attach(this.client);
+    this.purses.set(id, { keys, wallet });
+    await this.purseState(id).catch(() => null);
+  }
+  /** How many times the terms have changed, as last proven: a vote is for these terms only. */
+  private purseN = new Map<string, number>();
+  /** The purse as the network has proven it. */
+  async purseState(id: string): Promise<PurseState | null> {
+    const s = await this.client.proven(['purse', id]) as unknown as PurseState | null;
+    if (s) this.purseN.set(id, s.n);
+    return s;
+  }
+  /** The members' common secret: to hand to a new member. */
+  purseSecret(id: string): string { const x = this.saved.purses?.[id]; if (!x) throw new Error('we are not a member of this purse'); return x.secret; }
+  purseWallet(id: string): Wallet { const p = this.purses.get(id); if (!p) throw new Error('we are not a member of this purse'); return p.wallet; }
+  /** Vote. n — under which terms: the present ones, or those a change voted together with this one brings. */
+  purseVote(id: string, n: number, act: Json): PurseVote {
+    const ref = this.saved.purses?.[id]?.ref;
+    if (ref === undefined) throw new Error('we are not a member of this purse');
+    return signPurseVote(this.dealKey(`purse:${ref}`), this.client.chain, id, n, act);
+  }
+  async changePurse(id: string, terms: PurseTerms, votes: PurseVote[]): Promise<TxResult> {
+    const body = { purse: id, ...terms, votes } as unknown as Record<string, unknown>;
+    const r = await this.client.sendTx(this.wallet.anonymous ? await this.wallet.rateLimited('purse.change', body) : signTx(this.keys, { chain: this.client.chain, type: 'purse.change', body: body as Json }));
+    if (r.ok) await this.purseState(id);
+    return r;
+  }
+  static changeAct(terms: PurseTerms): Json { return purseAct.change(terms); }
+  private async payingFrom(escrow: string, lines: { cap: number }[], currency: string) {
+    const amount = lines.reduce((s, l) => s + l.cap, 0), from = await this.purseFor?.({ escrow, amount, currency }) ?? null;
+    return { amount, wallet: from ? this.purseWallet(from.id) : this.wallet, ...(from ? { purse: from.call } : {}) };
   }
 
   // ---------- a role filled by lot (spec 12 §Drawing a role, ADR 0122) ----------
@@ -327,8 +390,9 @@ export class Party {
   /** The payer locks its payouts (lines to the recipients). The openings travel to the recipients in the operation itself. */
   /** cond — the hidden lock condition (the amount is at least, currency, salt): the deal's weight in a group by amount (spec 12 §Groups). */
   async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult> {
-    await this.ensure(o.lines.reduce((s, l) => s + l.cap, 0), o.currency);
-    const r = await this.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o });
+    const from = await this.payingFrom(escrow, o.lines, o.currency);
+    if (!from.purse) await this.ensure(from.amount, o.currency);
+    const r = await from.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o, ...(from.purse ? { purse: from.purse } : {}) });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     await this.caughtUp();
     return r;
@@ -350,8 +414,9 @@ export class Party {
   /** A role's deposit: lines for the payouts it backs. */
   /** cond — the hidden deposit condition from the plan (ADR 0087): the amount is at least min, the deposit currency, the salt from the agreement. */
   async deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
-    await this.ensure(lines.reduce((s, l) => s + l.cap, 0), currency);
-    const r = await this.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}) });
+    const from = await this.payingFrom(escrow, lines, currency);
+    if (!from.purse) await this.ensure(from.amount, currency);
+    const r = await from.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}), ...(from.purse ? { purse: from.purse } : {}) });
     if (r.ok) this.keepOpenings(escrow, r.openings);
     await this.caughtUp();
     return r;
@@ -463,6 +528,15 @@ export class Party {
     this.persist();
     for (const cm of Object.keys(this.saved.hidden ?? {})) this.armBack(cm);
   }
+
+  /** The openings of lines a purse of ours has put in, from the member who did it: any member can then claim the refund. */
+  knowOpenings(escrow: string, ops: LineOpening[]) {
+    const known = new Set((this.saved.openings[escrow] ?? []).map(o => o.cm));
+    const mine = ops.filter(o => o?.escrow === escrow && !known.has(o.cm) && this.owns(o.payer?.owner) && Wallet.checkOpening(o, o.cm));
+    if (mine.length) this.keepOpenings(escrow, mine);
+  }
+  /** Send from our wallet, topping it up from the bank account if it is connected. */
+  async transfer(to: ShieldedAddress, amount: number, currency: string) { await this.ensure(amount, currency); return this.wallet.send(to, amount, currency); }
 
   private keepOpenings(escrow: string, ops: LineOpening[]) {
     (this.saved.openings[escrow] ??= []).push(...ops);
@@ -598,6 +672,12 @@ export class Party {
     return this.saved.bind[escrow] !== undefined || this.saved.expect?.[escrow] !== undefined || !!this.saved.openings[escrow]?.length || Object.values((keys ?? {}) as Record<string, Did>).includes(this.keys.did);
   }
 
+  /** What is encrypted for us or for a purse of ours. */
+  private async decrypt<T>(c: NoteCipher): Promise<T | null> {
+    for (const k of [this.keys, ...[...this.purses.values()].map(p => p.keys)]) { const x = await decryptFor<T>(c, k); if (x) return x; }
+    return null;
+  }
+
   private async apply(escrow: string, ch: Record<string, Json>) {
     let d = this.deals.get(escrow);
     const kind = ch.kind as string;
@@ -611,7 +691,7 @@ export class Party {
         for (const c of [l.opening, l.payer_opening]) {
           if (op || !c) continue;
           const seat = this.seats.get(escrow);
-          const x = await decryptFor<LineOpening>(c, this.keys) ?? (seat ? await decryptFor<LineOpening>(c, seat.keys) : null);
+          const x = await this.decrypt<LineOpening>(c) ?? (seat ? await decryptFor<LineOpening>(c, seat.keys) : null);
           if (x && x.cm === l.cm && x.index === l.payout && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); }
         }
         // while we were waiting for the decryption, the result of our own operation may have saved this line's opening
@@ -655,7 +735,7 @@ export class Party {
       const f = ch.fact as unknown as Fact;
       if (!d.facts.some(x => x.sig === f.sig)) d.facts.push(f);
       for (const list of Object.values((ch.openings ?? {}) as unknown as Record<string, NoteCipher[]>)) for (const c of list) {
-        const x = await decryptFor<{ cm: string; value: number; blind: string }>(c, this.keys);
+        const x = await this.decrypt<{ cm: string; value: number; blind: string }>(c);
         if (x && typeof x.cm === 'string') { this.saved.amounts[x.cm] = { value: x.value, blind: x.blind }; this.persist(); }
       }
       // the hidden amount may have been needed to claim a line that is already released
@@ -686,11 +766,11 @@ export class Party {
     let src: { value: number; blind: string } | undefined;
     if (mode === 0 && l.src_cm !== ZERO) { const a = this.saved.amounts[l.src_cm]; if (!a) return; src = a; }   // waiting for the amount's opening
     this.claiming.add(l.cm);
+    const w = () => this.walletOf(mode === 0 ? op.recipient.owner : op.payer.owner)!;
     let key: KeyPair;
-    try { key = this.keyFor(d.id); } catch { key = this.keys; }
+    try { key = this.keyFor(d.id); } catch { key = w().purse ? generateKeyPair() : this.keys; }   // a refund to a purse: any member claims it, none is named
     // a taxable payout (ADR 0099): the rate table comes from a one-time request to the network at the moment of the claim
     const taxed = !!d.plan.payouts[l.payout]?.tax;
-    const w = () => this.walletOf(mode === 0 ? op.recipient.owner : op.payer.owner)!;
     const run = async () => {
       const tax = taxed ? (await this.client.proven(['tax']) ?? []) as unknown as TaxRate[] : undefined;
       return w().claimLine(key, { opening: op, line: l.index, mode: mode!, ...(src ? { src } : {}), ...(tax ? { tax } : {}) });
@@ -704,7 +784,7 @@ export class Party {
       if (!r.ok && !/already claimed/.test(r.error ?? '')) { this.claiming.delete(l.cm); console.error(`line ${l.index} of deal ${d.id.slice(7, 15)}: ${r.error}`); }
       // it came to a former address: on to the present one, before whoever may hold the former secret
       const from = w();
-      if (r.ok && from !== this.current) { await from.flush(); void this.passOn(from); }
+      if (r.ok && from !== this.current && !from.purse) { await from.flush(); void this.passOn(from); }
     });
     this.claimQueue = job.catch(() => {});
     await job.catch(() => {});

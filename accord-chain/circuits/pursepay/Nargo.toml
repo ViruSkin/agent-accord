@@ -1,0 +1,6 @@
+[package]
+name = "pursepay"
+type = "bin"
+authors = ["Accord"]
+
+[dependencies]

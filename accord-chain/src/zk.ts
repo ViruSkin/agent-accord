@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // the BN254 field modulus (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -97,6 +97,12 @@ export const lineCommitment = (cap: bigint, asset: bigint, escrow: bigint, index
  * that the lines are in this currency and their sum is not less; the network sees only the hash.
  */
 export const condCommitment = (min: bigint, asset: bigint, salt: bigint) => hash([min, asset, salt], TAG.COND);
+/** The owner of a joint purse's notes (spec 12 §Joint purse, ADR 0127): the members' common secret and the purse. The ordinary circuits cannot spend them. */
+export const purseOwner = (owner: bigint, purse: string) => hash([owner, escrowField(purse)], TAG.PURSE);
+/** The hidden limit of a purse's rule: the most one operation may take, the currency, the salt. */
+export const limitCommitment = (max: bigint, asset: bigint, salt: bigint) => hash([max, asset, salt], TAG.LIMIT);
+/** Instead of a limit: the purse merges its own notes, nothing leaves it. */
+export const PURSE_MERGE = 1n;
 /** A hidden amount in a fact (for example, the actual amount after picking an order, or the share in an arbiter's ruling). */
 export const amountCommitment = (value: bigint, blind: bigint) => hash([value, blind], TAG.AMOUNT);
 /** A deal as a field element. */
@@ -119,7 +125,7 @@ export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- proofs ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax' | 'purselock' | 'pursepay';
 /** Rows in the network's tax rate table (the claimtax circuit, ADR 0099). */
 export const TAX_ROWS = 8;
 /** A row of the rate table: currency, rate in basis points, the owner of the treasury's shielded wallet (a field element). */
@@ -164,7 +170,7 @@ export interface MoveOutInputs { root: string; nf: string; escrow: string; terms
 export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend'), claimtax: load('claimtax') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend'), claimtax: load('claimtax'), purselock: load('purselock'), pursepay: load('pursepay') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // with zero knowledge
@@ -178,6 +184,9 @@ function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
 
 export const transferPublic = (p: PublicInputs, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, binding];
 export const lockPublic = (p: LockInputs, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond, binding];
+/** The purse's variants: the purse and the limit of the rule are public inputs. */
+export const purseLockPublic = (p: LockInputs, purse: string, limit: string, binding: string): string[] => [...lockPublic(p, binding).slice(0, -1), hex(escrowField(purse)), limit, binding];
+export const pursePayPublic = (p: PublicInputs, purse: string, limit: string, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(escrowField(purse)), limit, binding];
 export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
 export const personPublic = (p: PersonInputs): string[] => [p.root, hex(BigInt(p.scope)), p.nf, p.msg];
 export const groupSumPublic = (p: GroupSumInputs): string[] => {

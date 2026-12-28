@@ -215,3 +215,7 @@ bun run cli node --dir data --node 1       # node 1 (and likewise 2, 3, 4 — in
 ## License
 [Apache 2.0](LICENSE): free to use, change and adopt, including in commercial and government systems; the license
 includes a patent grant from the contributors.
+
+## Joint purse (ADR 0127)
+[src/purse.ts](src/purse.ts), circuits `purselock` and `pursepay`: common money spent only by votes under the rules the network keeps (spec 12 §Joint purse).
+`Party`: `openPurse`, `joinPurse`, `purseVote`, `changePurse`, `purseWallet`. Tests — `test/purse.test.ts`.

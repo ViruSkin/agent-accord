@@ -164,10 +164,10 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
 
 /** The Accord Network for payment: network did (genesis.ledger), node and network name. */
 export interface ChainRef { did: Did; url: string; chain: string }
-/** Buy for a principal under their power of attorney and from their allowance (ADR 0096, 0097). */
-export interface OnBehalf { principal: Did; allowance: string }
+/** Buy for a principal under their power of attorney and from their allowance (ADR 0096, 0097), or from a joint purse (ADR 0127). */
+export type OnBehalf = { principal: Did; allowance: string } | { purse: string; title: string };
 /** Whose address the money comes back to. */
-const backTo = (agent: Agent, b?: OnBehalf) => { if (!b) return agent.payTo(); const to = agent.principalPayTo(b.principal); if (!to) throw new Error('the principal\'s address is not known: a power of attorney kit is needed'); return to; };
+const backTo = (agent: Agent, b?: OnBehalf) => agent.payer(b).pay_to;
 
 /**
  * Agreement and locking the payment. Each part is sealed to those who need it; the payment plan contains no amounts.
@@ -200,7 +200,7 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
     },
   };
   const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, carrier: pq.carrier.did, ...(pq.insurance ? { insurer: pq.insurance.did } : {}) };
-  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.insurance ? [pq.insurance.quote] : [])],
+  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...agent.payer(input.onBehalf).as(PROFILE, 'buyer'), quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.insurance ? [pq.insurance.quote] : [])],
     urls: { [pq.seller.did]: pq.seller.url, [pq.carrier.did]: pq.carrier.url, ...(pq.insurance ? { [pq.insurance.did]: pq.insurance.url } : {}) } });
   if (!r.ok) return { ok: false as const, refusals: r.refusals };
   agent.party!.bind(ref, r.id);
@@ -233,7 +233,7 @@ async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: Ch
     },
   };
   const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did };
-  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote],
+  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...agent.payer(input.onBehalf).as(PROFILE, 'buyer'), quotes: [pq.seller.quote],
     urls: { [pq.seller.did]: pq.seller.url } });
   if (!r.ok) return { ok: false as const, refusals: r.refusals };
   agent.party!.bind(ref, r.id);
@@ -247,7 +247,7 @@ async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: Ch
 
 /** Lock the payment under our agreement: lines to the shop and the carrier (amounts come from the parts sealed to us); for pickup, only to the shop. */
 export async function fundPurchase(agent: Agent, id: HashId, onBehalf?: OnBehalf) {
-  const lock = (lines: { cap: number; to: ShieldedAddress }[]) => onBehalf ? agent.payFromAllowance(onBehalf.allowance, id, lines.map((l, payout) => ({ ...l, payout }))) : agent.deals.fund(id, lines);
+  const lock = (lines: { cap: number; to: ShieldedAddress }[]) => agent.payer(onBehalf).fund(id, lines);
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such agreement');
   const t = a.offer.terms as Body;
@@ -285,6 +285,7 @@ export interface BuyInput {
   documents?: DocumentPresentation[];
   /** The most the purchase may cost with delivery (in the smallest units of the shop's currency): nobody looks at the price before the payment here. */
   max_total?: number;
+  onBehalf?: OnBehalf;
   log?: (s: string) => void;
 }
 
@@ -316,7 +317,7 @@ export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
     : `selected: ${s.title} (${s.sku}); goods up to ${s.goods_max.amount / 100} from "${s.ship_from}", reserved until ${s.reserved_until}; delivery ${s.delivery.amount / 100}, about ${s.eta_hours} h`);
   const summary: Body = { item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, goods_max_total: s.goods_max as unknown as Json, delivery: s.delivery as unknown as Json, total_max: s.total_max as unknown as Json, eta_hours: s.eta_hours, arbiters: s.arbiters, arbiter_fee: s.arbiter_fee as unknown as Json, insured: s.insured as unknown as Json,
     ...(s.pickup_at ? { pickup_at: s.pickup_at as unknown as Json, pickup_distance_m: s.pickup_distance_m! } : {}) };
-  const r = await executePurchase(agent, pq, { address: input.address, zone: input.zone, chain: input.chain, ...(input.policy ? { policy: input.policy } : {}), ...(input.fund === false ? { fund: false } : {}), log });
+  const r = await executePurchase(agent, pq, { address: input.address, zone: input.zone, chain: input.chain, ...(input.policy ? { policy: input.policy } : {}), ...(input.fund === false ? { fund: false } : {}), ...(input.onBehalf ? { onBehalf: input.onBehalf } : {}), log });
   if (!r.ok) return { ok: false, summary, refusals: r.refusals };
   return { ok: true, agreementId: r.agreementId, summary, ...(r.escrow ? { escrow: r.escrow } : {}) };
 }

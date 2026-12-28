@@ -1,0 +1,107 @@
+// A family as one party (joint purse, ADR 0127): common money of two adults and a child, purchases by the rules the
+// network enforces, a common refrigerator, refunds. The purse itself (offline members, leaving) is in purse.test.ts.
+import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
+setDefaultTimeout(25_000);
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { serveParticipant, type Did, type HashId, type Json, type PurseMember } from '../../accord-core/src/index.ts';
+import { Agent, Device, type PurseQuestion } from '../../accord-agent/src/index.ts';
+import { shutdownZk } from '../../accord-chain/src/index.ts';
+import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { buy } from '../../accord-agent/examples/commerce/buy.ts';
+import { goodsForDevice } from '../../accord-agent/examples/commerce/device.ts';
+import { familyCharter } from '../../accord-agent/examples/family/family.ts';
+import { startWorld, REPO, CUR, type World } from '../src/world.ts';
+
+const json = (p: string) => JSON.parse(readFileSync(join(REPO('accord-agent'), p), 'utf8'));
+const order = json('examples/commerce/order.json'), bulbs = json('examples/queries/warm-bulbs-near.json');
+const DAY = 86_400_000, policy = { confirm_ms: 2000, handover_ms: 8_000, pickup_ms: 60_000 }, m = (amount: number) => ({ amount, currency: CUR });
+let w: World, gw: Gateway, srv: Awaited<ReturnType<typeof startGateway>>, mom: Agent, dad: Agent, kid: Agent, fridge: Device, id: string, seq = 0;
+const servers = new Map<Agent, ReturnType<typeof serveParticipant>>();
+const urlOf = (a: Agent) => a === mom ? srv.url : `http://127.0.0.1:${servers.get(a)!.port}`;
+const serve = (a: Agent, port = 0) => { servers.set(a, serveParticipant({ keys: a.keys, handlers: a.purses.handlers(), log: a.log, port, hostname: '127.0.0.1' })); a.purses.online(urlOf(a)); };
+const member = (name: string, a: Agent): PurseMember => ({ name, did: a.did, url: urlOf(a) });
+const question = (a: Agent, text: string) => a.purses.until(() => a.purses.questions().find(q => q.title.includes(text))) as Promise<PurseQuestion>;
+const left = (a: Agent, p = id) => a.purses.balance(p, CUR);
+const leftIs = (a: Agent, v: number, p = id) => a.party!.purseWallet(p).waitUntil(() => left(a, p) === v);
+/** The person on mom's page. */
+const page = async (text: string, ok: boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; if (e.kind === 'confirmation.requested' && String((e.data as { title: string }).title).includes(text)) { await gw.decide((e.data as { id: string }).id, ok); return e.data as unknown as { title: string; details: Record<string, Json> }; } } };
+const shopping = (a: Agent, quantity: number, title: string) => buy(a, { query: bulbs, quantity, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters, fulfillment: 'pickup', policy, onBehalf: { purse: id, title } });
+
+beforeAll(async () => {
+  w = await startWorld({ dir: new URL('../.test-data/family/', import.meta.url).pathname, policy });
+  gw = await Gateway.init(join(w.dir, 'mom'), { zone: order.zone, address: order.address }); mom = gw.agent;
+  [dad, kid] = await Promise.all(['dad', 'kid'].map(n => Agent.init(join(w.dir, n)))) as [Agent, Agent];
+  for (const [a, name] of [[mom, 'Mali'], [dad, 'Somchai'], [kid, 'Nok']] as const) {
+    await a.applyCredential(w.verifier.did, w.verifierUrl, { name, birth_date: '1985-03-08' });
+    const passport = a.awaitCredential(); await w.approveLast(); await passport;
+    await a.addIndexer(w.indexers[0]!.ix.did, w.indexers[0]!.url); a.addAccreditor(w.accreditor.did, w.accreditorUrl);
+  }
+  srv = await startGateway(gw, { port: 0, chain: w.chain });
+  for (const a of [dad, kid]) { await a.connectChain(w.chain); serve(a); }
+  await w.accreditChain(w.verifier.did, ['verifier']);
+  for (const a of [mom, dad, kid]) await a.enrollPassport();                 // operations on the network do not name them
+  for (const a of [mom, dad]) { await w.mint(a.payTo(), 1_000_000); await a.party!.wallet.waitBalance(CUR, 1_000_000); }
+  fridge = await Device.init(join(w.dir, 'fridge'), [goodsForDevice({ chain: w.chain, arbiters: w.buyerArbiters, policy })]);
+  await fridge.agent.addIndexer(w.indexers[0]!.ix.did, w.indexers[0]!.url); fridge.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);
+  await fridge.start({ chain: w.chain, port: 0 });
+}, 180_000);
+afterAll(async () => { fridge?.stop(); srv?.stop(true); for (const s of servers.values()) s.stop(true); for (const a of [dad, kid]) a?.close(); w?.stop(); await shutdownZk(); });
+
+describe('family', () => {
+  test('mom proposes, everyone agrees on the same rules, the purse opens; both adults put money in', async () => {
+    mom.purses.propose(familyCharter({ name: 'Home', adults: [member('Mali', mom), member('Somchai', dad)], children: [{ member: member('Nok', kid), pocket: m(5_000) }], freely: { max: m(60_000), per: { count: 3, ms: DAY } } }));
+    for (const a of [dad, kid]) { const q = await question(a, 'invites you'); expect(JSON.stringify(q.details)).toContain('pocket money: Nok'); await a.purses.answer(q.id, true); }
+    [id] = await Promise.all([mom, dad, kid].map(a => a.purses.until(() => a.purses.ids()[0]))) as [string];
+    expect(new Set([mom, dad, kid].map(a => a.purses.ids()[0])).size).toBe(1);
+    for (const [a, x] of [[mom, 300_000], [mom, 300_000], [dad, 300_000]] as const) expect((await a.purses.put(id, m(x))).error ?? '').toBe('');
+    await Promise.all([mom, dad, kid].map(a => leftIs(a, 900_000)));
+    await kid.purses.until(() => (kid.purses as any).s.purses[id].entries.length === 3);
+    const v = await kid.purses.view(id);
+    expect(v.members.map(x => x.put[CUR] ?? 0)).toEqual([600_000, 300_000, 0]);
+  });
+
+  test('mom buys within the everyday rule without asking; the others see it; not handed over in time — the money is back in the purse, claimed by whoever is online', async () => {
+    const r = await shopping(mom, 2, 'bulbs'), price = (r.summary.total_max as { amount: number }).amount;
+    expect(r.refusals ?? []).toEqual([]);
+    expect(price).toBeLessThan(60_000);
+    const e = await dad.purses.until(() => (dad.purses as any).s.purses[id].entries.find((x: { escrow?: string }) => x.escrow === r.agreementId));
+    expect(e).toMatchObject({ by: mom.did, title: 'bulbs', amount: price, kind: 'spent' });
+    expect(left(dad)).toBe(900_000 - price);
+    srv.stop(true);                                                          // the one who bought is offline
+    await Promise.all([dad, kid].map(a => leftIs(a, 900_000)));
+    await dad.purses.until(() => e.outcome === 'returned');
+    expect(dad.party!.wallet.balance(CUR)).toBe(700_000);
+    gw = await Gateway.open(join(w.dir, 'mom')); mom = gw.agent; seq = 0;
+    srv = await startGateway(gw, { port: 0, chain: w.chain });
+    await leftIs(mom, 900_000);
+    expect((await mom.purses.view(id)).unexplained).toBe(0);
+    policy.handover_ms = DAY;                                                // no more refunds by the deadline
+  });
+
+  test('the child asks for more than the pocket money: the agreement is shown to the adults, one of them is enough; taking money out alone does not work', async () => {
+    const buying = shopping(kid, 2, 'lamp for my room');
+    const q = await question(dad, 'lamp for my room');
+    expect(JSON.stringify(q.details)).toContain(w.shop.node.did);             // the parties of the signed agreement, not the child's words
+    await dad.purses.answer(q.id, true);
+    expect((await buying).ok).toBe(true);
+    const out = kid.purses.pay(id, kid.payTo(), m(50_000), 'a gift').then(() => 'paid', e => (e as Error).message);
+    await dad.purses.answer((await question(dad, 'a gift')).id, false);
+    expect(await Promise.race([out, Bun.sleep(300).then(() => 'waiting')])).toBe('waiting');      // mom may still agree
+    await page('a gift', false);
+    expect(await out).toContain('declined');
+  });
+
+  test('a common refrigerator: its allowance is from the purse, what is left goes back there', async () => {
+    const before = left(mom), rules = { until: new Date(Date.now() + 30 * DAY).toISOString(), otherwise: 'refuse' as const, rules: [{ name: 'everyday', service: 'commerce', mode: 'auto' as const, max: m(50_000), limits: [{ per_ms: DAY, count: 3 }] }] };
+    await gw.devices.grant(fridge.pairing(), 'Refrigerator', rules, m(50_000), id);
+    await leftIs(mom, before - 50_000);
+    fridge.need({ id: 'n1', service: 'commerce', want: { filters: [{ path: 'category', op: 'eq', value: 'lighting.bulbs' }], quantity: 1 } as unknown as Record<string, Json> });
+    const done = await fridge.until('n1');
+    expect(done).toMatchObject({ state: 'done' });
+    const own = mom.party!.wallet.balance(CUR);
+    await gw.devices.revoke(fridge.agent.did);
+    await leftIs(kid, before - done.amount!.amount);
+    expect(mom.party!.wallet.balance(CUR)).toBe(own);
+  });
+});

@@ -1,0 +1,6 @@
+[package]
+name = "purselock"
+type = "bin"
+authors = ["Accord"]
+
+[dependencies]

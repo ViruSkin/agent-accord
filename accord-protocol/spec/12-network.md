@@ -86,6 +86,8 @@ code — is part of executing the block.
 | `group.join` `{ group, escrow }` | the group's organizer | admit a shielded deal to the group (§Groups) |
 | `group.sum` `{ group, batch, members, proof, inputs }` | the group's organizer | a proof for a batch that "contributions are not below the threshold" (§Groups) |
 | `fact.post` `{ topic, values }` | anyone | a common fact (§Common facts) |
+| `purse.open` `{ members, rules, change }` | a member's key | open a joint purse (§Joint purse) |
+| `purse.change` `{ purse, members, rules, change, votes }` | a one-time key | new members or rules by the votes of the present ones (§Joint purse) |
 
 An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (three capital letters).
 
@@ -512,6 +514,35 @@ A representative spends the principal's money (section 04 §Deal by power of att
   subscription; a revocation that happened while the agent was offline is found by a one-time check on connecting
   (`/revocations`), not by polling.
 
+## Joint purse (ADR 0127)
+Money of several participants that is spent only by votes. The network counts the votes; members, amounts and limits stay hidden.
+- **Opening.** `purse.open` `{ members, rules, change }`; the id of the purse is the id of the transaction. `members` — 1 to 32 one-time
+  voting keys. `rules` — 1 to 16 rules `{ of, min, limit, per }`: at least `min` votes out of the keys `of`; `limit` — the hash
+  of the most one operation may take, or `null`; `per` — `{ count, ms }`, at most `count` operations (up to 100) in `ms`, or `null`.
+  `change` `{ of, min }` — whose votes change the terms.
+- **Notes.** The owner of a purse's note is `H(H(sk), purse; PURSE)`, where `sk` is the secret common to the members and `purse` is the id
+  as a field element. Anyone can pay to such an address. The ordinary circuits derive the owner as `H(sk)`, so they cannot spend these
+  notes; whoever knows `sk` sees the notes but MUST NOT be able to spend them without votes.
+- **The hidden limit** is `H(max, asset, salt; LIMIT)`. It binds the currency too.
+- **Spending.** `shield.escrow.open`, `shield.escrow.deposit` (the circuit `purselock`) and `shield.transfer` (the circuit `pursepay`: up to two
+  notes in, one note out, the change is the purse's again) carry `purse: { id, rule, limit, votes }`. The purse and `limit` are public
+  inputs: `0` — the rule has no limit; `1` — the purse's own notes are merged and nothing leaves it; otherwise the proof shows that the
+  amount is not above the hidden limit. The network MUST refuse a `limit` other than the one of the rule, an operation above the pace of
+  the rule, and an operation without enough votes. A merge (`rule: "merge"`) needs one vote of any member and does not count as spending.
+- **A vote** is `{ by, sig }` — a signature of a voting key over `"accord/purse-vote/v1\n"` ‖ JCS({ chain, purse, n, act }); `n` is how many
+  times the terms have changed, so votes given under former terms do not count. `act` is one of:
+  - `{ act: "lock", escrow, terms, line_cm, line_index }` — on opening; `terms` is the hash of `{ plan, keys }`; for a deposit
+    `role` instead of `terms`;
+  - `{ act: "pay" | "merge", cm }` — the very note created. A payment by votes is accepted once: a repeated `cm` MUST be refused;
+  - `{ act: "change", members, rules, change }`.
+  A vote does not name the notes spent: if they were taken by another operation, the payment is proven again with the same votes.
+- **In a deal** the payer of the lines is the purse, so everything that comes back is the purse's; any member claims it.
+  A line of a purse is not moved to another deal (§Line move, §Hidden move, §Spending by power of attorney apply to the recipient's side
+  only: an allowance paid from a purse works, and its remainder returns to the purse).
+- **Change.** `purse.change` replaces members, rules and `change`, increases `n` and clears `used`; `paid` and `spent` stay. The money stays where it is.
+- **Event** `purse` `{ purse, change: opened | changed | spent, by, rule, escrow, cms }`. `spent` in the state counts operations that took
+  money out: a member who knows of fewer sees that something has not been told.
+
 ## Tax in deal (ADR 0099)
 Tax is withheld at the moment of payout, not from a report.
 - **Rate.** `tax.rate { currency, bp, treasury: { did, owner } }` — from an authority of a jurisdiction with `tax: true`
@@ -751,6 +782,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["hidden_line", line]` | a hidden move: the leaf number in the note tree, deadline, destination (`commit`) — for a payer who missed the event (§Hidden move) |
 | `["group", id]` | a threshold group: organizer, `min`, `max`, `decide_at`, admitted deals, outcome (§Groups, ADR 0088) |
 | `["posted", did, topic]` | a common fact: `{ values, at }` (§Common facts, ADR 0112) |
+| `["purse", id]` | a joint purse: `{ members, rules, change, n, used, paid, spent }` (§Joint purse, ADR 0127) |
 
 The exact set of fields in each value is as in the descriptions of the transactions above; an implementation that adds something
 new to the state MUST create a leaf for it (otherwise the root will not reflect the change). An implementation SHOULD

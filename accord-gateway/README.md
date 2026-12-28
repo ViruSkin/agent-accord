@@ -83,6 +83,11 @@ gateway, even while the gateway is off. The gateway is the owner's side ([src/de
 - **Taking the permission back** — a button on the person's page or `accord_device_revoke`: a network operation, it works
   even if the device is offline. The person needs a passport to grant a permission.
 
+## Joint purses (ADR 0127)
+Common money of a family, flatmates or a workplace ([src/purses.ts](src/purses.ts)): `accord_purses`, `accord_purse_propose`, `accord_purse_put`, `accord_purse_pay`,
+`accord_purse_leave`; `purse` in `commerce_prepare_purchase` and in `accord_device_grant`. The AI proposes, the person confirms; a question of another member appears as
+a confirmation too, with the recipients from the signed agreement. Event `purse.notice` — news of the members.
+
 ## MCP endpoint (`/mcp`, Streamable HTTP, specification 2026-07-28)
 SDK v2 (`@modelcontextprotocol/server`). No sessions: every request is served separately.
 Older clients (2025) also work.

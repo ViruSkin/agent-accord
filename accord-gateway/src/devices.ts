@@ -13,6 +13,7 @@ import { askHuman, type Tool } from './tools.ts';
 export interface DeviceLink { did: Did; url: string; code?: string }
 interface Saved {
   did: Did; url: string; name: string; policy: DevicePolicy; power: string; allowance: string; granted_at: string; revoked_at: string | null;
+  /** The device is a common one: its money comes from this joint purse and goes back to it. */ purse?: string;
   orders: NeedStatus[];
   /** Answers already given: repeated if the device was offline. allowance — opened for this one order. */
   answers: Record<string, { ok: boolean; allowance?: string; need?: string; settled?: true }>;
@@ -63,7 +64,7 @@ export class Devices {
    * Give a device the right to order: a power of attorney for the spheres of the rules and an allowance on the network. Again for the same
    * device — new rules and a new allowance; the previous ones are closed. Only after the person's decision.
    */
-  async grant(link: DeviceLink, name: string, policy: DevicePolicy, allowance: DeviceMoney): Promise<void> {
+  async grant(link: DeviceLink, name: string, policy: DevicePolicy, allowance: DeviceMoney, purse?: string): Promise<void> {
     Devices.check(policy, allowance);
     const a = this.gw.agent, owner = this.gw.owner(), old = this.all.find(x => x.did === link.did && !x.revoked_at);
     const p = await this.send(link.url, link.did, MT_DEVICE_PAIR, { ...(link.code ? { code: link.code } : {}), url: this.gw.url }) as unknown as { ref: string; key: Did; pay_to: never; services: string[] };
@@ -71,12 +72,12 @@ export class Devices {
     if (missing.length) throw new Error(`the device cannot order: ${missing.join(', ')}; it can: ${p.services.join(', ')}`);
     const profiles = policy.otherwise === 'ask' ? p.services : [...new Set(policy.rules.filter(r => r.mode !== 'refuse').map(r => r.service))];
     const power = a.grantPowerKit(link.did, { profiles, roles: ['*'] }, { ttlMs: Date.parse(policy.until) - Date.now() });
-    const escrow = await a.openAllowance(p, { ...allowance, power: power.power });
+    const escrow = await a.openAllowance(p, { ...allowance, power: power.power, ...(purse ? { purse: { id: purse, title: name } } : {}) });
     const g: DeviceGrant = { name, policy, power, allowance: escrow, ref: p.ref, place: { zone: owner.zone, address: owner.address } };
     try { await this.send(link.url, link.did, MT_DEVICE_GRANT, { sealed: await seal(g as unknown as Json, [link.did]) } as unknown as Json); }
     catch (e) { await a.revokePower(power.power.document.id); throw e; }                 // the allowance closes with it
     this.all = this.all.filter(x => x !== old);
-    const d: Saved = { did: link.did, url: link.url, name, policy, power: power.power.document.id, allowance: escrow, granted_at: new Date().toISOString(), revoked_at: null, orders: old?.orders ?? [], answers: {} };
+    const d: Saved = { did: link.did, url: link.url, name, policy, power: power.power.document.id, allowance: escrow, granted_at: new Date().toISOString(), revoked_at: null, ...(purse ? { purse } : {}), orders: old?.orders ?? [], answers: {} };
     this.all.push(d); this.save();
     if (old) await a.revokePower(old.power);
     await this.connect(d);
@@ -138,7 +139,7 @@ export class Devices {
     let allowance: string | undefined;
     if (ok && q.amount && q.pay) {
       const power = this.gw.agent.powersGranted().find(h => h.document.id === d.power)!;
-      allowance = await this.gw.agent.openAllowance(q.pay as never, { ...q.amount, power });
+      allowance = await this.gw.agent.openAllowance(q.pay as never, { ...q.amount, power, ...(d.purse ? { purse: { id: d.purse, title: `${d.name}: ${q.title}` } } : {}) });
     }
     d.answers[q.id] = { ok, ...(allowance ? { allowance } : {}), ...(q.need ? { need: q.need } : {}) }; this.save();
     // offline right now — it will repeat the question when it is back and get the same answer
@@ -173,12 +174,12 @@ export function deviceTools(gw: Gateway): Tool[] {
     description: 'Give a device (link — the did, address and code it shows) a power of attorney, an allowance on the network (the most it can spend without asking) and rules. The first fitting rule applies: mode auto — by itself, within max per order and limits per period (both are mandatory); ask — asks the person every time, and a "yes" gives it the money for that order; refuse — never. service — a sphere profile without a version (commerce, repair…); filters — conditions on the found offer in the format of accord_search. Repeat to change the rules or top up. The person confirms it.',
     input: z.object({ link: z.object({ did: z.string(), url: z.string(), code: z.string().optional() }), name: z.string().describe('what the person calls the device'), allowance: money, policy: z.object({
       rules: z.array(z.object({ name: z.string(), service: z.string(), filters: z.array(z.record(z.string(), z.any())).optional(), sellers: z.array(z.string()).optional(), mode: z.enum(['auto', 'ask', 'refuse']), max: money.optional(), limits: z.array(limit).optional() })),
-      limits: z.array(limit).optional().describe('over all its own orders together'), otherwise: z.enum(['ask', 'refuse']), until: z.string().describe('ISO date') }) }),
+      limits: z.array(limit).optional().describe('over all its own orders together'), otherwise: z.enum(['ask', 'refuse']), until: z.string().describe('ISO date') }), purse: z.string().optional().describe('a common device: a joint purse from accord_purses pays, by its rules') }),
     async run(x) {
       const link = x.link as unknown as DeviceLink, name = String(x.name), policy = x.policy as unknown as DevicePolicy, allowance = x.allowance as DeviceMoney;
       if (!isDid(link.did)) throw new Error('link: the did of the device');
       Devices.check(policy, allowance);
-      return askHuman(gw, `Let the device ${link.did} order by itself; you will see it as "${name}"`, { did: link.did, address: link.url, name, allowance: allowance as unknown as Json, rules: describePolicy(policy) } as unknown as Json, async () => { await D.grant(link, name, policy, allowance); return { granted: name } as unknown as Json; });
+      return askHuman(gw, `Let the device ${link.did} order by itself; you will see it as "${name}"`, { did: link.did, address: link.url, name, allowance: allowance as unknown as Json, ...(x.purse ? { from_purse: String(x.purse) } : {}), rules: describePolicy(policy) } as unknown as Json, async () => { await D.grant(link, name, policy, allowance, x.purse as string | undefined); return { granted: name } as unknown as Json; });
     },
   }, {
     name: 'accord_device_problem', title: 'Something is wrong with what a device ordered',
