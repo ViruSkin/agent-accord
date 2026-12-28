@@ -4,13 +4,13 @@
 // ADR 0009 item 21, ADR 0010.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPairFromSeed, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
+import { keyPairFromSeed, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
-import { hex, proveGroupSum } from './zk.ts';
+import { hex, proveGroupSum, EPOCH_MS } from './zk.ts';
 import type { LineState, PEscrow, PlanPublic, TaxRate } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null;
@@ -64,7 +64,14 @@ export class Party {
   private claimQueue: Promise<unknown> = Promise.resolve();
   private queue: Promise<void> = Promise.resolve();
 
-  private constructor(readonly dir: string, readonly keys: KeyPair, readonly client: ChainClient, readonly wallet: Wallet) {}
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly client: ChainClient, private current: Wallet) {}
+  /** The wallet new money comes to. */
+  get wallet(): Wallet { return this.current; }
+  /** Wallets of the former key sets: lines of deals opened earlier are bound to their addresses. What they receive goes on to the present one at once. */
+  private former: Wallet[] = [];
+  /** Whether an address owner is us: the present address or a former one (deals opened before the wallet moved). */
+  owns(owner: string | undefined): boolean { return owner !== undefined && !!this.walletOf(owner); }
+  private walletOf(owner: string): Wallet | undefined { return [this.current, ...this.former].find(w => w.address.owner === owner); }
 
   /**
    * Payment from a bank account (spec 12 §Issuer account, ADR 0102): what the wallet lacks for a lock or
@@ -97,6 +104,8 @@ export class Party {
     o.prepare?.(p);
     client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
     await wallet.attach(client);
+    // former addresses: lines of deals opened before a move, a payment by an old quote, an interrupted move
+    for (let gen = 0; gen < wallet.gen; gen++) { const w = new Wallet(o.keys, null, gen); await w.attach(client); p.former.push(w); }
     for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; funded_at: number; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[] }[]) {
       p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) })) as never });
       s.facts.forEach(f => p.enqueue(s.id, { kind: 'fact', fact: f.fact as never, openings: {} }));
@@ -107,27 +116,44 @@ export class Party {
     await p.recoverHidden();
     await p.recoverClosed();
     // someone may have paid to a former address, or the move was interrupted
-    for (let gen = 0; gen < wallet.gen; gen++) await p.sweepFrom(gen, wallet.address);
+    for (const w of p.former) void p.passOn(w);
     return p;
   }
 
-  private async sweepFrom(gen: number, to: ShieldedAddress) {
-    const old = new Wallet(this.keys, null, gen);
-    await old.attach(this.client);
-    await old.sweep(to);
+  /**
+   * Everything a former wallet holds — to the present address. The network admits so many operations a minute; what did not fit goes at the
+   * start of the next one, any other failure is repeated after a growing pause: until then the money is within reach of the former secret.
+   */
+  private passOn(from: Wallet): Promise<void> {
+    // one transfer at a time: what has come meanwhile is taken by the next round
+    const run = (this.passing.get(from) ?? Promise.resolve()).then(async () => {
+      for (let attempt = 0; !this.closed; attempt++) {
+        const err = await from.sweep(this.address).then(() => null, e => e as Error);
+        if (!err || this.closed) return;
+        console.error(`from the former address: ${err.message}`);
+        const wait = /limit/.test(err.message) ? EPOCH_MS - Date.now() % EPOCH_MS + 500 : reconnectPause(attempt + 1);
+        await new Promise<void>(r => { this.pauses.set(r, atTime(Date.now() + wait, () => { this.pauses.delete(r); r(); })); });
+      }
+    });
+    this.passing.set(from, run);
+    return run;
   }
+  private passing = new Map<Wallet, Promise<void>>();
+  private pauses = new Map<() => void, () => void>();
   /**
    * After a key rotation: move the shielded wallet to an address of the current key set, so that the former secrets no longer spend the money
-   * (spec 12 §Shielded wallets). Lines of open deals are bound to the present address, so they have to be closed first. Afterwards the party is
-   * opened anew: its wallet is at the new address.
+   * (spec 12 §Shielded wallets). The money at hand moves at once. Open deals go on: their lines are bound to the former address, and what comes
+   * there is passed on immediately.
    */
   async moveWallet(): Promise<ShieldedAddress> {
-    const gen = this.keys.gen;
-    if (gen === this.wallet.gen) throw new Error('the wallet is already on the current key set: rotate the keys first');
-    if ([...this.deals.values()].some(d => !d.closed) || Object.keys(this.saved.hidden ?? {}).length) throw new Error('there are open deals: their lines are bound to the present address, close them first');
+    const gen = this.keys.gen, old = this.current;
+    if (gen === old.gen) throw new Error('the wallet is already on the current key set: rotate the keys first');
     const next = new Wallet(this.keys, null, gen);
+    await next.attach(this.client);
+    next.enrolledAs(old);
+    this.former.push(old); this.current = next;
     this.saved.wallet_gen = gen; this.persist();        // recorded first: an interrupted move is finished on the next opening
-    await this.wallet.sweep(next.address);
+    await this.passOn(old);
     return next.address;
   }
 
@@ -244,7 +270,7 @@ export class Party {
   async move(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
     const d = this.deals.get(from.escrow), l = d?.lines[from.line];
     if (!l?.opening) throw new Error('we do not have the opening of this line');
-    const r = await this.wallet.moveLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
+    const r = await (this.walletOf(l.opening.payer.owner) ?? this.wallet).moveLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
     if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
     await this.caughtUp();
     return r;
@@ -257,7 +283,7 @@ export class Party {
   async spend(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
     const l = this.deals.get(from.escrow)?.lines[from.line];
     if (!l?.opening) throw new Error('we do not have the opening of this line');
-    const r = await this.wallet.spendLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
+    const r = await (this.walletOf(l.opening.recipient.owner) ?? this.wallet).spendLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
     if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
     await this.caughtUp();
     return r;
@@ -274,7 +300,7 @@ export class Party {
     if (!l?.opening) throw new Error('we do not have the opening of this line');
     if (!l.hidden) throw new Error('the line was not taken out by a hidden move');
     const signer = o.back || !to ? generateKeyPair() : this.keyFor(to.escrow);
-    const r = await this.wallet.moveHidden(signer, { opening: l.opening, leaf: { index: l.hidden.pool_index, until: l.hidden.until, commit: l.hidden.commit }, to, lines, ...(o.cond ? { cond: o.cond } : {}), ...(o.back ? { back: true } : {}) });
+    const r = await (this.walletOf(l.opening.payer.owner) ?? this.wallet).moveHidden(signer, { opening: l.opening, leaf: { index: l.hidden.pool_index, until: l.hidden.until, commit: l.hidden.commit }, to, lines, ...(o.cond ? { cond: o.cond } : {}), ...(o.back ? { back: true } : {}) });
     if (r.ok && to && r.openings.length) this.keepOpenings(to.escrow, r.openings);
     if (r.ok || /already spent/.test(r.error ?? '')) this.hiddenDone(l.opening.cm);
     return r;
@@ -283,7 +309,7 @@ export class Party {
   private backTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Our line has gone into the tree: remember it and set a one-shot trigger for the deadline — if not moved on, it comes back to us. */
   private keepHidden(escrow: string, op: LineOpening, h: { pool_index: number; until: number; commit: string }) {
-    if (op.payer.owner !== this.wallet.address.owner || this.saved.hidden_done?.[op.cm]) return;
+    if (!this.owns(op.payer.owner) || this.saved.hidden_done?.[op.cm]) return;
     (this.saved.hidden ??= {})[op.cm] = { escrow, opening: op, ...h };
     this.persist();
     this.armBack(op.cm);
@@ -302,7 +328,7 @@ export class Party {
   private async takeBack(cm: string) {
     const h = this.saved.hidden?.[cm];
     if (!h) return;
-    const r = await this.wallet.moveHidden(generateKeyPair(), { opening: h.opening, leaf: { index: h.pool_index, until: h.until, commit: h.commit }, to: null, lines: [], back: true })
+    const r = await (this.walletOf(h.opening.payer.owner) ?? this.wallet).moveHidden(generateKeyPair(), { opening: h.opening, leaf: { index: h.pool_index, until: h.until, commit: h.commit }, to: null, lines: [], back: true })
       .catch(e => ({ ok: false, error: (e as Error).message }));
     if (r.ok || /already spent/.test(r.error ?? '')) { this.hiddenDone(cm); if (r.ok) this.emit({ escrow: h.escrow, kind: 'taken_back', change: { cm } }); return; }
     // the network clock is slightly behind ours: the deadline has not come yet by its time — once more, a little later (at most five times)
@@ -334,7 +360,7 @@ export class Party {
   missedClosure(escrow: string): Json | null { return this.missed.get(escrow) ?? null; }
 
   private async recoverHidden() {
-    const mine = Object.entries(this.saved.openings).flatMap(([escrow, ops]) => ops.filter(o => o.payer.owner === this.wallet.address.owner && !this.saved.hidden?.[o.cm] && !this.saved.hidden_done?.[o.cm]).map(o => ({ escrow, o })));
+    const mine = Object.entries(this.saved.openings).flatMap(([escrow, ops]) => ops.filter(o => this.owns(o.payer.owner) && !this.saved.hidden?.[o.cm] && !this.saved.hidden_done?.[o.cm]).map(o => ({ escrow, o })));
     for (let i = 0; i < mine.length; i += 100) {
       const part = mine.slice(i, i + 100);
       const u = new URL('/hidden', this.client.url); u.searchParams.set('cm', part.map(x => x.o.cm).join(','));
@@ -499,7 +525,7 @@ export class Party {
         d.lines[l.index] = { index: l.index, payout: l.payout, funder: l.funder, cm: l.cm, state: 'locked', src_cm: ZERO, opening: op };
         // a hidden condition named in the plan is proven to the network, currency included (ADR 0087); one that is not in the plan proves nothing
         // what we put in ourselves we know (a cover in securities); a remainder of a moved line is in the currency of that line: the circuit keeps it
-        const wrong = op && kind !== 'moved' && op.payer.owner !== this.address.owner && !(typeof ch.cond === 'string' && canonicalString(d.plan as unknown as Json).includes(ch.cond)) ? this.lineWrong(escrow, op) : undefined;
+        const wrong = op && kind !== 'moved' && !this.owns(op.payer.owner) && !(typeof ch.cond === 'string' && canonicalString(d.plan as unknown as Json).includes(ch.cond)) ? this.lineWrong(escrow, op) : undefined;
         if (wrong) { d.lines[l.index]!.wrong = wrong; this.emit({ escrow, kind: 'mismatch', change: ch, line: d.lines[l.index]! }); continue; }
         if (op) this.emit({ escrow, kind: 'line', change: ch, line: d.lines[l.index]! });
       }
@@ -557,10 +583,9 @@ export class Party {
   private async autoClaim(d: DealView, l: DealLine) {
     const op = l.opening;
     if (!op || this.claiming.has(l.cm)) return;
-    const me = this.address.owner;
     let mode: 0 | 1 | null = null;
-    if (l.state === 'released' && op.recipient.owner === me) mode = 0;
-    if (l.state === 'refundable' && op.payer.owner === me) mode = 1;
+    if (l.state === 'released' && this.owns(op.recipient.owner)) mode = 0;
+    if (l.state === 'refundable' && this.owns(op.payer.owner)) mode = 1;
     if (mode === null) return;
     let src: { value: number; blind: string } | undefined;
     if (mode === 0 && l.src_cm !== ZERO) { const a = this.saved.amounts[l.src_cm]; if (!a) return; src = a; }   // waiting for the amount's opening
@@ -569,9 +594,10 @@ export class Party {
     try { key = this.keyFor(d.id); } catch { key = this.keys; }
     // a taxable payout (ADR 0099): the rate table comes from a one-time request to the network at the moment of the claim
     const taxed = !!d.plan.payouts[l.payout]?.tax;
+    const w = () => this.walletOf(mode === 0 ? op.recipient.owner : op.payer.owner)!;
     const run = async () => {
       const tax = taxed ? (await this.client.proven(['tax']) ?? []) as unknown as TaxRate[] : undefined;
-      return this.wallet.claimLine(key, { opening: op, line: l.index, mode: mode!, ...(src ? { src } : {}), ...(tax ? { tax } : {}) });
+      return w().claimLine(key, { opening: op, line: l.index, mode: mode!, ...(src ? { src } : {}), ...(tax ? { tax } : {}) });
     };
 
     this.inFlight++;
@@ -580,6 +606,9 @@ export class Party {
       let r = await safe();
       if (!r.ok && !/already claimed/.test(r.error ?? '')) r = await safe();      // one retry: a network or node failure
       if (!r.ok && !/already claimed/.test(r.error ?? '')) { this.claiming.delete(l.cm); console.error(`line ${l.index} of deal ${d.id.slice(7, 15)}: ${r.error}`); }
+      // it came to a former address: on to the present one, before whoever may hold the former secret
+      const from = w();
+      if (r.ok && from !== this.current) { await from.flush(); void this.passOn(from); }
     });
     this.claimQueue = job.catch(() => {});
     await job.catch(() => {});
@@ -602,11 +631,10 @@ export class Party {
 
   /** How many lines we are still entitled to claim (released but not claimed) and how many we are claiming now. */
   pending(): number {
-    const me = this.address.owner;
     let n = this.inFlight;
     for (const d of this.deals.values()) for (const l of d.lines) {
       if (!l?.opening || this.claiming.has(l.cm)) continue;
-      if ((l.state === 'released' && l.opening.recipient.owner === me && (l.src_cm === ZERO || this.saved.amounts[l.src_cm])) || (l.state === 'refundable' && l.opening.payer.owner === me)) n++;
+      if ((l.state === 'released' && this.owns(l.opening.recipient.owner) && (l.src_cm === ZERO || this.saved.amounts[l.src_cm])) || (l.state === 'refundable' && this.owns(l.opening.payer.owner))) n++;
     }
     return n;
   }
@@ -625,7 +653,7 @@ export class Party {
   private inFlight = 0;
 
   private closed = false;
-  close() { this.closed = true; for (const t of this.backTimers.values()) clearTimeout(t); this.backTimers.clear(); this.client.close(); }
+  close() { this.closed = true; for (const [wake, cancel] of this.pauses) { cancel(); wake(); } this.pauses.clear(); for (const t of this.backTimers.values()) clearTimeout(t); this.backTimers.clear(); this.client.close(); }
 
   // ---------- one-time wallet (spec 12 §Shielded wallets, ADR 0066) ----------
   /**

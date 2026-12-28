@@ -22,6 +22,16 @@ export function reviewEpoch(subject: Did): number {
 export const reviewPersonMessage = (o: { agreement: string; subject: Did; role: string; by: string }) =>
   hex(fieldOf(canonicalBytes({ v: 2, kind: 'review-person', agreement: o.agreement, subject: o.subject, role: o.role, by: o.by } as Json)));
 
+/** Whether the root in the proof is of the network's list of passports, confirmed by the validators. null — yes. */
+export function membersError(p: ReviewPerson, validators: Did[]): string | null {
+  const m = p.members;
+  if (typeof m.block?.chain !== 'string' || blockId(m.block) !== m.commit?.block || m.commit.height !== m.block.height || !commitOk(m.commit, validators, m.block.chain))
+    return 'the participant list is not confirmed by validators';
+  if (JSON.stringify(m.proof?.key) !== JSON.stringify(['members']) || !verifyStateProof(m.block.state, m.proof)) return 'the list proof does not match the state root';
+  const v = m.proof.value as { root?: string; roots?: string[] } | null;
+  return v && (v.root === p.inputs.root || v.roots?.includes(p.inputs.root)) ? null : 'the root is not from the network\'s participant list';
+}
+
 /** Check the person tag in a review. Returns the tag nf (one person — one tag about a given participant) or an error. */
 /** validators — the trusted validators of the network where the review's deal was closed (TrustedChain of that certificate). */
 export async function verifyReviewPerson(body: { subject: Did; agreement: string; role: string; person?: unknown; author_proof?: { role?: unknown }; closure?: { closure?: { closed_at?: unknown } } }, validators: Did[]): Promise<{ nf: string } | { error: string }> {
@@ -31,14 +41,10 @@ export async function verifyReviewPerson(body: { subject: Did; agreement: string
   if (typeof by !== 'string' || typeof closedAt !== 'number') return { error: 'the review has no author role or deal closing time' };
   if (p.inputs.scope !== reviewEpoch(body.subject)) return { error: 'the tag is not about this participant' };
   if (p.inputs.msg !== reviewPersonMessage({ ...body, by })) return { error: 'the tag is from another review' };
-  const m = p.members;
-  if (typeof m.block?.chain !== 'string' || blockId(m.block) !== m.commit?.block || m.commit.height !== m.block.height || !commitOk(m.commit, validators, m.block.chain))
-    return { error: 'the participant list is not confirmed by validators' };
+  const e = membersError(p, validators);
+  if (e) return { error: e };
   // the list is not older than the deal's closing: a passport revoked before it does not give a vote by the former root
-  if (!(m.block.time >= closedAt)) return { error: 'the participant list is older than the deal closing' };
-  if (JSON.stringify(m.proof?.key) !== JSON.stringify(['members']) || !verifyStateProof(m.block.state, m.proof)) return { error: 'the list proof does not match the state root' };
-  const v = m.proof.value as { root?: string; roots?: string[] } | null;
-  if (!v || !(v.root === p.inputs.root || v.roots?.includes(p.inputs.root))) return { error: 'the root is not from the network\'s participant list' };
+  if (!(p.members.block.time >= closedAt)) return { error: 'the participant list is older than the deal closing' };
   let pub: string[];
   try { pub = personPublic(p.inputs); } catch { return { error: 'the public values of the tag are wrong' }; }
   if (!(await verifyWith('person', p.proof, pub))) return { error: 'the proof does not verify' };

@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, hashId, type KeyPair } from 'accord-core';
+import { generateKeyPair, keyPairFromSeed, rotateKeys, hashId, type KeyPair } from 'accord-core';
 import { ChainNode, Party, shutdownZk, hex, unhex, randomField, condCommitment, assetField, type PlanPublic, type DealEvent } from '../src/index.ts';
 import { world } from './helpers.ts';
 
@@ -127,4 +127,30 @@ describe('a party to a deal claims what is its own by itself', () => {
     expect(S2.deal(id)).toBeUndefined();
     expect(S2.dealIds()).not.toContain(id);
   }, 120_000);
+
+  test('a leaked key: the money moves to a new address at once, a deal opened earlier goes on and its payout is passed on', async () => {
+    const issuer = parties.find(p => p.did === W.issuerA.did) ?? await open(W.issuerA, 'issuer'), verifier = parties.find(p => p.did === W.verifier.did) ?? await open(W.verifier, 'verifier');
+    await verifier.client.send('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: Date.now() + 3600_000 });
+    const secret = () => crypto.getRandomValues(new Uint8Array(32)), next = secret();
+    const keys = keyPairFromSeed(secret(), { next });
+    const B = await open(generateKeyPair(), 'leak-buyer'), S = await open(keys, 'leak-shop');
+    for (const p of [B, S]) { expect((await issuer.wallet.mintTo(p.address, 100_00, 'THB')).ok).toBe(true); await p.wallet.waitBalance('THB', 100_00); }
+    const id = hashId({ deal: crypto.randomUUID() }), ks = S.dealKey('q'), kb = B.dealKey('o');
+    S.bind('q', id); B.bind('o', id);
+    const plan: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'received', by: 'buyer' } }], refund_all: { deadline: { ms: 3600_000 } } };
+    const line = when(S, e => e.escrow === id && e.kind === 'line');
+    expect((await B.lock(id, { plan, keys: { buyer: kb.did, seller: ks.did }, currency: 'THB', lines: [{ cap: 30_00, to: S.address }] })).ok).toBe(true);
+    await line;
+    const before = S.address;
+    rotateKeys(keys, next, { leaked: true });
+    expect((await S.client.send('keys.rotate', {})).ok).toBe(true);
+    const to = await S.moveWallet();
+    expect(to.owner).not.toBe(before.owner);
+    expect(S.address.owner).toBe(to.owner);
+    expect(S.owns(before.owner)).toBe(true);
+    await S.wallet.waitBalance('THB', 100_00);                            // what was at hand is at the new address
+    expect((await B.fact(id, 'buyer', 'received')).ok).toBe(true);
+    await S.wallet.waitBalance('THB', 130_00);                            // the payout came to the former one and was passed on
+    expect(S.wallet.balance('THB')).toBe(130_00);
+  }, 180_000);   // the network's limit for a minute may be used up: the rest goes in the next one
 });

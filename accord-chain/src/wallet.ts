@@ -1,6 +1,7 @@
 // Shielded wallet: notes, proofs, transfers without revealing amounts or parties. ADR 0009 item 18
 import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
+import { searchScope, searchPersonMessage } from './search-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
 import { MemberTree } from './members.ts';
 import { assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
@@ -52,6 +53,8 @@ export class Wallet {
   /** Anonymous limit: the participant's secret, their limit per minute, the list's leaves and the operation counter by minute. */
   readonly secret: bigint;
   private quota = 0;
+  /** The same person's other wallet: the passport stays enrolled as it was. */
+  enrolledAs(w: Wallet) { this.quota = w.quota; }
   private memberLeaves: bigint[] = [];
   /** The tree of the anonymous limit list: the path of one's own leaf without recomputing over all the leaves. */
   private members = MemberTree.empty();
@@ -115,10 +118,17 @@ export class Wallet {
    * the participant's scope, without a number: one tag per passport. The list root is confirmed by a state leaf proof.
    */
   async personProof(o: { subject: Did; agreement: string; role: string; by: string }): Promise<ReviewPerson> {
+    return this.proveMember(reviewEpoch(o.subject), reviewPersonMessage(o));
+  }
+  /** The free share of search at an indexer for this hour, for the one-time key holder (spec 03 §Search subscription, ADR 0118). */
+  searchProof(indexer: Did, hour: number, holder: Did): Promise<ReviewPerson> { return this.proveMember(searchScope(indexer, hour), searchPersonMessage(indexer, hour, holder)); }
+  /** "My passport is in the network's list": the tag in a scope attached to a message, with a proof of the list root. */
+  private async proveMember(scope: number, msg: string): Promise<ReviewPerson> {
+    if (this.of) return this.of.proveMember(scope, msg);
     if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
-    const scope = reviewEpoch(o.subject), index = this.myLeaf();
+    const index = this.myLeaf();
     const { path, root } = this.members.path(index);
-    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: reviewPersonMessage(o) };
+    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg };
     const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
       root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
     const u = new URL('/proof', this.client.url); u.searchParams.set('key', JSON.stringify(['members']));
