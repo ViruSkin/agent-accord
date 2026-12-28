@@ -20,6 +20,7 @@ import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, search
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
+import { Purses } from './purse.ts';
 
 export interface IndexerEntry { did: Did; url: string; schemas: IndexerSchema[]; added_at: string }
 
@@ -60,7 +61,9 @@ export interface CircleMember { did: Did; url: string; name?: string }
 export class Agent {
   /** Party in the Accord Network: shielded wallet, deal keys, own escrow lines. */
   party: Party | null = null;
-  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) {}
+  /** Joint purses with other agents (ADR 0127). */
+  readonly purses: Purses;
+  private constructor(readonly dir: string, readonly keys: KeyPair, private readonly channel: ChannelFactory, readonly log: Log) { this.purses = new Purses(this, channel); }
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), next: join(dir, 'next-key.json'), trust: join(dir, 'trust.json'), own: join(dir, 'own'), indexers: join(dir, 'indexers'), evidence: join(dir, 'evidence'), credential: join(dir, 'credential.json'), copies: join(dir, 'credential-copies.json'), documents: join(dir, 'documents.json'), log: join(dir, 'log.jsonl'), closures: join(dir, 'closures'), circle: join(dir, 'circle.json'), bank: join(dir, 'bank.json') };
@@ -344,10 +347,11 @@ export class Agent {
    * power — the power of attorney the allowance is opened under: if any signer revokes it, the allowance closes by itself
    * (a revocation event in the network) and the remainder comes back.
    */
-  async openAllowance(rep: { key: Did; pay_to: ShieldedAddress }, o: { amount: number; currency: string; power?: HeldDocument }): Promise<string> {
+  async openAllowance(rep: { key: Did; pay_to: ShieldedAddress }, o: { amount: number; currency: string; power?: HeldDocument; /** From a joint purse: the unspent rest and refunds go back to it. */ purse?: { id: string; title: string } }): Promise<string> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     const escrow = hashId({ allowance: crypto.randomUUID() } as unknown as Json);
     this.party.bind(`allowance:${escrow}`, escrow);
+    if (o.purse) this.purses.use(o.purse.id, escrow, o.purse.title);
     const r = await this.party.lock(escrow, { plan: Agent.allowancePlan(), keys: { principal: this.party.dealKey(`allowance:${escrow}`).did, representative: rep.key }, currency: o.currency, lines: [{ cap: o.amount, to: rep.pay_to }] });
     if (!r.ok) throw new Error(`the allowance was not opened: ${r.error}`);
     this.saveAllowances({ ...this.allowances(), [escrow]: o.power ? { tag: statusTag(o.power.document), signers: o.power.document.sigs.map(s => s.by), power: o.power.document, closed: false } : { closed: false } });
@@ -432,8 +436,9 @@ export class Agent {
     if (!f.ok) throw new Error(`the spend fact was not accepted: ${f.error}`);
     return this.party.spend({ escrow, line: idx }, { escrow: deal, ...(role ? { role } : { plan: p.plan, keys: p.keys }) }, lines);
   }
-  /** Who pays in a deal we run: we ourselves, or a principal from their allowance (then refunds go to them too). */
-  payer(o?: { principal: Did; allowance: string }) {
+  /** Who pays in a deal we run: we ourselves, a principal from their allowance, or a joint purse (then refunds go to them too). */
+  payer(o?: { principal: Did; allowance: string } | { purse: string; title: string }) {
+    if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: () => ({}), fund: (id: HashId, lines: { cap: number; to: ShieldedAddress }[]) => { this.purses.use(o.purse, id, o.title); return this.deals.fund(id, lines); } };
     const to = o ? this.principalPayTo(o.principal) : this.payTo();
     if (!to) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
     return {
@@ -616,6 +621,7 @@ export class Agent {
     this.party = p;
     const bank = this.bankAccount();
     if (bank) payFromAccount(p, bank);
+    this.purses.attach(p);
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
       for (const fn of this.dealListeners.keys()) this.deliver(fn, e);
@@ -665,7 +671,7 @@ export class Agent {
   paysUs(owner: string | undefined): boolean { return !!this.party?.owns(owner); }
   /** One-time deal key by reference. */
   dealKey(ref: string): Did { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.dealKey(ref).did; }
-  disconnectChain() { this.party?.close(); this.party = null; }
+  disconnectChain() { this.purses.stop(); this.party?.close(); this.party = null; }
   /**
    * Call a meeting over the near channel (ADR 0026) from own side: this is how a person acting as provider (a seller on a
    * classifieds board) gets the other party's confirmation for their fact. with — the role whose confirmation is needed;
