@@ -779,7 +779,7 @@ describe('8b. cancellation and return', () => {
   }, 60_000);
 
   let bought: HashId;
-  test('return: the shop locks the amount, the buyer brings the goods, the terminal confirms acceptance — the money goes to the buyer; the outcome is as before the purchase', async () => {
+  test('return, one of two at first (ADR 0137): the shop locks the amount, the buyer brings the goods, the terminal confirms acceptance — the money goes to the buyer; the outcome is as before the purchase', async () => {
     await quiet();
     const b0 = w.bal(me()), s0 = w.bal(shop());
     const r = await pick();
@@ -791,19 +791,31 @@ describe('8b. cancellation and return', () => {
     await w.agent.deals.fact(bought, 'received');
     await closed;
     await expect(askReturn(w.agent, shopAt(), 'sha256:' + '0'.repeat(64) as HashId)).rejects.toThrow('no such purchase');
-    const o = await askReturn(w.agent, shopAt(), bought);
-    expect(o.refund.amount).toBe((r.summary.goods_max_total as Money).amount);
-    expect(JSON.stringify(o.quote.terms)).not.toContain(String(o.refund.amount));   // the amount is sealed for the two of them
-    const rid = await startReturn(w.agent, shopAt(), bought, o, w.chain);
-    await lockedFor(rid);                                          // the shop locked the return amount itself
-    await expect(askReturn(w.agent, shopAt(), bought)).rejects.toThrow('already been arranged');
-    const [phone, counter] = proximityPair();
-    const done = closedEv(me(), rid);
-    const [ok, token] = await Promise.all([handBack(w.agent, rid, phone), acceptReturnAtCounter(w.shop.node, rid, counter)]);
-    expect(token).not.toBeNull();
-    expect(ok.ok).toBe(true);
-    await done;
-    await quiet();
+    const price = (r.summary.goods_max_total as Money).amount;
+    expect((await askReturn(w.agent, shopAt(), bought)).refund.amount).toBe(price);
+    await expect(askReturn(w.agent, shopAt(), bought, [{ sku: 'another', quantity: 1 }])).rejects.toThrow('not in this purchase');
+    const giveBack = async (o: Awaited<ReturnType<typeof askReturn>>) => {
+      expect(JSON.stringify(o.quote.terms)).not.toContain(String(o.refund.amount));   // the amount is sealed for the two of them
+      const rid = await startReturn(w.agent, shopAt(), bought, o, w.chain);
+      await lockedFor(rid);                                          // the shop locked the return amount itself
+      const [phone, counter] = proximityPair();
+      const done = closedEv(me(), rid);
+      const listed: unknown[] = [];
+      const [ok, token] = await Promise.all([handBack(w.agent, rid, phone), acceptReturnAtCounter(w.shop.node, rid, counter, items => { listed.push(items); return true; })]);
+      expect(token).not.toBeNull();
+      expect(ok.ok).toBe(true);
+      expect(listed).toEqual([o.refund.items]);                      // the terminal knows what must be on the counter
+      await done;
+      await quiet();
+    };
+    const sku = String(r.summary.sku), one = await askReturn(w.agent, shopAt(), bought, [{ sku, quantity: 1 }]), all = await askReturn(w.agent, shopAt(), bought);
+    expect(one.refund.amount).toBe(price / 2);
+    await giveBack(one);
+    await balanceIs(me(), b0 - price / 2);
+    await expect(startReturn(w.agent, shopAt(), bought, all, w.chain)).rejects.toThrow('left to return');   // a quote from before the first return
+    await expect(askReturn(w.agent, shopAt(), bought, [{ sku, quantity: 2 }])).rejects.toThrow('1 left to return');
+    await giveBack(await askReturn(w.agent, shopAt(), bought));
+    await expect(askReturn(w.agent, shopAt(), bought)).rejects.toThrow('already been returned');
     await balanceIs(me(), b0);
     await balanceIs(shop(), s0);
   }, 120_000);
@@ -829,6 +841,7 @@ describe('8b. cancellation and return', () => {
     await quiet();
     await balanceIs(me(), b0);
     await balanceIs(shop(), s0);
+    expect((await askReturn(w.agent, shopAt(), id)).refund).toEqual(o.refund);   // nothing was brought: it can still be returned
   }, 60_000);
 });
 

@@ -107,7 +107,7 @@ describe('tax in a deal', () => {
 
     const o = await askReturn(w.agent, at, bought);
     expect(o.refund.tax!.parts).toEqual([{ kind: 'reduced', share: paid.amount }]);
-    await expect(startReturn(w.agent, at, bought, { ...o, refund: { amount: o.refund.amount, currency: CUR } }, w.chain)).rejects.toThrow('not signed by the buyer');
+    await expect(startReturn(w.agent, at, bought, { ...o, refund: { amount: o.refund.amount, currency: CUR, items: o.refund.items } }, w.chain)).rejects.toThrow('not signed by the buyer');
     const news = new Promise<Record<string, unknown>>(r => { const off = w.shop.node.taxBack.on(n => { off(); r(n as never); }); });
     const rid = await startReturn(w.agent, at, bought, o, w.chain);
     await seen(w.agent.party!, rid, d => !!d.lines[0]?.opening);
