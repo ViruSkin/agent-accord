@@ -182,7 +182,7 @@ export class Newsroom {
     const ready: Promise<void>[] = [];
     for (const type of [RT_COMMENT, RT_REACTION, RT_CHECK]) {
       const query: SearchQuery = { v: 0, schema: schema.id, type, filters: [{ path: 'about_author', op: 'eq', value: this.node.keys.did }] };
-      const sub = subscribeStream(ix.url, this.node.keys, this.indexer, MT_INDEXER_QUERY_WATCH, query as unknown as Json, { onEvent: env => {
+      const sub = subscribeStream(ix.url, this.node.keys, this.indexer, MT_INDEXER_QUERY_WATCH, query as unknown as Json, { keep: true, onEvent: env => {
         if (env.type !== MT_INDEXER_QUERY_MATCH) return;
         const v = verifyQueryMatch(env.body, { query, schema: schema.body });
         if (!v.ok || this.responses().some(x => x.id === v.hit.id)) return;

@@ -86,14 +86,14 @@ export class Car {
   /** The driver started a shift (or a driverless car: no shift). */
   setShift(s: Shift | null) { this.shift = s; }
 
-  /** Go on duty: a persistent connection to the taxi indexer. If it closes, the car is not in search. */
+  /** Go on duty: a persistent connection to the taxi indexer. While it is down, the car is not in search. */
   async goOnline(indexer: { did: Did; url: string }): Promise<void> {
     this.indexer = indexer;
     const url = this.node.config().public_url;
     if (!url) throw new Error('the car\'s public_url is not set');
     const sub = subscribeStream(indexer.url, this.node.keys, indexer.did, 'taxi.presence',
-      { url, cell: cellOf(this.position), status: this.status, class: this.opts.class, seats: this.opts.seats, vehicle: this.vehicle() as unknown as Json },
-      { onEvent: env => { if (env.type === 'taxi.order') void this.onOrder(env.body as Record<string, Json>).catch(e => this.log(`request: ${(e as Error).message}`)); } });
+      () => ({ url, cell: cellOf(this.position), status: this.status, class: this.opts.class, seats: this.opts.seats, vehicle: this.vehicle() as unknown as Json }),
+      { keep: true, onEvent: env => { if (env.type === 'taxi.order') void this.onOrder(env.body as Record<string, Json>).catch(e => this.log(`request: ${(e as Error).message}`)); } });
     this.presence = sub;
     await sub.ready;
   }
