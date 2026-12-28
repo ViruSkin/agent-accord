@@ -70,6 +70,24 @@ describe('search subscription', () => {
     await expect(search()).rejects.toThrow(/have run out/);
   });
 
+  test('the free share is for a person: an anonymous proof of the passport gives this hour\'s searches once, to a one-time key', async () => {
+    // a person passport from a verifier accredited in the network
+    const { issueCredential, generateKeyPair } = await import('../../accord-core/src/index.ts'), { searchHour } = await import('../../accord-chain/src/index.ts');
+    const vk = generateKeyPair();
+    await w.accreditChain(vk.did, ['verifier']);
+    expect((await w.agent.party!.wallet.enroll(issueCredential(vk, { subject: w.agent.did, kind: 'person', claims: { human: true } as never, ttlMs: 86_400_000 }))).ok).toBe(true);
+    const pass = await w.agent.freeSearchPass(paid.ix.did);
+    expect(pass).toMatchObject({ plan: 'free', searches: 1 });
+    expect(pass!.holder).not.toBe(w.agent.did);
+    expect((await search()).errors).toEqual([]);
+    expect(paid.access.pass(pass!.holder)!.used).toBe(1);
+    // the same passport with another key: the tag of this hour is the same
+    const k = generateKeyPair().did, proof = await w.agent.party!.wallet.searchProof(paid.ix.did, searchHour(), k);
+    await expect(paid.access.freePass(k, proof)).rejects.toThrow(/already been given/);
+    // someone else's proof does not fit another key
+    await expect(paid.access.freePass(generateKeyPair().did, proof)).rejects.toThrow(/another key/);
+  });
+
   test('the price is above what the person approved — the agent does not pay', async () => {
     await expect(buySearchPass(w.agent, { did: paid.ix.did, url: paid.url }, 'month', { chain: w.chain, maxPrice: 5_000 })).rejects.toThrow(/above the approved/);
   });
