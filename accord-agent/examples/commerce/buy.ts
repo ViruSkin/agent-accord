@@ -5,7 +5,7 @@
 //   executePurchase — the agreement and locking the payment in the network (lines to the shop and the carrier);
 //   buy            — all at once: search, choosing the cheapest variant with delivery, purchase.
 import { seal, unseal, isSealed, distanceM, seatParts, withSeat, withinCap, type Did, type Json, type Quote, type ArbiterFeeCap, type HashId, type KeyPair, type DocumentPresentation } from 'accord-core';
-import { gatherLot, seatOf, type ArbiterRules, type ArbiterSeat, type LotTerms, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { gatherLot, seatOf, type ArbiterRules, type ArbiterSeat, taxTermsFit, type LineTo, type LotTerms, type PlanPublic, type ShieldedAddress, type TaxTerms } from '../../../accord-chain/src/index.ts';
 import { Agent, type QueryTemplate, type Hit } from '../../src/index.ts';
 import { commercePlan, arbiterPayout, type PlanPolicy, type Fulfillment } from './plan.ts';
 
@@ -15,7 +15,7 @@ type Money = { amount: number; currency: string };
 type Body = Record<string, Json>;
 
 /** What the shop's quote reveals to the buyer. */
-export interface GoodsPart { items: Body[]; goods_total: Money; goods_max_total: Money }
+export interface GoodsPart { items: Body[]; goods_total: Money; goods_max_total: Money; /** what the price is for (ADR 0135): the prices by kinds of tax */ tax?: TaxTerms }
 /** A party's quote for payment through the network: a one-time deal key and a shielded address. */
 type ChainQuote = { deal_key: Did; pay_to: ShieldedAddress };
 
@@ -44,6 +44,11 @@ async function open<T>(x: unknown, keys: KeyPair): Promise<T> {
  * The shop's quote against what we asked for and the shop's own signed listing: one item, this variant and quantity, no dearer
  * than published, the amounts add up. The quote is sealed, so nobody but us would notice another item or price in it.
  */
+/** What the price is for (ADR 0135) is what the hash in the open part of the quote says, and it is the whole price. */
+function checkTax(goods: GoodsPart, st: Body): void {
+  if (st.tax === undefined && !goods.tax) return;
+  if (!taxTermsFit(goods.tax, String(st.tax)) || goods.tax.parts.reduce((s, p) => s + p.share, 0) !== goods.goods_max_total.amount) throw new Error('the terms of tax in the quote do not match the price');
+}
 export function checkGoods(goods: GoodsPart, listing: Body, variant: number, quantity: number): void {
   const l = listing as unknown as { product_code: string; sale_unit: string; measure?: { tolerance_pct?: number }; variants: { sku: string; price: Money }[] }, v = l.variants[variant]!;
   const it = (goods.items ?? [])[0] as unknown as { product_code: string; sku: string; quantity: number; unit_price: Money; total: Money; max_total: Money } | undefined;
@@ -76,6 +81,7 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   const st = sq.terms as Body;
   const goods = await open<GoodsPart>(st.goods, agent.keys);            // contents and prices are sealed to us
   checkGoods(goods, lb, input.variant, input.quantity);
+  checkTax(goods, st);
   const from = st.ship_from as Body;
   const parcel = st.parcel as unknown as { weight_g: number; max_side_mm: number; fragile: boolean; storage: string };
   const filters = [
@@ -145,6 +151,7 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
   if (st.fulfillment !== 'pickup' || !st.pickup_at) throw new Error('the shop did not offer pickup');
   const goods = await open<GoodsPart>(st.goods, agent.keys);
   checkGoods(goods, lb, input.variant, input.quantity);
+  checkTax(goods, st);
   const at = st.pickup_at as Body;
   const dist = Math.round(distanceM(at.geo as unknown as Geo, input.zone));
   if (dist > (input.pickupRadiusM ?? 15_000)) throw new Error(`pickup location "${at.name}" is too far: ${(dist / 1000).toFixed(1)} km`);
@@ -194,7 +201,7 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
     ...(pq.lot as unknown as Body),
     payment: {
       mode: 'chain-escrow', chain: input.chain.did, chain_url: input.chain.url, currency,
-      plan: withSeat<PlanPublic>(commercePlan({ arbiter: !!pq.arbiter, insurance: !!pq.insurance, ...(input.policy ? { policy: input.policy } : {}) }), pq.arbiter) as unknown as Json,
+      plan: withSeat<PlanPublic>(commercePlan({ arbiter: !!pq.arbiter, insurance: !!pq.insurance, ...(input.policy ? { policy: input.policy } : {}), ...(typeof st.tax === 'string' ? { tax: st.tax } : {}) }), pq.arbiter) as unknown as Json,
       keys: { buyer: me, seller: sc.deal_key, carrier: cc.deal_key, ...seat.keys, ...(ic ? { insurer: ic.deal_key } : {}) },
       pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, carrier: cc.pay_to, ...seat.pay_to, ...(ic ? { insurer: ic.pay_to } : {}) } as unknown as Json,
     },
@@ -227,7 +234,7 @@ async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: Ch
     ...(pq.lot as unknown as Body),
     payment: {
       mode: 'chain-escrow', chain: input.chain.did, chain_url: input.chain.url, currency: pq.summary.goods_max.currency,
-      plan: withSeat<PlanPublic>(commercePlan({ arbiter: !!pq.arbiter, insurance: false, pickup: true, ...(input.policy ? { policy: input.policy } : {}) }), pq.arbiter) as unknown as Json,
+      plan: withSeat<PlanPublic>(commercePlan({ arbiter: !!pq.arbiter, insurance: false, pickup: true, ...(input.policy ? { policy: input.policy } : {}), ...(typeof st.tax === 'string' ? { tax: st.tax } : {}) }), pq.arbiter) as unknown as Json,
       keys: { buyer: me, seller: sc.deal_key, ...seat.keys },
       pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, ...seat.pay_to } as unknown as Json,
     },
@@ -247,15 +254,15 @@ async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: Ch
 
 /** Lock the payment under our agreement: lines to the shop and the carrier (amounts come from the parts sealed to us); for pickup, only to the shop. */
 export async function fundPurchase(agent: Agent, id: HashId, onBehalf?: OnBehalf) {
-  const lock = (lines: { cap: number; to: ShieldedAddress }[]) => agent.payer(onBehalf).fund(id, lines);
+  const lock = (lines: LineTo[]) => agent.payer(onBehalf).fund(id, lines);
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such agreement');
   const t = a.offer.terms as Body;
   const goods = await open<GoodsPart>(t.goods, agent.keys);
-  if (t.fulfillment === 'pickup') return lock([{ cap: goods.goods_max_total.amount, to: ((t.payment as Body).pay_to as unknown as Record<string, ShieldedAddress>).seller! }]);
+  if (t.fulfillment === 'pickup') return lock([{ cap: goods.goods_max_total.amount, ...(goods.tax ? { tax: goods.tax } : {}), to: ((t.payment as Body).pay_to as unknown as Record<string, ShieldedAddress>).seller! }]);
   const price = (await open<{ price: Money }>((t.delivery as Body).price, agent.keys)).price;
   const pay = (t.payment as Body).pay_to as unknown as Record<string, ShieldedAddress>;
-  return lock([{ cap: goods.goods_max_total.amount, to: pay.seller! }, { cap: price.amount, to: pay.carrier! }]);
+  return lock([{ cap: goods.goods_max_total.amount, ...(goods.tax ? { tax: goods.tax } : {}), to: pay.seller! }, { cap: price.amount, to: pay.carrier! }]);
 }
 
 /** The arbiter fee under our agreement and the buyer's dispute deposit: a line to the arbiter (the loser pays). */

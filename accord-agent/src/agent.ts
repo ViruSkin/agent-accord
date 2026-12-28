@@ -16,7 +16,7 @@ import {
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
-import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -423,7 +423,7 @@ export class Agent {
    * Representative: pay for a deal from the principal's allowance instead of locking own money. The deal is ours, under an agreement
    * paid through the network; the lines are its payer payouts, or a deposit of our role (role) in a deal already open. The spend fact names the deal and the hash of its plan and keys.
    */
-  async payFromAllowance(escrow: string, deal: HashId, lines: { payout: number; cap: number; to: ShieldedAddress }[], role?: string) {
+  async payFromAllowance(escrow: string, deal: HashId, lines: (LineTo & { payout: number })[], role?: string) {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     const a = this.deals.agreement(deal);
     const p = (a?.offer.terms as { payment?: { currency?: string; plan: PlanPublic; keys: Record<string, Did> } } | null)?.payment;
@@ -441,13 +441,13 @@ export class Agent {
   }
   /** Who pays in a deal we run: we ourselves, a principal from their allowance, or a joint purse (then refunds go to them too). */
   payer(o?: { principal: Did; allowance: string } | { purse: string; title: string; /** in whose name, under their power of attorney (an enterprise) */ principal?: Did }) {
-    if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: (profile: string, role: string) => o.principal ? { principals: this.actingFor(o.principal, profile, role) } : {}, fund: (id: HashId, lines: { cap: number; to: ShieldedAddress }[]) => { this.purses.use(o.purse, id, o.title); return this.deals.fund(id, lines); } };
+    if (o && 'purse' in o) return { pay_to: this.purses.address(o.purse), as: (profile: string, role: string) => o.principal ? { principals: this.actingFor(o.principal, profile, role) } : {}, fund: (id: HashId, lines: LineTo[]) => { this.purses.use(o.purse, id, o.title); return this.deals.fund(id, lines); } };
     const to = o ? this.principalPayTo(o.principal) : this.payTo();
     if (!to) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
     return {
       pay_to: to,
       as: (profile: string, role: string) => o ? { principals: this.actingFor(o.principal, profile, role) } : {},
-      fund: (id: HashId, lines: { cap: number; to: ShieldedAddress }[]) => o ? this.payFromAllowance(o.allowance, id, lines.map((l, payout) => ({ ...l, payout }))) : this.deals.fund(id, lines),
+      fund: (id: HashId, lines: LineTo[]) => o ? this.payFromAllowance(o.allowance, id, lines.map((l, payout) => ({ ...l, payout }))) : this.deals.fund(id, lines),
     };
   }
 
