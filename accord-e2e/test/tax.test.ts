@@ -23,10 +23,11 @@ describe('tax in a deal', () => {
       const c = await ChainClient.connect(w.chain.url, k!.a.keys, w.chain.chain);
       try { return await c.send('tax.rate', body as never); } finally { c.close(); }
     };
-    const rate = { currency: CUR, bp: 2000, treasury: treasury.address };
+    const rate = { currency: CUR, bp: 2000, treasury: await treasury.treasury([CUR]) };
     expect((await send(court, rate)).error).toContain('tax authority');           // the court does not set rates
     expect((await send(tax, { ...rate, currency: 'THB' })).error).toContain('tax authority');   // another jurisdiction
     expect((await send(tax, { ...rate, bp: 20_000 })).error).toContain('bp');
+    expect((await send(tax, { ...rate, treasury: treasury.address })).error).toContain('treasury.key');
     expect((await send(tax, rate)).error ?? null).toBe(null);
     expect(await fetch(new URL('/tax', w.chain.url)).then(r => r.json())).toMatchObject([{ currency: CUR, bp: 2000 }]);
 
@@ -43,8 +44,12 @@ describe('tax in a deal', () => {
     await deal(true);
     await seller.wallet.waitUntil(() => seller.wallet.balance(CUR) === 8_000);
     await treasury.wallet.waitUntil(() => treasury.wallet.balance(CUR) === 2_000);
+    // nothing written by the seller's side was needed, and a treasury that was away finds the tax afterwards
+    treasury.close();
+    const again = await Party.open({ dir: w.dir + 'treasury', keys: treasury.keys, url: w.chain.url, chain: w.chain.chain }); parties.push(again);
+    await again.wallet.waitUntil(() => again.wallet.balance(CUR) === 2_000);
     await deal(false);
     await seller.wallet.waitUntil(() => seller.wallet.balance(CUR) === 18_000);
-    expect(treasury.wallet.balance(CUR)).toBe(2_000);
+    expect(again.wallet.balance(CUR)).toBe(2_000);
   });
 });
