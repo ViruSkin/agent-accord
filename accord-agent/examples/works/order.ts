@@ -44,10 +44,10 @@ export async function quoteWorks(agent: Agent, c: { author: Did; url: string | n
 }
 
 /** Order: an agreement by the stage plan, payment for all stages is locked in network escrow at once. */
-export async function orderWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef }): Promise<HashId> {
+export async function orderWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef; onBehalf?: Parameters<Agent['payer']>[0] }): Promise<HashId> {
   const { id } = await proposeWorks(agent, w, o);
   // preliminary agreement — only the earnest money now, the stages come as the balance by the deadline
-  const f = await agent.deals.fund(id, w.terms.earnest ? [{ cap: w.terms.earnest.amount, to: w.terms.pay_to }] : stageLines(w.price).map(cap => ({ cap, to: w.terms.pay_to })));
+  const f = await agent.payer(o.onBehalf).fund(id, w.terms.earnest ? [{ cap: w.terms.earnest.amount, to: w.terms.pay_to }] : stageLines(w.price).map(cap => ({ cap, to: w.terms.pay_to })));
   if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   return id;
 }
@@ -84,7 +84,7 @@ export async function continueWorks(agent: Agent, id: HashId, o: { arbiters: Arb
 }
 
 /** Agreement on an estimate (without payment): the client's key by the quote reference. */
-async function proposeWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef }): Promise<{ id: HashId; ref: string; payment: { plan: unknown; keys: Record<string, Did> } }> {
+async function proposeWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef; onBehalf?: Parameters<Agent['payer']>[0] }): Promise<{ id: HashId; ref: string; payment: { plan: unknown; keys: Record<string, Did> } }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `works:${w.quote.id}`;
   const seat = seatParts(w.arbiter);
@@ -93,9 +93,9 @@ async function proposeWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef 
     prices: await seal(w.price as unknown as Json, [agent.did, w.contractor]),
     ...w.lot,
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: w.price.total.currency, plan: withSeat(contractPlan(w.terms, w.price.total.amount), w.arbiter),
-      keys: { client: agent.dealKey(ref), contractor: w.terms.deal_key, ...seat.keys }, pay_to: { client: agent.payTo(), contractor: w.terms.pay_to, ...seat.pay_to } },
+      keys: { client: agent.dealKey(ref), contractor: w.terms.deal_key, ...seat.keys }, pay_to: { client: agent.payer(o.onBehalf).pay_to, contractor: w.terms.pay_to, ...seat.pay_to } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { client: agent.did, contractor: w.contractor }, terms,
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { client: agent.did, contractor: w.contractor }, terms, ...agent.payer(o.onBehalf).as(PROFILE, 'client'),
     quotes: [w.quote], urls: { [w.contractor]: w.url } });
   if (!res.ok) throw new Error(`the contractor did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
