@@ -1,6 +1,6 @@
 // The person's joint purses (spec 01 §Joint purse, ADR 0127): the AI proposes, every member's person decides on their own page.
 import { z } from 'zod';
-import type { Did, Json, PurseCharter, PurseMoney } from 'accord-core';
+import { charterErrors, type Did, type Json, type PurseCharter, type PurseMember, type PurseMoney } from 'accord-core';
 import type { Gateway } from './gateway.ts';
 import { askHuman, type Tool } from './tools.ts';
 import { describeCharter } from '../../accord-agent/src/index.ts';
@@ -15,6 +15,8 @@ export function watchPurses(gw: Gateway): () => void {
 }
 
 const money = z.object({ amount: z.number().int().positive().describe('in minor units (cents, satang)'), currency: z.string() });
+const who = z.object({ of: z.array(z.string()), votes: z.number().int().positive() });
+const rule = who.extend({ name: z.string(), max: money.optional(), per: z.object({ count: z.number().int().positive(), ms: z.number().int().positive() }).optional() });
 const said = (m: PurseMoney) => `${m.amount / 100} ${m.currency}`;
 
 export function purseTools(gw: Gateway): Tool[] {
@@ -29,8 +31,7 @@ export function purseTools(gw: Gateway): Tool[] {
     name: 'accord_purse_propose', title: 'Share a purse',
     description: 'Propose a joint purse. members — everyone with their did, address of the gateway and a name, the person included. rules — who may spend: of (dids), votes (how many of them must agree), max per operation, per (at most count times in ms); a purchase goes by the fitting rule that needs the fewest other people. change — who changes the members and the rules. share — what a member who leaves takes: contributed (in proportion), equal, none. The network enforces the rules. The person confirms it, then every member does.',
     input: z.object({ name: z.string(), members: z.array(z.object({ name: z.string(), did: z.string(), url: z.string() })).min(1), share: z.enum(['contributed', 'equal', 'none']),
-      rules: z.array(z.object({ name: z.string(), of: z.array(z.string()), votes: z.number().int().positive(), max: money.optional(), per: z.object({ count: z.number().int().positive(), ms: z.number().int().positive() }).optional() })).min(1),
-      change: z.object({ of: z.array(z.string()), votes: z.number().int().positive() }) }),
+      rules: z.array(rule).min(1), change: who }),
     async run(x) {
       const c = x as unknown as PurseCharter;
       return askHuman(gw, `Share the purse "${c.name}" with ${c.members.filter(m => m.did !== gw.did).map(m => m.name).join(', ')}`, { members: c.members as unknown as Json, rules: describeCharter(c) }, async () => { P.propose(c); return { proposed: c.name, next: 'It opens when every member has agreed; see accord_purses.' }; });
@@ -51,6 +52,20 @@ export function purseTools(gw: Gateway): Tool[] {
       const id = String(x.purse), m = x.money as PurseMoney, who = P.charter(id).members.find(y => y.did === x.member);
       if (!who) throw new Error('no such member');
       return askHuman(gw, `"${nameOf(id)}": pay ${said(m)} to ${who.name} — ${String(x.title)}`, { purse: id, member: who.did, ...m }, async () => { const r = await P.pay(id, P.memberAddress(id, who.did), m, String(x.title)); if (!r.ok) throw new Error(r.error ?? 'the network did not accept the payment'); return { paid: said(m) }; });
+    },
+  }, {
+    name: 'accord_purse_change', title: 'Change the rules of a joint purse, invite a member',
+    description: 'invite — a new member (name, did, url of their gateway): they agree first, then the members named in change vote; a new member sees the whole account book. rules, change — the complete new ones; without them the present ones stay. To part with a member use accord_purse_leave. The person confirms it.',
+    input: z.object({ purse: z.string(), invite: z.object({ name: z.string(), did: z.string(), url: z.string() }).optional(), rules: z.array(rule).min(1).optional(), change: who.optional() }),
+    async run(x) {
+      const id = String(x.purse), m = x.invite as PurseMember | undefined, set = (c: PurseCharter): PurseCharter => ({ ...c, ...(x.rules ? { rules: x.rules as PurseCharter['rules'] } : {}), ...(x.change ? { change: x.change as PurseCharter['change'] } : {}) });
+      if (!m && !x.rules && !x.change) throw new Error('nothing to change');
+      const now = P.charter(id), next = set(m ? { ...now, members: [...now.members, m] } : now), e = charterErrors(next);
+      if (e.length) throw new Error(e.join('; '));
+      return askHuman(gw, m ? `"${now.name}": invite ${m.name}` : `"${now.name}": new rules`, { purse: id, rules: describeCharter(next), rules_now: describeCharter(now) }, async () => {
+        if (m) { P.invite(id, m, set); return { invited: m.name, next: 'After they agree the members vote; see accord_purses.' } as Json; }
+        await P.change(id, set(P.charter(id))); return { changed: now.name };
+      });
     },
   }, {
     name: 'accord_purse_leave', title: 'Leave a joint purse, or part with a member',
