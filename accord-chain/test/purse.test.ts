@@ -77,6 +77,34 @@ describe('joint purse', () => {
     expect((await deal(A, 500_00, { rule: 1, limit: null, ask: async act => [A.purseVote(id, n, act), votes[0]!.v] })).r.error).toContain('for something else');
   });
 
+  test('whoever spends or claims writes nonsense into the notes of the others: the change and the refund are found all the same', async () => {
+    const nobody = generateKeyPair().did, before = left(B), wa = A.purseWallet(id) as any, own = wa.keys;
+    // the change of a deal and of a payment is encrypted for nobody
+    wa.keys = { ...own, did: nobody };
+    const { escrow, r } = await deal(A, 300_00, call(1, [A, B]));
+    expect(r.error ?? '').toBe('');
+    await B.purseWallet(id).waitUntil(() => left(B) === before - 300_00);
+    const build = wa.build.bind(wa);
+    wa.build = (type: string, o: { outs: { to: { did: string } }[] }, ...x: unknown[]) => build(type, { ...o, outs: o.outs.map(y => ({ ...y, to: { ...y.to, did: nobody } })) }, ...x);
+    expect((await wa.send(A.address, 50_00, 'THB', call(1, [A, B]))).error ?? '').toBe('');
+    await B.purseWallet(id).waitUntil(() => left(B) === before - 350_00);
+    wa.keys = own; delete wa.build;
+    // the seller claims the refund instead of the buyers
+    for (const p of [A, B, C]) (p as any).autoClaim = async () => {};
+    B.knowOpenings(escrow, A.myLines(escrow).map(l => l.opening!));
+    const refundable = new Promise<void>(res => { const off = shop.on(e => { if (e.escrow === escrow && e.kind === 'refundable') { off(); res(); } }); });
+    expect((await shop.fact(escrow, 'seller', 'cancelled')).ok).toBe(true);
+    await refundable;
+    const l = shop.myLines(escrow)[0]!;
+    expect((await shop.wallet.claimLine(shop.keyFor(escrow), { opening: { ...l.opening!, payer: { ...l.opening!.payer, did: nobody } }, line: l.index, mode: 1 })).error ?? '').toBe('');
+    await Promise.all([A, B].map(p => p.purseWallet(id).waitUntil(() => left(p) === before - 50_00)));
+    for (const p of [A, B, C]) delete (p as any).autoClaim;
+    // what was found so is money like any other
+    await B.purseWallet(id).flush();
+    expect((await B.purseWallet(id).send(A.address, left(B) - 700_00, 'THB', call(1, [A, B]))).error ?? '').toBe('');
+    await A.purseWallet(id).waitUntil(() => left(A) === 700_00);
+  });
+
   test('the common secret alone takes nothing', async () => {
     const w = new Wallet(A.purseWallet(id).keys, A.wallet);
     await w.attach(A.client);

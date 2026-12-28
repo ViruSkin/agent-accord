@@ -2,8 +2,8 @@
 // The notes belong to the purse: owner = H(H(sk), purse); the network counts the votes. The change is the purse's again.
 // limit — zero: no limit; one: merging the purse's own notes, nothing leaves it; two: moving them whole to the owner `to` the network
 // names (the purse that replaces this one, ADR 0131); otherwise the hidden limit of the rule used.
-// A merge and a move need one member only, so their output is fixed by the inputs: every member can recompute the note, whatever the
-// one who sent it has put into the encrypted part.
+// What stays with the members (the change, a merge, a move) does not depend on the one who spends: its rho is fixed by the notes spent and its
+// amount is published masked with the common secret (seen), so every member can compute the note, whatever is in the encrypted part.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
@@ -12,6 +12,7 @@ global TAG_OWNER: Field = 4;
 global TAG_PURSE: Field = 16;
 global TAG_LIMIT: Field = 17;
 global TAG_RHO: Field = 18;
+global TAG_SEEN: Field = 19;
 global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
 
@@ -59,6 +60,7 @@ fn main(
     purse: pub Field,
     limit: pub Field,
     to: pub Field,
+    seen: pub Field,
     binding: pub Field,
 ) {
     let owner = hash([hash([sk], TAG_OWNER), purse], TAG_PURSE);
@@ -78,9 +80,14 @@ fn main(
         assert(out_owner == if limit == 1 { owner } else { to });
         assert(out_value[1] == 0);
         assert(out_rho[0] == hash([sk, nf[0], nf[1]], TAG_RHO));
+        assert(seen == out_value[0] as Field + hash([sk, nf[0], nf[1]], TAG_SEEN));
     } else if limit != 0 {
         assert(hash([limit_max as Field, asset, limit_salt], TAG_LIMIT) == limit);
         assert(out_value[0] <= limit_max);
+    }
+    if (limit != 1) & (limit != 2) {
+        assert(out_rho[1] == hash([sk, nf[0], nf[1]], TAG_RHO));
+        assert(seen == out_value[1] as Field + hash([sk, nf[0], nf[1]], TAG_SEEN));
     }
     // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);

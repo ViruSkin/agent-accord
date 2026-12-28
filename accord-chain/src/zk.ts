@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // the BN254 field modulus (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n, SEEN: 19n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -105,8 +105,19 @@ export const limitCommitment = (max: bigint, asset: bigint, salt: bigint) => has
 export const PURSE_MERGE = 1n;
 /** Instead of a limit: the money moves whole to the purse that replaces this one, to the owner the network names (ADR 0131). */
 export const PURSE_MOVE = 2n;
-/** The randomness of a merged or moved note is fixed by what was spent: any member can recompute the note. */
+/**
+ * A note that somebody else makes for us does not depend on their word: its randomness is fixed, and its amount is published under a mask. The
+ * secret behind both: of a purse — the members' common one and the notes spent; of a deal's line — its blind (side 1 — the payout, 2 — the rest).
+ */
 export const purseRho = (sk: bigint, nf: [string, string]) => hash([sk, unhex(nf[0]), unhex(nf[1])], TAG.RHO);
+const purseMask = (sk: bigint, nf: [string, string]) => hash([sk, unhex(nf[0]), unhex(nf[1])], TAG.SEEN);
+export const lineRho = (blind: string, line: string, side: 1 | 2) => hash([unhex(blind), unhex(line), BigInt(side)], TAG.RHO);
+const lineMask = (blind: string, line: string, side: 1 | 2) => hash([unhex(blind), unhex(line), BigInt(side)], TAG.SEEN);
+const unmask = (seen: string, mask: bigint): number | null => { const v = (unhex(seen) - mask + FR) % FR; return v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : null; };
+export const purseSeen = (value: number, sk: bigint, nf: [string, string]) => hex((BigInt(value) + purseMask(sk, nf)) % FR);
+export const purseValue = (seen: string, sk: bigint, nf: [string, string]) => unmask(seen, purseMask(sk, nf));
+export const lineSeen = (value: number, blind: string, line: string, side: 1 | 2) => hex((BigInt(value) + lineMask(blind, line, side)) % FR);
+export const lineValue = (seen: string, blind: string, line: string, side: 1 | 2) => unmask(seen, lineMask(blind, line, side));
 /** A hidden amount in a fact (for example, the actual amount after picking an order, or the share in an arbiter's ruling). */
 export const amountCommitment = (value: bigint, blind: bigint) => hash([value, blind], TAG.AMOUNT);
 /** A deal as a field element. */
@@ -171,7 +182,9 @@ export interface MoveInputs { src_escrow: string; src_index: number; src_line_cm
  */
 export interface MoveOutInputs { root: string; nf: string; escrow: string; terms: string; until: number; back: 0 | 1; line_cm: [string, string, string, string];
   line_index: [number, number, number, number]; total_min: number; cond: string; rem_cm: string }
-export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
+export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string;
+  /** 1 — the payout of a role filled by lot: its note keeps a randomness of its own. */ drawn: 0 | 1;
+  /** The amounts of both notes under masks: for the sides of the line. */ pay_seen: string; rest_seen: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
 const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend'), claimtax: load('claimtax'), purselock: load('purselock'), pursepay: load('pursepay') };
@@ -189,8 +202,8 @@ function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
 export const transferPublic = (p: PublicInputs, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, binding];
 export const lockPublic = (p: LockInputs, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond, binding];
 /** The purse's variants: the purse and the limit of the rule are public inputs. */
-export const purseLockPublic = (p: LockInputs, purse: string, limit: string, binding: string): string[] => [...lockPublic(p, binding).slice(0, -1), hex(escrowField(purse)), limit, binding];
-export const pursePayPublic = (p: PublicInputs, purse: string, limit: string, to: string, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(escrowField(purse)), limit, to, binding];
+export const purseLockPublic = (p: LockInputs, purse: string, limit: string, seen: string, binding: string): string[] => [...lockPublic(p, binding).slice(0, -1), hex(escrowField(purse)), limit, seen, binding];
+export const pursePayPublic = (p: PublicInputs, purse: string, limit: string, to: string, seen: string, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(escrowField(purse)), limit, to, seen, binding];
 export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
 export const personPublic = (p: PersonInputs): string[] => [p.root, hex(BigInt(p.scope)), p.nf, p.msg];
 export const groupSumPublic = (p: GroupSumInputs): string[] => {
@@ -215,10 +228,10 @@ export const moveLeaf = (lineCm: bigint, commit: bigint, until: number) => hash(
 /** The nullifier of a hidden move leaf: from the payer's secret and the line — the same for all leaves of one line. */
 export const moveNullifier = (sk: bigint, lineCm: bigint) => hash([sk, lineCm], TAG.MNF);
 const claimFields = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
-export const claimPublic = (p: ClaimInputs, binding: string): string[] => [...claimFields(p), binding];
+export const claimPublic = (p: ClaimInputs, binding: string): string[] => [...claimFields(p), hex(BigInt(p.drawn)), p.pay_seen, p.rest_seen, binding];
 /** Claiming a taxable line (the claimtax circuit): the claim inputs, the hash of the rate table and the tax note to the treasury. */
 export interface ClaimTaxInputs extends ClaimInputs { tax_cm: string; cm_tax: string }
-export const claimTaxPublic = (p: ClaimTaxInputs, binding: string): string[] => [...claimFields(p), p.tax_cm, p.cm_tax, binding];
+export const claimTaxPublic = (p: ClaimTaxInputs, binding: string): string[] => [...claimFields(p), p.tax_cm, p.cm_tax, hex(BigInt(p.drawn)), p.pay_seen, p.rest_seen, binding];
 
 /**
  * One proof engine per process: calls to it go one at a time (simultaneous calls

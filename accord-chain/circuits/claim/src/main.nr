@@ -10,6 +10,8 @@ global TAG_NODE: Field = 3;
 global TAG_OWNER: Field = 4;
 global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
+global TAG_RHO: Field = 18;
+global TAG_SEEN: Field = 19;
 
 /// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
@@ -54,6 +56,9 @@ fn main(
     src_cm: pub Field,
     cm_pay: pub Field,
     cm_rest: pub Field,
+    drawn: pub Field,
+    pay_seen: pub Field,
+    rest_seen: pub Field,
     binding: pub Field,
 ) {
     assert(hash([cap as Field, asset, escrow, index, recipient, payer, blind], TAG_LINE) == line_cm);
@@ -71,6 +76,14 @@ fn main(
     let rest: u64 = cap - pay;
     assert(note(pay, asset, recipient, rho_pay) == cm_pay);
     assert(note(rest, asset, payer, rho_rest) == cm_rest);
+    // Whoever knows the line may claim it, so the notes are fixed by the line and not by the claimant: each side computes its own from the opening,
+    // whatever is in the encrypted part. Only the payout of a role filled by lot keeps a rho of its own (drawn): its key is known to the parties.
+    if drawn == 0 {
+        assert(rho_pay == hash([blind, line_cm, 1], TAG_RHO));
+    }
+    assert(rho_rest == hash([blind, line_cm, 2], TAG_RHO));
+    assert(pay_seen == (pay) as Field + hash([blind, line_cm, 1], TAG_SEEN));
+    assert(rest_seen == rest as Field + hash([blind, line_cm, 2], TAG_SEEN));
     // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);
 }
