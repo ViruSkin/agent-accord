@@ -57,8 +57,9 @@ repositories' `examples/`, the end-to-end scenarios in `accord-e2e`. The list is
 - ✅ A demonstration world on the Accord Network: commerce and delivery, payment from a bank account; an observer
 - ✅ The [agentaccord.org](https://agentaccord.org) website
 - ✅ The code has been renamed from the working name AOX to Accord (ADR 0104)
-- ✅ Device agents: appliances, vehicles and bots search, agree and pay by themselves for their owner, even while the owner is offline (ADR 0110)
-- ⬜ Other spheres in the demonstration world
+- ✅ Device agents: appliances, vehicles and bots search, agree and pay by themselves for their owner, even while the owner is offline: goods, food, films and music, repairs, parking; a dispute on the owner's word (ADR 0110)
+- ✅ A subscription comes back by itself after a break, a silent break is noticed; validators dial each other again (ADR 0111)
+- 🟨 Other spheres in the demonstration world: repairs and parking are there, together with a refrigerator and a car that order by themselves
 - 🟨 Independent security review of the cryptography and the network: the [package for reviewers](security-review.md) is ready
 - ✅ Proofs are bound to the transaction, a validator remembers its votes after a restart (ADR 0105); a role names an amount only once (ADR 0106), the signature at a meeting covers the amounts too (ADR 0107)
 
