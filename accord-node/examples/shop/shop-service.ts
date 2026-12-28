@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
-import { factBy, seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { TAX_PARTS, factBy, seatOf, taxTerms, taxTermsCm, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { Node, payBy, startServer, type DealBehavior } from '../../src/index.ts';
 import { RETURN_PROFILE, returnPlan, type ReturnPolicy, PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
 import type { Did, ArbiterFeeCap } from 'accord-core';
@@ -27,6 +27,8 @@ export interface ShopOptions {
    * it accepts (for example, a pharmacy — a doctor entitled to prescribe and a clinic). Returns the refusal reason or null.
    */
   documents?: { view: TrustView; accept(d: Extract<PresentedDocument, { ok: true }>): string | null };
+  /** The kind of tax on a product (ADR 0135), by its listing: with it the shop's payout is taxed. At most four kinds in one order. */
+  tax?: (listing: Listing) => string;
   /** Purchase return (commerce/return/v1): the rules are open in the quote. Absent — the shop does not accept returns. */
   returns?: ReturnPolicy;
   /** Sell to representatives by power of attorney (ADR 0096): whose passports we trust. */
@@ -107,7 +109,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       let currency: string | null = null, total = 0, max = 0;
       const want = new Map<string, { quantity: number; stock: Variant['stock'] }>();
       const parcelLines: Parameters<typeof parcelOf>[0] = [];
-      const docs: Document[] = [];
+      const docs: Document[] = [], kinds = new Map<string, number>();
       for (const it of b.items) {
         const l = listings.get(it.product_code);
         const v = l?.variants.find(x => x.sku === it.sku);
@@ -122,6 +124,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         const tol = l.sale_unit === 'weight' ? (l.measure?.tolerance_pct ?? 0) : 0;
         const lineMax = Math.ceil(line * (100 + tol) / 100);
         total += line; max += lineMax;
+        if (opts.tax) { const kind = opts.tax(l); kinds.set(kind, (kinds.get(kind) ?? 0) + lineMax); }
         lines.push({ product_code: l.product_code, sku: v.sku, title: l.title, sale_unit: l.sale_unit, quantity: it.quantity,
           unit_price: v.price as unknown as Json, total: money(line, currency) as unknown as Json, max_total: money(lineMax, currency) as unknown as Json });
         if (want.has(v.sku)) throw new AccordError('bad_request', `${v.sku} is listed twice: state one quantity`);
@@ -144,8 +147,10 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const ttl = QUOTE_TTL_MS;
       // contents and prices — only for the buyer (and us); open is what others need: location, parcel, rules
       const goods: GoodsPart = { items: lines, goods_total: money(total, currency!), goods_max_total: money(max, currency!) };
+      if (kinds.size > TAX_PARTS) throw new AccordError('not_offered', `goods of more than ${TAX_PARTS} kinds of tax: please make two orders`);
+      if (kinds.size && max > 0) goods.tax = taxTerms([...kinds].filter(([, share]) => share > 0).map(([kind, share]) => ({ kind, share })));
       const place: Body = { code: loc.code, name: loc.name, geo: loc.geo, ...(loc.address ? { address: loc.address } : {}), ...(loc.hours ? { hours: loc.hours } : {}) };
-      const terms: Body = { goods: await sealFor(goods as unknown as Json, [req.from, node.did]), fulfillment: how,
+      const terms: Body = { goods: await sealFor(goods as unknown as Json, [req.from, node.did]), fulfillment: how, ...(goods.tax ? { tax: taxTermsCm(goods.tax) } : {}),
         ...(pickup ? { pickup_at: place } : { ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, parcel: parcelOf(parcelLines) as unknown as Json }), reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id, pay_by: payBy(),
         deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json,
         ...(opts.returns ? { returns: opts.returns as unknown as Json } : {}),

@@ -4,7 +4,7 @@
 // price is the last signed result of a call auction (ADR 0092). Both sides compute the pay by the same rule (payOf).
 // The same for both sides: copies in accord-node/examples/payroll and accord-agent/examples/payroll.
 import { canonicalBytes, toB64u, verifyCallResult, parseTime, type ArbiterFeeCap, type CallResult, type Cond, type Credential, type Did, type Disclosure, type Json } from 'accord-core';
-import { assetField, condCommitment, hex, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { assetField, condCommitment, fieldOf, hex, taxTerms, taxTermsCm, type PlanPublic, type ShieldedAddress, type TaxTerms } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'payroll/v0';
 export const MT_NOTICE = 'payroll.notice', MT_LEAVE = 'payroll.leave';
@@ -85,6 +85,8 @@ export const payoutsOf = (p: { advance: number; shares?: unknown }) => ({ ...PAY
 /** The hidden condition of the deposit in shares: this many of this security; the network checks it and sees neither. */
 export const sharesCommit = (s: { asset: string; units: number; salt: string }) => hex(condCommitment(BigInt(s.units), assetField(s.asset), BigInt(s.salt)));
 
+/** The kind of tax on every part of the pay (ADR 0135): both sides have the same terms. */
+export const payTax = (t: JobTerms, k: number, p: PayPart): TaxTerms => taxTerms('wages', hex(fieldOf(canonicalBytes({ t, k, p } as unknown as Json))));
 /**
  * The payer is the employer, and nothing here depends on it any more: the payday comes by the network's clock. Only the worker can lower
  * the amount (the fact `less`: unpaid days). A dispute of either side before the payday stops the payout until the arbiter's ruling.
@@ -94,13 +96,14 @@ export function payPlan(t: JobTerms, k: number, p: PayPart): PlanPublic {
   const due: Cond = { all: [{ time: { at: payday(t, k) } }, { not: disputed }] };
   const from = (field: string) => [{ fact: 'ruling', by: 'arbiter', field }, { fact: 'less', by: 'employee', field }];
   const secured: Cond | null = p.shares ? { deposited: { by: 'employer', min: 1, commit: sharesCommit(p.shares) } } : null;
+  const tax = taxTermsCm(payTax(t, k, p));
   return {
     payer: 'employer',
     payouts: [
-      { to: 'employee', tax: true, amount_from: from('salary'), release: { any: [due, ruling] } },
+      { to: 'employee', tax, amount_from: from('salary'), release: { any: [due, ruling] } },
       { to: 'arbiter', from_deposits: true, release: ruling, cancel: due },
-      ...(p.advance ? [{ to: 'employee', tax: true, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'advance' }], release: { any: [{ all: [{ time: { at: advanceAt(t, k) } }, { not: disputed }] }, ruling] } }] : []),
-      ...(secured ? [{ to: 'employee', tax: true, from_deposit: 'employer', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'shares' }], release: { any: [{ all: [due, secured] }, ruling] }, cancel: { all: [due, { not: secured }] } }] : []),
+      ...(p.advance ? [{ to: 'employee', tax, amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'advance' }], release: { any: [{ all: [{ time: { at: advanceAt(t, k) } }, { not: disputed }] }, ruling] } }] : []),
+      ...(secured ? [{ to: 'employee', tax, from_deposit: 'employer', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'shares' }], release: { any: [{ all: [due, secured] }, ruling] }, cancel: { all: [due, { not: secured }] } }] : []),
     ],
     refund_all: { fact: 'waive', by: 'employee' },
     dispute_event: 'disputed',
