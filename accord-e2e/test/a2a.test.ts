@@ -6,7 +6,7 @@ import { ClientFactory, ClientFactoryOptions, JsonRpcTransportFactory } from '@a
 import { Role, TaskState, type Part, type StreamResponse } from '@a2a-js/sdk';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { Gateway, startGateway, ownerRequest } from '../../accord-gateway/src/index.ts';
 import { commerceTools } from '../../accord-gateway/examples/commerce/purchase.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
@@ -64,23 +64,24 @@ describe('AI agent over A2A', () => {
   });
 
   test('indexer by link, search, purchase: the task waits for the person; after confirmation — the deal and the payment', async () => {
-    const add = await skill('accord_add_indexer', { url: w.indexers[0]!.url });
+    // as soon as a task reports "waiting for the person's confirmation", the person confirms in their gateway
+    let asked = 0;
+    const approve = async (e: { payload?: { $case: string; value: unknown } }) => {
+      const st = e.payload?.$case === 'statusUpdate' ? (e.payload.value as { status?: { message?: { parts?: Part[] } } }).status : undefined;
+      const pending = gw.confirmations().find(c => c.status === 'pending');
+      if (!pending || !partText(st?.message?.parts).includes('waiting for the person\'s confirmation')) return;
+      asked++;
+      const form = new FormData(); form.set('id', pending.id); form.set('decision', 'yes');
+      await ownerRequest(srv.url, gw.ownerToken, { method: 'POST', body: form, redirect: 'manual' });
+    };
+    const add = await skill('accord_add_indexer', { url: w.indexers[0]!.url }, approve as never);
     expect(add.last).toBe(TaskState.TASK_STATE_COMPLETED);
     const found = await skill('accord_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }, { path: 'variants.attributes.volume', op: 'range', min: 2000 }] });
     const hits = (found.artifacts[0]!.value as { hits: { id: string; author: string }[] }).hits;
     const hit = hits.find(h => h.author === w.shop.node.did)!;
 
-    let asked = false;
-    const buy = await skill('commerce_prepare_purchase', { hit: hit.id, quantity: 1 }, async e => {
-      // as soon as the task reports "waiting for the person's confirmation", the person confirms in their gateway
-      if (!asked && e.payload?.$case === 'statusUpdate' && partText(e.payload.value.status?.message?.parts).includes('waiting for the person\'s confirmation')) {
-        asked = true;
-        const pending = gw.confirmations().find(c => c.status === 'pending')!;
-        const form = new FormData(); form.set('id', pending.id); form.set('decision', 'yes');
-        await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
-      }
-    });
-    expect(asked).toBe(true);
+    const buy = await skill('commerce_prepare_purchase', { hit: hit.id, quantity: 1 }, approve as never);
+    expect(asked).toBe(2);
     expect(buy.last).toBe(TaskState.TASK_STATE_COMPLETED);
     const action = buy.artifacts.find(a => a.name === 'action')!.value as { ok: boolean; agreementId: string; escrow: { height: number } };
     expect(action.ok).toBe(true);

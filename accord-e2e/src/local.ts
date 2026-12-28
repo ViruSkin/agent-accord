@@ -1,6 +1,7 @@
 // Local Accord network: each participant is a separate process from its own repository, started by its own command line.
 // Run: bun run local   (Ctrl+C stops everything). --fresh — start with clean data.
 // Process PIDs are written to .pids/local.pids; the file is deleted on stop.
+import { ownerLink } from '../../accord-gateway/src/owner.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, createWriteStream } from 'node:fs';
 import { join, resolve as resolvePath } from 'node:path';
 
@@ -436,7 +437,8 @@ The driver marks the ride (id — in the log local-data/logs/car1.log or: bun ex
                  bun examples/taxi/car-cli.ts dropped --data ../accord-e2e/local-data/car1 <id>
 
 Confirmations of payments and meetings are for you only, don't give this link to the AI:
-  ${url(P.gateway)}/confirm?token=${token}
+  ${ownerLink(url(P.gateway), token)}
+  (the link works once, for 15 minutes; a new one: cd accord-gateway && bun run cli link --data ../accord-e2e/local-data/gateway --port ${P.gateway})
 
 Stop everything with Ctrl+C.
 `);

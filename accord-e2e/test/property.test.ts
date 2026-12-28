@@ -120,7 +120,7 @@ describe('title transfer: a car', () => {
     const id = await buyProperty(me, c, { chain: w.chain });
     await reg;
     // the old document is revoked in the network, the registry has the buyer as the owner
-    expect(await documentRevocation(w.chain.url, oldTitle)).toBeTruthy();
+    expect(await documentRevocation(w.chain, oldTitle)).toBeTruthy();
     expect(w.transport.record('VIN-MR0FZ29G301234567')!.owner).toBe(me.did);
     const title = await collectTitle(me, id);
     expect(title.document.holder).toBe(me.did);

@@ -9,7 +9,7 @@ import type { Agent, QueryTemplate, Hit } from '../../accord-agent/src/index.ts'
 import type { RentalOwner } from '../../accord-node/examples/rental/owner-service.ts';
 import { quoteRental, bookRental, signHandover, signReturn, disputeRental, extendRental, settleFine, type CheckedRental } from '../../accord-agent/examples/rental/rent.ts';
 import { startRentalWorld, CUR, type RentalWorld } from '../src/rental-world.ts';
-import { Gateway, startGateway, HitBook } from '../../accord-gateway/src/index.ts';
+import { Gateway, startGateway, ownerRequest, HitBook } from '../../accord-gateway/src/index.ts';
 import { rentalTools } from '../../accord-gateway/examples/rental/rent.ts';
 
 const timing = { day_ms: 6_000, handover_grace_ms: 15_000, return_grace_ms: 6_000, claim_ms: 4_000 };
@@ -198,7 +198,7 @@ describe('5. AI through the gateway', () => {
       somchai.handoverAct(id, { photos: photos('gw-out'), odometer_km: 20_000, fuel_pct: 100 });
       const a1 = await run('rental_act', { agreement: id });
       await confirm(a1.confirmation);
-      const page = async () => (await (await fetch(srv.confirmUrl)).text());
+      const page = async () => (await (await ownerRequest(srv.url, gw.ownerToken)).text());
       // a meeting under the act: the owner's device calls, the person agrees on their own device
       const nearby = async (start: (l: ProximityLink) => Promise<{ ok: boolean }>) => {
         const [door, phone] = proximityPair();

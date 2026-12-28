@@ -2,7 +2,7 @@
 // the credential to the key of the person's device, the device signs the mandates, the gateway only passes them on and verifies them.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 import { generateKeyPair, verifyUserCredential, JOSE_ALG, type Json } from '../../accord-core/src/index.ts';
-import { Gateway, startGateway, TrustedSurface, generateEcKey, closeMandate, parseChain, peekJwt, VCT, type DelegationRequest, type EcKeyPair, type PaymentRequest } from '../../accord-gateway/src/index.ts';
+import { Gateway, startGateway, ownerCode, TrustedSurface, generateEcKey, closeMandate, parseChain, peekJwt, VCT, type DelegationRequest, type EcKeyPair, type PaymentRequest } from '../../accord-gateway/src/index.ts';
 import { startWorld, type World } from '../src/world.ts';
 
 setDefaultTimeout(60_000);
@@ -50,9 +50,9 @@ describe('mandates from a user credential', () => {
   });
 
   test('connecting the device: the verifier issues the credential to the device key, only by the personal link', async () => {
-    const bad = await fetch(`${srv.url}/surface/enroll?token=x`, { method: 'POST', body: JSON.stringify({ device: device.did }) });
+    const bad = await fetch(`${srv.url}/surface/enroll`, { headers: { authorization: "Bearer x" }, method: 'POST', body: JSON.stringify({ device: device.did }) });
     expect(bad.status).toBe(403);
-    const r = await fetch(`${srv.url}/surface/enroll?token=${encodeURIComponent(gw.ownerToken)}`, { method: 'POST', body: JSON.stringify({ device: device.did }) });
+    const r = await fetch(`${srv.url}/surface/enroll`, { headers: { authorization: `Bearer ${ownerCode(gw.ownerToken)}` }, method: 'POST', body: JSON.stringify({ device: device.did }) });
     const b = await r.json() as { user_credential: string; gateway: string };
     expect(b.gateway).toBe(gw.did);
     device.credential = b.user_credential;

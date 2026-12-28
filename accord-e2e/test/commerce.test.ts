@@ -743,6 +743,7 @@ describe('8b. cancellation and return', () => {
     policy.handover_ms = 600_000;
     const r = await doBuy(q('text-hose'), 1).finally(() => { policy.handover_ms = 8_000; });
     const id = r.agreementId as HashId;
+    await lockedFor(id);
     const closed = closedEv(me(), id);
     expect(me().deal(id)!.closed).toBe(false);
     expect((await cancelOrder(w.agent, id)).ok).toBe(true);

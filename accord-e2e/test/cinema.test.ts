@@ -8,7 +8,7 @@ import type { Agent } from '../../accord-agent/src/index.ts';
 import { quoteTickets, buyTickets, fetchTickets, tickets, returnTickets, enter } from '../../accord-agent/examples/cinema/tickets.ts';
 import type { CinemaFile } from '../../accord-node/examples/cinema/cinema-service.ts';
 import { startCinemaWorld, type CinemaWorld } from '../src/cinema-world.ts';
-import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { Gateway, startGateway, ownerRequest } from '../../accord-gateway/src/index.ts';
 import { HitBook } from '../../accord-gateway/src/tools.ts';
 import { ticketTools, ticketsSection, answerEntry } from '../../accord-gateway/examples/cinema/tickets.ts';
 import { documentTools } from '../../accord-gateway/examples/clinic/visit.ts';
@@ -173,7 +173,7 @@ describe('cinema', () => {
       await vera.acceptDocument(pkg);
       expect((await admit(vera, list[0].id)).ok).toBe(true);
       // at the entrance the turnstile calls the phone; the person confirms on their own page, the AI sees only the request
-      const page = await (await fetch(srv.confirmUrl)).text();
+      const page = await (await ownerRequest(srv.url, gw.ownerToken)).text();
       expect(page).toContain('turnstile will call your phone');
       expect(page.includes('accordhold:')).toBe(false);
       const [gate, phone] = proximityPair();

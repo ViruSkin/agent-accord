@@ -286,7 +286,7 @@ describe('board: the seller is disconnected', () => {
   test('sale by power of attorney: a son sells his mother\'s item — the power of attorney is in his acceptance, the money goes to the mother; revoked — no sale', async () => {
     const mom = await w.person('Ksenia', 'D-3000', 0), son = await w.person('Fyodor', 'D-3100', 100_000), buyer = await w.person('Elvira', 'D-3200', 500_000);
     const power = mom.gw.agent.grantPower(son.gw.agent.did, { profiles: ['board'], roles: ['seller'] }, { ttlMs: 86_400_000 });
-    expect(son.gw.agent.acceptPower(power)).toBe(true);
+    expect(await son.gw.agent.acceptPower(power)).toBe(true);
     await expect(postListing(son.gw.agent, w.boardRef, { title: 'Someone else\'s', price: { amount: 1000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: son.url, for: { principal: buyer.gw.agent.did, pay_to: buyer.gw.agent.payTo() } })).rejects.toThrow('no valid power of attorney');
     // the same listing on behalf of the mother: the money goes to her address
     const l2 = await postListing(son.gw.agent, w.boardRef, { title: 'Sideboard', price: { amount: 150_000, currency: 'RUB' }, deals: ['safe'] }, { chain: w.chain, publicUrl: son.url, for: { principal: mom.gw.agent.did, pay_to: mom.gw.agent.payTo() } });

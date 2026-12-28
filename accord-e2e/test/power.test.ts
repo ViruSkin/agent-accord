@@ -19,8 +19,8 @@ describe('power of attorney', () => {
     const vera = await w.person('Vera', 0, { passport: true }), artem = await w.person('Artem', 500_000);
     const power = vera.grantPower(artem.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: 30 * DAY });
     expect(power.document.type).toBe(POWER_TYPE);
-    expect(vera.acceptPower(power)).toBe(false);                          // not issued to her
-    expect(artem.acceptPower(power)).toBe(true);
+    expect(await vera.acceptPower(power)).toBe(false);                          // not issued to her
+    expect(await artem.acceptPower(power)).toBe(true);
     const holder = vera.holderKey('media:from-son');                       // the key of the access holder is hers
     const a0 = artem.party!.wallet.balance(CUR);
     const r = await purchaseFor(artem, w.svc.music.ref, { item: 't-morning' }, { chain: w.chain, principal: vera.did, holder });
@@ -37,9 +37,9 @@ describe('power of attorney', () => {
 
   test('the power of attorney is not for this sphere — the representative\'s agent does not make the deal; a service without checking rules refuses', async () => {
     const nina = await w.person('Nina', 0, { passport: true }), lesha = await w.person('Lesha', 500_000);
-    lesha.acceptPower(nina.grantPower(lesha.did, { profiles: ['tickets'], roles: ['buyer'] }, { ttlMs: DAY }));
+    await lesha.acceptPower(nina.grantPower(lesha.did, { profiles: ['tickets'], roles: ['buyer'] }, { ttlMs: DAY }));
     await expect(purchaseFor(lesha, w.svc.music.ref, { item: 't-morning' }, { chain: w.chain, principal: nina.did, holder: nina.holderKey('m') })).rejects.toThrow('no valid power of attorney');
-    lesha.acceptPower(nina.grantPower(lesha.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY }));
+    await lesha.acceptPower(nina.grantPower(lesha.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY }));
     // the online cinema in this world does not check powers of attorney — and does not accept deals under them
     await expect(purchaseFor(lesha, w.svc.video.ref, { item: 'f-new' }, { chain: w.chain, principal: nina.did, holder: nina.holderKey('v') })).rejects.toThrow('not accepted');
   });
@@ -47,7 +47,7 @@ describe('power of attorney', () => {
   test('the mother revoked the power of attorney in the network — the son\'s next purchase fails at once, no money is locked', async () => {
     const olga = await w.person('Olga', 0, { passport: true }), kirill = await w.person('Kirill', 500_000);
     const p = olga.grantPower(kirill.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY });
-    kirill.acceptPower(p);
+    await kirill.acceptPower(p);
     await purchaseFor(kirill, w.svc.music.ref, { item: 't-morning' }, { chain: w.chain, principal: olga.did, holder: olga.holderKey('1') });
     expect((await olga.revokePower(p.document.id)).ok).toBe(true);
     await kirill.party!.idle();
@@ -58,7 +58,7 @@ describe('power of attorney', () => {
 
   test('allowance: the mother sets aside an amount for her son, he pays for her purchases from it; not beyond the remainder; she closed it — the remainder came back', async () => {
     const galina = await w.person('Galina', 200_000, { passport: true }), denis = await w.person('Denis', 0);
-    denis.acceptPower(galina.grantPower(denis.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY }));
+    await denis.acceptPower(galina.grantPower(denis.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY }));
     const escrow = await galina.openAllowance(denis.allowanceKey('mom'), { amount: 15_000, currency: CUR });
     denis.acceptAllowance(escrow, 'mom');
     await galina.party!.wallet.waitUntil(() => galina.party!.wallet.balance(CUR) === 185_000);
@@ -70,7 +70,7 @@ describe('power of attorney', () => {
     expect((await play(galina, w.svc.music.ref, 't-morning')).content).toContain('Morning');
     // the allowance has 5 100 — not enough for a second track
     await new Promise<void>(res => { const ok = () => denis.allowanceLeft(escrow) === 5_100; const off = denis.party!.on(() => { if (ok()) { off(); res(); } }); if (ok()) { off(); res(); } });
-    await expect(purchaseFor(denis, w.svc.music.ref, { item: 't-road' }, { chain: w.chain, principal: galina.did, holder: galina.holderKey('b'), allowance: escrow })).rejects.toThrow('has 5100 left');
+    await expect(purchaseFor(denis, w.svc.music.ref, { item: 't-road' }, { chain: w.chain, principal: galina.did, holder: galina.holderKey('b'), allowance: escrow })).rejects.toThrow('left in the allowance: 5100');
     expect((await galina.closeAllowance(escrow)).ok).toBe(true);
     await galina.party!.wallet.waitUntil(() => galina.party!.wallet.balance(CUR) === 200_000 - 9_900);
     expect(denis.party!.wallet.balance(CUR)).toBe(0);
@@ -80,7 +80,7 @@ describe('power of attorney', () => {
     const { ChainClient, documentRevokeBody } = await import('../../accord-chain/src/index.ts');
     const tamara = await w.person('Tamara', 100_000, { passport: true }), oleg = await w.person('Oleg', 0);
     const p1 = tamara.grantPower(oleg.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY });
-    oleg.acceptPower(p1);
+    await oleg.acceptPower(p1);
     const a1 = await tamara.openAllowance(oleg.allowanceKey('1'), { amount: 20_000, currency: CUR, power: p1 });
     oleg.acceptAllowance(a1, '1');
     await new Promise<void>(r => { const ok = () => oleg.allowanceLeft(a1) === 20_000; const off = oleg.party!.on(() => { if (ok()) { off(); r(); } }); if (ok()) { off(); r(); } });
@@ -92,7 +92,7 @@ describe('power of attorney', () => {
 
     // a second power of attorney and allowance; Tamara's agent is offline when the power is revoked
     const p2 = tamara.grantPower(oleg.did, { profiles: ['media'], roles: ['buyer'] }, { ttlMs: DAY });
-    oleg.acceptPower(p2);
+    await oleg.acceptPower(p2);
     const a2 = await tamara.openAllowance(oleg.allowanceKey('2'), { amount: 30_000, currency: CUR, power: p2 });
     await tamara.party!.wallet.waitUntil(() => tamara.party!.wallet.balance(CUR) === 90_100 - 30_000);
     tamara.disconnectChain();

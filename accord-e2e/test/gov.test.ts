@@ -84,7 +84,7 @@ describe('2. certificates and a permit', () => {
     fireDocId = f.doc.document.id;
     const p = await obtain(health, permit);
     permitDoc = p.doc.document;
-    shown = await checkPresented(bank, me.documents.present(permitDoc.id, ['company', 'kind']), me.did, { type: 'gov.permit.food', agency: 'health', chainUrl: w.chain.url });
+    shown = await checkPresented(bank, me.documents.present(permitDoc.id, ['company', 'kind']), me.did, { type: 'gov.permit.food', agency: 'health', chain: w.chain });
     expect(shown.fields).toEqual({ company: 'Kata Noodles Co., Ltd.', kind: 'restaurant' });
   });
 });
@@ -97,7 +97,7 @@ describe('3. revocation', () => {
     expect(await bankHeard).toBe('gov.permit.food health');
     expect(await mineHeard).toEqual(['gov.act.fire', 'gov.permit.food']);
     expect(health.isRevoked(permitDoc.id)).toBe(true);
-    await expect(checkPresented(bank, me.documents.present(permitDoc.id, ['company']), me.did, { type: 'gov.permit.food', agency: 'health', chainUrl: w.chain.url })).rejects.toThrow('revoked');
+    await expect(checkPresented(bank, me.documents.present(permitDoc.id, ['company']), me.did, { type: 'gov.permit.food', agency: 'health', chain: w.chain })).rejects.toThrow('revoked');
     await expect(apply(me, await q(health, permit), { chain: w.chain })).rejects.toThrow('revoked');
   });
 });

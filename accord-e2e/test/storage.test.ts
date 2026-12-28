@@ -3,7 +3,7 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { rmSync } from 'node:fs';
-import { putBlob, getBlob, recordId, subscribePossession, possessionErrors, signWarrant, removeByWarrant, generateKeyPair, fetchLog, HttpChannel, RT_STORAGE_REMOVED, type PossessionProof, type HashId } from '../../accord-core/src/index.ts';
+import { putBlob, getBlob, recordId, entryId, isRedacted, subscribePossession, possessionErrors, signWarrant, removeByWarrant, generateKeyPair, fetchLog, HttpChannel, RT_STORAGE_REMOVED, type PossessionProof, type HashId } from '../../accord-core/src/index.ts';
 import { beaconAt } from '../../accord-chain/src/index.ts';
 import { join } from 'node:path';
 import { Storage } from '../../accord-storage/src/index.ts';
@@ -180,7 +180,7 @@ describe('removal by court decision (spec 13, ADR 0061)', () => {
       expect(got.from).toBe(s.did);
       expect(got.head?.seq).toBe((await shop.log.head())!.seq);              // the whole chain is from the mirror
       expect(got.records.some(x => recordId(x) === id)).toBe(false);
-      expect(s.entries(shop.did).some(e => (e as { id?: string; redacted?: boolean }).redacted && (e as { id: string }).id === id)).toBe(true);
+      expect(s.entries(shop.did).some(e => isRedacted(e) && entryId(e) === id)).toBe(true);
       // the storage's journal: anyone can see by which warrant and what was removed
       const { records } = await fetchLog(new HttpChannel(url), w.agent.keys, s.did);
       expect(records.filter(x => x.type === RT_STORAGE_REMOVED).map(x => (x.body as { warrant: { sig: string } }).warrant.sig)).toEqual([warrant.sig]);

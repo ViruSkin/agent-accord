@@ -91,9 +91,9 @@ describe('2. pharmacy', () => {
     const id = r.agreementId as HashId;
     expect(dealDocuments(w.pharmacy.node, id).map(d => d.id)).toEqual([rx.document.id]);
     // before the handout the prescription is unused; handed out — used, the network has only a tag
-    expect((await documentUses(w.chain.url, [useTag(rx.document, 0)]))[useTag(rx.document, 0)]).toBeNull();
+    expect((await documentUses(w.chain, [useTag(rx.document, 0)]))[useTag(rx.document, 0)]).toBeNull();
     expect((await dispense(id)).ok).toBe(true);
-    const used = (await documentUses(w.chain.url, [useTag(rx.document, 0)]))[useTag(rx.document, 0)];
+    const used = (await documentUses(w.chain, [useTag(rx.document, 0)]))[useTag(rx.document, 0)];
     expect(used?.by).toBe(w.pharmacy.node.did);
     expect(JSON.stringify(w.chainNode.state.uses)).not.toContain(rx.document.id);
   });

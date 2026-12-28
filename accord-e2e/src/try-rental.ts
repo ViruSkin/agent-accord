@@ -2,6 +2,7 @@
 // the payment and signs the handover act on their page, the private owner draws up the act with their own command line.
 // The handover itself (a meeting of devices over the near channel, ADR 0026) can't be done from the command line — the scenario ends there.
 // Run: bun src/try-rental.ts
+import { ownerRequest } from '../../accord-gateway/src/owner.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -11,7 +12,6 @@ const D = join(ROOT, 'accord-e2e', 'local-data');
 const GW = 'http://127.0.0.1:7700';
 const key = readFileSync(join(D, 'ai-key'), 'utf8').trim();
 const token = readFileSync(join(D, 'gateway', 'owner-token'), 'utf8').trim();
-const confirmUrl = `${GW}/confirm?token=${encodeURIComponent(token)}`;
 
 const mcp = new Client({ name: 'try-taxi', version: '0' });
 await mcp.connect(new StreamableHTTPClientTransport(new URL(`${GW}/mcp`), { requestInit: { headers: { authorization: `Bearer ${key}` } } }));
@@ -29,7 +29,7 @@ const next = async (pred: (e: any) => boolean) => {
   if (old) { used.add(old.seq); return old; }
   for (;;) { const e = await call('accord_next_event', { after }); after = e.seq; seen.push(e); if (pred(e)) { used.add(e.seq); return e; } }
 };
-const approve = async (id: string) => { const f = new FormData(); f.set('id', id); f.set('decision', 'yes'); await fetch(confirmUrl, { method: 'POST', body: f, redirect: 'manual' }); };
+const approve = async (id: string) => { const f = new FormData(); f.set('id', id); f.set('decision', 'yes'); await ownerRequest(GW, token, { method: 'POST', body: f, redirect: 'manual' }); };
 const owner = async (...args: string[]) => {
   const p = Bun.spawn(['bun', 'examples/rental/owner-cli.ts', ...args, '--data', join(D, 'rent2')], { cwd: join(ROOT, 'accord-node'), stdout: 'pipe', stderr: 'pipe' });
   const out = await new Response(p.stdout).text() + await new Response(p.stderr).text();

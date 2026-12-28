@@ -1,6 +1,7 @@
 // Check of tickets in the local network (bun run local is already up): the AI finds a session over MCP and buys 2 tickets,
 // the person confirms; their page has the entry codes; the cinema admits by code with its own command line,
 // but not a second time on the same ticket. Run: bun src/try-tickets.ts
+import { ownerRequest } from '../../accord-gateway/src/owner.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -10,7 +11,6 @@ const D = join(ROOT, 'accord-e2e', 'local-data');
 const GW = 'http://127.0.0.1:7700';
 const key = readFileSync(join(D, 'ai-key'), 'utf8').trim();
 const token = readFileSync(join(D, 'gateway', 'owner-token'), 'utf8').trim();
-const confirmUrl = `${GW}/confirm?token=${encodeURIComponent(token)}`;
 const mcp = new Client({ name: 'try-tickets', version: '0' });
 await mcp.connect(new StreamableHTTPClientTransport(new URL(`${GW}/mcp`), { requestInit: { headers: { authorization: `Bearer ${key}` } } }));
 const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -20,7 +20,7 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
 };
 let after = (await call('accord_next_event', { after: 0 })).seq ?? 0;
 const approve = async (id: string) => {
-  const f = new FormData(); f.set('id', id); f.set('decision', 'yes'); await fetch(confirmUrl, { method: 'POST', body: f, redirect: 'manual' });
+  const f = new FormData(); f.set('id', id); f.set('decision', 'yes'); await ownerRequest(GW, token, { method: 'POST', body: f, redirect: 'manual' });
   for (;;) { const e = await call('accord_next_event', { after }); after = e.seq; if ((e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === id) { if (e.kind !== 'action.done') throw new Error(JSON.stringify(e.data)); return e.data.result; } }
 };
 const cinema = async (...args: string[]) => {
@@ -36,7 +36,7 @@ const prep = await call('tickets_prepare', { hit: comedy.id, count: 2 });
 console.log(`the AI prepares the purchase: ${JSON.stringify(prep.summary)}`);
 console.log(`bought: ${JSON.stringify(await approve(prep.confirmation))}`);
 console.log(`tickets: ${JSON.stringify((await call('tickets_list')).tickets)}`);
-const page = await (await fetch(confirmUrl)).text();
+const page = await (await ownerRequest(GW, token)).text();
 const code = /accordhold:[A-Za-z0-9_-]+/.exec(page)![0];
 console.log(await cinema('admit', code));
 console.log(await cinema('admit', code));

@@ -1,6 +1,7 @@
 // Check of the clinic and pharmacy in the local network (bun run local is already up): the AI books the person a general practitioner visit over MCP
 // on insurance, the clinic marks the arrival by code, the visit, and writes a prescription; the AI fetches the documents and buys
 // the medicine by prescription with pickup; the pharmacy hands it over by code, using up the prescription in the network. Run: bun src/try-clinic.ts
+import { ownerRequest } from '../../accord-gateway/src/owner.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -10,7 +11,6 @@ const D = join(ROOT, 'accord-e2e', 'local-data');
 const GW = 'http://127.0.0.1:7700';
 const key = readFileSync(join(D, 'ai-key'), 'utf8').trim();
 const token = readFileSync(join(D, 'gateway', 'owner-token'), 'utf8').trim();
-const confirmUrl = `${GW}/confirm?token=${encodeURIComponent(token)}`;
 
 const mcp = new Client({ name: 'try-clinic', version: '0' });
 await mcp.connect(new StreamableHTTPClientTransport(new URL(`${GW}/mcp`), { requestInit: { headers: { authorization: `Bearer ${key}` } } }));
@@ -22,7 +22,7 @@ const call = async (name: string, args: Record<string, unknown> = {}) => {
 let after = (await call('accord_next_event', { after: 0 })).seq ?? 0;
 const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await call('accord_next_event', { after }); after = e.seq; if (pred(e)) return e; } };
 const approve = async (id: string) => {
-  const f = new FormData(); f.set('id', id); f.set('decision', 'yes'); await fetch(confirmUrl, { method: 'POST', body: f, redirect: 'manual' });
+  const f = new FormData(); f.set('id', id); f.set('decision', 'yes'); await ownerRequest(GW, token, { method: 'POST', body: f, redirect: 'manual' });
   const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === id);
   if (d.kind !== 'action.done') throw new Error(JSON.stringify(d.data));
   return d.data.result;
