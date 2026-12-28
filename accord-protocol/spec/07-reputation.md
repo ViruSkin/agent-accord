@@ -12,6 +12,7 @@ When a deal's shielded escrow closes (section 05), a closure appears in the netw
 - `disputed`, `settled_by_agreement` — by the events from the plan (`dispute_event`, `settlement_event`).
 - `ruled` — whether there was an arbiter's ruling. `forfeit` — the roles that lost the dispute: their deposit went to
   the arbiter's fee.
+- `unpaid` — only if the ruling has it: the losing roles that had not secured what they must pay (section 06 §Claim).
 
 The **certificate** is the closure and the validators' signatures: `{ closure, sigs: [{ validator, sig }] }`, signature
 `"accord/closure/v1\n"` ‖ JCS(closure). Each validator signs the closure itself when the deal
@@ -96,6 +97,14 @@ Whom to trust is up to each: a list `{ chain, validators }`.
   following a participant recalculates reputation on an event, not by polling. The indexer MUST verify the review in the
   same way, with its own list of trusted networks. Neither the participant a review is about nor the indexer can delete
   someone else's review.
+
+## Lost claims (ADR 0138)
+- A review with `role: "respondent"` is about the side a claim was made against (section 06 §Claim). The claim has no signature of that side, so besides the usual checks the review is valid only if:
+  - the certificate has `ruled: true`;
+  - `link` is the respondent's quote from the first deal (its `deal_key` is `keys.respondent`);
+  - `arbiter` — the quote of the arbiter that ruled (its `deal_key` is `keys.arbiter`), and the arbiter is on the list `arbiters` in `link`: the respondent had agreed to it.
+- Such a review names its author: the quote is addressed to them.
+- Claims are counted separately and do not change the rating and the shares of deals: `claims { ruled, lost, unpaid }` by the closures — `lost` with `respondent` in `forfeit`, `unpaid` with it in `unpaid`.
 
 ## Calculating reputation
 - **Each agent calculates reputation itself**: the protocol defines the format of reviews and certificates, but not

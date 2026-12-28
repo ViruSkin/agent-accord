@@ -83,6 +83,27 @@ How a dispute under an agreement is resolved if the parties disagree.
   from the same role (`conflict`).
 - The network applies the ruling at the moment it is received, and the parties learn of it by subscription.
 
+## Claim after a deal is closed (v1, ADR 0138)
+A side of a closed deal says that the other one does not keep what outlives the deal: rules of return, a warranty. Profile `claim/v1`.
+- **The agreement** has the roles `claimant` (the author) and `respondent` and only the author's signature: `acceptances` is empty. The respondent has accepted these arbiters in the first deal. The terms: `{ deal, role, ask, respondent_url, arbiter_quotes, arbiter_urls, payment }`:
+  - `deal` — the first deal, whole; `role` — the respondent's role in it;
+  - `ask` — `{ amount, currency, statement }`, sealed for the respondent and all the arbiters of the lot;
+  - `arbiter_quotes` and the seat (`plan.draw`, `keys.arbiter`, `pay_to.arbiter`) MUST be the same as in the first deal; `keys.respondent` — the respondent's key in the first deal; the network and the currency are those of the first deal.
+- **The plan**: payer `claimant`, `dispute_event: "disputed"`;
+
+  | No. | To | From | When |
+  |---|---|---|---|
+  | 0 | the arbiter | the claimant's lock: the fee of the seat | the ruling |
+  | 1 | the claimant | the deposit of `respondent` | the ruling, the amount is its `claimant` |
+
+  Without a ruling by the deadline (60 days by default) everything goes back.
+- **The course.** The claimant locks the fee and signs `disputed`; the network draws the arbiter; the claimant sends it `arbiter.dispute` with the agreement of the claim. The arbiter MUST check everything above, that its quote was given for the first deal, that the network has drawn it and that the first deal is
+  closed: while it is open, the dispute belongs there.
+- **The respondent is told by the arbiter**: `arbiter.claim { deal, answer_until }` to `respondent_url`, with growing pauses until it gets through. The respondent MUST check that the network has drawn the sender for this claim. The arbiter MUST NOT rule before `answer_until` (at least three days by default) if the respondent has not answered.
+- **The answer** — `arbiter.evidence`. The respondent MAY make a deposit for payout 1 (the claimed sum and the fee) and SHOULD attach the opening of its line sealed for the arbiter (`data.deposit`): from it the arbiter sees how much is secured.
+- **The ruling** has `amounts.claimant`. If it is above zero, `forfeit` is `["respondent"]`; if it is more than what is secured, also `unpaid: ["respondent"]`. The arbiter SHOULD add the fee to the sum if the claim is justified, and SHOULD refuse a claim about what has already been ruled on when it is shown the earlier closure.
+- What the ruling means for reputation — section 07 §Lost claims.
+
 ## Deferred
 - Deadlines for the parties' statement and response.
 - Appeal.

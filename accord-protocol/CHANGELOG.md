@@ -35,6 +35,7 @@
   `purselock`, `pursepay`, root leaf `["purse", id]`, event `purse` (spec 12); the charter and the message `purse.message` (spec 01). `agreement` in `entry` (ADR 0128). Budgets (ADR 0129): `budget` in the charter and in `ask`, `round` in `entry`.
 - Assembly of a joint purse (ADR 0130): `change { weights, bp }`, up to 256 members, transactions `purse.motion`, `purse.vote`, root leaf `["motion", id]`, event `motion`; a rule left unchanged keeps its
   uses; `only` in a rule of the charter, the message `motion`.
+- A claim after a deal is closed (spec 06 §Claim, 07 §Lost claims, ADR 0138): the profile `claim/v1`, the message `arbiter.claim`, `unpaid` in a ruling and a closure, `arbiter` in a review of a respondent, `claims` in the calculation of reputation.
 - Return of a part of a purchase, several returns for one purchase (commerce, ADR 0137): `items` in the request and in `refund`, `items[].tax` in a quote.
 - Tax back when a purchase is returned (spec 12 §Tax back, commerce, ADR 0136): the message `tax.back`, `treasury.url` in the rate table, `tax_cm` in a claimed line, `tax_sig` in a return agreement.
 - **Breaking:** kinds of tax (spec 12, 11, ADR 0135): `rates` instead of `bp` in `tax.rate`, `payouts[i].tax` is the hash of the terms of tax, `tax` in the opening of a line, `tax_terms` in `claimtax` and in the audit copy; `tax` in a shop's quote (commerce).
