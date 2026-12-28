@@ -18,7 +18,7 @@ export function proposeWork(p: Purses, purse: string, w: Work, until?: Date): Pr
   return p.motion(purse, { title: w.title, ...(w.text ? { text: w.text } : {}) }, { ...(until ? { until } : {}),
     charter: { ...c, rules: [...c.rules, { name: w.title, of, votes: w.confirm ?? Math.min(5, Math.floor(of.length / 2) + 1), max: w.max, per: { count: 1, ms: FOREVER_MS }, only: w.contractor }] } });
 }
-/** A flat has a new owner: the same share, the former owner is out of the purse. The new owner agrees first, then the assembly votes. */
+/** A flat has a new owner: the same share, the former owner is out: the money moves to a purse they cannot see. The new owner agrees first, then the assembly votes. */
 export function flatSold(p: Purses, purse: string, from: Did, to: PurseMember): string {
   return p.invite(purse, to, c => {
     const w = { ...(c.change as { weights: Record<Did, number>; bp: number }).weights }; w[to.did] = w[from]!; delete w[from];

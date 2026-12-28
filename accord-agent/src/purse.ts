@@ -18,7 +18,7 @@ interface Forming { kind: 'open' | 'join'; purse?: string; charter: PurseCharter
 /** A budget we have agreed to: its next parts are voted for without asking again. to — the purse it goes to; voted — one payment per period. */
 interface BudgetConsent { name: string; plan: PurseBudget; to?: string; voted: Record<string, string> }
 /** A motion of an assembly as we know it. ref — of the invitation of a new member it brings in; done — its outcome is taken into account here. */
-interface SavedMotion { purse: string; by: Did; about: PurseMotionText; charter?: PurseCharter; ref: string; close_at: number; state: PurseMotion['state']; yes: number; no: number; mine?: boolean; done?: true;
+interface SavedMotion { purse: string; by: Did; about: PurseMotionText; charter?: PurseCharter; ref: string; close_at: number; state: PurseMotion['state']; yes: number; no: number; mine?: boolean; done?: true; /** The purse that replaces this one if somebody goes; its secret, if we stay. */ move?: { purse: string; secret?: string };
   /** Rules it adds, by their salts: whoever is for it has agreed to the deals they are for. */ adds: string[] }
 export interface MotionView extends PurseMotionText { id: string; by: Did; close_at: string; state: PurseMotion['state']; /** Of all the weight. */ yes: string; no: string; mine: boolean | null; rules?: string[] }
 interface Saved {
@@ -506,7 +506,7 @@ export class Purses {
     const pay = (o?.terms as { payment?: { plan: PlanPublic; pay_to?: Record<string, ShieldedAddress> } } | null | undefined)?.payment;
     const goesTo = (d: Did) => !!o && !!pay && a.acts.every(x => { const ls = x.lines as unknown as LineOpening[] | undefined; return !!ls?.length && ls.every(l => { const role = pay.plan.payouts[l.index]?.to; return !!role && o.roles[role] === d && pay.pay_to?.[role]?.owner === l.recipient.owner; }); });
     if (!fit.some(r => !r.only || goesTo(r.only))) throw new Error('no rule allows this: the money is set aside for a deal with another party');
-    return a.kind === 'spend' && fit.some(r => r.only && goesTo(r.only) && r.salt && Object.values(this.s.motions ?? {}).some(m => m.purse === a.purse && m.mine && m.state === 'adopted' && m.adds.includes(r.salt!)));
+    return a.kind === 'spend' && fit.some(r => r.only && goesTo(r.only) && r.salt && Object.values(this.s.motions ?? {}).some(m => this.current(m.purse) === a.purse && m.mine && m.state === 'adopted' && m.adds.includes(r.salt!)));
   }
 
   // ---------- the assembly (ADR 0130) ----------
@@ -515,10 +515,21 @@ export class Purses {
     const p = this.get(id), close_at = (o.until ?? new Date(Date.now() + MOTION_MS)).getTime();
     if (!isAssembly(p.charter.change)) throw new Error('this purse has no assembly: its rules are changed by those named in them');
     const charter = o.charter ? this.nextCharter(p, o.charter) : undefined;
-    const r = await this.net().openMotion(id, { terms: charter ? purseTerms(charter) : null, note: hashId(about as unknown as Json), close_at });
+    // somebody goes: they know the common secret, so the money has to move to a purse with another one
+    const all = p.charter.members.map(m => m.did), stay = charter ? all.filter(d => charter.members.some(m => m.did === d)) : all, about1 = { note: hashId(about as unknown as Json), close_at };
+    let move: { purse: string; secret: string } | undefined, base = '';
+    if (charter && stay.length < all.length) {
+      if (!stay.includes(this.agent.did)) throw new Error('this is proposed by somebody who stays');
+      const secret = crypto.getRandomValues(new Uint8Array(32)), o = await this.net().openPurse(purseTerms(charter));
+      if (!o.ok) throw new Error(`the new purse was not opened: ${o.error}`);
+      move = { purse: o.purse, secret: toB64u(secret) }; base = Party.purseBase(secret);
+    }
+    const r = await this.net().openMotion(id, move ? { ...about1, terms: null, move: { purse: move.purse, base } } : { ...about1, terms: charter ? purseTerms(charter) : null });
     if (!r.ok) throw new Error(`the motion was not opened: ${r.error}`);
-    (this.s.motions ??= {})[r.motion] = { purse: id, by: this.agent.did, about, ...(charter ? { charter } : {}), ref: o.ref ?? '', close_at, state: 'open', yes: 0, no: 0, mine: true, adds: this.adds(p, charter) }; this.save();
-    this.tell(p.charter.members.map(m => m.did), { t: 'motion', motion: r.motion, purse: id, about, ...(charter ? { charter } : {}) });
+    (this.s.motions ??= {})[r.motion] = { purse: id, by: this.agent.did, about, ...(charter ? { charter } : {}), ...(move ? { move } : {}), ref: o.ref ?? '', close_at, state: 'open', yes: 0, no: 0, mine: true, adds: this.adds(p, charter) }; this.save();
+    const said = { t: 'motion' as const, motion: r.motion, purse: id, about, ...(charter ? { charter } : {}) };
+    this.tell(stay, { ...said, ...(move ? { move } : {}) });
+    this.tell(all.filter(d => !stay.includes(d)), { ...said, ...(move ? { move: { purse: move.purse } } : {}) });
     this.later(() => this.decided(r.motion));                                // may be adopted by our weight alone
     return r.motion;
   }
@@ -532,13 +543,22 @@ export class Purses {
     const p = this.s.purses[m.purse], st = p && await this.net().motion(m.motion);
     if (!p || p.left || !st || this.s.motions?.[m.motion]) return;
     // what is shown to the person is what stands on the network
-    if (st.purse !== m.purse || p.charter.members.find(x => x.did === from)?.key !== st.by || st.note !== hashId(m.about as unknown as Json) || (m.charter && charterErrors(m.charter).length) || !same(st.terms, m.charter ? purseTerms(m.charter) : null)) throw new Error('the motion on the network is not the one described');
-    (this.s.motions ??= {})[m.motion] = { purse: m.purse, by: from, about: m.about, ...(m.charter ? { charter: m.charter } : {}), ref: '', close_at: st.close_at, state: st.state, yes: st.yes, no: st.no, adds: this.adds(p, m.charter) }; this.changed();
+    if (st.purse !== m.purse || p.charter.members.find(x => x.did === from)?.key !== st.by || st.note !== hashId(m.about as unknown as Json) || (m.charter && charterErrors(m.charter).length) || !(await this.asDescribed(p, st, m))) throw new Error('the motion on the network is not the one described');
+    (this.s.motions ??= {})[m.motion] = { purse: m.purse, by: from, about: m.about, ...(m.charter ? { charter: m.charter } : {}), ...(m.move ? { move: m.move } : {}), ref: '', close_at: st.close_at, state: st.state, yes: st.yes, no: st.no, adds: this.adds(p, m.charter) }; this.changed();
     if (st.state !== 'open') return this.decided(m.motion);
-    const now = describeCharter(p.charter), next = m.charter ? describeCharter(m.charter) : [], names = (c: PurseCharter) => c.members.map(x => x.name);
+    const now = describeCharter(p.charter), next = m.charter ? describeCharter(m.charter) : [], fresh = this.adds(p, m.charter).map(s => m.charter!.rules.find(r => r.salt === s)!.name), names = (c: PurseCharter) => c.members.map(x => x.name);
     this.question({ id: `motion:${m.motion}`, purse: m.purse, from, title: `${p.charter.name}: ${this.name(p, from)} proposes — ${m.about.title}`, msg: m, details: { ...(m.about.text ? { text: m.about.text } : {}), until: new Date(st.close_at).toISOString(),
-      ...(m.charter ? { new_rules: next.filter(x => !now.includes(x)), rules_gone: now.filter(x => !next.includes(x)), members_come: names(m.charter).filter(x => !names(p.charter).includes(x)), members_go: names(p.charter).filter(x => !names(m.charter!).includes(x)) } : {}), note: 'no answer is not a vote' } as unknown as Json });
+      ...(m.charter ? { new_rules: next.filter(x => !now.includes(x) || fresh.some(n => x.startsWith(`${n}: `))), rules_gone: now.filter(x => !next.includes(x)), members_come: names(m.charter).filter(x => !names(p.charter).includes(x)), members_go: names(p.charter).filter(x => !names(m.charter!).includes(x)) } : {}), note: 'no answer is not a vote' } as unknown as Json });
     this.later(() => this.decided(m.motion));                                // it may have been decided while we were reading it
+  }
+  /** The terms behind a motion are those of the charter shown; if somebody goes — of the new purse, and those who stay can really see it. */
+  private async asDescribed(p: SavedPurse, st: PurseMotion, m: Extract<PurseMessage, { t: 'motion' }>): Promise<boolean> {
+    const goes = !!m.charter && p.charter.members.some(x => !m.charter!.members.some(y => y.did === x.did));
+    if (!goes) return !st.move && !m.move && same(st.terms, m.charter ? purseTerms(m.charter) : null);
+    const heir = st.move && st.terms === null && m.move?.purse === st.move.purse ? await this.net().purseState(st.move.purse) : null;
+    if (!heir || !same({ members: heir.members, rules: heir.rules, change: heir.change }, purseTerms(m.charter!))) return false;
+    if (!m.charter!.members.some(x => x.did === this.agent.did)) return true;
+    return !!m.move!.secret && Party.purseBase(fromB64u(m.move!.secret)) === st.move!.base;
   }
   /** The network has decided: the question is over, an adopted charter is in force for us too. */
   private async decided(id: string): Promise<void> {
@@ -546,22 +566,36 @@ export class Purses {
     if (!mo || !st) return;
     Object.assign(mo, { state: st.state, yes: st.yes, no: st.no });
     if (st.state === 'open') return this.changed();
-    this.s.questions = this.s.questions.filter(q => q.id !== `motion:${id}`); mo.done = true;
+    this.s.questions = this.s.questions.filter(q => q.id !== `motion:${id}`);
     const p = this.s.purses[mo.purse], c = mo.charter;
-    if (st.state === 'adopted' && c && p && !p.left) {
+    if (st.state === 'adopted' && c && p && !p.left && mo.move) await this.moved(mo, p, c);
+    else if (st.state === 'adopted' && c && p && !p.left) {
       const { members, rules, change } = (await this.net().purseState(mo.purse))!, before = p.charter;
       if (same({ members, rules, change }, purseTerms(c))) {
         p.charter = c;
-        if (!c.members.some(m => m.did === this.agent.did)) p.left = true;
         const come = c.members.filter(m => !before.members.some(x => x.did === m.did)).map(m => m.did);
         if (mo.by === this.agent.did && come.length) this.tell(come, { t: 'ready', ref: mo.ref, purse: mo.purse, charter: c, secret: this.net().purseSecret(mo.purse), entries: p.entries, seen: this.verified(mo.purse).map(x => x.cms[0]!) });
       }
     }
-    this.changed();
+    mo.done = true; this.changed();
+  }
+  /** The purse has been replaced: whoever stays goes on in the new one, whoever goes has nothing here any more. */
+  private async moved(mo: SavedMotion, p: SavedPurse, c: PurseCharter): Promise<void> {
+    const { purse, secret } = mo.move!;
+    if (!c.members.some(m => m.did === this.agent.did)) { p.left = true; return; }
+    if (p.successor) return;
+    const book = this.carried(mo.purse);
+    await this.net().joinPurse(purse, fromB64u(secret!), p.ref);
+    this.s.purses[purse] = { ref: p.ref, charter: c, ...book };
+    p.successor = purse;
+    this.s.questions = this.s.questions.filter(q => q.purse !== mo.purse);
+    const come = c.members.filter(m => !p.charter.members.some(x => x.did === m.did)).map(m => m.did);
+    if (mo.by === this.agent.did && come.length) this.tell(come, { t: 'ready', ref: mo.ref, purse, charter: c, secret: secret!, entries: book.entries, seen: Object.keys(book.seen) });
+    this.changed(); void this.emptying(mo.purse); void this.budgeting(purse);
   }
   motions(id: string): MotionView[] {
     const c = this.s.purses[id]?.charter, all = c && isAssembly(c.change) ? Object.values(c.change.weights).reduce((s, x) => s + x, 0) : 0, part = (x: number) => all ? `${+(x * 100 / all).toFixed(2)}%` : '';
-    return Object.entries(this.s.motions ?? {}).filter(([, m]) => m.purse === id).map(([k, m]) => ({ id: k, ...m.about, by: m.by, close_at: new Date(m.close_at).toISOString(), state: m.state, yes: part(m.yes), no: part(m.no), mine: m.mine ?? null, ...(m.charter ? { rules: describeCharter(m.charter) } : {}) }));
+    return Object.entries(this.s.motions ?? {}).filter(([, m]) => this.current(m.purse) === id).map(([k, m]) => ({ id: k, ...m.about, by: m.by, close_at: new Date(m.close_at).toISOString(), state: m.state, yes: part(m.yes), no: part(m.no), mine: m.mine ?? null, ...(m.charter ? { rules: describeCharter(m.charter) } : {}) }));
   }
 
   // ---------- budgets (ADR 0129) ----------
@@ -766,17 +800,34 @@ export class Purses {
   private async emptying(id: string, resumed = false): Promise<void> {
     if (this.emptied.has(id)) return;
     this.emptied.add(id);
+    const by = Object.values(this.s.motions ?? {}).some(m => m.purse === id && m.state === 'adopted' && m.move) ? this.s.purses[id]!.successor! : null;
     const party = this.net(), w = party.purseWallet(id), now = () => canonicalString(w.balances() as unknown as Json), gone = () => this.stopped || this.party !== party;
     try {
       for (;;) {
         await w.waitUntil(() => gone() || Object.values(w.balances()).some(v => v > 0));
         if (gone()) return;
+        // replaced by the assembly: the network lets the money go only to the new purse, one member is enough; the next one steps in if the first is away
+        if (by) { await this.carry(id, by, gone); continue; }
         const before = now();
         try { if (resumed) await this.payOut(id); if (!(await this.unpaid(id)).length) await this.forward(id); }
         catch (e) { if (!gone() && Object.values(w.balances()).some(v => v > 0)) console.error(`purse ${id.slice(0, 16)}: ${(e as Error).message}`); }
         await w.waitUntil(() => gone() || now() !== before);
       }
     } finally { this.emptied.delete(id); }
+  }
+  private async carry(id: string, by: string, gone: () => boolean): Promise<void> {
+    const party = this.net(), w = party.purseWallet(id), empty = () => gone() || !Object.values(w.balances()).some(v => v > 0);
+    const wait = (at: number) => new Promise<void>(r => { const stop = atTime(at, () => r(), { unref: true }); void w.waitUntil(empty).then(() => { stop(); r(); }); });
+    await party.replacePurse(id, by, false);
+    const was = this.s.purses[id]!.charter.members, turn = this.s.purses[by]!.charter.members.filter(m => was.some(x => x.did === m.did)).findIndex(m => m.did === this.agent.did);
+    if (turn > 0) await wait(Date.now() + turn * this.stagger_ms);
+    if (empty()) return;
+    try { await party.replacePurse(id, by, true); }
+    catch (e) {
+      if (gone()) return;
+      console.error(`purse ${id.slice(0, 16)}: ${(e as Error).message}`);
+      await wait((Math.floor(Date.now() / 60_000) + 1) * 60_000);            // the limit of operations of a passport is counted by minutes
+    }
   }
   /** Money that came back to a purse already wound up (a refund of an earlier deal): on to the new one. The others' agents agree by themselves. */
   async forward(id: string): Promise<void> {
