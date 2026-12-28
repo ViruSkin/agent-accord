@@ -1,9 +1,9 @@
 // An organization's staff member (courier, cashier, technician): their device holds the role key of one deal, not the
 // organization's key. The organization's node issues the key over a subscription and takes it back when the deal
 // closes. spec: 01 §Organization staff, ADR 0063
-import { keyPairFromSeed, type Did, type KeyPair } from './identity.ts';
-import { fromB64u } from './bytes.ts';
-import type { Json } from './canonical.ts';
+import { keyPairFromHistory, type Did, type KeyPair, type KeyRotation, type KeySetHead } from './identity.ts';
+import { fromB64u, toB64u } from './bytes.ts';
+import type { HashId, Json } from './canonical.ts';
 import { seal, unseal, type Sealed } from './sealed.ts';
 import { subscribeStream, type StreamSubscription } from './ws.ts';
 
@@ -19,15 +19,23 @@ export interface StaffAssignment { escrow: string; role: string; key: Sealed; pe
 /** An assignment at the staff member: the role key is open. Works as a deal for a near-channel meeting (MeetingDeal). */
 export interface StaffTask { escrow: string; role: string; key: KeyPair; peers: Record<string, Did>; task?: Json }
 
-/** Seal a role key (a 32-byte secret, base64url) for a staff member's device. */
-export async function staffAssignment(staff: Did, a: { escrow: string; role: string; seed: string; peers: Record<string, Did>; task?: Json }): Promise<StaffAssignment> {
-  return { escrow: a.escrow, role: a.role, key: await seal(a.seed, [staff]), peers: a.peers, ...(a.task !== undefined ? { task: a.task } : {}) };
+/**
+ * What a staff member's device gets: the present secret of the role key and the public history. The secret of the next set stays at the
+ * organization: with it the organization replaces the key when it takes the assignment back, and the device cannot.
+ */
+export interface RoleKeySecret { seed: string; next: HashId; inception: KeySetHead; rotations: KeyRotation[] }
+export const roleKeySecret = (k: KeyPair): RoleKeySecret => ({ seed: toB64u(k.secretKey), next: k.keyset.next, inception: k.inception, rotations: k.rotations.slice() });
+
+/** Seal a role key for a staff member's device. */
+export async function staffAssignment(staff: Did, a: { escrow: string; role: string; secret: RoleKeySecret; peers: Record<string, Did>; task?: Json }): Promise<StaffAssignment> {
+  return { escrow: a.escrow, role: a.role, key: await seal(a.secret as unknown as Json, [staff]), peers: a.peers, ...(a.task !== undefined ? { task: a.task } : {}) };
 }
 
 /** Open an assignment: the key from the secret MUST match the key of this role in the deal, otherwise the assignment is dropped. */
 export async function openAssignment(keys: KeyPair, a: StaffAssignment): Promise<StaffTask | null> {
   try {
-    const key = keyPairFromSeed(fromB64u(String(await unseal(a.key, keys))));
+    const s = await unseal(a.key, keys) as unknown as RoleKeySecret;
+    const key = keyPairFromHistory({ seed: fromB64u(s.seed), next: s.next, inception: s.inception, rotations: s.rotations, previous: [] });
     if (a.peers?.[a.role] !== key.did) return null;
     return { escrow: a.escrow, role: a.role, key, peers: a.peers, ...(a.task !== undefined ? { task: a.task } : {}) };
   } catch { return null; }
