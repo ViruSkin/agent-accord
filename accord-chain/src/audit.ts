@@ -2,7 +2,7 @@
 // The network does not see the copy's content but stores the operation's open commitments (cm). Having opened the copy, the auditors recompute
 // the commitments from its numbers: a mismatch means the copy is false, and that is provable (the operation is signed, cm is on the network).
 import { hashId, type Did, type Json } from 'accord-core';
-import { assetField, escrowField, hex, lineCommitment, noteCommitment, unhex } from './zk.ts';
+import { assetField, escrowField, hex, lineCommitment, noteCommitment, taxTermsCm, unhex, type TaxTerms } from './zk.ts';
 import type { AuditCopy } from './state.ts';
 
 /** A wallet note in the copy: to whom (the did and key of the note's owner), how much, the note's randomness. */
@@ -18,14 +18,14 @@ export type AuditPayload =
   | { v: 0; kind: 'move' | 'spend'; by: Did; owner: string; currency: string; escrow: string; from: { escrow: string; cm: string }; rem: AuditLine; lines: AuditLine[] }
   /** Hidden move: escrow null — taken back; change — the note to oneself. */
   | { v: 0; kind: 'moveout'; by: Did; owner: string; currency: string; escrow: string | null; from: { escrow: string; cm: string }; change: { value: number; rho: string }; lines: AuditLine[] }
-  | { v: 0; kind: 'claim'; by: Did; currency: string; escrow: string; pay: AuditNote; rest: AuditNote; /** tax to the treasury (ADR 0099) */ tax?: AuditNote };
+  | { v: 0; kind: 'claim'; by: Did; currency: string; escrow: string; pay: AuditNote; rest: AuditNote; /** tax to the treasury (ADR 0099) */ tax?: AuditNote; /** what the payout was for (ADR 0135) */ tax_terms?: TaxTerms };
 
 /** The commitments of the operation, computed from the numbers in the copy. */
 export function auditCms(p: AuditPayload): string[] {
   const asset = assetField(p.currency);
   const note = (n: AuditNote) => hex(noteCommitment(BigInt(n.value), asset, unhex(n.owner), unhex(n.rho)));
   if (p.kind === 'pool') return p.outs.map(note);
-  if (p.kind === 'claim') return [note(p.pay), note(p.rest), ...(p.tax ? [note(p.tax)] : [])];
+  if (p.kind === 'claim') return [note(p.pay), note(p.rest), ...(p.tax ? [note(p.tax)] : []), ...(p.tax_terms ? [taxTermsCm(p.tax_terms)] : [])];
   const line = (escrow: string, l: AuditLine) => hex(lineCommitment(BigInt(l.cap), asset, escrowField(escrow), l.index, unhex(l.owner), unhex(p.owner), unhex(l.blind)));
   const first = 'rem' in p ? line(p.from.escrow, p.rem) : hex(noteCommitment(BigInt(p.change.value), asset, unhex(p.owner), unhex(p.change.rho)));
   return [first, ...p.lines.map(l => line(p.escrow!, l))];

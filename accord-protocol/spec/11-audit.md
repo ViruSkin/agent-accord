@@ -59,7 +59,7 @@ open others.
 network) and the numbers from which its commitments are computed:
 - `pool` — outputs: to whom (`to` did, `owner`), how much, `rho`; the open `pub_in`, `pub_out`;
 - `lock` — the change and the escrow lines: to whom, `cap`, payout number, blinding;
-- `claim` — the payout and the remainder: to whom, how much, `rho`;
+- `claim` — the payout and the remainder: to whom, how much, `rho`; for a taxable payout also the tax note and `tax_terms` — what the payout was for (section 12 §Tax in deal), whose hash is among the commitments;
 - `move`, `spend`, `moveout` — the lines or notes that appear at the destination and the remainder (`rem`), with their blindings.
 
 **Checking a copy.** The network does not see the content. Whoever opened a copy MUST recompute the commitments from its

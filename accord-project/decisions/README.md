@@ -152,3 +152,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0132. A note made by somebody else does not depend on their word](0132-notes-fixed-by-proof.md) — accepted
 - [0133. A will: the money goes to the heirs, and nothing before that](0133-will.md) — accepted
 - [0134. The proof itself seals the tax for the treasury](0134-tax-sealed-in-proof.md) — accepted
+- [0135. Kinds of tax: several rates, and only the sides know which one applies](0135-kinds-of-tax.md) — accepted

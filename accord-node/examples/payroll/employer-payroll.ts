@@ -8,7 +8,7 @@ import { AccordError, offerId, replyTo, seal, unseal, verifyCredentialBundle, wi
 import { checkLot, hex, randomField, seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { DEFAULT_FEE_CAP, MT_LEAVE, MT_NOTICE, PAYOUT, PROFILE, jobErrors, lastAfter, leaveEarned, payOf, payPlan, payday, payoutsOf, periodAt, periodStart, priceErrors, sameJson,
+import { DEFAULT_FEE_CAP, MT_LEAVE, MT_NOTICE, PAYOUT, PROFILE, jobErrors, lastAfter, leaveEarned, payOf, payPlan, payTax, payday, payoutsOf, periodAt, periodStart, priceErrors, sameJson,
   type BundleT, type Ending, type JobTerms, type Money, type PayPart, type PayrollPayment, type PeriodTerms } from './profile.ts';
 
 export interface PayrollOptions {
@@ -156,11 +156,11 @@ export class Payroll {
     this.locking.add(id);
     try {
       const party = this.node.party!, p = (offer.terms as Record<string, Json>).payment as unknown as PayrollPayment, pay = await unseal(qt.pay as never, this.node.keys) as unknown as PayPart;
-      const to = p.pay_to.employee!, at = payoutsOf(pay), seat = seatOf(offer)!;
+      const to = p.pay_to.employee!, at = payoutsOf(pay), seat = seatOf(offer)!, tax = payTax(f.terms, qt.period, pay);
       const must = async (what: string, r: Promise<{ ok: boolean; error?: string | null }>) => { const x = await r; if (!x.ok) throw new Error(`${what}: ${x.error}`); };
-      if (!party.deal(id)) await must('the pay is not locked', party.lock(id, { plan: p.plan, keys: p.keys, currency: p.currency, lines: [{ cap: pay.salary, to }, ...(pay.advance ? [{ cap: pay.advance, to }] : [])] }));
+      if (!party.deal(id)) await must('the pay is not locked', party.lock(id, { plan: p.plan, keys: p.keys, currency: p.currency, lines: [{ cap: pay.salary, to, tax }, ...(pay.advance ? [{ cap: pay.advance, to, tax }] : [])] }));
       if (pay.shares && !this.node.hasLine(id, at.shares, 'employer')) await must('the shares are not deposited',
-        this.node.deposit(id, 'employer', pay.shares.asset, [{ payout: at.shares, cap: pay.shares.units, to }], { min: pay.shares.units, salt: pay.shares.salt }));
+        this.node.deposit(id, 'employer', pay.shares.asset, [{ payout: at.shares, cap: pay.shares.units, to, tax }], { min: pay.shares.units, salt: pay.shares.salt }));
       if (!this.node.hasLine(id, PAYOUT.arbiter, 'employer')) await must('the arbiter guarantee is not deposited', this.node.deposit(id, 'employer', p.currency, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]));
       this.opts.log?.(`contract ${qt.contract}: the pay for period ${qt.period} is locked`);
     } finally { this.locking.delete(id); }

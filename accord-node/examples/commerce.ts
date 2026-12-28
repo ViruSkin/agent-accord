@@ -3,7 +3,7 @@
 // the buyer and the courier, the address — the courier. Payment is a shielded escrow of the Accord network (ADR 0009 item 21): the plan has no amounts,
 // the amounts are in lines whose openings only their recipients get.
 import { AccordError, withoutSeat, withinCap, seal, unseal, isSealed, type TrustFeed, type Json, type Did, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap, type KeyPair } from 'accord-core';
-import { checkLot, seatOf, type ArbiterRules, type ArbiterSeat, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { checkLot, seatOf, type ArbiterRules, type ArbiterSeat, type PlanPublic, type ShieldedAddress, type TaxTerms } from '../../accord-chain/src/index.ts';
 
 export const PROFILE = 'commerce/v1';
 export interface Money { amount: number; currency: string }
@@ -39,9 +39,9 @@ export const arbiterPayout = (f: Fulfillment) => f === 'pickup' ? PAYOUT_PICKUP.
  * 4 — indemnity to the shop (the insurer's deposit, only by the arbiter's ruling).
  * The deposits are not part of the plan's conditions: they are checked by those who need them (the shop does not hand over goods without cover).
  */
-export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy; pickup?: boolean }): PlanPublic {
+export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy; pickup?: boolean; /** the hash of the terms of tax from the shop's quote (ADR 0135) */ tax?: string }): PlanPublic {
   const pol = p.policy ?? DEFAULT_POLICY;
-  if (p.pickup) return pickupPlan(p.arbiter, pol);
+  if (p.pickup) return pickupPlan(p.arbiter, pol, p.tax);
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
   // payout on timeout — only if "delivered" has a meeting proof: the buyer's signature received hand to hand (ADR 0012);
   // without it the courier gets nothing until the buyer confirms or the arbiter decides
@@ -55,7 +55,7 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
     ...base,
   ];
   const payouts: PlanPublic['payouts'] = [
-    { to: 'seller', amount_from: from('seller', [{ fact: 'picked', by: 'seller', field: 'amount' }]), release },
+    { to: 'seller', ...(p.tax ? { tax: p.tax } : {}), amount_from: from('seller', [{ fact: 'picked', by: 'seller', field: 'amount' }]), release },
     { to: 'carrier', amount_from: from('carrier'), release },
   ];
   if (p.arbiter) payouts.push({ to: 'arbiter', release: ruling, cancel: noDispute, from_deposits: true });
@@ -80,7 +80,7 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
  * on timeout without a dispute the payout happens only with it. A full refund — if the shop did not prepare the order (`ready`)
  * in time or the buyer did not collect it within the pickup term. "Handed out" without the buyer's proof does not prevent the refund.
  */
-function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
+function pickupPlan(arbiter: boolean, pol: PlanPolicy, tax?: string): PlanPublic {
   const handed: Cond = { cosigned: { fact: 'collected', by: 'seller', with: 'buyer', near: true } };
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller'] } };
   const quietly: Cond = { all: [handed, { after: { fact: 'collected', by: 'seller', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
@@ -88,7 +88,7 @@ function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
   const received: Cond = { fact: 'received', by: 'buyer' };
   const release: Cond = { any: [received, quietly, settled, ...(arbiter ? [ruling] : [])] };
   const noDispute: Cond = { any: [received, quietly, settled] };
-  const payouts: PlanPublic['payouts'] = [{ to: 'seller', amount_from: [...(arbiter ? [{ fact: 'ruling', by: 'arbiter', field: 'seller' }] : []), { fact: 'settlement', by: 'buyer', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release }];
+  const payouts: PlanPublic['payouts'] = [{ to: 'seller', ...(tax ? { tax } : {}), amount_from: [...(arbiter ? [{ fact: 'ruling', by: 'arbiter', field: 'seller' }] : []), { fact: 'settlement', by: 'buyer', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release }];
   if (arbiter) payouts.push({ to: 'arbiter', release: ruling, cancel: noDispute, from_deposits: true });
   const notTaken: Cond[] = [{ not: handed }, { not: received }];
   return {
@@ -119,11 +119,13 @@ export interface ChainPayment {
 /** What a party states in the quote for payment through the network: the deal key and a shielded address. */
 export interface ChainQuoteTerms { deal_key: Did; pay_to: ShieldedAddress }
 
+/** The seller's payout is taxable if the shop's quote says so (ADR 0135): what for — only the buyer and the shop know, the others see the hash. */
+const taxOfQuote = (offer: Offer): { tax?: string } => { const tax = (offer.quotes.find(q => q.id === (offer.terms as Body).seller_quote)?.terms as Body | undefined)?.tax; return typeof tax === 'string' ? { tax } : {}; };
 /** Check the payment in an offer — the same for all sides: a trusted network, the plan follows the profile, our key and address are ours. */
 export function checkPayment(offer: Offer, me: { role: string; quote: Quote | null; chains: Did[]; policy: PlanPolicy; arbiter: boolean; insurance: boolean; ownKey?: Did; ownPayTo?: ShieldedAddress }): ChainPayment {
   const p = (offer.terms as Body).payment as unknown as ChainPayment;
   if (!p || p.mode !== 'chain-escrow' || !me.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network (shielded escrow)');
-  if (!samePlan(withoutSeat(p.plan), commercePlan({ arbiter: me.arbiter, insurance: me.insurance, policy: me.policy, pickup: fulfillmentOf(offer) === 'pickup' }))) throw new AccordError('forbidden', 'the payment plan does not follow profile commerce/v1');
+  if (!samePlan(withoutSeat(p.plan), commercePlan({ arbiter: me.arbiter, insurance: me.insurance, policy: me.policy, pickup: fulfillmentOf(offer) === 'pickup', ...taxOfQuote(offer) }))) throw new AccordError('forbidden', 'the payment plan does not follow profile commerce/v1');
   const roles = [...Object.keys(offer.roles), ...(me.arbiter ? ['arbiter'] : [])].sort();
   if (!same(Object.keys(p.keys ?? {}).sort(), roles)) throw new AccordError('forbidden', 'deal keys: one per role');
   const qt = me.quote?.terms as unknown as ChainQuoteTerms | undefined;
@@ -143,7 +145,7 @@ export async function openPart<T>(x: unknown, keys: KeyPair): Promise<T | null> 
 export const sealFor = (value: Json, to: Did[]) => seal(value, [...new Set(to)]) as unknown as Promise<Json>;
 
 /** The shop's contents and prices (in the quote and in the agreement). */
-export interface GoodsPart { items: Body[]; goods_total: Money; goods_max_total: Money }
+export interface GoodsPart { items: Body[]; goods_total: Money; goods_max_total: Money; /** what the price is for (ADR 0135): the prices by kinds of tax */ tax?: TaxTerms }
 
 // ---------- arbiter ----------
 

@@ -12,7 +12,7 @@ import {
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
 import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
 import { taxKeyCm, taxSealCm } from './taxseal.ts';
-import { appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
+import { TAX_KINDS, TAX_KIND_RE, appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs, PURSE_MERGE, PURSE_MOVE, purseOwner } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { purseAct, purseErrors, purseVoteBytes, MAX_PURSE_VOTES, MAX_OPEN_MOTIONS, type PurseMotion, type PurseMove, type PurseTerms, type PurseRule, type PurseState } from './purse.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
@@ -32,7 +32,7 @@ export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: str
  * of the passports that have already voted (a tag does not reveal the person). closed — the deadline has passed, the result is final.
  */
 export interface Ballot { organizer: Did; title: string; options: string[]; opened_at: number; close_at: number; tally: number[]; nfs: Record<string, true>; closed: boolean }
-/** A rate of tax in a deal (ADR 0099): currency, basis points, treasury (shielded address), who set it and when. */
+/** Rates of tax in a deal (ADR 0099, 0135): currency, the kinds and their basis points, treasury (shielded address), who set them and when. */
 export interface TaxRate extends TaxRow { treasury: Did; /** What taxes are sealed for (ADR 0134). */ key: string; by: Did; at: number }
 /** A jurisdiction (spec 11 §Jurisdictions): its auditors, the threshold and the currencies whose issuers are under it. */
 export interface Jurisdiction { code: string; members: AuditMember[]; k: number; currencies: string[] }
@@ -99,8 +99,9 @@ export interface Escrow {
 export interface PlanPublic {
   payer: string;
   payouts: { to: string; release: Cond; cancel?: Cond; amount_from?: AmountSource | AmountSource[];
-    /** The payout is subject to tax in the deal (ADR 0099): the recipient claims it with the claimtax circuit — the tax goes to the treasury. */
-    tax?: boolean;
+    /** The payout is subject to tax in the deal (ADR 0099): the recipient claims it with the claimtax circuit — the tax goes to the treasury.
+     * The hash of what it is for (ADR 0135, taxTermsCm): the sides know the kinds, the network does not. */
+    tax?: string;
     /** The payout is backed by this role's deposit (insurance premium — the shop, indemnity — the insurer). */
     from_deposit?: string;
     /** The payout is backed by any party's deposit (the arbiter's fee — whoever opened the dispute). */
@@ -708,17 +709,19 @@ export class Machine {
       }
       // ----- tax in deal (ADR 0099) -----
       case 'tax.rate': {
-        const b = tx.body as { currency?: unknown; bp?: unknown; treasury?: { did?: unknown; owner?: unknown; key?: unknown } };
+        const b = tx.body as { currency?: unknown; rates?: unknown; treasury?: { did?: unknown; owner?: unknown; key?: unknown } };
         const jur = this.s.audit?.jurisdictions.find(j => j.currencies.includes(b.currency as string));
         if (typeof b.currency !== 'string' || !jur) fail('bad_request', 'currency: a currency of a jurisdiction with auditors');
         if (!jur!.members.some(m => m.tax && m.did === tx.from)) fail('forbidden', `the rate is set by the tax authority of the jurisdiction ${jur!.code}`);
-        if (!Number.isInteger(b.bp) || (b.bp as number) < 0 || (b.bp as number) > 10_000) fail('bad_request', 'bp: 0…10000 (basis points)');
+        const list = b.rates as { kind?: unknown; bp?: unknown }[];
+        if (!Array.isArray(list) || !list.length || list.length > TAX_KINDS || !list.every(r => r && typeof r.kind === 'string' && TAX_KIND_RE.test(r.kind) && Number.isInteger(r.bp) && (r.bp as number) >= 0 && (r.bp as number) <= 10_000)
+          || new Set(list.map(r => r.kind)).size !== list.length) fail('bad_request', `rates: 1–${TAX_KINDS} different { kind, bp }, bp: 0…10000 (basis points); the first one is the ordinary`);
         if (!b.treasury || !isDid(b.treasury.did) || !isFieldHex(b.treasury.owner)) fail('bad_request', 'treasury: { did, owner, key } — the treasury\'s shielded address and its key for taxes');
         let key_cm = '';
         try { key_cm = taxKeyCm(b.treasury!.key as string); } catch { fail('bad_request', 'treasury.key: an ML-KEM-1024 key and a point of the curve'); }
         const rates = (this.s.tax ??= { rates: [] }).rates;
         const i = rates.findIndex(r => r.currency === b.currency);
-        const r: TaxRate = { currency: b.currency as string, bp: b.bp as number, owner: b.treasury!.owner as string, key_cm, key: b.treasury!.key as string, treasury: b.treasury!.did as Did, by: tx.from, at: this.time };
+        const r: TaxRate = { currency: b.currency as string, rates: list.map(r => ({ kind: r.kind as string, bp: r.bp as number })), owner: b.treasury!.owner as string, key_cm, key: b.treasury!.key as string, treasury: b.treasury!.did as Did, by: tx.from, at: this.time };
         if (i >= 0) rates[i] = r; else if (rates.length >= TAX_ROWS) fail('conflict', `rates in the network: at most ${TAX_ROWS}`); else rates.push(r);
         return;
       }
@@ -986,7 +989,7 @@ export class Machine {
     fn();
     if (!a) return;
     const p = b?.inputs ?? {};
-    const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest, ...(p.cm_tax !== undefined ? [p.cm_tax] : [])]
+    const cms = tx.type === 'shield.escrow.claim' ? [p.cm_pay, p.cm_rest, ...(p.cm_tax !== undefined ? [p.cm_tax, ...(p.mode === 0 ? [p.tax_terms] : [])] : [])]
       : tx.type === 'shield.escrow.move' || tx.type === 'shield.escrow.spend' || tx.type === 'shield.move.out' ? [p.rem_cm, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)]
       // for a lock — the change and only the real lines (the proof's empty slots are not part of the copy)
       : tx.type.startsWith('shield.escrow.') ? [p.cm_change, ...((p.line_cm as unknown[]) ?? []).filter((_, k) => (p.line_index as number[] | undefined)?.[k] !== NO_LINE)] : ((p.cm as unknown[]) ?? []);
@@ -1149,7 +1152,7 @@ export class Machine {
     if (pe.length) fail('bad_request', `plan: ${pe.join('; ')}`);
     for (const po of plan.payouts) if (po.move !== undefined && (typeof po.move?.fact !== 'string' || typeof po.move.by !== 'string' || !keys[po.move.by])) fail('bad_request', 'move: { fact, by } — a fact by a role of this deal');
     for (const po of plan.payouts) if (po.move?.hidden !== undefined && (!Number.isSafeInteger(po.move.hidden?.within) || po.move.hidden.within <= 0)) fail('bad_request', 'move.hidden: { within: ms > 0 }');
-    for (const po of plan.payouts) if (po.tax !== undefined && po.tax !== true) fail('bad_request', 'tax: true');
+    for (const po of plan.payouts) if (po.tax !== undefined && !isFieldHex(po.tax)) fail('bad_request', 'tax: the hash of the terms of tax');
     for (const po of plan.payouts) if (po.move?.delegate !== undefined && (po.move.delegate !== true || po.move.hidden)) fail('bad_request', 'move.delegate: true — not together with a hidden move');
     // a pooled deal (all payouts are from anyone's deposits) is opened by a move: the right comes from the source deal's fact (ADR 0094)
     const pooled = plan.payouts.every(p => p.pool);
@@ -1425,14 +1428,15 @@ export class Machine {
     const line = e!.lines[b.line as number];
     if (!line) fail('bad_request', 'no such line');
     // a taxable payout: the rate table is the network's current one, the third note is the tax to the treasury (ADR 0099)
-    const taxed = !!e!.plan.payouts[line!.payout]?.tax, t = p as ClaimInputs & { tax_cm?: unknown; cm_tax?: unknown; tax_ct?: unknown; tax_seen?: unknown };
+    const taxed = !!e!.plan.payouts[line!.payout]?.tax, t = p as ClaimInputs & { tax_cm?: unknown; tax_terms?: unknown; cm_tax?: unknown; tax_ct?: unknown; tax_seen?: unknown };
     if (taxed) {
       if (t.tax_cm !== hex(taxCommitment(this.s.tax?.rates ?? []))) fail('bad_request', 'the payout is taxable: the network\'s current rate table is needed (/tax)');
+      if (t.tax_terms !== e!.plan.payouts[line!.payout]!.tax) fail('bad_request', 'tax_terms: not those of the plan');
       if (!isFieldHex(t.cm_tax) || !isFieldHex(t.tax_seen)) fail('bad_request', 'cm_tax, tax_seen');
       let ct = '';
       try { ct = taxSealCm(b.sealed as string); } catch { fail('bad_request', 'sealed: the tax note sealed for the treasury'); }
       if (t.tax_ct !== ct) fail('bad_request', 'tax_ct: not the hash of sealed');
-    } else if (t.tax_cm !== undefined || t.cm_tax !== undefined || t.tax_ct !== undefined || t.tax_seen !== undefined || b.sealed !== undefined) fail('bad_request', 'the payout is not taxable');
+    } else if (t.tax_cm !== undefined || t.tax_terms !== undefined || t.cm_tax !== undefined || t.tax_ct !== undefined || t.tax_seen !== undefined || b.sealed !== undefined) fail('bad_request', 'the payout is not taxable');
     if (!Array.isArray(b.notes) || b.notes.length !== 2 || !b.notes.every(isNoteCipher)) fail('bad_request', 'notes[2]');
     if (unhex(p.escrow) !== escrowField(e!.id) || p.line_cm !== line!.cm || p.index !== line!.payout) fail('bad_request', 'the proof is for another line');
     if (line!.state === 'released') { if (p.mode !== 0 || p.src_cm !== line!.src_cm) fail('bad_request', 'the payout is not according to the conditions'); }

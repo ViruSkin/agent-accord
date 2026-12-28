@@ -21,9 +21,9 @@ export const PAYOUT = { seller: 0, carrier: 1, arbiter: 2, premium: 3, indemnity
 export const PAYOUT_PICKUP = { seller: 0, arbiter: 1 } as const;
 export const arbiterPayout = (f: Fulfillment) => f === 'pickup' ? PAYOUT_PICKUP.arbiter : PAYOUT.arbiter;
 
-export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy; pickup?: boolean }): PlanPublic {
+export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?: PlanPolicy; pickup?: boolean; /** the hash of the terms of tax from the shop's quote (ADR 0135) */ tax?: string }): PlanPublic {
   const pol = p.policy ?? DEFAULT_POLICY;
-  if (p.pickup) return pickupPlan(p.arbiter, pol);
+  if (p.pickup) return pickupPlan(p.arbiter, pol, p.tax);
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
   // payout by deadline only if "delivered" has a meeting proof: the buyer's signature received in person (ADR 0012);
   // without it the courier gets nothing until the buyer confirms or the arbiter rules
@@ -37,7 +37,7 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
     ...base,
   ];
   const payouts: PlanPublic['payouts'] = [
-    { to: 'seller', amount_from: from('seller', [{ fact: 'picked', by: 'seller', field: 'amount' }]), release },
+    { to: 'seller', ...(p.tax ? { tax: p.tax } : {}), amount_from: from('seller', [{ fact: 'picked', by: 'seller', field: 'amount' }]), release },
     { to: 'carrier', amount_from: from('carrier'), release },
   ];
   if (p.arbiter) payouts.push({ to: 'arbiter', release: ruling, cancel: noDispute, from_deposits: true });
@@ -62,7 +62,7 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
  * the payout by deadline without a dispute happens only with it. A full refund if the shop did not have the order ready (`ready`)
  * in time or the buyer did not collect it by the pickup deadline. "Collected" without the buyer's code does not prevent the refund.
  */
-function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
+function pickupPlan(arbiter: boolean, pol: PlanPolicy, tax?: string): PlanPublic {
   const handed: Cond = { cosigned: { fact: 'collected', by: 'seller', with: 'buyer', near: true } };
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller'] } };
   const quietly: Cond = { all: [handed, { after: { fact: 'collected', by: 'seller', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
@@ -70,7 +70,7 @@ function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
   const received: Cond = { fact: 'received', by: 'buyer' };
   const release: Cond = { any: [received, quietly, settled, ...(arbiter ? [ruling] : [])] };
   const noDispute: Cond = { any: [received, quietly, settled] };
-  const payouts: PlanPublic['payouts'] = [{ to: 'seller', amount_from: [...(arbiter ? [{ fact: 'ruling', by: 'arbiter', field: 'seller' }] : []), { fact: 'settlement', by: 'buyer', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release }];
+  const payouts: PlanPublic['payouts'] = [{ to: 'seller', ...(tax ? { tax } : {}), amount_from: [...(arbiter ? [{ fact: 'ruling', by: 'arbiter', field: 'seller' }] : []), { fact: 'settlement', by: 'buyer', field: 'seller' }, { fact: 'picked', by: 'seller', field: 'amount' }], release }];
   if (arbiter) payouts.push({ to: 'arbiter', release: ruling, cancel: noDispute, from_deposits: true });
   const notTaken: Cond[] = [{ not: handed }, { not: received }];
   return {

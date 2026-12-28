@@ -37,6 +37,8 @@ payouts:
   shares  → employee  tax   from_deposit: employer   amount_from: ruling.shares   release: any [due ∧ deposited(commit), ruling]   cancel: due ∧ not deposited   (if any)
 refund_all: waive by employee;   dispute_event: disputed;   forfeit_from: ruling.forfeit
 ```
+
+`tax` — the terms of tax of the kind `wages`, one part; the salt is the field of SHA-256(JCS({ t, k, p })): the terms of the contract, the number of the period, the pay (ADR 0135).
 The employer deposits the guarantee of the arbiter's fee together with the pay. Either side may dispute before the payday.
 
 ## Leave and the end of the work

@@ -6,7 +6,7 @@ import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, crea
 import { MemberTree } from './members.ts';
 import type { PoolOutput } from './state.ts';
 import { openTax, sealTax, taxPair, type TaxPair } from './taxseal.ts';
-import { FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
+import { TAX_PARTS, kindField, taxTerms, taxTermsCm, taxTermsFit, type TaxTerms, FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
@@ -25,7 +25,10 @@ export interface ShieldedAddress { did: Did; owner: string; view?: string }
 
 /** The opening of a shielded escrow line: its payer passes it to the recipient (sealed in the agreement). */
 /** index — the plan's payout number; payer — who put the line in (the remainder and refund go to them); cm — the line's hash on the network. */
-export interface LineOpening { escrow: string; index: number; cap: number; currency: string; blind: string; recipient: ShieldedAddress; payer: ShieldedAddress; cm: string }
+export interface LineOpening { escrow: string; index: number; cap: number; currency: string; blind: string; recipient: ShieldedAddress; payer: ShieldedAddress; cm: string;
+  /** What the payout is for, if it is taxable (ADR 0135): the plan has only the hash. */ tax?: TaxTerms }
+/** A line to put in. */
+export interface LineTo { cap: number; to: ShieldedAddress; tax?: TaxTerms }
 
 /** A hidden amount for a fact (amount_from): cm goes into the fact, the opening goes to the deal's parties. */
 /** The opening of a hidden amount: the value and the random number for its hash. */
@@ -529,14 +532,14 @@ export class Wallet {
   // ---------- shielded escrow ----------
   /** Lock lines: the common part of the payer's lock and a party's deposit. */
   private async lockLines(signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
-    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall }): Promise<TxResult & { openings: LineOpening[] }> {
+    o: { escrow: string; currency: string; lines: (LineTo & { payout: number })[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
     if (this.purse && !o.purse) throw new Error('a joint purse pays by a rule and votes');
     const total = o.lines.reduce((s, l) => s + l.cap, 0), asset = assetField(o.currency), esc = escrowField(o.escrow);
     const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
     const blinds = lines.map((l, k) => this.purse ? rand() : lineBlind(this.nk, esc, l.payout, k));
     const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
-    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: this.short, cm: hex(lineCm[i]!) }));
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: this.short, cm: hex(lineCm[i]!), ...(l.tax ? { tax: l.tax } : {}) }));
     const votes = o.purse ? await o.purse.ask(purseAct.lock({ escrow: o.escrow, ...extra, line_cm: lineCm.map(hex), line_index: lines.map(l => l.payout) }), { lines: openings }) : [];
     return this.again(async () => {
       const picked = await this.pick(total, o.currency);
@@ -544,8 +547,8 @@ export class Wallet {
     });
   }
   private async lockWith(picked: OwnNote[], signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
-    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall },
-    { lines, blinds, lineCm, openings, votes }: { lines: { payout: number; cap: number; to: ShieldedAddress }[]; blinds: bigint[]; lineCm: bigint[]; openings: LineOpening[]; votes: PurseVote[] }): Promise<TxResult & { openings: LineOpening[] }> {
+    o: { escrow: string; currency: string; lines: (LineTo & { payout: number })[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall },
+    { lines, blinds, lineCm, openings, votes }: { lines: (LineTo & { payout: number })[]; blinds: bigint[]; lineCm: bigint[]; openings: LineOpening[]; votes: PurseVote[] }): Promise<TxResult & { openings: LineOpening[] }> {
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
     const ins = [...picked];
     const asset = assetField(o.currency), esc = escrowField(o.escrow);
@@ -586,15 +589,16 @@ export class Wallet {
    * (client is connected with it). The lines are for the payouts the payer backs (lines[i] is the i-th payout
    * among them, in plan order). Returns the lines' openings — the recipients get them.
    */
-  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall }): Promise<TxResult & { openings: LineOpening[] }> {
+  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: LineTo[]; cond?: { min: number; salt: string }; seal?: boolean; purse?: PurseCall }): Promise<TxResult & { openings: LineOpening[] }> {
     const mine = o.plan.payouts.map((po, i) => ({ po, i })).filter(x => !x.po.from_deposit && !x.po.from_deposits).map(x => x.i);
     if (mine.length !== o.lines.length) throw new Error('there must be as many lines as the payer has payouts');
+    o.lines.forEach((l, k) => { const want = o.plan.payouts[mine[k]!]!.tax; if (want !== undefined && !taxTermsFit(l.tax, want)) throw new Error(`line ${k}: the payout is taxable, the terms of tax are not those of the plan`); });
     return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })), ...(o.cond ? { cond: o.cond } : {}), ...(o.seal === false ? { seal: false } : {}), ...(o.purse ? { purse: o.purse } : {}) });
   }
 
   /** Make a role's deposit: lines for the payouts it backs (arbiter's fee, insurance premium, cover). */
   /** cond — the hidden deposit condition from the plan (the amount is at least, currency, salt): the proof shows that the deposit meets it. */
-  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; purse?: PurseCall }) {
+  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: (LineTo & { payout: number })[]; cond?: { min: number; salt: string }; purse?: PurseCall }) {
     return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0), ...(o.cond ? { cond: o.cond } : {}), ...(o.purse ? { purse: o.purse } : {}) });
   }
 
@@ -603,7 +607,7 @@ export class Wallet {
    * a plan and keys, or make a role's deposit), the remainder is a line in the source deal. signer — the role key in the destination deal.
    */
   async moveLine(signer: KeyPair, o: { from: { escrow: string; line: number; opening: LineOpening }; to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
-    lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
+    lines: (LineTo & { payout: number })[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
     if (!this.client) throw new Error('the wallet is not connected');
     if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
     const op = o.from.opening;
@@ -624,8 +628,8 @@ export class Wallet {
       src_escrow: pub.src_escrow, src_index: String(pub.src_index), src_line_cm: pub.src_line_cm, rem_cm: pub.rem_cm, escrow: pub.escrow, line_cm: pub.line_cm,
       line_index: pub.line_index.map(String), total_min: String(pub.total_min), cond: pub.cond,
     };
-    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: this.short, cm: hex(lineCm[i]!) }));
-    const remOp: LineOpening = { escrow: op.escrow, index: op.index, cap: rem, currency: op.currency, blind: hex(remBlind), recipient: op.recipient, payer: this.short, cm: hex(remCm) };
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: this.short, cm: hex(lineCm[i]!), ...(l.tax ? { tax: l.tax } : {}) }));
+    const remOp: LineOpening = { escrow: op.escrow, index: op.index, cap: rem, currency: op.currency, blind: hex(remBlind), recipient: op.recipient, payer: this.short, cm: hex(remCm), ...(op.tax ? { tax: op.tax } : {}) };
     const audit = await this.auditOf({ v: 0, kind: 'move', by: this.keys.did, owner: hex(this.owner), currency: op.currency, escrow: o.to.escrow, from: { escrow: op.escrow, cm: op.cm },
       rem: { to: op.recipient.did, owner: op.recipient.owner, cap: rem, index: op.index, blind: hex(remBlind) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
     const body = await this.proven('move', 'shield.escrow.move', signer, witness, b => movePublic(pub, b), { from: { escrow: op.escrow, line: o.from.line }, escrow: o.to.escrow, ...(o.to.plan ? { plan: o.to.plan, keys: o.to.keys } : { role: o.to.role }), inputs: pub,
@@ -640,7 +644,7 @@ export class Wallet {
    * the payer's: the destination lines and the remainder are theirs (a refund comes to them); the openings go to the recipients and to them.
    */
   async spendLine(signer: KeyPair, o: { from: { escrow: string; line: number; opening: LineOpening }; to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
-    lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
+    lines: (LineTo & { payout: number })[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
     if (!this.client) throw new Error('the wallet is not connected');
     if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
     const op = o.from.opening;
@@ -661,8 +665,8 @@ export class Wallet {
       src_escrow: pub.src_escrow, src_index: String(pub.src_index), src_line_cm: pub.src_line_cm, rem_cm: pub.rem_cm, escrow: pub.escrow, line_cm: pub.line_cm,
       line_index: pub.line_index.map(String), total_min: String(pub.total_min), cond: pub.cond,
     };
-    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: op.payer, cm: hex(lineCm[i]!) }));
-    const remOp: LineOpening = { escrow: op.escrow, index: op.index, cap: rem, currency: op.currency, blind: hex(remBlind), recipient: op.recipient, payer: op.payer, cm: hex(remCm) };
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: op.payer, cm: hex(lineCm[i]!), ...(l.tax ? { tax: l.tax } : {}) }));
+    const remOp: LineOpening = { escrow: op.escrow, index: op.index, cap: rem, currency: op.currency, blind: hex(remBlind), recipient: op.recipient, payer: op.payer, cm: hex(remCm), ...(op.tax ? { tax: op.tax } : {}) };
     const audit = await this.auditOf({ v: 0, kind: 'spend', by: this.keys.did, owner: op.payer.owner, currency: op.currency, escrow: o.to.escrow, from: { escrow: op.escrow, cm: op.cm },
       rem: { to: op.recipient.did, owner: op.recipient.owner, cap: rem, index: op.index, blind: hex(remBlind) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
     const body = await this.proven('spend', 'shield.escrow.spend', signer, witness, b => movePublic(pub, b), { from: { escrow: op.escrow, line: o.from.line }, escrow: o.to.escrow, ...(o.to.plan ? { plan: o.to.plan, keys: o.to.keys } : { role: o.to.role }), inputs: pub,
@@ -678,7 +682,7 @@ export class Wallet {
    * deal. back — after the deadline: everything as a note to oneself (the destination need not be known: to = null, the hash is from the leaf). The remainder is a note to oneself.
    */
   async moveHidden(signer: KeyPair, o: { opening: LineOpening; leaf: { index: number; until: number; commit: string }; to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string } | null;
-    lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; back?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
+    lines: (LineTo & { payout: number })[]; cond?: { min: number; salt: string }; back?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
     if (!this.client) throw new Error('the wallet is not connected');
     const op = o.opening;
     if (op.payer.owner !== hex(this.owner)) throw new Error('a line can be moved only by whoever put it in');
@@ -707,7 +711,7 @@ export class Wallet {
       root: pub.root, nf: pub.nf, escrow: pub.escrow, terms: pub.terms, until: String(pub.until), back: String(pub.back), line_cm: pub.line_cm, line_index: pub.line_index.map(String),
       total_min: String(pub.total_min), cond: pub.cond, rem_cm: pub.rem_cm,
     };
-    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: this.short, cm: hex(lineCm[i]!) }));
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: { did: l.to.did, owner: l.to.owner }, payer: this.short, cm: hex(lineCm[i]!), ...(l.tax ? { tax: l.tax } : {}) }));
     const audit = await this.auditOf({ v: 0, kind: 'moveout', by: this.keys.did, owner: hex(this.owner), currency: op.currency, escrow: o.back ? null : to.escrow, from: { escrow: op.escrow, cm: op.cm },
       change: { value: rem, rho: hex(remRho) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
     const body = await this.proven('moveout', 'shield.move.out', signer, witness, b => moveOutPublic(pub, b), { ...(o.back ? {} : { escrow: to.escrow }), ...(o.back ? {} : to.plan ? { plan: to.plan, keys: to.keys } : to.role !== undefined ? { role: to.role } : {}), inputs: pub,
@@ -727,7 +731,7 @@ export class Wallet {
    * Whoever has the line's opening can claim it; who gets the money is fixed in the line.
    */
   /** tax — the payout is subject to tax in the deal (ADR 0099): the network's current rate table (/tax); the tax goes to the treasury. */
-  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; /** the payout of a role filled by lot */ drawn?: boolean; src?: { value: number; blind: string }; tax?: TaxRate[] }): Promise<TxResult> {
+  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; /** the payout of a role filled by lot */ drawn?: boolean; src?: { value: number; blind: string }; tax?: TaxRate[]; /** payouts[i].tax of the plan */ tax_terms?: string }): Promise<TxResult> {
     if (!this.client) throw new Error('the wallet is not connected');
     const client = this.client;
     const op = o.opening, asset = assetField(op.currency);
@@ -736,7 +740,10 @@ export class Wallet {
     if (o.mode === 1) pay = 0;
     const rest = op.cap - pay, rhoPay = o.drawn ? rand() : lineRho(op.blind, op.cm, 1), rhoRest = lineRho(op.blind, op.cm, 2);
     const rate = o.tax?.find(r => r.currency === op.currency);
-    const tax = o.tax && rate ? taxOf(pay, rate.bp) : 0;
+    // a refund is not taxed, and whoever takes it may not know the terms
+    const terms = op.tax ?? (o.mode === 1 ? taxTerms('none') : null);
+    if (o.tax && !terms) throw new Error('the payout is taxable: the opening of the line has no terms of tax');
+    const tax = o.tax && rate ? taxOf(pay, rate.rates, terms!.parts).reduce((s, p) => s + p.tax, 0) : 0;
     const net = pay - tax;
     const srcCm = o.mode === 0 && o.src ? hex(amountCommitment(BigInt(o.src.value), unhex(o.src.blind))) : hex(0n);
     const pub: ClaimInputs = { escrow: hex(escrowField(op.escrow)), index: op.index, line_cm: op.cm, mode: o.mode, src_cm: srcCm,
@@ -751,10 +758,10 @@ export class Wallet {
     let circuit: CircuitName = 'claim', witness: Record<string, unknown> = priv, publicOf = (b: string) => claimPublic(pub, b), inputs: ClaimInputs | ClaimTaxInputs = pub;
     // the tax note is sealed for the treasury inside the proof (ADR 0134); a currency without a rate — for the first treasury, with a zero
     const sealed = o.tax ? sealTax((rate ?? o.tax[0])?.key ?? taxPair(crypto.getRandomValues(new Uint8Array(32))).pub, op.cm) : null;
-    if (o.tax && sealed) {
-      const t = taxTable(o.tax);
-      const tp: ClaimTaxInputs = { ...pub, tax_cm: hex(taxCommitment(o.tax)), cm_tax: hex(noteCommitment(BigInt(tax), asset, treasury ? unhex(treasury.owner) : 0n, sealed.rho)), tax_ct: sealed.cm, tax_seen: hex((BigInt(tax) + sealed.mask) % FR) };
-      circuit = 'claimtax'; witness = { ...priv, tax_assets: t.assets.map(hex), tax_bps: t.bps.map(String), tax_owners: t.owners.map(hex), tax_keys: t.keys.map(hex), ...sealed.witness, tax_cm: tp.tax_cm, cm_tax: tp.cm_tax, tax_ct: tp.tax_ct, tax_seen: tp.tax_seen }; publicOf = b => claimTaxPublic(tp, b);
+    if (o.tax && sealed && terms) {
+      const t = taxTable(o.tax), pad = <T>(xs: T[], z: T) => [...xs, ...Array(TAX_PARTS - xs.length).fill(z)] as T[];
+      const tp: ClaimTaxInputs = { ...pub, tax_cm: hex(taxCommitment(o.tax)), tax_terms: o.tax_terms ?? taxTermsCm(terms), cm_tax: hex(noteCommitment(BigInt(tax), asset, treasury ? unhex(treasury.owner) : 0n, sealed.rho)), tax_ct: sealed.cm, tax_seen: hex((BigInt(tax) + sealed.mask) % FR) };
+      circuit = 'claimtax'; witness = { ...priv, tax_assets: t.assets.map(hex), tax_kinds: t.kinds.map(k => k.map(hex)), tax_bps: t.bps.map(b => b.map(String)), part_kinds: pad(terms.parts.map(p => hex(kindField(p.kind))), hex(0n)), part_shares: pad(terms.parts.map(p => String(p.share)), '0'), part_salt: terms.salt, tax_owners: t.owners.map(hex), tax_keys: t.keys.map(hex), ...sealed.witness, tax_cm: tp.tax_cm, tax_terms: tp.tax_terms, cm_tax: tp.cm_tax, tax_ct: tp.tax_ct, tax_seen: tp.tax_seen }; publicOf = b => claimTaxPublic(tp, b);
       inputs = tp;
     }
     // the payout of a seat: the note is for the drawn one alone — everyone in the deal can read what is encrypted for the seat, and without rho nobody can spend it
@@ -763,7 +770,7 @@ export class Wallet {
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, this.noteTo(op.payer))];
     const audit = await this.auditOf({ v: 0, kind: 'claim', by: this.keys.did, currency: op.currency, escrow: op.escrow,
       pay: { to: payee, owner: op.recipient.owner, value: net, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) },
-      ...(sealed ? { tax: { to: treasury?.did ?? this.keys.did, owner: treasury?.owner ?? hex(0n), value: tax, rho: hex(sealed.rho) } } : {}) });
+      ...(sealed ? { tax: { to: treasury?.did ?? this.keys.did, owner: treasury?.owner ?? hex(0n), value: tax, rho: hex(sealed.rho) }, ...(o.mode === 0 ? { tax_terms: terms! } : {}) } : {}) });
     const body = await this.proven(circuit, 'shield.escrow.claim', signer, witness, publicOf, { escrow: op.escrow, line: o.line, inputs, notes, ...(sealed ? { sealed: sealed.seal } : {}), ...audit });
     return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: body as unknown as Json }));
   }

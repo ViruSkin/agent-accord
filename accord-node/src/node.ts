@@ -16,7 +16,7 @@ import { rotateParticipantKeys,
   drawnQuote, type ArbiterCandidate, type ArbiterCase, dealRoles,
 } from 'accord-core';
 
-import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, documentRevokeBody, type DealEvent, type TxResult, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, documentRevokeBody, type DealEvent, type TxResult, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 export interface NodeConfig {
@@ -449,7 +449,7 @@ export class Node {
   openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> { return disputeWithDrawn(this.chain(), this.keys, this.agreementOf(id), reason, data, this.channel); }
 
   /** Make a role's deposit: lines for the payouts it secures (arbiter's fee, premium, cover). */
-  async deposit(agreementId: HashId, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+  async deposit(agreementId: HashId, role: string, currency: string, lines: (LineTo & { payout: number })[], cond?: { min: number; salt: string }): Promise<TxResult> {
     return this.chain().deposit(agreementId, role, currency, lines, cond);
   }
 
