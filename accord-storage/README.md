@@ -8,7 +8,11 @@ A core role (spec 13, ADR 0032): it holds and serves on behalf of a participant 
 - **Journal mirrors.** An author asks with `storage.mirror { url }`; the storage subscribes to their journal (by event)
   and serves it on the author's behalf — `storage.log.get` and the subscription `storage.log.subscribe`. The records are signed by the author
   and cannot be forged; private ones arrive as redacted records, and the storage does not see their content.
-- **Who may use it:** owners under a storage contract (`owners` in the settings) with a quota.
+- **Who may use it:** owners under a storage contract (`owners` in the settings; `any` — whoever asks) with a quota for files, the
+  mirror and sealed copies together, and a limit for all owners (`--total-mb`). When the journal no longer fits into the quota, the mirror
+  ends and its readers are told (`storage.log.closed`, reason `quota`).
+- **Addresses.** An author's address inside a private network is refused: the storage would connect there itself. `--allow-local`
+  permits it; a storage that listens on 127.0.0.1 permits it by itself.
 - **Removal by court decision** (spec 13, ADR 0061): on a warrant from a court listed in `courts` (`--courts` at `init`) the file answers 451,
   the record in the mirror becomes a redacted one, and the execution is a `storage.removed` record in the storage's journal.
 

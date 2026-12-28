@@ -2,24 +2,34 @@
 // A file is served over plain HTTP with permanent caching — any CDN can serve it: the recipient checks authenticity.
 // A journal mirror keeps a subscription to the author's journal (by event, without polling) and serves the journal for the author when the author
 // is offline or has too many readers. A mirror gets private records as redacted ones — it does not see their content.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, serveParticipant, replyTo, AccordError, subscribeLog, verifyChain, toB64u, isDid,
   blobId, signStorageReceipt, isSealedCopy, isRedacted, MT_STORAGE_SEALED, MT_STORAGE_SEALED_STORED, MAX_SEALED_PER_MESSAGE, MT_STORAGE_MIRROR, MT_STORAGE_MIRRORING, MT_STORAGE_LOG_GET, MT_STORAGE_LOG_RECORDS, MT_STORAGE_LOG_SUBSCRIBE, MT_STORAGE_LOG_PUSH, MT_STORAGE_LOG_CLOSED,
   MT_STORAGE_PUT, MT_STORAGE_UPLOAD, MT_STORAGE_RELEASE, MT_STORAGE_RELEASED, BLOB_PATH, MAX_BLOB_BYTES, chunkRoot, provePossession, MT_STORAGE_POSSESSION_SUBSCRIBE, MT_STORAGE_POSSESSION_PUSH,
-  type Beacon, type PossessionProof, Log, FileLogStorage, verifyWarrant, recordId, handleLogGet, MT_LOG_GET, MT_STORAGE_REMOVE, MT_STORAGE_REMOVED, RT_STORAGE_REMOVED, REMOVED_STATUS,
+  type Beacon, type PossessionProof, Log, FileLogStorage, verifyWarrant, warrantId, type Warrant, recordId, handleLogGet, MT_LOG_GET, MT_STORAGE_REMOVE, MT_STORAGE_REMOVED, RT_STORAGE_REMOVED, REMOVED_STATUS,
   type SignedRecord, type RedactedRecord,
+  entryId, recordHeader, atTime, isTime, readJson, writeJson, writeFileAtomic,
   type KeyPair, type Did, type Json, type HashId, type LogHead, type LogSubscription, type MessageHandler, type StreamHandler, type SealedCopy,
 } from 'accord-core';
+import { isLoopback, outerUrl } from './address.ts';
+import { SeqFile } from './lines.ts';
 
 export interface StorageConfig {
-  /** Who may upload files and set up mirrors: a list of dids (under a storage contract) or anyone. */
+  /** Who may upload files and set up mirrors: a list of dids (under a storage contract; by default nobody) or anyone. */
   owners: Did[] | 'any';
   /** Default storage term, ms (in the receipt). */
   term_ms: number;
-  /** How many bytes one owner may store. */
+  /** How many bytes one owner may store: files, a mirror and sealed copies together. */
   quota_bytes: number;
+  /** How many bytes all owners may store: a did costs nothing, so with owners 'any' the quota of one owner limits nobody. */
+  total_bytes: number;
+  /**
+   * Whether an author's address may be inside a private network. Not set — only if the storage itself listens on this machine
+   * only (a local demonstration, tests).
+   */
+  allow_local?: boolean;
   /** Whose removal warrants to execute (courts of the storage's jurisdiction, spec 13 §Removal by court decision). */
   courts: Did[];
 }
@@ -35,6 +45,11 @@ interface Holding { size: number; root: HashId; until: string; checks?: string[]
 /** File digest → owner → their storage of it. */
 type Holdings = Record<string, Record<string, Holding>>;
 const holdingKey = (owner: Did, blob: string) => `${owner}|${blob}`;
+/** Uploads announced and not carried out yet: of one owner and of all; how long the token lives. */
+const MAX_UPLOADS_PER_OWNER = 100, MAX_UPLOADS = 10_000, UPLOAD_TTL_MS = 60_000;
+/** Bytes of records in one storage.log.push: with a margin below the envelope limit. */
+const PUSH_BYTES = 512 * 1024;
+type Entry = SignedRecord | RedactedRecord;
 /** setTimeout holds no more than ~24.8 days: a distant deadline is re-armed at that very moment, not polled. */
 const MAX_DELAY = 2 ** 31 - 1;
 
@@ -59,8 +74,8 @@ export class Storage {
     const p = Storage.paths(dir);
     mkdirSync(dir, { recursive: true });
     const keys = existsSync(p.keys) ? loadKeyFile(p.keys) : createKeyFile(p.keys);
-    const full: StorageConfig = { owners: 'any', term_ms: 30 * 86_400_000, quota_bytes: 1 << 30, courts: [], ...cfg };
-    writeFileSync(p.config, JSON.stringify(full, null, 2) + '\n');
+    const full: StorageConfig = { owners: [], term_ms: 30 * 86_400_000, quota_bytes: 1 << 30, total_bytes: 16 * (cfg.quota_bytes ?? 1 << 30), courts: [], ...cfg };
+    writeJson(p.config, full);
     mkdirSync(p.blobs, { recursive: true }); mkdirSync(p.mirrors, { recursive: true }); mkdirSync(p.sealed, { recursive: true });
     return new Storage(dir, keys, full);
   }
@@ -71,17 +86,29 @@ export class Storage {
 
   private allowed(did: Did) { return this.cfg.owners === 'any' || this.cfg.owners.includes(did); }
   private until() { return new Date(Date.now() + this.cfg.term_ms).toISOString(); }
-  private usage(): Record<string, number> { const f = Storage.paths(this.dir).usage; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
-  private saveUsage(u: Record<string, number>) { writeFileSync(Storage.paths(this.dir).usage, JSON.stringify(u)); }
+  private onThisMachine = false;
+  private address(url: unknown): Promise<string> { return outerUrl(url, this.cfg.allow_local ?? this.onThisMachine); }
+  private usage(): Record<string, number> { return readJson<Record<string, number>>(Storage.paths(this.dir).usage, {}); }
+  /** Charge bytes to an owner (a negative number — give them back). */
+  private charge(owner: Did, bytes: number) {
+    const u = this.usage(), left = Math.max(0, (u[owner] ?? 0) + bytes);
+    if (left) u[owner] = left; else delete u[owner];
+    writeJson(Storage.paths(this.dir).usage, u);
+  }
+  /** Whether there is room for these bytes: in the owner's quota and in the storage. */
+  private room(owner: Did, bytes: number): boolean {
+    const u = this.usage();
+    return (u[owner] ?? 0) + bytes <= this.cfg.quota_bytes && Object.values(u).reduce((s, x) => s + x, 0) + bytes <= this.cfg.total_bytes;
+  }
 
   // ---------- removal by court decision (spec 13) ----------
-  removed(): Removed { const f = Storage.paths(this.dir).removed; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Removed : { blobs: {}, records: {} }; }
+  removed(): Removed { return readJson<Removed>(Storage.paths(this.dir).removed, { blobs: {}, records: {} }); }
   private gone(blob: string): Response { return Response.json({ error: 'removed by court decision', warrant: this.removed().blobs[blob] }, { status: REMOVED_STATUS }); }
   /** An author's record removed under a warrant is a redacted record in its place: the chain holds together, the content is gone. */
-  private stubIfRemoved(e: unknown, rm: Removed): unknown {
+  private stubIfRemoved(e: Entry, rm: Removed): Entry {
     if (isRedacted(e)) return e;
-    const r = e as SignedRecord, id = recordId(r);
-    return rm.records[id] ? ({ v: 0, redacted: true, author: r.author, seq: r.seq, prev: r.prev, id } satisfies RedactedRecord) : e;
+    const r = e, id = recordId(r);
+    return rm.records[id] ? ({ redacted: true, ...recordHeader(r), sig: r.sig, removed: rm.records[id]! } satisfies RedactedRecord) : e;
   }
   /**
    * Execute a court warrant: the warrant is signed by a trusted court, addressed to this storage, not expired. The files are erased and are no longer
@@ -94,35 +121,44 @@ export class Storage {
     const w = v.warrant, rmScope = w.scope.remove;
     if (!this.cfg.courts.includes(w.issuer)) throw new AccordError('forbidden', 'the warrant was not issued by a court this storage trusts');
     if (w.to !== this.did || !rmScope) throw new AccordError('forbidden', 'the warrant is not for removal at this storage');
+    // the same warrant presented again: it has been executed, the answer is the same record
+    const again = this.executing.get(v.id) ?? (await (await this.logP).list()).find(r => r.type === RT_STORAGE_REMOVED && warrantId((r.body as unknown as { warrant: Warrant }).warrant) === v.id);
+    if (again) return again;
+    const done = this.execute(w, rmScope, v.id).finally(() => this.executing.delete(v.id));
+    this.executing.set(v.id, done);
+    return done;
+  }
+  private executing = new Map<string, Promise<SignedRecord>>();
+  private async execute(w: Warrant, rmScope: NonNullable<Warrant['scope']['remove']>, id: string): Promise<SignedRecord> {
     const rm = this.removed();
     for (const b of rmScope.blobs ?? []) {
-      rm.blobs[b] = v.id;
+      rm.blobs[b] = id;
       // the warrant is about the file, not about an owner: the storage of all owners ends and their quota is returned
       for (const owner of Object.keys(this.holdings()[b] ?? {})) this.endHolding(owner as Did, b);
       const f = this.blobFile(b);
       if (existsSync(f)) rmSync(f);
     }
-    for (const id of rmScope.records ?? []) rm.records[id] = v.id;
-    writeFileSync(Storage.paths(this.dir).removed, JSON.stringify(rm, null, 2) + '\n');
+    for (const r of rmScope.records ?? []) rm.records[r] = id;
+    writeJson(Storage.paths(this.dir).removed, rm);
     const author = rmScope.author;
     if (author && rmScope.records?.length) {
-      const f = this.mirrorFile(author);
-      if (existsSync(f)) writeFileSync(f, this.entries(author).map(e => JSON.stringify(this.stubIfRemoved(e, rm))).join('\n') + '\n');
-      const sf = this.sealedFile(author);
-      if (existsSync(sf)) { const keep = this.sealedCopies(author).filter(c => !rm.records[c.id]); writeFileSync(sf, keep.map(c => JSON.stringify(c)).join('\n') + (keep.length ? '\n' : '')); }
+      const m = this.mirror(author), sealed = this.sealed(author), before = m.bytes + sealed.bytes;
+      if (m.bytes) m.rewrite(m.read().map(e => this.stubIfRemoved(e, rm)));
+      if (sealed.bytes) sealed.rewrite(sealed.read().filter(c => !rm.records[c.id]));
+      this.charge(author, m.bytes + sealed.bytes - before);
     }
     return (await this.logP).append({ type: RT_STORAGE_REMOVED, body: { warrant: w, blobs: rmScope.blobs ?? [], records: rmScope.records ?? [], ...(author ? { author } : {}), at: new Date().toISOString() } as unknown as Json });
   }
 
   // ---------- files ----------
   private blobFile(id: string) { return join(Storage.paths(this.dir).blobs, id.replace('sha256:', '')); }
-  /** Awaiting upload: token → the owner and the digest they signed (live for a minute). */
-  private uploads = new Map<string, { owner: Did; blob: string; size: number; until: string; expires: number; checks?: string[] }>();
+  /** Awaiting upload: token → the owner and the digest they signed; a token not used in time is forgotten. */
+  private uploads = new Map<string, { owner: Did; blob: string; size: number; until: string; cancel: () => void; checks?: string[] }>();
 
   // ---------- storage: (owner, file) ----------
   /** Who stores files and until when. */
-  holdings(): Holdings { const f = Storage.paths(this.dir).holdings; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Holdings : {}; }
-  private saveHoldings(h: Holdings) { writeFileSync(Storage.paths(this.dir).holdings, JSON.stringify(h)); }
+  holdings(): Holdings { return readJson<Holdings>(Storage.paths(this.dir).holdings, {}); }
+  private saveHoldings(h: Holdings) { writeJson(Storage.paths(this.dir).holdings, h); }
   /** An owner's storage of a file (or null if there is none). */
   holding(owner: Did, blob: string): Holding | null { return this.holdings()[blob]?.[owner] ?? null; }
   private expiries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -157,10 +193,7 @@ export class Storage {
     const last = !Object.keys(all[blob]!).length;
     if (last) delete all[blob];
     this.saveHoldings(all);
-    const used = this.usage();
-    used[owner] = Math.max(0, (used[owner] ?? 0) - h.size);
-    if (!used[owner]) delete used[owner];
-    this.saveUsage(used);
+    this.charge(owner, -h.size);
     const f = this.blobFile(blob);
     if (last && existsSync(f)) rmSync(f);
     for (const fn of this.endListeners) { try { fn({ owner, blob, file_removed: last }); } catch { /* */ } }
@@ -180,20 +213,20 @@ export class Storage {
     const id = url.pathname.slice(BLOB_PATH.length), token = url.searchParams.get('token') ?? '';
     const u = this.uploads.get(token);
     this.uploads.delete(token);
-    if (!u || u.expires < Date.now() || u.blob !== id) return Response.json({ error: 'no such upload: first storage.put' }, { status: 403 });
+    u?.cancel();
+    if (!u || u.blob !== id) return Response.json({ error: 'no such upload: first storage.put' }, { status: 403 });
     if (this.removed().blobs[id]) return this.gone(id);
+    if (Number(req.headers.get('content-length') ?? 0) > u.size) return Response.json({ error: 'the size does not match the signed one' }, { status: 413 });
     const bytes = new Uint8Array(await req.arrayBuffer());
     if (blobId(bytes) !== id || bytes.length !== u.size) return Response.json({ error: 'the digest or size does not match the signed one' }, { status: 400 });
     const all = this.holdings(), mine = all[id]?.[u.owner];
     // each owner has their own quota: the same file stored by a second owner counts as their bytes too (spec 13 §Files)
     if (!mine) {
-      const used = this.usage();
-      if ((used[u.owner] ?? 0) + bytes.length > this.cfg.quota_bytes) return Response.json({ error: 'the owner\'s quota is exhausted' }, { status: 413 });
-      used[u.owner] = (used[u.owner] ?? 0) + bytes.length;
-      this.saveUsage(used);
+      if (!this.room(u.owner, bytes.length)) return Response.json({ error: 'the owner\'s quota is exhausted' }, { status: 413 });
+      this.charge(u.owner, bytes.length);
     }
     const f = this.blobFile(id);
-    if (!existsSync(f)) writeFileSync(f, bytes);
+    if (!existsSync(f)) writeFileAtomic(f, bytes);
     const root = chunkRoot(bytes);
     // a repeated upload by the same owner extends only their storage; other owners' terms are not touched
     const until = mine && Date.parse(mine.until) > Date.parse(u.until) ? mine.until : u.until;
@@ -215,18 +248,20 @@ export class Storage {
   }
 
   // ---------- journal mirrors ----------
-  private state(): Record<string, MirrorState> { const f = Storage.paths(this.dir).state; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
-  private saveState(s: Record<string, MirrorState>) { writeFileSync(Storage.paths(this.dir).state, JSON.stringify(s, null, 2) + '\n'); }
-  private mirrorFile(author: Did) { return join(Storage.paths(this.dir).mirrors, author.replace(/[^A-Za-z0-9]/g, '_') + '.jsonl'); }
-  /** The chain of the author's journal as the mirror received it: records and redacted private records. */
-  entries(author: Did): unknown[] { const f = this.mirrorFile(author); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []; }
-
-  private sealedFile(author: Did) { mkdirSync(Storage.paths(this.dir).sealed, { recursive: true }); return join(Storage.paths(this.dir).sealed, author.replace(/[^A-Za-z0-9]/g, '_') + '.jsonl'); }
-  /** Sealed copies of the author's private records: the mirror knows neither the content nor the addressees. */
-  sealedCopies(author: Did, from = 0, to = Infinity): SealedCopy[] {
-    const f = this.sealedFile(author);
-    return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SealedCopy).filter(c => c.seq >= from && c.seq < to) : [];
+  private state(): Record<string, MirrorState> { return readJson<Record<string, MirrorState>>(Storage.paths(this.dir).state, {}); }
+  private saveState(s: Record<string, MirrorState>) { writeJson(Storage.paths(this.dir).state, s); }
+  private files = new Map<string, SeqFile<never>>();
+  private file<T extends { seq: number }>(dir: string, author: Did): SeqFile<T> {
+    const path = join(dir, author.replace(/[^A-Za-z0-9]/g, '_') + '.jsonl');
+    let f = this.files.get(path); if (!f) this.files.set(path, f = new SeqFile<never>(path));
+    return f as unknown as SeqFile<T>;
   }
+  private mirror(author: Did) { return this.file<Entry>(Storage.paths(this.dir).mirrors, author); }
+  private sealed(author: Did) { return this.file<SealedCopy>(Storage.paths(this.dir).sealed, author); }
+  /** The chain of the author's journal as the mirror received it: records and redacted private records. */
+  entries(author: Did): Entry[] { return this.mirror(author).read(); }
+  /** Sealed copies of the author's private records: the mirror knows neither the content nor the addressees. */
+  sealedCopies(author: Did, from = 0, to = Infinity): SealedCopy[] { return this.sealed(author).read(from, to); }
 
   /**
    * Accept copies from an author: only for their own mirror, one per place in the chain; if there is already a redacted record, the id must match.
@@ -234,31 +269,32 @@ export class Storage {
    */
   private storeSealed(author: Did, raw: unknown): number {
     if (!Array.isArray(raw) || raw.length > MAX_SEALED_PER_MESSAGE) throw new AccordError('bad_request', `copies: up to ${MAX_SEALED_PER_MESSAGE} copies { seq, id, sealed }`);
-    const have = new Set(this.sealedCopies(author).map(c => c.seq));
-    const stubs = new Map(this.entries(author).map(e => [(e as { seq: number }).seq, e] as const));
+    const sealed = this.sealed(author), have = new Set<number>();
     const fresh: SealedCopy[] = [];
     for (const c of raw) {
       if (!isSealedCopy(c)) throw new AccordError('bad_request', 'copy — { seq, id, sealed }');
-      const e = stubs.get(c.seq);
-      if (e && (!isRedacted(e) || e.id !== c.id)) throw new AccordError('bad_request', `a different record is at position ${c.seq}`);
-      if (have.has(c.seq)) continue;
+      const e = this.mirror(author).read(c.seq, c.seq + 1)[0];
+      if (e && (!isRedacted(e) || entryId(e) !== c.id)) throw new AccordError('bad_request', `a different record is at position ${c.seq}`);
+      if (have.has(c.seq) || sealed.has(c.seq)) continue;
       have.add(c.seq);
       fresh.push({ seq: c.seq, id: c.id, sealed: c.sealed });
     }
     if (!fresh.length) return 0;
-    const lines = fresh.map(c => JSON.stringify(c)).join('\n') + '\n';
-    const used = this.usage();
-    if ((used[author] ?? 0) + lines.length > this.cfg.quota_bytes) throw new AccordError('forbidden', 'the owner\'s quota is exhausted');
-    appendFileSync(this.sealedFile(author), lines);
-    used[author] = (used[author] ?? 0) + lines.length;
-    writeFileSync(Storage.paths(this.dir).usage, JSON.stringify(used));
+    const bytes = fresh.reduce((n, c) => n + Buffer.byteLength(JSON.stringify(c)) + 1, 0);
+    if (!this.room(author, bytes)) throw new AccordError('forbidden', 'the owner\'s quota is exhausted');
+    sealed.append(fresh);
+    this.charge(author, bytes);
     const head = this.state()[author]?.head ?? null;
     for (const fn of this.readers.get(author) ?? []) fn([], head, fresh);
     return fresh.length;
   }
 
   /** Subscribe to the author's journal at their address: the history from the known head, then by event. */
-  private follow(author: Did, url: string) {
+  private async follow(author: Did, url: string): Promise<void> {
+    this.subs.get(author)?.close(); this.subs.delete(author);
+    // before every connection: the name may point elsewhere by now
+    try { url = await this.address(url); } catch { return; }
+    if (!this.state()[author]) return;
     this.subs.get(author)?.close();
     const st = this.state()[author];
     const sub = subscribeLog(url, this.keys, author, {
@@ -269,10 +305,13 @@ export class Storage {
         if (!entries.length) return;
         // the mirror does not take a record removed under a warrant again — only a redacted one in its place
         const rm = this.removed();
-        entries = entries.map(e => this.stubIfRemoved(e, rm));
-        appendFileSync(this.mirrorFile(author), entries.map(e => JSON.stringify(e)).join('\n') + '\n');
+        const add = (entries as Entry[]).map(e => this.stubIfRemoved(e, rm)), bytes = add.reduce((n, e) => n + Buffer.byteLength(JSON.stringify(e)) + 1, 0);
+        // a mirror with a gap is useless: when the quota is over, the mirror ends, and its readers are told
+        if (!this.room(author, bytes)) { this.endMirror(author, 'quota'); return; }
+        this.mirror(author).append(add);
+        this.charge(author, bytes);
         const s = this.state(); if (s[author]) { s[author]!.head = head; this.saveState(s); }
-        for (const fn of this.readers.get(author) ?? []) fn(entries, head);
+        for (const fn of this.readers.get(author) ?? []) fn(add, head);
       },
       // the author went offline — the mirror serves what it has and picks the journal up when they are back
       onClose: () => { if (this.subs.get(author) === sub) this.subs.delete(author); },
@@ -303,16 +342,9 @@ export class Storage {
     if (!s[author]) return false;
     this.subs.get(author)?.close(); this.subs.delete(author);
     delete s[author]; this.saveState(s);
-    const sf = join(Storage.paths(this.dir).sealed, author.replace(/[^A-Za-z0-9]/g, '_') + '.jsonl');
-    if (existsSync(sf)) {
-      const used = this.usage();
-      used[author] = Math.max(0, (used[author] ?? 0) - readFileSync(sf, 'utf8').length);
-      if (!used[author]) delete used[author];
-      this.saveUsage(used);
-      rmSync(sf);
-    }
-    const f = this.mirrorFile(author);
-    if (existsSync(f)) rmSync(f);
+    const files = [this.mirror(author), this.sealed(author)] as const;
+    this.charge(author, -files.reduce((n, f) => n + f.bytes, 0));
+    for (const f of files) { f.remove(); this.files.delete(f.path); }
     this.readers.delete(author);
     for (const fn of this.mirrorClosers.get(author) ?? []) { try { fn(reason); } catch { /* */ } }
     this.mirrorClosers.delete(author);
@@ -332,17 +364,20 @@ export class Storage {
       [MT_STORAGE_PUT]: async env => {
         if (!this.allowed(env.from)) throw new AccordError('forbidden', 'no storage contract');
         const b = (env.body ?? {}) as { blob?: unknown; size?: unknown; checks?: unknown };
-        const checks = b.checks === undefined ? undefined : Array.isArray(b.checks) && b.checks.length <= 1000 && b.checks.every(c => typeof c === 'string' && !Number.isNaN(Date.parse(c))) ? b.checks as string[] : null;
+        const checks = b.checks === undefined ? undefined : Array.isArray(b.checks) && b.checks.length <= 1000 && b.checks.every(c => isTime(c)) ? b.checks as string[] : null;
         if (checks === null) throw new AccordError('bad_request', 'checks: deadlines of proofs of storage (up to 1000 dates)');
         if (typeof b.blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(b.blob) || !Number.isSafeInteger(b.size) || (b.size as number) < 0 || (b.size as number) > MAX_BLOB_BYTES) throw new AccordError('bad_request', '{ blob, size ≤ 64 MB, until }');
         if (this.removed().blobs[b.blob]) throw new AccordError('forbidden', 'the file was removed by court decision');
         // the storage term is the one the owner asked for, but no longer than the storage's contract term (term_ms)
         const asked = (env.body as { until?: unknown }).until;
-        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AccordError('bad_request', 'until: the storage term must be a date in the future');
+        if (asked !== undefined && (!isTime(asked) || Date.parse(asked) <= Date.now())) throw new AccordError('bad_request', 'until: the storage term must be a date in the future');
         const until = asked === undefined || Date.parse(asked) > Date.parse(this.until()) ? this.until() : new Date(Date.parse(asked)).toISOString();
         if (checks?.some(c => Date.parse(c) > Date.parse(until))) throw new AccordError('bad_request', 'checks: a proof deadline is later than the end of storage');
+        const waiting = [...this.uploads.values()].filter(u => u.owner === env.from);
+        if (waiting.length >= MAX_UPLOADS_PER_OWNER || this.uploads.size >= MAX_UPLOADS) throw new AccordError('limit', 'too many uploads have been announced and not carried out');
+        if (!this.holding(env.from, b.blob) && !this.room(env.from, (b.size as number) + waiting.reduce((n, u) => n + u.size, 0))) throw new AccordError('forbidden', 'the owner\'s quota is exhausted');
         const token = toB64u(crypto.getRandomValues(new Uint8Array(18)));
-        this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, until, expires: Date.now() + 60_000, ...(checks ? { checks } : {}) });
+        this.uploads.set(token, { owner: env.from, blob: b.blob, size: b.size as number, until, cancel: atTime(Date.now() + UPLOAD_TTL_MS, () => this.uploads.delete(token), { unref: true }), ...(checks ? { checks } : {}) });
         return replyTo(this.keys, env, { type: MT_STORAGE_UPLOAD, body: { token, path: BLOB_PATH + b.blob } });
       },
       // owner: 'I no longer need my storage of this file' — only their own; the response is a receipt of termination
@@ -364,17 +399,18 @@ export class Storage {
       // author: 'keep a mirror of my journal, fetch it at this address'
       [MT_STORAGE_MIRROR]: async env => {
         if (!this.allowed(env.from)) throw new AccordError('forbidden', 'no storage contract');
-        const url = (env.body as { url?: unknown } | null)?.url;
-        if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new AccordError('bad_request', 'url: the address of the author node');
+        let url: string;
+        try { url = await this.address((env.body as { url?: unknown } | null)?.url); } catch (e) { throw new AccordError('bad_request', `url: the address of the author node — ${(e as Error).message}`); }
         // the term is the one the author asked for, but no longer than the storage's contract term; a repeated request extends it
         const asked = (env.body as { until?: unknown }).until;
-        if (asked !== undefined && (typeof asked !== 'string' || Number.isNaN(Date.parse(asked)) || Date.parse(asked) <= Date.now())) throw new AccordError('bad_request', 'until: the mirror term must be a date in the future');
+        if (asked !== undefined && (!isTime(asked) || Date.parse(asked) <= Date.now())) throw new AccordError('bad_request', 'until: the mirror term must be a date in the future');
         const until = asked === undefined || Date.parse(asked) > Date.parse(this.until()) ? this.until() : new Date(Date.parse(asked)).toISOString();
         const s = this.state();
         s[env.from] = { url, owner: env.from, head: s[env.from]?.head ?? null, until };
         this.saveState(s);
         this.armMirror(env.from);
         await this.follow(env.from, url);
+        if (!this.state()[env.from]) throw new AccordError('forbidden', 'the journal does not fit into the owner\'s quota');
         const head = this.state()[env.from]?.head ?? null;
         return replyTo(this.keys, env, { type: MT_STORAGE_MIRRORING, body: signStorageReceipt(this.keys, { owner: env.from, author: env.from, head, until: s[env.from]!.until, at: new Date().toISOString() }) as unknown as Json });
       },
@@ -388,12 +424,11 @@ export class Storage {
       [MT_STORAGE_LOG_GET]: async env => {
         const b = (env.body ?? {}) as { author?: unknown; from_seq?: unknown; limit?: unknown };
         if (!isDid(b.author)) throw new AccordError('bad_request', 'author: did');
-        const all = this.entries(b.author);
         if (!this.state()[b.author]) throw new AccordError('not_found', 'this author\'s journal is not here');
         const from = Number.isSafeInteger(b.from_seq) && (b.from_seq as number) >= 0 ? b.from_seq as number : 0;
         const limit = Math.min(Number.isSafeInteger(b.limit) && (b.limit as number) > 0 ? b.limit as number : 100, 200);
-        const page = all.filter(e => { const s = (e as { seq: number }).seq; return s >= from && s < from + limit; });
-        return replyTo(this.keys, env, { type: MT_STORAGE_LOG_RECORDS, body: { author: b.author, head: (this.state()[b.author]?.head ?? null) as unknown as Json, records: page as Json,
+        const page = this.mirror(b.author).read(from, from + limit);
+        return replyTo(this.keys, env, { type: MT_STORAGE_LOG_RECORDS, body: { author: b.author, head: (this.state()[b.author]?.head ?? null) as unknown as Json, records: page as unknown as Json,
           sealed: this.sealedCopies(b.author, from, from + limit) as unknown as Json } });
       },
     };
@@ -421,8 +456,12 @@ export class Storage {
         if (!isDid(b.author) || !this.state()[b.author]) { send('accord.error', { code: 'not_found', message: 'this author\'s journal is not here' }); return; }
         const author = b.author;
         const from = Number.isSafeInteger(b.from_seq) ? b.from_seq as number : 0;
-        send(MT_STORAGE_LOG_PUSH, { author, records: this.entries(author).filter(e => (e as { seq: number }).seq >= from) as Json, head: (this.state()[author]?.head ?? null) as unknown as Json,
-          sealed: this.sealedCopies(author, from) as unknown as Json });
+        // in portions, like the author's own journal: the records first, then the sealed copies for their places
+        const push = (records: Entry[], sealed: SealedCopy[]) => send(MT_STORAGE_LOG_PUSH, { author, records: records as unknown as Json, head: (this.state()[author]?.head ?? null) as unknown as Json, sealed: sealed as unknown as Json });
+        let first = true;
+        for (const p of this.mirror(author).portions(from, Infinity, PUSH_BYTES)) { push(p, []); first = false; }
+        for (const p of this.sealed(author).portions(from, Infinity, PUSH_BYTES)) { push([], p); first = false; }
+        if (first) push([], []);
         const fn = (entries: unknown[], head: LogHead | null, sealed?: SealedCopy[]) => send(MT_STORAGE_LOG_PUSH, { author, records: entries as Json, head: head as unknown as Json, ...(sealed ? { sealed: sealed as unknown as Json } : {}) });
         let set = this.readers.get(author); if (!set) this.readers.set(author, set = new Set());
         set.add(fn);
@@ -480,13 +519,14 @@ export class Storage {
   serve(o: { port: number; hostname?: string; extra?: Record<string, MessageHandler> }) {
     const log = { list: (a?: number, b?: number) => this.logP.then(l => l.list(a, b)), head: () => this.logP.then(l => l.head()),
       onAppend: (fn: (r: SignedRecord) => void) => { this.appendFns.add(fn); return () => { this.appendFns.delete(fn); }; } } as unknown as Log;
+    this.onThisMachine = isLoopback(o.hostname ?? '127.0.0.1');
     const srv = serveParticipant({ keys: this.keys, handlers: { ...this.handlers(), ...(o.extra ?? {}) }, streams: this.streams(), log, port: o.port, ...(o.hostname ? { hostname: o.hostname } : {}),
       info: { role: 'storage', name: 'Accord storage' },
       routes: { [BLOB_PATH + '*']: req => req.method === 'POST' ? this.put(req) : this.get(req) } });
     // storage terms use one-shot triggers; those that expired while the service was off end at once
     for (const [blob, hs] of Object.entries(this.holdings())) for (const owner of Object.keys(hs)) this.armExpiry(owner as Did, blob);
     for (const a of Object.keys(this.state())) this.armMirror(a as Did);
-    return { ...srv, stop: (force?: boolean) => { for (const s of this.subs.values()) s.close(); this.subs.clear(); for (const t of this.timers.values()) clearTimeout(t); this.timers.clear();
+    return { ...srv, stop: (force?: boolean) => { for (const u of this.uploads.values()) u.cancel(); this.uploads.clear(); for (const s of this.subs.values()) s.close(); this.subs.clear(); for (const t of this.timers.values()) clearTimeout(t); this.timers.clear();
       for (const t of this.expiries.values()) clearTimeout(t); this.expiries.clear();
       for (const t of this.mirrorExpiries.values()) clearTimeout(t); this.mirrorExpiries.clear(); srv.stop(force); } };
   }
