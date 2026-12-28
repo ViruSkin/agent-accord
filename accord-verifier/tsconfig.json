@@ -15,7 +15,12 @@
     "exactOptionalPropertyTypes": true,
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": {
+      "accord-core": [
+        "./node_modules/accord-core/src/index.ts"
+      ]
+    }
   },
   "include": [
     "src",
