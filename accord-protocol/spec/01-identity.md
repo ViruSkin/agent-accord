@@ -222,5 +222,14 @@ them has accepted. Counterparties need nothing new.
 - **Delivery.** A message to a member who is offline waits with the sender; `hello { url }` on coming online asks for what has been waiting.
   There is no polling.
 
+## Will (v0, ADR 0133)
+A person names the heirs of their own wallet; the network keeps the will without names (section 12 §Will).
+- **Addresses.** The person's agent asks each heir's agent for an address: `accord.pay_to` `{}` → `{ pay_to }`. An agent MAY answer anyone: the address says nothing about the money. The request MUST NOT say why.
+- **The registry** is chosen by the person and trusted with one thing: the word that the person has died. After making a will the agent files it: `will.file` `{ will, sig }`, `sig` — by the will's one-time key over `"accord/will-file/v1\n"` ‖
+  JCS({ chain, will, owner, registry }); `owner` MUST be the sender of the envelope. The registry MUST check `sig` against `key` of the will on the network and that the will names it.
+- **Objection.** When the will becomes `due`, the agent MUST tell the person at once and go on asking until the time is over. `will.alive` MUST be confirmed by the person, not by an agent, a rule or a standing consent: an agent may outlive its owner.
+- **Keepers.** The agent of a keeper gives the key when it sees the will open; the keeper need not do anything.
+- **Heirs** learn of the will when the letters are opened: their agents recognize them and take the shares without being asked. An agent MUST check that a letter opens `terms` of the will on the network.
+
 ## Open questions
 None.

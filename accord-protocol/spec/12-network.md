@@ -90,6 +90,11 @@ code — is part of executing the block.
 | `purse.change` `{ purse, members, rules, change, votes }` | a one-time key | new members or rules by the votes of the present ones (§Joint purse) |
 | `purse.motion` `{ purse, terms, move?, note, close_at, vote }` | a one-time key | a proposal to the assembly of a purse (§Assembly, ADR 0130) |
 | `purse.vote` `{ motion, yes, vote }` | a one-time key | a member's vote on it |
+| `will.open`, `will.change` `{ will, registry, terms, wait, seal, letters, keys }` | the will's one-time key | make a will, change it (§Will) |
+| `will.due` `{ will }` | the registry named in the will | the owner's death is recorded |
+| `will.alive` `{ will }` | the will's key or its registry | an objection: the opening stops |
+| `will.hand` `{ will, key }` | anyone (a keeper) | the key of the heirs' letters |
+| `will.take` `{ proof, inputs, notes[1] }` | a one-time key | an heir's share |
 
 An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (three capital letters).
 
@@ -319,28 +324,36 @@ is added to `s[j mod 3]`, the permutation is applied after every third and after
 | Tag | Value | What |
 |---|---|---|
 | NOTE | 1 | note: `H([value, asset, owner, rho])` |
-| NF | 2 | nullifier: `H([sk, cm])` |
+| NF | 2 | nullifier: `H([nk, cm])`; of a joint purse: `H([sk, cm])` |
 | NODE | 3 | tree node: `H([left, right])` |
-| OWNER | 4 | note owner: `H([sk])` |
+| OWNER | 4 | `H([sk])` of a joint purse's common secret (§Joint purse) |
 | LINE | 5 | escrow line: `H([cap, asset, escrow, index, recipient, payer, blind])` |
 | AMOUNT | 6 | hidden amount of a fact: `H([value, blind])` |
 | SECRET | 7 | `H([secret])` of the anonymous limit |
 | MEMBER | 8 | list leaf: `H([H(secret), quota])` |
 | RATE | 9 | rate nullifier: `H([secret, epoch, k])` |
+| VIEW | 20 | viewing key: `nk = H([sk])` |
+| AUTH | 21 | the right to spend as a hash: `H([sk])` |
+| ADDRESS | 22 | note owner: `H([nk, H([sk], AUTH), will])` |
+| WILL | 23 | the heirs of a will (§Will) |
+| BLIND | 24 | the blind of a line one puts in: `H([nk, escrow, payout, k])` |
 
 Bytes to field: `fieldOf(b)` = SHA-256(b) as a big-endian integer modulo Fr. The currency `asset` is the bytes of the
 ISO 4217 code as a big-endian integer. The deal `escrow` is `fieldOf(UTF-8 id)`. A field element in
 JSON is `0x` and 64 hexadecimal digits, a number less than the modulus.
 
 **Proof binding (ADR 0105).** In every shielded transaction circuit (`transfer`, `lock`, `claim`, `claimtax`, `move`,
-`moveout`, `spend`) the last public input is `binding = fieldOf("accord/proof-binding/v1\n" ‖ JCS({ chain, from, type,
+`moveout`, `spend`, `inherit`) the last public input is `binding = fieldOf("accord/proof-binding/v1\n" ‖ JCS({ chain, from, type,
 body }))`, where `body` is the transaction body without `proof` and `rl`. A node MUST compute it itself from the received
 transaction; it is not in `inputs`. A proof therefore cannot be sent under another name, or with other encrypted notes,
 openings or audit copy.
 
 **Wallet key.** `sk = fieldOf(SHA-256(seed ‖ "accord/shielded/sk/v0"))`, where seed is the secret of the participant's first
-key set (section 01; it does not change on key rotation). The note owner is `H([sk], OWNER)`. A shielded address is a did
-(for encrypting the note) and an owner.
+key set (section 01; it does not change on key rotation). The note owner is `H([nk, H([sk], AUTH), will], ADDRESS)`, where `nk = H([sk], VIEW)` and
+`will` is the will the money is under (§Will), `0` — none. A shielded address is `{ did, owner, view }`: `view` — the public keys the notes are encrypted for, X25519 ‖ ML-KEM-1024 (1600 bytes, base64url),
+from the seed `SHA-256(seed ‖ "accord/shielded/view/v0")` as in section 01 §Key agreement for encryption, with `"view:" ‖ hex(SHA-256(view))` in place of the did. Every wallet MUST have `view` in its address:
+otherwise its absence would tell something. A payer without `view` (a seat, an opening of a line) encrypts for the did, and a wallet MUST try both.
+The blind of a line one puts in SHOULD be `H([nk, escrow, payout, k], BLIND)`, `k` — the place of the line in the transaction (4 — the remainder of a line move): the heirs recognize a refund by it.
 
 **The note tree** has depth 20 (up to 2²⁰ notes). An empty leaf is 0, `Z₀ = 0`, `Zᵢ₊₁ = H([Zᵢ, Zᵢ], NODE)`. The network stores
 only the frontier of the tree and appends leaves in order. A proof MUST refer to a root that the tree has had at some
@@ -527,7 +540,7 @@ Money of several participants that is spent only by votes. The network counts th
   of the most one operation may take, or `null`; `per` — `{ count, ms }`, at most `count` operations (up to 100) in `ms`, or `null`.
   `change` — whose votes change the terms: `{ of, min }` or an assembly `{ weights, bp }` (§Assembly). `min` is at most 32.
 - **Notes.** The owner of a purse's note is `H(H(sk), purse; PURSE)`, where `sk` is the secret common to the members and `purse` is the id
-  as a field element. Anyone can pay to such an address. The ordinary circuits derive the owner as `H(sk)`, so they cannot spend these
+  as a field element. Anyone can pay to such an address. The ordinary circuits derive the owner in another way, so they cannot spend these
   notes; whoever knows `sk` sees the notes but MUST NOT be able to spend them without votes.
 - **The hidden limit** is `H(max, asset, salt; LIMIT)`. It binds the currency too.
 - **Spending.** `shield.escrow.open`, `shield.escrow.deposit` (the circuit `purselock`) and `shield.transfer` (the circuit `pursepay`: up to two
@@ -539,7 +552,7 @@ Money of several participants that is spent only by votes. The network counts th
   `pursepay` has one more public input, `to`: the owner for a move, `0` otherwise.
 - **What stays with the members** — the change, and in a merge and a move the whole of the notes spent as one note — has `rho = H(sk, nf[0], nf[1]; RHO)` (tag 18), and the public input `seen` is its
   amount + `H(sk, nf[0], nf[1]; SEEN)` (tag 19) modulo the field (ADR 0132). A member's wallet MUST compute this note itself and not depend on the encrypted part.
-- In the event `pool` such notes carry `seen`: `{ v, nf }` for a purse, `{ v, line, side }` for a line of a deal.
+- In the event `pool` such notes carry `seen`: `{ v, nf }` for a purse, `{ v, line, side, escrow, payout }` for a line of a deal.
 - **A vote** is `{ by, sig }` — a signature of a voting key over `"accord/purse-vote/v1\n"` ‖ JCS({ chain, purse, n, act }); `n` is how many
   times the terms have changed, so votes given under former terms do not count. `act` is one of:
   - `{ act: "lock", escrow, terms, line_cm, line_index }` — on opening; `terms` is the hash of `{ plan, keys }`; for a deposit
@@ -572,6 +585,22 @@ All members of a purse decide by weight. `change: { weights, bp }`: `weights` �
   the same block the former purse gets `moved: { purse, to }` with `to = H(base, purse; PURSE)`; its `members` are only those who are in the new one, it has no rules, `n` increases, and `used` passes
   to the same rules of the new purse. After that the network MUST refuse every spending from it, change and motion except `rule: "move"`, `limit: 2`, `to` equal to `moved.to`, with one
   vote for `{ act: "move", cm }`. A move does not count as spending. Refunds of earlier deals still come to the former purse and move on the same way.
+
+## Will (ADR 0133)
+The money of a shielded wallet passes to its heirs. A will is `{ key, registry, terms, wait, seal, letters, keys, state }`; its id is a random non-zero field element, chosen by the owner because it is a part of
+the address. It belongs to ordinary wallets; joint purses go by their own rules.
+- **Terms.** `terms = H([owner₁, bp₁, …, owner₈, bp₈, salt], WILL)`: up to 8 heirs, empty places are zeros, the shares in basis points make up 10 000. `null` — the will is withdrawn. `wait` — the time to object, up to 366 days;
+  a wallet SHOULD offer at least 30 days.
+- **Letters.** Always 8, in an order that says nothing; an empty place holds a letter nobody can read. A letter is `{ will, nk, auth, view, heirs, salt, heir }` encrypted as a note for the heir's address, then with AES-256-GCM by a common key;
+  `seal` — SHA-256 of that key, `keys` — the key encrypted for each of the 1–8 keepers, who are not named.
+- **States.** `set` → `due` by `will.due` of the registry → `open` in the first block at or after `at` = the time of the record + `wait` (a one-shot deadline). `will.alive` and `will.change` return it to `set` from any state.
+  The network MUST refuse `will.due` for a withdrawn will. `will.hand` is accepted once, for an open will, with a key that fits `seal`.
+- **The circuit `inherit`**: public `root, nf[4], will, terms, heir, cm`. It proves that up to four notes of one currency are in the tree and belong to `H([nk, auth, will], ADDRESS)`, `will ≠ 0`; that `nf` are their nullifiers; that `terms` opens to shares
+  that make up 10 000; and that `cm` is a note of the heir number `heir` with the sum of `⌊v·b/10000⌋ − ⌊v·a/10000⌋` over the notes, where `a` and `b` are the borders of the heir's share.
+- **`will.take`**: the network MUST check that the will is `open`, `terms` is its own, the four nullifiers are different, and for each of them: either it is new, or it is in `will_note` without the bit of this heir. A nullifier spent by the owner has no
+  `will_note` and is refused. New nullifiers are recorded as spent; the note is appended to the tree. An audit copy is made as for a transfer.
+- **Events** `will` `{ will, state, at }`, `state` — `set`, `due`, `open`, `handed`, to everyone. A node gives the ids of open wills on connecting.
+- **The first will moves the money**: a wallet MUST have the will on the network before it passes to the new address. After a key rotation the new address keeps the will, and new letters are put on the network.
 
 ## Tax in deal (ADR 0099)
 Tax is withheld at the moment of payout, not from a report.
@@ -813,6 +842,8 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["group", id]` | a threshold group: organizer, `min`, `max`, `decide_at`, admitted deals, outcome (§Groups, ADR 0088) |
 | `["posted", did, topic]` | a common fact: `{ values, at }` (§Common facts, ADR 0112) |
 | `["motion", id]` | a motion of an assembly (§Assembly, ADR 0130) |
+| `["will", id]` | a will: `{ key, registry, terms, wait, seal, letters, keys, state, at, handed }` (§Will, ADR 0133) |
+| `["will_note", nullifier]` | which heirs have taken their share of a note, as bits |
 | `["purse", id]` | a joint purse: `{ members, rules, change, n, used, paid, spent, moved? }` (§Joint purse, ADR 0127) |
 
 The exact set of fields in each value is as in the descriptions of the transactions above; an implementation that adds something
@@ -843,7 +874,7 @@ and proofs of presence and absence; the Poseidon2 hash, notes, nullifiers, the n
 proofs, an anonymous sender, shielded escrow with a dispute, a hidden review ticket, audit copies, documents
 (with revocation), an issuer's successor, key rotation, equivocation.
 They are executed from genesis in the same way, but before each block the implementation checks the transactions' proofs.
-Together with `chain.json` they cover all kinds of leaves of the state root.
+Together with `chain.json` they cover all kinds of leaves of the state root except joint purses, motions and wills.
 
 ## Open questions
 - A node keeps validators' signatures under closure certificates in memory.
