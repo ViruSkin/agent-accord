@@ -1,83 +1,92 @@
-# 0077. Сфера «гостиницы»: проживание по ночам, отмена по правилам, заселение встречей
+# 0077. The "hotels" sphere: stays by the night, cancellation by the rules, check-in by meeting
 
-- Статус: принято как направление
-- Дата: 2026-12-14
-- Развивает: [0037](0037-domain-lease.md) (аренда жилья, право сдавать), [0013](0013-domain-rental.md) (залог и акты),
-  [0065](0065-credential-copies.md) (копия паспорта), [0076](0076-on-site-handover.md) (сдача на месте)
+- Status: accepted as a direction
+- Date: 2026-12-14
+- Extends: [0037](0037-domain-lease.md) (home lease, the right to let), [0013](0013-domain-rental.md) (deposit and
+  acts), [0065](0065-credential-copies.md) (passport copy), [0076](0076-on-site-handover.md) (on-site handover)
 
-## Контекст
-Гостиница, гестхаус или квартира на несколько ночей — самое частое жильё в поездке. Аренда жилья (ADR 0037) — про
-месяцы и регулярные платежи. Здесь сделка короткая, а риски другие:
-- бронь подтверждена, а по приезде мест нет — гостя «переселяют» или отправляют искать самому;
-- номер не похож на фото; бронировали одно, дают другое;
-- на ресепшене добавляют «курортный сбор», налог, плату за уборку — цена в брони была не полной;
-- правила отмены меняют задним числом или не выполняют: «бесплатная отмена» не возвращается;
-- залог блокируют на карте на недели или забирают паспорт «до выезда»;
-- паспорт копируют целиком для регистрации гостя;
-- площадка-посредник берёт 15–25 % с хозяина, а отзывы на ней покупают.
+## Context
+A hotel, a guesthouse or an apartment for a few nights is the most common accommodation on a trip. Home lease (ADR 0037)
+is about months and recurring payments. Here the deal is short and the risks are different:
+- the booking is confirmed, but on arrival there is no room: the guest is "relocated" or sent off to look on their own;
+- the room does not look like the photo; one thing was booked, another is given;
+- a "resort fee", a tax, a cleaning charge are added at reception: the price in the booking was not complete;
+- cancellation rules are changed retroactively or not honoured: a "free cancellation" is not refunded;
+- the deposit is blocked on a card for weeks, or the passport is taken "until check-out";
+- the passport is copied in full to register the guest;
+- the intermediary platform takes 15–25% from the host, and reviews on it are bought.
 
-## Решение
-1. **Сфера «гостиницы», профиль `stay/v0`** (`accord-protocol/spec/domains/stay`): гостиница, гестхаус, апартаменты и
-   комната у частника на ночи. Роли: **гость** (человек через агента), **хозяин** (узел: гостиница или частник) и
-   **арбитр** (обязателен, жребием из общих). Ядро не меняется. Проживание дольше месяца — аренда жилья (ADR 0037).
+## Decision
+1. **The "hotels" sphere, profile `stay/v0`** (`accord-protocol/spec/domains/stay`): a hotel, a guesthouse, apartments
+   and a private host's room by the night. Roles: **guest** (a person through an agent), **host** (a node: a hotel or a
+   private individual) and **arbiter** (mandatory, drawn by lot from the common ones). The core does not change. A stay
+   longer than a month is a home lease (ADR 0037).
 
-2. **Право принимать гостей.** Гостиница — паспорт организации с утверждением `lodging_license` от реестра своей
-   юрисдикции. Частник — документ о собственности (ADR 0037) или разрешение собственника. Хозяин показывает его в
-   котировке, агент гостя проверяет. Что требует закон для частника, решает юрисдикция, а не протокол.
+2. **The right to receive guests.** A hotel has an organization passport with the `lodging_license` claim from the
+   registry of its jurisdiction. A private individual has a title document (ADR 0037) or the owner's permission. The
+   host shows it in the quote and the guest's agent checks it. What the law requires of a private individual is decided
+   by the jurisdiction, not the protocol.
 
-3. **Каталог и бронь.** Индексатор со схемой `stay`: карточка места (вид, адрес, удобства) и **категории номеров**
-   (вместимость, кровати, площадь, фото, цена за ночь «от»). Свободные даты знает только хозяин: агент спрашивает
-   котировку на свои даты, хозяин отвечает ценой и правилами.
+3. **Catalogue and booking.** An indexer with the `stay` schema: a place card (kind, address, amenities) and **room
+   types** (capacity, beds, area, photos, price per night "from"). Only the host knows the free dates: the agent
+   requests a quote for its dates, and the host answers with a price and rules.
 
-4. **Цена — полная.** Котировка на даты даёт итог за всё проживание: ночи, налоги и сборы отдельными строками, но в
-   одной сумме. На месте хозяин не берёт ничего сверх неё, кроме залога из этой же котировки. Агент сверяет итог с
-   ценой «от» в каталоге и с суммой строк. Дополнительное (трансфер, мини-бар, завтрак не в цене) — отдельная сделка.
+4. **The price is complete.** A quote for dates gives the total for the whole stay: nights, taxes and fees as separate
+   lines but in one amount. On site the host takes nothing beyond it except the deposit from the same quote. The agent
+   checks the total against the "from" price in the catalogue and against the sum of the lines. Extras (transfer,
+   minibar, breakfast not included in the price) are a separate deal.
 
-5. **Правила отмены — в плане оплаты, а не в тексте.** В котировке — ступени `cancel: [{ until, refund_bp }]`:
-   до какого момента какая доля возвращается (например, всё — до 48 часов до заезда, половина — до дня заезда).
-   Плата за проживание делится на строки по ступеням; строка ступени отменяется, если отмена гостя пришла в сеть
-   до её срока. Сеть исполняет это сама, в момент факта: изменить правила задним числом или «не заметить» отмену
-   нельзя. Сроки считаются от блокировки оплаты — котировка переводит в них время заезда.
+5. **Cancellation rules are in the payment plan, not in the text.** The quote has steps
+   `cancel: [{ until, refund_bp }]`: up to which moment what share is returned (for example, all of it up to 48 hours
+   before check-in, half up to the day of check-in). The payment for the stay is split into lines by step; a step's line
+   is cancelled if the guest's cancellation reached the network before its deadline. The network executes this itself,
+   at the moment of the fact: rules cannot be changed retroactively, and a cancellation cannot go "unnoticed". Deadlines
+   are counted from the locking of the payment; the quote converts the check-in time into them.
 
-6. **Заселение — сдача на месте (ADR 0076).** Хозяин составляет **акт заселения**: номер, категория, фото
-   состояния. Агент гостя сверяет категорию с бронью и подтверждает встречу по ближнему каналу под хеш акта —
-   после согласия человека. Факт `checked_in` с этим подтверждением — сама сдача.
-   - Не та категория или номер не как на фото — гость не подписывает, а при заселении в течение **срока
-     претензии** `claim_ms` (например, час) открывает спор. Без спора плата за проживание уходит хозяину по
-     окончании этого срока.
-   - Плату за весь срок хозяин получает после заселения: проживание продаётся целиком. Ранний выезд — в
-     «Отложено».
+6. **Check-in is an on-site handover (ADR 0076).** The host draws up a **check-in act**: room, room type, photos of its
+   condition. The guest's agent checks the room type against the booking and confirms the meeting over the near channel
+   for the act's hash, after the person's consent. The `checked_in` fact with this confirmation is the handover itself.
+   - If the room type is wrong or the room is not as in the photo, the guest does not sign, and after check-in the guest
+     can open a dispute within the **claim period** `claim_ms` (for example, an hour). Without a dispute the payment for
+     the stay goes to the host when this period ends.
+   - The host receives the payment for the whole term after check-in: the stay is sold as a whole. Early check-out is in
+     "Deferred".
 
-7. **Мест нет.** Хозяин вносит при брони **залог хозяина** — не меньше одной ночи. Признал, что разместить не может
-   (факт `walked`), — гостю всё назад и компенсация из залога хозяина. Не заселил к сроку и не признал — спор:
-   доводы — встреча, которой не было, и отметки устройства гостя; при решении в пользу гостя компенсация та же.
+7. **No room.** On booking, the host puts in a **host bond** of at least one night. If it admits that it cannot
+   accommodate the guest (the `walked` fact), the guest gets everything back plus compensation from the host bond. If it
+   did not check the guest in by the deadline and did not admit it, there is a dispute: the arguments are the meeting
+   that did not happen and the marks of the guest's device; if the ruling is in the guest's favour, the compensation is
+   the same.
 
-8. **Неявка.** Гость не заселился к концу дня заезда, отмены и спора нет — хозяину то, что не вернула бы
-   поздняя отмена; остальное — гостю. Залог хозяина возвращается.
+8. **No-show.** The guest did not check in by the end of the check-in day and there is no cancellation or dispute: the
+   host gets what a late cancellation would not have returned; the rest goes to the guest. The host bond is returned.
 
-9. **Залог гостя — в эскроу сети,** а не на карте и не паспортом. Выезд — **акт выезда** со встречей (ADR 0076).
-   Залог возвращается сам по окончании срока претензии после выезда. Хозяин заявляет ущерб фактом `damage` в этот
-   срок — тогда решает арбитр; сам удержать залог хозяин не может. Не выехал к сроку, акта нет, спора нет —
-   лишняя ночь из залога по цене ночи из котировки.
+9. **The guest's deposit is in the network's escrow,** not on a card and not in the form of a passport. Check-out is a
+   **check-out act** with a meeting (ADR 0076). The deposit is returned by itself when the claim period after check-out
+   ends. The host claims damage with the `damage` fact within this period, and then the arbiter decides; the host cannot
+   withhold the deposit itself. If the guest did not check out by the deadline and there is no act and no dispute, an
+   extra night is taken from the deposit at the night price from the quote.
 
-10. **Регистрация гостя по закону** — копия паспорта на одноразовый ключ (ADR 0065), только поля, которые требует
-    закон юрисдикции хозяина, запечатана для хозяина. Паспорт гостя хозяин не забирает и целиком не копирует.
+10. **Guest registration required by law** is a passport copy on a one-time key (ADR 0065), with only the fields
+    required by the law of the host's jurisdiction, sealed for the host. The host does not take the guest's passport and
+    does not copy it in full.
 
-11. **Цифровой ключ** — документ `stay.key` у гостя: номер и срок, данные доступа запечатаны для ключа устройства
-    (как профиль eSIM, ADR 0075). Дверь открывается по ближнему каналу. Хозяин выдаёт его при заселении и отзывает
-    при выезде; по сроку ключ сам перестаёт действовать.
+11. **The digital key** is a `stay.key` document held by the guest: room and term, with the access data sealed for the
+    device's key (like an eSIM profile, ADR 0075). The door opens over the near channel. The host issues it at check-in
+    and revokes it at check-out; when the term ends, the key stops working by itself.
 
-12. **Отзывы** — только по закрытой сделке (ADR 0053, 0064): отзыв оставляет тот, кто прожил, а не любой.
+12. **Reviews** only for a closed deal (ADR 0053, 0064): a review is left by someone who stayed, not by just anyone.
 
-## Последствия
-- Новое для сфер — правила отмены как строки плана со своими сроками: годятся билетам, турам и любой брони.
-- Ядро не меняется: ступени отмены — выплаты с условием по времени факта, заселение и выезд — сдача на месте,
-  ключ — документ.
-- Нет посредника: хозяин платит только сети (без комиссий) и индексатору, если тот берёт плату за показ.
-- Отложено:
-  - ранний выезд и продление на месте;
-  - несколько номеров в одной брони, групповые брони;
-  - оплата на месте и брони без предоплаты;
-  - цена, меняющаяся от спроса (сейчас — цена котировки на даты);
-  - завтрак и услуги в цене по выбору;
-  - шлюз для ИИ.
+## Consequences
+- What is new for spheres is cancellation rules as plan lines with their own deadlines: they suit tickets, tours and any
+  booking.
+- The core does not change: cancellation steps are payouts with a condition on the time of a fact, check-in and
+  check-out are an on-site handover, the key is a document.
+- There is no intermediary: the host pays only the network (no fees) and an indexer, if it charges for display.
+- Deferred:
+  - early check-out and extension on site;
+  - several rooms in one booking, group bookings;
+  - payment on site and bookings without prepayment;
+  - a price that changes with demand (for now, the quote's price for the dates);
+  - breakfast and services included in the price by choice;
+  - a gateway for AI.

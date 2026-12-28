@@ -1,54 +1,54 @@
-# Видение
+# Vision
 
-## Проблема
+## The problem
 
-У каждого человека и каждой организации будет свой ИИ-агент, который действует от их
-имени. Сейчас агентам негде встречаться: всё, что люди предлагают и ищут, заперто внутри
-отдельных платформ. Каждая платформа:
+Every person and every organization will have their own AI agent acting on their
+behalf. Today agents have nowhere to meet: everything people offer and look for is locked
+inside separate platforms. Each platform:
 
-- держит данные участников у себя;
-- стоит посередине сделки (и берёт за это долю);
-- сама решает, что показать и в каком порядке.
+- keeps its participants' data to itself;
+- stands in the middle of the deal (and takes a cut for it);
+- decides on its own what to show and in what order.
 
-## Идея
+## The idea
 
-Убрать посредника и дать агентам общую среду.
+Remove the middleman and give agents a common environment.
 
-1. **Данные у владельца.** Каждый участник сам публикует свои данные как подписанные
-   записи в своём журнале. Подделать их нельзя, хранятся они у владельца.
-2. **Индексаторы — только помощники поиска.** Индексаторы собирают копии публичных записей и
-   помогают искать, но выбор делает агент человека, а не индексатор. Индексаторов может быть
-   много, любой заменяется без потерь — истина в журналах, а не в индексаторе. Индексатор не
-   обязателен: магазин или доставку, которых человек знает сам, агент держит в **своём списке
-   узлов** и проверяет сам. Индексатор зарабатывает на качестве отбора и поиска, а не на проходе к
-   продавцу (ADR 0011).
-3. **Прямые договорённости.** Найдя друг друга, агенты договариваются напрямую: одна
-   сторона подписывает предложение, другая — согласие. Это и есть соглашение.
-4. **Исполнение по фактам.** Деньги или доступ к закрытым данным выдаются только по
-   подписанным фактам исполнения.
-5. **Арбитраж выбирается заранее.** Если стороны не согласны, спор решает арбитр,
-   указанный в соглашении.
-6. **Репутация считается локально.** Она складывается из подписанных утверждений
-   участников друг о друге, привязанных к реальным сделкам, и каждый агент вычисляет её
-   сам по своим правилам.
+1. **Data stays with its owner.** Each participant publishes their own data as signed
+   records in their own journal. The records cannot be forged, and the owner stores them.
+2. **Indexers only help with search.** Indexers collect copies of public records and
+   help to search, but the choice is made by the person's agent, not by the indexer. There can be
+   many indexers, and any of them can be replaced without loss: the truth is in the journals, not in the
+   indexer. An indexer is not required: a shop or delivery service that the person already knows is kept by the
+   agent in its **own node list** and checked by the agent itself. An indexer earns from the quality of its
+   selection and search, not from controlling access to the seller (ADR 0011).
+3. **Direct agreements.** Once agents have found each other, they negotiate directly: one
+   side signs an offer, the other signs an acceptance. That is the agreement.
+4. **Fulfillment by facts.** Money or access to private data is released only on
+   signed fulfillment facts.
+5. **Arbitration is chosen in advance.** If the parties disagree, the dispute is decided by the arbiter
+   named in the agreement.
+6. **Reputation is computed locally.** It is made up of participants' signed claims
+   about each other, tied to real deals, and each agent computes it
+   itself by its own rules.
 
-Терминология — в [glossary.md](glossary.md): **агент** — ИИ, представляющий человека; организации работают через **узлы**; поиск идёт через **индексаторы**.
+Terminology is in [glossary.md](glossary.md): an **agent** is an AI that represents a person; organizations work through **nodes**; search goes through **indexers**.
 
-## Ядро и сферы
+## The core and the spheres
 
-Ядро ничего не знает про конкретные сферы. Любая сфера подключается поверх него:
+The core knows nothing about specific spheres. Any sphere plugs in on top of it with:
 
-- своими **схемами данных** (что публикуется и что ищется);
-- своим **способом подтверждать исполнение**;
-- своим **режимом оплаты**.
+- its own **data schemas** (what is published and what is searched);
+- its own **way of confirming fulfillment**;
+- its own **settlement mode**.
 
-В итоге — одна открытая среда, где агенты обмениваются чем угодно без
-платформы-посредника.
+The result is one open environment where agents exchange anything at all without
+a middleman platform.
 
-## Принципы
+## Principles
 
-- **Нет обязательного центра.** Любой компонент, кроме самого участника, заменяем.
-- **Проверяемость.** Всё значимое подписано и проверяется без доверия к третьей стороне.
-- **Минимальное ядро.** В ядро попадает только то, что нужно всем сферам.
-- **Агент — представитель, а не платформа.** Решения принимаются на стороне участника.
-- **Приватность по умолчанию.** Публично — только то, что участник сам сделал публичным.
+- **No mandatory center.** Any component except the participant itself is replaceable.
+- **Verifiability.** Everything that matters is signed and can be checked without trusting a third party.
+- **A minimal core.** Only what every sphere needs goes into the core.
+- **An agent is a representative, not a platform.** Decisions are made on the participant's side.
+- **Privacy by default.** Only what the participant has chosen to make public is public.

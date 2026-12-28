@@ -1,55 +1,55 @@
-# 0011. Индексатор — заменяемый поиск; свой список узлов агента
+# 0011. The indexer is replaceable search; the agent's own node list
 
-- Статус: принято
-- Дата: 2026-11-25
-- Развивает: [0005](0005-indexer-schemas.md), [0006](0006-verifiers-and-accreditation.md)
+- Status: accepted
+- Date: 2026-11-25
+- Extends: [0005](0005-indexer-schemas.md), [0006](0006-verifiers-and-accreditation.md)
 
-## Контекст
-Агент проверяет всё сам: подписи записей, совпадение с запросом, паспорта. Значит, индексатор не
-нужен, чтобы дойти до продавца. Человек может сам знать магазин или службу доставки, которым
-доверяет, и покупать у них без внешнего индексатора. Но до этого решения паспорт узла проверял
-только индексатор при регистрации. Агент, который пришёл к узлу напрямую, проверить паспорт не мог.
+## Context
+The agent verifies everything itself: record signatures, matches against the query, passports. So an indexer is not
+needed to reach a seller. A person may already know a shop or a carrier they
+trust and buy from them without an external indexer. But until this decision a node's passport was checked
+only by the indexer at registration. An agent that came to a node directly could not check the passport.
 
-## Решение
-1. **Сделка не требует индексатора.** Узел отвечает любому, кто знает его адрес:
-   - журнал (`accord.log.get`, подписка);
-   - котировка;
-   - соглашение;
-   - **паспорт по запросу:** `accord.credential.request` с именами нужных утверждений, ответ
+## Decision
+1. **A deal does not require an indexer.** A node answers anyone who knows its address:
+   - the journal (`accord.log.get`, subscription);
+   - a quote;
+   - an agreement;
+   - **the passport on request:** `accord.credential.request` with the names of the claims needed, answered by
      `accord.credential.present`;
-   - **схемы**, по которым он пишет записи: `accord.schemas.get`. Id схемы — хеш её тела, поэтому
-     подменить схему нельзя.
-2. **Узел раскрывает по запросу только то, что сам согласен показывать всем**: список
-   `present_claims`, по умолчанию `organization` и `legal_name`.
-3. **Свой список узлов агента.** Человек добавляет узел по ссылке. Агент:
-   - проверяет паспорт организации по своим доверенным аккредиторам;
-   - берёт схемы и журнал;
-   - подписывается на журнал узла и на журналы аккредиторов и их верификаторов.
+   - **the schemas** by which it writes records: `accord.schemas.get`. A schema's id is the hash of its body, so
+     a schema cannot be swapped.
+2. **On request a node discloses only what it is willing to show everyone**: the
+   `present_claims` list, by default `organization` and `legal_name`.
+3. **The agent's own node list.** The person adds a node by link. The agent:
+   - checks the organization passport against its trusted accreditors;
+   - takes the schemas and the journal;
+   - subscribes to the node's journal and to the journals of the accreditors and their verifiers.
 
-   При отзыве паспорта или аккредитации верификатора узел выпадает из списка в тот же момент, без
-   опроса. Поиск идёт по копиям записей тем же сопоставлением, которым агент проверяет ответы
-   индексаторов. Выдача своего списка объединяется с выдачей индексаторов. При сравнении
-   индексаторов свой список не учитывается: он заведомо неполон.
-4. **Роль индексатора — то, чего не даёт свой список:**
-   - находить незнакомое;
-   - искать по большому охвату и держать копии свежими;
-   - подбирать доставку под посылку и маршрут;
-   - проверять качество, а не только подлинность: следить за отзывами, отсеивать накрутку,
-     смотреть на поведение узлов в сделках.
-5. **Деньги индексатора — направление, не норма протокола:**
-   - **основная модель — подписка агентов (людей)** на отбор и поиск: интерес индексатора
-     совпадает с интересом покупателя;
-   - плата узлов за размещение или проверку возможна, но несёт риск продвижения за деньги. Его
-     сдерживают сравнение выдач (скрытое видно) и то, что порядок выбирает агент;
-   - **комиссии со сделки нет:** индексатор в сделке не участвует.
+   When a passport or a verifier's accreditation is revoked, the node drops off the list at that very moment, without
+   polling. Search runs over copies of the records with the same matching the agent uses to verify indexers'
+   responses. The results from the own list are merged with the indexers' results. When indexers are
+   compared, the own list is not counted: it is incomplete by definition.
+4. **The indexer's role is what the own list cannot give:**
+   - finding the unfamiliar;
+   - searching a wide coverage and keeping copies fresh;
+   - matching delivery to the parcel and the route;
+   - checking quality, not only authenticity: following reviews, filtering out inflated ratings,
+     watching how nodes behave in deals.
+5. **The indexer's money is a direction, not a protocol norm:**
+   - **the main model is a subscription by agents (people)** to selection and search: the indexer's interest
+     coincides with the buyer's;
+   - charging nodes for listing or checking is possible, but carries the risk of paid promotion. It is
+     held back by comparing results (what is hidden shows) and by the agent choosing the order;
+   - **there is no commission on the deal:** the indexer does not take part in it.
 
-## Последствия
-- Индексатор перестаёт быть шлагбаумом. Ему остаётся быть хорошим сервисом: плохой теряет
-  подписчиков.
-- Магазин, найденный любым путём, проверяется так же строго, как найденный через поиск.
-- Копии записей у агента растут с числом узлов в своём списке. Для своего круга это немного.
-- Запрос паспорта подписан did агента: узел узнаёт, кто спрашивал. Анонимный запрос — позже.
+## Consequences
+- The indexer stops being a gatekeeper. What is left for it is to be a good service: a bad one loses
+  subscribers.
+- A shop found by any route is checked as strictly as one found through search.
+- The record copies held by the agent grow with the number of nodes in its own list. For one's own circle that is little.
+- A passport request is signed with the agent's did: the node learns who asked. Anonymous requests come later.
 
-## Отложено
-- Делиться своим списком с семьёй и друзьями (подписанный список в журнале). По сути это маленький
-  индексатор.
+## Deferred
+- Sharing one's list with family and friends (a signed list in the journal). In essence it is a small
+  indexer.

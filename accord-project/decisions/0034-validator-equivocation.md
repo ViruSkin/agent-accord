@@ -1,28 +1,31 @@
-# 0034. Двойной голос валидатора — доказательство от кого угодно, изъятие депозита
+# 0034. Validator equivocation: proof from anyone, forfeiture of the stake
 
-- Статус: принято
-- Дата: 2026-12-04
-- Развивает: [0010](0010-accord-chain.md)
+- Status: accepted
+- Date: 2026-12-04
+- Extends: [0010](0010-accord-chain.md)
 
-## Контекст
-Блок в сети окончателен в момент решения: больше 2/3 валидаторов подписали precommit. Переписать историю можно, только
-если часть валидаторов подпишет два разных блока на одной высоте. До сих пор такой валидатор ничем не рисковал:
-узлы просто учитывали его первый голос.
+## Context
+A block in the network is final at the moment of decision: more than 2/3 of the validators have signed a precommit.
+History can be rewritten only if some of the validators sign two different blocks at one height. Until now such a
+validator risked nothing: nodes simply counted its first vote.
 
-## Решение
-- Два подписанных голоса одного валидатора на один шаг (сеть, высота, раунд, вид) за разные блоки —
-  **доказательство двойного голоса**. Проверяется по самим подписям, без доверия к тому, кто прислал.
-- Прислать его может кто угодно операцией `validator.equivocation`. Сеть в том же блоке снимает с валидатора роль и
-  изымает все его депозиты валидатора в пользу получателей; доказательство остаётся в состоянии.
-- Депозит валидатора — `stake.lock` с назначением `validator` только в пользу аккредитора сети.
-- Узел, сам получивший второй голос, отправляет доказательство сразу, по событию.
+## Decision
+- Two signed votes of one validator for one step (network, height, round, kind) for different blocks are
+  **proof of equivocation**. It is verified from the signatures themselves, without trusting whoever sent it.
+- Anyone can send it with the transaction `validator.equivocation`. In the same block the network removes the validator's
+  role and seizes all its validator stakes in favor of the beneficiaries; the proof remains in the state.
+- A validator's stake is `stake.lock` with the purpose `validator`, only in favor of the network's accreditor.
+- A node that has itself received a second vote sends the proof at once, on the event.
 
-## Последствия
-- Попытка переписать историю стоит валидатору роли и депозита; одной подписи в паре достаточно.
-- Размер депозита — правило аккредитора сети, а не протокола: государство решает само, сколько требовать.
-- Голоса прошлых высот узлы не хранят: доказательство по ним придёт, только если пару сохранил кто-то ещё.
+## Consequences
+- An attempt to rewrite history costs a validator its role and its stake; a single signature in the pair is enough.
+- The size of the stake is a rule of the network's accreditor, not of the protocol: the state decides for itself how
+  much to require.
+- Nodes do not store votes of past heights: proof about them will come only if someone else has kept the pair.
 
-## Отклонено
-- Награда доносчику из изъятого — пока нет: доказательство и так шлют сами узлы; награда добавит спор о том, кто первый.
-- Наказание за пропуск голосов (недоступность) — не злой умысел; аккредитор снимает такого валидатора сам.
-- Автоматическое изъятие без операции — узлы видели бы разные пары в разное время, а исход должен быть в блоке.
+## Rejected
+- A reward to the informer from what is seized — not for now: nodes send the proof themselves anyway; a reward would add
+  a dispute over who was first.
+- Punishment for missed votes (unavailability) — it is not malice; the accreditor removes such a validator itself.
+- Automatic forfeiture without a transaction — nodes would see different pairs at different times, while the outcome must
+  be in a block.

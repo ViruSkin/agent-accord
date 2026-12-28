@@ -1,30 +1,30 @@
-# 0002. Первая сфера — торговля с доставкой
+# 0002. First sphere: commerce with delivery
 
-- Статус: принято
-- Дата: 2026-11-23
+- Status: accepted
+- Date: 2026-11-23
 
-## Контекст
+## Context
 
-Нужна первая сфера, на которой ядро проверяется сквозным сценарием.
+We need a first sphere in which the core is tested by an end-to-end scenario.
 
-## Решение
+## Decision
 
-Первая сфера — **магазины: продажа товаров и доставка** (профиль `commerce`).
+The first sphere is **shops: selling goods and delivering them** (the `commerce` profile).
 
-- Магазин регистрируется у индексатора: сначала карточка магазина, затем каталог
-  товаров со свойствами.
-- Агент покупателя ищет у индексатора товары по свойствам и получает найденные
-  позиции вместе с данными магазинов.
-- Агент сам выбирает, у кого купить, и заключает **трёхстороннее соглашение**:
-  покупатель, магазин и служба доставки.
-- Служба доставки может быть отдельным участником или принадлежать магазину. Во втором
-  случае один участник выполняет в соглашении две роли.
-- Арбитр, страховщик и верификатор в первую версию не входят.
+- A shop registers with an indexer: first the shop profile, then a catalog
+  of products with attributes.
+- The buyer's agent searches the indexer for products by attributes and receives the matching
+  listings together with the shops' data.
+- The agent itself chooses whom to buy from and concludes a **three-party agreement**:
+  buyer, shop and carrier.
+- The carrier may be a separate participant or belong to the shop. In the latter
+  case one participant fills two roles in the agreement.
+- The arbiter, insurer and verifier are not part of the first version.
 
-## Последствия
+## Consequences
 
-- Ядро должно поддерживать многосторонние соглашения и роли (раздел 04).
-- Цена и наличие у индексатора могут устареть, поэтому перед соглашением агент
-  получает котировку напрямую от магазина и службы доставки.
-- Без арбитра споры в первой версии не разрешаются протоколом. Это нужно учитывать
-  в режиме оплаты.
+- The core must support multi-party agreements and roles (section 04).
+- The price and stock held by the indexer may be out of date, so before the agreement the agent
+  gets a quote directly from the shop and the carrier.
+- Without an arbiter, the protocol does not resolve disputes in the first version. The settlement
+  mode has to take this into account.

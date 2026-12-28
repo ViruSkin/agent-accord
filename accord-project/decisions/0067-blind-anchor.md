@@ -1,39 +1,42 @@
-# 0067. Якорь вслепую — OPRF вместо HMAC у аккредитора
+# 0067. Blind anchor: OPRF instead of HMAC at the accreditor
 
-- Статус: принято
-- Дата: 2026-12-08
-- Развивает: [0012](0012-domain-taxi.md) (якорь репутации), [0054](0054-admission-rules.md)
+- Status: accepted
+- Date: 2026-12-08
+- Extends: [0012](0012-domain-taxi.md) (reputation anchor), [0054](0054-admission-rules.md)
 
-## Контекст
-Якорь — псевдоним человека по документу, выдаваемому раз в жизни. Им считают репутацию и лимиты «на человека».
-Вычислял его аккредитор как HMAC своим ключом сферы от «страна|номер». Верификатор присылал номер в открытую, и
-аккредитор, центральная точка всей сферы, копил номера документов и знал, кто в какой сфере появился. Открытый вопрос
-предлагал OPRF и откладывал его, потому что постквантовых OPRF устоявшегося вида нет.
+## Context
+An anchor is a person's pseudonym derived from a document issued once in a lifetime. It is used to count reputation and
+"per person" limits. The accreditor computed it as an HMAC of "country|number" with its sphere key. The verifier sent
+the number in the clear, and the accreditor, the central point of the whole sphere, accumulated document numbers and
+knew who had appeared in which sphere. The open question proposed OPRF and deferred it, because there are no mature
+post-quantum OPRFs.
 
-## Решение
-1. **Якорь — выход OPRF** по RFC 9497, набор `ristretto255-SHA512`, режим OPRF. Ключ сферы выводится из закрытого
-   зерна аккредитора и имени сферы.
-2. **Вход ослепляет верификатор.** Аккредитору уходит `{ sphere, blinded }`, обратно `{ evaluated }`. Номер в открытую
-   аккредитор не принимает.
-3. Спрашивать может только аккредитованный сейчас верификатор, как и раньше.
-4. **Открытый ключ не публикуется**, проверяемый режим (VOPRF) не используется (см. последствия).
-5. Реализация — `@noble/curves`, она уже в зависимостях ядра; новых пакетов нет.
+## Decision
+1. **The anchor is the output of an OPRF** under RFC 9497, suite `ristretto255-SHA512`, OPRF mode. The sphere key is
+   derived from the accreditor's private seed and the name of the sphere.
+2. **The verifier blinds the input.** `{ sphere, blinded }` goes to the accreditor, `{ evaluated }` comes back. The
+   accreditor does not accept a number in the clear.
+3. Only a currently accredited verifier may ask, as before.
+4. **The public key is not published**, and the verifiable mode (VOPRF) is not used (see Consequences).
+5. The implementation is `@noble/curves`, already among the core's dependencies; there are no new packages.
 
-## Последствия
-- Аккредитор не узнаёт ни номера, ни страны, и два запроса одного документа не связать. Ослепление скрывает вход
-  безусловно: квантовый противник не раскроет номера ни сейчас, ни задним числом по сохранённым запросам. Главная
-  утечка закрыта постквантово.
-- Тайна ключа сферы держится на дискретном логарифме. Квантовый противник, у которого есть пара «вход — ответ», может
-  вычислить ключ, а затем перебором номеров узнавать, чей якорь. Такая пара есть только у аккредитованного
-  верификатора, а он и так видит номера своих заявителей. Поэтому открытый ключ не публикуется: иначе пара была бы у
-  всех. Замена на постквантовый OPRF — новый открытый вопрос «Постквантовый ключ якоря».
-- Проверить, что аккредитор не подменил ключ для отдельного верификатора, нельзя. Это та же степень доверия, что и
-  раньше: якорь и так считал аккредитор.
-- Значения якорей меняются при переходе. Стадия — концепт, перевыпуск не нужен.
+## Consequences
+- The accreditor learns neither the number nor the country, and two requests for the same document cannot be linked.
+  Blinding hides the input unconditionally: a quantum adversary will not reveal the numbers, neither now nor
+  retroactively from saved requests. The main leak is closed post-quantum.
+- The secrecy of the sphere key rests on the discrete logarithm. A quantum adversary with an "input — response" pair can
+  compute the key and then find out whose anchor is whose by trying all numbers. Only an accredited verifier has such a
+  pair, and it sees its applicants' numbers anyway. That is why the public key is not published: otherwise everyone
+  would have the pair. A replacement with a post-quantum OPRF is a new open question, "Post-quantum anchor key".
+- It is impossible to check that the accreditor did not substitute the key for a particular verifier. This is the same
+  degree of trust as before: the accreditor computed the anchor anyway.
+- Anchor values change with the transition. The stage is a concept, no reissue is needed.
 
-## Рассмотренные альтернативы
-- **Оставить HMAC** — аккредитор продолжает копить номера. Отклонено.
-- **Проверяемый OPRF (VOPRF) с публичным ключом** — защищает от подмены ключа, но квантовый противник получил бы ключ
-  из публичного ключа и перебирал бы якоря всех людей. Отклонено: безопасность важнее.
-- **Постквантовые OPRF на решётках** — опубликованы, но не устоялись и не стандартизованы. Отложено до стандарта.
-- **Якорь считает сам верификатор общим ключом сферы** — любой верификатор перебирал бы чужие якоря. Отклонено.
+## Alternatives considered
+- **Keep HMAC** — the accreditor goes on accumulating numbers. Rejected.
+- **A verifiable OPRF (VOPRF) with a public key** protects against key substitution, but a quantum adversary would get
+  the key from the public key and enumerate everyone's anchors. Rejected: security matters more.
+- **Lattice-based post-quantum OPRFs** are published but neither mature nor standardised. Deferred until there is a
+  standard.
+- **The verifier computes the anchor itself with a common sphere key** — any verifier could enumerate other people's
+  anchors. Rejected.

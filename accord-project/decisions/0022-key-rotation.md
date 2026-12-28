@@ -1,49 +1,58 @@
-# 0022. Смена ключей по объявленному заранее набору
+# 0022. Key rotation to a set announced in advance
 
-- Статус: принято
-- Дата: 2026-11-27
-- Развивает: [0019](0019-post-quantum-hybrid-keys.md)
+- Status: accepted
+- Date: 2026-11-27
+- Extends: [0019](0019-post-quantum-hybrid-keys.md)
 
-## Контекст
-did — хеш первого набора ключей, а в наборе с самого начала объявлен хеш следующего (`next`). Пока не было записи о
-смене, украденный ключ нельзя было заменить: новый ключ — новый did, а с ним пропали бы паспорт, журнал, репутация и
-кошелёк. Взломанный алгоритм — то же самое.
+## Context
+A did is the hash of the first key set, and from the very beginning the set announces the hash of the next one (`next`).
+While there was no rotation record, a stolen key could not be replaced: a new key is a new did, and the passport,
+journal, reputation and wallet would be lost with the old one. The same goes for a broken algorithm.
 
-## Решение
-1. **Смена — на объявленный набор.** Запись о смене `{ v, did, n, prev, keys, at, sig }`: хеш ключей нового набора
-   совпадает с `next` прежнего, подписывает её **новый** набор. Прежние ключи её не подписывают: их могли украсть. Кто
-   украл нынешние ключи, а запасного секрета не видел, сменить ключи за владельца не может — открытых ключей следующего
-   набора нет нигде.
-2. **Запасной секрет — отдельно.** Секрет следующего набора хранится не в файле ключей, а отдельным файлом
-   (`next-key.json` у агента), который человеку СЛЕДУЕТ унести с машины. При смене создаётся новый запасной секрет,
-   его хеш — в `next` нового набора. Ключи, созданные раньше без отдельного секрета, выводят его из нынешнего: первая
-   смена у них спасает от взлома алгоритма, но не от кражи; дальше секрет уже отдельный.
-3. **Подпись несёт историю.** После смены подпись — `AXS2`: первый набор, все записи о смене и подписи нынешним набором.
-   Проверить её может любой, кто о смене не слышал: всё в самой подписи, как и раньше.
-4. **Прежний набор после смены не годится.** Узнав о смене, проверяющий не принимает подписанное прежним набором:
-   конверт — никогда (живое сообщение); объект со своим временем — если это время после смены; запись в журнале — если
-   она после записи о смене. Сделанное до смены остаётся верным: паспорта, соглашения, записи, отзывы.
-5. **О смене узнают сразу.** Запись `accord.keys.rotated` — в журнал участника: индексаторы и другие подписчики получают
-   её по подписке. Плюс каждая новая подпись несёт историю.
-6. **did, паспорт, журнал, репутация, кошелёк — те же.** Адрес кошелька выводится из секрета первого набора и со сменой
-   не меняется. Запечатанное до смены владелец открывает прежними секретами — они хранятся.
+## Decision
+1. **Rotation goes to the announced set.** The rotation record is `{ v, did, n, prev, keys, at, sig }`: the hash of the
+   new set's keys matches the previous set's `next`, and the **new** set signs it. The previous keys do not sign it:
+   they may have been stolen. Whoever stole the current keys but has not seen the next-key secret cannot rotate the keys
+   on the owner's behalf — the public keys of the next set are nowhere to be found.
+2. **The next-key secret is kept apart.** The secret of the next set is stored not in the key file but in a separate
+   file (`next-key.json` at the agent), which the person SHOULD take off the machine. On rotation a new next-key secret
+   is created, and its hash goes into the new set's `next`. Keys created earlier without a separate secret derive it
+   from the current one: their first rotation protects against a broken algorithm but not against theft; after that the
+   secret is separate.
+3. **The signature carries the history.** After a rotation the signature is `AXS2`: the first set, all rotation records
+   and signatures by the current set. Anyone who has not heard of the rotation can verify it: everything is in the
+   signature itself, as before.
+4. **The previous set is no good after rotation.** Having learned of a rotation, a verifying party does not accept what
+   is signed by the previous set: an envelope — never (it is a live message); an object with its own time — if that time
+   is after the rotation; a journal record — if it comes after the rotation record. What was done before the rotation
+   remains valid: passports, agreements, records, revocations.
+5. **A rotation becomes known at once.** The record `accord.keys.rotated` goes into the participant's journal: indexers
+   and other subscribers receive it by subscription. In addition, every new signature carries the history.
+6. **The did, passport, journal, reputation and wallet stay the same.** The wallet address is derived from the secret of
+   the first set and does not change on rotation. What was sealed before the rotation the owner opens with the previous
+   secrets — they are kept.
 
-Смену делает только человек: команда `keys rotate` у шлюза. У ИИ такого инструмента нет — запасного секрета он не видит.
+Only the person performs a rotation: the `keys rotate` command at the gateway. The AI has no such tool — it does not see
+the next-key secret.
 
-## Последствия
-- Подпись после смены больше: каждый прежний набор с подписью смены — около 16 КБ. Размер не экономим (ADR 0019).
-- Кто ещё не узнал о смене, примет подпись прежним набором. Поэтому смена доставляется подпиской, а не опросом.
-- Вор может подписать объект прежним набором и поставить время до смены. Для журнала это развилка (её видно), для
-  котировок и конвертов — срок жизни уже истёк. Долгоживущие объекты «задним числом» (паспорт, выданный укравшим
-  ключи верификатора) остаются риском — их отзывают обычным порядком.
+## Consequences
+- The signature is larger after a rotation: each previous set with its rotation signature is about 16 KB. We do not
+  economize on size (ADR 0019).
+- Whoever has not yet learned of the rotation will accept a signature by the previous set. That is why a rotation is
+  delivered by subscription, not by polling.
+- A thief can sign an object with the previous set and put a time before the rotation. For a journal this is a fork (it
+  is visible); for quotes and envelopes the lifetime has already expired. Long-lived "backdated" objects (a passport
+  issued by someone who stole a verifier's keys) remain a risk — they are revoked in the usual way.
 
-## Отложено
-- Перевод кошелька на новый секрет при смене: украденный файл ключей сейчас даёт и кошелёк.
-- Смена ключей у узлов организаций, индексаторов и в сети (у них общий механизм ядра есть, команд нет).
-- Хранение узнанных смен между перезапусками у проверяющего (сейчас — из журналов при синхронизации).
-- Делегирование ключа агенту; FN-DSA.
+## Deferred
+- Moving the wallet to a new secret on rotation: a stolen key file currently gives away the wallet too.
+- Key rotation for organizations' nodes, indexers and in the network (they have the core's common mechanism but no
+  commands).
+- Keeping learned rotations across restarts at the verifying party (currently they come from journals on synchronization).
+- Delegating a key to the agent; FN-DSA.
 
-## Рассмотренные альтернативы
-- Смену подписывает прежний набор — тогда её сделает и вор.
-- Отзыв ключа без замены — did пропал бы вместе со всем, что к нему привязано.
-- Спрашивать нынешний набор у сети при каждой проверке — запрос и точка отказа; история в подписи проверяется сама.
+## Alternatives considered
+- The previous set signs the rotation — then a thief can do it too.
+- Revoking a key without replacement — the did would be lost along with everything tied to it.
+- Asking the network for the current set at every verification — a request and a point of failure; the history in the
+  signature verifies itself.

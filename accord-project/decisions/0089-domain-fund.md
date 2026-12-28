@@ -1,42 +1,51 @@
-# 0089. Сфера «сбор средств»: группа сети по сумме
+# 0089. The "fundraising" sphere: a network group by amount
 
-- Статус: принято как направление
-- Дата: 2026-12-16
-- Изменено: 2026-12-16 — суммы взносов от сети скрыты: доказательство суммы группы (п. 1–3); пачки (п. 4); срок отзыва (п. 3); подряд после сбора (п. 6, ADR 0094)
-- Развивает: [0088](0088-domain-tours.md) (группа с порогом), [0087](0087-domain-exchange.md) (скрытое условие)
+- Status: accepted as a direction
+- Date: 2026-12-16
+- Amended: 2026-12-16 — pledge amounts are hidden from the network: a proof of the group's sum (items 1–3); batches
+  (item 4); withdrawal deadline (item 3); post-campaign award (item 6, ADR 0094)
+- Extends: [0088](0088-domain-tours.md) (threshold group), [0087](0087-domain-exchange.md) (hidden condition)
 
-## Контекст
-Сбор «всё или ничего» — на оборудование для школы, восстановление рифа, выпуск книги — имеет смысл, только если к
-сроку набралась цель. Сегодня деньги собирает площадка: она держит их, сама решает, набралось ли, берёт процент, а
-участник верит ей на слово.
+## Context
+An "all or nothing" campaign — for school equipment, restoring a reef, publishing a book — makes sense only if the goal
+is reached by the deadline. Today a platform collects the money: it holds it, decides itself whether the goal was
+reached, takes a percentage, and the participant takes its word for it.
 
-Группа с порогом (ADR 0088) считает сделки. Здесь порог — сумма, а сумму строки сеть не видит.
+A threshold group (ADR 0088) counts deals. Here the threshold is an amount, and the network does not see the amount of a
+line.
 
-## Решение
-1. **Группа по сумме — в ядре сети** (spec 12 §Группы). `group.open` с `target` и `currency`. Участник блокирует
-   взнос со скрытым условием (ADR 0087) `cond = H(min, валюта, соль)`: доказательство блокировки показывает, что
-   строки — в этой валюте и не меньше `min`. Сумму и соль знает только организатор (из условий сделки).
-2. **Сеть сумм не видит.** Когда допущенные взносы набирают цель, организатор отправляет `group.sum` —
-   доказательство (схема `groupsum`, до 32 взносов): у этих сделок условия — в валюте сбора, и сумма их `min` не
-   меньше цели. Сеть сверяет хеши со своими записями и проверяет доказательство. Она узнаёт только «цель набрана» —
-   ни сумм взносов, ни собранного.
-3. **Отзыв до решения** лишает силы доказательство, в которое вошёл взнос; организатор по событию строит новое из
-   оставшихся. Завысить нельзя: меньше цели доказательство не строится, чужая сумма не сходится с хешем блокировки.
-   Не допустить честный взнос организатор может — тогда тот не в счёт и вернётся сам. Отзыв возвращает взнос только
-   до `withdraw_until` (раньше решения): иначе отзыв в последнем блоке срывал бы сбор — организатор не успел бы
-   доказать заново. Это условие плана (`not time`), не новый механизм сети.
-4. **Больше 32 взносов — пачками.** Каждая пачка до 32 взносов доказывает «не меньше порога пачки»; цель набрана,
-   если сумма порогов пачек в силе не меньше цели. Организатор делит цель между пачками пропорционально их суммам —
-   сеть видит только это деление. Отзыв лишает силы только пачку взноса. Новая схема не нужна.
-5. **Сфера «сбор средств», профиль `fund/v0`** (`accord-protocol/spec/domains/fund`). Роли: участник (плательщик) и
-   организатор (организация с паспортом в сети). Один взнос — одна сделка. Набралось — всем выплата организатору;
-   нет — всем назад; до решения участник может отказаться. Арбитра нет.
+## Decision
+1. **A group by amount is in the network core** (spec 12 §Groups). `group.open` with `target` and `currency`. The
+   participant locks the pledge with a hidden condition (ADR 0087) `cond = H(min, currency, salt)`: the lock proof shows
+   that the lines are in this currency and no less than `min`. Only the organizer knows the amount and the salt (from
+   the terms of the deal).
+2. **The network does not see amounts.** When the admitted pledges reach the target, the organizer sends `group.sum`, a
+   proof (the `groupsum` circuit, up to 32 pledges) that these deals' conditions are in the campaign's currency and the
+   sum of their `min` is no less than the target. The network compares the hashes with its records and verifies the
+   proof. It learns only that "the target is reached" — neither the pledge amounts nor the total collected.
+3. **A withdrawal before the decision** invalidates a proof that included the pledge; on the event the organizer builds
+   a new one from the rest. Overstating is impossible: a proof below the target cannot be built, and a foreign amount
+   does not match the lock hash. The organizer can refuse to admit an honest pledge; then it does not count and comes
+   back by itself. A withdrawal returns the pledge only until `withdraw_until` (earlier than the decision): otherwise a
+   withdrawal in the last block would wreck the campaign, as the organizer would not have time to prove it again. This
+   is a plan condition (`not time`), not a new network mechanism.
+4. **More than 32 pledges go in batches.** Each batch of up to 32 pledges proves "no less than the batch threshold"; the
+   target is reached if the sum of the thresholds of valid batches is no less than the target. The organizer divides the
+   target between batches in proportion to their sums, and the network sees only this division. A withdrawal invalidates
+   only the pledge's own batch. No new circuit is needed.
+5. **The "fundraising" sphere, profile `fund/v0`** (`accord-protocol/spec/domains/fund`). Roles: participant (payer) and
+   organizer (an organization with a passport in the network). One pledge is one deal. If the target is reached,
+   everyone's payout goes to the organizer; if not, everyone gets their money back; before the decision a participant
+   can back out. There is no arbiter.
 
-6. **Подряд после сбора** (`campaign.award`). Исполнителя организатор выбирает, когда набралось; фактом `award` он
-   называет в каждой сделке взноса один общий договор сбора с исполнителем (сети — только хеш назначения, участнику — договор и исполнитель зашифрованными; перенос скрытый, ADR 0095). Агент участника сверяет
-   паспорт исполнителя и договор по профилю и переносит взнос туда (перенос строки, ADR 0094): деньги идут от
-   участников прямо к исполнителю, когда организатор принял работу; не принял к сроку — назад участнику. Не назвал
-   исполнителя к сроку — назад. Организатор решает, кому и когда, но взять деньги себе не может.
+6. **Post-campaign award** (`campaign.award`). The organizer chooses the contractor once the target is reached; with the
+   `award` fact it names, in every pledge deal, one common contract between the campaign and the contractor (the network
+   gets only the hash of the destination, the participant gets the contract and the contractor encrypted; the move is
+   hidden, ADR 0095). The participant's agent checks the contractor's passport and the contract against the profile and
+   moves the pledge there (line move, ADR 0094): the money goes from the participants straight to the contractor when
+   the organizer has accepted the work; if it was not accepted by the deadline, it goes back to the participant. If no
+   contractor was named by the deadline, it goes back. The organizer decides to whom and when, but cannot take the money
+   for itself.
 
-## Последствия
-- Порог группы теперь бывает по числу и по сумме — общий механизм ядра.
+## Consequences
+- A group threshold can now be by number and by amount — a general mechanism of the core.

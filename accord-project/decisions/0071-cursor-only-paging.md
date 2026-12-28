@@ -1,28 +1,31 @@
-# 0071. Листание выдачи только по курсору
+# 0071. Paging through results by cursor only
 
-- Статус: принято
-- Дата: 2026-12-13
-- Развивает: [0025](0025-verifiable-search-order.md), [0070](0070-revision-1-0.md)
+- Status: accepted
+- Date: 2026-12-13
+- Extends: [0025](0025-verifiable-search-order.md), [0070](0070-revision-1-0.md)
 
-## Контекст
-Ревизия 0070 добавила в поиск курсор `after`: следующая страница — строго после последней строки прежней, курсор входит в
-подписанный `query_hash`. Рядом остался номер строки `offset`. По номеру строку на стыке страниц можно выбросить
-незаметно: страница «с третьей строки» не обязывает индексатора ни к чему, кроме своего порядка. Функции курсора лежали в
-индексаторе, а агент листал по `offset` — проверка, ради которой курсор вводили, на стороне агента не работала.
+## Context
+Revision 0070 added the `after` cursor to search: the next page starts strictly after the last row of the previous one,
+and the cursor is part of the signed `query_hash`. The row number `offset` remained alongside it. With a row number, a
+row at a page seam can be dropped unnoticed: a page "from the third row" commits the indexer to nothing but its own
+order. The cursor functions lived in the indexer while the agent paged by `offset`, so the check the cursor was
+introduced for did not work on the agent's side.
 
-Выпусков протокола ещё нет, совместимость с `offset` держать не для кого.
+There are no protocol releases yet, so there is nobody to keep `offset` compatibility for.
 
-## Решение
-- В запросе поиска `offset` больше нет. Листать можно только курсором `after { key, id, variants }` — последней строкой
-  прежней страницы. В подписке на запрос `after` не допускается.
-- В ответе вместо `offset` и `next_offset` — `more: true | false`: есть ли совпадения после последней строки.
-- Ядро даёт `nextPageQuery`, `seamErrors` (проверка стыка: тот же запрос, курсор — ровно последняя строка прежней, каждый
-  ответ подписан на свой запрос) и `omissionProof`, который учитывает курсор. `pageOrderErrors` и отдельный
-  `cursorOmissionProof` индексатора убраны.
-- Агент листает по курсору и проверяет каждый стык; подписанный ответ каждой страницы сохраняет как доказательство.
+## Decision
+- The search request no longer has `offset`. Paging is possible only with the `after { key, id, variants }` cursor, the
+  last row of the previous page. `after` is not allowed in a query subscription.
+- The response has `more: true | false` instead of `offset` and `next_offset`: whether there are matches after the last
+  row.
+- The core provides `nextPageQuery`, `seamErrors` (the seam check: the same query, the cursor is exactly the last row of
+  the previous page, each response is signed for its own query) and `omissionProof`, which takes the cursor into
+  account. `pageOrderErrors` and the indexer's separate `cursorOmissionProof` were removed.
+- The agent pages by cursor and checks every seam; it keeps the signed response of every page as proof.
 
-## Последствия
-- Строка, выброшенная на стыке, доказуема: она подходит под запрос, стоит после подписанного курсора и до последней строки
-  страницы.
-- Перейти сразу на десятую страницу нельзя — только по порядку. Агенту это и не нужно: ему нужна вся выдача.
-- Эталонные примеры `search.json` перегенерированы.
+## Consequences
+- A row dropped at a seam is provable: it matches the query, stands after the signed cursor and before the last row of
+  the page.
+- Jumping straight to the tenth page is impossible, only in order. The agent does not need it anyway: it needs all the
+  results.
+- The `search.json` test vectors were regenerated.

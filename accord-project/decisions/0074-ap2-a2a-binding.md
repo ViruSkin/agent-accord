@@ -1,33 +1,33 @@
-# 0074. Привязка AP2 к A2A
+# 0074. Binding AP2 to A2A
 
-- Статус: принято
-- Дата: 2026-12-13
-- Развивает: [0033](0033-ap2.md)
+- Status: accepted
+- Date: 2026-12-13
+- Extends: [0033](0033-ap2.md)
 
-## Контекст
-Шлюз принимал оплату AP2 только навыками `ap2_*` (MCP и A2A одинаково), потому что для AP2 v0.2 не была опубликована
-привязка к A2A. AP2 v0.2.0 вышла 2026-04-28, но нормативной страницы привязки в ней так и нет. При этом эталонная
-реализация (`code/samples`) уже договорилась о формате:
-- URI расширения: `https://github.com/google-agentic-commerce/ap2/v1`;
-- части `data`: `ap2.mandates.CheckoutMandateSdJwt` и `ap2.mandates.PaymentMandateSdJwt`;
-- квитанция: `ap2.PaymentReceipt`.
+## Context
+The gateway accepted AP2 payments only through the `ap2_*` skills (the same over MCP and A2A), because no A2A binding
+had been published for AP2 v0.2. AP2 v0.2.0 came out on 2026-04-28, but it still has no normative page for the binding.
+Meanwhile the reference implementation (`code/samples`) has already settled on a format:
+- extension URI: `https://github.com/google-agentic-commerce/ap2/v1`;
+- `data` parts: `ap2.mandates.CheckoutMandateSdJwt` and `ap2.mandates.PaymentMandateSdJwt`;
+- receipt: `ap2.PaymentReceipt`.
 
-Агент, написанный по эталону, шлюз не понимал.
+The gateway did not understand an agent written to the reference.
 
-## Решение
-- Карточка шлюза с AP2 объявляет это расширение с `required: false`, потому что навыки работают и без него.
-- Сообщение с мандатами в частях `data` проверяется так же, как `ap2_pay`.
-- Расширение нужно запросить заголовком `A2A-Extensions`, и URI сравнивается точно. Подмена версии расширения — известная
-  атака на агентские протоколы. Без запроса оплату не принимаем.
-- Номера оплаты в сообщении AP2 нет, поэтому шлюз находит оплату по `nonce` закрытого мандата: шлюз выдал его под одну
-  оплату в `ap2_checkout`. Поиск ничего не доказывает, подпись и привязку к заказу проверяет `ap2_pay`. Поле
-  `accord.confirmation` называет оплату явно.
-- Ответ приходит артефактами. Квитанция заказа `ap2.CheckoutReceipt` — сразу. Это наш ключ: в эталоне квитанции заказа нет.
-  Квитанция оплаты `ap2.PaymentReceipt` приходит по событию исполнения, без опроса.
+## Decision
+- The card of a gateway with AP2 declares this extension with `required: false`, because the skills work without it too.
+- A message with mandates in `data` parts is checked in the same way as `ap2_pay`.
+- The extension must be requested with the `A2A-Extensions` header, and the URI is compared exactly. Substituting an
+  extension's version is a known attack on agent protocols. Without the request we do not accept the payment.
+- An AP2 message has no payment number, so the gateway finds the payment by the `nonce` of the closed mandate: the
+  gateway issued it for a single payment in `ap2_checkout`. The lookup proves nothing; the signature and the binding to
+  the order are checked by `ap2_pay`. The `accord.confirmation` field names the payment explicitly.
+- The response comes as artifacts. The order receipt `ap2.CheckoutReceipt` comes at once. This is our key: the reference
+  has no order receipt. The payment receipt `ap2.PaymentReceipt` comes on the fulfillment event, without polling.
 
-## Последствия
-- Агент по эталону AP2 платит через шлюз без знания навыков Accord. Checkout JWT и `nonce` он берёт через `ap2_checkout`
-  (по MCP или по A2A).
-- Формат взят из примеров, а не из нормы. Когда AP2 опубликует привязку v0.2, его нужно сверить с ней, и до тех пор пункт
-  числится в открытых вопросах как условно закрытый.
-- Реализация: `accord-gateway/src/a2a.ts`, тест `test/a2a-ap2.test.ts`.
+## Consequences
+- An agent written to the AP2 reference pays through the gateway without knowing Accord's skills. It gets the Checkout
+  JWT and `nonce` through `ap2_checkout` (over MCP or A2A).
+- The format is taken from samples, not from a norm. When AP2 publishes the v0.2 binding, it must be checked against it;
+  until then the item is listed among the open questions as conditionally closed.
+- Implementation: `accord-gateway/src/a2a.ts`, test `test/a2a-ap2.test.ts`.

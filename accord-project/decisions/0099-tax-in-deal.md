@@ -1,26 +1,28 @@
-# 0099. Налог в сделке
+# 0099. Tax in the deal
 
-- Статус: принято
-- Дата: 2026-12-17
-- Развивает: [0023](0023-audit-by-warrant.md) (аудит по ордеру), [0049](0049-turnover-report.md) (отчёт об оборотах)
+- Status: accepted
+- Date: 2026-12-17
+- Extends: [0023](0023-audit-by-warrant.md) (audit by warrant), [0049](0049-turnover-report.md) (turnover report)
 
-## Контекст
-Налоговая видит выручку организации по отчёту об оборотах и проверяет полноту по ордеру — уже после. Государству
-удобнее удерживать налог в момент оплаты, как удерживает банк, но в сети суммы и валюты сделок скрыты, и узел
-посчитать долю не может.
+## Context
+The tax authority sees an organization's revenue from the turnover report and checks completeness by warrant — after the
+fact. It is more convenient for the state to withhold tax at the moment of payment, as a bank does, but in the network
+the amounts and currencies of deals are hidden, and a node cannot calculate the share.
 
-## Решение
-1. **Ставки — в сети.** Налоговый орган юрисдикции (член органов аудита с `tax: true` в генезисе) операцией
-   `tax.rate` ставит ставку по валюте своей юрисдикции и закрытый адрес казны. Таблица ставок (до 8 валют) — в
-   корне состояния.
-2. **Облагаемая выплата** — флаг `tax` в плане сделки. Строку такой выплаты получатель забирает новой схемой
-   `claimtax`: она проверяет, что таблица — та, чей хеш в сети, находит ставку скрытой валюты строки и делит выплату:
-   получателю — за вычетом налога, казне — налог отдельной записью.
-3. Ни сумма, ни валюта, ни получатель не раскрываются: сеть видит только хеш таблицы и три новые записи.
+## Decision
+1. **Rates are in the network.** The jurisdiction's tax authority (a member of the auditors with `tax: true` in the
+   genesis) uses the `tax.rate` transaction to set a rate for a currency of its jurisdiction and the treasury's shielded
+   address. The rate table (up to 8 currencies) is in the state root.
+2. **A taxable payout** is a `tax` flag in the deal's plan. The recipient claims the line of such a payout with a new
+   circuit `claimtax`: it checks that the table is the one whose hash is in the network, finds the rate for the line's
+   hidden currency and splits the payout: to the recipient net of tax, to the treasury the tax as a separate note.
+3. Neither the amount, nor the currency, nor the recipient is disclosed: the network sees only the hash of the table and
+   three new notes.
 
-## Последствия
-- Налог нельзя «забыть» по сделке, где он объявлен: другой способ забрать строку сеть не примет.
-- Объявлять ли выплату облагаемой, решают профиль сферы и право юрисдикции; необъявленное видно в отчёте об оборотах
-  и по ордеру (ADR 0049, 0023).
-- Органы юрисдикции из генезиса получили лимит операций организации.
-- Отложено: льготы и разные ставки внутри одной валюты (по виду товара), налог с покупателя сверх цены.
+## Consequences
+- Tax cannot be "forgotten" in a deal where it is declared: the network will not accept another way of claiming the
+  line.
+- Whether to declare a payout taxable is decided by the sphere profile and the law of the jurisdiction; what was not
+  declared is visible in the turnover report and by warrant (ADR 0049, 0023).
+- The jurisdiction's auditors from the genesis got an organization's transaction limit.
+- Deferred: reliefs and different rates within one currency (by kind of goods), a tax on the buyer on top of the price.

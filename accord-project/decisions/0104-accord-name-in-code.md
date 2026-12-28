@@ -1,34 +1,38 @@
-# 0104. Имя в коде: Accord вместо AOX
+# 0104. The name in code: Accord instead of AOX
 
-- Статус: принято
-- Дата: 2026-12-28
+- Status: accepted
+- Date: 2026-12-28
 
-## Контекст
-Проект называется Agent Accord, сайт и общий репозиторий — тоже. В коде, протоколе и документации оставалось рабочее
-имя AOX. Код открыт, и два имени сбивают с толку; чем позже менять, тем больше чужих ссылок сломается.
+## Context
+The project is called Agent Accord, and so are the site and the common repository. The working name AOX remained in the
+code, the protocol and the documentation. The code is open, and two names are confusing; the later we change it, the
+more of other people's links will break.
 
-## Решение
-| Что | Было | Стало |
+## Decision
+| What | Was | Became |
 |---|---|---|
-| Репозитории и пакеты | `aox-*` | `accord-*` |
-| Идентификатор участника | `did:aox:z…` | `did:accord:z…` |
-| Метки подписей и вывода ключей | `aox/<что>/vN` | `accord/<что>/vN` |
-| Виды сообщений и записей | `aox.*` | `accord.*` |
-| Способ оплаты AP2 | `aox.accord` | `accord.money` |
-| Навыки шлюза | `aox_*` | `accord_*` |
-| Знакомство | `/.well-known/aox.json`, `/aox.md`, `/aox/v0/messages` | `/.well-known/accord.json`, `/accord.md`, `/accord/v0/messages` |
-| Подпись в JOSE | `AOX-HYBRID` | `ACCORD-HYBRID` |
-| Переменные окружения | `AOX_*` | `ACCORD_*` |
+| Repositories and packages | `aox-*` | `accord-*` |
+| Participant identifier | `did:aox:z…` | `did:accord:z…` |
+| Signature and key derivation labels | `aox/<what>/vN` | `accord/<what>/vN` |
+| Message and record kinds | `aox.*` | `accord.*` |
+| AP2 payment method | `aox.accord` | `accord.money` |
+| Gateway skills | `aox_*` | `accord_*` |
+| Introduction | `/.well-known/aox.json`, `/aox.md`, `/aox/v0/messages` | `/.well-known/accord.json`, `/accord.md`, `/accord/v0/messages` |
+| Signature in JOSE | `AOX-HYBRID` | `ACCORD-HYBRID` |
+| Environment variables | `AOX_*` | `ACCORD_*` |
 
-В текстах — Accord; полное имя проекта — Agent Accord.
+In texts it is Accord; the full name of the project is Agent Accord.
 
-## Последствия
-- Метки входят в подписанные байты и в вывод ключей: из того же зерна получается другой `did`, старые подписи не
-  проходят. Совместимости со старым именем нет: выпусков не было. Эталонные примеры пересобраны.
-- Данные локальной сети, созданные до переименования, не подходят: `bun run local` начинает с чистых.
-- Прежние ADR переписаны под новое имя, смысл решений не менялся.
-- Схемы доказательств (Noir) не пересобирались: в них имени нет, кроме строки автора.
+## Consequences
+- The labels are part of the signed bytes and of key derivation: the same seed yields a different `did`, and old
+  signatures do not verify. There is no compatibility with the old name: there were no releases. The test vectors were
+  rebuilt.
+- Local network data created before the renaming does not fit: `bun run local` starts from a clean state.
+- The earlier ADRs were rewritten for the new name; the meaning of the decisions did not change.
+- The proof circuits (Noir) were not rebuilt: they do not contain the name, except in the author line.
 
-## Рассмотренные варианты
-- **Переименовать только тексты и репозитории.** Отклонено: старое имя осталось бы в протоколе, а его потом не поменять.
-- **Префикс `agent-accord-`.** Отклонено: длинно, а «сеть Accord» и «валюта Accord» уже в глоссарии.
+## Alternatives considered
+- **Rename only the texts and repositories.** Rejected: the old name would stay in the protocol, where it cannot be
+  changed later.
+- **The prefix `agent-accord-`.** Rejected: it is long, and "Accord network" and "Accord currency" are already in the
+  glossary.

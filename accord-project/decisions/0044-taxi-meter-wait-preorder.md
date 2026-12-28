@@ -1,25 +1,27 @@
-# 0044. Счётчик, платное ожидание и предзаказ в такси
+# 0044. Meter, paid waiting and pre-orders in taxi
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Развивает: [0012](0012-domain-taxi.md) (такси)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Extends: [0012](0012-domain-taxi.md) (taxi)
 
-## Контекст
-В такси цена фиксировалась при заказе, и это была цена ровно за маршрут. Но пассажир может выйти на пять минут позже,
-и водитель ждёт бесплатно. Можно поехать по счётчику, когда маршрут заранее не ясен. Или заказать машину на шесть утра
-с вечера. Нужны плата, которая становится известна только в конце, и машина, которая не занята до часа подачи.
+## Context
+In taxi the price was fixed when ordering, and it was the price of exactly the route. But the passenger may come out
+five minutes late, and the driver waits for free. One may want to ride by the meter when the route is not clear in
+advance. Or order a car in the evening for six in the morning. What is needed is a charge that becomes known only at the
+end, and a car that is not busy until the pickup time.
 
-## Решение
-1. **Сумма известна в конце — потолок в блокировке, сумма в факте.** Блокируется потолок: цена плюс предел
-   ожидания, по счётчику — 150% оценки. Машина кладёт итог в скрытое поле `fare` факта `dropped`. Сеть платит
-   машине эту сумму, остаток возвращает пассажиру. Это тот же приём, что у акта возврата в аренде.
-2. **Ожидание считают по фактам сети.** Время между `arrived` и `met` минус бесплатное — обе стороны
-   получают одно число. Неявка сдвигается на предел платного ожидания.
-3. **Пробег пассажир считает сам, по своему телефону.** Данным машины он не верит. Допуск — 10% на разницу треков.
-   Больше — нет `ok`, дальше спор.
-4. **Предзаказ — заказ с `at`.** Машина остаётся свободной. Занятой она становится по разовому триггеру за
-   `preorder_lead_ms` до подачи. Заказы, которые помешают предзаказу, машина не берёт.
+## Decision
+1. **The amount is known at the end: a cap in the lock, the amount in the fact.** The cap is locked: the price plus the
+   waiting limit, or by the meter 150% of the estimate. The car puts the total into the hidden field `fare` of the
+   `dropped` fact. The network pays the car this amount and returns the rest to the passenger. This is the same
+   technique as the return act in rental.
+2. **Waiting is counted from the network's facts.** The time between `arrived` and `met` minus the free waiting — both
+   parties get the same number. A no-show is moved back by the paid waiting limit.
+3. **The passenger computes the mileage themselves, from their phone.** They do not trust the car's data. The tolerance
+   is 10% for the difference between tracks. If it is more, there is no `ok`, and a dispute follows.
+4. **A pre-order is an order with `at`.** The car stays free. It becomes busy by a one-shot trigger
+   `preorder_lead_ms` before the pickup. The car does not take orders that would interfere with the pre-order.
 
-## Последствия
-- Ядро не менялось: всё держится на языке условий (`amount_from` из факта, `after`).
-- Отложено: плата за позднюю отмену предзаказа, простой в пробке по счётчику, попутчики, межгород.
+## Consequences
+- The core did not change: everything rests on the condition language (`amount_from` from a fact, `after`).
+- Deferred: a fee for late cancellation of a pre-order, standing in traffic by the meter, shared rides, intercity trips.

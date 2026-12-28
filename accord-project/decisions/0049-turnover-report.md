@@ -1,30 +1,36 @@
-# 0049. Отчёт организации о своих оборотах
+# 0049. An organization's turnover report
 
-- Статус: принято
-- Дата: 2026-12-04
-- Развивает: [0023](0023-audit-by-warrant.md) (аудит по ордеру)
+- Status: accepted
+- Date: 2026-12-04
+- Extends: [0023](0023-audit-by-warrant.md) (audit by warrant)
 
-## Контекст
-Деньги в закрытых кошельках: сеть не видит сумм и людей, органы открывают операции только вместе и только по ордеру.
-Но налоговой нужна выручка каждой организации за период — без ордера на каждую сделку и без раскрытия покупателей.
-Справка о закрытии сделки сумм не содержит, поэтому одной её мало.
+## Context
+Money is in shielded wallets: the network sees neither amounts nor people, and auditors open transactions only together
+and only by warrant. But the tax authority needs each organization's revenue for a period, without a warrant for every
+deal and without disclosing the buyers. A deal's closure certificate contains no amounts, so it is not enough on its
+own.
 
-## Решение
-1. **Сеть запоминает запись выплаты.** Когда строку закрытого эскроу забирают по выплате, в строке остаётся `pay` —
-   обязательство записи, пришедшей получателю: `H(сумма, валюта, владелец, случайное)`. Плательщика в нём нет.
-2. **Организация называет свои выплаты сама:** сделка, строка, сумма, случайное — и подписывает отчёт.
-3. **Налоговая проверяет каждую строку по сети без доверия к организации и к узлу:** доказательство листа сделки под
-   решением кворума валидаторов, строка забрана в этом периоде, запись сходится с суммой и владельцем организации.
-   Завысить, занизить строку, повторить её или присвоить чужую выплату нельзя.
-4. **Полнота — выборочной проверкой по ордеру.** Скрыть выплату из отчёта можно, но копия блокировки в каждой сделке
-   называет получателя: проверка по ордеру находит недоплату, отвечает организация по праву юрисдикции.
+## Decision
+1. **The network remembers the payout note.** When a line of a shielded escrow is claimed as a payout, `pay` stays in
+   the line: the commitment of the note that went to the recipient, `H(amount, currency, owner, randomness)`. It does
+   not contain the payer.
+2. **The organization names its payouts itself:** deal, line, amount, randomness — and signs the report.
+3. **The tax authority checks every line against the network without trusting the organization or a node:** a proof of
+   the deal leaf under a decision of the validator quorum, the line was claimed in this period, the note matches the
+   amount and the organization as owner. A line cannot be overstated, understated, repeated, or taken from someone
+   else's payout.
+4. **Completeness comes from spot checks by warrant.** A payout can be left out of the report, but the audit copy of the
+   lock in every deal names the recipient: a check by warrant finds the underpayment, and the organization answers under
+   the law of the jurisdiction.
 
-## Последствия
-- В корне состояния строка закрытого эскроу получила поле `pay`; эталонные примеры сети перегенерированы.
-- Ядро (`accord-core`) не менялось; отчёт — в `accord-chain` (`buildTurnoverReport`, `verifyTurnoverReport`).
-- Отчёт о расходах и о выплатах, полученных не из сделок (переводы), — отложено.
+## Consequences
+- In the state root, a shielded escrow line gained the `pay` field; the network's test vectors were regenerated.
+- The core (`accord-core`) did not change; the report is in `accord-chain` (`buildTurnoverReport`,
+  `verifyTurnoverReport`).
+- A report on expenses and on payouts received outside deals (transfers) is deferred.
 
-## Рассмотренные альтернативы
-- **Доказательство с нулевым разглашением суммы по всем выплатам.** Доказало бы полноту только вместе с накопителем всех
-  выплат получателю — это раскрывает связь получателя с каждой сделкой сети. Отложено.
-- **Отчёт по справкам о закрытии.** В справке нет сумм, а добавить их — раскрыть суммы каждой сделки всем.
+## Alternatives considered
+- **A zero-knowledge proof of the sum over all payouts.** It would prove completeness only together with an accumulator
+  of all payouts to the recipient, which reveals the recipient's link to every deal in the network. Deferred.
+- **A report based on closure certificates.** The certificate has no amounts, and adding them would reveal every deal's
+  amounts to everyone.

@@ -1,40 +1,41 @@
-# 0065. Несвязываемые предъявления паспорта — пачка копий
+# 0065. Unlinkable passport presentations: a batch of copies
 
-- Статус: принято
-- Дата: 2026-12-08
-- Развивает: [0040](0040-domain-hire.md) (пачка копий документа), [0006](0006-verifiers-and-accreditation.md)
+- Status: accepted
+- Date: 2026-12-08
+- Extends: [0040](0040-domain-hire.md) (document copy batch), [0006](0006-verifiers-and-accreditation.md)
 
-## Контекст
-Человек показывает паспорт многим: аптеке «старше 18», прокату, площадке объявлений. Предъявления одного паспорта
-связываются по его `id`, подписи, солям и did владельца, поэтому проверяющие, сложив данные, видят его путь. Открытый
-вопрос предлагал подпись с нулевым разглашением (BBS+). Постквантовых зрелых схем такого рода нет, а безопасность
-важнее размера.
+## Context
+A person shows their passport to many: "over 18" to a pharmacy, to a rental shop, to a classifieds board. Presentations
+of one passport can be linked by its `id`, signature, salts and the owner's did, so verifying parties that pool their
+data see the person's trail. The open question proposed a zero-knowledge signature (BBS+). There are no mature
+post-quantum schemes of this kind, and security matters more than size.
 
-## Решение
-1. **Пачка копий паспорта**, тот же приём, что у документов (ADR 0040). Владелец просит у своего верификатора копии
-   на одноразовые ключи (`verifier.copies`). Каждая копия — обычный паспорт: свой `subject`, `id`, соли, пустышки,
-   подпись. Проверяющим ничего нового не нужно.
-2. **Утверждения приносит владелец.** Значений верификатор после выдачи не хранит, поэтому владелец прикладывает
-   исходный паспорт и раскрытия, а верификатор сверяет каждое с хешем. Владелец может перенести в копии не все
-   утверждения.
-3. **Время по суткам.** `issued_at` — начало суток, но не раньше общей границы верификатора (его первого выданного
-   паспорта), чтобы проверка аккредитации на момент выдачи проходила. `expires_at` — начало суток окончания исходного
-   паспорта. Точный момент выдачи не связывает копии.
-4. **Отзыв** паспорта той же записью называет и все его копии (`copies`).
-5. Агент держит копии у себя. Каждому проверяющему он показывает свою копию, а тому же проверяющему ту же.
+## Decision
+1. **A batch of passport copies**, the same technique as for documents (ADR 0040). The owner asks their verifier for
+   copies on one-time keys (`verifier.copies`). Each copy is an ordinary passport: its own `subject`, `id`, salts,
+   decoys and signature. Those checking it need nothing new.
+2. **The owner brings the claims.** The verifier does not keep the values after issuing, so the owner attaches the
+   original passport and the disclosures, and the verifier checks each one against its hash. The owner may carry over
+   only some of the claims into the copies.
+3. **Time by whole days.** `issued_at` is the start of the day, but not earlier than the verifier's common boundary (its
+   first issued passport), so that the check of accreditation at the time of issue passes. `expires_at` is the start of
+   the day on which the original passport expires. The exact moment of issue does not link the copies.
+4. **Revoking** the passport names all its copies in the same record (`copies`).
+5. The agent keeps the copies. It shows each checking party its own copy, and the same party the same copy.
 
-## Последствия
-- Предъявления разным проверяющим не связать криптографией. Связать их может только раскрытое уникальное
-  утверждение, поэтому агент раскрывает минимум.
-- После отзыва держатели копий могут узнать, что копии были одного человека. Принято: прошлые предъявления этим не
-  раскрываются тем, кто копий не держит, а отзыв — редкое событие.
-- Копий нужно много, каждая с постквантовой подписью. Цена в размере принята.
-- Число копий не ограничено, кроме 20 за запрос. Верификатор МОЖЕТ ввести свой лимит.
+## Consequences
+- Presentations to different checking parties cannot be linked cryptographically. Only a disclosed unique claim can link
+  them, so the agent discloses the minimum.
+- After a revocation, holders of the copies can learn that the copies belonged to one person. Accepted: this does not
+  reveal past presentations to those who hold no copies, and revocation is a rare event.
+- Many copies are needed, each with a post-quantum signature. The cost in size is accepted.
+- The number of copies is not limited, except for 20 per request. A verifier MAY set its own limit.
 
-## Рассмотренные альтернативы
-- **BBS+ и подобные подписи** — одна подпись, несвязываемые предъявления, но на парах эллиптических кривых, то есть
-  без постквантовой стойкости. Отклонено до появления постквантовой замены.
-- **Доказательство «паспорт в списке сети» по схеме `person`** — несвязываемо, но утверждения пришлось бы доказывать
-  в схеме, и стойкость та же, что у UltraHonk. Отклонено как основное. Для голоса человека схема остаётся (ADR 0057).
-- **Новый did и новый паспорт на каждого проверяющего** — каждый раз проверка человека заново. Отклонено: копия
-  делает то же без повторной проверки.
+## Alternatives considered
+- **BBS+ and similar signatures** — one signature, unlinkable presentations, but on elliptic curve pairings, that is,
+  with no post-quantum security. Rejected until a post-quantum replacement appears.
+- **A proof of "the passport is in the network's list" using the `person` circuit** — unlinkable, but the claims would
+  have to be proven in the circuit, and the security is the same as UltraHonk's. Rejected as the main method. The
+  circuit stays for a person's vote (ADR 0057).
+- **A new did and a new passport for every checking party** — the person is verified from scratch each time. Rejected: a
+  copy does the same without a repeated check.

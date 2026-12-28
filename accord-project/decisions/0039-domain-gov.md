@@ -1,34 +1,39 @@
-# 0039. Сфера «госуслуги» и отзыв документа
+# 0039. The "government services" sphere and document revocation
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Развивает: [0014](0014-holder-documents-pharmacy.md) (документы у владельца)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Extends: [0014](0014-holder-documents-pharmacy.md) (holder documents)
 
-## Контекст
-Цель проекта — подхват государством. Справки, выписки и разрешения — то, что государство выдаёт каждый день, и всё это
-уже ложится на документы у владельца. Но чего-то не хватало: документ нельзя было **отозвать**. Разрешение отзывают
-за нарушение, справку заменяют, лицензию приостанавливают. Без отзыва проверяющий принимает документ, которого уже
-нет, а разрешение, выданное на основании отменённого акта, живёт дальше.
+## Context
+The project's goal is adoption by the state. Certificates, extracts and permits are what the state issues every day, and
+all of it already fits holder documents. But something was missing: a document could not be **revoked**. A permit is
+revoked for a violation, a certificate is replaced, a license is suspended. Without revocation a checking party accepts
+a document that no longer exists, and a permit issued on the basis of a cancelled act lives on.
 
-Обычные беды госуслуг:
-- человек носит бумаги из одного ведомства в другое;
-- срок по закону нарушен, а следа нет;
-- отозванное разрешение продолжают предъявлять.
+The usual troubles of government services:
+- a person carries papers from one agency to another;
+- the statutory term is broken, yet there is no trace;
+- a revoked permit continues to be presented.
 
-## Решение
-1. **Отзыв документа — в ядре** (spec 09, 12):
-   - метка статуса `H({ document: H(<поля без sigs>), status: true })`; без документа её с ним не связать;
-   - операция сети `document.revoke { tag }`; сеть хранит, кто отозвал, и рассылает событие всем подписчикам;
-   - отозван — если отзыв от одного из подписавших; чужой отзыв по той же метке не в счёт, поэтому сеть не обязана
-     знать документ;
-   - проверка в момент предъявления — разовым запросом к сети; кто опирается на документ дольше — узнаёт по событию.
-2. **Сфера «госуслуги», профиль `gov/v0`** (`accord-protocol/spec/domains/gov`):
-   - ведомство — организация с утверждением `agency` в паспорте от государственного реестра;
-   - пошлина в эскроу, выдача к сроку по закону; не выдали — пошлина назад сама, а просрочка остаётся в сети;
-   - документы других ведомств заявитель показывает сам, только требуемые поля; ведомство проверяет и отзыв;
-   - выданное на основании отозванного отзывается следом — по событию, без перепроверок.
+## Decision
+1. **Document revocation is in the core** (spec 09, 12):
+   - the status tag is `H({ document: H(<fields without sigs>), status: true })`; without the document it cannot be
+     linked to it;
+   - the network transaction `document.revoke { tag }`; the network stores who revoked and sends the event to all
+     subscribers;
+   - a document is revoked if the revocation comes from one of its signers; someone else's revocation under the same tag
+     does not count, so the network does not have to know the document;
+   - the check at the moment of presentation is a single request to the network; whoever relies on the document for
+     longer learns by an event.
+2. **The "government services" sphere, profile `gov/v0`** (`accord-protocol/spec/domains/gov`):
+   - an agency is an organization with the claim `agency` in its passport from the state registry;
+   - the fee is in escrow, issuance is due within the statutory term; if nothing was issued, the fee goes back by
+     itself, and the delay stays in the network;
+   - the applicant shows other agencies' documents themselves, only the required fields; the agency also checks for
+     revocation;
+   - what was issued on the basis of a revoked document is revoked in turn — on the event, without rechecks.
 
-## Последствия
-- Отзыв нужен и другим сферам: рецепт, полис, билет, доступ к подписке.
-- Отложено: обжалование (суд как арбитр), отзыв органом, который документ не подписывал (ордер, spec 11), бесплатные
-  услуги, подпись сотрудника поверх подписи ведомства.
+## Consequences
+- Other spheres need revocation too: a prescription, a policy, a ticket, access to a subscription.
+- Deferred: appeal (a court as the arbiter), revocation by a body that did not sign the document (a warrant, spec 11),
+  free services, an employee's signature on top of the agency's.

@@ -1,52 +1,53 @@
-# 0004. Оплата: эскроу в собственной сети Accord
+# 0004. Payment: escrow in Accord's own network
 
-- Статус: принято как направление; сеть отложена. Деньги и сеть уточнены в [0009](0009-accord-money-issuers.md)
-- Дата: 2026-11-23
+- Status: accepted as a direction; the network is deferred. Money and the network are refined in [0009](0009-accord-money-issuers.md)
+- Date: 2026-11-23
 
-## Контекст
+## Context
 
-Нужен способ оплаты, при котором ни одна сторона не доверяет другой «на слово». Деньги
-замораживаются при заключении соглашения и выдаются только по подписанным фактам
-исполнения.
+We need a way to pay in which no side has to take another at its word. Money is
+frozen when the agreement is concluded and released only on signed fulfillment
+facts.
 
-Проект сейчас на стадии **концепта**. Реальная сеть и реальные деньги не нужны.
+The project is currently at the **concept** stage. A real network and real money are not needed.
 
-## Решение
+## Decision
 
-1. **Идеальный мир — своя сеть Accord** (рабочее название **леджер Accord**). Это
-   сеть, спроектированная под протокол (деньги и устройство — ADR 0009):
-   - идентичности Accord и кошельки — одни и те же ключи (Ed25519);
-   - эскроу и проверка фактов исполнения встроены в сеть, это не сторонний
-     смарт-контракт;
-   - условия выплаты читаются прямо из подписанного соглашения.
-2. **Устройство сети откладывается.** В концепте леджер — простой локальный
-   симулятор с тем же интерфейсом: заблокировать, выплатить, вернуть.
-3. **Потом — реальный мир.** Банковская оплата подключится как ещё один режим расчёта
-   через тот же интерфейс, без изменения ядра. *Уточнено в [0102](0102-pay-from-issuer-account.md): отдельного
-   режима нет — банк-эмитент выпускает со счёта клиента в момент оплаты и зачисляет вывод на счёт.*
+1. **The ideal world is Accord's own network** (working name: the **Accord ledger**). It is
+   a network designed for the protocol (money and design — ADR 0009):
+   - Accord identities and wallets are the same keys (Ed25519);
+   - escrow and verification of fulfillment facts are built into the network, not a third-party
+     smart contract;
+   - payout conditions are read directly from the signed agreement.
+2. **The design of the network is deferred.** In the concept the ledger is a simple local
+   simulator with the same interface: lock, pay out, refund.
+3. **The real world comes later.** Bank payment will be plugged in as one more settlement mode through the same
+   interface, without changing the core. *Refined in [0102](0102-pay-from-issuer-account.md): there is no separate mode
+   — the issuing bank issues from the customer's account at the moment of payment and credits withdrawals to the
+   account.*
 
-## Условия разблокировки (черновик)
+## Release conditions (draft)
 
-| Событие | Что происходит со средствами |
+| Event | What happens to the funds |
 |---|---|
-| Покупатель подписал `received` | Выплаты получателям по соглашению сразу |
-| Доставка подписала `delivered`, покупатель молчит N дней | Выплата автоматически |
-| Продавец не подписал `handed_over` за M дней | Возврат покупателю |
-| Покупатель возражает | Средства ждут решения **арбитра** (раздел 06); по решению — выплата сразу |
-| Весовой товар: фактическая сумма меньше заблокированной | Разница возвращается покупателю |
+| The buyer signed `received` | Payouts to the recipients under the agreement at once |
+| The carrier signed `delivered`, the buyer is silent for N days | Automatic payout |
+| The seller did not sign `handed_over` within M days | Refund to the buyer |
+| The buyer objects | The funds wait for the **arbiter's** ruling (section 06); payout at once on the ruling |
+| Goods sold by weight: the actual amount is less than the locked one | The difference is returned to the buyer |
 
-## Реализация в концепте (2026-11-23)
+## Implementation in the concept (2026-11-23)
 
-`accord-ledger` — симулятор: счета, эскроу по заключённому соглашению, выплаты по фактам
-и срокам. Условия выплат — на общем языке условий (spec 05), план лежит в соглашении и
-подписан всеми сторонами.
+`accord-ledger` is a simulator: accounts, escrow under a concluded agreement, payouts on facts
+and deadlines. Payout conditions use the common condition language (spec 05); the plan is part of the agreement and
+is signed by all parties.
 
-## Последствия
+## Consequences
 
-- Алгоритм подписи больше не зависит от внешней сети: **Ed25519** в ядре и в леджере.
-- Арбитр нужен для споров. Пока его нет, спор оставляет средства замороженными.
+- The signature algorithm no longer depends on an external network: **Ed25519** in the core and in the ledger.
+- An arbiter is needed for disputes. Until there is one, a dispute leaves the funds frozen.
 
-## Открытые вопросы (отложены вместе с сетью)
+## Open questions (deferred together with the network)
 
-- ~~Консенсус, валидаторы, комиссии, эмиссия, курс к фиату~~ → ADR 0009.
-- Значения N и M: общие для сферы или задаются в соглашении.
+- ~~Consensus, validators, fees, issuance, exchange rate to fiat~~ → ADR 0009.
+- The values of N and M: common to the sphere or set in the agreement.

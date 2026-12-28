@@ -1,63 +1,63 @@
-# 0010. Сеть Accord: своя реализация, согласие узлов по Tendermint
+# 0010. Accord network: our own implementation, node consensus by Tendermint
 
-- Статус: принято
-- Дата: 2026-11-24
-- Развивает: [0009](0009-accord-money-issuers.md)
+- Status: accepted
+- Date: 2026-11-24
+- Extends: [0009](0009-accord-money-issuers.md)
 
-## Контекст
-ADR 0009 определил деньги и устройство сети: валюты Accord эмитентов, узлы из аккредитованных
-организаций, без токена и комиссий. Нужна работающая сеть, а не симулятор одного процесса.
+## Context
+ADR 0009 defined the money and the design of the network: issuers' Accord currencies, nodes run by accredited
+organizations, no token and no fees. We need a working network, not a single-process simulator.
 
-## Решение
-1. **Новый репозиторий `accord-chain`** — узел сети, состояние, клиент. `accord-ledger` остаётся
-   симулятором, пока участники и мир симуляции не переведены на сеть.
-2. **Согласие узлов — алгоритм Tendermint** (Buchman, Kwon, Milosevic, 2018), реализованный в
-   проекте. Голоса узлов равны. Блок решён при precommit больше 2/3 узлов и окончателен.
-3. **Список узлов** — аккредитованные с ролью `validator`. Действует со следующего блока после
-   аккредитации или отзыва.
-4. **Блоки по работе.** Высота начинается, когда есть операция или наступил срок эскроу (разовый
-   триггер). Пустых блоков по расписанию нет. Таймеры — только разовые таймауты раунда.
-5. **Операция** — подписанная запись с временем подписи. Вместо порядкового номера — срок действия
-   (10 минут) и запрет повтора. Так агент может отправлять несколько операций параллельно.
-6. **Каждая операция попадает в блок с итогом.** Неудачная ничего не меняет, кроме расхода лимита.
-7. **Лимит операций** — запас и скорость восполнения на паспорт; считается в момент операции по
-   времени блока. Аккредитованные организации без паспорта получают лимит организации.
-8. **Детерминизм:** состояние меняют только блоки; только целые числа; время — время блока.
-   В блоке — хеш состояния после него, каждый узел сверяет его сам.
-9. **Связь узлов** — WebSocket напрямую. Узел при запуске подключается ко всем известным узлам, а
-   запустившийся позже подключается сам; повторных попыток по таймеру нет. Отставший узел догоняет
-   по блокам и проверяет решения.
-10. **Участники не спрашивают состояние, а подписываются** на свой счёт у любого узла.
+## Decision
+1. **A new repository, `accord-chain`** — the network node, the state, the client. `accord-ledger` remains
+   a simulator until the participants and the simulated world are moved to the network.
+2. **Node consensus is the Tendermint algorithm** (Buchman, Kwon, Milosevic, 2018), implemented within the
+   project. Node votes are equal. A block is decided at precommit by more than 2/3 of the nodes and is final.
+3. **The list of nodes** is those accredited with the `validator` role. It takes effect from the next block after
+   accreditation or revocation.
+4. **Blocks on demand.** A height begins when there is a transaction or an escrow deadline has come (a one-shot
+   trigger). There are no scheduled empty blocks. The only timers are one-shot round timeouts.
+5. **A transaction** is a signed record with a signing time. Instead of a sequence number there is a validity period
+   (10 minutes) and a ban on replay. So an agent can send several transactions in parallel.
+6. **Every transaction gets into a block with a result.** A failed one changes nothing except using up the limit.
+7. **Transaction limit** — an allowance and a refill rate per passport; computed at the moment of the transaction from
+   the block time. Accredited organizations without a passport get the organization limit.
+8. **Determinism:** only blocks change the state; integers only; time is block time.
+   A block carries the hash of the state after it, and every node checks it for itself.
+9. **Node connections** are direct WebSocket. On start a node connects to all known nodes, and
+   one that starts later connects by itself; there are no timer-based retries. A node that has fallen behind catches up
+   on blocks and verifies the decisions.
+10. **Participants do not query the state; they subscribe** to their account at any node.
 
-## Последствия
-- Сеть работает при потере меньше 1/3 узлов. Четыре узла выдерживают один выключенный.
-- Справка о закрытии и расписка о депозите подтверждаются решённым блоком. Их проверка в ядре
-  (сейчас — подпись леджера) переводится на решение блока при переходе участников на сеть.
-- **Закрытые кошельки** (2026-11-24): записи в дереве, метки траты, зашифрованные записи для получателя;
-  доказательства — Noir 1.0 и Barretenberg (UltraHonk с нулевым разглашением, WASM). Открыты только
-  выпуск, пополнение, вывод и гашение. Хеш — губка на перестановке Poseidon2.
-- **Закрытое эскроу** (2026-11-24) — «забирает тот, кому положено»:
-  - одноразовые ключи ролей сделки;
-  - строки выплат — хеши;
-  - условия считает сеть, строку забирает получатель доказательством;
-  - у одноразовых ключей сделки — запас операций самой сделки (32);
-  - залоги сторон (плата арбитру, страховка) — строки, которые блокирует сама сторона; из залогов
-    нескольких сторон платит проигравшая по решению.
-- **Анонимный отправитель** (2026-11-24) — по схеме RLN:
-  - паспорт один раз вносится в список (лист с лимитом из паспорта);
-  - операцию подписывает одноразовый ключ, к ней приложено доказательство «я в списке, это моя k-я
-    операция в эту минуту, k меньше лимита»;
-  - повтор метки отвергается.
-  - отзыв и истечение паспорта обнуляют лист; действителен только корень после последнего
-    изменения, старые доказательства не проходят.
-- Следующие этапы:
-  1. каждой стороне — её часть соглашения (spec 04);
-  2. переход участников и мира симуляции с `accord-ledger` на сеть.
+## Consequences
+- The network works with the loss of fewer than 1/3 of the nodes. Four nodes tolerate one being down.
+- The closure certificate and the stake receipt are confirmed by a decided block. Their verification in the core
+  (currently the ledger's signature) moves to the block decision when participants move to the network.
+- **Shielded wallets** (2026-11-24): notes in a tree, nullifiers, notes encrypted for the recipient;
+  proofs are Noir 1.0 and Barretenberg (UltraHonk with zero knowledge, WASM). Only
+  issuance, shielding, unshielding and redemption are open. The hash is a sponge over the Poseidon2 permutation.
+- **Shielded escrow** (2026-11-24) — "the one entitled collects":
+  - one-time keys for the deal's roles;
+  - payout lines are hashes;
+  - the network evaluates conditions, and the recipient collects the line with a proof;
+  - the deal's one-time keys have the deal's own allowance of transactions (32);
+  - the parties' deposits (arbiter's fee, insurance) are lines that the party itself locks; out of the deposits
+    of several parties, the one that loses under the ruling pays.
+- **Anonymous sender** (2026-11-24) — by the RLN scheme:
+  - a passport is entered in the list once (a leaf with the limit from the passport);
+  - the transaction is signed by a one-time key, with a proof attached: "I am in the list, this is my k-th
+    transaction this minute, k is below the limit";
+  - a repeated nullifier is rejected;
+  - revocation or expiry of the passport zeroes the leaf; only the root after the latest
+    change is valid, and old proofs do not pass.
+- Next stages:
+  1. to each party its own part of the agreement (spec 04);
+  2. moving the participants and the simulated world from `accord-ledger` to the network.
 
-## Рассмотренные альтернативы
-- **Готовый движок согласия** (CometBFT и подобные). Отклонено: сеть должна быть своей. Из чужих
-  систем берётся только алгоритм.
-- **Доказательство работы или доли.** Отклонено: нужны награды и комиссии, а у Accord их нет. Место
-  узла даёт аккредитация (ADR 0009, п. 13).
-- **Пустые блоки по расписанию.** Отклонено: работа сети привязана к событиям. Сроки — разовым
-  триггером.
+## Alternatives considered
+- **A ready-made consensus engine** (CometBFT and similar). Rejected: the network must be our own. Only the
+  algorithm is taken from other systems.
+- **Proof of work or of stake.** Rejected: it needs rewards and fees, and Accord has none. A node's
+  place is given by accreditation (ADR 0009, item 13).
+- **Scheduled empty blocks.** Rejected: the network's work is tied to events. Deadlines use a one-shot
+  trigger.

@@ -1,53 +1,58 @@
-# 0021. Залог площадке с жалобой через арбитра
+# 0021. Bond to a host with complaints through an arbiter
 
-- Статус: принято как направление
-- Дата: 2026-11-27
-- Связано: ADR 0018 (доска объявлений), ADR 0020 (новости), spec 06 (арбитраж)
+- Status: accepted as a direction
+- Date: 2026-11-27
+- Related: ADR 0018 (classifieds board), ADR 0020 (news), spec 06 (arbitration)
 
-## Контекст
-Площадке (доске объявлений, индексатору новостей) нужно, чтобы за записью стоял риск автора: объявление-приманка или
-выдуманный факт очевидца должны стоить денег. Залог за объявление уже был, но потерять его было нельзя: выплата площадке
-требовала подписи самого автора. Отдать решение площадке тоже нельзя — она забирала бы деньги у кого захочет.
+## Context
+A host (a classifieds board, a news indexer) needs the author to have something at risk behind a record: a bait listing
+or an eyewitness's made-up fact must cost money. A deposit for a listing already existed, but it could not be lost: a
+payout to the host required the signature of the author themselves. The decision cannot be given to the host either — it
+would take money from whomever it liked.
 
-## Решение
-**Общий профиль `bond/v0`** — пример поверх ядра, а не часть протокола (`accord-agent/examples/bond`,
-`accord-indexer/examples/bond`). Одна сделка на три роли:
-- `author` — вносит залог (в эскроу сети, закрытая сделка);
-- `host` — площадка; в котировке: сумма, срок, свои арбитры, потолок платы арбитру, свои правила;
-- `arbiter` — **жребием** среди общих: у площадки — её список (аккредитованные арбитры её аккредиторов), у человека —
-  аккредитованные его аккредиторами, с платой не выше потолка площадки. Площадка проверяет жребий сама.
+## Decision
+**A common profile `bond/v0`** — an example on top of the core, not part of the protocol (`accord-agent/examples/bond`,
+`accord-indexer/examples/bond`). One deal with three roles:
+- `author` — puts up the bond (in the network's escrow, a private deal);
+- `host` — the platform; its quote has: the amount, the term, its arbiters, the cap on the arbiter's fee, its rules;
+- `arbiter` — **drawn by lot** among the common ones: the host has its list (accredited arbiters of its accreditors),
+  the person has those accredited by their accreditors, with a fee no higher than the host's cap. The host checks the
+  lot itself.
 
-**Как живёт залог:**
-- Жалоб нет — залог возвращается автору сам: снял запись, площадка отпустила (`released`) или кончился срок.
-- Жалоба — сообщение площадке (о какой записи, что не так, доказательства), не публичная запись.
-- Площадка решает, стоит ли жалоба дела. Если стоит — вносит плату арбитру **своим** залогом, сообщает о споре в сеть
-  (`disputed`) и шлёт арбитру заявление с жалобой. С этой минуты залог автора сам не вернётся.
-- Автор даёт объяснения арбитру.
-- Арбитр решает фактом `ruling`: сколько из залога автора получает площадка (`host`) и чей залог платит арбитру
-  (`forfeit`). Прав автор — площадка ничего не получает, её залог уходит арбитру, залог автора возвращается. Неправ —
-  залог автора у площадки.
+**How a bond lives:**
+- No complaints — the bond returns to the author by itself: they took the record down, the host released it
+  (`released`), or the term ended.
+- A complaint is a message to the host (about which record, what is wrong, evidence), not a public record.
+- The host decides whether the complaint deserves a case. If it does, the host puts up the arbiter's fee with **its
+  own** deposit, reports the dispute to the network (`disputed`) and sends the arbiter a statement with the complaint.
+  From that minute the author's bond no longer returns by itself.
+- The author gives explanations to the arbiter.
+- The arbiter decides with a `ruling` fact: how much of the author's bond the host gets (`host`) and whose deposit pays
+  the arbiter (`forfeit`). If the author is right, the host gets nothing, its deposit goes to the arbiter, and the
+  author's bond returns. If wrong, the author's bond goes to the host.
 
-Отнять залог в одиночку площадка не может: без спора решения нет, а спор стоит ей платы арбитру. Поэтому пустые жалобы
-она до арбитра не доводит.
+The host cannot take the bond on its own: without a dispute there is no ruling, and a dispute costs it the arbiter's
+fee. So it does not bring empty complaints to the arbiter.
 
-**Где применено:**
-- **Доска объявлений** — залог за каждое объявление теперь `bond/v0`. Неправ автор — объявление снимается само (залога
-  больше нет).
-- **Новости** — залог очевидца **по выбору**: один залог на срок покрывает все его факты. С залогом лимит фактов в час
-  выше, у фактов — ссылка на залог. Неправ очевидец — все факты под этим залогом индексатор больше не показывает.
-  Без залога очевидец работает как раньше: залог не должен отсекать честных людей без денег.
+**Where it is applied:**
+- **Classifieds board** — the deposit for each listing is now `bond/v0`. If the author is wrong, the listing comes down
+  by itself (there is no bond any more).
+- **News** — an eyewitness's bond is **optional**: one bond for a term covers all their facts. With a bond the limit of
+  facts per hour is higher, and the facts refer to the bond. If the eyewitness is wrong, the indexer no longer shows any
+  facts under that bond. Without a bond an eyewitness works as before: a bond must not cut off honest people without
+  money.
 
-## Последствия
-- Жалоба — общий механизм для любой площадки с залогом; новые площадки берут профиль как есть.
-- Выиграл автор спор — залог вернулся целиком, но сделка залога закрыта. Объявлению на доске нужен новый залог;
-  факты очевидца остаются видны.
-- Плата арбитру в споре, который выиграл автор, — расход площадки. Это и есть цена ошибочной жалобы.
+## Consequences
+- A complaint is a common mechanism for any host with a bond; new hosts take the profile as is.
+- If the author won the dispute, the bond came back in full, but the bond deal is closed. A listing on the board needs a
+  new bond; an eyewitness's facts remain visible.
+- The arbiter's fee in a dispute won by the author is the host's expense. That is the price of a mistaken complaint.
 
-## Отложено
-- Жалобщик сам вносит залог за спор (тогда спор можно открыть без площадки).
-- Апелляция.
+## Deferred
+- The complainant puts up the deposit for the dispute (then a dispute can be opened without the host).
+- Appeal.
 
-## Рассмотренные альтернативы
-- Решает площадка — проще, но площадка становится судьёй в своём деле.
-- Залог без возможности потерять — ничего не сдерживает.
-- Свой залог в каждой сфере — то же самое два раза; механизм один.
+## Alternatives considered
+- The host decides — simpler, but the host becomes a judge in its own case.
+- A bond that cannot be lost — deters nothing.
+- A separate bond in each sphere — the same thing twice; the mechanism is one.

@@ -1,27 +1,29 @@
-# 0054. Правила приёма записей — общий механизм против спама
+# 0054. Record admission rules: a general mechanism against spam
 
-- Статус: принято
-- Дата: 2026-12-05
+- Status: accepted
+- Date: 2026-12-05
 
-## Контекст
-Защита от спама была у каждого примера своя: доска объявлений считала лимиты и залоги в своём коде, новости — в своём.
-Автор не мог заранее узнать, примет ли индексатор его запись, а отказ выглядел произволом.
+## Context
+Every example had its own spam protection: the classifieds board counted limits and deposits in its code, news in its
+own. An author could not know in advance whether an indexer would accept their record, and a refusal looked arbitrary.
 
-## Решение
-1. **Правила публичны.** Индексатор публикует правила приёма записью `accord.admission` в своём журнале и отдаёт их по
-   запросу `indexer.admission`. Отказывать можно только по опубликованным правилам; причина — в квитанции.
-2. **Лимиты — на человека, а не на аккаунт.** Счёт ведётся по якорю документа сферы (ADR 0012), у организации — по
-   регистрационному номеру. Новые did спамеру ничего не дают.
-3. **Общий набор ограничений:** вид паспорта, действующих записей на человека, новых в час, одна действующая запись
-   с тем же значением поля, залог bond/v0 за запись. Что считается «действующей», задаёт сфера.
-4. Фреймворк индексатора даёт механизм (`useAdmission`); доска объявлений переведена на него.
+## Decision
+1. **The rules are public.** An indexer publishes its admission rules as an `accord.admission` record in its journal and
+   returns them on the `indexer.admission` request. It may refuse only under published rules; the reason is in the
+   receipt.
+2. **Limits are per person, not per account.** Counting goes by the sphere's document anchor (ADR 0012), and for an
+   organization by its registration number. New dids give a spammer nothing.
+3. **A common set of restrictions:** the kind of passport, active records per person, new ones per hour, one active
+   record with the same field value, a bond/v0 deposit per record. What counts as "active" is defined by the sphere.
+4. The indexer framework provides the mechanism (`useAdmission`); the classifieds board has been moved to it.
 
-## Последствия
-- Агент автора проверяет правила до публикации; индексаторы сравнимы по правилам.
-- Цена спама — документ человека и деньги под залогом, а не вычисления (proof-of-work не используем: он дешёв для
-  ботнета и дорог для телефона).
-- Правила одного индексатора не ограничивают другие: запись, отклонённая одним, остаётся в журнале автора.
+## Consequences
+- The author's agent checks the rules before publishing; indexers can be compared by their rules.
+- The price of spam is a person's document and money held as a deposit, not computation (we do not use proof-of-work: it
+  is cheap for a botnet and expensive for a phone).
+- One indexer's rules do not restrict others: a record rejected by one stays in the author's journal.
 
-## Рассмотренные альтернативы
-- **Плата за каждую запись.** Делает публикацию платной для всех, а не для спамеров; залог возвращается честным.
-- **Proof-of-work.** Не зависит от числа людей за аккаунтами.
+## Alternatives considered
+- **A fee for every record.** Makes publishing paid for everyone, not just spammers; a deposit is returned to the
+  honest.
+- **Proof-of-work.** Does not depend on the number of people behind the accounts.

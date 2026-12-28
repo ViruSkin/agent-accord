@@ -1,88 +1,89 @@
-# 0012. Вторая сфера: такси
+# 0012. Second sphere: taxi
 
-- Статус: принято как направление
-- Дата: 2026-11-25
-- Развивает: [0002](0002-first-domain-commerce.md), [0011](0011-own-node-list.md)
+- Status: accepted as a direction
+- Date: 2026-11-25
+- Extends: [0002](0002-first-domain-commerce.md), [0011](0011-own-node-list.md)
 
-## Контекст
-Такси проверяет ядро на другом ритме: сделка живёт минуты, а не дни, машина всё время в движении.
-Сегодня между пассажиром и водителем стоит таксопарк или агрегатор: подбирает машину, назначает
-цену по формуле спроса, принимает оплату, разбирает жалобы. Известные злоупотребления:
-- несколько аккаунтов у одной машины или водителя и накрутка отзывов;
-- разгон цены через формулу спроса: водители уходят со смены или выключают геолокацию, чтобы
-  поднялся тариф, а заказ берёт первый в живой очереди;
-- ложное «я рядом» и ложное «подал», чтобы пошёл платный счётчик ожидания.
+## Context
+Taxi tests the core at a different rhythm: a deal lives for minutes, not days, and the car is always on the move.
+Today a taxi company or an aggregator stands between passenger and driver: it matches the car, sets
+the price by a demand formula, takes the payment, handles complaints. Known abuses:
+- several accounts for one car or driver, and inflated reviews;
+- driving up the price through the demand formula: drivers go off shift or switch off geolocation so that
+  the fare rises, and the order goes to the first in the live queue;
+- a false "I'm nearby" and a false "I've arrived" to start the paid waiting meter.
 
-## Решение
-1. **Сфера «такси», профиль `taxi/v0`** (`accord-protocol/spec/domains/taxi`).
-2. **Узел — машина.** У машины свой did и паспорт вида `vehicle`: госномер, VIN, разрешение на
-   такси, техосмотр. Владелец машины — водитель (самозанятый) или парк. Беспилотник — та же машина.
-3. **Водитель — утверждение «кто ведёт»: смена.** Водитель подписывает своим ключом заявление «веду
-   машину такую-то с … по …» и прикладывает свои паспорта: допуск к вождению такси, медосмотр на эту
-   смену (короткий паспорт). Машина показывает смену в каждой котировке. У беспилотника вместо смены —
-   допуск автопилота в паспорте машины.
-4. **Якорь репутации.** Репутация считается не по did (его можно завести сколько угодно), а по якорю:
-   - у водителя — **псевдоним по документу, который выдают один раз в жизни** (ИНН, СНИЛС или
-     национальный id). Верификатор получает его, когда проверяет документы;
-   - у машины — по VIN.
+## Decision
+1. **The "taxi" sphere, profile `taxi/v0`** (`accord-protocol/spec/domains/taxi`).
+2. **The node is the car.** A car has its own did and a passport of kind `vehicle`: number plate, VIN, taxi license,
+   roadworthiness inspection. The car's owner is the driver (self-employed) or a fleet. A driverless car is the same
+   kind of car.
+3. **The driver is the "who is driving" statement: a shift.** The driver signs with their own key the statement "I am
+   driving such-and-such a car from … to …" and attaches their passports: the permit to drive a taxi and the medical
+   check for this shift (a short-lived passport). The car shows the shift in every quote. A driverless car has an
+   autopilot permit in the car's passport instead of a shift.
+4. **Reputation anchor.** Reputation is counted not by did (one can create any number of those) but by an anchor:
+   - for a driver it is a **pseudonym from a document issued once in a lifetime** (a taxpayer number, a social insurance
+     number or a national id). The verifier obtains it when checking the documents;
+   - for a car it is from the VIN.
 
-   Псевдоним — хеш документа с закрытым ключом сферы у аккредитора: `HMAC(K_taxi, страна ‖ номер)`.
-   Простой хеш не годится: номеров мало, их можно перебрать. Свой ключ у каждой сферы — поэтому
-   водителя из такси не связать с ним же в другой сфере. Имени пассажир не видит, но все поездки
-   одного водителя складываются в одну историю, сколько бы did он ни завёл.
-5. **Живая доступность — по постоянному соединению.** Машина держит сокет с индексатором такси и
-   сообщает о себе, когда меняется район или статус (свободна, занята). Таймеров нет. Соединение
-   закрылось — машины нет в поиске. Район грубый, точное место машины видит только её пассажир.
-6. **Цена фиксирована до поездки.** Два режима, выбирает пассажир:
-   - **тариф:** маршрут и расстояние заданы в запросе, каждая машина считает цену по своему тарифу;
-   - **торг:** пассажир называет цену, машины соглашаются или называют свою.
+   The pseudonym is a hash of the document with the sphere's secret key held by the accreditor:
+   `HMAC(K_taxi, country ‖ number)`. A plain hash will not do: there are few numbers and they can be brute-forced. Each
+   sphere has its own key, so a driver from taxi cannot be linked to the same person in another sphere. The passenger
+   does not see the name, but all the rides of one driver add up to one history, however many dids they create.
+5. **Live availability over a permanent connection.** The car keeps a socket open to the taxi indexer and
+   reports when its area or status (free, busy) changes. There are no timers. If the connection
+   closes, the car is not in search. The area is coarse; only the car's own passenger sees its exact location.
+6. **The price is fixed before the ride.** Two modes, chosen by the passenger:
+   - **tariff:** the route and distance are given in the request, and each car computes the price by its own tariff;
+   - **haggling:** the passenger names a price, and cars agree or name their own.
 
-   В соглашении — итоговая сумма, она и блокируется. Счётчика нет. Формулы спроса нет вовсе:
-   выключенная геолокация никому ничего не поднимает, а живой очереди нет — заказ получает машина,
-   которую выбрал пассажир.
-7. **Время подачи — обязательство.** Машина называет его в котировке. Не подала к сроку — пассажиру
-   возвращается всё, а машина платит неустойку из своего залога. Срок — разовый триггер.
-8. **Подтверждение встречи.** Посадку подтверждает подпись пассажира, полученная рядом с машиной:
-   пассажир показывает QR-код, машина сканирует. Без неё «подал» — только заявление машины, и
-   пассажир может его оспорить. Платного ожидания в `taxi/v0` нет: бесплатное ожидание
-   фиксировано, плата за неявку — небольшая и с потолком.
+   The agreement holds the final amount, and that is what is locked. There is no meter. There is no demand formula at all:
+   switching off geolocation raises nothing for anyone, and there is no live queue — the order goes to the car
+   the passenger chose.
+7. **The pickup ETA is an obligation.** The car names it in the quote. If it does not arrive by the deadline, the
+   passenger gets everything back, and the car pays a penalty from its deposit. The deadline is a one-shot trigger.
+8. **Meeting proof.** Boarding is confirmed by the passenger's signature obtained next to the car:
+   the passenger shows a QR code, the car scans it. Without it "arrived" is only the car's statement, and
+   the passenger can dispute it. There is no paid waiting in `taxi/v0`: free waiting is
+   fixed, and the no-show fee is small and capped.
 
-## Арбитр — суд для всех споров
-Арбитр в такси — как суд: общий для пассажира и машины, выбран жребием, его решение освобождает любую
-выплату поездки, платит проигравший. Оспоренная подача в v0 решается без него (всем всё назад).
+## The arbiter is a court for all disputes
+In taxi the arbiter is like a court: common to the passenger and the car, drawn by lot; its ruling releases any payout
+of the ride, and the loser pays. In v0 a disputed arrival is resolved without it (everything goes back to everyone).
 
-## Сговор
-Запретить сговор технически нельзя. Если все машины в районе договорились о цене, пассажир увидит
-только высокие цены. Защита — открытый рынок: машины из соседних районов, другие парки,
-беспилотники. Агент к тому же помнит, сколько такая поездка стоила раньше.
+## Collusion
+Collusion cannot be forbidden by technical means. If all the cars in an area have agreed on a price, the passenger sees
+only high prices. The defense is an open market: cars from neighboring areas, other fleets,
+driverless cars. The agent also remembers what such a ride used to cost.
 
-## Последствия
-- Таксопарк как посредник не нужен. Как владелец машин он остаётся, а его роль подбора машин
-  переходит к индексатору такси.
-- Ядро и сеть меняются, и это проверка, насколько ядро расширяемо:
-  - новый вид паспорта `vehicle` (09);
-  - якорь в паспорте и расчёт репутации по якорю (07);
-  - условие «факт подписан и второй стороной» в плане оплаты (05);
-  - подтверждение встречи (см. ниже).
-- Правило проекта «только торговля» заменяется на «торговля и такси».
+## Consequences
+- The taxi company is not needed as an intermediary. It remains as an owner of cars, while its role of matching cars
+  passes to the taxi indexer.
+- The core and the network change, and this tests how extensible the core is:
+  - a new kind of passport, `vehicle` (09);
+  - an anchor in the passport and reputation computed by anchor (07);
+  - the condition "the fact is also signed by the other party" in the payment plan (05);
+  - meeting proof (see below).
+- The project rule "commerce only" is replaced by "commerce and taxi".
 
-## Подтверждение встречи — общий стандарт
-Принят в двух сферах: посадка в такси и «доставлено» в торговле. В торговле выплата по сроку теперь только при
-«доставлено» с кодом покупателя: ложное «доставил» больше не запускает выплату. Коды встречи по всем текущим
-сделкам — на личной странице человека в шлюзе.
+## Meeting proof — a common standard
+Adopted in two spheres: boarding a taxi and "delivered" in commerce. In commerce the payout by deadline now happens only
+with a "delivered" carrying the buyer's code: a false "delivered" no longer triggers a payout. Meeting codes for all
+current deals are on the person's private page in the gateway.
 
-### Как было задумано
-Тот же приём полезен курьеру: «доставлено» с подписью получателя, полученной рядом, снимает спор
-«ничего не привозили». Поэтому формат делается общим, а не таксистским:
-- подпись ключом роли в сделке над (сделка, случайное число, время);
-- способ передачи — QR-код в v0. NFC, RFID и Bluetooth — позже.
+### As it was conceived
+The same technique is useful to a courier: a "delivered" with the recipient's signature obtained nearby removes the
+"nothing was brought" dispute. So the format is made common rather than taxi-specific:
+- a signature with the role's key in the deal over (deal, random number, time);
+- the way of transfer is a QR code in v0. NFC, RFID and Bluetooth come later.
 
-У клиента агент, а не отдельная программа. Поэтому QR показывает агент: картинкой или ссылкой.
-Сканирует узел другой стороны.
+The customer has an agent, not a separate program. So the agent shows the QR: as a picture or a link.
+The other party's node scans it.
 
-## Отложено
-- Счётчик, платное ожидание, предзаказ на время, поездки с попутчиками.
-- Страховка пассажира.
-- Проверка, что за рулём тот же человек, что в смене.
-- Псевдоним без раскрытия номера аккредитору (OPRF).
-- NFC, RFID и Bluetooth для подтверждения встречи.
+## Deferred
+- A meter, paid waiting, pre-orders for a set time, shared rides.
+- Passenger insurance.
+- Checking that the person at the wheel is the one named in the shift.
+- A pseudonym without revealing the number to the accreditor (OPRF).
+- NFC, RFID and Bluetooth for meeting proof.

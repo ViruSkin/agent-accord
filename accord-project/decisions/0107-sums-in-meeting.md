@@ -1,24 +1,28 @@
-# 0107. Подпись при встрече покрывает и скрытые суммы
+# 0107. The signature at a meeting also covers hidden amounts
 
-- Статус: принято
-- Дата: 2026-12-28
-- Развивает: [0013](0013-domain-rental.md) п. 6 (поле `about`), [0026](0026-proximity-meeting.md); рядом с [0106](0106-amount-named-once.md)
+- Status: accepted
+- Date: 2026-12-28
+- Extends: [0013](0013-domain-rental.md) item 6 (the `about` field), [0026](0026-meeting-over-near-channel.md); alongside
+  [0106](0106-amount-named-once.md)
 
-## Контекст
-При возврате аренды или выезде человек подтверждает акт встречей: `about` — хеш акта, в акте — суммы. В сеть же суммы
-уходят отдельно, хешами, и сеть не знает, те ли они. Владелец мог показать акт «один день — ฿250», получить подпись, а
-в факт положить хеш платы за все дни. Плата за аренду уходит сразу, без срока возражения: спорить было не о чем.
+## Context
+On a rental return or on moving out, a person confirms the act by a meeting: `about` is the act's hash, and the amounts
+are in the act. But the amounts go to the network separately, as hashes, and the network does not know whether they are
+the same. An owner could show an act saying "one day — ฿250", get a signature, and put the hash of a fee for all the
+days into the fact. The rental fee is paid out at once, with no objection period: there was nothing left to dispute.
 
-## Решение
-- Факт с подтверждением встречи, из которого план берёт суммы, несёт `act` (хеш акта) и
-  `about = sha256({ act, sums })`: подпись человека покрывает и акт, и хеши сумм. Сеть пересчитывает `about` сама.
-- Акт приходит на устройство вместе с открытиями хешей. Агент сам считает, сколько должно быть, проверяет, что хеши
-  открываются ровно этими суммами, и только потом подтверждает встречу.
+## Decision
+- A fact with a meeting proof from which a plan takes amounts carries `act` (the act's hash) and
+  `about = sha256({ act, sums })`: the person's signature covers both the act and the amount hashes. The network
+  recalculates `about` itself.
+- The act arrives on the device together with the openings of the hashes. The agent calculates for itself how much it
+  should be, checks that the hashes open to exactly these amounts, and only then confirms the meeting.
 
-## Последствия
-- Сумма, на которую человек согласился при встрече, — та, что уйдёт. Сеть её по-прежнему не видит.
-- Затронуты профили аренды транспорта и жилья; формат токена встречи не менялся.
+## Consequences
+- The amount the person agreed to at the meeting is the one that will be paid. The network still does not see it.
+- The vehicle rental and home lease profiles are affected; the meeting token format did not change.
 
-## Рассмотренные варианты
-- **Срок возражения на каждую сумму.** Отклонено: деньги ждали бы зря, а человек уже всё подтвердил.
-- **Список сумм в самом токене встречи.** Отклонено: меняет формат ради того, что даёт хеш.
+## Alternatives considered
+- **An objection period for every amount.** Rejected: the money would wait for nothing, as the person has already
+  confirmed everything.
+- **A list of amounts in the meeting token itself.** Rejected: it changes the format for something a hash already gives.

@@ -1,31 +1,35 @@
-# 0052. Несколько юрисдикций в одной сети
+# 0052. Several jurisdictions in one network
 
-- Статус: принято
-- Дата: 2026-12-05
-- Развивает: [0023](0023-audit-by-warrant.md) (аудит по ордеру), [0051](0051-audit-search-by-person.md) (метки операций)
+- Status: accepted
+- Date: 2026-12-05
+- Extends: [0023](0023-audit-by-warrant.md) (audit by warrant), [0051](0051-audit-search-by-person.md) (transaction tags)
 
-## Контекст
-Сеть одна на всех, а государств много. Эмитенты ¤RUB и ¤THB работают в одной сети; гость из Таиланда платит рублями
-в России. Органы какой страны вправе открыть такую операцию? Одна общая группа органов дала бы любой стране доступ к
-операциям граждан другой.
+## Context
+There is one network and many states. The issuers of ¤RUB and ¤THB work in the same network; a visitor from Thailand
+pays in roubles in Russia. Which country's auditors may open such a transaction? A single common group of auditors would
+give any country access to the transactions of another country's citizens.
 
-## Решение
-1. **Генезис задаёт юрисдикции:** у каждой свои органы, свой порог и валюты эмитентов под ней.
-2. **Операция несёт копию для каждой юрисдикции, которой подлежит:** валюты операции и своей юрисдикции владельца
-   кошелька. Копия каждой — долями только её органов; метки поиска — тоже по юрисдикциям.
-3. **Каждая страна открывает только своё:** органы раскрывают доли по ордерам своего суда и только копий своей
-   юрисдикции.
-4. **Сеть требует копию страны валюты там, где валюту видит** — у операций с открытой суммой (выпуск, внесение, вывод,
-   гашение). У закрытых переводов и эскроу валюта скрыта: пропуск виден, когда открывают копию другой страны.
+## Decision
+1. **The genesis defines the jurisdictions:** each has its own auditors, its own threshold and the issuer currencies
+   under it.
+2. **A transaction carries a copy for every jurisdiction it falls under:** that of the transaction's currency and that of
+   the wallet owner. Each copy is split into shares for that jurisdiction's auditors only; search tags are per
+   jurisdiction too.
+3. **Each country opens only what is its own:** auditors disclose shares on warrants from their own court and only for
+   copies of their own jurisdiction.
+4. **The network requires the copy for the currency's country where it can see the currency** — in transactions with an
+   open amount (issue, deposit, withdrawal, redemption). In shielded transfers and escrow the currency is hidden: an
+   omission shows up when another country's copy is opened.
 
-## Последствия
-- Формат генезиса `audit` и копии в операции — по юрисдикциям; эталонные примеры сети перегенерированы.
-- Кошелёк знает свою юрисдикцию (`wallet.jurisdiction`) по паспорту владельца.
-- Отложено: обязательная копия страны валюты для закрытых переводов и эскроу (нужна валюта в доказательстве —
-  вместе с переходом на постквантовые доказательства); соглашения между странами о взаимных ордерах — это право.
+## Consequences
+- The genesis `audit` format and the copies in a transaction are per jurisdiction; the network's test vectors were
+  regenerated.
+- A wallet knows its jurisdiction (`wallet.jurisdiction`) from the owner's passport.
+- Deferred: a mandatory copy for the currency's country in shielded transfers and escrow (it needs the currency in the
+  proof, together with the move to post-quantum proofs); agreements between countries on mutual warrants — that is law.
 
-## Рассмотренные альтернативы
-- **Одна группа органов на сеть из представителей всех стран.** Порог над разными странами — любая коалиция стран
-  открывает операции граждан третьей. Отказ.
-- **Отдельный закрытый пул на каждую страну.** Сильная изоляция, но перевод между странами — обмен через границу
-  пулов; это усложняет обычную покупку за рубежом.
+## Alternatives considered
+- **One group of auditors for the network, made up of representatives of all countries.** With a threshold across
+  countries, any coalition of countries opens the transactions of a third country's citizens. Rejected.
+- **A separate shielded pool for each country.** Strong isolation, but a transfer between countries becomes an exchange
+  across the pool boundary, which complicates an ordinary purchase abroad.

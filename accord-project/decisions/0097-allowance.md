@@ -1,34 +1,37 @@
-# 0097. Средства по доверенности: трата в пределах суммы
+# 0097. Allowance: spending within an amount
 
-- Статус: принято
-- Дата: 2026-12-17
-- Развивает: [0096](0096-power-of-attorney.md) (доверенность), [0094](0094-line-move.md) (перенос строки)
+- Status: accepted
+- Date: 2026-12-17
+- Extends: [0096](0096-power-of-attorney.md) (power of attorney), [0094](0094-line-move.md) (line move)
 
-## Контекст
+## Context
 
-По доверенности (ADR 0096) представитель заключает сделку за доверителя, но платит своими деньгами. Опекуну
-пожилого человека, родителю ребёнка нужны деньги самого доверителя: тратить их в пределах суммы, не получая их в
-свой кошелёк. Предел должен держать сеть, а не честность представителя, и деньги должны оставаться доверителя —
-возврат по сделке не может уйти представителю.
+Under a power of attorney (ADR 0096) the representative concludes a deal for the principal but pays with their own
+money. The guardian of an elderly person or the parent of a child needs the principal's own money: to spend it within an
+amount without receiving it into their own wallet. The limit must be held by the network, not by the representative's
+honesty, and the money must remain the principal's: a refund under a deal must not go to the representative.
 
-## Решение
+## Decision
 
-1. **Средства по доверенности** — обычная закрытая сделка: плательщик — доверитель, строка — на имя представителя.
-   Её выплата объявляет трату получателем: `move: { fact: 'spend', by: 'representative', delegate: true }`. Отдать
-   (`give`) и закрыть (`close`, остаток назад) может только доверитель.
-2. **Трата** — новая операция `shield.escrow.spend` и схема `spend`: как перенос строки (ADR 0094), только
-   доказывает получатель строки, а не плательщик. Плательщик (`owner`) переходит в строки сделки назначения и в
-   остаток без изменений: это его деньги.
-3. **Возвраты — доверителю.** Операция несёт открытия строк и для плательщика (`payer_openings`,
-   `rem_payer_opening`); сторона доверителя узнаёт их из событий сети и сама забирает возврат.
-4. Куда тратить, называет факт `spend` представителя — сделку назначения и хеш её плана и ключей, как при переносе.
+1. **An allowance** is an ordinary shielded deal: the payer is the principal, the line is in the representative's name.
+   Its payout declares spending by the recipient: `move: { fact: 'spend', by: 'representative', delegate: true }`. Only
+   the principal can give it (`give`) and close it (`close`, the remainder goes back).
+2. **Spending** is a new transaction `shield.escrow.spend` and a circuit `spend`: like a line move (ADR 0094), only proven
+   by the recipient of the line rather than the payer. The payer (`owner`) carries over into the lines of the
+   destination deal and into the remainder unchanged: it is their money.
+3. **Refunds go to the principal.** The transaction carries line openings for the payer too (`payer_openings`,
+   `rem_payer_opening`); the principal's side learns them from network events and claims the refund itself.
+4. Where to spend is named by the representative's `spend` fact: the destination deal and the hash of its plan and keys,
+   as with a move.
 
-## Последствия
+## Consequences
 
-- Предел — сумма средств: больше строки не потратить, и деньги не уходят в кошелёк представителя. Но потратить их он
-  может в любую сделку, в том числе где получатель — он сам; это риск размером с сумму, как у выданной карты с
-  лимитом. Доверитель видит каждую трату (событие `moved`) и закрывает средства одним фактом.
-- Доверенность (ADR 0096) и средства независимы: сторонам сделки по-прежнему показывают доверенность, средства лишь
-  платят. Средства, открытые под доверенность, агент доверителя закрывает сам в момент её отзыва (событие сети; после
-  перезапуска — разовая проверка), даже если отозвал не доверитель, а орган.
-- Новой криптографии нет: схема `spend` — схема `move` с другой проверкой владения.
+- The limit is the amount of the allowance: no more than the line can be spent, and the money does not go into the
+  representative's wallet. But they can spend it in any deal, including one where they are the recipient; this is a risk
+  the size of the amount, as with a card handed over with a limit. The principal sees every spend (the `moved` event)
+  and closes the allowance with a single fact.
+- The power of attorney (ADR 0096) and the allowance are independent: the parties to a deal are still shown the power of
+  attorney, and the allowance only pays. An allowance opened under a power of attorney is closed by the principal's
+  agent itself at the moment of its revocation (a network event; after a restart, a single check), even if it was
+  revoked not by the principal but by an authority.
+- There is no new cryptography: the `spend` circuit is the `move` circuit with a different ownership check.

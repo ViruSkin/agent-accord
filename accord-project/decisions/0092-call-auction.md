@@ -1,29 +1,32 @@
-# 0092. Сведение заявок по расписанию: одна цена периода, заявки запечатаны
+# 0092. Call auction: one price per period, orders sealed
 
-- Статус: принято
-- Дата: 2026-12-16
-- Развивает: [0084](0084-auction.md) (закрытые торги), [0091](0091-securities.md) (ценные бумаги)
+- Status: accepted
+- Date: 2026-12-16
+- Extends: [0084](0084-auction.md) (sealed auctions), [0091](0091-securities.md) (securities)
 
-## Контекст
-На непрерывной бирже заявку видит тот, кто ведёт стакан, и тот, кто стоит к нему ближе: он успевает купить раньше и
-продать дороже. Выигрывает скорость, а не цена. Закрытые торги (ADR 0084) решают это для одного лота и одного
-победителя; для актива, который многие покупают и продают одновременно, нужен торг, где сходятся две стороны.
+## Context
+On a continuous exchange an order is seen by whoever runs the order book and by whoever stands closest to it: they
+manage to buy earlier and sell higher. Speed wins, not price. A sealed auction (ADR 0084) solves this for one lot and
+one winner; an asset that many buy and sell at the same time needs a market where two sides meet.
 
-## Решение
-1. **Профиль ядра `call-auction/v0`** (spec 05 §Сведение заявок) — общий, как и торги: сфера даёт актив и расчёт.
-2. **Заявки запечатаны до закрытия периода.** Площадка получает только отпечаток. После закрытия участники
-   раскрывают заявки; кто не раскрыл — не участвует.
-3. **Одна цена периода** — с наибольшим объёмом, затем с наименьшим перекосом. Все исполнения — по ней: покупатель с
-   пределом выше цены платит цену, а не свой предел.
-4. **Распределение без времени.** Сначала лучшие пределы; равные — по отпечатку, который нельзя выбрать заранее.
-   Граница исполняется частично.
-5. **Итог подписан площадкой и проверяется каждым.** Участник пересчитывает цену и исполнения сам; ошибка или
-   пропавшая заявка видны ему сразу и доказуемы подписью.
+## Decision
+1. **The core profile `call-auction/v0`** (spec 05 §Call auction) is general, like auctions: the sphere supplies the
+   asset and the settlement.
+2. **Orders are sealed until the period closes.** The venue receives only a commitment. After closing the participants
+   reveal their orders; those who did not reveal do not take part.
+3. **One price per period** — the one with the largest volume, then with the smallest imbalance. All executions are at
+   that price: a buyer with a limit above the price pays the price, not their limit.
+4. **Allocation without time.** The best limits come first; equal ones go by the commitment, which cannot be chosen in
+   advance. The margin is filled partially.
+5. **The result is signed by the venue and checked by everyone.** A participant recalculates the price and the
+   executions independently; an error or a missing order is visible to them at once and provable by the signature.
 
-## Последствия
-- Опередить заявку нельзя: до закрытия ее не видит никто, включая площадку.
-- Цена периода — общая: мелкий участник получает ту же цену, что и крупный.
-- Расчёт исполнений — дело сферы: для ценных бумаг — сделка «бумаги против денег» (ADR 0087, 0091).
+## Consequences
+- An order cannot be front-run: nobody sees it before closing, the venue included.
+- The period's price is common: a small participant gets the same price as a large one.
+- Settling the executions is the sphere's business: for securities it is a "securities against money" deal (ADR 0087,
+  0091).
 
-## Отложено
-- ~~Гарантия исполнения~~ → ADR 0093: задаток с заявкой, сорвавший расчёт теряет его в пользу контрагента.
+## Deferred
+- ~~Execution guarantee~~ → ADR 0093: earnest money with the order; whoever wrecks the settlement loses it to the
+  counterparty.

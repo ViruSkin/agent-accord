@@ -1,34 +1,42 @@
-# 0093. Сфера «ценные бумаги»: заявки с задатком, расчёт напрямую
+# 0093. The "securities" sphere: orders with earnest money, direct settlement
 
-- Статус: принято как направление
-- Дата: 2026-12-16
-- Развивает: [0091](0091-securities.md) (бумаги в сети), [0092](0092-call-auction.md) (сведение заявок), [0087](0087-domain-exchange.md) (две ценности в одной сделке)
+- Status: accepted as a direction
+- Date: 2026-12-16
+- Extends: [0091](0091-securities.md) (securities in the network), [0092](0092-call-auction.md) (call auction),
+  [0087](0087-domain-exchange.md) (two assets in one deal)
 
-## Контекст
-Ядро умеет держать бумагу в закрытом кошельке, обменивать её на деньги разом и сводить заявки по одной цене. До
-сведения неизвестно, кто кому платит: деньги и бумаги нельзя заблокировать заранее на получателя. Значит, сначала
-сведение, потом расчёт — и между ними участник может сорваться: подать заявку, сдвинуть ею цену и не рассчитаться.
+## Context
+The core can keep a security in a shielded wallet, exchange it for money at once, and match orders at a single price.
+Before matching it is not known who pays whom: money and securities cannot be locked in advance to a recipient. So
+matching comes first, then settlement, and in between a participant can drop out: submit an order, move the price with
+it and not settle.
 
-## Решение
-1. **Профиль `stocks/v0`** (`accord-protocol/spec/domains/stocks`). Площадка — организация с `venue_license`;
-   инвестор — человек через агента или организация; арбитр — для спора по отметкам.
-2. **Заявка — сделка с площадкой и задатком.** В условиях только отпечаток. Задаток — доля от предела заявки
-   (`margin_bp`), не меньше минимума: фальшивая заявка стоит пропорционально тому, насколько она могла сдвинуть цену.
-3. **Расчёт — напрямую между покупателем и продавцом**, сделкой «бумаги против денег» (ADR 0087). Её id и соль
-   скрытого условия каждая сторона выводит из итога сама; площадка в ней только наблюдатель.
-4. **Кто не рассчитался — теряет задаток**, площадка передаёт его контрагентам. Опоздание покупателя не ставится в
-   вину продавцу.
-5. **Площадка не держит ни денег, ни бумаг.** Она видит заявки только после закрытия и не может их опередить.
+## Decision
+1. **Profile `stocks/v0`** (`accord-protocol/spec/domains/stocks`). The venue is an organization with `venue_license`;
+   an investor is a person through an agent, or an organization; the arbiter is for disputes over marks.
+2. **An order is a deal with the venue, with earnest money.** The terms contain only the commitment. The earnest money
+   is a share of the order's limit (`margin_bp`), no less than a minimum: a fake order costs in proportion to how far it
+   could have moved the price.
+3. **Settlement is directly between the buyer and the seller**, by a "securities against money" deal (ADR 0087). Each
+   side derives its id and the hidden condition's salt from the result itself; the venue is only an observer in it.
+4. **Whoever did not settle loses the earnest money**, and the venue passes it to the counterparties. A buyer's delay is
+   not blamed on the seller.
+5. **The venue holds neither money nor securities.** It sees orders only after closing and cannot front-run them.
 
-## Последствия
-- Брокер, клиринговая организация и расчёт «через два дня» не нужны: расчёт — в блоке, сразу после итога.
-- Сеть не видит ни бумаг, ни количеств, ни цен: только задатки, отпечатки и хеши условий.
-- Площадка отмечает исход расчёта сама; если не отметила, инвестор до срока задатка подаёт спор со справками сети о
-  закрытии сделок расчёта — арбитр проверяет их общей функцией (`settleFindings`), плату арбитру несёт неправый.
-- Отметка не по итогу (искажены исполнения, цена, подпись) — агент по ней не рассчитывается и сразу оспаривает; арбитр
-  пересчитывает итог по заявке инвестора, сверенной с отпечатком (`orderFindings`).
+## Consequences
+- A broker, a clearing house and settlement "in two days" are not needed: settlement is in a block, right after the
+  result.
+- The network sees neither securities, nor quantities, nor prices: only earnest money, commitments and condition hashes.
+- The venue marks the outcome of settlement itself; if it did not, the investor files a dispute before the earnest money
+  deadline with the network's closure certificates of the settlement deals; the arbiter checks them with a common
+  function (`settleFindings`), and the party in the wrong bears the arbiter's fee.
+- If a mark does not follow the result (distorted executions, price or signature), the agent does not settle on it and
+  disputes at once; the arbiter recalculates the result from the investor's order, checked against the commitment
+  (`orderFindings`).
 
-## Отложено
-- Компенсация за заявку, выкинутую из итога. (Перезапуск посреди периода — сделан: состояние в файлах, снимок сети, разовые триггеры.)
-- ~~Покрытие заявки вместо задатка~~ — сделано: ADR 0094 (перенос строки); задаток заменён покрытием со штрафом.
-- Дивиденды и купоны, голосование, маржа, короткие продажи.
+## Deferred
+- Compensation for an order dropped from the result. (Restart in the middle of a period is done: state in files, a
+  network snapshot, one-shot triggers.)
+- ~~Order coverage instead of earnest money~~ — done: ADR 0094 (line move); earnest money was replaced by coverage with
+  a penalty.
+- Dividends and coupons, voting, margin, short selling.

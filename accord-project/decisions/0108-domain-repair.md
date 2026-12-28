@@ -1,31 +1,37 @@
-# 0108. Сфера «ремонт вещей и химчистка»
+# 0108. The "item repair and dry cleaning" sphere
 
-- Статус: принято
-- Дата: 2026-12-28
-- Развивает: [0013](0013-domain-rental.md) (акты под встречу), [0036](0036-domain-works.md)
+- Status: accepted
+- Date: 2026-12-28
+- Extends: [0013](0013-domain-rental.md) (acts bound to a meeting), [0036](0036-domain-works.md)
 
-## Контекст
-Человек отдаёт свою вещь чужим людям: обувь, часы, телефон, платье. Это не «работы по договору» (там мастер приходит
-сам и цена известна заранее) и не аренда (там чужая вещь у клиента, а не наоборот). Обычные беды:
-- вещь потеряли или испортили, а отвечают «в пределах стоимости услуги»;
-- цена после осмотра выросла, а вещь уже у них;
-- квитанцию потеряли — вещь не отдают;
-- царапину, которая была или появилась, доказать нечем.
+## Context
+A person gives their item to strangers: shoes, a watch, a phone, a dress. This is not "contract works" (there the
+technician comes to you and the price is known in advance) and not rental (there the client has someone else's item, not
+the other way round). The usual troubles:
+- the item was lost or damaged, and liability is "within the cost of the service";
+- the price went up after the inspection, and the item is already with them;
+- the receipt is lost, so the item is not given back;
+- there is no way to prove whether a scratch was already there or appeared later.
 
-## Решение
-1. **Сфера «ремонт вещей», профиль `repair/v0`** (`accord-protocol/spec/domains/repair`). Роли: заказчик, мастерская,
-   арбитр. Химчистка — та же сделка.
-2. **За вещь мастерская отвечает деньгами.** Заказчик называет ценность вещи, мастерская соглашается или нет. До
-   передачи она блокирует эту сумму в сделке; пока залога нет, агент вещь не отдаёт.
-3. **Цена — после осмотра, но не выше предела.** Предел заблокирован заранее. Мастерская подписывает отпечаток сметы,
-   человек решает: согласен — работают за эту цену, нет — забирает вещь и платит только за осмотр.
-4. **Передача и возврат — встречи под акт** с фото и недостатками. Квитанции нет: вещь отдают устройству заказчика.
-5. **«Готово» называет сумму, агент сверяет её в тот же миг** с согласованной. Не та — спор сразу, деньги стоят.
-6. **Сроки сами доводят до конца.** Не вернули и не сделали к сроку — ценность вещи уходит заказчику. Готово, а вещь не
-   забирают — работа оплачена, вещь остаётся на хранении. Забрал и молчит — расчёт через срок возражения.
+## Decision
+1. **The "item repair" sphere, profile `repair/v0`** (`accord-protocol/spec/domains/repair`). Roles: client, workshop,
+   arbiter. Dry cleaning is the same deal.
+2. **The workshop answers for the item with money.** The client names the item's declared value, and the workshop agrees
+   or not. Before the handover it locks this amount in the deal; until the deposit is there, the agent does not hand
+   over the item.
+3. **The price comes after the inspection but does not exceed the limit.** The limit is locked in advance. The workshop
+   signs the digest of the estimate and the person decides: if they agree, the work is done at this price; if not, they
+   take the item and pay only for the inspection.
+4. **Handover and return are meetings on an act** with photos and defects. There is no receipt: the item is given to the
+   client's device.
+5. **"Ready" names the amount, and the agent checks it at that same moment** against the agreed one. If it is different,
+   there is a dispute at once and the money stands still.
+6. **Deadlines carry the deal to the end by themselves.** Not returned and not done by the deadline: the item's value
+   goes to the client. Ready but not picked up: the work is paid, and the item stays in storage. Picked up and silent:
+   settlement after the objection period.
 
-## Последствия
-- Ядро ради сферы не менялось. Но при её разборе нашлись две общие дыры: [0106](0106-amount-named-once.md) и
-  [0107](0107-sums-in-meeting.md).
-- Отложено: поиск мастерских у индексатора, передача через курьера, предоплата за запчасти, гарантия на работу, продажа
-  невостребованной вещи.
+## Consequences
+- The core did not change for the sake of the sphere. But two general holes were found while working through it:
+  [0106](0106-amount-named-once.md) and [0107](0107-sums-in-meeting.md).
+- Deferred: finding workshops through an indexer, handover through a courier, prepayment for parts, a warranty on the
+  work, selling an unclaimed item.

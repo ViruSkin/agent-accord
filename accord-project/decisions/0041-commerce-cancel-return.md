@@ -1,27 +1,31 @@
-# 0041. Отмена заказа и возврат купленного
+# 0041. Order cancellation and purchase return
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Развивает: [0004](0004-payment-crypto-escrow.md) (оплата), [0026](0026-meeting-over-near-channel.md) (встреча)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Extends: [0004](0004-payment-crypto-escrow.md) (payment), [0026](0026-meeting-over-near-channel.md) (meeting)
 
-## Контекст
-Торговля жила без двух обычных вещей. Передумал до отправки — ждёшь срока передачи, хотя магазин ещё ничего не
-собрал. Купил и не подошло — вернуть нечем: деньги уже у магазина, и всё держится на его доброй воле. Возврат — это
-та же встреча из рук в руки, только наоборот, и та же опасность: кто отдал первым, тот и рискует.
+## Context
+Commerce lived without two ordinary things. If you change your mind before dispatch, you wait for the handover deadline
+although the shop has not packed anything yet. If you bought something and it did not suit you, there is no way to
+return it: the shop already has the money, and everything depends on its goodwill. A return is the same hand-to-hand
+meeting, only in reverse, and with the same danger: whoever gives first takes the risk.
 
-## Решение
-1. **Отмена** — факт покупателя `cancel` в условии полного возврата, пока нет `handed_over` (выдачи — при
-   самовывозе). Сеть возвращает деньги сразу; спор «успел ли магазин передать» решает порядок в блоке. Магазин
-   записывает передачу в сеть до того, как отдаёт посылку.
-2. **Возврат** — отдельная сделка `commerce/return/v1`, где **платит магазин**:
-   - правила возврата (дни, срок «принести») — открыто в котировке покупки, а значит, подписаны;
-   - сумма — сколько магазин получил; блокирует её он сам после заключения;
-   - деньги покупателю — по его факту `handed_back` с подтверждением встречи терминала магазина. Подпись магазина
-     у покупателя, товар — у магазина: никто не остаётся ни с чем.
-   - не принёс к сроку — деньги магазину назад.
-3. Узел получил ответ на встречу (`Node.answerMeeting`): раньше вызывал только узел, отвечал только человек.
+## Decision
+1. **Cancellation** is the buyer's `cancel` fact in the full refund condition, as long as there is no `handed_over` (for
+   pickup, no handover at the counter). The network returns the money at once; the dispute "did the shop hand it over in
+   time" is resolved by the order in the block. The shop records the handover in the network before it gives the parcel
+   away.
+2. **A return** is a separate deal `commerce/return/v1`, in which **the shop pays**:
+   - the return rules (days, the deadline to "bring it back") are open in the purchase quote, and therefore signed;
+   - the amount is what the shop received; the shop itself locks it after the deal is concluded;
+   - the money goes to the buyer on their `handed_back` fact with a meeting proof from the shop's terminal. The buyer
+     has the shop's signature, the shop has the goods: nobody is left with nothing.
+   - if the goods are not brought by the deadline, the money goes back to the shop.
+3. The node can now answer a meeting (`Node.answerMeeting`): previously only the node challenged and only the person
+   answered.
 
-## Последствия
-- Ядро не менялось: всё — на языке условий и встрече.
-- Закрыты отложенные пункты торговли: резерв (до срока котировки), атомарность сборного маршрута (ADR 0038).
-- Отложено: таможня, частичный возврат и обмен, гарантия после срока возврата, отказ принять возврат вопреки правилам.
+## Consequences
+- The core did not change: everything rests on the condition language and the meeting.
+- Deferred commerce items are closed: the reserve (until the quote expires), atomicity of a combined route (ADR 0038).
+- Deferred: customs, partial return and exchange, warranty after the return period, a refusal to accept a return
+  contrary to the rules.

@@ -1,39 +1,39 @@
-# 0005. Схемы данных задаёт индексатор
+# 0005. Data schemas are set by the indexer
 
-- Статус: принято
-- Дата: 2026-11-23
+- Status: accepted
+- Date: 2026-11-23
 
-## Контекст
+## Context
 
-Индексаторы бывают разные, и у каждого свои данные. Единую схему «на все сферы» в ядре
-держать нельзя: ядро не знает про сферы. Магазину и агенту при этом нужен понятный
-стандарт, чтобы данные «ложились» одинаково.
+Indexers differ, and each has its own data. A single schema "for all spheres" cannot be kept
+in the core: the core knows nothing about spheres. Still, the shop and the agent need a clear
+standard so that the data fits in the same way.
 
-## Решение
+## Decision
 
-1. **Каждый индексатор публикует свои схемы.** Схема — подписанная индексатором
-   запись. Её идентификатор — хеш, у неё есть версия.
-2. Схема описывает:
-   - поля и типы данных, единицы измерения;
-   - обязательные поля;
-   - по каким полям можно искать и фильтровать;
-   - **оси вариантов** — какие свойства задают варианты (размер, цвет…);
-   - условия индексатора — что он принимает и на каких правилах.
-3. **Магазин запрашивает схему у индексатора**, приводит свои данные к ней и
-   публикует записи в **своём** журнале со ссылкой на хеш схемы. Данные остаются у
-   магазина, у индексатора — копии.
-4. **Агент получает схему у индексатора** и по ней строит запросы.
-5. **Протокол стандартизирует не сами схемы, а язык их описания** (мета-схему) и
-   способ их получения. Поэтому любую схему любого индексатора можно разобрать
-   программно.
-6. Индексатор МОЖЕТ переиспользовать чужую схему (сослаться на её хеш). Так общие
-   схемы появятся сами, без центрального реестра.
+1. **Each indexer publishes its own schemas.** A schema is a record signed by the
+   indexer. Its identifier is a hash, and it has a version.
+2. A schema describes:
+   - fields and data types, units of measurement;
+   - required fields;
+   - which fields can be searched and filtered on;
+   - **variant axes** — which attributes define variants (size, color…);
+   - the indexer's terms — what it accepts and under which rules.
+3. **The shop requests the schema from the indexer**, maps its data to it and
+   publishes records in **its own** journal with a reference to the schema hash. The data stays with
+   the shop; the indexer has copies.
+4. **The agent gets the schema from the indexer** and builds queries by it.
+5. **The protocol standardizes not the schemas themselves but the language for describing them** (the meta-schema) and
+   the way to obtain them. So any schema of any indexer can be parsed
+   by a program.
+6. An indexer MAY reuse another's schema (refer to its hash). This way common
+   schemas will emerge on their own, without a central registry.
 
-## Последствия
+## Consequences
 
-- Магазин, зарегистрированный у нескольких индексаторов, публикует данные под
-  несколько схем или под одну общую, если индексаторы её разделяют.
-- Профиль сферы в протоколе становится уже: он описывает **сделку** (роли, факты
-  исполнения, расчёт), а данные каталога описывает индексатор.
-- Описание `commerce` в протоколе — пример схемы для индексатора товаров, а не
-  обязательный стандарт.
+- A shop registered with several indexers publishes data under
+  several schemas, or under one common schema if the indexers share it.
+- The sphere profile in the protocol becomes narrower: it describes the **deal** (roles, fulfillment
+  facts, settlement), while catalog data is described by the indexer.
+- The description of `commerce` in the protocol is an example schema for a product indexer, not
+  a mandatory standard.

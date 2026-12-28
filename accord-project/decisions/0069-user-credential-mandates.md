@@ -1,53 +1,56 @@
-# 0069. Мандаты AP2 от удостоверения человека — подписывает устройство человека
+# 0069. AP2 mandates from a person's credential: signed by the person's device
 
-- Статус: принято
-- Дата: 2026-12-10
-- Развивает: [0033](0033-ap2.md)
+- Status: accepted
+- Date: 2026-12-10
+- Extends: [0033](0033-ap2.md)
 
-## Контекст
-По ADR 0033 мандаты AP2 от имени человека подписывает шлюз своим ключом ES256 (модель Trusted Agent Provider). Человек
-соглашается на странице шлюза. Что согласие было, знает только шлюз. Кто получил ссылку на страницу или сам шлюз, тот
-может выпустить мандат без человека. Продавец и арбитр в споре видят подпись шлюза, а не человека.
+## Context
+Under ADR 0033, AP2 mandates on behalf of a person are signed by the gateway with its own ES256 key (the Trusted Agent
+Provider model). The person consents on the gateway's page. Only the gateway knows that consent was given. Whoever
+obtains the link to the page, or the gateway itself, can issue a mandate without the person. In a dispute, the merchant
+and the arbiter see the gateway's signature, not the person's.
 
-В AP2 есть вторая модель — User Credential. Внешний издатель выдаёт удостоверение на ключ того, кто держит экран
-согласия. Мандат — это предъявление удостоверения, где ключ держателя подписывает содержимое мандата
-(OpenID4VP `transaction_data` типа `delegate`, Delegate SD-JWT). Верить надо издателю, а не каждому поставщику агента.
+AP2 has a second model, User Credential. An external issuer issues a credential for the key of whoever holds the consent
+screen. A mandate is a presentation of the credential in which the holder's key signs the mandate's content
+(OpenID4VP `transaction_data` of type `delegate`, Delegate SD-JWT). One has to trust the issuer, not every agent
+provider.
 
-## Решение
-1. **Издатель — верификатор, выдавший паспорт человека.** Он и так удостоверяет человека и аккредитован. Удостоверение
-   `accord.user.1` — SD-JWT VC на ключ устройства человека (`cnf.kid`); did человека раскрывается выборочно. Просит его
-   владелец паспорта (`verifier.user_credential`). Срок — не дольше паспорта. Отзыв паспорта отзывает и удостоверение:
-   его id в `copies`, как у копий паспорта (ADR 0065).
-2. **Подписывает устройство человека** — Trusted Surface AP2. Шлюз шлёт ему запрос с мандатами, устройство показывает их
-   человеку и с согласия подписывает KB-SD-JWT поверх удостоверения. Подпись привязана к удостоверению, шлюзу, запросу и
-   самим мандатам.
-3. **Подписи — гибридные, не ES256.** Удостоверение и звено устройства подписаны гибридной подписью ядра (`ACCORD-HYBRID`
-   в заголовке JWS). Подпись несёт набор ключей, поэтому ключ называется did. ES256 остаётся только у закрытия
-   агентом: AP2 требует его от внешних агентов. Корень согласия теперь постквантовый.
-4. **Устройство подключено — шлюз сам не подписывает.** Оплату с человеком подтверждает подпись устройства на
-   закрытых мандатах. Кнопка на странице шлюза оплату больше не подтверждает. Открытые мандаты тоже подписывает
-   устройство.
-5. **Проверка при каждой оплате заново.** Удостоверение, аккредитация, отзыв, подключённое устройство, подпись звена.
-   Отзыв паспорта приходит по подписке на журнал верификатора и действует сразу. Отключение устройства (потеряно)
-   тоже действует сразу.
-6. **Запросы — по соединению.** Устройство подписано на поток `ap2.surface.watch`, отвечает `ap2.surface.answer`.
-   Подключение — только по личной ссылке человека.
+## Decision
+1. **The issuer is the verifier that issued the person's passport.** It already attests the person and is accredited.
+   The credential `accord.user.1` is an SD-JWT VC for the key of the person's device (`cnf.kid`); the person's did is
+   disclosed selectively. It is requested by the passport owner (`verifier.user_credential`). Its term is no longer than
+   the passport's. Revoking the passport also revokes the credential: its id is in `copies`, as with passport copies
+   (ADR 0065).
+2. **The person's device signs** — the AP2 Trusted Surface. The gateway sends it a request with the mandates; the device
+   shows them to the person and, with their consent, signs a KB-SD-JWT over the credential. The signature is bound to
+   the credential, the gateway, the request and the mandates themselves.
+3. **Signatures are hybrid, not ES256.** The credential and the device link are signed with the core's hybrid signature
+   (`ACCORD-HYBRID` in the JWS header). The signature carries the key set, so the key is named by its did. ES256 remains
+   only for closing by the agent: AP2 requires it from external agents. The root of consent is now post-quantum.
+4. **With a device connected, the gateway does not sign by itself.** A payment with the person present is confirmed by
+   the device's signature on the closed mandates. The button on the gateway's page no longer confirms a payment. Open
+   mandates are signed by the device too.
+5. **Everything is checked again on each payment.** The credential, accreditation, revocation, the connected device, the
+   link signature. A passport revocation arrives through a subscription to the verifier's journal and takes effect at
+   once. Disconnecting a (lost) device also takes effect at once.
+6. **Requests go over a connection.** The device is subscribed to the `ap2.surface.watch` stream and answers with
+   `ap2.surface.answer`. It can be connected only through the person's private link.
 
-## Последствия
-- Согласие человека доказуемо третьим: продавцу, арбитру. Достаточно открытых данных — подписи верификатора, его
-  аккредитации и подписи устройства. Шлюзу верить не нужно.
-- Утечка личной ссылки или взлом шлюза больше не дают выпустить мандат или подтвердить оплату. Ключа устройства в
-  шлюзе нет.
-- Внешний агент AP2 работает как раньше: получает цепочку и закрывает её своим ключом. Цепочка длиннее на одно звено и
-  тяжелее из-за постквантовых подписей. Безопасность важнее размера.
-- Внешний проверяющий AP2 без `ACCORD-HYBRID` корень проверить не сможет. В сети Accord мандат проверяет шлюз по
-  поручению продавца (ADR 0033), так что это не мешает.
-- Без подключённого устройства всё работает по ADR 0033.
+## Consequences
+- The person's consent can be proven to third parties: the merchant, the arbiter. Open data is enough: the verifier's
+  signature, its accreditation and the device's signature. There is no need to trust the gateway.
+- A leaked private link or a compromised gateway no longer allows issuing a mandate or confirming a payment. The device
+  key is not in the gateway.
+- An external AP2 agent works as before: it receives the chain and closes it with its own key. The chain is one link
+  longer and heavier because of the post-quantum signatures. Security matters more than size.
+- An external AP2 verifier without `ACCORD-HYBRID` will not be able to verify the root. In the Accord network the
+  mandate is verified by the gateway on the merchant's behalf (ADR 0033), so this is not an obstacle.
+- Without a connected device everything works as in ADR 0033.
 
-## Рассмотренные альтернативы
-- **Удостоверение на ES256 от верификатора** — совместимо с любым проверяющим AP2, но корень согласия снова
-  классический, и в верификатор входит классическая криптография. Отклонено.
-- **Удостоверение выдаёт сам шлюз** — шлюз держит ключи человека и мог бы выдать его себе. Независимости не
-  получается. Отклонено.
-- **Просто «доверенный ключ пользователя» (passkey) без издателя** — третьему лицу не видно, что ключ принадлежит
-  человеку с паспортом. Отклонено.
+## Alternatives considered
+- **An ES256 credential from the verifier** — compatible with any AP2 verifier, but the root of consent is classical
+  again, and classical cryptography enters the verifier. Rejected.
+- **The gateway itself issues the credential** — the gateway holds the person's keys and could issue it to itself. There
+  is no independence. Rejected.
+- **Just a "trusted user key" (passkey) without an issuer** — a third party cannot see that the key belongs to a person
+  with a passport. Rejected.

@@ -1,37 +1,44 @@
-# 0017. Цифровые подписки и покупки: онлайн-кино, музыка, каналы
+# 0017. Digital subscriptions and purchases: online cinema, music, channels
 
-- Статус: принято как направление
-- Дата: 2026-11-25
-- Развивает: [0014](0014-holder-documents-pharmacy.md), [0016](0016-transferable-documents-tickets.md)
+- Status: accepted as a direction
+- Date: 2026-11-25
+- Extends: [0014](0014-holder-documents-pharmacy.md), [0016](0016-transferable-documents-tickets.md)
 
-## Контекст
-Подписки проверяют ядро на повторяющихся платежах, цифровом доступе и закрытых записях для многих читателей.
-Сегодняшние проблемы:
-- подписку «забывают» отменить и платят годами;
-- одним аккаунтом пользуются десять человек;
-- автор канала зависит от площадки, которая держит деньги и подписчиков.
+## Context
+Subscriptions test the core on repeated payments, digital access and private records for many readers.
+Today's problems:
+- people "forget" to cancel a subscription and pay for years;
+- ten people use one account;
+- a channel's author depends on the platform that holds the money and the subscribers.
 
-Сколько сервис платит правообладателям и как делит деньги между исполнителями — дело самого сервиса (третий слой), не протокола.
+How much a service pays rights holders and how it splits money between performers is the service's own business (the
+third layer), not the protocol's.
 
-## Решение
-1. **Ядро (слой 1):**
-   - **Общий ключ.** Ядро умеет шифровать один текст для многих: `encryptWithKey` и `decryptWithKey` (AES-256-GCM, id ключа —
-     хеш ключа). Посты канала лежат в открытом журнале автора зашифрованными; ключ периода каждый подписчик получает
-     запечатанным для своего одноразового ключа.
-   - **Код владения «для кого».** В код владения (ADR 0016) можно вписать, кому он выписан (`for`). Сервис, получивший код
-     по сети, сверяет `for` с отправителем, поэтому пересланный чужой код не сработает. Для показа на входе (QR) `for` не нужен.
-2. **Профиль `media/v0` (слой 2, примеры — онлайн-кино, музыка, канал на одном фреймворке).**
-   - **Доступ — именной документ у владельца** на одноразовый ключ: подписка на период, прокат на часы или покупка навсегда.
-     Видео, трек или ключ периода канала сервис отдаёт только по свежему коду владения, выписанному тому, кто запрашивает.
-   - **Оплата в начале периода:** выплата сервису — по факту «доступ выдан»; не выдал к сроку — деньги назад.
-   - **Продление без опроса.** Человек один раз соглашается: «продлевать до отмены, не дороже X». В конце периода у агента
-     срабатывает разовый триггер (срок из договора), и агент покупает следующий период встык к прошлому. Если цена выше
-     согласия или сервис отказал — агент не продлевает, а спрашивает человека. Отмена — следующего периода просто нет.
-   - **Два механизма покупки — выбирает сервис:** подписка на каталог или покупка одной вещи (трек навсегда, фильм напрокат).
-   - **Канал:** ключ постов меняется каждый период ключа. Подписчику открыт архив до конца его подписки; посты, вышедшие
-     после конца подписки, он не прочитает, а уже прочитанное остаётся у него.
+## Decision
+1. **Core (layer 1):**
+   - **Group key.** The core can encrypt one text for many: `encryptWithKey` and `decryptWithKey` (AES-256-GCM, the key
+     id is the hash of the key). A channel's posts lie encrypted in the author's open journal; each subscriber receives
+     the period key sealed for their one-time key.
+   - **Holder proof "for whom".** A holder proof (ADR 0016) can state for whom it was made out (`for`). A service that
+     receives the proof over the network compares `for` with the sender, so forwarding someone else's proof does not
+     work. For showing it at an entrance (QR) `for` is not needed.
+2. **Profile `media/v0` (layer 2; examples: online cinema, music, a channel on one framework).**
+   - **Access is a named holder document** for a one-time key: a subscription for a period, a rental for hours or a
+     purchase forever. The service gives out a video, a track or a channel's period key only on a fresh holder proof
+     made out to the one requesting.
+   - **Payment at the start of the period:** the payout to the service is on the "access granted" fact; if it is not
+     granted by the deadline, the money goes back.
+   - **Renewal without polling.** The person consents once: "renew until cancelled, at no more than X". At the end of
+     the period a one-shot trigger fires at the agent (a deadline from the contract), and the agent buys the next period
+     back to back with the last. If the price is above the consent or the service refused, the agent does not renew but
+     asks the person. To cancel simply means there is no next period.
+   - **Two purchase mechanisms, chosen by the service:** a subscription to the catalog or the purchase of a single item
+     (a track forever, a film for rent).
+   - **Channel:** the key for posts changes every key period. The archive is open to a subscriber until the end of their
+     subscription; posts published after the subscription ends cannot be read, while what has been read stays with them.
 
-## Отложено
-- Пробный период, семейная подписка (один платит — доступ у нескольких), донаты автору.
-- Выплаты правообладателям через сеть (делёж «от слушателя»).
-- Защита самого контента (DRM): в примере сервис отдаёт контент только по коду; что человек делает с ним дальше — вне протокола.
+## Deferred
+- A trial period, a family subscription (one pays, several have access), donations to the author.
+- Payouts to rights holders through the network (a "listener-based" split).
+- Protection of the content itself (DRM): in the example the service gives out content only on a proof; what the person
+  does with it next is outside the protocol.

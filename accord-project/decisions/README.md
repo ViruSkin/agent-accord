@@ -1,129 +1,129 @@
-# Решения (ADR)
+# Decisions (ADR)
 
-Журнал архитектурных решений. Один файл — одно решение: `NNNN-краткое-имя.md`.
+A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 
-## Шаблон
+## Template
 
 ```markdown
-# NNNN. Заголовок
+# NNNN. Title
 
-- Статус: предложено | принято | заменено NNNN | отклонено
-- Дата: ГГГГ-ММ-ДД
+- Status: proposed | accepted | superseded by NNNN | rejected
+- Date: YYYY-MM-DD
 
-## Контекст
-## Решение
-## Последствия
-## Рассмотренные альтернативы
+## Context
+## Decision
+## Consequences
+## Alternatives considered
 ```
 
-## Список
+## List
 
-- [0001. Структура репозиториев](0001-repo-structure.md) — принято
-- [0002. Первая сфера — торговля с доставкой](0002-first-domain-commerce.md) — принято
-- [0003. Канал связи: HTTP API и WebSocket](0003-channel.md) — принято
-- [0004. Оплата: эскроу в собственной сети Accord](0004-payment-crypto-escrow.md) — принято; сеть — `accord-chain` (0010)
-- [0005. Схемы данных задаёт индексатор](0005-indexer-schemas.md) — принято
-- [0006. Верификаторы, паспорта и аккредитация](0006-verifiers-and-accreditation.md) — принято как направление
-- [0007. Стек ядра и криптография](0007-core-stack-and-crypto.md) — принято, криптография заменена 0019
-- [0008. Страховщик: обязательство обеспечено депозитом в сделке](0008-insurer-collateralized.md) — принято
-- [0009. Деньги Accord: валюты эмитентов в своей сети без комиссий](0009-accord-money-issuers.md) — принято как направление
-- [0010. Сеть Accord: своя реализация, согласие узлов по Tendermint](0010-accord-chain.md) — принято
-- [0011. Индексатор — заменяемый поиск; свой список узлов агента](0011-own-node-list.md) — принято
-- [0012. Вторая сфера: такси](0012-domain-taxi.md) — принято как направление
-- [0013. Третья сфера: аренда байков и машин](0013-domain-rental.md) — принято как направление
-- [0014. Документы у владельца; аптеки и клиники](0014-holder-documents-pharmacy.md) — принято как направление
-- [0015. Сфера: приём в клинике](0015-domain-clinic.md) — принято как направление
-- [0016. Передаваемые документы; сфера «билеты» (пример — кинотеатр)](0016-transferable-documents-tickets.md) — принято как направление
-- [0017. Цифровые подписки и покупки: онлайн-кино, музыка, каналы](0017-digital-subscriptions.md) — принято как направление
-- [0018. Доска объявлений: человек — исполнитель, общая защита от мусора и подлога](0018-board-classifieds.md) — принято как направление
-- [0019. Постквантовые ключи: гибридная подпись, набор ключей, смена алгоритма без форка](0019-post-quantum-hybrid-keys.md) — принято
-- [0020. Новости: факты источников, лента у агента, отклики о чужих записях](0020-news-facts-responses.md) — принято как направление
-- [0021. Залог площадке с жалобой через арбитра](0021-bond-complaint-arbiter.md) — принято как направление
-- [0022. Смена ключей по объявленному заранее набору](0022-key-rotation.md) — принято
-- [0023. Аудит по ордеру: органы юрисдикции открывают операции вместе и только по ордеру](0023-audit-by-warrant.md) — принято как направление
-- [0024. Тариф арбитра — корзины по сумме сделки](0024-arbiter-fee-brackets.md) — принято
-- [0025. Проверяемый порядок выдачи индексатора](0025-verifiable-search-order.md) — принято
-- [0026. Подтверждение встречи по ближнему каналу](0026-meeting-over-near-channel.md) — принято
-- [0027. Вход по документу через ближний канал](0027-entry-over-near-channel.md) — принято
-- [0028. Лицензии: CC BY 4.0 и Apache 2.0](0028-licenses.md) — принято
-- [0029. Закрытые записи в выдаче журнала](0029-redacted-records.md) — принято
-- [0030. Ревизия открытых вопросов перед черновиком 1.0](0030-open-questions-review.md) — принято
-- [0031. Корень состояния сети — разреженное дерево Меркла](0031-state-merkle-root.md) — принято
-- [0032. Хранилище — роль ядра](0032-storage.md) — принято
-- [0033. Совместимость с AP2 — оплата по мандатам через шлюз](0033-ap2.md) — принято
-- [0034. Двойной голос валидатора — доказательство от кого угодно, изъятие депозита](0034-validator-equivocation.md) — принято
-- [0035. Ревизия перед черновиком 1.0: спецификация против кода](0035-spec-code-review.md) — принято
-- [0036. Сфера «работы по договору» и общее правило этапов](0036-domain-works.md) — принято как направление
-- [0037. Сфера «аренда жилья» и общее правило регулярных платежей](0037-domain-lease.md) — принято как направление
-- [0038. Сфера «еда с доставкой» и атомарность составного заказа](0038-domain-food.md) — принято как направление
-- [0039. Сфера «госуслуги» и отзыв документа](0039-domain-gov.md) — принято как направление
-- [0040. Сфера «наём» и пачка копий документа](0040-domain-hire.md) — принято как направление
-- [0041. Отмена заказа и возврат купленного](0041-commerce-cancel-return.md) — принято как направление
-- [0042. Гарантия и доп. смета в работах; досрочный выезд и продление жилья](0042-works-lease-followups.md) — принято как направление
-- [0043. Продление на ходу и штрафы после возврата в аренде транспорта](0043-rental-extend-fines.md) — принято как направление
-- [0044. Счётчик, платное ожидание и предзаказ в такси](0044-taxi-meter-wait-preorder.md) — принято как направление
-- [0045. Скидка за опоздание и чаевые в еде с доставкой](0045-food-late-tips.md) — принято как направление
-- [0046. Обжалование отказа в госуслугах](0046-gov-appeal.md) — принято как направление
-- [0047. Записи о прежней работе в найме](0047-hire-work-reference.md) — принято как направление
-- [0048. Таможня при покупке за границей](0048-commerce-customs.md) — принято как направление
-- [0049. Отчёт организации о своих оборотах](0049-turnover-report.md) — принято
-- [0050. Переход заключённой сделки на новую версию профиля](0050-profile-version-transition.md) — принято
-- [0051. Поиск операций человека по ордеру — метки операций](0051-audit-search-by-person.md) — принято
-- [0052. Несколько юрисдикций в одной сети](0052-audit-jurisdictions.md) — принято
-- [0053. Анонимный отзыв — подпись ключом роли](0053-anonymous-review.md) — принято
-- [0054. Правила приёма записей — общий механизм против спама](0054-admission-rules.md) — принято
-- [0055. Подписка на поиск — пропуск на одноразовый ключ](0055-search-subscription.md) — принято
-- [0056. Доказательство хранения — по сроку договора, вызов от маяка сети](0056-proof-of-storage.md) — принято
-- [0057. Голос человека в репутации — метка по схеме анонимного лимита](0057-person-vote.md) — принято
-- [0058. Договор хранения — сроки доказательств как этапы оплаты](0058-storage-contract.md) — принято
-- [0059. Круг доверия в репутации — вес своих и закрытая отметка анонимного отзыва](0059-trust-circle.md) — принято
-- [0060. Метка человека — своя схема без номера](0060-person-circuit.md) — принято
-- [0061. Удаление в хранилище — по ордеру суда, с записью в журнале](0061-removal-by-warrant.md) — принято
-- [0062. Удаление у индексатора — тем же ордером суда](0062-indexer-removal-by-warrant.md) — принято
-- [0063. Сотрудник организации — ключ роли одной сделки на его устройстве](0063-staff-deal-keys.md) — принято
-- [0064. Скрытый отзыв — билет по закрытой сделке и доказательство без номера сделки](0064-hidden-review.md) — принято
-- [0065. Несвязываемые предъявления паспорта — пачка копий](0065-credential-copies.md) — принято
-- [0066. Несвязываемая оплата поиска — одноразовая личность и одноразовый кошелёк](0066-unlinkable-search-payment.md) — принято
-- [0067. Якорь вслепую — OPRF вместо HMAC у аккредитора](0067-blind-anchor.md) — принято
-- [0068. Эмитенты одной валюты: одна валюта, правопреемник при уходе, недостача на виду](0068-issuer-succession.md) — принято
-- [0069. Мандаты AP2 от удостоверения человека — подписывает устройство человека](0069-user-credential-mandates.md) — принято
-- [0070. Ревизия перед черновиком 1.0: спецификация и код сведены](0070-revision-1-0.md) — принято
-- [0071. Листание выдачи только по курсору](0071-cursor-only-paging.md) — принято
-- [0072. Отказ владельца от хранения и владелец в проверке доказательства](0072-storage-release.md) — принято
-- [0073. Срок зеркала журнала исполняется](0073-mirror-term.md) — принято
-- [0074. Привязка AP2 к A2A](0074-ap2-a2a-binding.md) — принято
-- [0075. Сфера «связь»: безлимит со скоростью, двусторонний замер, без номера телефона](0075-domain-telecom.md) — принято как направление
-- [0076. Сдача на месте: акт и встреча под его хеш](0076-on-site-handover.md) — принято
-- [0077. Сфера «гостиницы»: проживание по ночам, отмена по правилам, заселение встречей](0077-domain-stay.md) — принято как направление
-- [0078. Сфера «переход права»: продажа имущества с регистрацией, деньги — по факту реестра](0078-domain-property.md) — принято как направление
-- [0079. Задаток и предварительный договор — общее правило плана](0079-earnest-preliminary.md) — принято
-- [0080. Продажа вещи в залоге: долг банку — из цены, залог снимается регистрацией](0080-pledge-payoff.md) — принято
-- [0081. Покупка в кредит: банк покупателя вносит часть цены, залог — той же регистрацией](0081-purchase-credit.md) — принято
-- [0082. Погашение кредита на покупку по графику, снятие залога](0082-credit-repayment.md) — принято
-- [0083. Обращение взыскания на залог: ордер суда, продажа банком, остаток — владельцу](0083-foreclosure.md) — принято
-- [0084. Торги: закрытые ставки, задаток участия, подписанный итог](0084-auction.md) — принято
-- [0085. Рассрочка от продавца: первый взнос сразу, остаток по графику, залог у продавца](0085-seller-installments.md) — принято
-- [0086. Клиент сделок — в ядре: предлагать соглашения может и узел](0086-deal-client-in-core.md) — принято
-- [0087. Сфера «обмен валют»: две валюты в одной сделке, обе выплаты — разом](0087-domain-exchange.md) — принято как направление
-- [0088. Сфера «групповые туры»: порог группы проверяет сеть](0088-domain-tours.md) — принято как направление
-- [0089. Сфера «сбор средств»: группа сети по сумме](0089-domain-fund.md) — принято как направление
-- [0090. Встреча без связи: токен ближнего канала без срока жизни](0090-meeting-offline.md) — принято
-- [0091. Ценные бумаги в сети: депозитарий и ISIN](0091-securities.md) — принято
-- [0092. Сведение заявок по расписанию: одна цена периода, заявки запечатаны](0092-call-auction.md) — принято
-- [0093. Сфера «ценные бумаги»: заявки с задатком, расчёт напрямую](0093-domain-stocks.md) — принято как направление
-- [0094. Перенос строки: деньги из одной сделки в другую, минуя кошелёк](0094-line-move.md) — принято
-- [0095. Скрытый перенос строки](0095-hidden-move.md) — принято
-- [0096. Доверенность](0096-power-of-attorney.md) — принято
-- [0097. Средства по доверенности: трата в пределах суммы](0097-allowance.md) — принято
-- [0098. Доверенность у отвечающей стороны](0098-power-responder.md) — принято
-- [0099. Налог в сделке](0099-tax-in-deal.md) — принято
-- [0100. Тайное голосование](0100-secret-ballot.md) — принято
-- [0101. Сфера «кредит под залог»](0101-domain-credit.md) — принято
-- [0102. Оплата со счёта у эмитента](0102-pay-from-issuer-account.md) — принято
-- [0103. Сфера «коммунальные услуги»](0103-domain-utility.md) — принято
-- [0104. Имя в коде: Accord вместо AOX](0104-accord-name-in-code.md) — принято
-- [0105. Привязка доказательства к операции и память валидатора](0105-proof-binding-and-vote-memory.md) — принято
-- [0106. Сумму в сделке роль называет один раз](0106-amount-named-once.md) — принято
-- [0107. Подпись при встрече покрывает и скрытые суммы](0107-sums-in-meeting.md) — принято
-- [0108. Сфера «ремонт вещей и химчистка»](0108-domain-repair.md) — принято
-- [0109. Сфера «парковка»](0109-domain-parking.md) — принято
+- [0001. Repository structure](0001-repo-structure.md) — accepted
+- [0002. First sphere: commerce with delivery](0002-first-domain-commerce.md) — accepted
+- [0003. Channel: HTTP API and WebSocket](0003-channel.md) — accepted
+- [0004. Payment: escrow in Accord's own network](0004-payment-crypto-escrow.md) — accepted; network: `accord-chain` (0010)
+- [0005. Data schemas are set by the indexer](0005-indexer-schemas.md) — accepted
+- [0006. Verifiers, passports and accreditation](0006-verifiers-and-accreditation.md) — accepted as a direction
+- [0007. Core stack and cryptography](0007-core-stack-and-crypto.md) — accepted, cryptography superseded by 0019
+- [0008. Insurer: the obligation is backed by a deposit in the deal](0008-insurer-collateralized.md) — accepted
+- [0009. Accord money: issuers' currencies in its own network without fees](0009-accord-money-issuers.md) — accepted as a direction
+- [0010. Accord network: our own implementation, node consensus by Tendermint](0010-accord-chain.md) — accepted
+- [0011. The indexer is replaceable search; the agent's own node list](0011-own-node-list.md) — accepted
+- [0012. Second sphere: taxi](0012-domain-taxi.md) — accepted as a direction
+- [0013. Third sphere: bike and car rental](0013-domain-rental.md) — accepted as a direction
+- [0014. Holder documents; pharmacies and clinics](0014-holder-documents-pharmacy.md) — accepted as a direction
+- [0015. Sphere: clinic appointments](0015-domain-clinic.md) — accepted as a direction
+- [0016. Transferable documents; the "tickets" sphere (example: a cinema)](0016-transferable-documents-tickets.md) — accepted as a direction
+- [0017. Digital subscriptions and purchases: online cinema, music, channels](0017-digital-subscriptions.md) — accepted as a direction
+- [0018. Classifieds board: a person as the provider, common protection against junk and forgery](0018-board-classifieds.md) — accepted as a direction
+- [0019. Post-quantum keys: hybrid signature, key set, changing the algorithm without a fork](0019-post-quantum-hybrid-keys.md) — accepted
+- [0020. News: facts from sources, the feed at the agent, responses to others' records](0020-news-facts-responses.md) — accepted as a direction
+- [0021. Bond to a host with complaints through an arbiter](0021-bond-complaint-arbiter.md) — accepted as a direction
+- [0022. Key rotation to a set announced in advance](0022-key-rotation.md) — accepted
+- [0023. Audit by warrant: a jurisdiction's auditors open transactions together and only by warrant](0023-audit-by-warrant.md) — accepted as a direction
+- [0024. Arbiter's tariff: brackets by deal amount](0024-arbiter-fee-brackets.md) — accepted
+- [0025. Verifiable order of the indexer's results](0025-verifiable-search-order.md) — accepted
+- [0026. Meeting proof over the near channel](0026-meeting-over-near-channel.md) — accepted
+- [0027. Entry by document over the near channel](0027-entry-over-near-channel.md) — accepted
+- [0028. Licenses: CC BY 4.0 and Apache 2.0](0028-licenses.md) — accepted
+- [0029. Private records when serving a journal](0029-redacted-records.md) — accepted
+- [0030. Review of open questions before draft 1.0](0030-open-questions-review.md) — accepted
+- [0031. Network state root: a sparse Merkle tree](0031-state-merkle-root.md) — accepted
+- [0032. Storage is a core role](0032-storage.md) — accepted
+- [0033. AP2 compatibility: payment by mandates through the gateway](0033-ap2.md) — accepted
+- [0034. Validator equivocation: proof from anyone, forfeiture of the stake](0034-validator-equivocation.md) — accepted
+- [0035. Review before draft 1.0: specification against code](0035-spec-code-review.md) — accepted
+- [0036. The "contract works" sphere and the general rule of stages](0036-domain-works.md) — accepted as a direction
+- [0037. The "home lease" sphere and the general rule of recurring payments](0037-domain-lease.md) — accepted as a direction
+- [0038. The "food delivery" sphere and atomicity of a composite order](0038-domain-food.md) — accepted as a direction
+- [0039. The "government services" sphere and document revocation](0039-domain-gov.md) — accepted as a direction
+- [0040. The "hiring" sphere and a document's copy batch](0040-domain-hire.md) — accepted as a direction
+- [0041. Order cancellation and purchase return](0041-commerce-cancel-return.md) — accepted as a direction
+- [0042. Warranty and change orders in works; early move-out and lease renewal](0042-works-lease-followups.md) — accepted as a direction
+- [0043. Rental extension and post-return fines in vehicle rental](0043-rental-extend-fines.md) — accepted as a direction
+- [0044. Meter, paid waiting and pre-orders in taxi](0044-taxi-meter-wait-preorder.md) — accepted as a direction
+- [0045. Late delivery discount and tips in food delivery](0045-food-late-tips.md) — accepted as a direction
+- [0046. Appeal of refusal in government services](0046-gov-appeal.md) — accepted as a direction
+- [0047. Work references in hiring](0047-hire-work-reference.md) — accepted as a direction
+- [0048. Customs for purchases abroad](0048-commerce-customs.md) — accepted as a direction
+- [0049. An organization's turnover report](0049-turnover-report.md) — accepted
+- [0050. Moving a concluded deal to a new profile version](0050-profile-version-transition.md) — accepted
+- [0051. Finding a person's transactions by warrant: transaction tags](0051-audit-search-by-person.md) — accepted
+- [0052. Several jurisdictions in one network](0052-audit-jurisdictions.md) — accepted
+- [0053. Anonymous review: signed with the role key](0053-anonymous-review.md) — accepted
+- [0054. Record admission rules: a general mechanism against spam](0054-admission-rules.md) — accepted
+- [0055. Search subscription: a pass for a one-time key](0055-search-subscription.md) — accepted
+- [0056. Proof of storage: on the contract's schedule, challenge from the network beacon](0056-proof-of-storage.md) — accepted
+- [0057. A person's vote in reputation: a tag based on an anonymous rate limit scheme](0057-person-vote.md) — accepted
+- [0058. Storage contract: proof deadlines as payment stages](0058-storage-contract.md) — accepted
+- [0059. Trust circle in reputation: the weight of your own people and a private mark on an anonymous review](0059-trust-circle.md) — accepted
+- [0060. Person tag: our own circuit without a number](0060-person-circuit.md) — accepted
+- [0061. Removal from storage: by court warrant, with a journal entry](0061-removal-by-warrant.md) — accepted
+- [0062. Removal at the indexer: by the same court warrant](0062-indexer-removal-by-warrant.md) — accepted
+- [0063. An organization's employee: a role key for one deal on their device](0063-staff-deal-keys.md) — accepted
+- [0064. Hidden review: a ticket from a closed deal and a proof without the deal number](0064-hidden-review.md) — accepted
+- [0065. Unlinkable passport presentations: a batch of copies](0065-credential-copies.md) — accepted
+- [0066. Unlinkable payment for search: a one-time identity and a one-time wallet](0066-unlinkable-search-payment.md) — accepted
+- [0067. Blind anchor: OPRF instead of HMAC at the accreditor](0067-blind-anchor.md) — accepted
+- [0068. Issuers of one currency: a single currency, a successor on exit, shortfall in plain sight](0068-issuer-succession.md) — accepted
+- [0069. AP2 mandates from a person's credential: signed by the person's device](0069-user-credential-mandates.md) — accepted
+- [0070. Revision before draft 1.0: specification and code reconciled](0070-revision-1-0.md) — accepted
+- [0071. Paging through results by cursor only](0071-cursor-only-paging.md) — accepted
+- [0072. The owner's release of storage, and the owner in proof verification](0072-storage-release.md) — accepted
+- [0073. The journal mirror term is enforced](0073-mirror-term.md) — accepted
+- [0074. Binding AP2 to A2A](0074-ap2-a2a-binding.md) — accepted
+- [0075. The "telecom" sphere: unlimited with a speed, two-sided measurement, no phone number](0075-domain-telecom.md) — accepted as a direction
+- [0076. On-site handover: the act and a meeting bound to its hash](0076-on-site-handover.md) — accepted
+- [0077. The "hotels" sphere: stays by the night, cancellation by the rules, check-in by meeting](0077-domain-stay.md) — accepted as a direction
+- [0078. The "transfer of title" sphere: selling property with registration, money on the registry's fact](0078-domain-property.md) — accepted as a direction
+- [0079. Earnest money and the preliminary agreement: a general plan rule](0079-earnest-preliminary.md) — accepted
+- [0080. Selling a pledged item: the debt to the bank comes out of the price, the pledge is lifted by registration](0080-pledge-payoff.md) — accepted
+- [0081. Purchase credit: the buyer's bank pays part of the price, the pledge is set by the same registration](0081-purchase-credit.md) — accepted
+- [0082. Purchase credit repayment on schedule, lifting the pledge](0082-credit-repayment.md) — accepted
+- [0083. Foreclosure on a pledge: a court warrant, sale by the bank, the remainder to the owner](0083-foreclosure.md) — accepted
+- [0084. Auctions: sealed bids, a participation deposit, a signed result](0084-auction.md) — accepted
+- [0085. Seller installments: first payment at once, the rest on schedule, the pledge held by the seller](0085-seller-installments.md) — accepted
+- [0086. The deal client is in the core: a node can propose agreements too](0086-deal-client-in-core.md) — accepted
+- [0087. The "currency exchange" sphere: two currencies in one deal, both payouts at once](0087-domain-exchange.md) — accepted as a direction
+- [0088. The "group tours" sphere: the network checks the group threshold](0088-domain-tours.md) — accepted as a direction
+- [0089. The "fundraising" sphere: a network group by amount](0089-domain-fund.md) — accepted as a direction
+- [0090. Meeting without connectivity: a near channel token with no lifetime](0090-meeting-offline.md) — accepted
+- [0091. Securities in the network: the depository and ISIN](0091-securities.md) — accepted
+- [0092. Call auction: one price per period, orders sealed](0092-call-auction.md) — accepted
+- [0093. The "securities" sphere: orders with earnest money, direct settlement](0093-domain-stocks.md) — accepted as a direction
+- [0094. Moving a line: money from one deal to another, bypassing the wallet](0094-line-move.md) — accepted
+- [0095. Hidden line move](0095-hidden-move.md) — accepted
+- [0096. Power of attorney](0096-power-of-attorney.md) — accepted
+- [0097. Allowance: spending within an amount](0097-allowance.md) — accepted
+- [0098. Power of attorney on the responding side](0098-power-responder.md) — accepted
+- [0099. Tax in the deal](0099-tax-in-deal.md) — accepted
+- [0100. Secret ballot](0100-secret-ballot.md) — accepted
+- [0101. The "secured loan" sphere](0101-domain-credit.md) — accepted
+- [0102. Paying from an account at the issuer](0102-pay-from-issuer-account.md) — accepted
+- [0103. The "utilities" sphere](0103-domain-utility.md) — accepted
+- [0104. The name in code: Accord instead of AOX](0104-accord-name-in-code.md) — accepted
+- [0105. Binding the proof to the transaction, and validator memory](0105-proof-binding-and-vote-memory.md) — accepted
+- [0106. A role states an amount in the deal only once](0106-amount-named-once.md) — accepted
+- [0107. The signature at a meeting also covers hidden amounts](0107-sums-in-meeting.md) — accepted
+- [0108. The "item repair and dry cleaning" sphere](0108-domain-repair.md) — accepted
+- [0109. The "parking" sphere](0109-domain-parking.md) — accepted

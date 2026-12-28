@@ -1,43 +1,45 @@
-# 0036. Сфера «работы по договору» и общее правило этапов
+# 0036. The "contract works" sphere and the general rule of stages
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Изменено: 2026-12-16 — длинная работа: больше 4 этапов, продолжение переносом строки (ADR 0094), с гарантией и задатком
-- Закрывает открытый вопрос: частичное исполнение и поэтапные расчёты (spec 05)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Amended: 2026-12-16 — long works: more than 4 stages, continued by a line move (ADR 0094), with a warranty and earnest money
+- Closes an open question: partial fulfillment and settlement in stages (spec 05)
 
-## Контекст
-Во всех прежних сферах сделка — одно действие: продали, довезли, выдали и приняли. Работа по договору
-(ремонт на дом, разработка, дизайн, перевод) делается частями, и каждая часть может не устроить заказчика.
-Известные злоупотребления:
-- предоплата за всю работу, после первой части исполнитель пропадает;
-- заказчик не платит за сданное, ссылаясь на недоделки «вообще»;
-- результат подменяют: показывают одно, сдают другое;
-- работу, которую без допуска делать нельзя (электрика, газ), берёт человек без допуска.
+## Context
+In all previous spheres a deal is a single action: sold, delivered, handed out and taken back. Work under a contract
+(home repairs, development, design, translation) is done in parts, and any part may fail to satisfy the client.
+Known abuses:
+- prepayment for the whole job, and after the first part the contractor disappears;
+- the client does not pay for what was delivered, citing unspecified flaws "in general";
+- the result is swapped: one thing is shown, another is delivered;
+- work that must not be done without a permit (electrical, gas) is taken on by a person without one.
 
-Ядро уже позволяло несколько выплат с разными условиями, но общего правила этапов не было.
+The core already allowed several payouts with different conditions, but there was no general rule of stages.
 
-## Решение
-1. **Сфера «работы по договору», профиль `works/v0`** (`accord-protocol/spec/domains/works`): мастер на дом и
-   удалённая работа — одна сфера, разница только в том, чем подтверждается результат (фото или файлы).
-2. **Общее правило этапов — в ядре** (spec 05 §Этапы), профиль только задаёт имена фактов и сроки:
-   - каждый этап — своя выплата исполнителю; оплата всех этапов блокируется сразу при заказе;
-   - этап оплачивается, когда заказчик принял его или молчал срок проверки после сдачи, если нет спора;
-   - несданный этап отменяется, если работу остановили (любая сторона) или этот либо прежний несданный
-     этап просрочен; сданный этап остановкой не отменяется — нельзя «передумать» после сдачи;
-   - спор замораживает всё невыплаченное; решение арбитра одно на сделку и назначает сумму каждому
-     невыплаченному этапу (нет суммы — 0); выплаченные этапы окончательны.
-   Одно решение на сделку — то же правило, что и в остальных сферах (spec 06): споры по разным этапам
-   решаются вместе, потому что после спора обычно и вся работа под вопросом.
-3. **Акт этапа**: описание, хеши фото и файлов результата. Хеш акта — в факте сдачи и в факте принятия.
-   Файл результата идентифицируется как файл хранилища (отпечаток, spec 13). Агент заказчика принимает этап,
-   только если акт у исполнителя — тот, что сдан в сеть, и каждый файл сходится с актом.
-4. **Допуск к работам** — утверждение в паспорте исполнителя (`permit_electric`, `permit_gas`). Исполнитель
-   без допуска такую работу не берёт, агент заказчика проверяет допуск по паспорту в котировке.
-5. **Арбитр обязателен**, выбор — жребием из общих; исполнитель вносит гарантию платы арбитру сразу, заказчик —
-   открывая спор; платит проигравший.
-6. **До 4 этапов** в v0: плательщик блокирует свои выплаты одной операцией закрытого эскроу (до 4 строк).
+## Decision
+1. **The "contract works" sphere, profile `works/v0`** (`accord-protocol/spec/domains/works`): a home repairer and
+   remote work are one sphere; the only difference is what confirms the result (photos or files).
+2. **The general rule of stages is in the core** (spec 05 §Stages); the profile only sets the names of facts and the
+   deadlines:
+   - each stage is its own payout to the contractor; payment for all stages is locked at once when ordering;
+   - a stage is paid when the client has accepted it, or stayed silent for the review period after delivery, if there is
+     no dispute;
+   - an undelivered stage is cancelled if the work was stopped (by either party) or if this or an earlier undelivered
+     stage is overdue; a stop does not cancel a delivered stage — one cannot "change one's mind" after delivery;
+   - a dispute freezes everything not yet paid out; there is one arbiter's ruling per deal, and it assigns an amount to
+     every unpaid stage (no amount means 0); paid stages are final. One ruling per deal is the same rule as in the other
+     spheres (spec 06): disputes over different stages are resolved together, because after a dispute the whole job is
+     usually in question.
+3. **Stage act**: a description, hashes of the photos and files of the result. The act's hash is in the delivery fact
+   and in the acceptance fact. A result file is identified as a storage file (a digest, spec 13). The client's agent
+   accepts a stage only if the contractor's act is the one submitted to the network and every file matches the act.
+4. **A permit for the work** is a claim in the contractor's passport (`permit_electric`, `permit_gas`). A contractor
+   without the permit does not take such work, and the client's agent checks the permit against the passport in the quote.
+5. **The arbiter is mandatory**, drawn by lot from the common ones; the contractor puts up a guarantee of the arbiter's
+   fee at once, the client does so when opening a dispute; the loser pays.
+6. **Up to 4 stages** in v0: the payer locks its payouts with one shielded escrow transaction (up to 4 lines).
 
-## Последствия
-- Правило этапов годится и другим сферам (аренда надолго, лечение курсом) без изменений ядра.
-- Отложено: изменение сметы по ходу работы (новое соглашение), материалы заказчика, гарантийный срок после сдачи,
-  больше 4 этапов (несколько блокировок), шлюз для ИИ в этой сфере.
+## Consequences
+- The rule of stages also suits other spheres (long rentals, a course of treatment) without changes to the core.
+- Deferred: changing the estimate in the course of the work (a new agreement), the client's materials, a warranty period
+  after delivery, more than 4 stages (several locks), a gateway for AI in this sphere.

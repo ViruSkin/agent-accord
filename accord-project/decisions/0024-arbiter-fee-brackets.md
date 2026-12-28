@@ -1,42 +1,41 @@
-# 0024. Тариф арбитра — корзины по сумме сделки
+# 0024. Arbiter's tariff: brackets by deal amount
 
-- Статус: принято
-- Дата: 2026-11-28
-- Развивает: [0021](0021-bond-complaint-arbiter.md), раздел 06 спецификации
+- Status: accepted
+- Date: 2026-11-28
+- Extends: [0021](0021-bond-complaint-arbiter.md), section 06 of the specification
 
-## Контекст
-Плату арбитру видят все стороны сделки: по ней каждая сама повторяет отсев дорогих арбитров до
-жребия. Сумма сделки при этом запечатана — её знают только запросивший и арбитр. Но тариф был
-процентом от суммы с нижней и верхней границей. Тогда между границами открытая плата, делённая на
-процент, давала саму сумму: перевозчик, страховщик или любой, кто видит предложение, узнавал
-цену покупки. Это была известная утечка в WhitePaper.
+## Context
+All parties to a deal see the arbiter's fee: from it each of them repeats for itself the filtering out of expensive
+arbiters before the lot is drawn. The deal amount, meanwhile, is sealed — only the requester and the arbiter know it.
+But the tariff was a percentage of the amount with a lower and an upper bound. So between the bounds the open fee
+divided by the percentage gave the amount itself: the carrier, the insurer or anyone who sees the offer learned the
+purchase price. This was a known leak in the WhitePaper.
 
-## Решение
-1. **Тариф — корзины.** `tariff: { currency, brackets: [{ upto, fee }, …] }`: все сделки на сумму
-   от границы прежней корзины (исключительно) до `upto` (включительно) платят одну плату `fee`.
-   `upto: null` — последняя корзина без верхней границы. Нет такой корзины — сделку дороже
-   последней границы арбитр не берёт.
-2. **Корзины не уже ×2.** Каждая граница не меньше чем вдвое выше прежней, плата не убывает,
-   корзин не больше 16. Узкие корзины снова выдавали бы сумму, поэтому это правило протокола, а не
-   совет. Шире — лучше: СЛЕДУЕТ через порядок.
-3. **Плата выдаёт только корзину.** Сторона видит, что сумма сделки — где-то от 10 000 до 100 000,
-   но не саму сумму.
-4. **Проверяет запросивший.** Он знает сумму и сверяет плату с тарифом. Остальные стороны
-   проверяют только то, что плата не выше их потолка, — сумма им для этого не нужна.
-5. **Страховщик — по-прежнему процент.** Его взнос запечатан для покупателя и застрахованного,
-   которые и так знают покрытие; утечки нет. В ядре процентный тариф — `PercentTariff` /
-   `percentFee`, тариф арбитра — `ArbiterTariff` / `tariffFee` / `tariffErrors`.
+## Decision
+1. **The tariff is brackets.** `tariff: { currency, brackets: [{ upto, fee }, …] }`: all deals for an amount from the
+   previous bracket's bound (exclusive) to `upto` (inclusive) pay the same `fee`. `upto: null` is the last bracket,
+   without an upper bound. If there is no such bracket, the arbiter does not take a deal above the last bound.
+2. **Brackets are no narrower than ×2.** Each bound is at least twice the previous one, the fee does not decrease, and
+   there are no more than 16 brackets. Narrow brackets would give away the amount again, so this is a protocol rule, not
+   advice. Wider is better: they SHOULD be an order of magnitude apart.
+3. **The fee gives away only the bracket.** A party sees that the deal amount is somewhere between 10 000 and 100 000,
+   but not the amount itself.
+4. **The requester checks.** It knows the amount and compares the fee with the tariff. The other parties
+   check only that the fee is no higher than their cap — they do not need the amount for that.
+5. **The insurer still uses a percentage.** Its premium is sealed for the buyer and the insured party,
+   who know the coverage anyway; there is no leak. In the core the percentage tariff is `PercentTariff` /
+   `percentFee`, the arbiter's tariff is `ArbiterTariff` / `tariffFee` / `tariffErrors`.
 
-## Последствия
-- Мелкая сделка в широкой корзине платит больше процента, крупная — меньше. Это цена
-  приватности; арбитр выбирает границы и платы, а стороны отсеивают дорогих потолками.
-- Котировка арбитра на сумму выше тарифа — отказ: такой арбитр не попадает в отсев.
-- Открытым остаётся: сколько людей в каждой корзине, видно по многим сделкам одного арбитра, — но
-  это статистика, а не сумма конкретной сделки.
+## Consequences
+- A small deal in a wide bracket pays a higher percentage, a large one a lower. That is the price of
+  privacy; the arbiter chooses the bounds and fees, and the parties filter out expensive ones with a cap.
+- A quote from an arbiter for an amount above the tariff is a refusal: such an arbiter is left out of the filtering.
+- One thing remains open: how many people are in each bracket is visible from many deals of one arbiter — but
+  that is statistics, not the amount of a specific deal.
 
-## Отклонено
-- Процент от суммы — выдаёт сумму.
-- Одна плата на все сделки — дешёвые сделки платят непомерно, дорогие — копейки; арбитр уходит
-  с дорогих.
-- Доказательство с нулевым разглашением «плата по тарифу от суммы под обязательством» — возможно
-  позже; корзины проще и уже закрывают утечку для сторон.
+## Rejected
+- A percentage of the amount — gives away the amount.
+- One fee for all deals — cheap deals pay exorbitantly, expensive ones pay pennies; the arbiter leaves
+  the expensive ones.
+- A zero-knowledge proof "the fee follows the tariff for the committed amount" — possibly
+  later; brackets are simpler and already close the leak for the parties.

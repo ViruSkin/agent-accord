@@ -1,57 +1,58 @@
-# 0003. Канал связи: HTTP API и WebSocket
+# 0003. Channel: HTTP API and WebSocket
 
-- Статус: принято
-- Дата: 2026-11-23
+- Status: accepted
+- Date: 2026-11-23
 
-> **Канал связи** — способ, которым узлы, агенты и индексаторы передают друг другу
-> сообщения. Это не доставка товаров. Раньше здесь было слово «транспорт», от него
-> отказались, чтобы не путать с доставкой.
+> A **channel** is the way nodes, agents and indexers pass messages to one
+> another. It is not the delivery of goods. The word "transport" used to stand here; it was
+> dropped to avoid confusion with delivery.
 
-## Контекст
+## Context
 
-Большая часть обмена устроена как «запрос — ответ»: регистрация, публикация каталога,
-поиск, котировка, подписание. Но часть обмена должна идти в реальном времени:
+Most of the exchange is request–response: registration, catalog publication,
+search, quote, signing. But part of the exchange must happen in real time:
 
-- переговоры с быстрыми встречными предложениями;
-- резерв товара на время оформления;
-- изменения цены и наличия (магазин → индексатор, индексатор → подписанный агент);
-- отслеживание доставки (статусы службы доставки).
+- negotiations with quick counter-offers;
+- reserving goods during checkout;
+- price and stock changes (shop → indexer, indexer → subscribed agent);
+- delivery tracking (carrier statuses).
 
-## Решение
+## Decision
 
-1. **Протокол описывает сообщения, а не канал связи.** Каждое сообщение — подписанный
-   конверт. Он проверяется одинаково, каким бы путём ни пришёл.
-2. **Базовый канал — HTTP API + JSON.** Его ДОЛЖЕН поддерживать каждый узел и
-   индексатор. Это регистрация, публикация, поиск, котировки, предложения, согласия.
-3. **Реальное время — WebSocket**, поверх тех же конвертов. Поддерживать его МОЖНО.
-   Используется для сессий переговоров, подписок на изменения и статусов доставки.
-4. **Если WebSocket недоступен** (участник офлайн, мобильный клиент), используется
-   почтовый ящик: события ждут на узле, их забирают HTTP-запросом.
+1. **The protocol describes messages, not the channel.** Every message is a signed
+   envelope. It is verified the same way whatever path it arrived by.
+2. **The base channel is HTTP API + JSON.** Every node and indexer MUST support
+   it. It covers registration, publication, search, quotes, offers and acceptances.
+3. **Real time is WebSocket**, carrying the same envelopes. Support for it is OPTIONAL.
+   It is used for negotiation sessions, change subscriptions and delivery statuses.
+4. **If WebSocket is unavailable** (the participant is offline, a mobile client), an
+   inbox is used: events wait at the node and are collected by an HTTP request.
 
-## Дополнение (2026-11-23): без опроса
+## Addendum (2026-11-23): no polling
 
-События доставляются по WebSocket тем, кто подписан, в момент появления. Периодические
-проверки и опрос «не изменилось ли что-то» не используются. Первое применение — подписка
-на журналы (spec 10): индексатор узнаёт об отзыве паспорта сразу.
+Events are delivered over WebSocket to subscribers the moment they appear. Periodic
+checks and "has anything changed" polling are not used. The first application is subscription
+to journals (spec 10): the indexer learns of a passport revocation at once.
 
-## Последствия
+## Consequences
 
-- Одна и та же библиотека конвертов и подписей работает по обоим каналам.
-- Сокет не становится источником истины. Значимые события (согласие, факт исполнения)
-  всё равно попадают в журналы.
+- One and the same library of envelopes and signatures works over both channels.
+- The socket does not become a source of truth. Significant events (an acceptance, a fulfillment fact)
+  still end up in the journals.
 
-## Рассмотренные альтернативы
+## Alternatives considered
 
-- **Только HTTP с опросом** — просто, но опрос даёт задержки и лишнюю нагрузку.
-- **SSE** — годится для односторонних подписок, но не для переговоров.
-- **gRPC** — сложнее для сторонних реализаций и браузеров.
-- **libp2p** — уместен для P2P без серверов, но для первой версии избыточен.
+- **HTTP with polling only** — simple, but polling brings delays and extra load.
+- **SSE** — fine for one-way subscriptions, but not for negotiations.
+- **gRPC** — harder for third-party implementations and browsers.
+- **libp2p** — suits serverless P2P, but is excessive for the first version.
 
-## Дополнение (2026-11-28): версии HTTP и ранние данные
-- **HTTP/1.1 обязателен для всех**, HTTP/2 и HTTP/3 — в дополнение. Защита — в конверте, поэтому версия HTTP —
-  дело развёртывания. HTTP/3 включают на входе (прокси, CDN) ради телефонов и раздачи файлов хранилища.
-- **Ранние данные (0-RTT) — только для неизменяемых `GET /blob/…`.** Для сообщений они опасны: повтор через другую
-  копию участника пройдёт мимо проверки повтора, ответ получит повторивший, одноразовый токен загрузки сгорит.
-  Поэтому такие запросы получают `425 Too Early`, а прокси передаёт `Early-Data: 1` (RFC 8470).
-- Несколько копий участника делят одно хранилище пар (`from`, `id`) для проверки повтора.
-- **Подписки** — WebSocket по HTTP/1.1: поверх HTTP/2 и HTTP/3 он поддержан не везде.
+## Addendum (2026-11-28): HTTP versions and early data
+- **HTTP/1.1 is mandatory for everyone**; HTTP/2 and HTTP/3 come in addition. Protection is in the envelope, so the HTTP
+  version is a deployment matter. HTTP/3 is enabled at the entry point (proxy, CDN) for phones and for serving storage
+  files.
+- **Early data (0-RTT) is only for immutable `GET /blob/…`.** For messages it is dangerous: a replay through another
+  instance of the participant would slip past the replay check, the replayer would get the response, and a one-time upload
+  token would be burned. Such requests therefore get `425 Too Early`, and the proxy passes `Early-Data: 1` (RFC 8470).
+- Several instances of a participant share one store of (`from`, `id`) pairs for the replay check.
+- **Subscriptions** use WebSocket over HTTP/1.1: over HTTP/2 and HTTP/3 it is not supported everywhere.

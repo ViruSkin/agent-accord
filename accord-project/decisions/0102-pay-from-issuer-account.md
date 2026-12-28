@@ -1,51 +1,53 @@
-# 0102. Оплата со счёта у эмитента
+# 0102. Paying from an account at the issuer
 
-- Статус: принято
-- Дата: 2026-12-17
-- Развивает: [0009](0009-accord-money-issuers.md) (деньги эмитентов); закрывает пункт 3 [0004](0004-payment-crypto-escrow.md)
-  («банковская оплата — ещё один режим расчёта»)
+- Status: accepted
+- Date: 2026-12-17
+- Extends: [0009](0009-accord-money-issuers.md) (issuers' money); closes item 3 of [0004](0004-payment-crypto-escrow.md)
+  ("bank payment is one more settlement mode")
 
-## Контекст
-В ADR 0004 банковская оплата была отложена как второй режим расчёта: сети тогда не было. С ADR 0009 банки стали
-эмитентами валют Accord: ¤ — та же национальная валюта один к одному. Отдельный режим, где банк сам держит деньги
-сделки и платит по фактам, дублировал бы эскроу сети. Банк при этом видел бы суммы и стороны каждой сделки, а
-закрытое эскроу этого не допускает.
+## Context
+In ADR 0004 bank payment was deferred as a second settlement mode: there was no network then. With ADR 0009 banks became
+issuers of Accord currencies: ¤ is the same national currency one to one. A separate mode in which the bank itself holds
+the deal's money and pays on facts would duplicate the network's escrow. The bank would also see the amounts and parties
+of every deal, which shielded escrow does not allow.
 
-Задача, ради которой задумывалась банковская оплата, другая: человек платит обычными деньгами со своего счёта и
-не держит заранее ¤ в кошельке. Получатель хочет, чтобы выручка оказалась на его счёте в банке.
+The problem bank payment was meant to solve is a different one: a person pays with ordinary money from their account and
+does not keep ¤ in the wallet in advance. The recipient wants the revenue to end up in their bank account.
 
-## Решение
-1. **Отдельного режима расчёта нет.** Расчёт всегда идёт через эскроу сети. Банк участвует как эмитент.
-2. **Счёт у эмитента.** Счета клиентов в национальной валюте банк ведёт сам, вне сети. Фреймворк эмитента
-   (`accord-issuer`) вызывает списание и зачисление через интерфейс учёта банка.
-3. **Оплата со счёта** (`issuer.fund`). Сторона блокирует оплату или вносит залог, а в кошельке не хватает
-   суммы. Тогда она просит свой банк выпустить недостающее. Банк списывает сумму со счёта и выпускает ровно её в
-   закрытый кошелёк клиента (`shield.mint`). Если выпуск не прошёл, банк возвращает деньги на счёт. Сразу после
-   выпуска сторона блокирует оплату как обычно.
-4. **Вывод на счёт** (`issuer.cashout`). Сторона гасит деньги у своего банка закрыто (`shield.redeem`): в
-   сети держатель не назван. Банку она предъявляет секрет гашения. Банк сверяет его с `claim` из сети,
-   зачисляет сумму на счёт и отмечает выплату (`redeem.paid`). Гашение, которого банк ещё не видел, он ждёт
-   по подписке на свой счёт в сети, до разового срока. Опроса нет.
-5. **Агент человека** хранит свой банк (`setBankAccount`) и платит со счёта сам при любой блокировке и любом
-   залоге. Выводит на счёт — `cashOut`. Организации пользуются тем же клиентом (`payFromAccount`, `cashOut`).
+## Decision
+1. **There is no separate settlement mode.** Settlement always goes through the network's escrow. The bank takes part as
+   an issuer.
+2. **An issuer account.** The bank keeps clients' accounts in the national currency itself, outside the network. The
+   issuer framework (`accord-issuer`) calls debits and credits through the interface of the bank's accounting system.
+3. **Paying from an account** (`issuer.fund`). A party locks a payment or puts in a deposit, and the wallet is short. It
+   then asks its bank to issue the missing amount. The bank debits the amount from the account and issues exactly that
+   much into the client's shielded wallet (`shield.mint`). If the issue did not go through, the bank returns the money
+   to the account. Right after the issue the party locks the payment as usual.
+4. **Withdrawing to an account** (`issuer.cashout`). The party redeems money at its bank privately (`shield.redeem`):
+   the holder is not named in the network. It presents the redemption secret to the bank. The bank checks it against the
+   `claim` from the network, credits the amount to the account and marks the payment (`redeem.paid`). If the bank has
+   not seen the redemption yet, it waits for it through the subscription to its own account in the network, until a
+   one-time deadline. There is no polling.
+5. **A person's agent** stores its bank (`setBankAccount`) and pays from the account itself on any lock and any deposit.
+   It withdraws to the account with `cashOut`. Organizations use the same client (`payFromAccount`, `cashOut`).
 
-## Последствия
-- Новых операций сети нет: используются выпуск и гашение. Сторона сделки в сети (`Party`) получила только
-  поле `funding`: чем пополнить кошелёк, если не хватает.
-- Что видит банк: клиент, сумма и время выпуска или вывода. Кому ушли деньги, он не видит: выпуск идёт в
-  собственный закрытый кошелёк клиента. Сумма выпуска равна сумме блокировки, и по времени банк может
-  догадываться о сделке. Сеть при этом ничего нового не узнаёт.
-- Деньги в кошельке клиента живут один шаг: выпуск и блокировка — две операции подряд. Если блокировка не
-  прошла, ¤ остаются у клиента, и он может вывести их обратно.
-- Банк видит обычную картину платежей по счёту, как и сегодня. Остальное государство видит только по ордеру
-  (ADR 0023).
+## Consequences
+- There are no new network transactions: issue and redemption are used. A deal party in the network (`Party`) got only a
+  `funding` field: what to top the wallet up with if it is short.
+- What the bank sees: the client, the amount and the time of the issue or withdrawal. It does not see whom the money
+  went to: the issue goes into the client's own shielded wallet. The issued amount equals the locked amount, and from
+  the timing the bank may guess about a deal. The network learns nothing new from this.
+- Money lives in the client's wallet for one step: the issue and the lock are two transactions in a row. If the lock did
+  not go through, the ¤ stay with the client, and they can withdraw them back.
+- The bank sees the usual picture of account payments, as it does today. The state sees the rest only by warrant (ADR
+  0023).
 
-## Рассмотренные альтернативы
-- **Режим «банк-эскроу»:** банк держит деньги на своих счетах и платит по фактам сам, как прежний `accord-ledger`.
-  Отклонено: это дублирует эскроу сети, банк видит все суммы и стороны, и появляется переходный режим, которого
-  в целевой архитектуре нет.
-- **Выпуск прямо в строку эскроу одной операцией.** Отклонено. Для этого нужна новая схема доказательства
-  блокировки с вводом денег. Выигрыш — одна операция вместо двух. Цена — приватность: сумма выпуска открыта
-  (по ней сеть сверяет резерв), и в одной операции она открыто привязана к сделке. Любой увидел бы, сколько
-  заблокировано в этой сделке и какой банк у плательщика. При двух операциях выпуск идёт в закрытый кошелёк, и
-  связь с блокировкой остаётся только догадкой по времени.
+## Alternatives considered
+- **A "bank escrow" mode:** the bank holds the money in its accounts and pays on facts itself, like the former
+  `accord-ledger`. Rejected: it duplicates the network's escrow, the bank sees all amounts and parties, and it
+  introduces a transitional mode that does not exist in the target architecture.
+- **Issuing straight into an escrow line in a single transaction.** Rejected. This needs a new lock proof circuit with
+  money coming in. The gain is one transaction instead of two. The price is privacy: the issued amount is open (the
+  network checks the reserve against it), and in a single transaction it is openly tied to the deal. Anyone would see how
+  much is locked in that deal and which bank the payer has. With two transactions the issue goes into a shielded wallet,
+  and the link with the lock remains only a guess from the timing.

@@ -1,167 +1,176 @@
-# Пакет для независимой проверки безопасности
+# Package for an independent security review
 
-Для сторонних специалистов: что проверять, в каком порядке, от кого защищаемся и что мы уже знаем сами.
-Подготовлено 2026-12-28. Номера строк — на эту дату. Проверки со стороны ещё не было; этот документ её не заменяет.
+For outside specialists: what to review, in what order, whom we defend against and what we already know ourselves.
+Prepared 2026-12-28. Line numbers are as of that date. There has been no outside review yet; this document does not
+replace one.
 
-## Коротко
-- Стадия — концепт: публичной сети и настоящих денег нет, форматы можно менять несовместимо.
-- Спецификация — `accord-protocol/spec/`, при расхождении с кодом расхождение само по себе находка.
-- Главный объём: **деньги** (схемы Noir и переходы состояния) и **подписи** (гибридные ключи, их смена).
-- Четыре дыры мы нашли и закрыли сами, см. «Найдено и закрыто». Известных нам незакрытых нет.
+## In brief
+- The stage is a concept: there is no public network and no real money, and formats may change incompatibly.
+- The specification is `accord-protocol/spec/`; any mismatch between it and the code is itself a finding.
+- The main scope: **money** (the Noir circuits and state transitions) and **signatures** (hybrid keys, their rotation).
+- We found and closed four holes ourselves, see "Found and closed". We know of no open ones.
 
-## Найдено и закрыто при подготовке (ADR 0105)
-Все четыре дыры закрыты, на каждую есть тест. Просим проверить именно исправления.
+## Found and closed during preparation (ADR 0105)
+All four holes are closed, and each has a test. We ask you to review the fixes in particular.
 
-### Н1. Посторонний мог уничтожить деньги в чужом закрытом переводе
-- **Было:** доказательство не связано с шифротекстами, из которых получатель узнаёт сумму и случайное число записи.
-  Увидевший операцию до блока отправлял то же доказательство с испорченными записями: входы потрачены, новые записи
-  никому не открыть. В опыте из 1000 переводилось 400, пропала вся 1000.
-- **Стало:** открытый вход `binding` у всех схем закрытых операций — хеш отправителя, вида и всего тела; узел считает
-  его сам (`proofBinding`, `accord-chain/src/tx.ts`).
-- **Тест:** `accord-chain/test/shielded.test.ts`, «чужое доказательство не отправить…».
-- **На что смотреть:** всё ли, что влияет на деньги, входит в хеш; связан ли вход доказательством (см. ниже
-  `assert(binding == binding)`).
+### F1. An outsider could destroy the money in someone else's shielded transfer
+- **Before:** the proof was not bound to the ciphertexts from which the recipient learns a note's amount and randomness.
+  Anyone who saw the transaction before the block could send the same proof with corrupted notes: the inputs are spent and
+  nobody can open the new notes. In an experiment, 400 out of 1000 was being transferred, and the whole 1000 was lost.
+- **Now:** all shielded transaction circuits have a public input `binding`, a hash of the sender, the type and the whole
+  body; the node computes it itself (`proofBinding`, `accord-chain/src/tx.ts`).
+- **Test:** `accord-chain/test/shielded.test.ts`, "someone else's proof cannot be sent…".
+- **What to look at:** whether everything that affects the money is in the hash; whether the input is bound by the proof
+  (see `assert(binding == binding)` below).
 
-### Н2. Валидатор после перезапуска мог проголосовать дважды
-- **Было:** голоса и зафиксированный блок жили в памяти.
-- **Стало:** запись на диск до отправки, после перезапуска — повтор записанного (`accord-chain/src/consensus.ts`,
-  `ConsensusMemory`).
-- **Тест:** `accord-chain/test/consensus.test.ts`.
-- **На что смотреть:** продолжение с записанного раунда; потеря или порча файла `consensus.json`; два узла с одним ключом.
+### F2. A validator could vote twice after a restart
+- **Before:** votes and the locked block lived in memory.
+- **Now:** they are written to disk before sending, and after a restart what was written is repeated
+  (`accord-chain/src/consensus.ts`, `ConsensusMemory`).
+- **Test:** `accord-chain/test/consensus.test.ts`.
+- **What to look at:** continuing from the recorded round; loss or corruption of the `consensus.json` file; two nodes with
+  one key.
 
-### Н3. Сумму в акте можно было сменить под конец срока возражения
-- **Было:** срок возражения считался от первого факта, а сумма бралась из последнего. Второй акт с суммой на весь залог
-  приходил в последнюю секунду.
-- **Стало:** факт с суммой сеть принимает от роли один раз (`namesAmount`, `accord-core/src/fulfillment.ts`, ADR 0106).
-- **Тест:** `accord-chain/test/pescrow.test.ts`.
+### F3. The amount in an act could be changed at the end of the objection period
+- **Before:** the objection period was counted from the first fact, but the amount was taken from the last one. A second
+  act with an amount equal to the whole deposit would arrive in the last second.
+- **Now:** the network accepts a fact with an amount from a role only once (`namesAmount`,
+  `accord-core/src/fulfillment.ts`, ADR 0106).
+- **Test:** `accord-chain/test/pescrow.test.ts`.
 
-### Н4. Человек подписывал акт, а в сеть могла уйти другая сумма
-- **Было:** подтверждение встречи покрывало акт, но не хеши сумм в том же факте.
-- **Стало:** `about` считается по акту и хешам сумм вместе, сеть это проверяет (`cosignedSumsErrors`, ADR 0107).
-- **Тест:** `accord-core/test/fulfillment.test.ts`, `accord-e2e/test/rental.test.ts`.
+### F4. A person signed an act, but a different amount could go to the network
+- **Before:** the meeting proof covered the act but not the hashes of the amounts in the same fact.
+- **Now:** `about` is computed over the act and the hashes of the amounts together, and the network checks it
+  (`cosignedSumsErrors`, ADR 0107).
+- **Test:** `accord-core/test/fulfillment.test.ts`, `accord-e2e/test/rental.test.ts`.
 
-## Известные ограничения (не находки)
-- **Постквантовая стойкость денег.** Подписи и шифрование гибридные, а UltraHonk держится на эллиптических кривых:
-  квантовый компьютер мог бы подделать доказательство. Ждём постквантовой системы доказательств.
-- **Якорь репутации** — OPRF на дискретном логарифме, по той же причине не постквантовый.
-- **Копия для аудита** может не совпасть с операцией: сеть проверяет только строение, расхождение видят органы при
-  раскрытии (spec 11).
-- Остальное — `accord-protocol/spec/open-questions.md`.
+## Known limitations (not findings)
+- **Post-quantum security of the money.** Signatures and encryption are hybrid, but UltraHonk relies on elliptic curves:
+  a quantum computer could forge a proof. We are waiting for a post-quantum proof system.
+- **The reputation anchor** is an OPRF on the discrete logarithm, and for the same reason it is not post-quantum.
+- **The audit copy** may not match the transaction: the network checks only its structure, and the auditors see a mismatch
+  when they open it (spec 11).
+- The rest is in `accord-protocol/spec/open-questions.md`.
 
-## От кого защищаемся
+## Whom we defend against
 
-| Противник | Что может | Чего не должен мочь |
+| Adversary | What it can do | What it must not be able to do |
 |---|---|---|
-| Сторона сделки | лгать, молчать, уходить со связи, повторять сообщения | забрать деньги не по плану, подделать факт другой стороны |
-| Наблюдатель сети | видеть все блоки и операции | узнать суммы, стороны, связать операции одного человека |
-| До трети валидаторов | любое поведение, сговор | два решения на одной высоте, исполнить неверную операцию |
-| Больше трети валидаторов | остановить сеть | выпустить деньги без доказательства незаметно для других узлов |
-| Эмитент | выпускать в пределах резерва | выпустить сверх резерва, увидеть, на что потрачены деньги |
-| Верификатор | выдавать паспорта | связать предъявления своей пачки копий без сговора с проверяющими |
-| Меньше `k` органов аудита | хранить свои доли | открыть копию операции |
-| Индексатор, хранилище | не показать, задержать | подменить запись или порядок выдачи незаметно |
-| ИИ-агент через шлюз | просить любые действия | потратить деньги без подтверждения человека |
+| A party to a deal | lie, stay silent, go offline, replay messages | take money outside the plan, forge the other party's fact |
+| A network observer | see all blocks and transactions | learn amounts or parties, link one person's transactions |
+| Up to a third of the validators | any behavior, collusion | get two decisions at one height, execute an invalid transaction |
+| More than a third of the validators | stop the network | issue money without a proof unnoticed by other nodes |
+| An issuer | issue within its reserve | issue beyond the reserve, see what the money was spent on |
+| A verifier | issue passports | link presentations from its copy batch without colluding with the verifying parties |
+| Fewer than `k` auditors | keep their shares | open a copy of a transaction |
+| An indexer, a storage | withhold, delay | alter a record or the result order unnoticed |
+| An AI agent through the gateway | request any actions | spend money without the person's confirmation |
 
-**Вне рамок:** взлом устройства человека, принуждение, сговор больше трети валидаторов, честность мира за подписанным
-фактом (для этого арбитр и страховщик).
+**Out of scope:** compromise of a person's device, coercion, collusion of more than a third of the validators, whether the
+real world matches a signed fact (that is what the arbiter and the insurer are for).
 
-## Что должно выполняться всегда
-1. Сумма позиций эмитентов валюты равна деньгам в обращении: открытые счета, эскроу и пул вместе.
-2. Запись тратится один раз; запись, которой нет в дереве, не тратится.
-3. Строку эскроу забирает только тот, кому она назначена при блокировке, и только в состоянии, заданном планом.
-4. Из одинаковых блоков любой узел получает одинаковый хеш состояния.
-5. Решённый блок один на высоту.
-6. Подпись верна, только если сошлись подписи **всех** алгоритмов набора.
-7. Подпись, сделанная прежним набором после смены ключей, не принимается.
-8. Метка подписи (`accord/<что>/vN`) не даёт выдать подпись одного вида объекта за другой.
+## What must always hold
+1. The sum of the issuers' positions in a currency equals the money in circulation: open accounts, escrow and the pool
+   together.
+2. A note is spent once; a note that is not in the tree cannot be spent.
+3. An escrow line is claimed only by whoever it was assigned to at locking, and only in the state set by the plan.
+4. From the same blocks any node gets the same state hash.
+5. There is one decided block per height.
+6. A signature is valid only if the signatures of **all** algorithms in the set verify.
+7. A signature made with the previous set after a key rotation is not accepted.
+8. The signature tag (`accord/<what>/vN`) prevents a signature on one kind of object from being passed off as a signature
+   on another.
 
-## Порядок проверки
+## Order of review
 
-### 1. Схемы доказательств — `accord-chain/circuits/*/src/main.nr`, около 700 строк
-Ошибка здесь — деньги из воздуха.
+### 1. Proof circuits — `accord-chain/circuits/*/src/main.nr`, about 700 lines
+A mistake here is money out of thin air.
 
-| Схема | Что доказывает | На что смотреть |
+| Circuit | What it proves | What to look at |
 |---|---|---|
-| `transfer` | вход + `pub_in` = выход + `pub_out` | суммы складываются в поле, слагаемые `u64`; пустые входы (`in_value = 0`) не проверяются по дереву; `pub_asset` открыт только при вводе и выводе |
-| `lock` | записи → сдача и до 4 строк | связь `total_out` (поле) и `caps` (`u64`); скрытое условие `cond` |
-| `claim`, `claimtax` | строка → выплата, остаток, налог | `mode`, `src_cm = 0`; одинаковые валюты в таблице ставок; округление налога |
-| `move`, `spend` | строка → строки другой сделки | кто владелец строк назначения; остаток |
-| `moveout` | то же через дерево, скрывая исходную сделку | `back = 1` без прообраза `commit`; срок `until` |
-| `groupsum` | сумма условий не меньше цели | повтор одного `cond` в списке — проверяет ли его сеть |
-| `person`, `ratelimit` | одна метка на паспорт и область; не больше `quota` в минуту | один `secret` в нескольких листьях с разной `quota` |
+| `transfer` | input + `pub_in` = output + `pub_out` | sums are added in the field, the terms are `u64`; empty inputs (`in_value = 0`) are not checked against the tree; `pub_asset` is open only on deposit and withdrawal |
+| `lock` | notes → change and up to 4 lines | the link between `total_out` (field) and `caps` (`u64`); the hidden condition `cond` |
+| `claim`, `claimtax` | line → payout, remainder, tax | `mode`, `src_cm = 0`; identical currencies in the rate table; tax rounding |
+| `move`, `spend` | line → lines of another deal | who owns the destination lines; the remainder |
+| `moveout` | the same through the tree, hiding the source deal | `back = 1` without a preimage of `commit`; the `until` deadline |
+| `groupsum` | the sum of the conditions is not below the goal | the same `cond` repeated in the list: does the network check for it |
+| `person`, `ratelimit` | one tag per passport and scope; at most `quota` per minute | one `secret` in several leaves with different `quota` |
 
-Общее для всех:
-- губка на Poseidon2 (`hash`): метка назначения в ёмкости, длина входа не входит. Достаточно ли того, что у каждой
-  метки число полей постоянно?
-- `assert(msg == msg)` и `assert(binding == binding)`: действительно ли неиспользованный открытый вход связан
-  доказательством в этой версии Noir и Barretenberg?
-- собранные схемы (`circuits/*/target/*.json`) соответствуют исходникам.
+Common to all:
+- the Poseidon2 sponge (`hash`): the purpose tag is in the capacity, the input length is not included. Is it enough that
+  the number of fields is constant for each tag?
+- `assert(msg == msg)` and `assert(binding == binding)`: is an unused public input really bound by the proof in this
+  version of Noir and Barretenberg?
+- the compiled circuits (`circuits/*/target/*.json`) match the sources.
 
-### 2. Переходы состояния — `accord-chain/src/state.ts`, 1635 строк
+### 2. State transitions — `accord-chain/src/state.ts`, 1635 lines
 - `shielded` (876), `poolSpend` (962), `moveP` (1043), `openP` (1147), `moveOutP` (1243), `claimP` (1268).
-- Каждый открытый вход сверен с состоянием? Поле принимается только в одной записи — `isFieldHex` (`src/zk.ts:34`),
-  но `txProofOk` (`src/node.ts:44`) проверяет лишь шестнадцатеричный вид: нет ли пути в обход.
-- Неудачная операция не оставляет следов: всё ли проверено до первой записи.
-- Обращения к словарям состояния по ключу из операции (`__proto__`, `constructor`).
-- Повтор: `seen` хранит id операции до конца её срока; операция другой сети.
-- Регистрация паспорта и метки: `passport.enroll` (657).
+- Is every public input checked against the state? A field element is accepted in only one notation — `isFieldHex`
+  (`src/zk.ts:34`), but `txProofOk` (`src/node.ts:44`) checks only that it looks like hex: is there a way around it?
+- A failed transaction leaves no traces: is everything checked before the first write?
+- Lookups in state dictionaries by a key from the transaction (`__proto__`, `constructor`).
+- Replay: `seen` keeps a transaction's id until the transaction expires; a transaction from another network.
+- Enrolling a passport and tags: `passport.enroll` (657).
 
-### 3. Ключи и подписи — `accord-core/src/identity.ts`, 440 строк
-- Разбор подписи `sigCheck` (361) и `verifyParts` (279): длины, лишние байты, канонический вид набора ключей.
-- Смена ключей: объявленный заранее следующий набор, `historyErrors`, проверка времени.
-- Память проверенных подписей: может ли она вернуть «верно» для другого сообщения.
-- Согласование ключа `kemKey` (414): что входит в вывод, поведение при неверной капсуле.
-- Шифрование записи без имени получателя (`accord-chain/src/notes.ts`): не выдаёт ли капсула получателя.
-- Каноническая форма (`src/canonical.ts`): одинаковые байты у разных реализаций.
+### 3. Keys and signatures — `accord-core/src/identity.ts`, 440 lines
+- Signature parsing in `sigCheck` (361) and `verifyParts` (279): lengths, extra bytes, the canonical form of the key set.
+- Key rotation: the next set announced in advance, `historyErrors`, the time check.
+- The cache of verified signatures: can it return "valid" for a different message?
+- Key agreement in `kemKey` (414): what goes into the derivation, behavior on an invalid capsule.
+- Encrypting a note without naming the recipient (`accord-chain/src/notes.ts`): does the capsule give the recipient away?
+- The canonical form (`src/canonical.ts`): the same bytes across different implementations.
 
-### 4. Согласие узлов — `accord-chain/src/consensus.ts`, `block.ts`, `node.ts`
-- Соответствие статье Tendermint (2018): правила помечены номерами строк статьи.
-- Решение `commitOk` (`block.ts:62`), смена списка валидаторов между высотами.
-- Память валидатора на диске и восстановление после сбоя.
-- Двойной голос: `equivocation.ts` проверяет подпись без истории смены ключей; повторное предложение не наказывается.
-- Отказ в обслуживании: голоса из далёких раундов, размер сообщений, очередь операций, цена проверки доказательства.
+### 4. Node consensus — `accord-chain/src/consensus.ts`, `block.ts`, `node.ts`
+- Conformance to the Tendermint paper (2018): the rules are marked with the paper's line numbers.
+- The decision `commitOk` (`block.ts:62`), changes of the validator list between heights.
+- The validator's memory on disk and recovery after a crash.
+- Equivocation: `equivocation.ts` checks the signature without the key rotation history; a repeated proposal is not
+  punished.
+- Denial of service: votes from distant rounds, message size, the transaction queue, the cost of checking a proof.
 
-### 5. Приватность
-- Что связывает операции: время, id сделки, метки аудита, порядок записей, адрес отправителя без анонимного лимита.
-- Копия для аудита (`accord-core/src/audit.ts`): Шамир в GF(256), метки операций и поиск по человеку.
-- Скрытый отзыв и круг доверия (spec 07), пачки копий паспорта (spec 09).
+### 5. Privacy
+- What links transactions: time, the deal id, audit tags, the order of notes, the sender's address without the anonymous
+  limit.
+- The audit copy (`accord-core/src/audit.ts`): Shamir in GF(256), transaction tags and search by person.
+- Hidden reviews and the trust circle (spec 07), passport copy batches (spec 09).
 
-### 6. Шлюз для ИИ — `accord-gateway/src/`
-- Подтверждение человеком: `server.ts`, `gateway.ts`. Ключ владельца передаётся в адресе страницы (`?token=`):
-  журналы, история браузера, `Referer`.
-- Может ли текст из чужой записи заставить агента показать человеку не то, что подписывается.
-- Мандаты AP2: `ap2/mandates.ts`, `ap2/jose.ts` (подмена алгоритма, ссылка на другой заказ).
+### 6. The gateway for AI — `accord-gateway/src/`
+- Confirmation by the person: `server.ts`, `gateway.ts`. The owner's key is passed in the page address (`?token=`):
+  logs, browser history, `Referer`.
+- Can text from someone else's record make the agent show the person something other than what is being signed?
+- AP2 mandates: `ap2/mandates.ts`, `ap2/jose.ts` (algorithm substitution, a reference to another order).
 
-### 7. Встреча и вход по ближнему каналу — `accord-core/src/proximity.ts`
-- Ретрансляция: порог времени ответа 30 мс на четырёх вызовах — слабая защита; точный замер по радио ждёт железа.
+### 7. Meeting and entry over the near channel — `accord-core/src/proximity.ts`
+- Relay: a response time threshold of 30 ms over four challenges is weak protection; precise radio measurement is waiting
+  for hardware.
 
-## Криптография и зависимости
+## Cryptography and dependencies
 
-| Что | Чем |
+| What | With what |
 |---|---|
-| Подпись | Ed25519 + ML-DSA-87; корневые ключи ещё и SLH-DSA-SHA2-256f |
-| Согласование ключа | X25519 + ML-KEM-1024, HKDF-SHA-256 |
-| Шифрование | AES-256-GCM (WebCrypto) |
-| Доказательства | UltraHonk, поле BN254, Poseidon2 |
-| Библиотеки ядра | `@noble/curves`, `@noble/hashes`, `@noble/post-quantum` 0.7.1, `canonicalize` |
-| Библиотеки сети | `@aztec/bb.js` 5.3.0, `@noir-lang/noir_js` и `noir_wasm` 1.0.0 |
+| Signature | Ed25519 + ML-DSA-87; root keys also SLH-DSA-SHA2-256f |
+| Key agreement | X25519 + ML-KEM-1024, HKDF-SHA-256 |
+| Encryption | AES-256-GCM (WebCrypto) |
+| Proofs | UltraHonk, the BN254 field, Poseidon2 |
+| Core libraries | `@noble/curves`, `@noble/hashes`, `@noble/post-quantum` 0.7.1, `canonicalize` |
+| Network libraries | `@aztec/bb.js` 5.3.0, `@noir-lang/noir_js` and `noir_wasm` 1.0.0 |
 
-Общие параметры доказательств (около 50 МБ) скачиваются при первом запуске в `accord-chain/crs/`. Проверить: откуда
-и сверяется ли их целостность.
+The common proof parameters (about 50 MB) are downloaded on first run into `accord-chain/crs/`. To check: where they come
+from and whether their integrity is verified.
 
-## Как запустить
+## How to run
 ```
 git clone https://github.com/ViruSkin/agent-accord && cd agent-accord
-(cd accord-core && bun install && bun test)     # ключи, подписи, документы
-(cd accord-chain && bun install && bun test)    # сеть, схемы, эскроу
-(cd accord-e2e && bun install && bun test)      # сквозные сценарии, десятки минут
+(cd accord-core && bun install && bun test)     # keys, signatures, documents
+(cd accord-chain && bun install && bun test)    # network, circuits, escrow
+(cd accord-e2e && bun install && bun test)      # end-to-end scenarios, tens of minutes
 ```
-Эталонные примеры для своей реализации — `accord-protocol/test-vectors/`.
+Reference examples for your own implementation are in `accord-protocol/test-vectors/`.
 
-## Что хотим получить
-- Находки с оценкой тяжести, условием атаки и шагами повтора — по возможности тестом.
-- Отдельно ответы на вопросы из раздела «Порядок проверки».
-- Расхождения спецификации и кода, даже безвредные.
+## What we want to get
+- Findings with a severity rating, the conditions of the attack and steps to reproduce, as a test where possible.
+- Separately, answers to the questions in the "Order of review" section.
+- Mismatches between the specification and the code, even harmless ones.
 
-Кого искать: для части 1 — тех, кто проверял схемы Noir; для 2 и 4 — специалистов по согласию узлов; для 3 — по
-прикладной и постквантовой криптографии. Это могут быть разные люди: части независимы.
+Whom to look for: for part 1, people who have reviewed Noir circuits; for 2 and 4, specialists in node consensus; for 3,
+specialists in applied and post-quantum cryptography. These can be different people: the parts are independent.

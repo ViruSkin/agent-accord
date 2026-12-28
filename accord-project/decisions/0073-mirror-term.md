@@ -1,24 +1,26 @@
-# 0073. Срок зеркала журнала исполняется
+# 0073. The journal mirror term is enforced
 
-- Статус: принято
-- Дата: 2026-12-13
-- Развивает: [0032](0032-storage.md), [0072](0072-storage-release.md)
+- Status: accepted
+- Date: 2026-12-13
+- Extends: [0032](0032-storage.md), [0072](0072-storage-release.md)
 
-## Контекст
-Квитанция зеркала журнала называет срок `until`, но хранилище его не исполняло: зеркало жило вечно, квота автора не
-возвращалась, а читатель не знал, до какого момента зеркалу можно верить как живому. Автор, со своей стороны, не продлевал
-зеркало — после срока по договору хранилища оно должно было кончиться молча.
+## Context
+A journal mirror receipt names a term `until`, but the storage did not enforce it: the mirror lived forever, the
+author's quota was not returned, and a reader did not know until when the mirror could be trusted as live. The author,
+for its part, did not extend the mirror: under the storage's contract it should have ended silently after the term.
 
-## Решение
-- `storage.mirror { url, until? }`: запрошенный срок, хранилище сокращает его до своего предела и показывает итог в
-  квитанции. Повторная просьба продлевает.
-- Ровно в `until` — разовый триггер (как у файлов): хранилище перестаёт забирать журнал, стирает копию и запечатанные
-  копии (квота — назад), подписчикам шлёт последнее событие `storage.log.closed { author, reason: "expired" }`. Дальше —
-  `not_found`. Перезапуск хранилища кончает истёкшие зеркала сразу.
-- Автор продлевает сам: `keepMirror` в ядре — разовый триггер за половину остатка срока (не раньше чем за сутки до
-  конца), новая просьба `storage.mirror`. Агент и узел включают его в `useStorage`.
-- Читатель получает `onEnded` в `subscribeMirroredLog` и идёт к автору или другому зеркалу.
+## Decision
+- `storage.mirror { url, until? }`: the requested term; the storage cuts it to its own limit and shows the result in the
+  receipt. A repeated request extends it.
+- Exactly at `until` there is a one-shot trigger (as with files): the storage stops fetching the journal, erases the
+  copy and the sealed copies (the quota goes back), and sends subscribers a last event
+  `storage.log.closed { author, reason: "expired" }`. After that — `not_found`. When a storage restarts, it ends expired
+  mirrors at once.
+- The author extends it itself: `keepMirror` in the core is a one-shot trigger at half of the remaining term (no earlier
+  than a day before the end), then a new `storage.mirror` request. The agent and the node turn it on in `useStorage`.
+- The reader gets `onEnded` in `subscribeMirroredLog` and goes to the author or another mirror.
 
-## Последствия
-- Срок в квитанции — обязательство с обеих сторон: хранилище держит до него и не дольше, автор знает, когда продлить.
-- Продление — не опрос: один триггер от срока договора, после ответа — следующий от нового срока.
+## Consequences
+- The term in the receipt is an obligation on both sides: the storage keeps the mirror until then and no longer, and the
+  author knows when to extend.
+- Extension is not polling: one trigger from the contract term, and after the response the next one from the new term.

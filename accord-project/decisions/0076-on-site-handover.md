@@ -1,39 +1,41 @@
-# 0076. Сдача на месте: акт и встреча под его хеш
+# 0076. On-site handover: the act and a meeting bound to its hash
 
-- Статус: принято
-- Дата: 2026-12-14
-- Развивает: [0026](0026-meeting-over-near-channel.md) (встреча по ближнему каналу), [0036](0036-domain-works.md) (работы
-  этапами), [0075](0075-domain-telecom.md) (интернет на дом)
+- Status: accepted
+- Date: 2026-12-14
+- Extends: [0026](0026-meeting-over-near-channel.md) (meeting over the near channel), [0036](0036-domain-works.md)
+  (staged works), [0075](0075-domain-telecom.md) (home internet)
 
-## Контекст
-Мастер приходит домой: сантехник меняет смеситель, мастер провайдера тянет кабель, монтажник вешает кондиционер.
-Работа сделана на глазах у заказчика, и как раз здесь фото мало: снимок можно сделать в другой квартире, а сдать этап
-«в сеть» — не придя вовсе. Молчание заказчика как принятие тоже не годится: заказчик мог просто не знать, что этап
-«сдан».
+## Context
+A technician comes to the home: a plumber replaces a tap, a provider's technician runs a cable, an installer puts up an
+air conditioner. The work is done in front of the client, and this is exactly where a photo is not enough: the picture
+could have been taken in another flat, and a stage could be handed over "to the network" without coming at all. The
+client's silence as acceptance does not work either: the client might simply not know that the stage was "handed over".
 
-В ядре уже есть всё нужное: подтверждение встречи по ближнему каналу (ADR 0026) и проверка сетью, что подпись в
-факте сделана под тот же `about`, что и сам факт (spec 05, условие `cosigned`). Интернет на дом уже так подключается
-(ADR 0075). Не хватало общего правила и имени.
+The core already has everything needed: a meeting proof over the near channel (ADR 0026) and the network's check that
+the signature in a fact was made for the same `about` as the fact itself (spec 05, the `cosigned` condition). Home
+internet is already connected this way (ADR 0075). What was missing was a general rule and a name.
 
-## Решение
-1. **Сдача на месте** — этап или событие сделки, которое исполнитель сдаёт только при встрече с заказчиком:
-   - исполнитель составляет **акт** (что сделано, хеши фото, файлы) и показывает его заказчику — агент забирает акт
-     сообщением профиля;
-   - агент заказчика сверяет акт (файлы с отпечатками) и подтверждает встречу по ближнему каналу **только под хеш
-     этого акта** — после согласия человека, как в ADR 0026;
-   - исполнитель пишет факт сдачи с `about` — хешем акта — и подтверждением встречи (`cosign`). Сеть проверяет
-     подпись заказчика и совпадение `about`.
-2. **Встреча — и сдача, и принятие.** В плане оплаты выплата за такой этап освобождается условием
-   `{ cosigned: { fact, by: исполнитель, with: заказчик, near: true } }` или решением арбитра. Пути «молчание после
-   сдачи» нет. Факт без встречи этап не сдаёт: срок этапа идёт дальше, по просрочке деньги возвращаются.
-3. **Заказчик не пускает или не подписывает** — спор у арбитра, доводы — акт и фото. Человек не обязан подписывать
-   то, с чем не согласен: отказ на устройстве — `refuse`.
-4. **Где применяется:**
-   - работы по договору (`works/v0`): этап сметы с `on_site: true` (сантехник, электрик, установка);
-   - интернет на дом (`telecom/v0`): факт `activated` под акт подключения;
-   - по тому же правилу уже устроены выдача и возврат в аренде и заселение в жильё (акт + встреча).
+## Decision
+1. **On-site handover** is a stage or event of a deal that the contractor hands over only at a meeting with the client:
+   - the contractor draws up an **act** (what was done, photo hashes, files) and shows it to the client — the agent
+     fetches the act with a profile message;
+   - the client's agent checks the act (files against digests) and confirms the meeting over the near channel **only for
+     the hash of this act**, after the person's consent, as in ADR 0026;
+   - the contractor writes the handover fact with `about` set to the act's hash and with the meeting proof (`cosign`).
+     The network checks the client's signature and that `about` matches.
+2. **The meeting is both handover and acceptance.** In the payment plan, the payout for such a stage is released by the
+   condition `{ cosigned: { fact, by: contractor, with: client, near: true } }` or by the arbiter's ruling. There is no
+   "silence after handover" path. A fact without a meeting does not hand over the stage: the stage's term keeps running,
+   and when it is overdue the money goes back.
+3. **The client does not let the contractor in or does not sign** — a dispute before the arbiter, with the act and
+   photos as arguments. A person is not obliged to sign what they disagree with: refusal on the device is `refuse`.
+4. **Where it applies:**
+   - contract works (`works/v0`): an estimate stage with `on_site: true` (plumber, electrician, installation);
+   - home internet (`telecom/v0`): the `activated` fact for the connection act;
+   - handover and return in rental and check-in to housing already follow the same rule (act + meeting).
 
-## Последствия
-- Ядро не меняется: это правило профилей поверх `cosigned` и ближнего канала.
-- Удалённая работа сдаётся по-прежнему актом с файлами и принимается фактом заказчика или молчанием.
-- Отложено: сдача на месте без заказчика (дача, офис) — подтверждение доверенного лица заказчика.
+## Consequences
+- The core does not change: this is a rule of profiles on top of `cosigned` and the near channel.
+- Remote work is still handed over by an act with files and accepted by the client's fact or by silence.
+- Deferred: on-site handover without the client (a country house, an office) — confirmation by the client's authorised
+  person.

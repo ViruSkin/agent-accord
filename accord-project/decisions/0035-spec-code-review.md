@@ -1,40 +1,44 @@
-# 0035. Ревизия перед черновиком 1.0: спецификация против кода
+# 0035. Review before draft 1.0: specification against code
 
-- Статус: принято
-- Дата: 2026-12-04
+- Status: accepted
+- Date: 2026-12-04
 
-## Контекст
-Перед черновиком 1.0 спецификацию сверили с кодом по всем разделам ядра (01–14) и выборочно по профилям сфер:
-нормативные требования (ДОЛЖЕН / НЕ ДОЛЖЕН / СЛЕДУЕТ), форматы, каталог сообщений, ссылки кода на разделы.
-Чужая команда должна суметь написать совместимую реализацию по тексту, а не по нашему коду.
+## Context
+Before draft 1.0 the specification was checked against the code across all core sections (01–14) and selectively across
+the sphere profiles: normative requirements (MUST / MUST NOT / SHOULD), formats, the message catalog, the code's
+references to sections. Another team must be able to write a compatible implementation from the text, not from our code.
 
-## Решения
-Исправлено в коде (найдено как нарушение ДОЛЖЕН или уязвимость):
-1. **Повтор операции на границе срока** (12). Запись о принятой операции забывалась в момент `at + tx_ttl_ms`, а
-   операция в этот же момент ещё считалась годной — повтор проходил. Срок теперь строгий.
-2. **Подпись прежним набором ключей в продолжении журнала** (01, 02). Проверка от известной головы не учитывала
-   уже известные смены ключей. Теперь учитывает.
-3. **Сумма сделки у арбитра** (06). Агент слал её открыто, котировка повторяла запрос, а котировки арбитров видят все
-   стороны. Теперь сумма запечатана для запросившего и арбитра; открытую арбитр не принимает.
-4. **Второе решение арбитра** (06) отклоняет сеть, а не только программа арбитра.
-5. **Неудачная операция ничего не меняет** (12): блокировка в закрытом эскроу проверяет условия до траты; гашение —
-   до записи позиции эмитента. Открытое эскроу нельзя открыть поверх закрытого.
-6. **Копия для аудита** (11) сверяется по всем обязательствам: копия без выхода или строки — ложная.
-7. **Расстояние в поиске** (03): индексатор считает его по тем же записям, что видит и пересчитывает агент.
+## Decisions
+Fixed in the code (found as a violation of a MUST or a vulnerability):
+1. **Replay of a transaction at the boundary of its validity** (12). The entry about an accepted transaction was forgotten
+   at `at + tx_ttl_ms`, while a transaction at that same moment was still considered valid — a replay went through. The
+   boundary is now strict.
+2. **A signature by the previous key set in the continuation of a journal** (01, 02). Verification from a known head did
+   not take already known key rotations into account. Now it does.
+3. **The deal amount at the arbiter** (06). The agent sent it openly, the quote repeated the request, and arbiters'
+   quotes are seen by all the parties. Now the amount is sealed for the requester and the arbiter; the arbiter does not
+   accept an open one.
+4. **A second ruling by the arbiter** (06) is rejected by the network, not only by the arbiter's program.
+5. **A failed transaction changes nothing** (12): a lock in shielded escrow checks the conditions before spending; a
+   redemption does so before writing the issuer's position. An open escrow cannot be opened on top of a shielded one.
+6. **The audit copy** (11) is checked against all the commitments: a copy without an output or a line is false.
+7. **Distance in search** (03): the indexer computes it from the same records that the agent sees and recomputes from.
 
-Исправлено в тексте: устаревшие места (делегирование, закрытые записи, «направление» в 04, `ledger.*` в 05 и 06,
-решение арбитра), каталог и коды ошибок (10), тело аккредитации и поле `transfers` (09), подпись токена встречи и
-поля плана (05), такси.
+Fixed in the text: outdated places (delegation, private records, "direction" in 04, `ledger.*` in 05 and 06, the
+arbiter's ruling), the catalog and error codes (10), the accreditation body and the `transfers` field (09), the meeting
+token's signature and the plan's fields (05), taxi.
 
-## Остаётся (не блокирует черновик)
-- `425 Too Early` и `Early-Data` (10) — нормы для входа; в эталонном сервере не реализованы.
-- `storage.put { until }` (13) — служба ставит свой срок; зеркала и копии закрытых записей после перезапуска узла
-  заводятся только вызовом `useStorage`; пустой `accord.storage` не сбрасывает зеркала у индексатора.
-- Страховщик (06) не сверяет суммы взноса и покрытия: в закрытом плане их нет — формулировку нужно привести к
-  закрытым суммам. Котировка страховщика описана в старом виде.
-- Карточка участника (10): лишние поля и форма `endpoints` не проверяются. `fetchLog` останавливается на короткой
-  странице, не сверяя `head`.
-- Отказ AP2 без квитанции в одном случае, ограничение `allowed_payment_instruments` не показано человеку (14).
-- ~~Эталонные примеры сети не покрывают закрытые кошельки, двойной голос и большую часть листьев~~ → `chain-run.json`.
-- Мелочи формата: `credential_expires_at` и `mirrors` в ответах индексатора, проверка `digests` документа,
-  `warrant` в `audit.disclosed`, ордер с `escrow` и `txs` сразу, `parcel.declared_value` в торговле.
+## What remains (does not block the draft)
+- `425 Too Early` and `Early-Data` (10) — norms for the entry point; not implemented in the reference server.
+- `storage.put { until }` (13) — the service sets its own term; mirrors and copies of private records after a node restart
+  are set up only by calling `useStorage`; an empty `accord.storage` does not reset the mirrors at the indexer.
+- The insurer (06) does not compare the premium and coverage amounts: they are not in a shielded plan — the wording has
+  to be brought in line with hidden amounts. The insurer's quote is described in its old form.
+- The participant's profile (10): extra fields and the form of `endpoints` are not checked. `fetchLog` stops at a short
+  page without comparing `head`.
+- An AP2 refusal without a receipt in one case; the `allowed_payment_instruments` constraint is not shown to the person
+  (14).
+- ~~The network's reference examples do not cover shielded wallets, equivocation and most of the leaves~~ →
+  `chain-run.json`.
+- Minor format points: `credential_expires_at` and `mirrors` in indexers' responses, checking a document's `digests`,
+  `warrant` in `audit.disclosed`, a warrant with both `escrow` and `txs`, `parcel.declared_value` in commerce.

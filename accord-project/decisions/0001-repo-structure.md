@@ -1,47 +1,48 @@
-# 0001. Структура репозиториев
+# 0001. Repository structure
 
-- Статус: принято
-- Дата: 2026-11-23
+- Status: accepted
+- Date: 2026-11-23
 
-## Контекст
+## Context
 
-Проект включает три разных по природе вида материалов: описание проекта (зачем и куда),
-нормативную спецификацию протокола и код участников. Они меняются с разной скоростью и
-читаются разной аудиторией. Протокол должен допускать независимые реализации.
+The project contains three kinds of material that differ by nature: the project description (why and where to),
+the normative protocol specification, and the participants' code. They change at different speeds and are
+read by different audiences. The protocol must allow independent implementations.
 
-## Решение
+## Decision
 
-Рабочая папка `accord/` (не репозиторий) содержит отдельные git-репозитории:
+The working folder `accord/` (not a repository) contains separate git repositories:
 
-- `accord-project` — документация о проекте и ADR;
-- `accord-protocol` — спецификация протокола и схемы;
-- `accord-participants` — реализация участников (агент, индексатор, арбитр). *Позже переименован в `accord-core`, см. дополнение.*
+- `accord-project` — project documentation and ADRs;
+- `accord-protocol` — the protocol specification and schemas;
+- `accord-participants` — implementation of the participants (agent, indexer, arbiter). *Later renamed to `accord-core`,
+  see the addendum.*
 
-Профили сфер на старте живут в `accord-protocol/spec/domains/`; при разрастании выносятся
-в отдельные репозитории `accord-domain-<имя>`.
+At the start, sphere profiles live in `accord-protocol/spec/domains/`; as they grow, they are moved out
+into separate repositories `accord-domain-<name>`.
 
-## Дополнение (2026-11-23)
+## Addendum (2026-11-23)
 
-Реализация разделяется по участникам: **каждый вид участника и каждая
-инфраструктурная часть — в своём репозитории** (агент, узел, индексатор, верификатор,
-аккредитор, сеть Accord и т. д.). Общий код — в библиотеке `accord-core` (бывший
-`accord-participants`). Репозиторий
-создаётся, когда начинается его реализация. План имён — в `accord/CLAUDE.md`.
+The implementation is split by participant: **each kind of participant and each
+piece of infrastructure lives in its own repository** (agent, node, indexer, verifier,
+accreditor, the Accord network and so on). Shared code lives in the `accord-core` library (formerly
+`accord-participants`). A repository
+is created when its implementation begins. The plan of names is in `accord/CLAUDE.md`.
 
-## Дополнение 2 (2026-11-23): фреймворк и примеры
+## Addendum 2 (2026-11-23): framework and examples
 
-Репозиторий участника — **фреймворк** (библиотека и служба), а конкретные участники —
-в `examples/` внутри него. Например, в `accord-node` лежит узел-фреймворк, а в
-`accord-node/examples/shop` — конкретный магазин. Специфика сферы не попадает во
-фреймворк.
+A participant repository is a **framework** (a library and a service), and concrete participants live
+in `examples/` inside it. For example, `accord-node` holds the node framework, and
+`accord-node/examples/shop` holds a concrete shop. Sphere specifics do not get into the
+framework.
 
-## Последствия
+## Consequences
 
-- Спецификацию можно версионировать и выпускать отдельно от кода.
-- Код ссылается на разделы спецификации; расхождения видны.
-- Нужно следить за согласованностью версий между репозиториями.
+- The specification can be versioned and released separately from the code.
+- Code refers to sections of the specification; divergences are visible.
+- Version consistency between repositories has to be watched.
 
-## Рассмотренные альтернативы
+## Alternatives considered
 
-- Монорепозиторий — проще синхронизация, но смешивает нормативный текст с реализацией
-  и мешает появлению сторонних реализаций.
+- Monorepo — synchronization is simpler, but it mixes normative text with the implementation
+  and hinders third-party implementations.

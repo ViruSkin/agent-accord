@@ -1,45 +1,50 @@
-# 0064. Скрытый отзыв — билет по закрытой сделке и доказательство без номера сделки
+# 0064. Hidden review: a ticket from a closed deal and a proof without the deal number
 
-- Статус: принято
-- Дата: 2026-12-08
-- Развивает: [0053](0053-anonymous-review.md), [0060](0060-person-circuit.md)
+- Status: accepted
+- Date: 2026-12-08
+- Extends: [0053](0053-anonymous-review.md), [0060](0060-person-circuit.md)
 
-## Контекст
-Анонимный отзыв (ADR 0053) подписан одноразовым ключом роли и несёт справку о сделке. Посторонние автора не узнают, а
-тот, о ком отзыв, знает: он сам был в этой сделке и знает другую сторону. Поэтому честный плохой отзыв о соседней
-лавке или о мастере, к которому ещё придётся обратиться, человек не напишет. Нужно доказательство «я — сторона одной
-из закрытых сделок с ним» без указания какой.
+## Context
+An anonymous review (ADR 0053) is signed with a one-time role key and carries a certificate of the deal. Outsiders will
+not learn the author, but the one being reviewed will: they were in that deal themselves and know the other side. So a
+person will not write an honest bad review of the neighbourhood shop, or of a repairman they will have to call again.
+What is needed is a proof of "I am a party to one of the closed deals with them" without saying which one.
 
-## Решение
-1. **Билет.** Закрыв сделку, сторона вносит в сеть операцию `review.ticket`, подписанную ключом своей роли. Сеть
-   проверяет, что эскроу закрыто и что тот, о ком отзыв, сам связал себя с ключом своей роли (привязка ключа сделки
-   из его котировки). В дерево этого участника ложится лист `H([H(secret), 0])`; все бывшие корни дерева запоминаются.
-   Одна роль — один билет по сделке.
-2. **Отзыв** `accord.review.hidden { subject, rating, text, ticket }`, подписан свежим одноразовым ключом. `ticket` —
-   доказательство по **той же схеме `person`** (ADR 0060): лист в дереве с этим корнем, метка `nf = H(secret, область
-   участника)`, `msg` — хеш текста, оценки, участника и ключа записи. Новой схемы не нужно: лист билета той же формы,
-   что лист списка, только дерево другое. Корень подтверждается листом состояния `["ticket_root", участник, корень]`.
-3. **Один билет — один голос**, по метке действует последний отзыв. Расчёт по умолчанию — отдельно (`hidden`).
-4. **Заголовок блока.** Доказательство листа состояния раньше несло блок целиком, с операциями. В них мог оказаться
-   только что внесённый билет со сделкой: это раскрыло бы автора. Теперь id блока — хеш **заголовка**, где вместо
-   операций их хеш, и `/proof` отдаёт заголовок. Это закрывает ту же утечку у метки человека. Эталонные примеры сети
-   перегенерированы.
-5. **Время.** Билет вносится при закрытии, отзыв пишется позже. Агент не пишет скрытый отзыв, пока в дереве меньше
-   трёх билетов (`minSet`).
+## Decision
+1. **Ticket.** After closing a deal, a party submits a `review.ticket` transaction to the network, signed with the key of
+   its role. The network checks that the escrow is closed and that the one being reviewed linked themselves to the key
+   of their role (the deal key binding from their quote). A leaf `H([H(secret), 0])` goes into that participant's tree;
+   all past roots of the tree are remembered. One role, one ticket per deal.
+2. **The review** `accord.review.hidden { subject, rating, text, ticket }` is signed with a fresh one-time key. `ticket`
+   is a proof using the **same `person` circuit** (ADR 0060): a leaf in the tree with this root, the tag `nf = H(secret,
+   participant scope)`, and `msg`, a hash of the text, the rating, the participant and the record's key. No new circuit is
+   needed: a ticket leaf has the same form as a list leaf, only the tree is different. The root is confirmed by the
+   state leaf `["ticket_root", participant, root]`.
+3. **One ticket, one vote**; the latest review for a tag applies. The default calculation keeps them separate
+   (`hidden`).
+4. **Block header.** A state leaf proof used to carry the whole block, transactions included. They could contain the
+   ticket just submitted, along with the deal, which would reveal the author. Now the block id is a hash of the
+   **header**, which has a hash of the transactions in place of the transactions, and `/proof` returns the header. This
+   closes the same leak for the person tag. The network's test vectors were regenerated.
+5. **Time.** The ticket is submitted on closing, the review is written later. The agent does not write a hidden review
+   while the tree has fewer than three tickets (`minSet`).
 
-## Последствия
-- Автора не знает никто, включая того, о ком отзыв. Видно только, что писала сторона одной из его закрытых сделок,
-  внёсшая билет.
-- Скрытый отзыв нельзя свести с именным или анонимным отзывом той же сделки. Поэтому сторона, написавшая оба, весит
-  дважды, и агент считает скрытые отзывы отдельно.
-- Сеть публично знает, что у участника закрылась сделка и одна из сторон внесла билет. Сумм и людей сеть не знает:
-  ключи ролей одноразовые.
-- Доказательство на UltraHonk (эллиптические кривые). Постквантовая замена — общий открытый вопрос доказательств сети.
-- Смена определения id блока — изменение формата сети. Стадия — концепт, сети в работе нет.
+## Consequences
+- Nobody knows the author, including the one being reviewed. All that is visible is that it was written by a party to
+  one of their closed deals who submitted a ticket.
+- A hidden review cannot be matched with a named or anonymous review of the same deal. So a party that wrote both counts
+  twice, and the agent counts hidden reviews separately.
+- The network publicly knows that a participant's deal closed and one of the parties submitted a ticket. The network
+  knows neither amounts nor people: role keys are one-time.
+- The proof uses UltraHonk (elliptic curves). A post-quantum replacement is a general open question for the network's
+  proofs.
+- Changing the definition of the block id is a change of the network format. The stage is a concept, there is no network
+  in transaction.
 
-## Рассмотренные альтернативы
-- **Кольцевая подпись ключами ролей всех сделок с участником.** Размер растёт с числом сделок, а постквантовые
-  кольцевые подписи пока велики. Отклонено.
-- **Дерево всех закрытых сделок сети, без участника в листе.** Тогда нужно доказывать в схеме ещё и связь сделки с
-  участником, а это новая схема. Отклонено: дерево на участника проще, и схему `person` можно взять без изменений.
-- **Отдавать в доказательстве блок целиком.** Это утечка операций блока; отклонено (п. 4).
+## Alternatives considered
+- **A ring signature with the role keys of all deals with the participant.** The size grows with the number of deals,
+  and post-quantum ring signatures are still large. Rejected.
+- **A tree of all closed deals in the network, without the participant in the leaf.** Then the link between the deal and
+  the participant must also be proven in the circuit, and that is a new circuit. Rejected: a tree per participant is
+  simpler, and the `person` circuit can be used unchanged.
+- **Returning the whole block in the proof.** This leaks the block's transactions; rejected (item 4).

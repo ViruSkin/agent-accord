@@ -1,30 +1,35 @@
-# 0051. Поиск операций человека по ордеру — метки операций
+# 0051. Finding a person's transactions by warrant: transaction tags
 
-- Статус: принято
-- Дата: 2026-12-05
-- Развивает: [0023](0023-audit-by-warrant.md) (аудит по ордеру)
+- Status: accepted
+- Date: 2026-12-05
+- Extends: [0023](0023-audit-by-warrant.md) (audit by warrant)
 
-## Контекст
-Суд выдаёт ордер на человека: найти его операции. Копии для аудита в сети не называют автора — чтобы найти операции
-одного человека, органам пришлось бы открыть копии всех. Это раскрыло бы операции всех людей.
+## Context
+A court issues a warrant for a person: find their transactions. Audit copies in the network do not name the author, so to
+find one person's transactions the auditors would have to open everyone's copies. That would disclose the transactions of
+all people.
 
-## Решение
-1. **Ключ метки человека у каждого органа:** `h_i = HMAC(секрет органа, did)`. Орган отдаёт его только самому человеку.
-2. **Метка на каждой закрытой операции:** случайное `r` и по метке `HMAC(T_S, r)` на каждый набор `S` из `k` органов,
-   где `T_S` собран из `h_i` органов набора. Метки случайны — без `T_S` их не связать; один орган `T_S` не соберёт.
-3. **Ордер на поиск** (`scope.person`): органы отдают `h_i` искомого тому, кого назвал ордер; он находит метки и
-   получает id операций, не открыв ни одной копии. Открыть — отдельный ордер.
-4. **В журнале органа** — что поиск был, по какому ордеру и кому, но не кого искали: журнал публичен.
-5. Сеть проверяет строение метки, но не её верность. Ложная метка видна, когда копию открывают (автор назван в копии).
+## Decision
+1. **Each auditor has a tag key for the person:** `h_i = HMAC(auditor secret, did)`. The auditor gives it only to the
+   person themselves.
+2. **A tag on every shielded transaction:** a random `r` and one tag `HMAC(T_S, r)` for each set `S` of `k` auditors,
+   where `T_S` is assembled from the `h_i` of the auditors in the set. The tags are random: without `T_S` they cannot be
+   linked, and a single auditor cannot assemble `T_S`.
+3. **A search warrant** (`scope.person`): the auditors give the `h_i` of the person sought to whoever the warrant named;
+   that party finds the tags and gets the transaction ids without opening a single copy. Opening needs a separate warrant.
+4. **The auditor's journal** shows that a search took place, under which warrant and for whom, but not who was searched
+   for: the journal is public.
+5. The network checks the structure of the tag but not its correctness. A false tag shows up when the copy is opened
+   (the author is named in the copy).
 
-## Последствия
-- Адреса органов — в генезисе; кошелёк получает ключи метки у органов один раз.
-- `k` из `n` органов — `C(n, k)` меток на операцию (для 2 из 3 — три метки по 16 байт).
-- Эталонные примеры сети перегенерированы (метка в копии).
-- Отложено: доказательство верности метки в самой операции (нужна схема доказательства с ключом, привязанным к
-  паспорту) — вместе с переходом сети на постквантовые доказательства.
+## Consequences
+- The auditors' addresses are in the genesis; a wallet gets its tag keys from the auditors once.
+- `k` of `n` auditors means `C(n, k)` tags per transaction (for 2 of 3, three tags of 16 bytes each).
+- The network's test vectors were regenerated (the tag is in the copy).
+- Deferred: a proof of the tag's correctness in the transaction itself (it needs a proof scheme with a key bound to the
+  passport), together with the network's move to post-quantum proofs.
 
-## Рассмотренные альтернативы
-- **Постоянная метка человека** (одна на все операции). Все операции человека связаны для всех — отказ.
-- **Пороговый PRF (OPRF) с одним ключом на всех органов.** Меньше меток, но постквантовые пороговые OPRF не
-  устоялись; наборы из `k` органов дают тот же порог на HMAC.
+## Alternatives considered
+- **A permanent person tag** (one for all transactions). All of a person's transactions are linked for everyone — rejected.
+- **A threshold PRF (OPRF) with one key across all auditors.** Fewer tags, but post-quantum threshold OPRFs are not
+  mature; sets of `k` auditors give the same threshold on HMAC.

@@ -1,17 +1,17 @@
-# Agent Accord — документация проекта
+# Agent Accord — project documentation
 
-Зачем существует Agent Accord, к чему идём и какие решения приняты.
-Спецификация протокола — в отдельном репозитории `accord-protocol`.
+Why Agent Accord exists, where it is heading and which decisions have been made.
+The protocol specification lives in a separate repository, `accord-protocol`.
 
-## Содержание
+## Contents
 
-- [Видение](docs/vision.md) — проблема, идея, принципы
-- [Глоссарий](docs/glossary.md) — единые термины для всех репозиториев
-- [Дорожная карта](docs/roadmap.md) — этапы
-- [Пакет для проверки безопасности](docs/security-review.md) — что проверять, от кого защищаемся, что уже найдено
-- [Сферы](docs/domains.md) — все сферы-примеры, что каждая проверяет в ядре, критерии выбора
-- [Решения (ADR)](decisions/README.md) — журнал архитектурных решений
+- [Vision](docs/vision.md) — the problem, the idea, the principles
+- [Glossary](docs/glossary.md) — shared terms for all repositories
+- [Roadmap](docs/roadmap.md) — stages
+- [Security review package](docs/security-review.md) — what to review, whom we defend against, what has already been found
+- [Spheres](docs/domains.md) — all example spheres, what each one tests in the core, selection criteria
+- [Decisions (ADR)](decisions/README.md) — the log of architectural decisions
 
-## Лицензия
-Тексты, спецификация, схемы и эталонные примеры — [CC BY 4.0](LICENSE): можно свободно использовать, менять и
-внедрять, в том числе в коммерческих и государственных системах, с указанием источника (Agent Accord Project).
+## License
+Texts, the specification, schemas and reference examples are under [CC BY 4.0](LICENSE): they may be freely used,
+modified and implemented, including in commercial and government systems, with attribution (Agent Accord Project).

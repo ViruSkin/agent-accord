@@ -1,52 +1,60 @@
-# 0103. Сфера «коммунальные услуги»
+# 0103. The "utilities" sphere
 
-- Статус: принято
-- Дата: 2026-12-18
-- Развивает: [0037](0037-domain-lease.md) (регулярные платежи), [0075](0075-domain-telecom.md) (проверка измеренного)
+- Status: accepted
+- Date: 2026-12-18
+- Extends: [0037](0037-domain-lease.md) (recurring payments), [0075](0075-domain-telecom.md) (verifying what is
+  measured)
 
-## Контекст
-Коммунальные услуги — электричество, вода, газ, тепло на точку учёта. Сегодня:
-- счёт выставляет сам поставщик: «по данным поставщика», и проверить его нечем;
-- цену назначает регулятор, но в квитанции её не проверить: начислить могут по любой цене;
-- показания передают руками, их путают и подделывают с обеих сторон;
-- поверка счётчика истекает незаметно, а потом начисляют задним числом по нормативу;
-- переплату и долг выясняют сверками и жалобами.
+## Context
+Utilities are electricity, water, gas and heat for a metering point. Today:
+- the bill is issued by the supplier itself: "according to the supplier's data", and there is nothing to check it with;
+- the regulator sets the price, but it cannot be checked on the bill: any price can be charged;
+- readings are passed on by hand, and are mixed up and faked by both sides;
+- a meter's verification expires unnoticed, and then charges are made retroactively at the consumption norm;
+- overpayments and debts are sorted out through reconciliations and complaints.
 
-## Решение
-1. **Сфера «коммунальные услуги», профиль `utility/v0`** (`accord-protocol/spec/domains/utility`). Роли: абонент
-   (человек через агента), поставщик ресурса (узел), арбитр. Пример — `accord-node/examples/utility`. Ядро не меняется.
-2. **Показание подписывает сам прибор учёта.** У прибора свой ключ; он считает расход нарастающим итогом и
-   подписывает показание с номером и временем. Число не меряет ни поставщик, ни абонент: обе стороны видят одну
-   подпись прибора, спорить о числе не о чем. Чужое показание или старое прибор подписать не может.
-3. **Поверка — документ лаборатории.** Лаборатория (организация с `metrology_lab`) выдаёт абоненту документ на
-   прибор: ключ прибора, ресурс, точка учёта; срок документа — срок поверки. Поставщик подключает только прибор с
-   действующей поверкой.
-   - Конец поверки — разовый триггер у агента: человеку говорят ровно в этот момент, а не из квитанции.
-   - Показание после конца поверки не принимается: такой период — по нормативу.
-   - Новая поверка уходит поставщику со следующим платежом. Если между поверками был перерыв, прежнему показанию не
-     верят: период — по нормативу, отсчёт заново с первого показания после новой поверки.
-4. **Цену назначает регулятор документом.** Тариф — документ регулятора (организация с `tariff_regulator`) на
-   поставщика: ресурс, зона, цена единицы, плата за период, норматив. Поставщик предъявляет действующий тариф в каждом
-   счёте. Новый тариф регулятора действует с ближайшего счёта; цену по собственному решению поставщик назначить не
-   может: агент абонента проверяет подпись регулятора и платит только по ней.
-5. **Каждый период платит агент сам** — по общему правилу регулярных платежей (spec 05, ADR 0037). Договор — залог
-   абонента (два периода по нормативу) и арбитр по жребию; каждый период — отдельный платёж со ссылкой на договор.
-   В конце периода срабатывает разовый триггер: агент берёт показание у прибора и просит счёт. Поставщик и агент
-   считают счёт каждый сам — плата за период плюс расход с прошлого принятого показания по цене тарифа. Если счета
-   не совпали, агент не платит.
-6. **Окончание.** Абонент приносит последнее показание; поставщик записывает в сеть акт с долгом: плата за начатые
-   неоплаченные периоды и расход по показанию. Сумма скрыта и открыта обеим сторонам. Агент сверяет долг со своим
-   расчётом: сошёлся — подтверждает, и остаток залога сразу возвращается; не сошёлся — спор у арбитра. Если абонент
-   промолчал, долг уходит из залога после срока возражения.
+## Decision
+1. **The "utilities" sphere, profile `utility/v0`** (`accord-protocol/spec/domains/utility`). Roles: subscriber (a
+   person through an agent), utility supplier (a node), arbiter. Example: `accord-node/examples/utility`. The core does
+   not change.
+2. **The meter itself signs the reading.** The meter has its own key; it counts consumption as a running total and signs
+   the reading with a number and a time. The figure is measured by neither the supplier nor the subscriber: both sides
+   see the same meter signature, and there is nothing to argue about. The meter cannot sign someone else's reading or an
+   old one.
+3. **Meter verification is a laboratory's document.** A laboratory (an organization with `metrology_lab`) issues the
+   subscriber a document for the meter: the meter's key, the resource, the metering point; the document's term is the
+   verification term. The supplier connects only a meter with a valid verification.
+   - The end of the verification is a one-shot trigger at the agent: the person is told at exactly that moment, not by
+     the bill.
+   - A reading after the end of the verification is not accepted: such a period goes by the consumption norm.
+   - A new verification goes to the supplier with the next payment. If there was a gap between verifications, the
+     previous reading is not trusted: the period goes by the norm, and counting starts again from the first reading
+     after the new verification.
+4. **The regulator sets the price by a document.** A tariff is a document from the regulator (an organization with
+   `tariff_regulator`) to the supplier: resource, zone, unit price, fee per period, consumption norm. The supplier
+   presents the valid tariff in every bill. The regulator's new tariff applies from the nearest bill; the supplier
+   cannot set a price by its own decision: the subscriber's agent checks the regulator's signature and pays only by it.
+5. **The agent pays every period itself** — by the general rule of recurring payments (spec 05, ADR 0037). The contract
+   is the subscriber's deposit (two periods at the norm) and an arbiter drawn by lot; each period is a separate payment
+   with a reference to the contract. At the end of the period a one-shot trigger fires: the agent takes a reading from
+   the meter and asks for the bill. The supplier and the agent each calculate the bill themselves: the fee per period
+   plus the consumption since the last accepted reading at the tariff price. If the bills do not match, the agent does
+   not pay.
+6. **Termination.** The subscriber brings the last reading; the supplier writes an act with the debt to the network: the
+   fee for periods started and unpaid, and the consumption by the reading. The amount is hidden and open to both
+   parties. The agent checks the debt against its own calculation: if it matches, it confirms, and the rest of the
+   deposit is returned at once; if not, there is a dispute before the arbiter. If the subscriber stayed silent, the debt
+   is taken from the deposit after the objection period.
 
-## Последствия
-- Ядро не менялось: показание — подпись устройства, поверка и тариф — документы, платежи — регулярные платежи.
-- Этот способ проверки подходит любой сфере, где расход меряет прибор. Достаточно, чтобы прибор подписывал сам, а
-  доверие к нему давал документ проверившего.
-- Отложено:
-  - перерывы в подаче и перерасчёт за них;
-  - ограничение подачи за долг;
-  - общедомовые приборы и распределение общего расхода;
-  - несколько тарифных зон по времени суток;
-  - смена жильца на точке учёта посреди периода;
-  - проверка неисправного прибора лабораторией по спору.
+## Consequences
+- The core did not change: a reading is a device signature, verification and tariff are documents, payments are
+  recurring payments.
+- This way of verifying suits any sphere where a device measures consumption. It is enough that the device signs by
+  itself and that trust in it comes from the document of whoever verified it.
+- Deferred:
+  - supply interruptions and recalculation for them;
+  - restricting supply for debt;
+  - building-wide meters and dividing common consumption;
+  - several tariff zones by time of day;
+  - a change of resident at the metering point in the middle of a period;
+  - a laboratory check of a faulty meter in a dispute.

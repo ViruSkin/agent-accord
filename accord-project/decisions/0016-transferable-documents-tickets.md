@@ -1,48 +1,54 @@
-# 0016. Передаваемые документы; сфера «билеты» (пример — кинотеатр)
+# 0016. Transferable documents; the "tickets" sphere (example: a cinema)
 
-- Статус: принято как направление
-- Дата: 2026-11-25
-- Развивает: [0014](0014-holder-documents-pharmacy.md)
+- Status: accepted as a direction
+- Date: 2026-11-25
+- Extends: [0014](0014-holder-documents-pharmacy.md)
 
-## Контекст
-Билет — документ у владельца, который можно отдать другому. Например, купить билеты в кино на компанию и раздать их.
-При этом нужно три вещи:
-- нельзя продать один билет двоим;
-- нельзя пройти по нему дважды;
-- организатор хочет бороться со спекулянтами.
+## Context
+A ticket is a holder document that can be given to someone else. For example, buying cinema tickets for a group and
+handing them out. Three things are needed here:
+- one ticket cannot be sold to two people;
+- it cannot be used to enter twice;
+- the organizer wants to fight ticket touts.
 
-Бывают и именные билеты (фестивали), которые не передаются вовсе. Правила задаёт организатор, а не протокол.
+There are also named tickets (festivals) that are not transferable at all. The rules are set by the organizer, not the
+protocol.
 
-## Решение
-1. **Ядро (слой 1): передаваемый документ.**
-   - В документе поле `transfers` — сколько раз его можно передать; 0 — именной.
-   - Передаваемый документ выдаётся на **одноразовый ключ** владельца: ключ ничем не связан с личностью.
-   - Выдавший сразу регистрирует документ в сети: операция `document.register`, метка `H(отпечаток, holding)`, владелец, предел передач.
-   - Передача — операция `document.transfer`. Её подписывает текущий владелец, а сеть переписывает владельца на новый
-     одноразовый ключ. Сеть не примет передачу:
-     - не от текущего владельца;
-     - сверх предела;
-     - во второй раз — значит, один билет двоим не продать.
-   - Получатель принимает пакет (документ и поля), только если в сети документ держит его ключ.
-   - **Код владения** — свежая (не старше 5 минут) подпись текущего владельца над меткой документа: `accordhold:…`.
-     На входе проверяющий сверяет её с владельцем по сети и гасит документ (`document.use`, ADR 0014). Второй раз не пройти.
-2. **Сфера «билеты», профиль `tickets/v0` (слой 2, пример — кинотеатр).** Правила организатора на каждый сеанс:
-   - **Вид билета:** передаваемый (с пределом передач, например одна: купил — отдал другу, друг дальше не передаст) или именной.
-   - **В одни руки:** не больше N билетов на человека. Считается по **якорю паспорта** (ADR 0012), поэтому второй аккаунт
-     того же человека не поможет.
-   - **Когда деньги уходят организатору:**
-     - `on_issue` — при выдаче билетов;
-     - `after_start` — в начале сеанса; до этого отмена сеанса возвращает всё, а возврат в кассу — всё, кроме удержания.
-   - **Возврат в кассу:** до срока и с удержанием — по правилам организатора. Возврат подтверждает организатор: он проверяет,
-     что билеты не передавались и по ним не проходили, и аннулирует их (гасит в сети).
+## Decision
+1. **Core (layer 1): the transferable document.**
+   - The document has a `transfers` field — how many times it can be transferred; 0 means named.
+   - A transferable document is issued to the holder's **one-time key**: the key is not linked to an identity in any way.
+   - The issuer registers the document in the network at once: transaction `document.register`, the mark
+     `H(digest, holding)`, the holder, the transfer cap.
+   - A transfer is the transaction `document.transfer`. It is signed by the current holder, and the network reassigns the
+     holder to a new one-time key. The network rejects a transfer:
+     - not from the current holder;
+     - beyond the cap;
+     - made a second time — so one ticket cannot be sold to two people.
+   - The recipient accepts the package (the document and the fields) only if their key holds the document in the network.
+   - The **holder proof** is a fresh (no older than 5 minutes) signature of the current holder over the document's mark:
+     `accordhold:…`. At the entrance the checker compares it with the holder in the network and records the use of the
+     document (`document.use`, ADR 0014). It cannot be used to enter a second time.
+2. **The "tickets" sphere, profile `tickets/v0` (layer 2, example: a cinema).** The organizer's rules for each show:
+   - **Ticket kind:** transferable (with a transfer cap, for example one: you bought it and gave it to a friend, the
+     friend cannot pass it on) or named.
+   - **Per person:** no more than N tickets per person. Counted by the **passport anchor** (ADR 0012), so a second account
+     of the same person does not help.
+   - **When the money goes to the organizer:**
+     - `on_issue` — when the tickets are issued;
+     - `after_start` — at the start of the show; until then a cancelled show refunds everything, and a return to the box
+       office refunds everything except the retained part.
+   - **Return to the box office:** before a deadline and with a retained part, by the organizer's rules. The organizer
+     confirms the return: it checks that the tickets were not transferred or used to enter, and cancels them (records
+     their use in the network).
 
-   Поиск: схема `events` (площадки и сеансы); свободные места — в котировке.
-3. **Спекуляции.** Цену перепродажи за наличные протокол проконтролировать не может, и мы так прямо и говорим. Против скупки
-   работают лимит в одни руки по якорю, именные билеты и предел передач.
-4. **Перепродажа** — не у организатора, а на будущей доске объявлений поверх передачи.
+   Search: the `events` schema (venues and shows); free seats are in the quote.
+3. **Touting.** The protocol cannot control the price of a resale for cash, and we say so plainly. What works against
+   bulk buying is the per-person limit by anchor, named tickets and the transfer cap.
+4. **Resale** happens not with the organizer but on a future classifieds board, on top of the transfer.
 
-## Отложено
-- Перепродажа через доску объявлений (передача и оплата одной сделкой).
-- ~~Код владения через NFC~~ → вход по ближнему каналу (ADR 0027).
-- Схема зала с категориями мест; абонементы (документ с N проходами — уже есть `uses`).
-- Концерты и фестивали с проверкой лица или паспорта на входе для именных билетов.
+## Deferred
+- Resale through a classifieds board (transfer and payment in one deal).
+- ~~Holder proof over NFC~~ → entry over the near channel (ADR 0027).
+- A hall plan with seat categories; season passes (a document with N entries — `uses` already exists).
+- Concerts and festivals with a face or passport check at the entrance for named tickets.

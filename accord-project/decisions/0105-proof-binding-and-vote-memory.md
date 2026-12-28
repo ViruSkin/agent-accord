@@ -1,32 +1,36 @@
-# 0105. Привязка доказательства к операции и память валидатора
+# 0105. Binding the proof to the transaction, and validator memory
 
-- Статус: принято
-- Дата: 2026-12-28
-- Развивает: [0009](0009-accord-money-issuers.md) п. 18, 21; [0010](0010-accord-chain.md)
+- Status: accepted
+- Date: 2026-12-28
+- Extends: [0009](0009-accord-money-issuers.md) items 18, 21; [0010](0010-accord-chain.md)
 
-## Контекст
-При подготовке пакета для проверки безопасности нашлись две дыры, обе подтверждены опытом.
-1. **Подмена зашифрованных записей.** Доказательство закрытой операции не было связано с `notes` и открытиями строк.
-   Увидевший операцию до блока отправлял то же доказательство от своего имени с испорченными записями: входы
-   потрачены, новые записи никому не открыть. Украсть деньги так нельзя, уничтожить — можно.
-2. **Голос после перезапуска.** Валидатор помнил свои голоса только в памяти. Упав посреди высоты, он голосовал на том
-   же шаге заново: терял депозит за двойной голос, а при массовом сбое сеть могла принять два решения.
+## Context
+While preparing the package for the security review, two holes were found, both confirmed by experiment.
+1. **Substituting encrypted notes.** The proof of a shielded transaction was not bound to `notes` and to the line
+   openings. Someone who saw the transaction before the block could send the same proof in their own name with corrupted
+   notes: the inputs are spent, and nobody can open the new notes. Money cannot be stolen this way, but it can be
+   destroyed.
+2. **Voting after a restart.** A validator remembered its votes only in memory. Having crashed in the middle of a
+   height, it voted at the same step again: it lost its stake for equivocation, and in a mass failure the network could
+   take two decisions.
 
-## Решение
-- **Открытый вход `binding` у всех схем закрытых операций** — хеш сети, отправителя, вида и всего тела операции, кроме
-  самих доказательств. Узел считает его сам; в операции такого поля нет, подделывать нечего. Прежние привязки к
-  получателю вывода и к гашению не нужны: эти поля — в теле.
-- **Валидатор пишет на диск** каждый свой голос, предложение и фиксацию — до отправки, с ожиданием записи. После
-  перезапуска продолжает с того же раунда и повторяет записанное. Если записан голос на высоте впереди (блоки на диске
-  отстали), до неё он молчит.
+## Decision
+- **A public input `binding` in all shielded transaction circuits** — a hash of the network, the sender, the kind and the
+  whole body of the transaction except the proofs themselves. A node computes it itself; the transaction has no such field,
+  so there is nothing to forge. The previous bindings to the withdrawal recipient and to the redemption are not needed:
+  those fields are in the body.
+- **A validator writes to disk** each of its votes, proposals and locks — before sending, waiting for the write. After a
+  restart it continues from the same round and repeats what was written. If a vote is recorded at a height ahead (the
+  blocks on disk lag behind), it stays silent until that height.
 
-## Последствия
-- Порядок сборки операции: сначала записи, открытия и копия для аудита, затем доказательство.
-- Подписать готовое доказательство другим ключом нельзя: ключ выбирается до доказательства.
-- Шесть схем собраны заново; эталонные примеры сети пересобраны.
-- На каждый голос — запись на диск. Это цена безопасности (размер и скорость уступают ей).
+## Consequences
+- The order of building a transaction: first the notes, the openings and the audit copy, then the proof.
+- A finished proof cannot be signed with another key: the key is chosen before the proof.
+- Six circuits were rebuilt; the network's test vectors were rebuilt.
+- Every vote is a write to disk. This is the price of security (size and speed give way to it).
 
-## Рассмотренные варианты
-- **Хешировать только `notes`.** Отклонено: остались бы открытия строк, копия для аудита и отправитель.
-- **Перенести шифрование записей внутрь схемы.** Отклонено: ML-KEM в схеме слишком дорог, а привязки достаточно.
-- **После перезапуска пропускать высоту.** Отклонено: при одновременном перезапуске всех узлов сеть встала бы.
+## Alternatives considered
+- **Hash only `notes`.** Rejected: the line openings, the audit copy and the sender would remain.
+- **Move note encryption inside the circuit.** Rejected: ML-KEM in a circuit is too expensive, and the binding is
+  enough.
+- **Skip a height after a restart.** Rejected: if all nodes restarted at the same time, the network would halt.

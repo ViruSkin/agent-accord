@@ -1,42 +1,44 @@
-# 0068. Эмитенты одной валюты: одна валюта, правопреемник при уходе, недостача на виду
+# 0068. Issuers of one currency: a single currency, a successor on exit, shortfall in plain sight
 
-- Статус: принято
-- Дата: 2026-12-08
-- Развивает: [0009](0009-accord-money-issuers.md)
+- Status: accepted
+- Date: 2026-12-08
+- Extends: [0009](0009-accord-money-issuers.md)
 
-## Контекст
-ADR 0009 сделал `¤THB` разных эмитентов одной валютой с гашением у любого эмитента и клирингом позиций. Открытыми
-остались два вопроса: одна ли это валюта на деле и что будет, когда эмитент уходит или банкротится. В сети был
-пробел. Аккредитацию эмитента можно отозвать, а его позиция (деньги в обращении, которые он обязан погасить) просто
-оставалась. Её гасили другие эмитенты, а требования к ушедшему так и не закрывались. Убыток молча ложился на тех, кто
-гасит.
+## Context
+ADR 0009 made the `¤THB` of different issuers a single currency, redeemable at any issuer, with clearing of positions.
+Two questions stayed open: is it really one currency, and what happens when an issuer leaves or goes bankrupt. The
+network had a gap. An issuer's accreditation can be revoked, but its position (the money in circulation it is obliged to
+redeem) simply remained. Other issuers redeemed it, and their claims on the departed one were never closed. The loss
+silently fell on those who redeem.
 
-## Решение
-1. **Одна валюта.** В записи закрытого кошелька только код валюты. Метка эмитента в записи раскрывала бы, через чей
-   банк шли деньги, связывала бы переводы и делила бы деньги на сорта с разной ценой. Риск эмитента ложится не на
-   держателя, а на эмитентов и регулятора.
-2. **Правопреемник.** Позиция ушедшего эмитента вместе с резервом переходит к другому эмитенту:
-   - `issuer.succession` — решение аккредитора сети, того же, кто даёт и отзывает роль эмитента;
-   - `issuer.assume` — правопреемник подтверждает, что принял резерв. Сеть переносит позицию, только если его
-     подтверждённый верификатором резерв покрывает новую позицию;
-   - можно частями и нескольким правопреемникам.
-3. **Недостача на виду.** Непринятая позиция ушедшего видна в сети: столько денег в обращении без резерва. Держатели
-   гасят как раньше, у любого эмитента.
-4. **Чего протокол не решает:** кто покрывает недостачу сверх депозита эмитента (страхование, фонд гарантий,
-   регулятор) и как банки переводят друг другу резерв (через центральный банк или напрямую). Это право юрисдикции.
-   Протокол даёт механизм и прозрачность.
+## Decision
+1. **One currency.** A shielded wallet note holds only the currency code. An issuer mark in the note would reveal whose
+   bank the money went through, link transfers, and split money into grades with different prices. Issuer risk falls not
+   on the holder but on the issuers and the regulator.
+2. **Successor.** The departed issuer's position passes to another issuer together with the reserve:
+   - `issuer.succession` is a decision of the network's accreditor, the same one that grants and revokes the issuer
+     role;
+   - `issuer.assume`: the successor confirms that it has taken over the reserve. The network moves the position only if
+     the successor's verifier-confirmed reserve covers the new position;
+   - this can be done in parts and to several successors.
+3. **Shortfall in plain sight.** The part of the departed issuer's position nobody has assumed is visible in the
+   network: that much money is in circulation without a reserve. Holders redeem as before, at any issuer.
+4. **What the protocol does not decide:** who covers a shortfall beyond the issuer's stake (insurance, a guarantee fund,
+   the regulator) and how banks transfer the reserve to each other (through the central bank or directly). That is the
+   law of the jurisdiction. The protocol provides the mechanism and the transparency.
 
-## Последствия
-- Уход эмитента — обычная процедура. Банкротство с обособленным резервом проходит без убытка держателям: резерв
-  уходит правопреемнику, деньги в кошельках не меняются.
-- Недостача — только при обмане. Её видят все сразу: изъятие депозита (ADR 0006) и дальнейшее — по праву.
-- В корне состояния появился лист `succession`.
-- Аккредитор сети получил ещё одно полномочие. Это то же доверие, что и раньше: он и так даёт и отзывает роль
-  эмитента. Перенос всё равно требует согласия правопреемника и подтверждённого резерва.
+## Consequences
+- An issuer leaving is an ordinary procedure. A bankruptcy with a segregated reserve passes without loss to holders: the
+  reserve goes to the successor, the money in wallets does not change.
+- A shortfall arises only from fraud. Everyone sees it at once: seizure of the stake (ADR 0006) and what follows are a
+  matter of law.
+- A `succession` leaf appeared in the state root.
+- The network's accreditor got one more power. This is the same trust as before: it already grants and revokes the
+  issuer role. The transfer still requires the successor's consent and a confirmed reserve.
 
-## Рассмотренные альтернативы
-- **Разные валюты по эмитентам** (`¤THB@банк`) — раскрывают путь денег в закрытых кошельках и дробят ликвидность.
-  Отклонено.
-- **Списать недостачу со всех держателей пропорционально** — в закрытых кошельках держателей не видно, а снять долю
-  можно только при каждой трате. Это сложно, и деньги стали бы разными. Отклонено.
-- **Переносить позицию без согласия правопреемника** — обязательство без резерва. Отклонено.
+## Alternatives considered
+- **Different currencies per issuer** (`¤THB@bank`) reveal the path of money in shielded wallets and fragment liquidity.
+  Rejected.
+- **Write the shortfall off across all holders proportionally** — holders are not visible in shielded wallets, and a
+  share could be taken only on every spend. This is complicated, and money would become unequal. Rejected.
+- **Move the position without the successor's consent** — an obligation without a reserve. Rejected.

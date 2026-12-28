@@ -1,36 +1,39 @@
-# 0062. Удаление у индексатора — тем же ордером суда
+# 0062. Removal at the indexer: by the same court warrant
 
-- Статус: принято
-- Дата: 2026-12-07
-- Развивает: [0061](0061-removal-by-warrant.md), [0023](0023-audit-by-warrant.md)
+- Status: accepted
+- Date: 2026-12-07
+- Extends: [0061](0061-removal-by-warrant.md), [0023](0023-audit-by-warrant.md)
 
-## Контекст
-ADR 0061 дал удаление по ордеру суда у хранилища. Но запись находят через индексатор: пока он держит копию и выдаёт её
-в поиске, удаление у хранилища мало что меняет. Индексатор заменяем, и решать за суд он не должен, как и хранилище.
+## Context
+ADR 0061 introduced removal by court warrant at a storage. But a record is found through an indexer: as long as it holds
+a copy and returns it in search, removal at the storage changes little. An indexer is replaceable, and like a storage it
+should not decide in place of a court.
 
-## Решение
-1. **Тот же ордер** с `scope.remove`: `records` и `author`, `to` — индексатор. Файлов индексатор не держит, поэтому
-   ордер без записей отклоняется.
-2. **Суды — по юрисдикции индексатора:** список `courts` в настройке (`--courts` при `init`). Ордер от другого суда или
-   другому адресату не исполняется.
-3. **Исполнение:** копии записей стираются. Запись больше не выдаётся в поиске, в подписке на запрос и среди отзывов.
-   Пришедшая снова от автора запись отклоняется с причиной и id ордера в квитанции. Анонимный отзыв удаляется по ключу
-   роли, которым он подписан.
-4. **Прозрачность:** запись `indexer.removed { warrant, records, author, at }` в журнале индексатора.
-5. В ядре одна функция доставки ордера — `removeByWarrant(url, keys, to, warrant, 'storage' | 'indexer')`. Она
-   проверяет, что ответ — подписанная адресатом запись об этом ордере.
+## Decision
+1. **The same warrant** with `scope.remove`: `records` and `author`, where `to` is the indexer. An indexer does not hold
+   files, so a warrant without records is rejected.
+2. **Courts follow the indexer's jurisdiction:** a `courts` list in the configuration (`--courts` on `init`). A warrant
+   from another court or to another addressee is not executed.
+3. **Execution:** the copies of the records are erased. The record is no longer returned in search, in a query
+   subscription or among reviews. If the record comes from the author again, it is rejected with the reason and the
+   warrant id in the receipt. An anonymous review is removed by the role key it was signed with.
+4. **Transparency:** an `indexer.removed { warrant, records, author, at }` record in the indexer's journal.
+5. The core has a single function for delivering a warrant,
+   `removeByWarrant(url, keys, to, warrant, 'storage' | 'indexer')`. It checks that the response is a record about this
+   warrant signed by the addressee.
 
-## Последствия
-- Человек, о котором ложь или чьи данные выложены без согласия, сам доставляет ордер хранилищам и индексаторам. Каждое
-  исполнение проверяется по журналу исполнителя.
-- Индексатор, который не исполнил ордер своего суда, виден: в его журнале нет `indexer.removed`, а запись всё ещё в
-  выдаче. Это довод для агентов сменить индексатор и для суда его юрисдикции.
-- Копии у тех, кто не признаёт суд, и в чужих кэшах протокол не достаёт. Это вопрос права, вопрос «Право на удаление» в
-  open-questions закрыт с этой оговоркой.
-- Ордер называет записи по id. Если автор опубликует то же содержимое заново, понадобится новый ордер.
+## Consequences
+- A person who has been lied about, or whose data was posted without consent, delivers the warrant to storages and
+  indexers themselves. Each execution can be checked in the executor's journal.
+- An indexer that did not execute a warrant from its own court is visible: its journal has no `indexer.removed`, and the
+  record is still in the results. That is a reason for agents to change indexers, and an argument for the court of its
+  jurisdiction.
+- The protocol does not reach copies held by those who do not recognise the court, or in other parties' caches. That is
+  a matter of law; the "Right to erasure" question in open-questions is closed with this reservation.
+- A warrant names records by id. If the author publishes the same content again, a new warrant is needed.
 
-## Рассмотренные альтернативы
-- Список удалённого, общий для всех индексаторов, — нужен центр, который его ведёт; отклонено. Ордер адресован
-  каждому исполнителю, и каждый пишет исполнение в свой журнал.
-- Удаление по содержимому (запрет похожих записей) — индексатор решал бы сам, что похоже; это цензура без суда.
-  Отклонено.
+## Alternatives considered
+- A list of removed items shared by all indexers needs a centre to maintain it; rejected. A warrant is addressed to each
+  executor, and each writes the execution to its own journal.
+- Removal by content (a ban on similar records): the indexer would decide for itself what is similar; that is censorship
+  without a court. Rejected.

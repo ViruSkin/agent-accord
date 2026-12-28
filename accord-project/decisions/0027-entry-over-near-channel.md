@@ -1,39 +1,41 @@
-# 0027. Вход по документу через ближний канал
+# 0027. Entry by document over the near channel
 
-- Статус: принято
-- Дата: 2026-11-28
-- Развивает: [0016](0016-transferable-documents-tickets.md), [0026](0026-meeting-over-near-channel.md)
+- Status: accepted
+- Date: 2026-11-28
+- Extends: [0016](0016-transferable-documents-tickets.md), [0026](0026-meeting-over-near-channel.md)
 
-## Контекст
-На входе по билету (и по любому документу у владельца) человек показывал код владения картинкой (QR): свежую
-подпись текущего владельца, годную 5 минут. Это та же слабость, что у прежнего кода встречи: картинку можно
-сфотографировать и переслать, а за 5 минут по ней пройдёт тот, кому её прислали. Подтверждение встречи уже перешло на
-ближний канал (ADR 0026); вход — следующий.
+## Context
+At an entrance with a ticket (or any holder document) the person showed the holder proof as a picture (QR): a fresh
+signature of the current holder, valid for 5 minutes. This is the same weakness as with the former meeting code: the
+picture can be photographed and forwarded, and within 5 minutes whoever received it can enter with it. Meeting proof has
+already moved to the near channel (ADR 0026); entry is next.
 
-Отличие от встречи: у турникета и телефона нет общей сделки. Турникет не знает, какой билет придёт, а телефон не знает
-id сделки турникета.
+The difference from a meeting: the turnstile and the phone have no common deal. The turnstile does not know which ticket
+will come, and the phone does not know the turnstile's deal id.
 
-## Решение
-1. **Вызов выдавшего.** Турникет шлёт свежий `challenge`, свой ключ `venue` и подпись. Телефон предлагает человеку
-   только документы, подписанные этим ключом: чужой турникет не соберёт доказательств.
-2. **Подсказка о документе.** Человек выбирает билет; телефон шлёт `hint` = H(метка документа, challenge). Турникет
-   находит билет среди выданных. Метку знают только видевшие документ, а подсказка новая на каждый вызов: посторонний
-   не свяжет два входа.
-3. **Круг в обе стороны.** Ключ канала — из метки и challenge. Сначала круг меряет турникет, потом телефон; оба
-   отказывают при круге больше 30 мс (пересылка через сеть).
-4. **Код владения на вызов.** Телефон подписывает код владения с `for` = турникет и этим `challenge` ключом, которым
-   держит документ сейчас. Заранее его не сделать, другому турникету и другому вызову он не годится.
-5. **Без ИИ.** Через шлюз согласие на вход — на странице человека; ИИ видит только запрос.
-6. Код владения строкой (`accordhold:`) остаётся для предъявления по сети с `for` (подписки, ADR 0017).
+## Decision
+1. **The issuer's challenge.** The turnstile sends a fresh `challenge`, its `venue` key and a signature. The phone
+   offers the person only documents signed by that key: someone else's turnstile cannot collect proofs.
+2. **A hint about the document.** The person chooses a ticket; the phone sends `hint` = H(document mark, challenge). The
+   turnstile finds the ticket among those issued. Only those who have seen the document know the mark, and the hint is
+   new for each challenge: an outsider cannot link two entries.
+3. **A round trip in both directions.** The channel key comes from the mark and the challenge. First the turnstile
+   measures the round trip, then the phone; both refuse if it takes more than 30 ms (relaying through a network).
+4. **A holder proof for the challenge.** The phone signs a holder proof with `for` = the turnstile and this `challenge`,
+   using the key that holds the document now. It cannot be made in advance, and it is no good for another turnstile or
+   another challenge.
+5. **No AI.** Through the gateway, consent to entry is on the person's page; the AI sees only the request.
+6. The holder proof as a string (`accordhold:`) remains for presentation over the network with `for` (subscriptions, ADR
+   0017).
 
-## Последствия
-- На входе в кино — только ближний канал; на странице человека кодов больше нет.
-- Командная строка кинотеатра вход не проверяет: у терминала нет радио.
+## Consequences
+- Cinema entry is over the near channel only; there are no more codes on the person's page.
+- The cinema's command line does not check entry: a terminal has no radio.
 
-## Отложено
-- Проверка лица или паспорта на входе по именному билету.
-- Вход без связи у турникета (проверка владельца по сети позже).
+## Deferred
+- Checking a face or passport at the entrance for a named ticket.
+- Entry when the turnstile has no connectivity (checking the holder against the network later).
 
-## Отклонено
-- Код, который меняется каждые несколько секунд: всё равно пересылается в реальном времени.
-- Подсказка по did владельца: связывает входы одного человека.
+## Rejected
+- A code that changes every few seconds: it can still be forwarded in real time.
+- A hint by the holder's did: it links one person's entries.

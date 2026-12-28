@@ -1,105 +1,120 @@
-# 0020. Новости: факты источников, лента у агента, отклики о чужих записях
+# 0020. News: facts from sources, the feed at the agent, responses to others' records
 
-- Статус: принято как направление
-- Дата: 2026-11-27
+- Status: accepted as a direction
+- Date: 2026-11-27
 
-## Контекст
-Сейчас новости устроены так: издание отбирает и подаёт материал, платформа решает, что показать, а комментарии лежат у
-неё же и удаляются ею. Агент человека меняет это. Ему не нужна готовая подача: ему нужны **проверяемые факты** — что,
-где, когда, кто сообщает и на чём основано. Новость под своего человека агент соберёт сам: коротко или подробно, текстом
-или голосом, на его языке.
+## Context
+Today news works like this: a publication selects and presents the material, a platform decides what to show, and the
+comments lie with that platform and are deleted by it. A person's agent changes this. It does not need a ready-made
+presentation: it needs **verifiable facts** — what, where, when, who reports it and what it is based on. The agent will
+put the news together for its person itself: briefly or in detail, as text or by voice, in their language.
 
-Комментарии, реакции и проверки фактов нужны не только новостям. Это общий случай: «участник о чужой записи». Он
-пригодится и для объявления, и для поста, и для карточки участника.
+Comments, reactions and fact checks are needed not only by news. This is a general case: "a participant about someone
+else's record". It will also serve a listing, a post and a participant's profile.
 
-## Решение
+## Decision
 
-**В ядре — отклик.** Стандартная схема ядра `accord.responses` с тремя типами записей:
-- `response.comment` — комментарий; `parent` — ответ на другой комментарий (дерево обсуждения);
-- `response.reaction` — реакция (словарь значений задаёт индексатор); у автора одна на запись, новая заменяет прежнюю;
-- `response.check` — проверка: вывод (`confirmed` | `disputed` | `misleading` | `unverifiable`), текст и
-  доказательства (записи, ссылки); у автора одна на запись.
+**In the core: the response.** A standard core schema `accord.responses` with three record types:
+- `response.comment` — a comment; `parent` — a reply to another comment (a discussion tree);
+- `response.reaction` — a reaction (the indexer sets the vocabulary of values); an author has one per record, a new one
+  replaces the previous one;
+- `response.check` — a check: a conclusion (`confirmed` | `disputed` | `misleading` | `unverifiable`), text and
+  evidence (records, links); an author has one per record.
 
-Отклик — запись в журнале того, кто его написал. Удалить его никто, кроме автора, не может: центрального сервера нет.
-Что показывать, решают индексатор (по своим правилам), источник (у себя) и агент человека (по его вкусу). Индексатор
-публикует схему откликов рядом со своими схемами, и отклики ищутся тем же поиском (`about` = id записи).
+A response is a record in the journal of whoever wrote it. Nobody but the author can delete it: there is no central
+server. What to show is decided by the indexer (by its rules), the source (on its side) and the person's agent (to their
+taste). The indexer publishes the response schema next to its own schemas, and responses are found by the same search
+(`about` = record id).
 
-Ключом объекта схемы теперь может быть не только строка, но и ссылка на запись или did: так реакция «одна на запись».
+A schema's object key can now be not only a string but also a reference to a record or a did: this is how a reaction is
+"one per record".
 
-**В ядре — подписка на запрос.** Поток `indexer.query.watch`: агент открывает его запросом поиска, и индексатор
-присылает каждую новую запись под запрос в момент приёма (`indexer.query.match`). Запись подписана автором, и агент
-проверяет её сам: подпись и что она под запрос. Опроса «что нового» нет.
+**In the core: query subscription.** The stream `indexer.query.watch`: the agent opens it with a search query, and the
+indexer sends every new record matching the query at the moment of admission (`indexer.query.match`). The record is
+signed by its author, and the agent verifies it itself: the signature and that it matches the query. There is no "what's
+new" polling.
 
-**В ядре — зона по месту записи.** `near.on: "record"` — расстояние до места самой найденной записи. По умолчанию
-(`author`) — до любой точки автора (так ищут магазины рядом). У новостного источника факты из разных мест, и иначе
-«рядом» оказывались бы все его факты.
+**In the core: a search area by the record's place.** `near.on: "record"` is the distance to the place of the found
+record itself. The default (`author`) is the distance to any of the author's locations (this is how nearby shops are
+found). A news source has facts from different places, and otherwise all its facts would turn out to be "nearby".
 
-**Сфера «новости» — пример** (схема `news`):
-- **источник** — участник со своим журналом: редакция, служба, пресс-служба; карточка `news.source`;
-- **факт** `news.fact`: что, вид события, рубрики, теги, место (`zone` и название), когда, язык, на чём основан
-  (`based_on`), доказательства;
-- **материал** `news.story`: подача фактов — репортаж, разбор или мнение (`form`), со ссылками на факты. Мнение
-  помечено как мнение схемой, а не словами;
-- **правка** — новая запись с тем же `code` и пометкой, что изменено; старая остаётся в журнале и видна агенту;
-  **отзыв** — `status: withdrawn` с причиной.
+**The "news" sphere is an example** (schema `news`):
+- a **source** is a participant with its own journal: an editorial office, a service, a press office; profile
+  `news.source`;
+- a **fact** `news.fact`: what, the kind of event, sections, tags, the place (`zone` and a name), when, the language,
+  what it is based on (`based_on`), evidence;
+- a **story** `news.story`: a presentation of facts — a report, an analysis or an opinion (`form`), with references to
+  the facts. An opinion is marked as an opinion by the schema, not by words;
+- a **correction** is a new record with the same `code` and a note of what has changed; the old one stays in the journal
+  and is visible to the agent; a **withdrawal** is `status: withdrawn` with a reason.
 
-**Лента — у агента.** Источник — свой список узлов (подписка на журнал редакции напрямую), тема — подписка на запрос
-у индексаторов. Факты об одном событии (тот же вид, время рядом, место рядом) агент склеивает в карточку и считает
-**независимые подтверждения** по якорям: два аккаунта одной редакции — один источник, пересказ чужого факта
-(`based_on`) не считается.
+**The feed is at the agent.** A source is the own node list (a direct subscription to the editorial office's journal); a
+topic is a query subscription at indexers. The agent merges facts about one event (the same kind, close in time, close
+in place) into a card and counts **independent confirmations** by anchors: two accounts of one editorial office are one
+source, and a retelling of someone else's fact (`based_on`) does not count.
 
-**Правила индексатора новостей (пример):**
-- отклик — только о записи, которая у него есть;
-- ответ — только на комментарий о той же записи;
-- лимит комментариев в час на человека — по якорю, а не по аккаунту;
-- одна реакция и одна проверка от человека на запись, сколько бы у него ни было аккаунтов;
-- реакции — из его словаря.
+**The news indexer's rules (example):**
+- a response only to a record it has;
+- a reply only to a comment on the same record;
+- the limit of comments per hour per person goes by anchor, not by account;
+- one reaction and one check per person per record, however many accounts they have;
+- reactions come from its vocabulary.
 
-Якорь сферы `news` выдаёт реестр удостоверений, как для билетов и доски объявлений.
+The anchor for the `news` sphere is issued by the identity registry, as for tickets and the classifieds board.
 
-**Второй шаг (2026-11-27):**
-- **Очевидец** — человек сообщает факт со своего шлюза от своего якоря, имени не видно. Правила индексатора (пример):
-  - факт очевидца — только с местом и хотя бы одним доказательством;
-  - не больше N новых фактов в час на якорь;
-  - материалы и карточки источника публикуют организации.
+**Second step (2026-11-27):**
+- **Eyewitness** — a person reports a fact from their gateway under their anchor; the name is not visible. The indexer's
+  rules (example):
+  - an eyewitness's fact must have a place and at least one piece of evidence;
+  - no more than N new facts per hour per anchor;
+  - stories and source profiles are published by organizations.
 
-  Очевидец — такой же независимый источник, как редакция.
-- **Платный материал** — в журнале вступление и цена (`price`), полный текст продаёт источник. Механизм тот же, что у
-  цифровых покупок (ADR 0017): покупка навсегда, доступ — именной документ, текст выдаётся по свежему коду владения.
-  **Агент платит сам по правилу человека**: столько-то в месяц и не дороже такой-то суммы за материал. Сверх правила
-  агент спрашивает человека. Купленное второй раз не оплачивается.
-- **Перевод** — запись `news.translation` (`of`, `lang`, текст). Перевод подписывает тот, кто перевёл: им может быть
-  сам источник, а может быть и другой участник.
-- **Отложенная публикация** — источник ставит разовый триггер на срок. До срока записи нет нигде, даже в его журнале,
-  так что раньше времени её не прочитать.
-- **Доверенные проверяющие** — список якорей у человека. Их выводы агент показывает отдельно, а прочие проверки — числом.
+  An eyewitness is as much an independent source as an editorial office.
+- **Paid story** — the journal has the introduction and the price (`price`), and the source sells the full text. The
+  mechanism is the same as for digital purchases (ADR 0017): a purchase forever, access is a named document, the text is
+  given out on a fresh holder proof. **The agent pays by itself under the person's rule**: so much per month and no more
+  than such an amount per story. Beyond the rule the agent asks the person. What has been bought is not paid for a
+  second time.
+- **Translation** — a record `news.translation` (`of`, `lang`, the text). A translation is signed by whoever made it:
+  that can be the source itself or another participant.
+- **Scheduled publication** — the source sets a one-shot trigger for a date. Until then the record is nowhere, not even
+  in its journal, so it cannot be read ahead of time.
+- **Trusted checkers** — a list of anchors kept by the person. The agent shows their conclusions separately, and other
+  checks as a number.
 
-**Третий шаг (2026-11-27):**
-- **В ядре — свидетельство съёмки** (spec 09). Новый вид паспорта `device`: устройство (камера, телефон) со своим ключом
-  в защищённом модуле, паспорт выдаёт производитель, аккредитованный на устройства. Устройство в момент съёмки
-  подписывает хеш снимка, время и место. Проверить может любой: подпись устройства, паспорт на момент съёмки, паспорт не
-  отозван (украли ключ — производитель отзывает, и снимкам с устройства больше не верят). Пригодится не только
-  новостям: акт аренды, жалоба, доказательство для арбитра.
-- В факте — поле `captures`. Индексатор новостей не принимает факт с непроверяемым свидетельством. Агент проверяет сам и
-  считает факт подкреплённым, если снято рядом с местом и временем факта; в карточке события — сколько таких.
-- **Отклики у источника.** Источник подписан на запрос у индексатора: отклики о своих записях приходят ему в момент
-  приёма, он хранит их у себя и отвечает своим комментарием. Агент помечает такой ответ «от источника».
-- **Эмбарго.** Источник отдаёт запись партнёрам заранее — запечатанной каждому и подписанной. В срок запись выходит в
-  журнале, и партнёрам приходит весть с самой подписанной записью: подготовленный перевод выходит в ту же секунду.
-  Таймер у партнёра не нужен.
+**Third step (2026-11-27):**
+- **In the core: capture proof** (spec 09). A new kind of passport, `device`: a device (camera, phone) with its own key
+  in a secure module; the passport is issued by a manufacturer accredited for devices. At the moment of capture the
+  device signs the hash of the shot, the time and the place. Anyone can verify it: the device's signature, the passport
+  at the moment of capture, that the passport has not been revoked (if the key is stolen, the manufacturer revokes it,
+  and shots from the device are no longer trusted). It is useful not only for news: a rental act, a complaint, evidence
+  for an arbiter.
+- A fact has the `captures` field. The news indexer does not admit a fact with an unverifiable capture proof. The agent
+  verifies it itself and considers a fact supported if it was shot near the place and time of the fact; the event card
+  shows how many of these there are.
+- **Responses at the source.** The source has a query subscription at the indexer: responses to its records reach it at
+  the moment of admission; it keeps them on its side and replies with its own comment. The agent marks such a reply
+  "from the source".
+- **Embargo.** The source gives a record to partners in advance — sealed for each of them and signed. On the date the
+  record comes out in the journal, and partners receive a notice with the signed record itself: a prepared translation
+  comes out in the same second. The partner needs no timer.
 
-## Последствия
-- Комментарии нельзя удалить «с сервера», но можно не показывать. Это решают те, кто показывает, а не один владелец площадки.
-- Накрутка реакций и комментариев с многих аккаунтов одного человека не работает: счёт по якорю.
-- ИИ человека может писать новость сам, со ссылкой на подписанный факт за каждым утверждением. Утверждение без ссылки
-  сразу видно как «от себя».
-- Риск «пузыря» (агент показывает только приятное) — дело человека и его агента. Протокол не решает за человека, что ему читать.
-- **Отложено:**
-  - ~~залог очевидца~~ — сделан по выбору, ADR 0021: с залогом лимит выше, ложный факт по жалобе — спор у арбитра;
-  - след утечки под эмбарго (своя метка в копии каждого партнёра).
+## Consequences
+- Comments cannot be deleted "from the server", but they can be left unshown. This is decided by those who show them,
+  not by a single platform owner.
+- Inflating reactions and comments from many accounts of one person does not work: the count goes by anchor.
+- A person's AI can write the news itself, with a reference to a signed fact behind every statement. A statement without
+  a reference is immediately seen as its own.
+- The risk of a "bubble" (the agent shows only what is pleasant) is a matter for the person and their agent. The
+  protocol does not decide for a person what to read.
+- **Deferred:**
+  - ~~an eyewitness's bond~~ — done as optional, ADR 0021: with a bond the limit is higher, a false fact on a complaint
+    is a dispute before the arbiter;
+  - tracing a leak under embargo (a distinct mark in each partner's copy).
 
-## Рассмотренные альтернативы
-- Комментарии как часть схемы новостей — пришлось бы повторять их в каждой сфере.
-- Комментарии в журнале источника — источник решал бы, что о нём говорят, и мог бы удалить неудобное.
-- Счёт подтверждений индексатором — можно; но агент считает сам по проверенным записям, ему не надо верить на слово.
-- Индексатор склеивает события — возможно позже как услуга индексатора; первично агент.
+## Alternatives considered
+- Comments as part of the news schema — they would have to be repeated in every sphere.
+- Comments in the source's journal — the source would decide what is said about it and could delete what is inconvenient.
+- Counting confirmations at the indexer — possible; but the agent counts by itself from verified records and does not
+  have to take anyone's word.
+- The indexer merges events — possibly later as an indexer's service; the agent comes first.

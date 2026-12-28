@@ -1,65 +1,65 @@
-# 0006. Верификаторы, паспорта и аккредитация
+# 0006. Verifiers, passports and accreditation
 
-- Статус: принято как направление
-- Дата: 2026-11-23
+- Status: accepted as a direction
+- Date: 2026-11-23
 
-## Контекст
+## Context
 
-Агенту и магазину нужно знать, с кем они имеют дело. За агентом стоит живой человек или
-это бот, который накручивает отзывы? Магазин — реальная организация или однодневка?
-Подписи доказывают только то, что запись сделана ключом, но не то, чей это ключ.
+The agent and the shop need to know whom they are dealing with. Is there a living person behind the agent, or
+is it a bot inflating reviews? Is the shop a real organization or a fly-by-night one?
+Signatures prove only that a record was made with a key, not whose key it is.
 
-## Решение
+## Decision
 
-1. **Верификатор** (удостоверяющий центр) работает как нотариус. Он проверяет участника
-   и выдаёт **паспорт** — подписанное утверждение о нём. Выдача МОЖЕТ быть платной.
-2. Паспорта бывают двух видов:
-   - **паспорт агента** — за агентом стоит реальный человек;
-   - **паспорт организации** — выдаётся узлу и подтверждает, что за ним стоит реальная
-     организация (магазин, служба доставки). Проверяют узлы те же верификаторы.
-3. **Аккредитор** ведёт **реестр аккредитованных верификаторов**. Чтобы попасть в
-   реестр, верификатор вносит **депозит**. Депозит защищает от злоупотреблений:
-   за выдачу ложных паспортов его можно потерять. И он не даёт верификаторам
-   размножаться без меры, потому что вход стоит денег.
-4. Депозит хранится в леджере Accord (ADR 0004).
-5. **Протокол: аккредиторов может быть много.** Каждый агент и каждый индексатор сам
-   решает, каким аккредиторам доверять. Это его список доверенных корней. Так
-   устроен идеальный мир.
-6. **Концепт: один аккредитор в роли государства.** В реальном мире аккредитация
-   упрётся в законы и всё равно будет под контролем государства. Поэтому в концепте
-   работает один аккредитор, и все доверяют ему по умолчанию. Протокол при этом не
-   привязан к единственному аккредитору, и второго можно добавить без изменения ядра.
+1. A **verifier** (certification authority) works like a notary. It checks a participant
+   and issues a **passport** — a signed statement about them. Issuance MAY be paid.
+2. There are two kinds of passport:
+   - **agent passport** — there is a real person behind the agent;
+   - **organization passport** — issued to a node and confirms that a real
+     organization (a shop, a carrier) stands behind it. Nodes are checked by the same verifiers.
+3. An **accreditor** keeps a **registry of accredited verifiers**. To get into the
+   registry, a verifier puts up a **stake**. The stake protects against abuse:
+   it can be lost for issuing false passports. It also keeps verifiers from
+   multiplying without limit, because entry costs money.
+4. The stake is held in the Accord ledger (ADR 0004).
+5. **Protocol: there can be many accreditors.** Each agent and each indexer decides
+   for itself which accreditors to trust. This is its list of trusted roots. That is how
+   the ideal world works.
+6. **Concept: one accreditor in the role of the state.** In the real world accreditation
+   will run into the law and will be under state control anyway. So the concept
+   has a single accreditor, and everyone trusts it by default. The protocol, however, is not
+   tied to a single accreditor, and a second one can be added without changing the core.
 
-## Цепочка доверия
+## Chain of trust
 
 ```
-Аккредитор ──(реестр: верификатор V аккредитован, депозит внесён)──► Верификатор
-Верификатор ──(паспорт: за ключом K стоит человек / организация)──► Участник
-Агент или индексатор проверяет: подпись паспорта → V в реестре → аккредитору доверяю
+Accreditor ──(registry: verifier V is accredited, stake is paid)──► Verifier
+Verifier ──(passport: a person / organization stands behind key K)──► Participant
+The agent or indexer checks: passport signature → V is in the registry → I trust the accreditor
 ```
 
-## Дополнение (2026-11-23): приватность
+## Addendum (2026-11-23): privacy
 
-- **Паспорт не публикуется.** Он выдаётся владельцу на руки. Публичны только журнал
-  аккредитаций у аккредитора и журнал отзывов у верификатора (по номеру паспорта).
-- **Выборочное раскрытие** вместо уровней доступа. В паспорте утверждения спрятаны под
-  хешами, владелец показывает только нужные.
-- **Адресный временный паспорт** — для случаев, когда нужны личные данные: на
-  конкретного получателя и на короткий срок.
-- **Несвязываемость:** разные did для разных получателей и пачка паспортов. Нулевое
-  разглашение отложено.
-- Отзыв аккредитации действует **с даты**: паспорта, выданные раньше, остаются
-  действительными.
+- **The passport is not published.** It is handed to its holder. Only the accreditor's journal
+  of accreditations and the verifier's revocation log (by passport number) are public.
+- **Selective disclosure** instead of access levels. The claims in a passport are hidden behind
+  hashes, and the holder shows only the ones needed.
+- **Audience-bound temporary passport** — for cases where personal data is needed: for
+  a specific recipient and for a short time.
+- **Unlinkability:** different dids for different recipients and a batch of passports. Zero
+  knowledge is deferred.
+- Revocation of an accreditation takes effect **from a date**: passports issued earlier remain
+  valid.
 
-Подробно — `accord-protocol/spec/09-verification.md`.
+Details — `accord-protocol/spec/09-verification.md`.
 
-## Последствия
+## Consequences
 
-- Агент может требовать паспорт организации у магазина до сделки, а индексатор — при
-  регистрации. Магазин может требовать паспорт агента у покупателя.
-- Лишение депозита требует разбора нарушения, поэтому связано с арбитром (отложен).
+- The agent can require an organization passport from a shop before a deal, and the indexer at
+  registration. The shop can require an agent passport from the buyer.
+- Forfeiting a stake requires examining the violation, so it is tied to the arbiter (deferred).
 
-## Отложено
-- Процедура лишения депозита и кто её решает.
-- Размер депозита, плата за паспорт.
-- Защита от того, что один человек получит много паспортов у разных верификаторов.
+## Deferred
+- The procedure for forfeiting a stake and who decides on it.
+- The size of the stake, the fee for a passport.
+- Protection against one person obtaining many passports from different verifiers.

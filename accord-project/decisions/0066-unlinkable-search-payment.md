@@ -1,38 +1,40 @@
-# 0066. Несвязываемая оплата поиска — одноразовая личность и одноразовый кошелёк
+# 0066. Unlinkable payment for search: a one-time identity and a one-time wallet
 
-- Статус: принято
-- Дата: 2026-12-08
-- Развивает: [0055](0055-search-subscription.md), [0009](0009-accord-money-issuers.md)
+- Status: accepted
+- Date: 2026-12-08
+- Extends: [0055](0055-search-subscription.md), [0009](0009-accord-money-issuers.md)
 
-## Контекст
-Пропуск на поиск выдаётся на одноразовый ключ (ADR 0055), но сама оплата его выдавала. Запрос котировки и предложение
-были подписаны did человека, он же стоял в роли плательщика. В адресе оплаты и в открытии строки эскроу был закрытый
-адрес человека, а в адресе есть его did. Индексатор связывал поиски периода с человеком, а пропуски разных периодов —
-между собой. Открытый вопрос предлагал слепую подпись пропуска. Постквантовых слепых подписей приемлемого вида нет.
+## Context
+A search pass is issued for a one-time key (ADR 0055), but the payment itself gave the person away. The quote request
+and the offer were signed with the person's did, which also stood in the payer role. The payment address and the opening
+of the escrow line contained the person's shielded address, and that address contains their did. The indexer linked the
+period's searches to the person, and passes for different periods to each other. The open question proposed a blind
+signature on the pass. There are no post-quantum blind signatures of an acceptable kind.
 
-## Решение
-1. **Сделку ведёт одноразовая личность** — ключ пропуска `holder`. От него запрос котировки, предложение, роль
-   плательщика. Индексатор не требует паспорта плательщика: деньги заблокированы в сети до выдачи пропуска, этого
-   достаточно.
-2. **Одноразовый кошелёк** (раздел 12 §Закрытые кошельки) на тот же ключ. Деньги в него — закрытым переводом из
-   основного кошелька, в сети не видно, от кого. Плательщик в строке эскроу — одноразовый адрес.
-3. **Лимит операций** — по паспорту владельца, анонимно. Доказательство строит основной кошелёк, счётчик в минуту
-   общий, поэтому лишних операций одноразовый кошелёк не даёт.
-4. **Аудит не теряет человека.** В копии для органов (раздел 11) `by` — did владельца, метка поиска по человеку тоже
-   его. По ордеру органы находят и эту оплату.
-5. Остаток и возврат приходят в одноразовый кошелёк и переводятся владельцу.
+## Decision
+1. **The deal is run by a one-time identity** — the pass key `holder`. The quote request, the offer and the payer role
+   come from it. The indexer does not require the payer's passport: the money is locked in the network until the pass is
+   issued, and that is enough.
+2. **A one-time wallet** (section 12 §Shielded wallets) on the same key. Money gets into it by a shielded transfer from
+   the main wallet; the network does not show from whom. The payer in the escrow line is the one-time address.
+3. **The transaction limit** goes by the owner's passport, anonymously. The proof is built by the main wallet and the
+   per-minute counter is shared, so a one-time wallet gives no extra transactions.
+4. **Audit does not lose the person.** In the copy for the auditors (section 11), `by` is the owner's did, and the
+   person search tag is theirs too. With a warrant the auditors find this payment as well.
+5. The remainder and refunds arrive in the one-time wallet and are transferred to the owner.
 
-## Последствия
-- Индексатор видит один пропуск и его поиски, но не человека и не его другие пропуски. Слепая подпись не нужна:
-  несвязываемость дают одноразовые ключи и закрытые кошельки, всё на тех же постквантовых подписях.
-- Цена: на каждую покупку — лишний закрытый перевод и своё соединение с узлом сети.
-- Приём общий: так же можно платить в любой сделке, где плательщику не нужно быть узнанным. Покупателю с доставкой
-  он ничего не даёт — магазин и так знает адрес.
-- Сетевой адрес и время остаются на совести агента (ретрансляторы — вне протокола).
+## Consequences
+- The indexer sees one pass and its searches, but not the person and not their other passes. No blind signature is
+  needed: unlinkability comes from one-time keys and shielded wallets, all on the same post-quantum signatures.
+- The price: every purchase takes an extra shielded transfer and its own connection to a network node.
+- The technique is general: one can pay this way in any deal where the payer does not need to be recognised. It gives
+  nothing to a buyer with delivery, since the shop knows the address anyway.
+- The network address and timing are left to the agent (relays are outside the protocol).
 
-## Рассмотренные альтернативы
-- **Слепая подпись пропуска** — постквантовые схемы большие и незрелые; к тому же оплату всё равно пришлось бы скрыть.
-- **Пропуск за доказательство «я заплатил» по схеме с нулевым разглашением** — новая схема ради того, что уже дают
-  одноразовые ключи. Отклонено.
-- **Платить из основного кошелька, но с одноразовым ключом сделки** — в открытии строки остаётся адрес с did.
-  Отклонено.
+## Alternatives considered
+- **A blind signature on the pass** — post-quantum schemes are large and immature; besides, the payment would have to be
+  hidden anyway.
+- **A pass in exchange for a zero-knowledge proof of "I have paid"** — a new circuit for what one-time keys already
+  provide. Rejected.
+- **Paying from the main wallet but with a one-time deal key** — the opening of the line still has the address with the
+  did. Rejected.

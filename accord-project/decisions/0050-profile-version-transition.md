@@ -1,26 +1,28 @@
-# 0050. Переход заключённой сделки на новую версию профиля
+# 0050. Moving a concluded deal to a new profile version
 
-- Статус: принято
-- Дата: 2026-12-05
+- Status: accepted
+- Date: 2026-12-05
 
-## Контекст
-Профиль — имя с версией. Долгие сделки (аренда жилья на год, подписка, работы этапами) переживают выход новой
-версии. Можно ли перевести такую сделку на новую версию, и что делает участник, который новую версию уже внедрил?
+## Context
+A profile is a name with a version. Long deals (renting a home for a year, a subscription, staged works) outlive the
+release of a new version. Can such a deal be moved to the new version, and what does a participant do that has already
+adopted the new version?
 
-## Решение
-1. Сделка живёт по версии, с которой заключена: профиль — часть подписанного предложения. Участник может принимать
-   новые сделки только в новой версии, но обязан обслуживать открытые сделки прежней до их закрытия.
-2. Перевести сделку можно только новым соглашением с согласия всех сторон: `terms.supersedes` — id прежнего, профиль
-   того же имени другой версии, все прежние стороны подписали новое. Проверка — `supersedeErrors` в ядре.
-3. Прежняя сделка закрывается по своему плану, новая оплачивается по своему. Перенос денег из эскроу в эскроу сеть не
-   делает: возврат по прежней, оплата по новой.
+## Decision
+1. A deal lives by the version it was concluded under: the profile is part of the signed offer. A participant may accept
+   new deals only in the new version, but must serve open deals of the previous one until they close.
+2. A deal can be moved only by a new agreement with the consent of all parties: `terms.supersedes` is the id of the
+   previous one, the profile has the same name and a different version, and all previous parties signed the new one. The
+   check is `supersedeErrors` in the core.
+3. The previous deal closes by its own plan, the new one is paid by its own. The network does not move money from escrow
+   to escrow: a refund under the previous one, a payment under the new one.
 
-## Последствия
-- В ядре — `supersedeErrors` и `profileName`; формат соглашения не менялся (ссылка — в условиях).
-- Миграция «тихо, по решению одной стороны» невозможна — и это намеренно.
+## Consequences
+- The core has `supersedeErrors` and `profileName`; the agreement format did not change (the reference is in the terms).
+- A migration "quietly, by one party's decision" is impossible, and that is intentional.
 
-## Рассмотренные альтернативы
-- **Поле `supersedes` в предложении ядра.** Меняет формат подписи предложения и эталонные примеры ради поля, которое
-  нужно редко; в условиях оно проверяется так же.
-- **Перенос остатка эскроу в новую сделку операцией сети.** Новая операция сети ради редкого случая; возврат и новая
-  оплата дают то же.
+## Alternatives considered
+- **A `supersedes` field in the core offer.** Changes the offer signature format and the test vectors for the sake of a
+  field that is rarely needed; in the terms it is checked just as well.
+- **Moving the escrow remainder into the new deal with a network transaction.** A new network transaction for a rare case; a
+  refund and a new payment give the same result.

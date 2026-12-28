@@ -1,26 +1,28 @@
-# 0101. Сфера «кредит под залог»
+# 0101. The "secured loan" sphere
 
-- Статус: принято
-- Дата: 2026-12-17
-- Развивает: [0087](0087-domain-exchange.md) (скрытое условие залога), [0037](0037-domain-lease.md) (платежи по графику)
+- Status: accepted
+- Date: 2026-12-17
+- Extends: [0087](0087-domain-exchange.md) (hidden deposit condition), [0037](0037-domain-lease.md) (scheduled payments)
 
-## Контекст
-Кредит — обещание платить в будущем. Сеть не может заставить кошелёк заплатить завтра, а доверять честности
-кредитора («взнос получен», «залог верну») — значит снова зависеть от посредника. Нужно, чтобы выдачу, взносы и
-судьбу залога решала сеть.
+## Context
+A loan is a promise to pay in the future. The network cannot force a wallet to pay tomorrow, and trusting the lender's
+honesty ("instalment received", "I will return the collateral") means depending on an intermediary again. The
+disbursement, the instalments and the fate of the collateral need to be decided by the network.
 
-## Решение
-1. **Одна сделка на весь кредит** (профиль `credit/v0`): заёмщик блокирует залог, кредитор вносит сумму кредита
-   залогом со скрытым условием, каждый взнос — тоже залог со скрытым условием своего номера.
-2. **План решает всё:** кредит — заёмщику, как только внесён; взнос — кредитору, как только внесён; все взносы —
-   залог назад; взнос не внесён к сроку с отсрочкой — залог кредитору, остальные взносы отменяются. Суммы и валюты
-   скрыты: проверяют доказательства залогов по хешам условий.
-3. **Взносы вносит агент заёмщика сам** — разовым триггером перед каждым сроком из графика (не опросом); после
-   перезапуска — заново по графику.
-4. Кредитор — организация с лицензией (`lender_license`) от реестра; арбитр не нужен.
+## Decision
+1. **One deal for the whole loan** (profile `credit/v0`): the borrower locks the collateral, the lender puts in the loan
+   amount as a deposit with a hidden condition, and each instalment is also a deposit with the hidden condition of its
+   own number.
+2. **The plan decides everything:** the loan goes to the borrower as soon as it is put in; an instalment goes to the
+   lender as soon as it is put in; after all instalments the collateral goes back; if an instalment is not put in by the
+   deadline plus the grace period, the collateral goes to the lender and the remaining instalments are cancelled.
+   Amounts and currencies are hidden: deposit proofs are checked against the condition hashes.
+3. **The borrower's agent puts in the instalments itself** — by a one-shot trigger before each date in the schedule (not
+   by polling); after a restart, again from the schedule.
+4. The lender is an organization with a licence (`lender_license`) from a registry; no arbiter is needed.
 
-## Последствия
-- Ядро не менялось: всё — условиями плана, залогами и скрытыми условиями.
-- Кредитор не может взыскать залог без просрочки и не может «не заметить» взнос; заёмщик не может забрать залог, не
-  погасив кредит.
-- Отложено: досрочное погашение, залог в другом активе, рассрочка в магазине, кредит без залога, частичное взыскание.
+## Consequences
+- The core did not change: everything is done with plan conditions, deposits and hidden conditions.
+- The lender cannot seize the collateral without a default and cannot "fail to notice" an instalment; the borrower
+  cannot take the collateral without repaying the loan.
+- Deferred: early repayment, collateral in another asset, shop installments, an unsecured loan, partial seizure.

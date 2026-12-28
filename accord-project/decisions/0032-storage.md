@@ -1,46 +1,55 @@
-# 0032. Хранилище — роль ядра
+# 0032. Storage is a core role
 
-- Статус: принято
-- Дата: 2026-11-28
+- Status: accepted
+- Date: 2026-11-28
 
-## Контекст
-Участник раздаёт свой журнал сам: узел организации, шлюз человека. Это ломается в двух случаях: участник не на
-связи (шлюз выключен, узел упал) и читателей слишком много (витрина магазина, канал с большой аудиторией — тысячи
-одновременных запросов кладут узел). Кроме того, у записей и сделок есть файлы — фото, видео, документы, — которые
-хранить и раздавать самому дорого.
+## Context
+A participant serves its own journal: an organization's node, a person's gateway. This breaks in two cases: the
+participant is not online (the gateway is off, the node is down), and there are too many readers (a shop's storefront, a
+channel with a large audience — thousands of simultaneous requests bring the node down). Besides, records and deals have
+files — photos, videos, documents — which are expensive to store and serve on one's own.
 
-## Решение
-Новая роль ядра — **хранилище**: организация, которая за плату по договору держит и раздаёт за участника:
-1. **Файлы по отпечатку.** Адрес файла — SHA-256 содержимого; раздача — простой HTTP с вечным кэшем, так что любой
-   CDN или кэш раздаёт копию, а получатель проверяет отпечаток. Доверять хранилищу или кэшу не нужно.
-2. **Зеркала журналов.** Хранилище подписывается на журнал автора (по событию) и отдаёт его за автора. Записи
-   подписаны автором — подделать нельзя; закрытые приходят заглушками — их содержимого хранилище не видит.
-3. **Где зеркала** — публичной записью автора `accord.storage`; индексатор сообщает зеркала в выдаче.
-4. **Читатель** берёт самую длинную проверенную цепочку из автора и его зеркал: зеркало может отстать, но не соврать.
-5. **Договор хранения** — обычное соглашение и план оплаты: плата за срок, залог хранилища, спор у арбитра.
-   **Проверка — по жалобе**, одним запросом владельца или арбитра, а не по расписанию (опрос — зло).
+## Decision
+A new core role is **storage**: an organization that, for a fee under a contract, holds and serves on the participant's
+behalf:
+1. **Files by digest.** A file's address is the SHA-256 of its content; serving is plain HTTP with an eternal cache, so
+   any CDN or cache serves a copy, and the recipient verifies the digest. There is no need to trust the storage or the
+   cache.
+2. **Journal mirrors.** The storage subscribes to the author's journal (event-driven) and serves it on the author's
+   behalf. Records are signed by the author and cannot be forged; private ones arrive as redacted records — the storage
+   does not see their content.
+3. **Where the mirrors are** is stated by the author's public record `accord.storage`; the indexer reports mirrors in
+   its results.
+4. **A reader** takes the longest verified chain from the author and its mirrors: a mirror can lag but cannot lie.
+5. **A storage contract** is an ordinary agreement and payment plan: a fee for the term, the storage's deposit, a
+   dispute before the arbiter. **Checking is on complaint**, by a single request from the owner or the arbiter, not on a
+   schedule (polling is evil).
 
-## Последствия
-- Узел автора отвечает только на то, что нельзя раздать копией: котировки и соглашения под конкретного покупателя.
-- Несколько зеркал у разных хранилищ: отключить участника через одно хранилище нельзя.
-- Реализация: ядро `storage.ts`, служба `accord-storage`; узел и агент — `useStorage`, агент — `readLog`.
+## Consequences
+- The author's node answers only what cannot be served by a copy: quotes and agreements for a specific buyer.
+- Several mirrors at different storages: a participant cannot be switched off through a single storage.
+- Implementation: the core's `storage.ts`, the `accord-storage` service; the node and the agent have `useStorage`, the
+  agent has `readLog`.
 
-## Отложено
-- Доказательство хранения без запроса (Proof of Retrievability) — без периодических проверок.
+## Deferred
+- Proof of storage without a request (Proof of Retrievability) — without periodic checks.
 
-## Отклонено
-- Хранилище как источник истины — истина у автора (подпись), хранилище — только копия.
-- Публичные одноранговые сети хранения с токенами — свой токен и чужие сети не используем (ADR 0009).
-- Подпись загрузки в заголовке HTTP — постквантовая подпись туда не помещается; загрузка в два шага с токеном.
+## Rejected
+- Storage as the source of truth — the truth is with the author (the signature), storage is only a copy.
+- Public peer-to-peer storage networks with tokens — we use neither a token of our own nor other networks (ADR 0009).
+- The upload signature in an HTTP header — a post-quantum signature does not fit there; uploads take two steps with a
+  token.
 
-## Дополнение (2026-12-04): автор не на связи
-- **Индексатор переходит на зеркало** по событию обрыва подписки на автора и продолжает от своей головы. Неверная
-  выдача зеркала — вина зеркала, не автора: следующий источник, участник не исключается. Автор вернулся и снова
-  представился — индексатор опять у него. Таймеров нет.
-- **Закрытые записи для адресатов — запечатанные копии.** Автор шлёт зеркалу каждую запись с `visibility: { to }`,
-  запечатанную для адресатов со **скрытыми получателями** (без did в капсулах): хранилище не знает ни содержимого, ни
-  кому оно. Адресат открывает копию и принимает её, только если это подписанная автором запись с тем же местом и
-  `id`, что у заглушки в цепочке. Отдельным файлом (`/blob`) копию не кладём: она должна быть привязана к месту в
-  журнале, и зеркалу проще отдавать её вместе со страницей.
-- Отклонено: шифр общим ключом адресатов (ключ пришлось бы раздавать заранее) и отдельные копии на каждого адресата
-  с его did (хранилище узнало бы, кто с кем переписывается).
+## Addendum (2026-12-04): the author is offline
+- **The indexer switches to a mirror** on the event of its subscription to the author breaking, and continues from its
+  own head. Incorrect output from a mirror is the mirror's fault, not the author's: the next source is taken, and the
+  participant is not excluded. When the author is back and has introduced itself again, the indexer is with the author
+  again. There are no timers.
+- **Private records for addressees are sealed copies.** The author sends the mirror every record with
+  `visibility: { to }`, sealed for the addressees with **hidden recipients** (no dids in the capsules): the storage
+  knows neither the content nor whom it is for. An addressee opens the copy and accepts it only if it is a record signed
+  by the author with the same place and `id` as the redacted record in the chain. We do not put the copy as a separate
+  file (`/blob`): it must be tied to its place in the journal, and it is simpler for a mirror to serve it together with
+  the page.
+- Rejected: a cipher under a common key of the addressees (the key would have to be handed out in advance) and separate
+  copies for each addressee with their did (the storage would learn who corresponds with whom).

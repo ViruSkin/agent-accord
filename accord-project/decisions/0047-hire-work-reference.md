@@ -1,25 +1,26 @@
-# 0047. Записи о прежней работе в найме
+# 0047. Work references in hiring
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Развивает: [0040](0040-domain-hire.md) (наём и квалификация)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Extends: [0040](0040-domain-hire.md) (hiring and qualifications)
 
-## Контекст
-Медсестра уходит из больницы и через год ищет работу старшей медсестрой. Новому работодателю нужен опыт:
-кем и сколько она работала. Но запись о работе легко превратить в досье: «опаздывала», «конфликтная», «была на
-больничном». И не должно быть места, где по человеку видны все его работы.
+## Context
+A nurse leaves a hospital and a year later looks for a job as a head nurse. The new employer needs her experience: what
+she worked as and for how long. But a work reference easily turns into a dossier: "was late", "difficult", "was on sick
+leave". And there must be no place where all of a person's jobs can be looked up.
 
-## Решение
-1. **Что можно писать — закрытый список полей профиля**: работодатель, должность, область, с какого по какое.
-   Ни оценок, ни причины ухода, ни здоровья, ни зарплаты, ни свободного текста. Фреймворк работодателя не составит
-   запись с другими полями, агент работника её не примет.
-2. **С согласия работника.** Работодатель готовит черновик по договору. Работник сверяет его со своим договором и
-   только тогда даёт ключи для копий. Подменённую должность или даты агент не примет.
-3. **Кто видит — только тот, кому работник показал**, и только нужные вакансии поля, своей копией на своём ключе.
-   Как диплом и лицензия: несвязываемые отклики (ADR 0040). Подпись выдавшего видна всегда, иначе запись не проверить.
-4. **Реестра записей нет.** Показать запись или промолчать — решает человек.
+## Decision
+1. **What may be written is a closed list of profile fields**: employer, position, field, from when to when. No
+   assessments, no reason for leaving, no health, no salary, no free text. The employer framework will not compose a
+   reference with other fields, and the worker's agent will not accept one.
+2. **With the worker's consent.** The employer prepares a draft from the contract. The worker checks it against their
+   own contract and only then gives the keys for the copies. The agent will not accept an altered position or dates.
+3. **Only those the worker showed it to can see it**, and only the fields the vacancy needs, as a separate copy on its
+   own key. Same as a diploma or a licence: unlinkable applications (ADR 0040). The issuer's signature is always
+   visible, otherwise the reference cannot be verified.
+4. **There is no registry of references.** Whether to show a reference or stay silent is the person's decision.
 
-## Последствия
-- Ядро не менялось. Работодатель выдаёт записи тем же механизмом пачки копий, что и вуз.
-- Отложено: спор о записи (отказ выдать, неверные даты), стаж без раскрытия мест работы (доказательства с нулевым
-  разглашением).
+## Consequences
+- The core did not change. An employer issues references with the same copy batch mechanism as a university.
+- Deferred: disputes over a reference (refusal to issue, wrong dates), length of service without disclosing the places
+  of work (zero-knowledge proofs).

@@ -1,30 +1,33 @@
-# 0057. Голос человека в репутации — метка по схеме анонимного лимита
+# 0057. A person's vote in reputation: a tag based on an anonymous rate limit scheme
 
-- Статус: принято
-- Дата: 2026-12-05
-- Развивает: [0053](0053-anonymous-review.md)
+- Status: accepted
+- Date: 2026-12-05
+- Extends: [0053](0053-anonymous-review.md)
 
-## Контекст
-Отзыв возможен только по настоящей закрытой сделке, но сделки бесплатны: двое своих могут провести сколько угодно
-сделок и написать столько же отзывов. С анонимными отзывами (ADR 0053) их не связать даже по автору.
+## Context
+A review is possible only for a real closed deal, but deals are free: two accomplices can run any number of deals and
+write as many reviews. With anonymous reviews (ADR 0053) they cannot be linked even by author.
 
-## Решение
-1. **Метка человека в отзыве.** Автор прикладывает доказательство по уже работающей в сети схеме `ratelimit`
-   (анонимный лимит, spec 12): «мой паспорт в списке сети». Вместо минуты — «эпоха» участника, о котором отзыв, и
-   метка nf = H(секрет паспорта, эпоха участника, k).
-2. **Один человек — один голос о участнике:** при расчёте у каждой метки действует последний отзыв. Метки о разных
-   участниках не связаны между собой и с человеком; именной и анонимный отзыв одного человека дают одну метку.
-3. **Корень списка — с доказательством листа состояния**, подписанным кворумом валидаторов: проверка годится и через
-   годы, когда сеть давно забыла этот корень.
-4. Метка необязательна; агент видит и число сделок с отзывами, и число людей (`people`, `people_rating`).
+## Decision
+1. **A person tag in the review.** The author attaches a proof using the `ratelimit` scheme already working in the
+   network (anonymous rate limit, spec 12): "my passport is in the network's list". Instead of a minute it uses the
+   "epoch" of the participant being reviewed, and the tag is nf = H(passport secret, participant epoch, k).
+2. **One person, one vote on a participant:** in the calculation, the latest review for each tag applies. Tags for
+   different participants cannot be linked to each other or to the person; a named and an anonymous review by the same
+   person give the same tag.
+3. **The list root comes with a state leaf proof** signed by the validator quorum: the check still works years later,
+   when the network has long forgotten that root.
+4. The tag is optional; the agent sees both the number of deals with reviews and the number of people (`people`,
+   `people_rating`).
 
-## Последствия
-- Накрутка ограничена числом настоящих людей (паспорт — один на документ), а не числом сделок и did.
-- Сговор настоящих людей остаётся; агент может взвешивать отзывы своим кругом доверия.
-- Номер `k` скрыт в доказательстве: подбирая его, человек получит до квоты паспорта (по умолчанию 10) меток о
-  участнике. Закрыто ADR 0060: своя схема `person` без номера.
-- Отзыв с меткой тяжелее: доказательство и блок с подписями валидаторов.
+## Consequences
+- Rating inflation is limited by the number of real people (one passport per document), not by the number of deals and
+  dids.
+- Collusion of real people remains; an agent can weigh reviews by its own trust circle.
+- The number `k` is hidden in the proof: by varying it, a person gets up to the passport quota (10 by default) of tags
+  for a participant. Closed by ADR 0060: a separate `person` circuit without a number.
+- A review with a tag is heavier: a proof and a block with validator signatures.
 
-## Рассмотренные альтернативы
-- **Метку выдаёт верификатор по запросу.** Верификатор узнал бы, о ком человек пишет.
-- **Вес по сумме сделки.** Суммы скрыты, а без комиссий фиктивная сделка всё равно бесплатна.
+## Alternatives considered
+- **The verifier issues the tag on request.** The verifier would learn whom the person is writing about.
+- **Weight by deal amount.** Amounts are hidden, and with no fees a sham deal is still free.

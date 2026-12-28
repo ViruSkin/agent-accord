@@ -1,34 +1,36 @@
-# 0038. Сфера «еда с доставкой» и атомарность составного заказа
+# 0038. The "food delivery" sphere and atomicity of a composite order
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Закрывает открытый вопрос: атомарность составного заказа (spec 04)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Closes an open question: atomicity of a composite order (spec 04)
 
-## Контекст
-Заказ еды часто составной: блюда из двух ресторанов и один курьер. Хуже всего, когда состоялась только часть:
-суши привезли, а горячее не начали готовить, потому что кухня закрыта, или курьера так и не нашли, а кухни уже всё
-приготовили и выбросили. Сроки жёсткие: ждать решения человека нельзя. Кроме того, бывает, что кухня работает без
-санитарного допуска.
+## Context
+A food order is often composite: dishes from two restaurants and one courier. The worst case is when only part of it
+goes through: the sushi arrived but the hot dishes were never started because the kitchen is closed, or no courier was
+found while the kitchens had already cooked everything and thrown it away. The deadlines are tight: there is no waiting
+for a person's decision. Besides, some kitchens work without a food license.
 
-Раздел 04 держал открытым вопрос об атомарности составного заказа «до опыта сфер».
+Section 04 kept the question of a composite order's atomicity open "until there is experience from the spheres".
 
-## Решение
-1. **Сфера «еда с доставкой», профиль `food/v0`** (`accord-protocol/spec/domains/food`): до 3 кухонь и курьер в одном
-   заказе.
-2. **Атомарность — подтверждением** (spec 04 §Составной заказ):
-   - одно соглашение со всеми исполнителями и одна блокировка оплаты, по строке каждому;
-   - каждый подтверждает фактом `accepted`; заказ состоялся, когда подтвердили все, — это решает порядок фактов в
-     сети, одинаково для всех сторон;
-   - до этого никто не начинает: кухни узнают о подтверждении по событию сети;
-   - не подтвердили все к сроку — деньги назад целиком;
-   - после подтверждения части живут отдельно: несостоявшаяся часть возвращается, остальное доезжает. Откатить
-     приготовленное нельзя, поэтому граница атомарности — начало исполнения.
-   Ядро ничего нового не вводит: факты, сроки и язык условий уже были.
-3. **Санитарный допуск** — утверждение `food_license` в паспорте кухни; агент покупателя проверяет его в котировке.
-4. **Пакет с пломбой**: хеш пакета — в фактах «забрал» и «вручил»; покупатель подтверждает встречу под пакет своей
-   кухни с заказанными позициями.
-5. **Арбитра в v0 нет**: суммы малы, а защита покупателя — оплата только за вручённые пакеты. Спор о качестве — позже.
+## Decision
+1. **The "food delivery" sphere, profile `food/v0`** (`accord-protocol/spec/domains/food`): up to 3 kitchens and a
+   courier in one order.
+2. **Atomicity by confirmation** (spec 04 §Composite order):
+   - one agreement with all the providers and one lock of the payment, with a line for each;
+   - each confirms with an `accepted` fact; the order goes ahead when everyone has confirmed — this is decided by the
+     order of facts in the network, identically for all parties;
+   - until then nobody starts: the kitchens learn of the confirmation from a network event;
+   - if not everyone has confirmed by the deadline, the money goes back in full;
+   - after confirmation the parts live separately: a part that fell through is refunded, the rest is delivered. What has
+     been cooked cannot be rolled back, so the boundary of atomicity is the start of fulfillment. The core introduces
+     nothing new: facts, deadlines and the condition language already existed.
+3. **Food license** — the claim `food_license` in the kitchen's passport; the buyer's agent checks it in the quote.
+4. **A sealed bag**: the bag's hash is in the "picked up" and "handed over" facts; the buyer confirms the meeting for
+   the bag of their kitchen with the ordered items.
+5. **There is no arbiter in v0**: the amounts are small, and the buyer's protection is paying only for bags handed over.
+   Quality disputes come later.
 
-## Последствия
-- Правило составного заказа годится торговле у нескольких магазинов и поездкам из нескольких частей.
-- Отложено: спор о качестве и недовложении, гарантия курьера за потерянный пакет, чаевые, скидка за опоздание.
+## Consequences
+- The composite order rule suits commerce with several shops and trips made of several parts.
+- Deferred: disputes over quality and missing items, the courier's guarantee for a lost bag, tips, a late delivery
+  discount.

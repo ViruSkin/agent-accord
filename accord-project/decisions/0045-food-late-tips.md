@@ -1,22 +1,23 @@
-# 0045. Скидка за опоздание и чаевые в еде с доставкой
+# 0045. Late delivery discount and tips in food delivery
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Развивает: [0038](0038-domain-food.md) (еда с доставкой)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Extends: [0038](0038-domain-food.md) (food delivery)
 
-## Контекст
-Курьер обещал привезти к семи, а привёз в половине восьмого. Еда доехала, но опоздание должно чего-то стоить курьеру.
-И наоборот: курьер привёз быстро в ливень, и человек хочет его отблагодарить.
+## Context
+The courier promised to deliver by seven and arrived at half past seven. The food got there, but being late must cost
+the courier something. And the other way round: the courier delivered quickly in a downpour, and the person wants to
+thank them.
 
-## Решение
-1. **Скидка — залог курьера, как неустойка машины в такси.** Курьер называет сумму в котировке. Покупатель
-   назначает обещанный срок. Курьер вносит залог до подтверждения заказа. К сроку что-то забрано, но ничего не
-   вручено — залог уходит покупателю. Курьер ничего не забрал, потому что кухни не отдали, — не его вина, залог
-   возвращается.
-2. **Чаевые — обычный перевод на адрес курьера из соглашения**, плюс сообщение, за какой заказ. Это подарок после
-   сделки: в плане ему места нет, и сделку он не задерживает.
+## Decision
+1. **The discount is the courier's deposit, like the car's penalty in taxi.** The courier names the amount in the quote.
+   The buyer sets the promised time. The courier puts up the deposit before the order is confirmed. If by the deadline
+   something has been picked up but nothing handed over, the deposit goes to the buyer. If the courier picked up nothing
+   because the kitchens did not give it out, it is not their fault, and the deposit is returned.
+2. **A tip is an ordinary transfer to the courier's address from the agreement**, plus a message saying which order it
+   is for. It is a gift after the deal: it has no place in the plan and does not hold up the deal.
 
-## Последствия
-- Ядро не менялось.
-- Строка скидки — у курьера как плательщика, поэтому предел в 4 строки у покупателя не тратится.
-- Отложено: промокоды, чаевые кухне, выбор курьера жребием.
+## Consequences
+- The core did not change.
+- The discount line belongs to the courier as the payer, so the buyer's cap of 4 lines is not used up.
+- Deferred: promo codes, tips to the kitchen, drawing the courier by lot.

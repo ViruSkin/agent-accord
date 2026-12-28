@@ -1,29 +1,34 @@
-# 0040. Сфера «наём» и пачка копий документа
+# 0040. The "hiring" sphere and a document's copy batch
 
-- Статус: принято как направление
-- Дата: 2026-12-04
-- Развивает: [0039](0039-domain-gov.md) (отзыв документа), [0014](0014-holder-documents-pharmacy.md) (документы у владельца)
+- Status: accepted as a direction
+- Date: 2026-12-04
+- Extends: [0039](0039-domain-gov.md) (document revocation), [0014](0014-holder-documents-pharmacy.md) (holder documents)
 
-## Контекст
-Наём держится на дипломах и лицензиях. Подделать их легко, а проверить трудно. Есть и обратная беда: кандидат
-откликается в десять мест, и работодатели, сложив данные, видят, куда он ещё ходит. Его нынешний начальник тоже
-может узнать, что он ищет работу. Документ у владельца с выборочным раскрытием решал только первую половину: подпись,
-`id`, соли и ключ владельца одинаковы в каждом предъявлении — по ним предъявления связываются.
+## Context
+Hiring rests on diplomas and licenses. They are easy to forge and hard to check. There is an opposite trouble too: a
+candidate applies to ten places, and employers, by pooling their data, see where else they are applying. Their current
+boss may also find out that they are looking for a job. A holder document with selective disclosure solved only the
+first half: the signature, `id`, salts and holder's key are the same in every presentation, and presentations are linked
+by them.
 
-Криптография с нулевым разглашением дала бы несвязываемость одного документа, но это отдельная большая работа.
+Zero-knowledge cryptography would make a single document unlinkable, but that is a separate large piece of work.
 
-## Решение
-1. **Пачка копий** (ядро, spec 09 §Несвязываемость): выдавший выдаёт документ пачкой — у каждой копии свой
-   одноразовый ключ владельца, свой `id`, соли, пустышки, подпись; время выдачи и срок округлены до суток.
-   Одна копия — один проверяющий. Кончились — владелец просит новые. Отзыв — все копии разом.
-   - Код владения выписан на проверяющего и вызов, привязанный к обращению: переслать полученное нельзя.
-   - Работает без новой криптографии, на тех же подписях.
-2. **Сфера «наём», профиль `hire/v0`** (`accord-protocol/spec/domains/hire`):
-   - выдавшие — организации с правом от реестра (`education`, `licensing`); «фабрика дипломов» без права не проходит;
-   - отклик от одноразового ключа, только требуемые поля, проверка отзыва;
-   - человек раскрывается только тому, к кому идёт работать: подписью ключа отклика над своим did.
+## Decision
+1. **Copy batch** (core, spec 09 §Unlinkability): the issuer issues a document as a batch — each copy has its own
+   one-time holder key, its own `id`, salts, decoys and signature; the issue time and the expiry are rounded to a day.
+   One copy — one checking party. When they run out, the holder asks for new ones. Revocation covers all copies at once.
+   - The holder proof is made out to the checking party and a challenge tied to the request: what was received cannot be
+     forwarded.
+   - It works without new cryptography, on the same signatures.
+2. **The "hiring" sphere, profile `hire/v0`** (`accord-protocol/spec/domains/hire`):
+   - issuers are organizations with a right from the registry (`education`, `licensing`); a "diploma mill" without the
+     right does not pass;
+   - an application comes from a one-time key, with only the required fields and a revocation check;
+   - the person reveals themselves only to the one they are going to work for: by the application key's signature over
+     their did.
 
-## Последствия
-- Цена — размер: копий много, каждая с постквантовой подписью. Принято (безопасность важнее размера).
-- Уникальные поля (номер лицензии) связывают сами — вакансия НЕ ДОЛЖНА их требовать без нужды, агент — показывать.
-- Отложено: записи о работе, проверка без раскрытия («не ниже бакалавра»), зарплата и налоги, споры.
+## Consequences
+- The cost is size: there are many copies, each with a post-quantum signature. Accepted (security matters more than size).
+- Unique fields (a license number) link presentations by themselves — a vacancy MUST NOT require them, nor an agent show
+  them, without need.
+- Deferred: work references, checks without disclosure ("at least a bachelor's degree"), salary and taxes, disputes.

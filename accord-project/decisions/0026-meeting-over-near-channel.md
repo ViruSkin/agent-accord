@@ -1,54 +1,59 @@
-# 0026. Подтверждение встречи по ближнему каналу
+# 0026. Meeting proof over the near channel
 
-- Статус: принято
-- Дата: 2026-11-28
-- Развивает: [0012](0012-domain-taxi.md)
+- Status: accepted
+- Date: 2026-11-28
+- Extends: [0012](0012-domain-taxi.md)
 
-## Контекст
-Подтверждение встречи — подпись стороны ключом её роли в сделке. По нему сеть верит, что пассажир сел в машину, а
-посылка отдана в руки. До сих пор его передавали строкой или картинкой (QR), подписанной заранее и живущей несколько
-минут. У картинки три слабости:
-- её можно сфотографировать или переслать;
-- её можно выманить: «пришлите код, оставлю у двери»;
-- она ничего не говорит о том, где была другая сторона.
-В целевой архитектуре картинок нет. Устройства сторон говорят друг с другом рядом — по Bluetooth LE или NFC.
+## Context
+A meeting proof is a party's signature with the key of its role in the deal. By it the network believes that the
+passenger got into the car and the parcel was handed over in person. Until now it was passed as a string or a picture
+(QR), signed in advance and valid for several minutes. The picture has three weaknesses:
+- it can be photographed or forwarded;
+- it can be coaxed out of someone: "send me the code, I'll leave it at the door";
+- it says nothing about where the other party was. In the target architecture there are no pictures. The parties'
+devices talk to each other nearby — over Bluetooth LE or NFC.
 
-## Решение
-1. **Вызов — ответ.** Сторона, чей факт понесёт подтверждение (курьер, машина), шлёт вызов: свежее случайное
-   `challenge`, подсказку о сделке и свою подпись ключом роли. Подпись и роли зашифрованы ключом из (сделка,
-   challenge). Посторонний в эфире видит случайные байты и не может связать два вызова одной сделки.
-2. **Человек видит, кто рядом.** Его устройство находит сделку по подсказке и проверяет, что вызывает сторона
-   этой сделки. Только после этого оно спрашивает человека: «курьер по вашему заказу рядом». Фальшивый курьер без
-   ключа роли не получит даже вопроса.
-3. **Токен — на этот вызов и только этой стороне.** В токене `challenge` и `peer` — ключ роли вызывающего. Сеть
-   принимает токен с `peer` только в факте этой роли. Заранее такой токен не подписать: вызова ещё нет.
-4. **Круг «пинг–понг».** Обе стороны меряют круг по каналу ответом, который знает только владелец ключа канала.
-   Длинный круг значит пересылку через сеть, и встреча не подтверждается. Программный замер — оценка; устройство с
-   дальномером (UWB) СЛЕДУЕТ использовать для замера на уровне радио.
-5. **`near` в плане.** Условие `cosigned` с `near: true` принимает только токен с ближнего канала. Строка или
-   картинка с верной подписью такую выплату не освобождает.
-6. **Без ИИ.** Согласие даёт человек на своём устройстве или на личной странице шлюза. ИИ видит только, что встреча
-   запрошена.
-7. **Транспорт — у устройства.** Протокол задаёт кадры (JSON), а BLE GATT, NFC ISO-DEP и пр. реализует устройство
-   участника. В ядре — `ProximityLink`, `requestMeeting`, `answerMeeting`, пара концов в памяти для тестов.
+## Decision
+1. **Challenge–response.** The party whose fact will carry the proof (the courier, the car) sends a challenge: a fresh
+   random `challenge`, a hint about the deal and its signature with the role key. The signature and roles are encrypted
+   with a key from (deal, challenge). An outsider on the air sees random bytes and cannot link two challenges of one
+   deal.
+2. **The person sees who is nearby.** Their device finds the deal by the hint and checks that the challenge comes from a
+   party to that deal. Only then does it ask the person: "the courier for your order is nearby". A fake courier without
+   the role key will not even get as far as the question.
+3. **The token is for this challenge and only for this party.** The token has `challenge` and `peer` — the role key of
+   the challenger. The network accepts a token with `peer` only in a fact from that role. Such a token cannot be signed
+   in advance: the challenge does not exist yet.
+4. **A ping–pong round trip.** Both parties measure the round trip over the channel with a response only the owner of
+   the channel key knows. A long round trip means relaying through a network, and the meeting is not confirmed. A
+   software measurement is an estimate; a device with a ranging module (UWB) SHOULD be used to measure at the radio
+   level.
+5. **`near` in the plan.** The `cosigned` condition with `near: true` accepts only a token from the near channel. A
+   string or picture with a valid signature does not release such a payout.
+6. **No AI.** The person gives consent on their device or on the gateway's private page. The AI sees only that a meeting
+   has been requested.
+7. **The transport belongs to the device.** The protocol defines the frames (JSON), while BLE GATT, NFC ISO-DEP and so
+   on are implemented by the participant's device. The core has `ProximityLink`, `requestMeeting`, `answerMeeting` and a
+   pair of in-memory ends for tests.
 
-## Последствия
-- Все сферы со встречей требуют `near`: доставка курьером, выдача у прилавка, посадка в такси, «пришёл» на
-  ресепшене, выдача и возврат в аренде, передача на доске объявлений. Кодов для показа на личной странице шлюза
-  больше нет; строка `accordmeet:` осталась только в ядре (`meetingToQr`) как формат для отладки.
-- Встреча под акт (аренда): вызов несёт хеш акта, устройство подтверждает только акт, который человек уже
-  посмотрел и подписал. Подменённый акт подтверждения не получает.
-- Сторона-человек тоже может вызывать (продавец на доске): `Agent.meet` — то же, что `Node.meet` у организации.
-- Командные строки участников встречу не проводят: у терминала нет радио. Факт со встречей пишет устройство рядом.
-- Токены без `challenge` прежние сделки принимают как раньше; новые планы СЛЕДУЕТ писать с `near`.
-- Пассивная метка (RFID, NFC-наклейка) сама по себе встречу не подтверждает: она не отвечает на вызов. Она может
-  только помочь устройствам найти друг друга.
+## Consequences
+- All spheres with a meeting require `near`: courier delivery, handover at the counter, boarding a taxi, "arrived" at
+  reception, handover and return in rental, handover on the classifieds board. The gateway's private page no longer has
+  codes to show; the `accordmeet:` string remains only in the core (`meetingToQr`) as a debugging format.
+- A meeting for an act (rental): the challenge carries the act's hash, and the device confirms only an act the person
+  has already viewed and signed. A swapped act gets no confirmation.
+- A person can also be the challenger (a seller on the board): `Agent.meet` is the same as an organization's `Node.meet`.
+- Participants' command lines do not hold meetings: a terminal has no radio. A fact with a meeting is written by the
+  device nearby.
+- Existing deals accept tokens without `challenge` as before; new plans SHOULD be written with `near`.
+- A passive tag (RFID, an NFC sticker) does not confirm a meeting by itself: it does not answer a challenge. It can
+  only help devices find each other.
 
-## Отложено
-- Замер круга на уровне радио (UWB) и сертификация устройств.
-- ~~Встреча без связи у обеих сторон~~ → ADR 0090: токен ближнего канала без срока жизни.
+## Deferred
+- Measuring the round trip at the radio level (UWB) and device certification.
+- ~~A meeting with no connectivity on either side~~ → ADR 0090: a near-channel token without a lifetime.
 
-## Отклонено
-- QR и другие картинки — можно переслать и выманить.
-- Пассивная метка как доказательство — её копируют.
-- Общий секрет сделки для метки BLE — лишний обмен при заключении сделки; подсказки по challenge достаточно.
+## Rejected
+- QR and other pictures — they can be forwarded and coaxed out.
+- A passive tag as proof — it gets copied.
+- A shared deal secret for the BLE tag — an extra exchange when concluding the deal; the hint by challenge is enough.

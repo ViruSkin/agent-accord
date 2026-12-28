@@ -1,38 +1,42 @@
-# 0096. Доверенность
+# 0096. Power of attorney
 
-- Статус: принято
-- Дата: 2026-12-17
-- Уточняет: [ADR 0030](0030-open-questions-review.md) (делегирование)
+- Status: accepted
+- Date: 2026-12-17
+- Refines: [ADR 0030](0030-open-questions-review.md) (delegation)
 
-## Контекст
+## Context
 
-Сделку ведёт только сам владелец ключа. Организация поручает отдельные сделки сотрудникам ключом роли (ADR 0063), а
-человек действовать за другого человека не может. Между тем это обычная жизнь: родитель за ребёнка, опекун за
-пожилого, взрослый сын за мать по её просьбе, представитель по нотариальной доверенности.
+Only the owner of the key can run a deal. An organization assigns individual deals to employees with a role key (ADR
+0063), but a person cannot act for another person. Yet this is ordinary life: a parent for a child, a guardian for an
+elderly person, an adult son for his mother at her request, a representative under a notarised power of attorney.
 
-## Решение
+## Decision
 
-1. **Доверенность — документ у владельца** (spec 09 §Документы у владельца) вида `accord.power`, который знает ядро.
-   Владелец — представитель. Поля: `principal` (доверитель), `basis`, пределы `profiles` и `roles` (имена профилей
-   сфер без версии и роли; `*` — любые); срок — срок документа.
-2. **Основание.** `consent` — подписал сам доверитель со своим паспортом. `law` — назначил орган (опека, суд, реестр
-   рождений): проверяющий сам решает, каким органам доверяет назначать представителей, по их паспортам.
-3. **В сделке.** Представитель — сторона сделки своими ключами и деньгами: право подписи другому did не передаётся
-   (ADR 0030 остаётся в силе). Предложение называет, за кого он занимает свою роль: `principals: { роль: { principal,
-   power } }` — подписанное вместе с предложением, поэтому соглашение навсегда говорит, для кого оно заключено.
-   Доверенность — только на роли автора предложения.
-4. **Проверка.** Каждая сторона, получившая такое предложение, ДОЛЖНА проверить доверенность до согласия: подписи и
-   паспорта подписавших по своей картине доверия, основание, пределы, срок и отзыв — разовым запросом к сети в этот
-   момент. Без правил проверки предложение по доверенности не принимается.
-5. **Отзыв** — операцией сети `document.revoke` подписавшего (ADR 0039): следующая проверка у любой стороны видит его
-   сразу. Заключённые до отзыва сделки остаются в силе — как договор, подписанный по действовавшей доверенности.
-6. **Результат сделки** — у доверителя: документ, который выдаёт исполнитель, профиль сферы выписывает на ключ
-   доверителя, и доверитель забирает его сам.
+1. **A power of attorney is a holder document** (spec 09 §Holder documents) of the kind `accord.power`, known to the
+   core. The holder is the representative. Fields: `principal`, `basis`, the limits `profiles` and `roles` (sphere
+   profile names without the version, and roles; `*` means any); the term is the document's term.
+2. **Basis.** `consent` — signed by the principal themselves, with their own passport. `law` — appointed by an authority
+   (guardianship, a court, a birth registry): the verifying party decides which authorities it trusts to appoint
+   representatives, by their passports.
+3. **In a deal.** The representative is a party to the deal with their own keys and money: the right to sign is not
+   transferred to another did (ADR 0030 remains in force). The offer names for whom they take their role:
+   `principals: { role: { principal, power } }` — signed together with the offer, so the agreement says forever for whom
+   it was concluded. The power of attorney applies only to the roles of the offer's author.
+4. **Check.** Every party that received such an offer MUST check the power of attorney before accepting: the signatures
+   and the signers' passports against its own trust view, the basis, the limits, the term and revocation, with a single
+   request to the network at that moment. Without checking rules an offer under a power of attorney is not accepted.
+5. **Revocation** is the network transaction `document.revoke` by the signer (ADR 0039): the next check by any party sees
+   it at once. Deals concluded before the revocation remain in force, like a contract signed under a then-valid power of
+   attorney.
+6. **The result of the deal** belongs to the principal: the sphere profile makes out the document issued by the provider
+   to the principal's key, and the principal collects it themselves.
 
-## Последствия
+## Consequences
 
-- Ядро не знает, кто кому родственник: что считать основанием по закону, решает проверяющий (сфера, юрисдикция).
-- Доверенность у стороны, которая отвечает на предложение, — в её согласии (ADR 0098).
-- Деньги — представителя или средства по доверенности: сумма доверителя в сети, которую представитель тратит только
-  в сделки (ADR 0097).
-- Представительство стороны, которая отвечает на предложение (не автора), отложено: в v0 доверенность называет автор.
+- The core does not know who is related to whom: what counts as a basis in law is decided by the verifying party
+  (sphere, jurisdiction).
+- A power of attorney on the side that responds to an offer is in its acceptance (ADR 0098).
+- The money is the representative's, or an allowance: an amount of the principal's in the network that the
+  representative spends only into deals (ADR 0097).
+- Representation of the party that responds to an offer (not the author) is deferred: in v0 the power of attorney is
+  named by the author.

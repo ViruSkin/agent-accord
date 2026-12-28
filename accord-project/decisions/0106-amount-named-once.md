@@ -1,25 +1,28 @@
-# 0106. Сумму в сделке роль называет один раз
+# 0106. A role states an amount in the deal only once
 
-- Статус: принято
-- Дата: 2026-12-28
-- Развивает: [0009](0009-accord-money-issuers.md) п. 21; нашли при проектировании сферы «ремонт вещей» ([0108](0108-domain-repair.md))
+- Status: accepted
+- Date: 2026-12-28
+- Extends: [0009](0009-accord-money-issuers.md) item 21; found while designing the "item repair" sphere
+  ([0108](0108-domain-repair.md))
 
-## Контекст
-План берёт сумму выплаты из факта стороны (`amount_from`), а срок возражения другой стороны считает от первого такого
-факта (`after`). Но сумма бралась из **последнего** факта. Сторона писала честный акт, другая с ним соглашалась или
-молчала, а под конец срока приходил второй факт с суммой на весь залог: возразить уже некогда. Под это попадали
-возврат аренды, выезд из жилья, окончание связи и коммунальных услуг.
+## Context
+A plan takes the payout amount from a party's fact (`amount_from`) and counts the other party's objection period from
+the first such fact (`after`). But the amount was taken from the **last** fact. A party wrote an honest act, the other
+agreed with it or stayed silent, and at the very end of the period a second fact arrived with an amount for the whole
+deposit: it was too late to object. This affected rental return, moving out of a home, and termination of telecom and
+utilities.
 
-## Решение
-- Факт, из которого план берёт сумму, сеть принимает от роли **один раз**; второй отклоняет. Для решения арбитра такое
-  правило уже было — теперь оно общее.
-- Ошибся в сумме — исправляет другая сторона спором или арбитр. Плану, где сумму согласуют, нужны одинаковые подписи
-  обеих сторон (`agree`): там пересматривать по-прежнему можно.
+## Decision
+- The network accepts a fact from which a plan takes an amount **once** from a role; it rejects a second one. An
+  arbiter's ruling already had this rule; now it is general.
+- If a role made a mistake in the amount, it is corrected by the other party through a dispute, or by the arbiter. A
+  plan where the amount is negotiated needs identical signatures of both parties (`agree`): there it can still be
+  revised.
 
-## Последствия
-- Срок возражения снова значит то, что обещает: сумма, которую видели в начале, — та, что уйдёт.
-- Правило в ядре и в сети; профили сфер не менялись.
+## Consequences
+- The objection period again means what it promises: the amount seen at the start is the one that will be paid.
+- The rule is in the core and in the network; the sphere profiles did not change.
 
-## Рассмотренные варианты
-- **Считать срок от последнего факта.** Отклонено: повторами факта срок можно тянуть без конца.
-- **Проверять у агента и спорить.** Отклонено: в последнюю секунду агент не успеет, это та самая гонка.
+## Alternatives considered
+- **Count the period from the last fact.** Rejected: by repeating the fact the period can be dragged out endlessly.
+- **Check at the agent and dispute.** Rejected: in the last second the agent will not make it; this is that very race.

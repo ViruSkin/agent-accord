@@ -1,30 +1,32 @@
-# 0055. Подписка на поиск — пропуск на одноразовый ключ
+# 0055. Search subscription: a pass for a one-time key
 
-- Статус: принято
-- Дата: 2026-12-05
-- Развивает: [0011](0011-own-node-list.md)
+- Status: accepted
+- Date: 2026-12-05
+- Extends: [0011](0011-own-node-list.md)
 
-## Контекст
-ADR 0011 назвал направление — индексатору платят агенты людей, а не магазины, — но механизма не было: поиск был
-бесплатным для всех, и у индексатора не было дохода, кроме продажи места в выдаче, которую протокол запрещает.
+## Context
+ADR 0011 set the direction — the indexer is paid by people's agents, not by shops — but there was no mechanism: search
+was free for everyone, and an indexer had no income except selling places in the results, which the protocol forbids.
 
-## Решение
-1. **Тарифы публичны:** запись `accord.pricing` в журнале индексатора (период, цена, число поисков, бесплатная квота в час).
-2. **Оплаченный период — пропуск**, подписанный индексатором, на **одноразовый ключ** агента. Поиски подписаны этим
-   ключом, а не did человека.
-3. **Индексатор пускает к поиску** по действующему пропуску или бесплатной квоте; иначе `payment_required`.
-4. **Выдача не зависит от оплаты**; регистрация и место в выдаче не продаются — порядок задаёт запрос.
-5. **Оплата — не норма протокола.** Пример — профиль `search-pass/v0`: эскроу сети, выплата по факту «пропуск выдан»;
-   не выдал — деньги вернутся сами.
+## Decision
+1. **Prices are public:** an `accord.pricing` record in the indexer's journal (period, price, number of searches, free
+   hourly quota).
+2. **A paid period is a pass**, signed by the indexer, for the agent's **one-time key**. Searches are signed with this
+   key, not with the person's did.
+3. **The indexer admits to search** on a valid pass or the free quota; otherwise `payment_required`.
+4. **Results do not depend on payment**; registration and places in the results are not for sale — the query sets the
+   order.
+5. **Payment is not a protocol norm.** The example is the `search-pass/v0` profile: network escrow, a payout on the
+   "pass issued" fact; if it was not issued, the money comes back by itself.
 
-## Последствия
-- Интерес индексатора совпадает с интересом того, кто ищет: плохой поиск теряет подписчиков.
-- Индексатор знает плательщика и может связать с ним поиски периода. Несвязываемая оплата — слепая подпись пропуска;
-  постквантовых слепых подписей приемлемого размера пока нет — отложено.
-- Бесплатная квота считается по отправителю и обходится новыми ключами — это подарок индексатора, не защита.
-- Агент без пропуска ищет своим did, как раньше; бесплатные индексаторы ничего не меняют.
+## Consequences
+- The indexer's interest matches the interest of the one searching: bad search loses subscribers.
+- The indexer knows the payer and can link the period's searches to them. Unlinkable payment means a blind signature on
+  the pass; there are no post-quantum blind signatures of acceptable size yet — deferred.
+- The free quota is counted per sender and can be bypassed with new keys: it is a gift from the indexer, not a defence.
+- An agent without a pass searches with its did, as before; free indexers change nothing.
 
-## Рассмотренные альтернативы
-- **Плата за каждый поиск переводом.** Операция в сети на каждый запрос — медленно и раскрывает частоту поисков.
-- **Плата магазинов за размещение.** Конфликт интересов: выдача начинает служить платящему.
-- **Комиссия со сделки.** Индексатор в сделке не участвует (ADR 0011).
+## Alternatives considered
+- **Paying for every search with a transfer.** A network transaction for every query is slow and reveals search frequency.
+- **Shops paying for placement.** A conflict of interest: the results start serving whoever pays.
+- **A commission on the deal.** The indexer does not take part in the deal (ADR 0011).

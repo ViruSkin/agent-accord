@@ -1,30 +1,35 @@
-# 0094. Перенос строки: деньги из одной сделки в другую, минуя кошелёк
+# 0094. Moving a line: money from one deal to another, bypassing the wallet
 
-- Статус: принято
-- Дата: 2026-12-16
-- Изменено: 2026-12-16 — общая сделка: строки многих плательщиков в одну (п. 5)
-- Развивает: [0009](0009-accord-money-issuers.md) (закрытое эскроу), [0087](0087-domain-exchange.md) (скрытое условие залога)
+- Status: accepted
+- Date: 2026-12-16
+- Amended: 2026-12-16 — pooled deal: lines of many payers into one (item 5)
+- Extends: [0009](0009-accord-money-issuers.md) (shielded escrow), [0087](0087-domain-exchange.md) (hidden deposit
+  condition)
 
-## Контекст
-Получатель строки задаётся при блокировке. Если кому платить, станет известно только потом (сведение заявок, раздача
-по итогу), деньги приходится вернуть в кошелёк и заблокировать снова. В этом окне обязавшийся может их забрать и не
-рассчитаться: задаток делает срыв дорогим, но не невозможным. Доказать, что деньги были, — мало: их надо держать до
-расчёта.
+## Context
+The recipient of a line is set when it is locked. If it becomes known only later whom to pay (matching orders,
+distribution by a result), the money has to be returned to the wallet and locked again. In that window the obligated
+party can take it and not settle: earnest money makes a failure expensive but not impossible. Proving that the money was
+there is not enough: it must be held until settlement.
 
-## Решение
-1. **Выплата плана допускает перенос** после факта названной роли: `move: { fact, by }`.
-2. **Куда — называет факт:** сделка назначения и хеш её плана и ключей. Плательщик не может унести деньги в свою
-   сделку: план другой — хеш не сойдётся.
-3. **Новая схема `move`** доказывает: строку внёс плательщик, строки назначения в той же валюте, остаток — строкой в
-   исходной сделке. Деньги не выходят из эскроу; суммы сеть не видит.
-4. **Перенос открывает сделку назначения или вносит в неё залог роли** — с тем же скрытым условием, что у блокировки.
+## Decision
+1. **A plan's payout allows a move** after a fact by a named role: `move: { fact, by }`.
+2. **The fact names where to**: the destination deal and the hash of its plan and keys. The payer cannot take the money
+   into a deal of their own: the plan is different, so the hash will not match.
+3. **The new `move` circuit** proves that the line was put in by the payer, that the destination lines are in the same
+   currency, and that the remainder is a line in the source deal. The money does not leave escrow; the network does not
+   see the amounts.
+4. **A move opens the destination deal or puts a role's deposit into it** — with the same hidden condition as a lock.
 
-5. **Общая сделка** (`pool: true`): строки разных плательщиков переносятся в одну сделку; её открывает первый
-   перенос, остальные вносятся без роли; получателю — все строки, при возврате — каждому своя. Так взносы сбора
-   сходятся в один договор с исполнителем.
+5. **Pooled deal** (`pool: true`): lines of different payers are moved into one deal; the first move opens it, the
+   others are put in without a role; the recipient gets all the lines, and on a refund each payer gets their own. This
+   is how campaign pledges come together in one contract with the contractor.
 
-## Последствия
-- Покрытие заявки становится настоящим: деньги и бумаги заблокированы с заявки до расчёта, а не возвращаются в кошелёк.
-- Сеть видит связь исходной сделки и сделки назначения (не суммы и не людей).
-- Кто называет назначение, тот отвечает за его правильность: сторона сверяет план сама и спорит у арбитра.
-- Плательщик может не перенести; что тогда с его строкой, решает план исходной сделки (например, выплата пострадавшим).
+## Consequences
+- Order coverage becomes real: money and securities are locked from the order until settlement instead of returning to
+  the wallet.
+- The network sees the link between the source deal and the destination deal (not the amounts and not the people).
+- Whoever names the destination answers for its correctness: a party checks the plan itself and disputes before the
+  arbiter.
+- The payer may not make the move; what then happens to their line is decided by the source deal's plan (for example, a
+  payout to the injured parties).

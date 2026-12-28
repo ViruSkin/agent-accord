@@ -1,25 +1,25 @@
-# ADR 0086. Клиент сделок — в ядре: предлагать соглашения может и узел
+# ADR 0086. The deal client is in the core: a node can propose agreements too
 
-**Статус:** принято
-**Дата:** 2026-12-15
-**Связано:** ADR 0084 (торги), spec 04 (соглашения)
+**Status:** accepted
+**Date:** 2026-12-15
+**Related:** ADR 0084 (auctions), spec 04 (agreements)
 
-## Контекст
+## Context
 
-Предлагать соглашение (собрать котировки, разослать предложение, собрать согласия, заблокировать оплату) умел только
-агент человека; узел организации только принимал. Но организация тоже бывает стороной, которая платит первой: например,
-исполнитель ставит на тендер заказчика и блокирует задаток участия.
+Only a person's agent could propose an agreement (collect quotes, send out the offer, collect acceptances, lock the
+payment); an organization's node only accepted. But an organization is also sometimes the party that pays first: for
+example, a contractor bids in a client's tender and locks a bid deposit.
 
-## Решение
+## Decision
 
-1. **Клиент сделок (`DealClient`) — в ядре.** Котировки (в том числе арбитра), предложение и сбор согласий, хранение
-   соглашений, оплата, залог и факты по соглашению в сети.
-2. **К сети — через узкий интерфейс** (блокировка, залог, факт, события): ядро не зависит от реализации сети; агент и
-   узел подключают свою.
-3. **Агент** использует его как раньше (`agent.deals`); **узел** получает `node.client()`. Участник торгов из ядра
-   работает на обоих.
+1. **The deal client (`DealClient`) is in the core.** Quotes (the arbiter's included), the offer and collecting
+   acceptances, storing agreements, payment, the deposit and facts under an agreement in the network.
+2. **It reaches the network through a narrow interface** (lock, deposit, fact, events): the core does not depend on the
+   network's implementation; the agent and the node plug in their own.
+3. **The agent** uses it as before (`agent.deals`); **the node** gets `node.client()`. The auction bidder from the core
+   works on both.
 
-## Последствия
+## Consequences
 
-- Любая роль, где организация предлагает и платит, строится на том же коде, что у человека.
-- Поведение агента не изменилось: тот же код, только место другое.
+- Any role in which an organization proposes and pays is built on the same code as a person's.
+- The agent's behaviour did not change: the same code, just in a different place.

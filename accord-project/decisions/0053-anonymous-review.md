@@ -1,28 +1,30 @@
-# 0053. Анонимный отзыв — подпись ключом роли
+# 0053. Anonymous review: signed with the role key
 
-- Статус: принято
-- Дата: 2026-12-05
+- Status: accepted
+- Date: 2026-12-05
 
-## Контекст
-Отзыв — запись в журнале автора: его did связан с каждой покупкой, о которой он написал. Человек, оставивший отзывы
-об аптеке, клинике и магазине, раскрывает всем, где он лечится и что покупает.
+## Context
+A review is a record in the author's journal: their did is linked to every purchase they wrote about. A person who has
+reviewed a pharmacy, a clinic and a shop reveals to everyone where they are treated and what they buy.
 
-## Решение
-1. **Отзыв можно подписать одноразовым ключом своей роли в сделке**, а не did. Этот ключ уже есть в справке о
-   закрытии; подпись им и доказывает, что автор был стороной. В журнал автора отзыв не пишется, индексатору его
-   присылает тот же ключ.
-2. **Привязка ключа сделки.** Котировка называет адресата, поэтому в анонимный отзыв её класть нельзя. Ядро при
-   подписи котировки с `deal_key` добавляет `deal_key_proof` — подпись «ключ мой» без адресата; ею отзыв связывает
-   участника с его ролью.
-3. **Один голос на сторону сделки:** именной и анонимный отзыв одной роли считаются одним, действует последний.
+## Decision
+1. **A review may be signed with the one-time key of one's role in the deal** instead of the did. This key is already in
+   the closure certificate; a signature with it is what proves that the author was a party. The review is not written to
+   the author's journal; it is sent to the indexer by the same key.
+2. **Binding the deal key.** A quote names its addressee, so it must not be put into an anonymous review. When signing a
+   quote with `deal_key`, the core adds `deal_key_proof`, a "this key is mine" signature without the addressee; the
+   review uses it to link the participant to their role.
+3. **One vote per side of a deal:** a named and an anonymous review from the same role count as one, and the latest
+   applies.
 
-## Последствия
-- Отзывы одного человека о разных сделках не связать ни между собой, ни с ним.
-- Тот, о ком отзыв, автора знает (он знает, с кем была сделка). Скрыть и от него — доказательство принадлежности к
-  множеству закрытых сделок без указания какой; отложено (постквантовые доказательства).
-- Котировки с ключом сделки получили поле условий `deal_key_proof` (условия — по профилям, формат котировки не менялся).
+## Consequences
+- One person's reviews of different deals cannot be linked to each other or to the person.
+- The one being reviewed knows the author (they know whom the deal was with). Hiding it from them too needs a proof of
+  membership in the set of closed deals without saying which one; deferred (post-quantum proofs).
+- Quotes with a deal key gained the `deal_key_proof` term field (terms are per profile, the quote format did not
+  change).
 
-## Рассмотренные альтернативы
-- **Отзыв от нового случайного did.** Ничем не связан со сделкой — накрутка без ограничений.
-- **Кольцевая подпись по всем покупателям участника.** Скрыла бы автора и от участника, но постквантовых кольцевых
-  подписей приемлемого размера нет.
+## Alternatives considered
+- **A review from a new random did.** Not linked to a deal in any way: unlimited rating inflation.
+- **A ring signature over all of a participant's buyers.** It would hide the author from the participant too, but there
+  are no post-quantum ring signatures of acceptable size.

@@ -1,27 +1,31 @@
-# 0095. Скрытый перенос строки
+# 0095. Hidden line move
 
-- Статус: принято
-- Дата: 2026-12-16
+- Status: accepted
+- Date: 2026-12-16
 
-## Контекст
+## Context
 
-Перенос строки (ADR 0094) показывает сети, из какой сделки в какую ушли деньги. В общей сделке это значит, что по
-ней можно собрать список сделок, из которых в неё вносили, и связать их между собой.
+A line move (ADR 0094) shows the network from which deal to which the money went. In a pooled deal this means that the
+list of deals that paid into it can be collected from it and linked together.
 
-## Решение
+## Decision
 
-1. Выплата объявляет перенос скрытым: `move.hidden: { within }`.
-2. Факт называет назначение только хешем `commit = H(сделка, условия, соль)`. Приняв факт, сеть сразу уводит строки
-   выплаты из сделки: каждая становится листом общего дерева записей `H(строка, commit, срок)`.
-3. Плательщик тратит лист новой операцией `shield.move.out` (схема `moveout`): доказывает, что лист его и есть в
-   дереве, не называя ни лист, ни исходную сделку; метка траты `H(sk, строка)` не даёт потратить дважды.
-4. До срока — только в сделку назначения, названную хешем; после срока — назад себе записью. Деньги не теряются, если
-   плательщик не перенёс.
+1. A payout declares the move hidden: `move.hidden: { within }`.
+2. The fact names the destination only by the hash `commit = H(deal, terms, salt)`. On accepting the fact, the network
+   at once takes the payout's lines out of the deal: each becomes a leaf of the common note tree,
+   `H(line, commit, deadline)`.
+3. The payer spends the leaf with a new transaction `shield.move.out` (the `moveout` circuit): they prove that the leaf is
+   theirs and is in the tree, naming neither the leaf nor the source deal; the nullifier `H(sk, line)` prevents spending
+   twice.
+4. Before the deadline, only into the destination deal named by the hash; after the deadline, back to oneself as a note.
+   The money is not lost if the payer did not make the move.
 
-## Последствия
+## Consequences
 
-- Связь исходной сделки с назначением сети не видна: лист прячется среди всех записей дерева.
-- Видимый перенос (ADR 0094) остаётся: где важно, чтобы строка оставалась в исходной сделке до переноса (неустойка
-  за неисполнение), скрытый не подходит — строки уходят из сделки сразу по факту.
-- Сделку, условия и соль плательщику передаёт сторона вне сети (или зашифрованным в данных факта).
-- Сети по-прежнему видны сделка назначения, время переноса и роли её ключей.
+- The link between the source deal and the destination is not visible to the network: the leaf hides among all the notes
+  of the tree.
+- The visible move (ADR 0094) remains: where it matters that the line stays in the source deal until the move (a penalty
+  for non-performance), the hidden one does not fit, as the lines leave the deal right on the fact.
+- The deal, the terms and the salt are passed to the payer by a party outside the network (or encrypted in the fact's
+  data).
+- The network still sees the destination deal, the time of the move and the roles of its keys.

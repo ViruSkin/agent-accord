@@ -1,77 +1,79 @@
-# 0019. Постквантовые ключи: гибридная подпись, набор ключей, смена алгоритма без форка
+# 0019. Post-quantum keys: hybrid signature, key set, changing the algorithm without a fork
 
-- Статус: принято
-- Дата: 2026-11-26
-- Заменяет криптографическую часть [0007](0007-core-stack-and-crypto.md) (подпись, идентификатор, шифрование)
+- Status: accepted
+- Date: 2026-11-26
+- Supersedes the cryptographic part of [0007](0007-core-stack-and-crypto.md) (signature, identifier, encryption)
 
-## Контекст
-Подписи ядра и сети были на одном алгоритме Ed25519, а did:key был самим открытым ключом. Это даёт три
-слабых места.
-- Квантовый компьютер, достаточный для алгоритма Шора, ломает Ed25519 и X25519. Записи, соглашения,
-  паспорта и деньги в сети живут годами. Данные, зашифрованные сегодня, можно сохранить и прочитать
-  потом.
-- Сломанный алгоритм нельзя заменить: личность = ключ, вместе с ключом пропали бы паспорт, репутация,
-  журнал и кошелёк.
-- В подписи не указан алгоритм, он угадывался по did.
+## Context
+Signatures in the core and the network rested on a single algorithm, Ed25519, and did:key was the public key itself.
+This gives three weak points.
+- A quantum computer sufficient for Shor's algorithm breaks Ed25519 and X25519. Records, agreements,
+  passports and money in the network live for years. Data encrypted today can be stored and read
+  later.
+- A broken algorithm cannot be replaced: identity = key, and with the key the passport, reputation,
+  journal and wallet would be lost.
+- The signature does not state the algorithm; it was guessed from the did.
 
-Место в блоках и в канале не экономим: надёжность на десятилетия важнее размера.
+We do not economize on space in blocks or in the channel: reliability for decades matters more than size.
 
-## Решение
+## Decision
 
-**Набор ключей.** У участника не один ключ, а набор `{ v: 1, sign, kem, next }`:
-- `sign` — ключи подписи: **Ed25519** и **ML-DSA-87** (FIPS 204, высший уровень стойкости, 5)
-  обязательны. Корневые участники добавляют **SLH-DSA-SHA2-256f** (FIPS 205): его стойкость держится
-  только на хеш-функции. Корневые — это аккредиторы и эмитенты: ими подписывают редко, а живут их
-  ключи десятилетиями.
-- `kem` — ключи для шифрования: **X25519** и **ML-KEM-1024** (FIPS 203, уровень 5), оба обязательны.
-- `next` — хеш открытых ключей следующего набора. Он объявлен заранее, а сами ключи нигде не
-  показаны. Сломав нынешние ключи, нельзя «сменить ключи» за владельца: следующих ключей нет даже в
-  открытом виде.
+**Key set.** A participant has not one key but a set `{ v: 1, sign, kem, next }`:
+- `sign` — signing keys: **Ed25519** and **ML-DSA-87** (FIPS 204, the highest security level, 5)
+  are mandatory. Root participants add **SLH-DSA-SHA2-256f** (FIPS 205): its security rests
+  only on a hash function. Root participants are accreditors and issuers: they sign rarely, while their
+  keys live for decades.
+- `kem` — keys for encryption: **X25519** and **ML-KEM-1024** (FIPS 203, level 5), both mandatory.
+- `next` — the hash of the public keys of the next set. It is announced in advance, and the keys themselves are not
+  shown anywhere. Whoever breaks the current keys cannot "rotate the keys" on the owner's behalf: the next keys are not
+  available even in public form.
 
-Каждый ключ несёт имя алгоритма (`alg`). Новый алгоритм — новое имя в наборе, без форка. Так, когда
-FN-DSA (Falcon) станет окончательным стандартом, его можно будет добавить.
+Each key carries the name of its algorithm (`alg`). A new algorithm is a new name in the set, without a fork. So when
+FN-DSA (Falcon) becomes a final standard, it can be added.
 
-**Идентификатор** — `did:accord:z` + base58btc(SHA-256(канонический набор ключей)). Подменить набор
-нельзя: другой набор — другой did.
+**The identifier** is `did:accord:z` + base58btc(SHA-256(canonical key set)). The set cannot be swapped:
+a different set is a different did.
 
-**Подпись — гибридная, и сходиться должны все.** Подпись несёт набор ключей целиком и подписи каждым
-ключом набора над одними и теми же байтами (с префиксом `accord/sig/v1` и did подписанта). Подпись
-верна, только если сходятся все. Пока цел хоть один алгоритм — подделать подпись нельзя. Набор без
-постквантового ключа не принимается. Проверка не требует сети и запросов: всё в самой подписи.
+**The signature is hybrid, and all of them must verify.** A signature carries the whole key set and signatures by every
+key of the set over the same bytes (with the prefix `accord/sig/v1` and the signer's did). The signature is
+valid only if all of them verify. As long as even one algorithm holds, the signature cannot be forged. A set without
+a post-quantum key is not accepted. Verification needs no network and no requests: everything is in the signature itself.
 
-**Шифрование — гибридное.** Ключ получателю: общий секрет X25519 и секрет ML-KEM-1024 вместе
-(HKDF-SHA256), содержимое — AES-256-GCM. Запечатанные условия, закрытые записи сети — так.
+**Encryption is hybrid.** The key for the recipient: the X25519 shared secret and the ML-KEM-1024 secret together
+(HKDF-SHA256); the content is AES-256-GCM. Sealed terms and the network's shielded notes work this way.
 
-**Хеш — SHA-256, как был.** Квантовый перебор (алгоритм Гровера) оставляет у SHA-256 128 бит
-стойкости к подбору прообраза — этого хватает надолго, слабым звеном хеш не становится. Идентификатор
-хеша несёт имя алгоритма (`sha256:…`): сменить его можно так же, без форка.
+**The hash is SHA-256, as before.** Quantum search (Grover's algorithm) leaves SHA-256 with 128 bits
+of preimage resistance — enough for a long time; the hash does not become the weak link. The hash
+identifier carries the name of the algorithm (`sha256:…`): it can be changed the same way, without a fork.
 
-**Главный секрет — один.** Все ключи набора и следующего набора выводятся из 32 байт секрета
-(HKDF-SHA256 с меткой алгоритма). Файл ключей не изменился: `{ did, seed_hex, root? }`.
+**There is one master secret.** All the keys of the set and of the next set are derived from a 32-byte secret
+(HKDF-SHA256 with an algorithm label). The key file has not changed: `{ did, seed_hex, root? }`.
 
-**Цена.** Подпись — 10,5 КБ (14 КБ в base64url): набор ключей 5,8 КБ, подписи Ed25519 и ML-DSA-87
-(4,6 КБ). У корневых — 60 КБ (с SLH-DSA 49 КБ). Запись журнала с подписью — около 14 КБ, было около 0,3 КБ. Подпись в JS ~17 мс, проверка ~6 мс (раньше — доли миллисекунды). Повторная проверка
-тех же байтов (одна операция у каждого узла сети) берётся из памяти. Страница журнала —
-до 200 записей (было 1000).
+**The cost.** A signature is 10.5 KB (14 KB in base64url): the key set is 5.8 KB, the Ed25519 and ML-DSA-87 signatures
+4.6 KB. For root participants it is 60 KB (SLH-DSA is 49 KB). A journal record with a signature is about 14 KB; it was
+about 0.3 KB. Signing in JS takes ~17 ms, verification ~6 ms (previously fractions of a millisecond). Repeated
+verification of the same bytes (one transaction at each node of the network) is served from memory. A journal page is up
+to 200 records (it was 1000).
 
-Библиотека — `@noble/post-quantum` (тот же автор и подход, что у `@noble/curves`, без нативного кода).
+The library is `@noble/post-quantum` (the same author and approach as `@noble/curves`, no native code).
 
-## Последствия
-- Все did сменились, эталонные примеры перегенерированы. На стадии концепта настоящих ключей ещё нет —
-  поэтому сейчас.
-- Подписи ML-DSA случайные (защита от атак по сбоям): примеры проверяют подписи, а не сравнивают их байты.
-- Отправитель шифрует только тому, чей набор ключей уже видел — в любой его подписи (карточка, запись,
-  ответ). did из набора не восстановить.
-- **Отложено:** ~~запись о смене набора ключей (по объявленному `next`) и проверка подписи после смены~~ — сделано,
-  ADR 0022; делегирование ключа агенту; FN-DSA; обязательность корневого набора для аккредиторов на стороне
-  проверяющего (сейчас аккредитор создаёт корневой набор сам).
+## Consequences
+- All dids have changed, and the reference examples have been regenerated. At the concept stage there are no real keys
+  yet — that is why now.
+- ML-DSA signatures are randomized (protection against fault attacks): the examples verify signatures rather than
+  compare their bytes.
+- A sender encrypts only to someone whose key set it has already seen — in any of their signatures (a profile, a record,
+  a response). The set cannot be recovered from the did.
+- **Deferred:** ~~a record of a key set change (by the announced `next`) and signature verification after the change~~ —
+  done, ADR 0022; delegating a key to the agent; FN-DSA; making the root set mandatory for accreditors on the verifying
+  side (currently the accreditor creates a root set itself).
 
-## Рассмотренные альтернативы
-- Только ML-DSA, без Ed25519 — решётки моложе, при найденной в них дыре не осталось бы ничего.
-- ML-DSA-65 — меньше и быстрее, но ниже уровень стойкости. Размер не экономим — взят уровень 5.
-- SLH-DSA для всех подписей — сотни миллисекунд на подпись и ~50 КБ: сеть и переписка встали бы. Оставлен
-  для корней.
-- did — сам открытый ключ (как did:key) — ключ ML-DSA-87 в did дал бы строку в 3,5 КБ в каждой ссылке
-  и не позволил бы сменить ключи.
-- Искать набор ключей по did в сети или у индексатора — лишний запрос и точка отказа; набор в подписи
-  делает проверку самостоятельной.
+## Alternatives considered
+- ML-DSA only, without Ed25519 — lattices are younger; if a hole were found in them, nothing would be left.
+- ML-DSA-65 — smaller and faster, but a lower security level. We do not economize on size, so level 5 was taken.
+- SLH-DSA for all signatures — hundreds of milliseconds per signature and ~50 KB: the network and correspondence would
+  stall. Kept for roots.
+- The did as the public key itself (like did:key) — an ML-DSA-87 key in the did would give a 3.5 KB string in every
+  reference and would not allow changing keys.
+- Looking up the key set by did in the network or at an indexer — an extra request and a point of failure; the set in
+  the signature makes verification self-contained.

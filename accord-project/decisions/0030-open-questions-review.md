@@ -1,30 +1,34 @@
-# 0030. Ревизия открытых вопросов перед черновиком 1.0
+# 0030. Review of open questions before draft 1.0
 
-- Статус: принято
-- Дата: 2026-11-28
+- Status: accepted
+- Date: 2026-11-28
 
-## Контекст
-Список открытых вопросов спецификации копился с начала проекта. Часть уже решена кодом и другими ADR, часть
-решается прямо сейчас осознанным отказом. Чужая команда должна видеть, что открыто по-настоящему.
+## Context
+The specification's list of open questions had been growing since the start of the project. Some have already been
+resolved by code and other ADRs, some are resolved right now by a deliberate refusal. Another team must be able to see
+what is really open.
 
-## Решения
-1. **Адрес и журнал по did** — без глобального реестра «did → адрес»: он стал бы центром, который можно
-   отключить или подменить. Адрес берут из ссылки (карточка `/.well-known/accord.json`), аккредитации, выдачи
-   индексатора, котировки; подлинность даёт подпись.
-2. **Делегирование** — протокол не передаёт право подписи другому did. ИИ — программа человека; его рамки задаёт
-   шлюз (подтверждения, ключи подключения). Узкое право на одну сделку — одноразовый ключ роли.
-3. **Канал связи** — HTTP и WebSocket (ADR 0003) приняты; каталог типов сообщений ядра — в разделе 10.
-4. **Закрытые данные в сообщении** — запечатанные значения в теле, а не шифрование всего конверта: подпись
-   проверяется без расшифровки.
-5. **Честность индексатора** — закрыто: квитанции, подписанные ответы, проверяемый порядок, доказательство
-   пропуска (ADR 0025), сравнение выдачи разных индексаторов агентом.
-6. **Журнал человека без связи** — его держит шлюз.
-7. **Развилка** — индексатору следует перестать выдавать автора и отдавать доказательство; верификатор может
-   отозвать паспорт; автоматического отзыва ключей нет (развилку мог устроить вор).
-8. **Торг и отмена предложения** — торг котировками, отмена — сроком предложения; отдельных сообщений нет.
-9. **Профили сфер** — без центрального реестра: имя с версией, описание у автора, новая версия — новое имя.
+## Decisions
+1. **Address and journal by did** — without a global "did → address" registry: it would become a center that can be
+   switched off or tampered with. The address is taken from a link (the profile `/.well-known/accord.json`), an
+   accreditation, an indexer's results, a quote; authenticity comes from the signature.
+2. **Delegation** — the protocol does not pass the right to sign to another did. The AI is the person's program; its
+   limits are set by the gateway (confirmations, connection keys). A narrow right for a single deal is a one-time role
+   key.
+3. **Channel** — HTTP and WebSocket (ADR 0003) are accepted; the catalog of core message types is in section 10.
+4. **Private data in a message** — sealed values in the body rather than encryption of the whole envelope: the signature
+   is verified without decryption.
+5. **Indexer honesty** — closed: receipts, signed responses, verifiable order, omission
+   proof (ADR 0025), the agent's comparison of results from different indexers.
+6. **The journal of a person who is offline** is kept by the gateway.
+7. **Fork** — an indexer should stop returning the author and serve the proof; a verifier may
+   revoke the passport; there is no automatic key revocation (the fork may have been made by a thief).
+8. **Haggling and withdrawing an offer** — haggling is done by quotes, withdrawal by the offer's expiry; there are no
+   separate messages.
+9. **Sphere profiles** — without a central registry: a name with a version, the description held by the author; a new
+   version is a new name.
 
-## Остаётся открытым
-Список с причинами — `accord-protocol/spec/open-questions.md`. Главное: раздел 12 «Сеть Accord» ещё не написан
-(сеть есть в коде `accord-chain`, но без нормативного описания), постквантовая стойкость доказательств сети,
-юридические вопросы эмитентов.
+## What remains open
+The list with reasons is `accord-protocol/spec/open-questions.md`. The main items: section 12 "Accord network" is not
+written yet (the network exists in the `accord-chain` code but without a normative description), the post-quantum
+security of the network's proofs, legal questions about issuers.
