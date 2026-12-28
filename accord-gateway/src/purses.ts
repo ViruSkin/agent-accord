@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { charterErrors, type Did, type Json, type PurseCharter, type PurseMember, type PurseMoney } from 'accord-core';
 import type { Gateway } from './gateway.ts';
 import { askHuman, type Tool } from './tools.ts';
-import { describeCharter } from '../../accord-agent/src/index.ts';
+import { FOREVER_MS, describeCharter } from '../../accord-agent/src/index.ts';
 
 /** Questions of the other members become confirmations of the person. */
 export function watchPurses(gw: Gateway): () => void {
@@ -16,6 +16,7 @@ export function watchPurses(gw: Gateway): () => void {
 
 const money = z.object({ amount: z.number().int().positive().describe('in minor units (cents, satang)'), currency: z.string() });
 const who = z.object({ of: z.array(z.string()), votes: z.number().int().positive() });
+const deciding = z.union([who, z.object({ weights: z.record(z.string(), z.number().int().nonnegative()), bp: z.number().int().min(0).max(9999) })]);
 const rule = who.extend({ name: z.string(), max: money.optional(), per: z.object({ count: z.number().int().positive(), ms: z.number().int().positive() }).optional() });
 const said = (m: PurseMoney) => `${m.amount / 100} ${m.currency}`;
 
@@ -31,7 +32,7 @@ export function purseTools(gw: Gateway): Tool[] {
     name: 'accord_purse_propose', title: 'Share a purse',
     description: 'Propose a joint purse. members — everyone with their did, address of the gateway and a name, the person included. rules — who may spend: of (dids), votes (how many of them must agree), max per operation, per (at most count times in ms); a purchase goes by the fitting rule that needs the fewest other people. change — who changes the members and the rules. share — what a member who leaves takes: contributed (in proportion), equal, none. The network enforces the rules. The person confirms it, then every member does.',
     input: z.object({ name: z.string(), members: z.array(z.object({ name: z.string(), did: z.string(), url: z.string() })).min(1), share: z.enum(['contributed', 'equal', 'none']),
-      rules: z.array(rule).min(1), change: who,
+      rules: z.array(rule).min(1), change: deciding.describe('who changes the members and the rules: of and votes, or the assembly of all members: weights (did → shares), adopted by more than bp / 10000 of them'),
       budget: z.object({ from_purse: z.string(), amount: money, every: z.union([z.literal('month'), z.number().int().positive().describe('days')]).optional().describe('without it — once, until ends'), starts: z.string().optional().describe('ISO date'), ends: z.string().optional().describe('ISO date'), rule: z.string().describe('name of a rule of this purse without max and per: by its votes the rest goes back') }).optional()
         .describe('a budget (a department, a trip): a part of another purse the person is a member of, filled up anew every period, the rest goes back. The members of that purse agree once') }),
     async run(x) {
@@ -61,7 +62,7 @@ export function purseTools(gw: Gateway): Tool[] {
   }, {
     name: 'accord_purse_change', title: 'Change the rules of a joint purse, invite a member',
     description: 'invite — a new member (name, did, url of their gateway): they agree first, then the members named in change vote; a new member sees the whole account book. rules, change — the complete new ones; without them the present ones stay. To part with a member use accord_purse_leave. The person confirms it.',
-    input: z.object({ purse: z.string(), invite: z.object({ name: z.string(), did: z.string(), url: z.string() }).optional(), rules: z.array(rule).min(1).optional(), change: who.optional() }),
+    input: z.object({ purse: z.string(), invite: z.object({ name: z.string(), did: z.string(), url: z.string() }).optional(), rules: z.array(rule).min(1).optional(), change: deciding.optional() }),
     async run(x) {
       const id = String(x.purse), m = x.invite as PurseMember | undefined, set = (c: PurseCharter): PurseCharter => ({ ...c, ...(x.rules ? { rules: x.rules as PurseCharter['rules'] } : {}), ...(x.change ? { change: x.change as PurseCharter['change'] } : {}) });
       if (!m && !x.rules && !x.change) throw new Error('nothing to change');
@@ -71,6 +72,16 @@ export function purseTools(gw: Gateway): Tool[] {
         if (m) { P.invite(id, m, set); return { invited: m.name, next: 'After they agree the members vote; see accord_purses.' } as Json; }
         await P.change(id, set(P.charter(id))); return { changed: now.name };
       });
+    },
+  }, {
+    name: 'accord_purse_motion', title: 'Propose to the assembly of a purse',
+    description: 'For a purse decided by an assembly (owners of a building, a cooperative). A decision in words, or with set_aside — a right to pay once: a deal with this party (did), not more than max. Adopted when enough weight is for it; the other members answer on their pages, the state is in accord_purses (motions). The person confirms the proposal, this is their vote for it.',
+    input: z.object({ purse: z.string(), title: z.string().min(1).max(200), text: z.string().max(5000).optional(), days: z.number().int().positive().max(365).optional().describe('14 by default'), set_aside: z.object({ party: z.string(), max: money, confirm: z.number().int().positive().max(32).optional().describe('how many members\' agents confirm the payment; by default more than a half of the members, at most five') }).optional() }),
+    async run(x) {
+      const id = String(x.purse), title = String(x.title), now = P.charter(id), s = x.set_aside as { party: Did; max: PurseMoney; confirm?: number } | undefined, of = now.members.map(m => m.did);
+      const charter = s ? { ...now, rules: [...now.rules, { name: title, of, votes: s.confirm ?? Math.min(5, Math.floor(of.length / 2) + 1), max: s.max, per: { count: 1, ms: FOREVER_MS }, only: s.party }] } : undefined, e = charter ? charterErrors(charter) : [];
+      if (e.length) throw new Error(e.join('; '));
+      return askHuman(gw, `"${now.name}": propose — ${title}`, { purse: id, ...(x.text ? { text: String(x.text) } : {}), ...(s ? { pay_once: said(s.max), to: s.party } : {}) }, async () => ({ motion: await P.motion(id, { title, ...(x.text ? { text: String(x.text) } : {}) }, { ...(charter ? { charter } : {}), ...(x.days ? { until: new Date(Date.now() + Number(x.days) * 86_400_000) } : {}) }) }));
     },
   }, {
     name: 'accord_purse_budget_stop', title: 'End a budget',
