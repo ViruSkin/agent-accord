@@ -19,6 +19,8 @@ const timing = { day_ms: 8_000, grace_ms: 8_000, accept_ms: 6_000 };
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
 let w: WorksWorld, me: Agent, somsak: Contractor, volt: Contractor, nopermit: Contractor, pixel: Contractor, paint: Contractor, build: Contractor, lab: Contractor, labPro: Contractor;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
+/** The role's own money is in the deal: already there or as soon as it arrives. */
+const deposited = (p: Party, id: string, role: string) => (p.deal(id)?.lines ?? []).some(l => l?.funder === role) ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'deposit' && e.change.role === role);
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
 async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
@@ -53,7 +55,7 @@ async function orderBathroom() {
   await quiet();
   const q = await quoteWorks(me, await find(tilers, somsak), { trade: 'tiling', job: 'Bathroom 4 m²: remove the tiles, reroute the pipes, new tiles', arbiters: w.arbiters });
   const id = await orderWorks(me, q, { chain: w.chain });
-  await when(somsak.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+  await deposited(somsak.node.party!, id, 'contractor');
   await somsak.node.party!.idle();                                         // the contractor has already put up its deposit — balances can be measured
   return { q, id };
 }
@@ -114,7 +116,7 @@ describe('2. stages', () => {
     await doStage(somsak, id, 2);
     await acceptStage(me, id, 2);
     await c;
-    await balanceIs(somsak.node.party!, s0 + 25_000_00 + q.arbiter.fee);     // the guarantee for the arbiter came back
+    await balanceIs(somsak.node.party!, s0 + 25_000_00 + q.arbiter.fee.amount);     // the guarantee for the arbiter came back
     await balanceIs(me.party!, m0);                                           // everything was locked when ordering
   });
 
@@ -147,7 +149,7 @@ describe('3. remote work', () => {
     const m0 = bal(me.party!), p0 = bal(pixel.node.party!);
     const q = await quoteWorks(me, await find(designers, pixel), { trade: 'design', job: 'A logo for a coffee shop', arbiters: w.arbiters });
     const id = await orderWorks(me, q, { chain: w.chain });
-    await when(pixel.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+    await deposited(pixel.node.party!, id, 'contractor');
     const v1 = utf8('<svg>three options</svg>');
     const act = pixel.stageAct(id, 0, { summary: 'three logo options', files: [{ name: 'concepts.svg', data: v1 }] });
     expect((await pixel.report(id, 0)).ok).toBe(true);
@@ -178,7 +180,7 @@ describe('4. arbiter', () => {
     const c = closed(me.party!, id);
     expect((await w.arbiter.a.rule(id, { amounts: { stage_2: 6_000_00, stage_3: 0 }, forfeit: ['contractor'], reason: 'the pipework is half done, the tiling has not started' })).ok).toBe(true);
     await c;
-    const fee = q.arbiter.fee;
+    const fee = q.arbiter.fee.amount;
     await balanceIs(w.arbiter.a.node.party!, a0 + fee);
     await balanceIs(somsak.node.party!, s0 + 4_000_00 + 6_000_00 - fee);
     await balanceIs(me.party!, m0 - 4_000_00 - 6_000_00);                       // the dispute deposit came back
@@ -194,7 +196,7 @@ describe('5. warranty and change order', () => {
     const m0 = bal(me.party!), p0 = bal(paint.node.party!);
     const q = await quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Paint a 15 m² room', arbiters: w.arbiters });
     const id = await orderWorks(me, q, { chain: w.chain });
-    await when(paint.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+    await deposited(paint.node.party!, id, 'contractor');
     const p1 = bal(paint.node.party!);
     await doStage(paint, id, 0); await acceptStage(me, id, 0);
     await doStage(paint, id, 1); await acceptStage(me, id, 1);
@@ -239,17 +241,17 @@ describe('5. warranty and change order', () => {
     await balanceIs(me.party!, m0 - 18_000_00);
   });
 
-  test('a change order to work in progress: the same arbiter, its own payment; not possible for a closed job', async () => {
+  test('a change order to work in progress: the same arbiters, its own payment; not possible for a closed job', async () => {
     await quietP();
     const q = await quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Paint a 15 m² room', arbiters: w.arbiters });
     const id = await orderWorks(me, q, { chain: w.chain });
-    await when(paint.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+    await deposited(paint.node.party!, id, 'contractor');
     const extra = await quoteWorks(me, await find(painters, paint), { trade: 'painting', job: 'Also the ceiling', arbiters: w.arbiters, change_of: id });
-    expect(extra.arbiter.did).toBe(q.arbiter.did);
+    expect(extra.arbiter.candidates.map(c => c.did)).toEqual(q.arbiter.candidates.map(c => c.did));
     expect(extra.terms.change_of).toBe(id);
     const xid = await orderWorks(me, extra, { chain: w.chain });
-    expect(me.deals.agreement(xid)!.offer.roles.arbiter).toBe(q.arbiter.did);
-    await when(paint.node.party!, e => e.escrow === xid && e.kind === 'deposit' && e.change.role === 'contractor');
+    expect(me.arbiterSeat(xid)!.candidates.map(c => c.did)).toEqual(q.arbiter.candidates.map(c => c.did));
+    await deposited(paint.node.party!, xid, 'contractor');
     const c = closed(me.party!, id);
     await stopWorks(me, id, 'the main job is cancelled');
     await c;
@@ -284,7 +286,7 @@ describe('on-site handover (ADR 0076)', () => {
 });
 async function orderBathroomLike(q: Awaited<ReturnType<typeof quoteWorks>>) {
   const id = await orderWorks(me, q, { chain: w.chain });
-  await when(somsak.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'contractor');
+  await deposited(somsak.node.party!, id, 'contractor');
   await somsak.node.party!.idle();
   await me.party!.idle();
   return id;
@@ -372,7 +374,7 @@ describe('reverse auction: a client\'s tender (ADR 0084)', () => {
       await settleTender(client, lot);
       await balanceIs(client.party!, c0 - 2_100_000);
       await balanceIs(somsak.node.party!, s1);
-      await balanceIs(build.node.party!, b1 - q.arbiter.fee);              // the bid deposit came back; the contract holds the guarantee of the arbiter's fee
+      await balanceIs(build.node.party!, b1 - q.arbiter.fee.amount);              // the bid deposit came back; the contract holds the guarantee of the arbiter's fee
     } finally { srv.stop(true); for (const c of [somsak, build]) c.bidder.stop(); }
   });
 });

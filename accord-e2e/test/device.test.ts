@@ -115,12 +115,12 @@ describe('refrigerator', () => {
   test('something is wrong with an order: the owner reports it, the device stops the payout and disputes with the fee the owner put up', async () => {
     const id = fridge.needs().find(n => n.id === 'n2')!.agreement as HashId, me = fridge.agent.party!;
     await w.shop.node.fact(id, 'handed_over');
-    const a = fridge.agent.deals.agreement(id)!, arb = w.arbiters.find(x => x.a.did === a.offer.roles.arbiter)!.a;
-    const opened = new Promise<void>(r => { const off = arb.onCase(c => { if (c.agreement === id && c.opened_by) { off(); r(); } }); });
+        const opened = new Promise<void>(r => { for (const { a } of w.arbiters) { const off = a.onCase(c => { if (c.agreement === id && c.opened_by) { off(); r(); } }); } });
     const c = await run('accord_device_problem', { did: fridge.agent.did, order: 'n2', reason: 'the parcel never came' });
     expect(me.deal(id)!.facts.some(f => f.event === 'disputed')).toBe(false);     // the AI only proposed it
     await approve(c.confirmation);
     await opened;
+    const drawn = await fridge.agent.drawnArbiter(id), arb = w.arbiters.find(x => x.a.did === drawn.did)!.a;
     expect(gw.confirmations().filter(x => x.status === 'pending')).toHaveLength(0);   // decided once, not asked again
     const wallet = gw.agent.party!.wallet, had = wallet.balance(CUR);
     await arb.rule(id, { amounts: { seller: 0, carrier: 0 }, forfeit: ['carrier'], reason: 'lost in transit' });
@@ -160,7 +160,7 @@ test('car: orders its repair for the owner, hands itself over; new damage on ret
   shop.returnAct(id, { photos: ['sha256:' + 'b'.repeat(64)], defects: ['scratch on the door', 'dent in the bumper'], done: 'pads replaced' });
   const b = proximityPair(), back = Promise.all([shop.giveBack(id, b[0]), car.answerMeeting(b[1])]);
   const q = await asked('Car: new damage');
-  expect(q.data.details.new_damage).toEqual(['dent in the bumper']);
+  expect(q.data.details.order.new_damage).toEqual(['dent in the bumper']);
   await gw.decide(q.data.id, true);
   expect((await back)[0].ok).toBe(true);
 });

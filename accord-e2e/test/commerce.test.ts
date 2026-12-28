@@ -215,15 +215,16 @@ describe('3. purchase', () => {
 });
 
 describe('3b. arbiter', () => {
-  const feeOf = (id: HashId) => { const a = w.agent.deals.agreement(id)!; const qq = a.offer.quotes.find(x => x.issuer === a.offer.roles.arbiter)!; return ((qq.terms as Record<string, Json>).fee as unknown as Money).amount; };
-  const arbiterOf = (id: HashId) => w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter) ?? null;
+  const feeOf = (id: HashId) => w.agent.arbiterSeat(id)!.fee.amount;
+  const arbiterOf = (id: HashId) => w.arbiters.find(x => x.a.did === w.agent.arbiterSeat(id)?.candidates[0]!.did) ?? null;   // one suitable arbiter in this world
 
   test('the expensive arbiter is ruled out by the sides\' caps before the lot is drawn; without a dispute the guarantee deposits come back', async () => {
     const r = await doBuy(q('paint-large'), 1);
     const id = r.agreementId as HashId;
     const a = w.agent.deals.agreement(id)!;
     expect(((a.offer.terms as Record<string, Json>).arbiter_quotes as unknown[]).length).toBe(2);
-    expect(a.offer.roles.arbiter).toBe(w.arbiters[0]!.a.did);   // the second one's fee is above the absolute cap
+    expect(a.offer.roles.arbiter).toBeUndefined();              // nobody holds the role before a dispute
+    expect(w.agent.arbiterSeat(id)!.candidates.map(c => c.did)).toEqual([w.arbiters[0]!.a.did]);   // the second one's fee is above the absolute cap
     const total = (r.summary.total_max as Money).amount;
     expect(feeOf(id)).toBe(tariffFee(w.arbiterTariffs[0]!, total)!);   // the fee of the bracket the amount falls into
     await linesOf(id, 2, 2);                                     // the shop and the delivery put up the guarantees themselves
@@ -250,7 +251,9 @@ describe('3b. arbiter', () => {
     const b0 = w.bal(me()), s0 = w.bal(shop()), c0 = w.bal(carrier()), a0 = w.bal(ap);
     await w.agent.deals.fact(id, 'disputed', { reason: 'one can is dented' });
     expect((await disputeDeposit(w.agent, id)).ok).toBe(true);
-    expect((await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'one can is dented, the paint has leaked out')).status).toBe('open');
+    expect(arb.a.node.deals().deal(id)).toBeNull();              // the arbiter has not heard of the deal until now
+    expect((await w.agent.openDispute(id, 'one can is dented, the paint has leaked out')).status).toBe('open');
+    expect((await w.agent.drawnArbiter(id)).did).toBe(arb.a.did);
     expect((await sendEvidence(new HttpChannel(arb.url), w.shop.node.keys, arb.a.did, id, 'packed according to the rules')).evidence.length).toBe(1);
     await expect(sendEvidence(new HttpChannel(arb.url), generateKeyPair(), arb.a.did, id, 'x')).rejects.toThrow(/not a party/);
     const delivery = (r.summary.delivery as Money).amount, goodsMax = (r.summary.goods_max_total as Money).amount;
@@ -271,7 +274,7 @@ describe('3b. arbiter', () => {
     const stranger = generateKeyPair();
     const r = await doBuy(q('paint-large'), 1, { arbiters: { trusted: [{ did: stranger.did, url: w.arbiters[0]!.url }] } });
     const id = r.agreementId as HashId;
-    expect(w.agent.deals.agreement(id)!.offer.roles.arbiter).toBeUndefined();
+    expect(w.agent.arbiterSeat(id)).toBeNull();
     await w.shop.node.fact(id, 'handed_over');
     await w.carrier.node.fact(id, 'delivered');
     await w.agent.deals.fact(id, 'disputed', { reason: 'wrong shade' });
@@ -291,7 +294,7 @@ describe('3b. arbiter', () => {
   test('the buyer\'s cap is below the fee of every common arbiter — a deal without an arbiter', async () => {
     const r = await doBuy(q('paint-large'), 1, { arbiters: { trusted: w.buyerArbiters.trusted, fee_cap: { bp: 1, max: 100 } } });
     expect(r.ok).toBe(true);
-    expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
+    expect(w.agent.arbiterSeat(r.agreementId!)).toBeNull();
     // the deal is not fulfilled: wait for the refund at the deadline, so that it does not arrive in the middle of balance measurements in the next scenarios
     await closedEv(me(), r.agreementId as HashId);
   }, 60_000);
@@ -312,8 +315,7 @@ describe('3c. cargo insurance', () => {
     const a = w.agent.deals.agreement(id)!;
     const iq = a.offer.quotes.find(x => x.issuer === a.offer.roles.insurer)!;
     const part = (await openPart<{ coverage: Money; premium: Money }>((iq.terms as Record<string, Json>).sealed, w.agent.keys))!;
-    const aq = a.offer.quotes.find(x => x.issuer === a.offer.roles.arbiter)!;
-    return { ...part, fee: ((aq.terms as Record<string, Json>).fee as unknown as Money).amount, a };
+    return { ...part, fee: w.agent.arbiterSeat(id)!.fee.amount, a };
   };
   const allDeposits = (id: HashId) => Promise.all([linesOf(id, 2, 2), linesOf(id, 3, 1), linesOf(id, 4, 1)]);
 
@@ -347,14 +349,14 @@ describe('3c. cargo insurance', () => {
     const b0 = w.bal(me()), s0 = w.bal(shop()), i0 = w.bal(insurerP()), c0 = w.bal(carrier());
     const r = await doBuy(q('paint-large'), 1);
     const id = r.agreementId as HashId;
-    const { premium, fee, a } = await termsOf(id);
-    const arb = w.arbiters.find(x => x.a.did === a.offer.roles.arbiter)!;
+    const { premium, fee } = await termsOf(id);
+    const arb = w.arbiters[0]!;
     const goods = (r.summary.goods_max_total as Money).amount;
     await allDeposits(id);
     await w.shop.node.fact(id, 'handed_over');
     await w.agent.deals.fact(id, 'disputed', { reason: 'the parcel did not arrive' });
     expect((await disputeDeposit(w.agent, id)).ok).toBe(true);
-    await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'the parcel did not arrive');
+    await w.agent.openDispute(id, 'the parcel did not arrive');
     const closed = closedEv(me(), id);
     expect((await arb.a.rule(id, { amounts: { seller: 0, carrier: 0, indemnity: goods }, forfeit: ['carrier'], reason: 'the cargo was lost in delivery' })).ok).toBe(true);
     await closed;
@@ -409,14 +411,13 @@ describe('3d. reviews and reputation', () => {
   test('arbiter: the reviews show in whose favor they rule', async () => {
     const r = await doBuy(q('paint-large'), 1);
     const id = r.agreementId as HashId;
-    const arbiterDid = w.agent.deals.agreement(id)!.offer.roles.arbiter!;
-    const arb = w.arbiters.find(x => x.a.did === arbiterDid)!;
+    const arb = w.arbiters[0]!;
     await linesOf(id, 2, 2);
     await w.shop.node.fact(id, 'handed_over');
     await w.carrier.node.fact(id, 'delivered');
     await w.agent.deals.fact(id, 'disputed', { reason: 'not the right thing' });
     expect((await disputeDeposit(w.agent, id)).ok).toBe(true);
-    await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'not the right thing');
+    await w.agent.openDispute(id, 'not the right thing');
     const closed = closedEv(me(), id);
     await arb.a.rule(id, { amounts: { carrier: (r.summary.delivery as Money).amount }, forfeit: ['seller'], reason: 'the buyer is right' });
     await closed;
@@ -621,18 +622,18 @@ describe('6. passport revocation', () => {
 describe('8. pickup', () => {
   // there are bulbs in the shop on Central Street (the paint has been bought up by the earlier scenarios)
   const pickup = (extra: Partial<Parameters<typeof buy>[1]> = {}) => doBuy(q('warm-bulbs-near'), 2, { fulfillment: 'pickup', ...extra });
-  const feeOf = (id: HashId) => { const a = w.agent.deals.agreement(id)!; const qq = a.offer.quotes.find(x => x.issuer === a.offer.roles.arbiter)!; return ((qq.terms as Record<string, Json>).fee as unknown as Money).amount; };
-  const arbiterOf = (id: HashId) => w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter) ?? null;
+  const feeOf = (id: HashId) => w.agent.arbiterSeat(id)!.fee.amount;
+  const arbiterOf = (id: HashId) => w.arbiters.find(x => x.a.did === w.agent.arbiterSeat(id)?.candidates[0]!.did) ?? null;   // one suitable arbiter in this world
   const funded = (id: string) => me().deal(id)?.lines.length ? Promise.resolve() : when(me(), e => e.escrow === id && e.kind === 'line').then(() => {});
 
   let firstPickup: HashId | null = null;
-  test('a deal for two (and the arbiter): no delivery and no address, the location is the shop nearby, not the warehouse', async () => {
+  test('a deal for two: no delivery and no address, the location is the shop nearby, not the warehouse', async () => {
     const r = await pickup();
     firstPickup = r.agreementId as HashId;
     expect(r.ok).toBe(true);
     const a = w.agent.deals.agreement(r.agreementId as HashId)!;
     expect(verifyAgreement(a).ok).toBe(true);
-    expect(Object.keys(a.offer.roles).sort()).toEqual(['arbiter', 'buyer', 'seller']);
+    expect(Object.keys(a.offer.roles).sort()).toEqual(['buyer', 'seller']);
     const t = a.offer.terms as Record<string, Json>;
     expect(t.fulfillment).toBe('pickup');
     expect(t.address).toBeUndefined();
@@ -718,7 +719,7 @@ describe('8. pickup', () => {
     const b0 = w.bal(me()), s0 = w.bal(shop()), a0 = w.bal(arb.a.node.party!);
     await w.agent.deals.fact(id, 'disputed', { reason: 'saw at home: the can has no lid' });
     expect((await disputeDeposit(w.agent, id)).ok).toBe(true);
-    expect((await openDispute(new HttpChannel(arb.url), w.agent.keys, arb.a.did, id, 'saw at home: the can has no lid')).status).toBe('open');
+    expect((await w.agent.openDispute(id, 'saw at home: the can has no lid')).status).toBe('open');
     const goods = (r.summary.goods_max_total as Money).amount, part = Math.floor(goods / 2);
     const closed = closedEv(me(), id);
     expect((await arb.a.rule(id, { amounts: { seller: part }, forfeit: ['seller'], reason: 'faulty, half the price' })).ok).toBe(true);
@@ -904,7 +905,7 @@ describe('7. revoking the arbiter\'s accreditation', () => {
     w.setShopInsurance(true);
     try {
       const r = await doBuy(q('paint-large'), 1);
-      expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.arbiter).toBeUndefined();
+      expect(w.agent.arbiterSeat(r.agreementId!)).toBeNull();
       expect(w.agent.deals.agreement(r.agreementId as HashId)!.offer.roles.insurer).toBeUndefined();
     } finally { w.setShopInsurance(false); }
   }, 60_000);

@@ -113,8 +113,9 @@ describe('travel', () => {
   test('not let on board: the arbiter returns the fare and awards the compensation', async () => {
     await settle();
     const m0 = bal(me()), r0 = bal(rail.node.party!);
-    const id = await book('R5'), arb = w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter)!.a; await secured(rail, id, 3);
+    const id = await book('R5'); await secured(rail, id, 3);
     expect((await disputeTrip(w.agent, id, 'the seat was sold twice, they did not let me in')).status).toBe('open');
+    const drawn = await w.agent.drawnArbiter(id), arb = w.arbiters.find(x => x.a.did === drawn.did)!.a;
     expect((await came(hub, 'R5', { late_min: 0 })).ok).toBe(true);        // the money does not move while the dispute is open
     expect((await arb.rule(id, { amounts: { fare: 0, comp_0: 20_000, comp_1: 30_000 }, forfeit: ['carrier'], reason: 'the carrier confirmed the overbooking' })).ok).toBe(true);
     await waitBal(me(), m0 + 50_000);

@@ -1,6 +1,7 @@
 // End-to-end "classifieds board" scenarios (board/v0, ADR 0018): a person posts a listing from their gateway (a bond
 // to the venue), the venue accepts it by its own rules (a limit by the passport anchor, duplicates of an object), the buyer — another person —
 // buys safely (escrow until the meeting, handover by a meeting of phones over the near channel) or directly. People have no nodes of their own.
+import { drawnArbiter } from '../../accord-chain/src/index.ts';
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { proximityPair, principalsOf, type HashId, type Json } from '../../accord-core/src/index.ts';
@@ -149,14 +150,14 @@ describe('classifieds board', () => {
     const c1 = await complain(buyer.gw.agent, w.boardRef, { about: await idOf('quadcopter'), text: 'Asks for prepayment to a card, there is no quadcopter', evidence: ['https://example.org/chat-1'] });
     const c2 = await complain(buyer.gw.agent, w.boardRef, { about: await idOf('kayak'), text: 'I did not like the price', evidence: ['https://example.org/chat-2'] });
     expect([c1.bond, c2.bond]).toEqual([fake.deposit, fair.deposit]);
-    const arbiterOf = (id: string) => { const did = w.board.bonds.deals.deal(id as HashId)!.agreement.offer.roles.arbiter!; return w.arbiters.find(x => x.a.did === did)!; };
+    const arbiterOf = async (id: string) => { const d = await drawnArbiter(w.board.party, w.board.bonds.deals.deal(id as HashId)!.agreement.offer); return w.arbiters.find(x => x.a.did === d.did)!; };
     for (const [c, why] of [[c1, 'A bait listing'], [c2, 'The buyer is unhappy with the price']] as const) await w.board.bonds.dispute(c.id, why);
-    const a1 = arbiterOf(fake.deposit);
+    const a1 = await arbiterOf(fake.deposit);
     const ev = await bondEvidence(liar.gw.agent, { did: a1.a.did, url: a1.url }, fake.deposit, 'The quadcopter exists, it is just cheap');
     expect(ev.evidence.map(e => e.text)).toContain('The quadcopter exists, it is just cheap');
     const ruled = new Promise<void>(res => { let n = 0; const off = w.board.bonds.onRuling(() => { if (++n === 2) { off(); res(); } }); });
     await a1.a.rule(fake.deposit, { amounts: { host: 1000 }, forfeit: ['author'], reason: 'there is no item, asked for prepayment outside the deal' });
-    await arbiterOf(fair.deposit).a.rule(fair.deposit, { amounts: { host: 0 }, forfeit: ['host'], reason: 'a price is not a violation' });
+    await (await arbiterOf(fair.deposit)).a.rule(fair.deposit, { amounts: { host: 0 }, forfeit: ['host'], reason: 'a price is not a violation' });
     await ruled;
     expect(w.board.bonds.complaints().filter(c => [c1.id, c2.id].includes(c.id)).map(c => c.status).sort()).toEqual(['rejected', 'upheld']);
     expect(await visible(buyer, 'quadcopter')).toHaveLength(0);
@@ -165,13 +166,13 @@ describe('classifieds board', () => {
     expect(w.bal(liar.gw.agent.party)).toBe(liarAfterPost);                       // wrong — the bond did not come back
   });
 
-  test('a dispute in a safe deal: the arbiter is drawn by lot; the seller pays the arbiter\'s fee in by itself; the ruling splits the price, the loser pays', async () => {
+  test('a dispute in a safe deal: the network draws the arbiter; the seller pays the arbiter\'s fee in by itself; the ruling splits the price, the loser pays', async () => {
     const seller = await w.person('Roman', 'D-1400', 100_000), buyer = await w.person('Sveta', 'D-1500', 500_000);
     const l = await post(seller, 'Washing vacuum cleaner');
     const peer = { did: seller.gw.agent.did, url: seller.url };
     const b0 = w.bal(buyer.gw.agent.party);
     const deal = await buyListing(buyer.gw.agent, peer, await quoteListing(buyer.gw.agent, peer, l.code, 'safe'), { chain: w.chain });
-    expect(w.arbiters.map(x => x.a.did)).toContain(deal.arbiter!);
+    expect(deal.arbiters).toEqual([w.arbiters[0]!.a.did]);                     // the second one's fee is above the caps
     const fee = deal.arbiter_fee!;
     await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b0 - 150_000);
     await meet(seller.gw.agent, deal.id as HashId, l => buyer.gw.agent.answerMeeting(l, q => q.escrow === deal.id));
@@ -181,7 +182,7 @@ describe('classifieds board', () => {
     const c = await saleEvidence(seller.gw.agent, deal.id, 'It worked when I had it');
     expect(c.statement).toBe('The vacuum cleaner does not turn on');
     expect(c.evidence.map(e => e.text)).toContain('It worked when I had it');
-    const arb = w.arbiters.find(x => x.a.did === deal.arbiter)!;
+    const drawn = await buyer.gw.agent.drawnArbiter(deal.id), arb = w.arbiters.find(x => x.a.did === drawn.did)!;
     await arb.a.rule(deal.id, { amounts: { seller: 50_000 }, forfeit: ['seller'], reason: 'faulty; a third to the seller for spare parts' });
     await seller.gw.agent.party!.wallet.waitUntil(() => w.bal(seller.gw.agent.party) === s1 - fee + 50_000);
     await buyer.gw.agent.party!.wallet.waitUntil(() => w.bal(buyer.gw.agent.party) === b1 + 100_000);     // the rest of the price and their own arbiter's fee come back

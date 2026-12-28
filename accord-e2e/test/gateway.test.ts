@@ -163,8 +163,7 @@ describe('AI agent over MCP', () => {
     const found = await call('accord_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', text: 'bulb' });
     const hit = found.hits.find((h: any) => h.author === w.shop.node.did);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 2 });
-    const arb = w.arbiters.find(x => x.a.did === prep.summary.arbiter)!;
-    expect(arb).toBeDefined();
+    expect(prep.summary.arbiters).toEqual([w.arbiters[0]!.a.did]);      // the second one's fee is above the caps
     const fee = prep.summary.arbiter_fee_if_dispute.amount;
     expect(fee).toBeGreaterThan(0);
     const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'yes');
@@ -178,6 +177,7 @@ describe('AI agent over MCP', () => {
     const d = (await approve(ask.confirmation))!.data.result;
     expect(d.case).toBe('open');
     expect(d.deposit).toBe(fee);                                       // the gateway made the deposit — the arbiter's fee
+    const arb = w.arbiters.find(x => x.a.did === d.arbiter)!;
     expect(arb.a.case(id)?.statement).toContain('color temperature');
     await arb.a.rule(id, { amounts: { carrier: 1 }, forfeit: ['seller'], reason: 'wrong goods — nothing to the shop, 1 kopeck to delivery' });
     await waitFor(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'ruling');

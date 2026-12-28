@@ -74,7 +74,7 @@ describe('utilities: payment by the meter', () => {
     const a0 = bal(me), g0 = bal(g);
     const id = await signUtility(w.agent, q, { chain: w.chain, autopay: true, device: m });
     // the supplier's guarantee for the arbiter is in escrow, we subtract it from its balance until the closing
-    const fee = q.arbiter.fee;
+    const fee = q.arbiter.fee.amount;
     await waitBal(g, g0 - fee + 10_000 + 120 * 500);                         // period 1: 120 kWh by the meter
     m.add(80);
     await waitBal(g, g0 - fee + 70_000 + 10_000 + 80 * 500);                 // period 2
@@ -98,7 +98,7 @@ describe('utilities: payment by the meter', () => {
     m.add(40);
     const g = grid.node.party!;
     await g.idle();
-    const g0 = bal(g), fee = q.arbiter.fee, norm = 10_000 + 150 * 600;   // the tariff is already the new one
+    const g0 = bal(g), fee = q.arbiter.fee.amount, norm = 10_000 + 150 * 600;   // the tariff is already the new one
     const id = await signUtility(w.agent, q, { chain: w.chain, autopay: true, device: m });
     await waitBal(g, g0 - fee + 10_000 + 40 * 600);                          // period 1 — by the meter
     m.add(999);                                                               // there is no verification any more — this number does not count
