@@ -8,7 +8,7 @@ import { statePolicy } from '../../accord-accreditor/examples/state/policy.ts';
 import { Verifier, startServer as verServe } from '../../accord-verifier/src/index.ts';
 import { notaryPolicy } from '../../accord-verifier/examples/notary/policy.ts';
 import { Indexer, startServer as ixServe } from '../../accord-indexer/src/index.ts';
-import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress, type DealEvent } from '../../accord-chain/src/index.ts';
+import { ChainNode, ChainClient, Party, bindGenesis, DEFAULT_PARAMS, type Genesis, type ShieldedAddress, type DealEvent } from '../../accord-chain/src/index.ts';
 import { Node, startServer as nodeServe } from '../../accord-node/src/index.ts';
 import { publishCatalog, type ShopFile } from '../../accord-node/examples/shop/publish-catalog.ts';
 import { shopBehavior } from '../../accord-node/examples/shop/shop-service.ts';
@@ -98,9 +98,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
   // money: the Accord network — our own validator, an issuer of the world's currency with an attested reserve
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
-  const genesis: Genesis = { v: 0, chain: 'accord-sim', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
-    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
-    params: DEFAULT_PARAMS };
+  const genesis = bindGenesis({ v: 0, chain: 'accord-sim', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
+    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }],
+    params: DEFAULT_PARAMS });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
@@ -266,7 +266,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   log(`household: ${spec.household.name}, a refrigerator and a car`);
   // for the observer: who is who and where (keys only if opening sealed content is allowed)
   tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
-    participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey) } : {}) })) } });
+    participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey), next: secrets.get(p.did)!.keyset.next } : {}) })) } });
 
   return {
     spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, household, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,

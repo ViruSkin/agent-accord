@@ -20,7 +20,8 @@ mkdirSync(join(ROOT, '.pids'), { recursive: true });
 appendFileSync(PIDS, `${process.pid} bun src/run.ts ${process.argv.slice(2).join(' ')} (accord-sim) ${new Date().toISOString()}\n`);
 // the hub is a separate process: the world is busy with proofs, and the screen must not wait for it
 const HUB = join(ROOT, 'accord-observer'), port = Number(o['hub-port'] ?? 7950);
-const hub = Bun.spawn([process.execPath, 'src/cli.ts', 'hub', '--port', String(port), '--record', record], { cwd: HUB, stdout: 'pipe', stderr: 'inherit' });
+const token = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url');
+const hub = Bun.spawn([process.execPath, 'src/cli.ts', 'hub', '--port', String(port), '--record', record], { cwd: HUB, env: { ...process.env, ACCORD_HUB_TOKEN: token }, stdout: 'pipe', stderr: 'inherit' });
 appendFileSync(PIDS, `${hub.pid} bun src/cli.ts hub (accord-observer) ${new Date().toISOString()}\n`);
 // its first line comes when it is listening
 const first = await hub.stdout.getReader().read();
@@ -41,7 +42,7 @@ if (!o['no-web']) {
   else {
     web = Bun.spawn(['bun', '--bun', 'run', 'dev'], { cwd: WEB, stdout: 'ignore', stderr: 'ignore' });
     appendFileSync(PIDS, `${web.pid} bun --bun run dev (accord-observer/web) ${new Date().toISOString()}\n`);
-    log('screen: http://localhost:3000  ← open in a browser');
+    log(`screen: http://localhost:3000/#hub=${encodeURIComponent(`ws://127.0.0.1:${port}/live?token=${token}`)}  ← open in a browser`);
   }
 }
 
