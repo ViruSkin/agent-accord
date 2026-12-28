@@ -2,12 +2,13 @@
 // on its owner's behalf — under their power of attorney and from their allowance on the network. The owner's agent may be
 // offline: it is needed only to answer questions, and those wait here until it connects. How the device protects its keys
 // is up to its maker; what it may spend at all is held by the network.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, HttpChannel, createEnvelope, handleLogGet, isSealed, replyTo, request, serveParticipant, toB64u, unseal, decideNeed, MT_LOG_GET,
   MT_DEVICE_PAIR, MT_DEVICE_GRANT, MT_DEVICE_WATCH, MT_DEVICE_STATUS, MT_DEVICE_ANSWER, MT_DEVICE_HELLO, MT_DEVICE_PROBLEM,
   type DeviceMoney, type DeviceNeed, type DeviceOffer, type DevicePolicy, type DeviceQuestion, type DeviceSpend, type DeviceStatus, type NeedStatus,
-  type Did, type Json, type MeetingToken, type MessageHandler, type ProximityLink, type StreamHandler } from 'accord-core';
+  type Did, type Json, type MeetingToken, type MessageHandler, type ProximityLink, type StreamHandler, atTime, writeJson } from 'accord-core';
+import { factBy } from '../../accord-chain/src/index.ts';
 import { Agent, type PowerKit } from './agent.ts';
 
 /** Where to deliver: the owner's area and exact address (the latter goes only to the carrier, sealed). */
@@ -55,7 +56,7 @@ interface Saved {
   /** Questions about a dispute, by question id. */
   disputes: Record<string, { agreement: string; reason: string }>;
 }
-const KEEP_NEEDS = 200;
+const KEEP_NEEDS = 200, SEEN_MS = 60_000;
 const publicNeed = ({ need: _n, round: _r, ...s }: Need): NeedStatus => s;
 
 export class Device {
@@ -83,14 +84,14 @@ export class Device {
   static async init(dir: string, services: DeviceService[]): Promise<Device> { return new Device(await Agent.init(dir), services); }
   static async open(dir: string, services: DeviceService[]): Promise<Device> { return new Device(await Agent.open(dir), services); }
   private get file() { return join(this.agent.dir, 'device.json'); }
-  private save() { writeFileSync(this.file, JSON.stringify(this.s, null, 2) + '\n', { mode: 0o600 }); }
+  private save() { writeJson(this.file, this.s); }
 
   /** Connect to the network, become reachable and tell the owner, if there is one, that we are online. */
   async start(o: { chain: { url: string; chain: string }; port: number; hostname?: string }): Promise<string> {
     const p = await this.agent.connectChain(o.chain);
     this.off = p.on(e => {
       // the owner closed the allowance (or revoked the power of attorney — then it closes by itself): nothing more to spend
-      if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'close' && e.escrow === this.s.grant?.allowance) this.takenBack();
+      if (e.escrow === this.s.grant?.allowance && factBy(e, 'close', 'principal')) this.takenBack();
       if (e.kind === 'closed') this.over(e.escrow, (e.change.closure as { refunded?: boolean } | null)?.refunded === true);
     });
     const g = this.s.grant;
@@ -226,15 +227,20 @@ export class Device {
       const r = await o.run({ principal: this.s.owner!.did, allowance: a });
       this.s.deals.push({ agreement: r.agreement, service: svc.name, need: n.id });
       this.set(n, { state: 'done', agreement: r.agreement });
-      await this.seen(() => this.agent.allowanceLeft(a) !== left);
+      // the money is locked; if the network is silent about the rest, the next need will count by what is known
+      await this.seen(() => this.agent.allowanceLeft(a) !== left).catch(() => {});
       return true;
     });
     this.buying = job.catch(() => {});
     return job;
   }
-  /** Until a network event makes it so. */
+  /** Until a network event makes it so; not for ever: purchases go one at a time, and one that waits holds the rest. */
   private seen(ok: () => boolean): Promise<void> {
-    return new Promise(res => { if (ok()) return res(); const off = this.agent.party!.on(() => { if (ok()) { off(); res(); } }); });
+    return new Promise((res, rej) => {
+      if (ok()) return res();
+      const cancel = atTime(Date.now() + SEEN_MS, () => { off(); rej(new Error('the allowance did not appear in the network in time')); });
+      const off = this.agent.party!.on(() => { if (ok()) { cancel(); off(); res(); } });
+    });
   }
 
   private answer(b: { question?: unknown; ok?: unknown; allowance?: unknown }) {
@@ -309,7 +315,9 @@ export class Device {
         const s = (env.body as { sealed?: unknown } | null)?.sealed;
         if (!isSealed(s)) throw new AccordError('bad_request', 'the permission must be sealed');
         const { power, ...g } = await unseal(s, keys) as unknown as DeviceGrant;
-        if (!this.agent.acceptPower(power)) throw new AccordError('bad_request', 'this is not a power of attorney for this device');
+        if (power?.power?.disclosures?.find(d => d.name === 'principal')?.value !== env.from) throw new AccordError('forbidden', 'the power of attorney is not from the owner');
+        const mine = await this.agent.acceptPower(power).catch(e => { throw new AccordError('forbidden', (e as Error).message); });
+        if (!mine) throw new AccordError('bad_request', 'this is not a power of attorney for this device');
         this.agent.acceptAllowance(g.allowance, g.ref, env.from);
         this.s.grant = g; this.save();
         await this.seen(() => this.agent.allowanceLeft(g.allowance) > 0);

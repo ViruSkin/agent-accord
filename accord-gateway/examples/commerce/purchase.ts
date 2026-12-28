@@ -44,7 +44,7 @@ export function commerceTools(o: CommerceOptions) {
       }
       const pq = await quotePurchase(gw.agent, { hit, variant, ...(documents ? { documents } : {}), quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}), ...(pickup ? { fulfillment: 'pickup' as const } : {}) });
       const s = pq.summary;
-      const details = { item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
+      const details = { seller: gw.who(hit.author, payeeOf(hit).name), item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
         arbiter: s.arbiter, arbiter_fee_if_dispute: s.arbiter_fee,
         // the shop insured the cargo: the buyer does not pay for that; if the cargo is lost, the insurer pays the shop
         cargo_insured_by_seller: s.insured } as unknown as Json;

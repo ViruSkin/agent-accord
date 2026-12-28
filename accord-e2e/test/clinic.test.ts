@@ -7,7 +7,7 @@ import type { Party, DealEvent } from '../../accord-chain/src/index.ts';
 import { quoteVisit, bookVisit, cancelVisit, arrive, confirmVisit, type InsuranceChoice } from '../../accord-agent/examples/clinic/visit.ts';
 import { payoutIndex } from '../../accord-agent/examples/clinic/profile.ts';
 import { startHealthWorld, type HealthWorld } from '../src/health-world.ts';
-import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { Gateway, startGateway, ownerRequest } from '../../accord-gateway/src/index.ts';
 import { HitBook } from '../../accord-gateway/src/tools.ts';
 import { clinicTools, documentTools, documentsSection } from '../../accord-gateway/examples/clinic/visit.ts';
 import { commerceTools } from '../../accord-gateway/examples/commerce/purchase.ts';
@@ -159,7 +159,7 @@ describe('clinic visit', () => {
       let seq = gw.lastSeq();
       const next = async (pred: (e: any) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; out.push(JSON.stringify(e)); if (pred(e)) return e as any; } };
       const confirm = async (c: string) => { await gw.decide(c, true); const d = await next(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === c); if (d.kind !== 'action.done') throw new Error(`action not completed: ${JSON.stringify(d.data)}`); return d.data.result; };
-      const page = async () => (await (await fetch(srv.confirmUrl)).text());
+      const page = async () => (await (await ownerRequest(srv.url, gw.ownerToken)).text());
 
       // the policy from the insurer — the AI fetches the documents and sees only the list
       w.healthInsurer.issuePolicy(gw.agent.did, { plan: 'basic', covers: ['therapy'], excludes: ['dentistry'], annual_limit: { amount: 1_000_000, currency: 'RUB' }, copay_pct: 20 });

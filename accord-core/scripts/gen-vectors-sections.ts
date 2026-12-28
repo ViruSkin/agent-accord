@@ -5,7 +5,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
   keyPairFromSeed, fromHex, toHex, toB64u, fromB64u, utf8, concat, canonicalBytes, signBytes, rotateKeys, nextCommitment,
-  signQuote, createOffer, acceptOffer, offerId, offerSigningBytes, verifyAgreement,
+  hashId, signQuote, createOffer, acceptOffer, offerId, offerSigningBytes, verifyAgreement,
   signFact, factSigningBytes, planErrors, evalCond, payoutAmount, signMeeting, meetingErrors, meetingHint, entryHint,
   requestMeeting, answerMeeting, requestEntry, answerEntry, proximityPair,
   draftDocument, signDocument, documentDigest, useTag, holdingTag, signHolderProof, holderProofErrors,
@@ -37,22 +37,23 @@ const H = (n: number) => ('sha256:' + String(n).padStart(64, '0')) as HashId;
   const rotation = rotateKeys(k, next, { now: new Date(T0) });
   const after = toB64u(signBytes(k, msg));
   await save('identity.json', {
-    description: 'Accord: key rotation to the announced set. See spec/01-identity.md §Key rotation, ADR 0022',
+    description: 'Accord: key rotation to the announced set. See spec/01-identity.md §Key rotation, ADR 0022, ADR 0115',
     keys: [{ name: 'org', seed_hex: toHex(seed(0x20)), next_seed_hex: toHex(next), did, inception_keyset: inception, next_commitment: nextCommitment(next) }],
     message_hex: toHex(msg),
-    signature_before: before,
+    signature_before: before, before_at: iso(T0 - 3_600_000),
     rotation,
     keyset_after: k.keyset,
     signature_after: after,
     checks: [
       'the did does not change: did(inception_keyset) = did; the checker knows inception_keyset',
-      'rotation passes verification: signed by the new set, the new set matches next_commitment of the previous one',
-      'signature_after is verified by the did without knowing about the rotation (the rotation history is in the signature, AXS2)',
-      'signature_before is valid (a signature without a time, the previous set)',
+      'rotation passes verification: the one-time hash signature (LM-OTS, RFC 8554) opens the public key committed to in next of the previous set',
+      'signature_after is verified by the did without knowing about the rotation (the rotation history is in the signature, AXS3)',
+      'signature_before is not valid live once the rotation is known; it is valid for a moment before the rotation (before_at)',
     ],
     invalid: [
-      { reason: 'the new key set is substituted', rotation: { ...rotation, keyset: inception } },
+      { reason: 'the new key set is substituted', rotation: { ...rotation, keys: hashId(inception as unknown as Json) } },
       { reason: 'the rotation number is substituted', rotation: { ...rotation, n: 2 } },
+      { reason: 'the declaration of a leak is substituted', rotation: { ...rotation, leaked: true } },
     ],
   });
 }
@@ -201,7 +202,7 @@ const agreementId = offerId(offer);
   const signed = signDocument(clinic, signDocument(doctor, document));
   const tag = holdingTag(signed);
   const p1 = signHolderProof(holder, tag, new Date(T0 + 1000), clinic.did, 'Y2hhbGxlbmdlLTE');
-  const p2 = signHolderProof(holder, tag, new Date(T0 + 1000));
+  const p2 = signHolderProof(holder, tag, new Date(T0 + 1000), clinic.did);
   const hp = (p: unknown, o: Record<string, unknown>) => holderProofErrors(p, { tag, holder: holder.did, now: new Date(T0 + 2000), ...o } as never).length === 0;
   await save('documents.json', {
     description: 'Accord: holder documents, use and possession marks, holder proof. See spec/09-verification.md, ADR 0014, 0016, 0027',
@@ -218,8 +219,8 @@ const agreementId = offerId(offer);
       { name: 'for the challenge, for the clinic', proof: p1, check: { tag, holder: holder.did, requester: clinic.did, challenge: 'Y2hhbGxlbmdlLTE', now: iso(T0 + 2000) }, expected_ok: hp(p1, { requester: clinic.did, challenge: 'Y2hhbGxlbmdlLTE' }) },
       { name: 'the same code for another challenge', proof: p1, check: { tag, holder: holder.did, requester: clinic.did, challenge: 'b3RoZXI', now: iso(T0 + 2000) }, expected_ok: hp(p1, { requester: clinic.did, challenge: 'b3RoZXI' }) },
       { name: 'not issued to this checker', proof: p1, check: { tag, holder: holder.did, requester: other.did, now: iso(T0 + 2000) }, expected_ok: hp(p1, { requester: other.did }) },
-      { name: 'held by someone else', proof: p2, check: { tag, holder: other.did, now: iso(T0 + 2000) }, expected_ok: holderProofErrors(p2, { tag, holder: other.did, now: new Date(T0 + 2000) }).length === 0 },
-      { name: 'out of date', proof: p2, check: { tag, holder: holder.did, now: iso(T0 + 10 * 60_000) }, expected_ok: holderProofErrors(p2, { tag, holder: holder.did, now: new Date(T0 + 10 * 60_000) }).length === 0 },
+      { name: 'held by someone else', proof: p2, check: { tag, holder: other.did, requester: clinic.did, now: iso(T0 + 2000) }, expected_ok: holderProofErrors(p2, { tag, holder: other.did, requester: clinic.did, now: new Date(T0 + 2000) }).length === 0 },
+      { name: 'out of date', proof: p2, check: { tag, holder: holder.did, requester: clinic.did, now: iso(T0 + 10 * 60_000) }, expected_ok: holderProofErrors(p2, { tag, holder: holder.did, requester: clinic.did, now: new Date(T0 + 10 * 60_000) }).length === 0 },
     ],
   });
 }
@@ -352,7 +353,7 @@ const agreementId = offerId(offer);
   const members = [court.did, tax.did, bank.did];
   const secret = new Uint8Array(32).map((_, i) => i * 7 + 1);
   const shares = splitSecret(secret, 5, 3);
-  const sealed = await sealForAudit({ from: 'Alice', to: 'shop', amount: 150_000 }, members, 2);
+  const sealed = await sealForAudit({ from: 'Alice', to: 'shop', amount: 150_000 }, members, 2, H(4));
   const w = signWarrant(court, { to: tax.did, scope: { escrow: H(3) } as never, reason: 'check in case no. 1', ttlMs: 86_400_000, now: new Date(T0) });
   await save('audit.json', {
     description: 'Accord: audit copy (Shamir k of n in GF(256), shares under a hybrid key), warrant. See spec/11-audit.md, ADR 0023',
@@ -360,8 +361,8 @@ const agreementId = offerId(offer);
     shamir: { secret_hex: toHex(secret), n: 5, k: 3, shares: shares.map(s => ({ x: s.x, y_hex: toHex(s.y) })),
       combine: [[0, 2, 4], [1, 3, 4], [0, 1, 2]].map(ix => ({ use: ix, expected_hex: toHex(combineShares(ix.map(i => shares[i]!))) })),
       too_few: { use: [0, 1], expected_equal_secret: toHex(combineShares([shares[0]!, shares[1]!])) === toHex(secret) } },
-    sealed: { members, k: 2, copy: sealed, expected_value: { from: 'Alice', to: 'shop', amount: 150_000 },
-      checks: ['any 2 auditors open their shares with their own keys and assemble the value', 'one auditor cannot', 'the order of members is part of the copy: another order is rejected'] },
+    sealed: { members, k: 2, context: H(4), copy: sealed, expected_value: { from: 'Alice', to: 'shop', amount: 150_000 },
+      checks: ['any 2 auditors open their shares with their own keys and assemble the value', 'one auditor cannot', 'the context (the transaction) is in the encryption: a copy moved to another one does not open', 'the order of members is part of the copy: another order is rejected'] },
     warrant: { warrant: w, verify_at: iso(T0 + 3_600_000), expected_ok: true, expired_at: iso(T0 + 2 * 86_400_000), tampered: { ...w, reason: 'another reason' } },
   });
 }
@@ -410,14 +411,14 @@ const agreementId = offerId(offer);
   const sView = await view(stranger), fView = await view(friend);
   const head = await log.head();
   await save('logs-redacted.json', {
-    description: 'Accord: private records when the journal is served — a placeholder { v, redacted, author, seq, prev, id } in place of a record not addressed to the reader. See spec/02-records-and-journal.md §Private records, ADR 0029',
+    description: 'Accord: private records when the journal is served — a placeholder (the signed header of the record and its signature) in place of a record not addressed to the reader. See spec/02-records-and-journal.md §Private records, ADR 0029, ADR 0116',
     keys: [keyRow('owner', 0xc0, owner), keyRow('friend', 0xc1, friend), keyRow('stranger', 0xc2, stranger)],
     views: [
       { reader: 'stranger', records: sView, expected_redacted: [false, true, true, false], expected_head: head },
       { reader: 'friend', records: fView, expected_redacted: [false, false, true, false], expected_head: head },
     ],
     invalid: [
-      { reason: 'the placeholder id is substituted — the next record signed another prev', records: [sView[0], { ...(sView[1] as object), id: H(1) }, ...sView.slice(2)] },
+      { reason: 'the content hash in the placeholder is substituted — the author signed another header', records: [sView[0], { ...(sView[1] as object), content: H(1) }, ...sView.slice(2)] },
       { reason: 'the placeholder is out of place', records: [sView[0], { ...(sView[1] as object), seq: 7 }, ...sView.slice(2)] },
       { reason: 'extra field in the placeholder (content)', records: [sView[0], { ...(sView[1] as object), body: { text: '?' } }, ...sView.slice(2)] },
     ],

@@ -1,7 +1,7 @@
 // Example examples/registry: a decision at the moment of application, without an operator.
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync, writeFileSync } from 'node:fs';
-import { generateKeyPair, HttpChannel, request, createEnvelope, type Credential } from 'accord-core';
+import { generateKeyPair, HttpChannel, request, createEnvelope, unseal, type Credential, type Sealed } from 'accord-core';
 import { Verifier, startServer, MT_APPLY, MT_APPLICATION } from '../src/index.ts';
 import { registryPolicy } from '../examples/registry/policy.ts';
 
@@ -17,10 +17,12 @@ const apply = (k: ReturnType<typeof generateKeyPair>, body: object) => request(c
 
 test('number and name match the registry — the passport comes at once in the response', async () => {
   const org = generateKeyPair();
-  const r = (await apply(org, { kind: 'organization', claims: { reg_number: '7701234567', legal_name: 'Example Trade LLC' } })).body as unknown as { status: string; credential: Credential; disclosures: { name: string }[] };
+  const r = (await apply(org, { kind: 'organization', claims: { reg_number: '7701234567', legal_name: 'Example Trade LLC' } })).body as unknown as { status: string; sealed: Sealed; credential?: unknown };
   expect(r.status).toBe('approved');
-  expect(r.credential.subject).toBe(org.did);
-  expect(r.disclosures.map(d => d.name).sort()).toEqual(['legal_name', 'organization', 'reg_number']);
+  expect(r.credential).toBeUndefined();                 // the passport travels sealed
+  const p = await unseal(r.sealed, org) as unknown as { credential: Credential; disclosures: { name: string }[] };
+  expect(p.credential.subject).toBe(org.did);
+  expect(p.disclosures.map(d => d.name).sort()).toEqual(['legal_name', 'organization', 'reg_number']);
 });
 
 test('not in the registry or a different name — refusal with a reason; does not check people', async () => {

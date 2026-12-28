@@ -2,9 +2,9 @@
 // document from the registry), an arbiter drawn by lot, a contract with the first month and a deposit, signing the check-in and move-out acts
 // by a meeting over the near channel (ADR 0026), a dispute. The agent pays each following month itself, by a one-shot trigger exactly on
 // the payment day from the contract (spec 05 §Recurring payments), not by polling; the price is from the contract, the agent will not pay any other.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'accord-core';
+import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId, writeJson } from 'accord-core';
 import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { sumOpens } from '../../../accord-chain/src/index.ts';
@@ -63,7 +63,7 @@ export interface Lease {
 }
 const leasesFile = (a: Agent) => join(a.dir, 'leases.json');
 const leases = (a: Agent): Record<string, Lease> => existsSync(leasesFile(a)) ? JSON.parse(readFileSync(leasesFile(a), 'utf8')) : {};
-const saveLeases = (a: Agent, l: Record<string, Lease>) => writeFileSync(leasesFile(a), JSON.stringify(l, null, 2));
+const saveLeases = (a: Agent, l: Record<string, Lease>) => writeJson(leasesFile(a), l);
 export const lease = (a: Agent, id: HashId): Lease | null => leases(a)[id] ?? null;
 const update = (a: Agent, id: HashId, f: (l: Lease) => Lease) => { const all = leases(a); if (all[id]) { all[id] = f(all[id]!); saveLeases(a, all); } };
 

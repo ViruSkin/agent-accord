@@ -1,10 +1,11 @@
 // Classifieds board at a person's agent (board/v0, ADR 0018). The person is the listing's author and the seller: they need no
 // node of their own, their agent (gateway) handles quotes and agreements. The buyer is also a person with their own agent.
-import { AccordError, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink } from 'accord-core';
+import { factBy } from '../../../accord-chain/src/index.ts';
+import { AccordError, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink, writeJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { agentAuctioneer } from '../../src/auction.ts';
 import { AUCTION_PROFILE, type Auctioneer } from 'accord-core';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROFILE, SCHEMA, LISTING, salePlan, DEFAULT_SALE, SALE_PAYOUT, saleSeed, saleFeeMax, haggle, type Listing, type DealMode, type SaleQuoteTerms, type SaleTimes, type Money, type HaggleRule, type BargainAnswer } from './profile.ts';
 import { bondTerms, postBond, withdrawBond, bondEvidence } from '../bond/bond.ts';
@@ -35,7 +36,7 @@ export function setHaggle(a: Agent, code: string, rule: HaggleRule | null, price
   if (rule && rule.rounds !== undefined && (!Number.isInteger(rule.rounds) || rule.rounds < 0)) throw new Error('the number of counter-prices must be a non-negative integer');
   const all = haggleRules(a);
   if (rule) all[code] = rule; else delete all[code];
-  writeFileSync(haggleFile(a), JSON.stringify(all, null, 2));
+  writeJson(haggleFile(a), all);
 }
 
 // ---------- selling for a principal: whose item it is and where the money goes, kept by the representative's agent ----------
@@ -62,7 +63,7 @@ export async function postListing(agent: Agent, board: Peer, l: Omit<Listing, 'd
   // the principal's item: we sell under their power of attorney, the money goes to them
   if (o.for) {
     if (!agent.powerFor(o.for.principal, PROFILE, 'seller')) throw new Error('no valid power of attorney from the principal for the sale');
-    writeFileSync(forFile(agent), JSON.stringify({ ...forAll(agent), [code]: o.for }, null, 2));
+    writeJson(forFile(agent), { ...forAll(agent), [code]: o.for });
   }
   if (o.haggle) setHaggle(agent, code, o.haggle, l.price.amount);
   const b = await postBond(agent, board, { listing: code }, { chain: o.chain, ...(o.maxDeposit !== undefined ? { maxDeposit: o.maxDeposit } : {}) });
@@ -142,8 +143,8 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         else if (e.kind === 'refundable') await auc.settle(what.auction);
         return;
       }
-      const f = e.change.fact as { event?: string; role?: string; data?: { reason?: string } } | undefined;
-      if (e.kind !== 'fact' || f?.event !== 'disputed') return;
+      const f = factBy(e, 'disputed', 'buyer');
+      if (!f) return;
       const d = mySales(agent).find(x => x.id === e.escrow);
       if (!d || !d.agreement.offer.roles.arbiter) return;
       const offer = d.agreement.offer, p = (offer.terms as { payment: SalePayment }).payment;
@@ -151,7 +152,7 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       const aq = offer.quotes.find(q => q.issuer === offer.roles.arbiter)!;
       const r = await agent.party!.deposit(e.escrow, 'seller', p.currency!, [{ payout: SALE_PAYOUT.arbiter, cap: feeOf(aq), to: p.pay_to!.arbiter as never }]).catch(err => ({ ok: false, error: (err as Error).message }));
       if (!r.ok) console.error(`arbiter fee for ${e.escrow} was not put up: ${r.error}`);
-      o.onDispute?.({ id: e.escrow as HashId, reason: String(f.data?.reason ?? '') });
+      o.onDispute?.({ id: e.escrow as HashId, reason: String((f.data as { reason?: string } | null)?.reason ?? '') });
     }, { replay: true });
   };
   watch();
@@ -200,13 +201,17 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       if (!same(ot.what, t.what) || ot.deal !== t.deal) throw new AccordError('forbidden', 'the terms do not match the quote');
       if (t.deal === 'safe') {
         const p = ot.payment;
-        if (p?.mode !== 'chain-escrow' || !o.chains.includes(p.chain as Did)) throw new AccordError('forbidden', 'payment must go through a trusted network');
+        if (p?.mode !== 'chain-escrow' || !o.chains.includes(p.chain as Did) || p.currency !== t.what.price.currency) throw new AccordError('forbidden', 'payment must go through a trusted network, in the currency of the price');
         if (!same(p.plan, salePlan(t.times)) || p.keys?.seller !== t.deal_key || !same(p.pay_to?.seller, t.pay_to)) throw new AccordError('forbidden', "the plan, the key or the seller's address is not ours");
         // the arbiter is drawn by lot from ours whose quotes the buyer attached and whose fee is not above our cap
         const fees = new Map<Did, number>();
-        for (const aq of (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[]) { const v = verifyQuote(aq, { to: offer.author }); if (v.ok && (t.arbiters ?? []).includes(aq.issuer)) fees.set(aq.issuer, arbiterQuoteFee(aq)); }
+        for (const aq of (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[]) {
+          if (!verifyQuote(aq, { to: offer.author }).ok || !(t.arbiters ?? []).includes(aq.issuer)) continue;
+          if (fees.has(aq.issuer)) throw new AccordError('forbidden', 'two quotes from one arbiter');
+          fees.set(aq.issuer, arbiterQuoteFee(aq));
+        }
         const pick = pickArbiter([...fees].filter(([, f]) => f <= (t.arbiter_fee_max ?? 0)).map(([d]) => d), saleSeed(q.id));
-        if (!pick || offer.roles.arbiter !== pick || !offer.quotes.some(x => x.issuer === pick)) throw new AccordError('forbidden', 'the arbiter must be drawn by lot from the common ones');
+        if (!pick || offer.roles.arbiter !== pick || offer.quotes.filter(x => x.issuer === pick).length !== 1 || arbiterQuoteFee(offer.quotes.find(x => x.issuer === pick)!) !== fees.get(pick)) throw new AccordError('forbidden', 'the arbiter must be drawn by lot from the common ones');
       } else if (ot.payment) throw new AccordError('forbidden', 'a direct deal has no payment through the network');
     },
     // selling the principal's item: acceptance on their behalf, with the power of attorney

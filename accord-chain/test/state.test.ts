@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, keyPairFromSeed, derivedNextSecret, rotateKeys, forgetKeySet, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'accord-core';
-import { genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
+import { generateKeyPair, keyPairFromSeed, rememberKeySet, knownGen, rotateKeys, forgetKeySet, createOffer, acceptOffer, offerId, signFact, type KeyPair, type Json, type EscrowPlan } from 'accord-core';
+import { buildBlock, verifyBlock, execute, stateHash, genesisState, Machine, nextDeadline, signTx, signVote, validatorsOf, type State, type TxType } from '../src/index.ts';
 import { world, passport } from './helpers.ts';
 
 const T0 = Date.parse('2026-11-24T10:00:00Z');
@@ -190,19 +190,75 @@ describe('operation repeat', () => {
   });
 });
 
-describe('key rotation in the network state (revision 1.0)', () => {
+describe('key rotation in the network state (ADR 0115)', () => {
+  const secret = () => crypto.getRandomValues(new Uint8Array(32));
   test('the network learns of a rotation from a signature; after that the previous set is not accepted by any node', () => {
-    const seed = crypto.getRandomValues(new Uint8Array(32));
-    const old = keyPairFromSeed(seed), cur = keyPairFromSeed(seed);
-    // a node that has not heard of the rotation — without process memory: checked only by the network state
+    const seed = secret(), next = secret();
+    const old = keyPairFromSeed(seed, { next }), cur = keyPairFromSeed(seed, { next });
     expect(run(old, 'keys.rotate', {}, 60_000).ok).toBe(true);
-    rotateKeys(cur, derivedNextSecret(seed), { now: new Date(now) });
+    rotateKeys(cur, next, { now: new Date(now - 1e9) });       // "rotated long ago": the network counts from its own block
     forgetKeySet(old.did);
     expect(run(cur, 'keys.rotate', {}, 60_000).ok).toBe(true);
-    expect(s.key_rotations?.[old.did]?.length).toBe(1);
+    expect(s.key_rotations?.[old.did]).toEqual([{ id: expect.any(String), time: now, leaked: false }] as never);
     forgetKeySet(old.did);
-    const r = run(old, 'keys.rotate', {}, 60_000);
-    expect(r.ok).toBe(false);
-    expect(r.code).toBe('bad_request');
+    expect(run(old, 'keys.rotate', {}, 60_000)).toMatchObject({ ok: false, code: 'bad_request', refused: true });
+  });
+
+  test('what a node has heard outside the network does not change the state: the root is the same with a poisoned memory', () => {
+    const w = world(4, T0), seed = secret(), next = secret();
+    const buyer = keyPairFromSeed(seed, { next }), later = keyPairFromSeed(seed, { next }), seller = generateKeyPair();
+    const plan: EscrowPlan = { mode: 'escrow', ledger: w.ledger.did, payer: 'buyer', currency: 'THB', payouts: [{ to: 'seller', cap: 0, release: { fact: 'done', by: 'buyer' } }], refund_all: { fact: 'cancel', by: 'seller' } } as never;
+    const offer = createOffer(buyer, { profile: 'x', roles: { buyer: buyer.did, seller: seller.did }, terms: { payment: plan } as never, ttlMs: 60_000, now: new Date(T0) } as never);
+    const agreement = { offer, acceptances: [acceptOffer(seller, offer, new Date(T0))] };
+    const tx = signTx(buyer, { chain: w.g.chain, type: 'escrow.open', body: { agreement } as unknown as Json, at: T0 + 1000 });
+    const outcome = () => { const e = execute(genesisState(w.g), [tx], T0 + 1000); return { root: stateHash(e.state), r: e.results[0] }; };
+    forgetKeySet(buyer.did); rememberKeySet(keyPairFromSeed(seed, { next }).keyset);
+    const clean = outcome();
+    rotateKeys(later, next, { leaked: true, now: new Date(T0 - 1e6) });
+    expect(knownGen(buyer.did)).toBe(1);                      // this node has seen the rotation somewhere else
+    expect(outcome()).toEqual(clean);
+    expect(clean.r!.error).toBeNull();
+  });
+
+  test('votes by a stolen previous set do not take the stake away; without a declared leak they still count', () => {
+    for (const leaked of [true, false]) {
+      const w = world(4, T0), seed = secret(), next = secret();
+      const owner = keyPairFromSeed(seed, { next }), thief = keyPairFromSeed(seed, { next });
+      w.g.accreditations.push({ subject: owner.did, roles: ['validator'], until: T0 + 1e10 });
+      const st = genesisState(w.g);
+      const go = (k: KeyPair, type: TxType, body: unknown, t: number) => { const m = new Machine(st, t); m.begin(); const r = m.apply(signTx(k, { chain: w.g.chain, type, body: body as Json, at: t })); st.time = t; return r; };
+      rotateKeys(owner, next, { leaked });
+      expect(go(owner, 'keys.rotate', {}, T0 + 1000).ok).toBe(true);
+      const vote = (block: string) => signVote(thief, { chain: w.g.chain, kind: 'prevote', height: 5, round: 0, block: ('sha256:' + block.repeat(64)) as never });
+      expect(go(generateKeyPair(), 'validator.equivocation', { votes: [vote('a'), vote('b')] }, T0 + 2000).ok).toBe(!leaked);
+      expect(validatorsOf(st).includes(owner.did)).toBe(leaked);
+    }
+  });
+});
+
+describe('admission and rollback', () => {
+  test('a refused operation leaves no trace and cannot be in a block; the time of a new block must not lag', () => {
+    const w = world(4, T0), st = genesisState(w.g), t = T0 + 3600_000;
+    const good = signTx(w.verifier, { chain: w.g.chain, type: 'reserve.attest', body: { issuer: w.issuerA.did, currency: 'THB', amount: 1, until: t + 1e9 }, at: t });
+    const old = signTx(w.verifier, { chain: w.g.chain, type: 'reserve.attest', body: { issuer: w.issuerA.did, currency: 'THB', amount: 2, until: t + 1e9 }, at: T0 });
+    const { block, exec } = buildBlock(st, [good, old], t, w.nodes[0]!.did);
+    expect(block.txs).toEqual([good]);
+    expect(exec.results.map(r => !!r.refused)).toEqual([false, true]);
+    expect(verifyBlock(st, block, t).ok).toBe(true);
+    expect(verifyBlock(st, { ...block, txs: [good, old] }, t)).toMatchObject({ ok: false });
+    expect(verifyBlock(st, block, t + 60_000, undefined, true)).toMatchObject({ ok: false, error: 'the block time lags behind the clock' });
+    expect(verifyBlock(st, block, t + 60_000).ok).toBe(true);     // a decided or locked block of the past is fine
+  });
+
+  test('a failed operation is rolled back whole', () => {
+    const w = world(4, T0), st = genesisState(w.g), before = structuredClone(st), m = new Machine(st, T0 + 1);
+    (m as unknown as { handle: () => void }).handle = function (this: { s: State }) {
+      this.s.balances[alice.did] = { THB: 5 }; this.s.balances[alice.did]!.THB = 7; this.s.members.leaves.push('0x1'); this.s.accreditors.push(bob.did);
+      delete (this.s as { params?: unknown }).params; throw new Error('halfway');
+    };
+    const r = m.apply(signTx(w.verifier, { chain: w.g.chain, type: 'keys.rotate', body: {}, at: T0 }));
+    expect(r).toMatchObject({ ok: false, code: 'internal' });
+    const { seen: _a, buckets: _b, ...now2 } = st, { seen: _c, buckets: _d, ...was } = before;
+    expect(now2).toEqual(was);
   });
 });

@@ -76,4 +76,20 @@ describe('accreditor', () => {
     await expect(acc.reject(id, 'again')).rejects.toThrow();
     expect(() => acc.application('no-such')).toThrow(AccordError);
   });
+
+  test('a stake answers for one accreditation: it cannot be used in another application, also after a refusal or a revocation', async () => {
+    const arbiter = generateKeyPair(), stake = { id: 'stake-1', party: arbiter.did, beneficiary: acc.did, amount: 1000, currency: 'THB', state: 'locked' };
+    const sent: unknown[] = [];
+    (acc as unknown as { chainClient: unknown }).chainClient = { account: { stakes: [stake] }, on: () => () => {}, close: () => {}, send: async (_t: string, b: unknown) => { sent.push(b); return { ok: true }; } };
+    acc.setConfig({ chain: { did: acc.did, url: 'http://127.0.0.1:1', chain: 't' }, arbiter_min_stake: { amount: 1000, currency: 'THB' } });
+    const body = { role: 'arbiter', name: 'Arbiter', url: 'http://127.0.0.1:1', stake: { id: stake.id } };
+    const id = ((await apply(arbiter, body)).body as { id: string }).id;
+    // two decisions at once: only one of them is made
+    expect((await Promise.allSettled([acc.approve(id), acc.approve(id), acc.reject(id, 'no')])).filter(x => x.status === 'fulfilled').length).toBe(1);
+    await expect(apply(arbiter, body)).rejects.toThrow(/already been used/);
+    await acc.revoke(arbiter.did, 'bias');
+    await expect(apply(arbiter, body)).rejects.toThrow(/already been used/);
+    expect(sent).toEqual([]);           // nothing released the stake of the accreditation
+    acc.disconnectChain();
+  });
 });

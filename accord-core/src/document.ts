@@ -6,6 +6,7 @@
 import { assertAccordJson, canonicalBytes, hashId, HASH_ID_RE, type HashId, type Json } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 import { disclosureDigest, verifyCredentialBundle, type Disclosure, type PresentationBody, type TrustView, type Credential } from './credential.ts';
 
 export const DOCUMENT_SIG_DOMAIN = 'accord/document/v0\n';
@@ -43,7 +44,6 @@ export interface UnsignedDocument {
 export interface Document extends UnsignedDocument { sigs: { by: Did; sig: string }[] }
 
 const FIELDS = ['v', 'id', 'type', 'schema', 'holder', 'issued_at', 'expires_at', 'digests', 'uses', 'transfers'] as const;
-const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const rand16 = () => toB64u(crypto.getRandomValues(new Uint8Array(16)));
 const unsignedOf = (d: UnsignedDocument) => Object.fromEntries(FIELDS.map(k => [k, d[k]])) as unknown as UnsignedDocument;
 
@@ -112,7 +112,7 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
   if (typeof d.type !== 'string' || !d.type) errors.push('type');
   if (d.schema !== null && !(typeof d.schema === 'string' && HASH_ID_RE.test(d.schema))) errors.push('schema');
   if (!isDid(d.holder)) errors.push('holder');
-  for (const k of ['issued_at', 'expires_at'] as const) if (typeof d[k] !== 'string' || !TIME_RE.test(d[k])) errors.push(k);
+  for (const k of ['issued_at', 'expires_at'] as const) if (!isTime(d[k])) errors.push(k);
   if (!Array.isArray(d.digests) || !d.digests.every(x => typeof x === 'string')) errors.push('digests');
   if (d.uses !== null && !(d.uses && Number.isSafeInteger(d.uses.count) && d.uses.count >= 1 && Number.isSafeInteger(d.uses.interval_ms) && d.uses.interval_ms >= 0)) errors.push('uses');
   if (!Number.isSafeInteger(d.transfers) || d.transfers < 0) errors.push('transfers');
@@ -122,7 +122,7 @@ export function verifyDocument(raw: unknown, opts: { now?: Date } = {}): Documen
     const s = d.sigs[i]!;
     let sig: Uint8Array;
     try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: [`signature ${i + 1}: not base64url`] }; }
-    if (!isDid(s.by) || !verifyBytes(s.by, sig, sigBytes(d, d.sigs.slice(0, i)))) return { ok: false, errors: [`signature ${i + 1}: does not match`] };
+    if (!isDid(s.by) || !verifyBytes(s.by, sig, sigBytes(d, d.sigs.slice(0, i)), { at: d.issued_at })) return { ok: false, errors: [`signature ${i + 1}: does not match`] };
   }
   if (new Set(d.sigs.map(s => s.by)).size !== d.sigs.length) return { ok: false, errors: ['one party signed twice'] };
   const now = (opts.now ?? new Date()).getTime();
@@ -158,16 +158,18 @@ export function signHolderProof(keys: KeyPair, tag: HashId, now = new Date(), fo
   return { ...p, sig: toB64u(signBytes(keys, proofBytes(p))) };
 }
 /** Verify the proof: signature, freshness, signed by whoever holds the document now (by the network). */
-export function holderProofErrors(p: unknown, o: { tag: HashId; holder: Did; now?: Date; maxAgeMs?: number; requester?: Did; challenge?: string }): string[] {
+export function holderProofErrors(p: unknown, o: { tag: HashId; holder: Did; now?: Date; maxAgeMs?: number; requester: Did; challenge?: string }): string[] {
   const x = p as HolderProof;
   if (!x || typeof x !== 'object' || typeof x.sig !== 'string' || !isDid(x.by)) return ['proof: { tag, at, nonce, by, sig }'];
   if (x.tag !== o.tag) return ['the proof is for another document'];
   if (x.by !== o.holder) return ['signed by someone other than the current holder of the document'];
-  if (o.requester && x.for !== o.requester) return ['the code is not issued to you'];
+  // a proof issued to nobody could be shown again by anyone who has seen it
+  if (x.for !== o.requester) return ['the code is not issued to you'];
   if (o.challenge !== undefined && x.challenge !== o.challenge) return ['the proof is for another challenge'];
+  if (!isTime(x.at)) return ['proof: at'];
   const age = (o.now ?? new Date()).getTime() - Date.parse(x.at);
   if (!(age >= -60_000 && age <= (o.maxAgeMs ?? 5 * 60_000))) return ['the proof is out of date — show the code again'];
-  try { if (!verifyBytes(x.by, fromB64u(x.sig), proofBytes(x))) return ['the signature does not match']; } catch { return ['the signature does not match']; }
+  try { if (!verifyBytes(x.by, fromB64u(x.sig), proofBytes(x), { live: true })) return ['the signature does not match']; } catch { return ['the signature does not match']; }
   return [];
 }
 /** String for sending over the network and debugging: a prefix and base64url. At the entrance it is not a picture but the near channel (ADR 0027). */

@@ -85,6 +85,10 @@ Conditions are evaluated by network time; a contractual deadline fires exactly b
   fact, in both open and shielded escrow.
 - The former simulator `accord-ledger` (`ledger.*` messages) remains only for the old simulation world.
 
+**What a party checks before it acts.** The currency of the lines and of the deal against its own quote, not only the amount; the role that
+signed a fact, not only the name of the event: a fact signed by another role is not a reason to act. Handling a fact MUST be safe to
+repeat: after a restart the same facts come again. What was reserved for a deal is released when the deal closes or was not paid.
+
 ## Settlement modes (defined by the sphere profile)
 - Escrow in the Accord ledger — the **first mode implemented**.
 - Bank payment did not become a separate mode: a party pays from its account at the issuing bank, and the bank issues
@@ -181,6 +185,11 @@ revealed to the network. An example is the `property/v0` profile (`domains/prope
   from the insurer's deposit (section 06).
 
 ## Meeting over the near channel (v1, ADR 0026)
+**What it proves.** The device with the role key took part live, in answer to this very challenge. The round trip shows that
+relaying was not slow, not that the people stood next to each other: whoever has the key and a fast relay will pass. Where a
+distance matters more, the device measures it at the radio level. A token without a challenge (a string or a picture) can be
+shown by anyone who has seen it within 5 minutes; a sphere profile that relies on the meeting SHOULD require a challenge.
+
 The meeting proof is passed between the parties' devices when they are next to each other — over Bluetooth LE or NFC,
 not as an image. An image can be photographed, forwarded or coaxed out of someone ("send me the code, I'll leave it at
 the door"), and a token signed in advance lived for several minutes in anyone's hands. Here the token is signed in

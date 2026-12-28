@@ -14,9 +14,12 @@ export interface ConsensusDeps {
   /** Build one's own block for a height. */
   build(): Block;
   /** Check a block (execute it and compare the state). */
-  valid(b: Block): boolean;
+  /** fresh — a block proposed just now for the first time: its time must not lag behind the clock (spec 12 §Block time). */
+  valid(b: Block, fresh: boolean): boolean;
   broadcast(m: ConsensusMsg): void;
   decide(b: Block, c: Commit): void;
+  /** The decision could not be written or executed: the node cannot go on by itself. */
+  failed?(e: Error): void;
   /** A message about a height ahead of us has arrived — time to catch up. */
   behind(height: number): void;
   /** A validator has signed two different votes at one step — a proof (spec 12 §Equivocation). */
@@ -37,6 +40,9 @@ export interface ConsensusMemory {
   lockedValue: Block | null; lockedRound: number;
   validValue: Block | null; validRound: number;
 }
+
+/** Messages of rounds further ahead than this are not collected in full. */
+const ROUNDS_AHEAD = 64;
 
 type Step = 'idle' | 'propose' | 'prevote' | 'precommit';
 
@@ -87,7 +93,7 @@ export class Consensus {
   reset(height: number) {
     this.clearTimers();
     Object.assign(this, { height, round: 0, step: 'idle' as Step, lockedValue: null, lockedRound: -1, validValue: null, validRound: -1, decided: false, votes: [], ownProposals: [], resume: 0 });
-    this.proposals.clear(); this.prevotes.clear(); this.precommits.clear(); this.once.clear(); this.validity.clear();
+    this.proposals.clear(); this.prevotes.clear(); this.precommits.clear(); this.once.clear(); this.validity.clear(); this.far.clear();
     this.recall();
   }
   stop() { this.stopped = true; this.clearTimers(); }
@@ -100,10 +106,11 @@ export class Consensus {
   /** There is work (operations or a deadline): start the height if it has not started yet. */
   wake() { if (this.step === 'idle' && !this.decided && !this.stopped) { this.startRound(this.resume); this.check(); } }
 
-  private valid(b: Block): boolean {
+  private valid(b: Block, fresh = false): boolean {
     const id = blockId(b);
     let v = this.validity.get(id);
-    if (v === undefined) { try { v = this.d.valid(b); } catch { v = false; } this.validity.set(id, v); }
+    // only "valid" is remembered: a refusal may depend on the clock or on proofs not checked yet
+    if (v === undefined) { try { v = this.d.valid(b, fresh); } catch { v = false; } if (v) this.validity.set(id, v); }
     return v;
   }
 
@@ -139,30 +146,50 @@ export class Consensus {
     this.d.broadcast({ t: 'vote', v });
   }
 
+  /** What we have said at this height: for a node whose link was down when it was sent. */
+  said(): ConsensusMsg[] { return this.decided || this.memory ? [] : [...this.ownProposals.map(p => ({ t: 'proposal' as const, p })), ...this.votes.map(v => ({ t: 'vote' as const, v }))]; }
+
   /** A message from another node. */
   receive(m: ConsensusMsg) {
     if (this.stopped) return;
     const h = m.t === 'proposal' ? m.p?.height : m.v?.height;
     if (typeof h !== 'number') return;
-    if (h > this.height) { this.d.behind(h); return; }
+    // only what a validator has really signed counts: a stranger can neither start a height nor send us to catch up
+    if (h > this.height) { if (m.t === 'proposal' ? this.genuine(m.p) : this.genuineVote(m.v)) this.d.behind(h); return; }
     if (h < this.height || this.decided) return;
-    if (m.t === 'proposal') this.onProposal(m.p); else this.onVote(m.v);
+    if (!(m.t === 'proposal' ? this.onProposal(m.p) : this.onVote(m.v))) return;
     if (this.step === 'idle') this.startRound(this.resume);     // someone has already started the height, so there is work
     this.check();
   }
 
-  private onProposal(p: Proposal) {
-    if (p.chain !== this.d.chain || !proposalOk(p, this.d.keyHistory) || p.block?.height !== this.height) return;
-    if (this.proposer(p.height, p.round) !== p.proposer) return;
-    if (!this.proposals.has(p.round)) this.proposals.set(p.round, p);
+  /** The proposal is signed by a validator of ours. */
+  private genuine(p: Proposal): boolean { return p?.chain === this.d.chain && this.vals.includes(p.proposer) && proposalOk(p, this.d.keyHistory) && p.block?.height === p.height; }
+  private genuineVote(v: Vote): boolean { return v?.chain === this.d.chain && this.vals.includes(v.validator) && voteOk(v, this.d.keyHistory); }
+  /** Whether a proposal is worth checking its proofs (they are costly): by the proposer of its round, at our height, the first in its round. */
+  worth(p: Proposal): boolean {
+    return !this.stopped && !this.decided && p?.height === this.height && this.genuine(p) && this.proposer(p.height, p.round) === p.proposer && p.round <= this.round + ROUNDS_AHEAD && !this.proposals.has(p.round);
   }
-  private onVote(v: Vote) {
-    if (v.chain !== this.d.chain || !this.vals.includes(v.validator) || !voteOk(v, this.d.keyHistory)) return;
+  private onProposal(p: Proposal): boolean {
+    if (!this.genuine(p) || p.height !== this.height || this.proposer(p.height, p.round) !== p.proposer || p.round > this.round + ROUNDS_AHEAD) return false;
+    if (!this.proposals.has(p.round)) this.proposals.set(p.round, p);
+    return true;
+  }
+  /** The farthest round each validator has voted in beyond the horizon: one is enough to move there (L55), all of them would fill the memory. */
+  private far = new Map<Did, number>();
+  private onVote(v: Vote): boolean {
+    if (!this.genuineVote(v) || v.height !== this.height) return false;
+    if (v.round > this.round + ROUNDS_AHEAD) {
+      const was = this.far.get(v.validator);
+      if (was !== undefined && was >= v.round) { if (was > v.round) return true; }
+      else if (was !== undefined) for (const map of [this.prevotes, this.precommits]) { map.get(was)?.delete(v.validator); if (!map.get(was)?.size) map.delete(was); }
+      this.far.set(v.validator, v.round);
+    }
     const map = v.kind === 'prevote' ? this.prevotes : this.precommits;
     let m = map.get(v.round); if (!m) map.set(v.round, m = new Map());
     const prev = m.get(v.validator);
     if (!prev) m.set(v.validator, v);
     else if (prev.block !== v.block) this.d.equivocation?.(prev, v);   // the first one is counted, the second is a proof
+    return true;
   }
 
   private count(map: Map<number, Map<Did, Vote>>, r: number, block?: HashId | null): number {
@@ -189,7 +216,7 @@ export class Consensus {
       if (this.count(this.precommits, rr, id) >= q && this.valid(p.block)) {
         this.decided = true; this.clearTimers();
         const precommits = [...this.precommits.get(rr)!.values()].filter(v => v.block === id);
-        this.d.decide(p.block, { height: h, round: rr, block: id, precommits });
+        try { this.d.decide(p.block, { height: h, round: rr, block: id, precommits }); } catch (e) { this.stop(); this.d.failed?.(e as Error); }
         return false;
       }
     }
@@ -205,7 +232,7 @@ export class Consensus {
       const id = blockId(p.block);
       // L22: a new proposal
       if (p.valid_round === -1) {
-        this.vote('prevote', this.valid(p.block) && (this.lockedRound === -1 || (this.lockedValue && blockId(this.lockedValue) === id)) ? id : null);
+        this.vote('prevote', this.valid(p.block, true) && (this.lockedRound === -1 || (this.lockedValue && blockId(this.lockedValue) === id)) ? id : null);
         return true;
       }
       // L28: a repeated proposal with a proof from an earlier round

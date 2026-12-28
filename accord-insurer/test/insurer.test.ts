@@ -1,18 +1,18 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, createOffer, unseal, type Offer, type Did, type Json } from 'accord-core';
-import { ChainNode, DEFAULT_PARAMS, shutdownZk } from '../../accord-chain/src/index.ts';
+import { ChainNode, bindGenesis, DEFAULT_PARAMS, shutdownZk } from '../../accord-chain/src/index.ts';
 import { Insurer, coverageState, type CoverLine } from '../src/index.ts';
 
 const dir = new URL('../.test-data/insurer/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
 const chainKeys = { v: generateKeyPair(), acc: generateKeyPair(), id: generateKeyPair() };
 const t0 = Date.now();
-const chainNode = new ChainNode({ dir: dir + 'chain', genesis: { v: 0, chain: 't', ledger: chainKeys.id.did, time: t0, accreditors: [chainKeys.acc.did],
-  accreditations: [{ subject: chainKeys.v.did, roles: ['validator'], until: t0 + 86_400_000 }], params: DEFAULT_PARAMS }, keys: chainKeys.v, port: 0 });
+const chainNode = new ChainNode({ dir: dir + 'chain', genesis: bindGenesis({ v: 0, chain: 't', ledger: chainKeys.id.did, time: t0, accreditors: [chainKeys.acc.did],
+  accreditations: [{ subject: chainKeys.v.did, roles: ['validator'], until: t0 + 86_400_000 }], params: DEFAULT_PARAMS }), keys: chainKeys.v, port: 0 });
 const insured = generateKeyPair(), payer = generateKeyPair(), referee = generateKeyPair();
 const ins = await Insurer.init(dir + 'ins', { tariff: { bp: 150, min: 500, max: 20_000, currency: 'XTS' }, max_coverage: 1_000_000, arbiters: [referee.did] });
-await ins.node.connectChain({ url: chainNode.url, chain: 't' });
+await ins.node.connectChain({ url: chainNode.url, chain: chainNode.state.chain });
 afterAll(async () => { ins.node.stopWatching(); chainNode.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
 const b = ins.behavior();
 const quote = (amount: number) => b.quote!({ id: 'r'.repeat(22), from: payer.did, body: { coverage: { amount, currency: 'XTS' }, insured: insured.did } } as never);

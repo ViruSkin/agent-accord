@@ -316,35 +316,35 @@
   "draws": [
     {
       "pool": [
-        "did:accord:zC9ZgqguvfSJoXJVZrqhaR8cLNd5LxRF1NxCsj4BxEn3Q",
-        "did:accord:z8XQFZU23q26JNZHSGiJSYgEEJE3S1rC3afnN8VCEXgTu",
-        "did:accord:z6o7EnBz15msu6BodEnPrzY4KH8vsZfMqXDzKoNRRgWRh",
-        "did:accord:zCeeSNucMcf2hMXPLnPZCjDLddmPfwK84TYSG6DAHYxA9"
+        "did:accord:z2fFy7XEdzJMY3EjAdT3ELaSvTH4ujtyBPEQ84PdvZ8xH",
+        "did:accord:z66L5gZyqpJDTkuDKyMVm6Z3AijVgEyySGrofHkAaFPJa",
+        "did:accord:z23vnRDPu3oydkBbb46bbmhTT7FwucPPF4zkwU7Wg5JWB",
+        "did:accord:zB41iHTBCQ2F8ALCpwRxzabUcRAmTxaKGRNgS1E1FLBgv"
       ],
       "seed": "seed-1",
-      "expected": "did:accord:zC9ZgqguvfSJoXJVZrqhaR8cLNd5LxRF1NxCsj4BxEn3Q",
+      "expected": "did:accord:z66L5gZyqpJDTkuDKyMVm6Z3AijVgEyySGrofHkAaFPJa",
       "same_for_reversed_pool": true
     },
     {
       "pool": [
-        "did:accord:zC9ZgqguvfSJoXJVZrqhaR8cLNd5LxRF1NxCsj4BxEn3Q",
-        "did:accord:z8XQFZU23q26JNZHSGiJSYgEEJE3S1rC3afnN8VCEXgTu",
-        "did:accord:z6o7EnBz15msu6BodEnPrzY4KH8vsZfMqXDzKoNRRgWRh",
-        "did:accord:zCeeSNucMcf2hMXPLnPZCjDLddmPfwK84TYSG6DAHYxA9"
+        "did:accord:z2fFy7XEdzJMY3EjAdT3ELaSvTH4ujtyBPEQ84PdvZ8xH",
+        "did:accord:z66L5gZyqpJDTkuDKyMVm6Z3AijVgEyySGrofHkAaFPJa",
+        "did:accord:z23vnRDPu3oydkBbb46bbmhTT7FwucPPF4zkwU7Wg5JWB",
+        "did:accord:zB41iHTBCQ2F8ALCpwRxzabUcRAmTxaKGRNgS1E1FLBgv"
       ],
       "seed": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "expected": "did:accord:z8XQFZU23q26JNZHSGiJSYgEEJE3S1rC3afnN8VCEXgTu",
+      "expected": "did:accord:z2fFy7XEdzJMY3EjAdT3ELaSvTH4ujtyBPEQ84PdvZ8xH",
       "same_for_reversed_pool": true
     },
     {
       "pool": [
-        "did:accord:zC9ZgqguvfSJoXJVZrqhaR8cLNd5LxRF1NxCsj4BxEn3Q",
-        "did:accord:z8XQFZU23q26JNZHSGiJSYgEEJE3S1rC3afnN8VCEXgTu",
-        "did:accord:z6o7EnBz15msu6BodEnPrzY4KH8vsZfMqXDzKoNRRgWRh",
-        "did:accord:zCeeSNucMcf2hMXPLnPZCjDLddmPfwK84TYSG6DAHYxA9"
+        "did:accord:z2fFy7XEdzJMY3EjAdT3ELaSvTH4ujtyBPEQ84PdvZ8xH",
+        "did:accord:z66L5gZyqpJDTkuDKyMVm6Z3AijVgEyySGrofHkAaFPJa",
+        "did:accord:z23vnRDPu3oydkBbb46bbmhTT7FwucPPF4zkwU7Wg5JWB",
+        "did:accord:zB41iHTBCQ2F8ALCpwRxzabUcRAmTxaKGRNgS1E1FLBgv"
       ],
       "seed": "another seed (größe)",
-      "expected": "did:accord:z6o7EnBz15msu6BodEnPrzY4KH8vsZfMqXDzKoNRRgWRh",
+      "expected": "did:accord:z23vnRDPu3oydkBbb46bbmhTT7FwucPPF4zkwU7Wg5JWB",
       "same_for_reversed_pool": true
     }
   ]

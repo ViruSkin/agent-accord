@@ -2,11 +2,11 @@
 // and the statutory term; acceptance only if the applicant is a person and presented the required documents from the required agencies, and none
 // is revoked (checked in the network at the moment of acceptance); issuing the document to the holder, refusal with a reason, revocation. What was issued on
 // the basis of someone else's document is revoked by itself as soon as that one is revoked: the agency listens to network events and does not poll.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, verifyDocumentPresentation, draftDocument, signDocument, selectDisclosures, replyTo, hashId, statusTag, documentDigest,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument, type Document } from 'accord-core';
-import { documentRevocation, documentRevokeBody, type DealEvent } from '../../../accord-chain/src/index.ts';
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument, type Document, writeJson, offerId } from 'accord-core';
+import { documentRevocation, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, AGENCY_CLAIM, COURT, govPlan, samePlan, type CourtQuoteTerms, type GovService, type AgencyQuoteTerms, type GovPayment, type Application } from './profile.ts';
@@ -38,7 +38,7 @@ export class Agency {
   private get dir() { return join(this.node.dir, 'gov'); }
   private caseFile(id: string) { return join(this.dir, 'cases', `${id.replace(':', '-')}.json`); }
   private case(id: string): Case | null { return existsSync(this.caseFile(id)) ? JSON.parse(readFileSync(this.caseFile(id), 'utf8')) as Case : null; }
-  private saveCase(id: string, c: Case) { writeFileSync(this.caseFile(id), JSON.stringify(c, null, 2) + '\n'); }
+  private saveCase(id: string, c: Case) { writeJson(this.caseFile(id), c); }
   private issuedFile(docId: string) { return join(this.dir, 'issued', `${hashId({ docId }).slice(-24)}.json`); }
   private issuedDoc(docId: string): Issued | null { return existsSync(this.issuedFile(docId)) ? JSON.parse(readFileSync(this.issuedFile(docId), 'utf8')) as Issued : null; }
   private allIssued(): Issued[] { return this.list().map(id => this.issuedDoc(id)!).filter(Boolean); }
@@ -48,7 +48,7 @@ export class Agency {
     if (!c?.credential || !c.disclosures) throw new AccordError('internal', 'the agency has no passport');
     return { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['legal_name', 'organization', AGENCY_CLAIM]) };
   }
-  private get chainUrl() { return (this.node.config().chain as { url: string } | undefined)?.url ?? ''; }
+  private get chain() { if (!this.node.party) throw new AccordError('unavailable', 'the node is not connected to the Accord network'); return this.node.party.client; }
 
   /** Listen to revocations in the network: a document on whose basis we issued ours is revoked — revoke ours after it. */
   watch() {
@@ -82,6 +82,7 @@ export class Agency {
         const qt = q.terms as unknown as AgencyQuoteTerms, s = this.opts.services.find(x => x.code === qt.service)!;
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as GovPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'the state fee must go through a trusted Accord network');
+        if (p.currency !== qt.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(p.plan, govPlan(s.term_ms, cq ? (cq.terms as unknown as CourtQuoteTerms).rules : undefined))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (cq && p.keys?.court !== (cq.terms as unknown as CourtQuoteTerms).deal_key) throw new AccordError('forbidden', 'the court key must be from its quote');
         if (p.keys?.agency !== qt.deal_key || JSON.stringify(p.pay_to?.agency) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
@@ -97,28 +98,27 @@ export class Agency {
           const found = app.documents.map(d => verifyDocumentPresentation(d, applicant, view)).find(x => x.ok && x.document.type === r.type);
           if (!found || !found.ok) throw new AccordError('forbidden', `document ${r.type} is required`);
           if (!found.signers.some(x => x.kind === 'organization' && x.claims[AGENCY_CLAIM] === r.agency)) throw new AccordError('forbidden', `${r.type} must be signed by the ${r.agency} agency`);
-          if (await documentRevocation(this.chainUrl, found.document)) throw new AccordError('forbidden', `document ${r.type} is revoked`);
+          if (await documentRevocation(this.chain, found.document)) throw new AccordError('forbidden', `document ${r.type} is revoked`);
           documents[r.type] = found.fields; deps.push(found.document);
         }
-        this.saveCase(offer.id, { service: s.code, applicant, fields: this.opts.compose(s, { applicant, claims: v.claims, documents }), deps });
+        this.saveCase(offerId(offer), { service: s.code, applicant, fields: this.opts.compose(s, { applicant, claims: v.claims, documents }), deps });
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         // the court overturned our refusal — comply with the ruling: issue the document (ADR 0046)
-        const fact = e.kind === 'fact' ? e.change.fact as { event?: string; role?: string } | null : null;
-        if (fact?.event === 'annulled' && fact.role === COURT && this.case(e.escrow) && !this.case(e.escrow)!.issued) {
+        const c = this.case(e.escrow), issued = !!c?.issued || this.node.hasFact(e.escrow, 'issued', 'agency');
+        if (factBy(e, 'annulled', COURT) && c && !issued) {
           this.opts.log?.(`application ${e.escrow}: the court overturned the refusal — issuing`);
           await this.issue(e.escrow as HashId).catch(err => this.opts.log?.(`issue by the court's ruling: ${(err as Error).message}`));
           return;
         }
-        if (!(e.kind === 'line' && e.line?.opening?.recipient.owner === this.node.payTo().owner)) return;
-        const d = this.node.deals().deal(e.escrow as HashId);
-        const c = this.case(d?.agreement.offer.id ?? '');
-        if (!d || !c) return;
+        if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner)) return;
+        const fee = (this.node.deals().deal(e.escrow as HashId)?.agreement.offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as AgencyQuoteTerms | undefined)?.fee;
+        if (!fee || !c || issued) return;
         const s = this.opts.services.find(x => x.code === c.service)!;
-        if (e.line.opening.cap !== s.fee.amount) { this.opts.log?.(`application ${e.escrow}: wrong state fee`); return; }
-        this.saveCase(e.escrow, c);
+        if (e.line.opening.cap !== fee.amount) { this.opts.log?.(`application ${e.escrow}: wrong state fee`); return; }
         this.opts.log?.(`application ${e.escrow}: state fee paid in, term — ${s.term_ms} ms`);
-        if (this.opts.auto) await this.issue(e.escrow as HashId);
+        if (this.opts.auto) await this.issue(e.escrow as HashId).catch(err => this.opts.log?.(`application ${e.escrow}: ${(err as Error).message}`));
       },
     };
   }
@@ -131,8 +131,8 @@ export class Agency {
     const s = this.opts.services.find(x => x.code === c.service)!;
     const { document, disclosures } = draftDocument({ type: s.doc_type, holder: c.applicant, fields: c.fields, ttlMs: s.ttl_ms, decoys: 2 });
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [this.passport()] };
-    writeFileSync(this.issuedFile(held.document.id), JSON.stringify({ held, deps: c.deps } satisfies Issued, null, 2));
-    writeFileSync(join(this.dir, 'index.json'), JSON.stringify([...this.list(), held.document.id]));
+    writeJson(this.issuedFile(held.document.id), { held, deps: c.deps } satisfies Issued);
+    writeJson(join(this.dir, 'index.json'), [...this.list(), held.document.id]);
     const r = await this.node.fact(id, 'issued', { about: documentDigest(held.document) }, 'agency');
     if (r.ok) this.saveCase(id, { ...c, issued: held.document.id });
     this.opts.log?.(r.ok ? `application ${id}: issued ${s.doc_type}` : `issue not recorded: ${r.error}`);
@@ -145,9 +145,9 @@ export class Agency {
     const x = this.issuedDoc(docId);
     if (!x || x.revoked) return { ok: false, error: 'no such document or it is already revoked' };
     // mark before sending: the network event may come before the reply to the operation; if it failed — unmark
-    writeFileSync(this.issuedFile(docId), JSON.stringify({ ...x, revoked: reason }, null, 2));
+    writeJson(this.issuedFile(docId), { ...x, revoked: reason });
     const r = await this.node.party!.client.send('document.revoke', documentRevokeBody(x.held.document));
-    if (!r.ok && !/already/.test(r.error ?? '')) writeFileSync(this.issuedFile(docId), JSON.stringify(x, null, 2));
+    if (!r.ok && !/already/.test(r.error ?? '')) writeJson(this.issuedFile(docId), x);
     this.opts.log?.(r.ok ? `revoked ${x.held.document.type}: ${reason}` : `revocation not recorded: ${r.error}`);
     return r;
   }

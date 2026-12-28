@@ -36,7 +36,13 @@ AI agent ──MCP / A2A / text──► accord-gateway ──Accord protocol─
 - **The person is not visible on the network.** Money is in a shielded wallet, and every deal has its own one-time
   key; each party sees only its own part of the agreement.
 - **Only the person confirms a payment** — on the gateway's page through a personal link
-  (`/confirm?token=…`) or in advance, with open AP2 mandates that carry constraints (below). The AI has no "confirm" tool.
+  or in advance, with open AP2 mandates that carry constraints (below). The AI has no "confirm" tool.
+- **The personal link works once and for 15 minutes.** `serve` prints it, `bun run cli link` makes a new one. It opens a session in the
+  browser (a cookie that scripts and other sites cannot use, for 7 days), so the secret is never in the address of the page. To end all sessions,
+  delete `owner-token` and restart the gateway.
+- **The person sees who gets the money:** the did and the name from the passport the gateway has verified. A name the AI gives is shown as not verified.
+- **An unanswered request expires after 24 hours**, the same as a refusal (`confirmation.expired`).
+- **AI connections do not see each other's requests** and their results; events about deals, the account and devices are common.
 
 ## AP2 — payment by mandates (ADR 0033)
 The gateway speaks [Agent Payments Protocol](https://ap2-protocol.org/) v0.2: the external AI agent is the Shopping Agent, the person's
@@ -57,8 +63,8 @@ page is the Trusted Surface, the gateway is the Credential Provider and verifies
   with a "Revoke" button (effective immediately).
 - **AP2 signatures are classical (ES256).** This is why a root mandate is accepted only if this very gateway issued it and it has not been
   revoked (`ap2.json`); the person's hybrid post-quantum signatures still go to the network.
-- **The person's device (ADR 0069).** The person connects their device through a personal link: `POST /surface/enroll?token=…`
-  `{ device: did }`. The verifier that issued the passport issues an `accord.user.1` credential for the device's key. From then on the
+- **The person's device (ADR 0069).** The person connects their device with a one-time code (the `link` value of a personal link): `POST /surface/enroll`
+  with `Authorization: Bearer <code>`, `{ device: did }`. The verifier that issued the passport issues an `accord.user.1` credential for the device's key. From then on the
   device signs the mandates (`TrustedSurface`, [src/ap2/surface.ts](src/ap2/surface.ts)) with a hybrid signature, and the gateway
   only verifies them. Requests arrive over the `ap2.surface.watch` stream, the answer is `ap2.surface.answer`. Only the device
   confirms a payment; the gateway's page does not. Revoking the passport or disconnecting the device takes effect immediately.

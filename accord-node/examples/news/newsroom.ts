@@ -3,12 +3,12 @@
 // a withdrawal is a record with the status withdrawn and a reason. Subscribers get everything at once: the indexer and agents are subscribed to the journal.
 // The source sees responses to its records (a query subscription at the indexer) and answers in its own name; it gives records
 // to partners in advance under embargo.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   RESPONSES_SCHEMA_NAME, RT_COMMENT, RT_REACTION, RT_CHECK, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, subscribeStream, verifyQueryMatch,
   createEnvelope, request, replyTo, seal, unseal, isSealed, fetchLog, verifyRecord, recordId, HttpChannel, AccordError,
-  type Did, type Json, type RecordId, type SignedRecord, type SearchQuery, type MessageHandler, type StreamSubscription, type Sealed,
+  type Did, type Json, type RecordId, type SignedRecord, type SearchQuery, type MessageHandler, type StreamSubscription, type Sealed, writeJson
 } from 'accord-core';
 import type { Node } from '../../src/index.ts';
 import { SCHEMA, FACT, STORY, SOURCE, TRANSLATION, type Fact, type Story, type SourceCard, type Translation } from '../../../accord-agent/examples/news/profile.ts';
@@ -72,7 +72,7 @@ export class Newsroom {
   /** Publish no earlier than at: the record goes into the journal at that moment, not earlier (before that it is nowhere). */
   schedule(at: string, kind: 'fact' | 'story', body: Omit<Fact, 'status'> | Omit<Story, 'status'>, partners: Partner[] = []) {
     const s: Scheduled = { at, kind, body: { ...body, status: 'published' } as Fact | Story, ...(partners.length ? { partners } : {}) };
-    writeFileSync(this.sPath(), JSON.stringify([...this.scheduled(), s], null, 2));
+    writeJson(this.sPath(), [...this.scheduled(), s]);
     this.arm(s);
   }
   /** After the node starts: set the triggers again (overdue ones go out at once). */
@@ -85,7 +85,7 @@ export class Newsroom {
   }
   private async fire(s: Scheduled) {
     const rest = this.scheduled().filter(x => !(x.at === s.at && x.body.code === s.body.code));
-    writeFileSync(this.sPath(), JSON.stringify(rest, null, 2));
+    writeJson(this.sPath(), rest);
     const r = await this.put(s.kind === 'fact' ? FACT : STORY, s.kind === 'fact' ? { ...(s.body as Fact), happened_at: (s.body as Fact).happened_at ?? new Date().toISOString() } : s.body);
     for (const fn of this.published) { try { fn(r); } catch { /* */ } }
     for (const p of s.partners ?? []) {
@@ -129,7 +129,7 @@ export class Newsroom {
   /** Prepare a translation of a record under embargo: it goes out by itself as soon as the source publishes the original (on its notice, not by a timer). */
   prepareTranslation(from: Did, code: string, t: Omit<Translation, 'of'>) {
     if (!this.embargoed().some(e => e.from === from && e.code === code)) throw new Error('we have no such record under embargo');
-    writeFileSync(this.pPath(), JSON.stringify([...this.prepared(), { from, code, t }], null, 2));
+    writeJson(this.pPath(), [...this.prepared(), { from, code, t }]);
   }
 
   /** Messages to a partner: a record under embargo and a release notice. Connected to the node's server next to the others. */
@@ -141,7 +141,7 @@ export class Newsroom {
         const x = await unseal(s as Sealed, this.node.keys) as unknown as { code: string; kind: 'fact' | 'story'; at: string; body: Fact | Story };
         if (typeof x?.code !== 'string' || x.body?.code !== x.code || Number.isNaN(Date.parse(x.at))) throw new AccordError('bad_request', 'record under embargo: { code, kind, at, body }');
         const e: Embargoed = { from: env.from, code: x.code, kind: x.kind, at: x.at, body: x.body, got_at: new Date().toISOString() };
-        writeFileSync(this.ePath(), JSON.stringify([...this.embargoed().filter(y => !(y.from === e.from && y.code === e.code)), e], null, 2));
+        writeJson(this.ePath(), [...this.embargoed().filter(y => !(y.from === e.from && y.code === e.code)), e]);
         for (const fn of this.embargoListeners) { try { fn(e); } catch { /* */ } }
         return replyTo(this.node.keys, env, { type: MT_NEWS_ACK, body: { ok: true } });
       },
@@ -152,9 +152,9 @@ export class Newsroom {
         const code = (r!.body as { code?: string }).code;
         const e = this.embargoed().find(y => y.from === env.from && y.code === code);
         if (!e) return replyTo(this.node.keys, env, { type: MT_NEWS_ACK, body: { ok: true } });
-        writeFileSync(this.ePath(), JSON.stringify(this.embargoed().filter(y => y !== e && !(y.from === e.from && y.code === e.code)), null, 2));
+        writeJson(this.ePath(), this.embargoed().filter(y => y !== e && !(y.from === e.from && y.code === e.code)));
         const mine = this.prepared().filter(p => p.from === env.from && p.code === code);
-        writeFileSync(this.pPath(), JSON.stringify(this.prepared().filter(p => !mine.includes(p) && !(p.from === env.from && p.code === code)), null, 2));
+        writeJson(this.pPath(), this.prepared().filter(p => !mine.includes(p) && !(p.from === env.from && p.code === code)));
         const published: SignedRecord[] = [];
         for (const p of mine) published.push(await this.translate({ ...p.t, of: recordId(r!) }));
         for (const fn of this.liftedListeners) { try { fn({ from: env.from, code: code!, record: r!, published }); } catch { /* */ } }
@@ -187,7 +187,7 @@ export class Newsroom {
         const v = verifyQueryMatch(env.body, { query, schema: schema.body });
         if (!v.ok || this.responses().some(x => x.id === v.hit.id)) return;
         const seen: ResponseSeen = { id: v.hit.id, type, author: v.hit.author, claims: v.hit.claims, body: v.hit.record.body as Record<string, Json>, at: v.hit.record.created_at };
-        writeFileSync(this.rPath(), JSON.stringify(seen) + '\n', { flag: 'a' });
+        writeJson(this.rPath(), seen);
         if (fn) { try { fn(seen); } catch { /* */ } }
       } });
       this.watches.push(sub);

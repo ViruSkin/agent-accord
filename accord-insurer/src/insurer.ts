@@ -5,9 +5,8 @@
 // The insurer is an organization: built on the node framework (accord-node). spec: 05 (payouts from a role's deposit), 06 §Insurer.
 // The coverage is deposited only when (spec 06 §Insurer, §Dispute) the insured has deposited a premium of at least the quoted one and the arbiter's
 // fee is secured by another party's deposit — otherwise there may be no ruling on which the indemnity is paid.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, percentFee, seal, unseal, isSealed, type PercentTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'accord-core';
+import { AccordError, isDid, readJson, writeJson, percentFee, seal, unseal, isSealed, type PercentTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'accord-core';
 import type { DealEvent, PlanPublic, ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
@@ -69,15 +68,14 @@ export class Insurer {
 
   static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: InsurerTariff; max_coverage?: number; arbiters?: Did[] } = {}): Promise<Insurer> {
     await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
-    writeFileSync(join(dir, 'insurer.json'), JSON.stringify({ tariff: config.tariff ?? { bp: 0, min: 0, max: 0, currency: 'RUB' }, max_coverage: config.max_coverage ?? 0, arbiters: config.arbiters ?? [] }, null, 2) + '\n');
+    writeJson(join(dir, 'insurer.json'), { tariff: config.tariff ?? { bp: 0, min: 0, max: 0, currency: 'RUB' }, max_coverage: config.max_coverage ?? 0, arbiters: config.arbiters ?? [] });
     return Insurer.open(dir);
   }
   static async open(dir: string): Promise<Insurer> { return new Insurer(await Node.open(dir)); }
   get did(): Did { return this.node.did; }
 
   config(): InsurerConfig {
-    const p = join(this.node.dir, 'insurer.json');
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as InsurerConfig : { tariff: { bp: 0, min: 0, max: 0, currency: 'RUB' }, max_coverage: 0 };
+    return readJson<InsurerConfig>(join(this.node.dir, 'insurer.json'), { tariff: { bp: 0, min: 0, max: 0, currency: 'RUB' }, max_coverage: 0 });
   }
 
   /** Terms from our quote (sealed for us too). */
@@ -119,8 +117,8 @@ export class Insurer {
       async quote(req) {
         const c = cfg();
         const b = req.body as { coverage?: { amount?: number; currency?: string }; insured?: string } | null;
-        if (!b?.coverage || !Number.isSafeInteger(b.coverage.amount) || b.coverage.currency !== c.tariff.currency || typeof b.insured !== 'string')
-          throw new AccordError('bad_request', `{ coverage: { amount, currency: "${c.tariff.currency}" }, insured: did }`);
+        if (!b?.coverage || !Number.isSafeInteger(b.coverage.amount) || b.coverage.amount! < 1 || b.coverage.currency !== c.tariff.currency || !isDid(b.insured))
+          throw new AccordError('bad_request', `{ coverage: { amount ≥ 1, currency: "${c.tariff.currency}" }, insured: did }`);
         if (b.coverage.amount! > c.max_coverage) throw new AccordError('forbidden', `the coverage is more than ${c.max_coverage}`);
         const part = { coverage: b.coverage, premium: { amount: percentFee(c.tariff, b.coverage.amount!), currency: c.tariff.currency } };
         return { profile: 'insurer/v0', ttlMs: 10 * 60_000, terms: { sealed: await seal(part as unknown as Json, [...new Set([req.from, b.insured as Did, me])]) as unknown as Json, insured: b.insured, tariff: c.tariff as unknown as Json,

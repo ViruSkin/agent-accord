@@ -1,8 +1,8 @@
 // A holder of profile parcel/v0 (ADR 0113): a courier, a sorting line, a parcel locker — one leg of the way. Puts up the declared value right after the payment,
 // takes the parcel only under an act it has checked and hands it on under its own. A locker is the same service on the locker's own device.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, HttpChannel, arbiterQuoteFee, createEnvelope, replyTo, request, unseal, type ArbiterFeeCap, type Did, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type Quote } from 'accord-core';
+import { AccordError, HttpChannel, arbiterQuoteFee, createEnvelope, replyTo, request, unseal, type ArbiterFeeCap, type Did, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type Quote, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Node } from '../../src/node.ts';
@@ -29,7 +29,7 @@ export class Holder {
   get did() { return this.node.did; }
   private file(id: string) { return join(this.dir, `${id.replace(':', '-')}.json`); }
   held(id: string): Held { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as Held : {}; }
-  private save(id: string, h: Held) { writeFileSync(this.file(id), JSON.stringify(h, null, 2) + '\n', { mode: 0o600 }); }
+  private save(id: string, h: Held) { writeJson(this.file(id), h); }
   /** Our place on the way: the leg number, the roles before and after us. */
   private place(id: string): { offer: Offer; t: ParcelTerms; leg: number; role: string; prev: string; next: string } {
     const offer = this.node.deals().deal(id as HashId)?.agreement.offer;
@@ -69,7 +69,7 @@ export class Holder {
         const own = x.offer.quotes.find(q => q.issuer === this.did)!.terms as unknown as LegQuoteTerms;
         if (e.line.opening.cap !== own.fare) { this.opts.log?.(`the fare in ${e.escrow} is wrong — not taking the parcel`); return; }
         if (this.node.hasLine(e.escrow, n.value(x.leg), x.role)) return;
-        const aq = x.offer.quotes.find(q => q.issuer === x.offer.roles.arbiter)!;
+        const aq = ((x.offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(q => q.issuer === x.offer.roles.arbiter)!;   // the one the fee was checked by
         const r = await this.node.deposit(e.escrow as HashId, x.role, own.currency, [{ payout: n.value(x.leg), cap: own.value, to: x.t.payment.pay_to.sender! }, { payout: n.arbiter, cap: arbiterQuoteFee(aq), to: x.t.payment.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
         if (!r.ok) this.opts.log?.(`the value of ${e.escrow} was not put up: ${(r as { error?: string }).error}`);
       },

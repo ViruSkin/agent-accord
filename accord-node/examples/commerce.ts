@@ -176,6 +176,7 @@ export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new AccordError('forbidden', `arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new AccordError('forbidden', 'two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists, caps, fees, seed: arbiterSeed(sq.id, cq?.id ?? null) });
@@ -187,6 +188,9 @@ export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
     return null;
   }
   if (!me.arbiters.includes(arb)) throw new AccordError('forbidden', 'the arbiter is not on our trusted list');
+  // the deposits follow the quote among the deal's quotes (feeOf): it must be the one the draw was made by
+  const own = offer.quotes.filter(q => q.issuer === arb), drawn = (t.arbiter_quotes as unknown as Quote[]).find(q => q.issuer === arb)!;
+  if (own.length !== 1 || own[0]!.sig !== drawn.sig) throw new AccordError('forbidden', 'the arbiter quote in the deal is not the one from the draw');
   return fees.get(arb)!;
 }
 

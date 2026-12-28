@@ -46,5 +46,7 @@ export interface ExchangeQuoteTerms {
   hold: string;
   credential: Json;
   deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the payment must be in the network: later the rate and the amount are no longer held. */
+  pay_by?: string;
 }
 export interface ExchangePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }

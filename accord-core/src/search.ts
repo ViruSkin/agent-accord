@@ -416,7 +416,7 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
   const r = b.response as SearchResponse;
   let sig: Uint8Array;
   try { sig = fromB64u(r.sig); } catch { return { ok: false, errors: ['sig: base64url'] }; }
-  if (r.indexer !== expected.indexer || !isDid(r.indexer) || !verifyBytes(r.indexer, sig, searchSigningBytes(r))) return { ok: false, errors: ['the response signature does not match'] };
+  if (r.indexer !== expected.indexer || !isDid(r.indexer) || !verifyBytes(r.indexer, sig, searchSigningBytes(r), { live: true })) return { ok: false, errors: ['the response signature does not match'] };
   if (r.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['the response is not for this query'] };
   const byId = new Map<RecordId, SignedRecord>();
   const errors: string[] = [];

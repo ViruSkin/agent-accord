@@ -4,7 +4,7 @@
 import { canonicalBytes, type Json } from './canonical.ts';
 import { isDid, kemEncap, kemDecapAll, type Did, type KeyPair } from './identity.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { fromB64u, toB64u, utf8 } from './bytes.ts';
+import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 
 export const SEALED_ALG = 'x25519-mlkem1024-hkdf-sha256-aes256gcm';
 const AAD = utf8('accord/sealed/v1');
@@ -16,7 +16,14 @@ export interface Sealed {
   recipients: { to?: Did; epk: string; kct: string; nonce: string; key: string }[];
   nonce: string;
   ct: string;
+  /**
+   * Commitment to the content key and the plaintext. It is under the signature of whatever the sealed data is part of, so all
+   * recipients have been given the same thing: each checks it after opening, and whoever got a capsule that does not open can be
+   * shown the content key by another recipient (revealKey → openWithKey) and be sure that this is what was signed.
+   */
+  commit: string;
 }
+const commitTo = (cek: Uint8Array, pt: Uint8Array) => toB64u(sha256(concat(utf8('accord/sealed-commit/v1\n'), cek, sha256(pt))));
 
 const rand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 const buf = (u: Uint8Array): ArrayBuffer => u.slice().buffer as ArrayBuffer;
@@ -33,8 +40,8 @@ async function gcm(key: Uint8Array, nonce: Uint8Array, data: Uint8Array, decrypt
  */
 export async function seal(value: Json, recipients: Did[], opts: { hideRecipients?: boolean } = {}): Promise<Sealed> {
   if (!recipients.length || !recipients.every(isDid)) throw new TypeError('at least one recipient did is required');
-  const cek = rand(32), nonce = rand(12);
-  const ct = await gcm(cek, nonce, canonicalBytes(value));
+  const cek = rand(32), nonce = rand(12), pt = canonicalBytes(value);
+  const ct = await gcm(cek, nonce, pt);
   const out: Sealed['recipients'] = [];
   for (const to of [...new Set(recipients)]) {
     const { capsule, key } = kemEncap(to, 'sealed');
@@ -42,11 +49,14 @@ export async function seal(value: Json, recipients: Did[], opts: { hideRecipient
     out.push({ ...(opts.hideRecipients ? {} : { to }), ...capsule, nonce: toB64u(n), key: toB64u(await gcm(key, n, cek)) });
   }
   if (opts.hideRecipients) for (let i = out.length - 1; i > 0; i--) { const j = crypto.getRandomValues(new Uint32Array(1))[0]! % (i + 1); [out[i], out[j]] = [out[j]!, out[i]!]; }
-  return { v: 1, alg: SEALED_ALG, recipients: out, nonce: toB64u(nonce), ct: toB64u(ct) };
+  return { v: 1, alg: SEALED_ALG, recipients: out, nonce: toB64u(nonce), ct: toB64u(ct), commit: commitTo(cek, pt) };
 }
 
 /** Open sealed data with our key. An error if we are not a recipient or the data has been tampered with. */
-export async function unseal(s: Sealed, keys: KeyPair): Promise<Json> {
+export const unseal = async (s: Sealed, keys: KeyPair): Promise<Json> => openWithKey(s, await revealKey(s, keys));
+
+/** The content key, taken from our capsule: to show the sealed data to someone else, for example to an arbiter whose capsule does not open. */
+export async function revealKey(s: Sealed, keys: KeyPair): Promise<string> {
   if (s?.v !== 1 || s.alg !== SEALED_ALG) throw new Error('unknown format of sealed data');
   // recipients are named — our own capsule; hidden — we try all of them (someone else's capsule will not open: GCM will
   // not match)
@@ -56,7 +66,12 @@ export async function unseal(s: Sealed, keys: KeyPair): Promise<Json> {
   let cek: Uint8Array | null = null;
   outer: for (const r of mine) for (const k of kemDecapAll(keys, r, 'sealed')) { try { cek = await gcm(k, fromB64u(r.nonce), fromB64u(r.key), true); break outer; } catch { /* not this set or not our capsule */ } }
   if (!cek) throw new Error('none of our key sets can open it');
-  const pt = await gcm(cek, fromB64u(s.nonce), fromB64u(s.ct), true);
+  return toB64u(cek);
+}
+/** Open with a content key: the data MUST be what the commitment names. */
+export async function openWithKey(s: Sealed, key: string): Promise<Json> {
+  const cek = fromB64u(key), pt = await gcm(cek, fromB64u(s.nonce), fromB64u(s.ct), true);
+  if (commitTo(cek, pt) !== s.commit) throw new Error('the sealed data is not what was committed to');
   return JSON.parse(new TextDecoder().decode(pt)) as Json;
 }
 

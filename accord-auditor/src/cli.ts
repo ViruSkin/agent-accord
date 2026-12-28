@@ -9,15 +9,15 @@ const HELP = `accord-auditor — auditor (court, tax authority, central bank)
   init --name <name> [--court <did> …]    the auditor's keys and journal; whose warrants to trust
   serve --chain-url <url> [--port 7900]   disclose shares under warrants; copies of transactions come from this network node
   courts --court <did> …                  replace the list of courts
-  keys rotate [--next <file>] [--after <file>]   rotate the keys (same did): the rotation is recorded in the journal`;
-const { values: o, positionals: [cmd, sub] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' },  name: { type: 'string' }, court: { type: 'string', multiple: true }, 'chain-url': { type: 'string' }, port: { type: 'string' } } });
+  keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation is recorded in the journal`;
+const { values: o, positionals: [cmd, sub] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' },  name: { type: 'string' }, court: { type: 'string', multiple: true }, 'chain-url': { type: 'string' }, port: { type: 'string' } } });
 const dir = o.data ?? 'data';
 switch (cmd) {
   case 'init': console.log(`auditor: ${(await Auditor.init(dir, { name: o.name ?? 'Auditor', courts: (o.court ?? []) as Did[] })).did}`); break;
   case 'keys': {
-    if (sub !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>]');
+    if (sub !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>] [--leaked]  (--leaked: the current secret may be stolen)');
     const n = (await Auditor.open(dir)).node;
-    const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+    const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}), ...(o.leaked ? { leaked: true } : {}) });
     console.log(`keys rotated: set ${r.rotation.n}, same did (${n.did}). Move the new next-key secret off this machine.`);
     break;
   }

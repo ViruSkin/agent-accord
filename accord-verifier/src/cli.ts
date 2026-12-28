@@ -24,14 +24,14 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
   issued                                 issued passports (without claim values)
   revoke <passport-id> --reason <text>  revoke: a record in the public revocation log
   log                                    revocation log
-  keys rotate [--next <file>] [--after <file>]   rotate the keys (same did): the rotation record goes into the journal;
+  keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation record goes into the journal;
                                          passports issued before the rotation stay valid
 `;
 
 const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
-    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, days: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, 
+    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, days: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
     reason: { type: 'string' }, accreditor: { type: 'string' }, url: { type: 'string' }, name: { type: 'string' }, kinds: { type: 'string' },
     contact: { type: 'string' }, 'public-url': { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
@@ -74,7 +74,7 @@ try {
       console.log(`passport issued: ${r.credential.id}, valid until ${r.credential.expires_at}; the applicant receives it at once`);
       break;
     }
-    case 'reject': { (await open()).reject(need(arg, 'id of the application'), need(o.reason, '--reason')); console.log('rejected'); break; }
+    case 'reject': { await (await open()).reject(need(arg, 'id of the application'), need(o.reason, '--reason')); console.log('rejected'); break; }
     case 'issued': {
       for (const i of (await open()).issued())
         console.log(`${i.id}  ${i.kind.padEnd(12)}  until ${i.expires_at}  ${i.revoked ? 'REVOKED ' + i.revoked.reason : 'valid'}  [${i.claim_names.join(',')}]`);
@@ -82,9 +82,9 @@ try {
     }
     case 'revoke': { await (await open()).revoke(need(arg, 'id of the passport'), need(o.reason, '--reason')); console.log('revoked'); break; }
     case 'keys': {
-      if (arg !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>]');
+      if (arg !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>] [--leaked]  (--leaked: the current secret may be stolen)');
       const v = await open();
-      const r = await rotateParticipantKeys(Verifier.paths(dir).keys, v.keys, v.log, { ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      const r = await rotateParticipantKeys(Verifier.paths(dir).keys, v.keys, v.log, { ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}), ...(o.leaked ? { leaked: true } : {}) });
       console.log(`keys rotated: set ${r.rotation.n}, same did (${v.did}). New next-key secret — move it off this machine.`);
       break;
     }

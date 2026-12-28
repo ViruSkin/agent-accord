@@ -3,12 +3,12 @@
 // fair use, outages in the journal, a bill for each period (fee, overage, compensation), a final act and revocation of the
 // profile. The operator charges nothing by itself: the subscriber's agent pays. The operator's network is simulated in the example: setNetwork
 // sets the speed and signal of an area.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyEnvelope, request, HttpChannel, type Envelope, verifyCredentialBundle, replyTo, createEnvelope, draftDocument, signDocument, selectDisclosures, documentDigest, hashId,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler,
-  type StreamHandler, type HeldDocument, type ProximityLink } from 'accord-core';
-import { documentRevokeBody, type DealEvent } from '../../../accord-chain/src/index.ts';
+  type StreamHandler, type HeldDocument, type ProximityLink, writeJson, atTime } from 'accord-core';
+import { documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, samePlan, checkArbiter, hasAllowances, metered, periodStart, periodOf,
@@ -43,14 +43,14 @@ interface Net { down_mbps: number; up_mbps: number; signal: number }
 
 export class Operator {
   private sinks = new Map<string, Set<(type: string, body: Json) => void>>();
-  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private timers = new Map<string, () => void>();
   private net = new Map<string, Net>();
   constructor(readonly node: Node, readonly opts: OperatorOptions) { mkdirSync(this.dDir, { recursive: true }); }
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'telecom'); }
   private file(id: string) { return join(this.dDir, `${id.replace(':', '-')}.json`); }
   deal(id: string): DealFile | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as DealFile : null; }
-  private save(id: string, d: DealFile) { writeFileSync(this.file(id), JSON.stringify(d, null, 2) + '\n'); }
+  private save(id: string, d: DealFile) { writeJson(this.file(id), d); }
   private update(id: string, f: (d: DealFile) => DealFile) { const d = this.deal(id); if (d) this.save(id, f(d)); }
   plan(code: string) { const p = this.opts.plans.find(x => x.code === code); if (!p) throw new AccordError('not_found', 'no such plan'); return p; }
   timing(p: TelecomPlan): TelecomTiming { return { ...this.opts.timing, period_ms: p.period_ms }; }
@@ -79,7 +79,7 @@ export class Operator {
     await this.saveOutage({ ...o, to: new Date().toISOString() });
   }
   private async saveOutage(o: Outage) {
-    writeFileSync(this.outagesFile(), JSON.stringify([...this.outages().filter(x => x.id !== o.id), o], null, 2));
+    writeJson(this.outagesFile(), [...this.outages().filter(x => x.id !== o.id), o]);
     await this.node.note(MT.outage, o as unknown as Json);
     for (const set of this.sinks.values()) for (const s of set) s(MT.outage, { outage: o } as unknown as Json);
   }
@@ -175,12 +175,14 @@ export class Operator {
           if (t.telecom !== pq.telecom || t.period !== pq.period) throw new AccordError('forbidden', 'the payment does not follow our quote');
           const d = this.deal(pq.telecom);
           if (!d || d.subscriber !== offer.roles.subscriber || d.paid.includes(pq.period)) throw new AccordError('conflict', 'this period does not need to be paid');
+          if (d.closed || p.currency !== d.currency) throw new AccordError('forbidden', 'the payment must be in the currency of an agreement in force');
           if (!samePlan(p.plan, periodPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
           if (p.keys?.operator !== pq.deal_key || JSON.stringify(p.pay_to?.operator) !== JSON.stringify(pq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
           return;
         }
         const qt = q.terms as unknown as OperatorQuoteTerms;
         if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,operator,subscriber') throw new AccordError('forbidden', 'the roles in the agreement are subscriber, operator and arbiter');
+        if (p.currency !== qt.plan.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the plan');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(p.plan, telecomPlan(qt.timing, { overage: hasAllowances(qt.plan), home: qt.plan.kind === 'home' }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.operator !== qt.deal_key || JSON.stringify(p.pay_to?.operator) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.subscriber) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
@@ -194,6 +196,7 @@ export class Operator {
         if (!v.ok) throw new AccordError('forbidden', `subscriber passport: ${v.errors.join('; ')}`);
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AccordError('forbidden', `passport: the law requires the field ${f}`);
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const dl = this.node.deals().deal(e.escrow as HashId);
         if (!dl) return;
@@ -203,25 +206,27 @@ export class Operator {
         const mine = e.kind === 'line' && e.line?.payout === PAYOUT.fee && e.line.opening?.recipient.owner === this.node.payTo().owner;
         if (typeof t.telecom === 'string') {
           if (!mine) return;
-          const d = this.deal(t.telecom), k = Number(t.period);
-          if (!d || e.line!.opening!.cap !== d.bills[k]?.total) { this.opts.log?.(`payment ${e.escrow} does not match the period bill`); return; }
-          this.update(t.telecom, x => ({ ...x, paid: [...new Set([...x.paid, k])].sort((a, b) => a - b) }));
+          const d = this.deal(t.telecom), { period: k, bill } = q.terms as unknown as PeriodQuoteTerms;
+          if (!d || e.line!.opening!.cap !== bill.total) { this.opts.log?.(`payment ${e.escrow} does not match the period bill`); return; }
+          this.update(t.telecom, x => ({ ...x, bills: { ...x.bills, [k]: bill }, paid: [...new Set([...x.paid, k])].sort((a, b) => a - b) }));
           this.opts.log?.(`agreement ${t.telecom}: period ${k + 1} paid`);
           return;
         }
         if (e.kind === 'fact') {
-          const f = e.change.fact as { event?: string; role?: string; at?: string } | null;
-          if (f?.event === 'ended' && f.role === 'subscriber') this.ended(e.escrow as HashId, f.at ?? new Date().toISOString());
+          const f = factBy(e, 'ended', 'subscriber');
+          if (f) this.ended(e.escrow as HashId, f.at);
           return;
         }
         if (!mine) return;
         const qt = q.terms as unknown as OperatorQuoteTerms;
         if (e.line!.opening!.cap !== qt.plan.fee.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — not connecting`); return; }
-        this.save(e.escrow, { plan: qt.plan.code, subscriber: offer.roles.subscriber!, device: String(t.device) as Did, from: qt.from, periods: qt.periods ?? null, area: qt.area,
+        if (!this.deal(e.escrow)) this.save(e.escrow, { plan: qt.plan.code, subscriber: offer.roles.subscriber!, device: String(t.device) as Did, from: qt.from, periods: qt.periods ?? null, area: qt.area,
           cap: Number(t.cap ?? 0), currency: qt.plan.fee.currency, paid: [0], bills: {}, usage: [], acks: [], measurements: [], });
+        // repeat after connecting: connected already — only the trigger for the end is set again
+        if (this.node.hasFact(e.escrow, 'activated', 'operator')) return this.armEnd(e.escrow as HashId);
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const r = await this.node.deposit(e.escrow as HashId, 'operator', p.currency, [
+        const r = this.node.hasLine(e.escrow, PAYOUT.compensation, 'operator') ? { ok: true } : await this.node.deposit(e.escrow as HashId, 'operator', p.currency, [
           { payout: PAYOUT.compensation, cap: qt.operator_deposit.amount, to: p.pay_to.subscriber! },
           { payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
         if (!r.ok) { this.opts.log?.(`operator deposit not made: ${(r as { error?: string }).error}`); return; }
@@ -238,7 +243,7 @@ export class Operator {
     const activation = await seal({ iccid: '89' + hashId({ id }).slice(7, 25), smdp: 'smdp.' + this.did.slice(-8) + '.example', code: crypto.randomUUID() } as unknown as Json, [d.device]);
     const { document, disclosures } = draftDocument({ type: SIM_TYPE, holder: d.subscriber, fields: { plan: d.plan, agreement: id, activation: activation as unknown as Json }, ttlMs: 10 * 365 * 86_400_000, decoys: 2 });
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [] };
-    writeFileSync(join(this.dDir, `sim-${id.replace(':', '-')}.json`), JSON.stringify(held));
+    writeJson(join(this.dDir, `sim-${id.replace(':', '-')}.json`), held);
     const r = await this.node.fact(id, 'activated', { about: documentDigest(held.document) }, 'operator');
     if (r.ok) { this.update(id, x => ({ ...x, sim: held.document.id })); this.armEnd(id); }
     this.opts.log?.(r.ok ? `agreement ${id}: connected, eSIM profile issued` : `connection not recorded: ${r.error}`);
@@ -284,9 +289,8 @@ export class Operator {
     const t = this.timing(this.plan(d.plan));
     const k = d.ended_at ? periodOf(d.from, t, d.ended_at) : d.periods !== null ? d.periods - 1 : null;
     if (k === null) return;
-    const old = this.timers.get(id); if (old) clearTimeout(old);
-    const left = periodStart(d.from, t, k + 1) - Date.now();
-    this.timers.set(id, setTimeout(() => { this.timers.delete(id); void this.close(id, k); }, Math.max(0, left)));
+    this.timers.get(id)?.();
+    this.timers.set(id, atTime(periodStart(d.from, t, k + 1), () => { this.timers.delete(id); void this.close(id, k); }));
   }
   /** Final act: compensation and overage for the last period — as hidden amounts; then revocation of the eSIM profile. */
   async close(id: HashId, k: number) {
@@ -307,7 +311,7 @@ export class Operator {
     }
     for (const s of this.sinks.get(id) ?? []) s('telecom.closed', { agreement: id });
   }
-  stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); }
+  stop() { for (const cancel of this.timers.values()) cancel(); this.timers.clear(); }
   /** A dispute goes to the arbiter. */
   dispute(id: HashId, reason: string) { return this.node.fact(id, 'disputed', { reason }); }
 

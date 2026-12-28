@@ -3,7 +3,7 @@
 // The tree is compressed: a subtree with one leaf is the leaf itself. The root does not depend on how an implementation stores the state.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { canonicalBytes, concat, utf8, toHex, fromHex, type Json, type HashId } from 'accord-core';
-import type { State } from './state.ts';
+import { validatorsOf, type State } from './state.ts';
 
 export type StateKey = (string | number)[];
 export interface StateLeaf { k: StateKey; v: Json }
@@ -72,7 +72,8 @@ function containerLeaves(s: State, c: Container, a?: string): StateLeaf[] {
 /** Single leaves: always recomputed, there are few of them. last is not part of the root: it is the id of the block that holds the root. */
 const singles = (s: State): StateLeaf[] => [
   { k: ['config'], v: { chain: s.chain, ledger: s.ledger, params: s.params, accreditors: s.accreditors, audit: s.audit ?? null } as unknown as Json },
-  { k: ['head'], v: { height: s.height, time: s.time } },
+  // the validators too: whoever trusts the present ones learns of the next ones by a proof
+  { k: ['head'], v: { height: s.height, time: s.time, validators: validatorsOf(s) } },
   { k: ['members'], v: { root: s.members.root, roots: Object.keys(s.members.roots).sort() } },
   { k: ['pool'], v: { size: s.pool.size, frontier: s.pool.frontier, root: s.pool.root, supply: s.pool.supply } as unknown as Json },
   // tax rates (ADR 0099): one leaf; while there are no rates there is no leaf
@@ -199,15 +200,39 @@ function dirtyOf(path: string[]): { c: number; a?: string } | null {
   }
   return null;
 }
+/** What a write replaced: enough to put it back. */
+interface Write { target: object; key: PropertyKey; was: PropertyDescriptor | undefined; length: number | null }
+const journals = new WeakMap<object, { log: Write[] | null }>();
+/** From here on writes to a tracked state are remembered: rollback returns the state to this moment, close stops remembering. */
+export function checkpoint(tracked: State): { rollback(): void; close(): void } {
+  const j = journals.get(tracked);
+  if (!j) throw new Error('the state is not tracked');
+  if (j.log) throw new Error('a checkpoint inside a checkpoint');
+  j.log = [];
+  return {
+    rollback() {
+      for (const w of j.log!.reverse()) {
+        if (w.was) Object.defineProperty(w.target, w.key, w.was); else Reflect.deleteProperty(w.target, w.key);
+        if (w.length !== null) (w.target as unknown[]).length = w.length;
+      }
+      j.log = [];
+    },
+    close() { j.log = null; },
+  };
+}
 /**
- * The state with writes tracked: every write (at any depth) marks the container and key it touched. Reads do not
- * mark anything. If there is no stored tree, there is nothing to track and the state itself is returned.
+ * The state with writes tracked: every write (at any depth) marks the container and key it touched (if there is a stored tree) and
+ * can be rolled back (checkpoint). Reads do not mark anything.
  */
 export function trackState(s: State): State {
   const t = trees.get(s);
-  if (!t) return s;
+  const journal: { log: Write[] | null } = { log: null };
+  const remember = (target: object, key: PropertyKey) => {
+    journal.log?.push({ target, key, was: Reflect.getOwnPropertyDescriptor(target, key), length: Array.isArray(target) ? target.length : null });
+  };
   const proxies = new WeakMap<object, object>();
   const mark = (path: string[], key: string, value?: unknown, length?: boolean) => {
+    if (!t) return;
     const full = [...path, key];
     let d = dirtyOf(full);
     if (!d) {
@@ -223,6 +248,7 @@ export function trackState(s: State): State {
     note(d);
   };
   const note = (d: { c: number; a?: string }) => {
+    if (!t) return;
     const key = `${d.c}|${d.a ?? '*'}`;
     if (t.dirty.has(key)) return;
     const c = CONTAINERS[d.c]!;
@@ -239,21 +265,26 @@ export function trackState(s: State): State {
       },
       set(target, k, v) {
         if (typeof k === 'string') mark(path, k, v, Array.isArray(target) && k === 'length');
+        remember(target, k);
         return Reflect.set(target, k, unwrapTracked(v));
       },
       deleteProperty(target, k) {
         if (typeof k === 'string') mark(path, k);
+        remember(target, k);
         return Reflect.deleteProperty(target, k);
       },
       defineProperty(target, k, desc) {
         if (typeof k === 'string') mark(path, k);
+        remember(target, k);
         return Reflect.defineProperty(target, k, 'value' in desc ? { ...desc, value: unwrapTracked(desc.value) } : desc);
       },
     });
     proxies.set(o, p); targets.set(p, o);
     return p;
   };
-  return wrap(s, []) as State;
+  const top = wrap(s, []) as State;
+  journals.set(top, journal);
+  return top;
 }
 
 /**

@@ -75,13 +75,13 @@ describe('shielded wallets', () => {
     expect(w.ok).toBe(true);
     await credited;
     expect(B.w.balance('THB')).toBe(1_000_00);
-    const red = await A.w.redeem(W.issuerB.did, 750_00, 'THB');
+    const red = await A.w.redeem(W.issuerB.did, 750_00, 'THB', W.issuerB.did);
     expect(red.ok).toBe(true);
     const s = nodes[1]!.state;
     const rec = s.redemptions[red.id]!;
     expect(rec.holder).toBeNull();
     expect(rec.claim).toBe(red.claim);
-    expect(new Bun.CryptoHasher('sha256').update(Buffer.from(red.secret, 'hex')).digest('hex')).toBe(red.claim);
+    expect(new Bun.CryptoHasher('sha256').update(Buffer.from(red.secret, 'hex')).update(W.issuerB.did).digest('hex')).toBe(red.claim);
     // the sum of the issuers' positions = open accounts + the shielded pool
     const supply = Object.values(s.balances).reduce((t, b) => t + (b.THB ?? 0), 0) + (s.pool.supply.THB ?? 0);
     expect(Object.values(s.issuers.THB!).reduce((t, p) => t + p.position, 0)).toBe(supply);

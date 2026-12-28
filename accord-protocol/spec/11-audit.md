@@ -43,11 +43,14 @@ thresholds; `GET /audit/tags?from=&to=` — the tags of the copies.
 ## Audit copy
 `{ v: 1, alg: "shamir-gf256+x25519-mlkem1024+aes256gcm", k, shares, nonce, ct }`:
 - the content (JCS) is encrypted with AES-256-GCM with a key `K` (32 bytes, distinct for each copy), AAD
-  `accord/audit/v1`;
+  `accord/audit/v2\n` ‖ context. **The context** is the JCS of the list of commitments of the transaction the copy belongs to: a
+  copy moved to another transaction does not open;
 - `K` is split by Shamir over GF(256) (polynomial 0x11b) into `n` shares, `x` = 1…n in the order of the jurisdiction's
   auditors, any `k` of which recover `K`;
-- share `i` goes to auditor `i`: `{ to, x, epk, kct, nonce, ct }`, the key is by hybrid agreement (spec 01, info
-  `audit-share`), the share is AES-256-GCM.
+- share `i` goes to auditor `i`: `{ to, x, h, epk, kct, nonce, ct }`, the key is by hybrid agreement (spec 01, info
+  `audit-share`), the share is AES-256-GCM with the same AAD. `h` = SHA-256(`accord/audit-share/v2\n` ‖ context ‖ `\n` ‖ x ‖ `\n` ‖
+  share), base64url: a wrong share is recognized at once, and whose it is. Whoever opens the copy MUST set such shares aside
+  and use the others.
 
 There is no master key. To open one copy means to collect `k` shares of that very copy; the shares of one copy do not
 open others.
@@ -56,7 +59,8 @@ open others.
 network) and the numbers from which its commitments are computed:
 - `pool` — outputs: to whom (`to` did, `owner`), how much, `rho`; the open `pub_in`, `pub_out`;
 - `lock` — the change and the escrow lines: to whom, `cap`, payout number, blinding;
-- `claim` — the payout and the remainder: to whom, how much, `rho`.
+- `claim` — the payout and the remainder: to whom, how much, `rho`;
+- `move`, `spend`, `moveout` — the lines or notes that appear at the destination and the remainder (`rem`), with their blindings.
 
 **Checking a copy.** The network does not see the content. Whoever opened a copy MUST recompute the commitments from its
 numbers and check them against `cms` in the network: if they do not match, the copy is false. **All** commitments of the
@@ -80,6 +84,7 @@ is signed and the commitments are in the network, so a false copy is provable.
 `audit.disclose { warrant }` → `audit.shares { shares: [{ tx, share }], record }`. The auditor MUST:
 - check the warrant (signature, term) and that it was issued by someone the auditor trusts;
 - give the shares only to the one named in the warrant (`to` = the envelope's sender), sealed for them (spec 04);
+- accept only the scopes `escrow`, `txs` and `person` here, and give shares only of the copies the warrant covers;
 - record the disclosure in its journal: `audit.disclosed { warrant, issuer, to, txs, at }`. How many times and on whose
   warrants copies were opened is visible to all subscribers of the auditor's journal.
 

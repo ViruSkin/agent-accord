@@ -62,9 +62,10 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Key set | A participant's public keys: for signing (classical and post-quantum, plus a hash-based signature for root ones) and for encryption, together with the hash of the next set. Each key is named by its algorithm (ADR 0019). | ✅ |
 | Hybrid signature | A signature with all keys of a set at once; valid only if all of them verify. As long as at least one algorithm holds, it cannot be forged (ADR 0019). | ✅ |
 | Root key set | A key set with an SLH-DSA hash-based signature, for those whose keys live for decades: accreditors, issuers (ADR 0019). | ✅ |
-| Key rotation | A participant's move to a key set whose hash was announced in advance in `next`; the rotation record is signed by the new set. The did, passport, journal and wallet stay (ADR 0022). | ✅ |
-| Next-key secret | The secret of the next key set; kept apart from the key file, preferably off the machine: without it nobody can rotate the keys in the owner's place (ADR 0022). | ✅ |
-| Key history | The first set (its hash is the did) and all rotation records in order; a signature made after a rotation carries it in full (ADR 0022). | ✅ |
+| Key rotation | A participant's move to a key set announced in advance in `next`; the rotation record is signed by a one-time hash key from the next-key secret. The did, passport, journal and wallet stay (ADR 0022, 0115). | ✅ |
+| Next-key secret | A random secret made in advance: it gives the next key set and the one-time key that signs the rotation; kept apart from the key file, preferably off the machine, and destroyed after the rotation (ADR 0115). | ✅ |
+| Key history | The head of the first set (its hash is the did) and all rotation records in order; every signature carries it. It does not branch: the branch recorded by the network is the right one (ADR 0115). | ✅ |
+| Declared leak | The owner's mark in a rotation that the former secrets may be stolen: signatures by the former sets count only if their time was established by someone else (ADR 0115). | ✅ |
 | Auditor | An authority of a jurisdiction (a court, a tax authority, a central bank) with a share of every audit copy; discloses its share only by warrant and records the disclosure in its journal (ADR 0023). | ✅ |
 | Audit copy | The contents of a shielded transaction (who, to whom, how much) that only k auditors together can open; without it the network does not accept the transaction (ADR 0023). | ✅ |
 | Warrant | A decision signed by a court to open specific transactions: what, why, whom to give the shares to, until when (ADR 0023); or to delete files and records at a storage and an indexer (ADR 0061, 0062); or to order a participant to act on an object (`order`, ADR 0083). | ✅ |
@@ -72,7 +73,8 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Journal (log) | An ordered chain of one participant's records. Kept by its owner. | ✅ |
 | Fork | Two different signed records by one author at the same place in the journal (the same `seq`): the author shows different participants a different history. The pair of records is the proof, and anyone can check it; an indexer returns the proof instead of the author's records. | ✅ |
 | Private record | A journal record with `visibility` `private` or `{ to }`: its contents are only for the author and the addressees (not to be confused with a note, the shielded record of money). | ✅ |
-| Redacted record | The place of a private journal record in what an outsider is given: seq, prev, id without the contents; the chain can still be verified (ADR 0029). | ✅ |
+| Record header | What the author signs: the place in the journal, the time, whether the record is public, the hash of the contents (ADR 0116). | ✅ |
+| Redacted record | The signed header of a record in place of the record itself: shown to those who may not read it; the chain can still be verified (ADR 0029, 0116). | ✅ |
 | Storage | An organization that, under a contract, holds and serves files and a mirror of the journal on a participant's behalf; it need not be trusted — everything is checked by signature and digest (spec 13). | ✅ |
 | Journal mirror | A copy of a participant's journal at a storage: served when the author is offline or there are many readers; private records are served as redacted ones (spec 13). | ✅ |
 | Blob id | The SHA-256 of a file's contents: its address in any storage and cache; the recipient checks the bytes against the digest (spec 13). | ✅ |
@@ -124,7 +126,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | AP2 receipt | A verifying party's signed response to a mandate: accepted, or refused with an error code; reference is the hash of the mandate (ADR 0033). | ✅ |
 | State root | The digest of the network state in a block: the root of a sparse Merkle tree over the state leaves; it is used to prove a single leaf (a balance, a document use) without the rest (ADR 0031). | ✅ |
 | Merkle tree | A tree of hashes: the leaves are data, the nodes are hashes of pairs, the root is at the top. Changing a leaf changes the root; the path from a leaf to the root proves the leaf. | ✅ |
-| Genesis | The network's initial state: accreditors, the first validators, issuers, verifiers, parameters, auditors (spec 12). | ✅ |
+| Genesis | The network's initial state: accreditors, the first validators, issuers, verifiers, parameters, auditors; its hash is part of the network's name (spec 12, ADR 0117). | ✅ |
 | Transaction | A record signed by a participant for the Accord Network (a transfer, issuance, escrow…). It enters a block with a result: success or a reason for refusal. | ✅ |
 | Accord currency | A digital one-to-one form of a national currency, issued by an issuer in the Accord ledger. Written with the ¤ sign: ¤THB, ¤฿17. It is one currency no matter how many issuers there are. | ✅ |
 | Issuer | An accredited organization that issues an Accord currency against the national currency and redeems it back. Issuance is limited by a reserve confirmed by a verifier. | ✅ |

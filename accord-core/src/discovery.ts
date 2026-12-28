@@ -28,7 +28,7 @@ export function signInfo(keys: KeyPair, i: { role: string; name: string; docs?: 
 export function verifyInfo(raw: unknown): ParticipantInfo {
   const i = raw as ParticipantInfo;
   if (!i || i.v !== 0 || !isDid(i.did) || typeof i.role !== 'string' || typeof i.name !== 'string' || typeof i.sig !== 'string') throw new Error('participant card: invalid format');
-  if (!verifyBytes(i.did, fromB64u(i.sig), infoBytes(i))) throw new Error('participant card: the signature does not match');
+  if (!verifyBytes(i.did, fromB64u(i.sig), infoBytes(i), { live: true })) throw new Error('participant card: the signature does not match');
   return i;
 }
 

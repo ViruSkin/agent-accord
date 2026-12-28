@@ -2,6 +2,7 @@
 import { assertAccordJson, canonicalBytes, hashId, HASH_ID_RE, type Json } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 import { verifyRecord, type RecordId, type SignedRecord } from './record.ts';
 import { createEnvelope, verifyEnvelope, DEFAULT_SKEW_MS, type Envelope, type VerifyEnvelopeOptions } from './envelope.ts';
 
@@ -45,8 +46,6 @@ export interface Disclosure { salt: string; name: string; value: Json }
 
 const CRED_FIELDS = ['v', 'id', 'kind', 'issuer', 'subject', 'audience', 'issued_at', 'expires_at', 'digests'] as const;
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
-const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
-const isTime = (s: unknown): s is string => typeof s === 'string' && TIME_RE.test(s) && !Number.isNaN(Date.parse(s));
 const rand16 = () => toB64u(crypto.getRandomValues(new Uint8Array(16)));
 
 export const disclosureDigest = (d: Disclosure): string => hashId({ salt: d.salt, name: d.name, value: d.value });
@@ -182,7 +181,9 @@ interface ArbiterEntry { id: RecordId; accreditor: Did; body: ArbiterAccreditati
 export class TrustView {
   private readonly roots: Set<Did>;
   private accreditations = new Map<RecordId, AccreditationEntry>();
-  private pendingRevokes = new Map<RecordId, { accreditor: Did; since: number }>();
+  /** Revocations that came before the accreditation itself: by accreditation and author (anyone can write a record about any accreditation). */
+  private pendingRevokes = new Map<string, number>();
+  private pending(id: RecordId, author: Did): number | null { return this.pendingRevokes.get(`${id} ${author}`) ?? null; }
   private revoked = new Map<string, Set<string>>(); // issuer → passport ids
   private arbiters = new Map<RecordId, ArbiterEntry>();
 
@@ -200,23 +201,19 @@ export class TrustView {
         if (!this.roots.has(r.author)) { skipped.push('accreditation from an untrusted accreditor'); continue; }
         const errs = accreditationBodyErrors(r.body);
         if (errs.length) { skipped.push(`accreditation: ${errs.join('; ')}`); continue; }
-        const pend = this.pendingRevokes.get(v.id);
-        const entry: AccreditationEntry = { id: v.id, accreditor: r.author, body: r.body as AccreditationBody, revokedSince: null };
-        if (pend && pend.accreditor === r.author) entry.revokedSince = pend.since;
-        this.accreditations.set(v.id, entry);
+        this.accreditations.set(v.id, { id: v.id, accreditor: r.author, body: r.body as AccreditationBody, revokedSince: this.pending(v.id, r.author) });
       } else if (r.type === RT.arbiterAccreditation) {
         if (!this.roots.has(r.author)) { skipped.push('arbiter accreditation from an untrusted accreditor'); continue; }
         const b = r.body as Partial<ArbiterAccreditationBody>;
         if (!isDid(b?.arbiter) || !isTime(b.valid_from) || !isTime(b.valid_until) || typeof b.url !== 'string') { skipped.push('arbiter accreditation: invalid body'); continue; }
-        const pend = this.pendingRevokes.get(v.id);
-        this.arbiters.set(v.id, { id: v.id, accreditor: r.author, body: b as ArbiterAccreditationBody, revokedSince: pend && pend.accreditor === r.author ? pend.since : null });
+        this.arbiters.set(v.id, { id: v.id, accreditor: r.author, body: b as ArbiterAccreditationBody, revokedSince: this.pending(v.id, r.author) });
       } else if (r.type === RT.accreditationRevoke) {
         const b = r.body as Partial<AccreditationRevokeBody>;
         if (typeof b?.accreditation !== 'string' || !isTime(b.since)) { skipped.push('accreditation revocation: invalid body'); continue; }
         const since = Date.parse(b.since);
         const a = this.accreditations.get(b.accreditation as RecordId) ?? this.arbiters.get(b.accreditation as RecordId);
         if (a) { if (a.accreditor === r.author) a.revokedSince = Math.min(a.revokedSince ?? Infinity, since); else skipped.push('revocation of an accreditation issued by someone else'); }
-        else this.pendingRevokes.set(b.accreditation as RecordId, { accreditor: r.author, since });
+        else if (this.roots.has(r.author)) this.pendingRevokes.set(`${b.accreditation} ${r.author}`, Math.min(this.pending(b.accreditation as RecordId, r.author) ?? Infinity, since));
       } else if (r.type === RT.credentialRevoke) {
         const b = r.body as Partial<CredentialRevokeBody>;
         if (typeof b?.credential !== 'string' || (b.copies !== undefined && (!Array.isArray(b.copies) || !b.copies.every(x => typeof x === 'string')))) { skipped.push('passport revocation: invalid body'); continue; }
@@ -277,8 +274,12 @@ export type CredentialResult =
   | { ok: false; errors: string[] };
 
 /**
+ * issued_at is put by the issuer, so it proves nothing once the issuer is no longer trusted: whoever has its key could issue
+ * passports dated before the accreditation ended. Therefore the accreditation MUST be valid both at the moment of issue and now;
+ * when the verifier's accreditation ends, the holder gets a passport from another one (spec 09 §Passport chain).
+ *
  * Chain verification: passport signature → verifier accredited at the moment of issue
- * by a trusted accreditor → accreditation not revoked at that moment → passport not revoked and not expired.
+ * by a trusted accreditor and is still accredited → passport not revoked and not expired.
  */
 export function verifyCredential(c: unknown, view: TrustView, opts: VerifyCredentialOptions = {}): CredentialResult {
   const errors = credentialStructureErrors(c, true);
@@ -295,6 +296,7 @@ export function verifyCredential(c: unknown, view: TrustView, opts: VerifyCreden
   if (cred.audience !== null && cred.audience !== opts.audience) errors.push('the passport is addressed to another recipient');
   const acc = view.accreditationFor(cred.issuer, cred.kind, new Date(cred.issued_at));
   if (!acc) errors.push('the verifier was not accredited by a trusted accreditor at the moment of issue');
+  else if (!view.accreditationFor(cred.issuer, cred.kind, new Date(now))) errors.push('the verifier is no longer accredited: its accreditation has expired or is revoked');
   if (view.isCredentialRevoked(cred.issuer, cred.id)) errors.push('the passport is revoked');
   return errors.length || !acc ? { ok: false, errors } : { ok: true, credential: cred, accreditation: acc };
 }

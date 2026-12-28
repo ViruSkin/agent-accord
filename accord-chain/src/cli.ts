@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createKeyFile, loadKeyFile, rememberKeySet, type Did, type KeySet } from 'accord-core';
-import { ChainNode, ChainClient, Party, Wallet, DEFAULT_PARAMS, shutdownZk, type Genesis, type Peer, type ShieldedAddress } from './index.ts';
+import { bindGenesis, ChainNode, ChainClient, Party, Wallet, DEFAULT_PARAMS, shutdownZk, type Genesis, type Peer, type ShieldedAddress } from './index.ts';
 
 const [cmd, ...args] = process.argv.slice(2);
 const opt = (name: string, def?: string) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : def; };
@@ -24,9 +24,9 @@ try {
     const reserve = createKeyFile(join(dir, 'reserve-verifier.json'));
     const nodes = Array.from({ length: n }, (_, i) => ({ keys: createKeyFile(join(dir, `node${i + 1}`, 'keys.json')), url: `http://127.0.0.1:${port + i}` }));
     const now = Date.now();
-    const g: Genesis = { v: 0, chain: opt('chain', 'accord-local')!, ledger: ledger.did, time: now, accreditors: [acc.did],
+    const g = bindGenesis({ v: 0, chain: opt('chain', 'accord-local')!, ledger: ledger.did, time: now, accreditors: [acc.did],
       accreditations: [...nodes.map(x => ({ subject: x.keys.did, roles: ['validator'], until: now + 10 * YEAR })),
-        { subject: issuer.did, roles: ['issuer'], until: now + 10 * YEAR }, { subject: reserve.did, roles: ['verifier'], until: now + 10 * YEAR }], params: DEFAULT_PARAMS };
+        { subject: issuer.did, roles: ['issuer'], until: now + 10 * YEAR }, { subject: reserve.did, roles: ['verifier', 'reserve'], until: now + 10 * YEAR }], params: DEFAULT_PARAMS });
     writeFileSync(join(dir, 'genesis.json'), JSON.stringify(g, null, 2) + '\n');
     writeFileSync(join(dir, 'peers.json'), JSON.stringify(nodes.map(x => ({ did: x.keys.did, url: x.url })), null, 2) + '\n');
     console.log(`network ${g.chain}: ${n} nodes, genesis and keys in ${dir}`);

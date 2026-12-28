@@ -5,7 +5,7 @@ setDefaultTimeout(120_000);
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { Gateway, startGateway, ownerRequest } from '../../accord-gateway/src/index.ts';
 import { commerceTools } from '../../accord-gateway/examples/commerce/purchase.ts';
 import { handOut } from '../../accord-node/examples/shop/shop-service.ts';
 import { proximityPair } from '../../accord-core/src/index.ts';
@@ -26,7 +26,7 @@ let key = '';
 /** The person confirms in their gateway (by the personal link). */
 async function approve(id: string, yes = true) {
   const form = new FormData(); form.set('id', id); form.set('decision', yes ? 'yes' : 'no');
-  await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
+  await ownerRequest(srv.url, gw.ownerToken, { method: 'POST', body: form, redirect: 'manual' });
   return yes ? waitFor(e => (e.kind === 'action.done' || e.kind === 'action.failed') && e.data.id === id) : null;
 }
 async function waitFor(pred: (e: { kind: string; data: any }) => boolean) {
@@ -73,7 +73,7 @@ describe('AI agent over MCP', () => {
 
   test('connects an indexer by link, searches, prepares a purchase; the person confirms; from then on everything arrives as events', async () => {
     expect((await call('accord_whoami')).indexers).toEqual([]);
-    const ix = await call('accord_add_indexer', { url: w.indexers[0]!.url });
+    const ix = (await approve((await call('accord_add_indexer', { url: w.indexers[0]!.url })).confirmation))!.data.result;   // where searches go is the person's decision too
     expect(ix.schemas[0].name).toBe('goods');
     const schemas = await call('accord_schemas', { name: 'goods' });
     expect(Object.keys(schemas.goods.record_types)).toContain('commerce.listing');
@@ -90,7 +90,7 @@ describe('AI agent over MCP', () => {
     // the person: not possible without the personal link; confirms by the link
     expect((await fetch(srv.mcpUrl.replace('/mcp', '/confirm'))).status).toBe(403);
     const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'yes');
-    await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
+    await ownerRequest(srv.url, gw.ownerToken, { method: 'POST', body: form, redirect: 'manual' });
 
     const done = await waitFor(e => e.kind === 'action.done' || e.kind === 'action.failed');
     if (done.kind !== 'action.done') throw new Error(`action not completed: ${JSON.stringify(done.data)}`);
@@ -168,7 +168,7 @@ describe('AI agent over MCP', () => {
     const fee = prep.summary.arbiter_fee_if_dispute.amount;
     expect(fee).toBeGreaterThan(0);
     const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'yes');
-    await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
+    await ownerRequest(srv.url, gw.ownerToken, { method: 'POST', body: form, redirect: 'manual' });
     const done = await waitFor(e => e.kind === 'action.done' && e.data.id === prep.confirmation);
     const id = done.data.result.agreementId;
     await w.shop.node.fact(id, 'handed_over');
@@ -191,7 +191,7 @@ describe('AI agent over MCP', () => {
     const before = w.bal(gw.agent.party);
     const prep = await call('commerce_prepare_purchase', { hit: hit.id, quantity: 1 });
     const form = new FormData(); form.set('id', prep.confirmation); form.set('decision', 'no');
-    await fetch(srv.confirmUrl, { method: 'POST', body: form, redirect: 'manual' });
+    await ownerRequest(srv.url, gw.ownerToken, { method: 'POST', body: form, redirect: 'manual' });
     const e = await waitFor(x => x.kind === 'confirmation.declined');
     expect(e.data.id).toBe(prep.confirmation);
     expect(w.bal(gw.agent.party)).toBe(before);

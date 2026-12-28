@@ -100,7 +100,7 @@ export function checkShift(raw: unknown, o: { car: Did; view: TrustView; now?: D
   if (!s || typeof s !== 'object' || !isDid(s.driver) || typeof s.sig !== 'string' || !Array.isArray(s.credentials)) return { ok: false, errors: ['shift: { car, driver, from, until, credentials, sig }'] };
   let sig: Uint8Array;
   try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: ['shift: sig'] }; }
-  if (!verifyBytes(s.driver, sig, shiftBytes(s))) return { ok: false, errors: ['the driver\'s signature under the shift does not verify'] };
+  if (!verifyBytes(s.driver, sig, shiftBytes(s), { at: s.from })) return { ok: false, errors: ['the driver\'s signature under the shift does not verify'] };
   if (s.car !== o.car) return { ok: false, errors: ['the shift is for another car'] };
   if (Date.parse(s.from) > now.getTime() || Date.parse(s.until) <= now.getTime()) return { ok: false, errors: ['the shift is not active now'] };
   const claims: Record<string, Json> = {};
@@ -141,6 +141,8 @@ export interface CarQuoteTerms {
   vehicle: BundleT; shift: Shift | null;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: boolean;
   deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the payment must be in the network: later the car is free again. */
+  pay_by?: string;
 }
 
 // ---------- arbiter ----------
@@ -163,6 +165,7 @@ export function checkRideArbiter(offer: Offer, carQuote: Quote, me: { arbiters: 
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const lists = [ct.arbiters, (t.arbiter_pool ?? []) as Did[]];

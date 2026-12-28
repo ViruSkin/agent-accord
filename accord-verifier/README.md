@@ -30,7 +30,8 @@ Specification: `accord-protocol/spec/09-verification.md`. Shared code — `accor
 
 ## Privacy
 
-- The passport is handed to its holder. It does **not** get into the public journal.
+- The passport is handed to its holder, sealed for their key (`sealed` in the reply). It is also kept sealed until it expires, so
+  neither the verifier nor a copy of its disk can read it. It does **not** get into the public journal.
 - Only the **revocation log** is public: the passport number and the reason.
 - After issue the verifier does not keep the claim values: its internal records hold
   only the claim names, the terms and the holder.

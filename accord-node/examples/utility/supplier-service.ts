@@ -2,11 +2,11 @@
 // and an arbiter drawn by lot, the subscriber's meter by its verification document, the price only by the regulated tariff. Each period
 // the subscriber's agent brings a reading signed by the meter; the supplier calculates the bill by the tariff itself and accepts the payment.
 // It charges nothing by itself. The end is an act with the debt by the final reading; the debt comes from the deposit.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, presentDocument, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type HeldDocument, type TrustView } from 'accord-core';
+import { AccordError, replyTo, presentDocument, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type HeldDocument, type TrustView, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, TARIFF_FIELDS, utilityPlan, periodPlan, samePlan, checkArbiter, checkTariff, checkMeter, readingOk, billOf, nextBase, renewBase,
   finalDebt, depositOf, started, periodEnd, type Resource, type Reading, type Tariff, type Money, type UtilityTiming, type SupplierQuoteTerms, type PeriodQuoteTerms, type UtilityPayment } from './profile.ts';
@@ -33,9 +33,11 @@ export class UtilitySupplier {
   private get dir() { return join(this.node.dir, 'utility'); }
   private file(id: string) { return join(this.dir, `${id.replace(':', '-')}.json`); }
   contract(id: string): Contract | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as Contract : null; }
-  private save(id: string, c: Contract) { writeFileSync(this.file(id), JSON.stringify(c, null, 2) + '\n'); }
+  private save(id: string, c: Contract) { writeJson(this.file(id), c); }
   private busyFile() { return join(this.dir, 'points.json'); }
-  private busy(): Record<string, string> { return existsSync(this.busyFile()) ? JSON.parse(readFileSync(this.busyFile(), 'utf8')) : {}; }
+  /** Points with an agreement: by which quote; until — accepted but not concluded yet, held till then. */
+  private busy(): Record<string, { quote: string; until?: number }> { return existsSync(this.busyFile()) ? Object.fromEntries(Object.entries(JSON.parse(readFileSync(this.busyFile(), 'utf8')) as Record<string, { quote: string; until?: number }>).filter(([, x]) => x.until === undefined || x.until > Date.now())) : {}; }
+  private take(point: string, x: { quote: string; until?: number }) { writeJson(this.busyFile(), { ...this.busy(), [point]: x }); }
   /** The regulator set a new tariff: it applies from the next bill. */
   setTariff(doc: HeldDocument) { this.tariffDoc = doc; }
   private tariff(): Tariff {
@@ -81,7 +83,7 @@ export class UtilitySupplier {
         const terms: SupplierQuoteTerms = { resource: this.opts.resource, zone: this.opts.zone, point: b.point, from: new Date().toISOString(), timing: this.opts.timing,
           tariff: this.tariffP(), meter: m.meter.meter, until: m.meter.until, base: r, deposit: { amount: depositOf(t), currency: t.currency },
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -94,21 +96,26 @@ export class UtilitySupplier {
           const pq = q.terms as unknown as PeriodQuoteTerms;
           if (Object.keys(offer.roles).sort().join(',') !== 'subscriber,supplier') throw new AccordError('forbidden', 'the roles in a period payment are subscriber and supplier');
           if (t.utility !== pq.utility || t.period !== pq.period) throw new AccordError('forbidden', 'the payment does not follow our quote');
+          const c = this.contract(pq.utility);
+          if (!c || c.closed || c.subscriber !== offer.roles.subscriber || c.paid.includes(pq.period)) throw new AccordError('conflict', 'this period does not need to be paid');
+          if (p.currency !== (this.node.deals().deal(pq.utility as HashId)?.agreement.offer.terms as unknown as { payment: UtilityPayment } | undefined)?.payment.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the agreement');
           if (!samePlan(p.plan, periodPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
           if (p.keys?.supplier !== pq.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(pq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
           return;
         }
         const qt = q.terms as unknown as SupplierQuoteTerms;
         if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,subscriber,supplier') throw new AccordError('forbidden', 'the roles in the agreement are subscriber, supplier and arbiter');
+        if (p.currency !== qt.deposit.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the tariff');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(p.plan, utilityPlan(qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.supplier !== qt.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (this.busy()[qt.point]) throw new AccordError('conflict', 'the point already has an agreement');
+        this.take(qt.point, { quote: q.id, until: acceptedUntil(offer) });
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
         if ((q.terms as Record<string, Json>).utility !== undefined) return;
-        writeFileSync(this.busyFile(), JSON.stringify({ ...this.busy(), [(q.terms as unknown as SupplierQuoteTerms).point]: q.id }, null, 2) + '\n');
+        this.take((q.terms as unknown as SupplierQuoteTerms).point, { quote: q.id });
       },
       replay: true,
       escrow: async (e: DealEvent) => {
@@ -117,9 +124,9 @@ export class UtilitySupplier {
         const offer = d.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as UtilityPayment;
         const q = offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
-        if (e.kind === 'closed' && typeof t.utility !== 'string') {
+        if ((e.kind === 'closed' || e.kind === 'unpaid') && typeof t.utility !== 'string') {
           const pt = (q.terms as unknown as SupplierQuoteTerms).point, all = this.busy();
-          if (all[pt] === q.id) { delete all[pt]; writeFileSync(this.busyFile(), JSON.stringify(all, null, 2) + '\n'); }
+          if (all[pt]?.quote === q.id) { delete all[pt]; writeJson(this.busyFile(), all); }
         }
         if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner)) return;
         if (typeof t.utility === 'string') {
@@ -139,7 +146,7 @@ export class UtilitySupplier {
           const r = await this.node.deposit(e.escrow as HashId, 'supplier', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
           if (!r.ok) { this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`); return; }
         }
-        if (!(this.node.party?.deal(e.escrow)?.facts ?? []).some(f => f.event === 'connected')) {
+        if (!this.node.hasFact(e.escrow, 'connected', 'supplier')) {
           const r = await this.node.fact(e.escrow as HashId, 'connected', { point: qt.point });
           this.opts.log?.(r.ok ? `point ${qt.point} connected` : `not connected: ${r.error}`);
         }

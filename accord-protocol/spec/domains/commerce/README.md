@@ -150,7 +150,10 @@ The rule from section 04: each party gets its own part. Status: implemented in t
 - **Amounts in facts** — the actual amount after assembly, the shares in the arbiter's ruling, the amicable settlement —
   are hashes. The openings go to those the amount concerns.
 - **An arbiter drawn by lot** is eligible if its fee is not greater than the absolute ceiling (`max`) of each party.
-  The deal amount does not need to be known; it is sealed in the arbiter's quote for the buyer.
+  The deal amount does not need to be known; it is sealed in the arbiter's quote for the buyer. The arbiter's quote in the
+  offer MUST be the very one that took part in the draw, and there is only one.
+- **The carrier** checks the zone, the service and the delivery time in the offer against its own quote before accepting.
+- **The buyer's agent** checks the shop's quote against its request and the signed listing: the goods, the quantity, the price.
 
 ## Pickup (v1)
 A shop MAY hand over an order at its own location instead of delivering it. This is a way of receiving goods within the
@@ -243,7 +246,7 @@ terms: { max_listings: 100000, update_min_interval: 60s }
 ## Reserve
 The reserve holds until the quote's deadline (`reserved_until`, signed by the shop in the quote): during this time the
 shop does not sell the reserved goods to others. Once the agreement is concluded the goods count as sold. If the order
-is cancelled, they are in stock again.
+is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock again.
 
 ## Cancellation (v1, ADR 0041)
 - The buyer MAY cancel the order with the fact `cancel` until the shop has handed it over for delivery (`handed_over`) or
@@ -267,7 +270,7 @@ is cancelled, they are in stock again.
 
   If the goods are not brought by the deadline, the amount goes back to the shop (a one-shot trigger of the network).
 - **At the counter** the buyer's phone issues the meeting challenge, the shop's terminal inspects the goods and confirms
-  acceptance. The shop's signature stays with the buyer, who submits it to the network. The shop cannot take the goods
+  acceptance. The buyer MUST NOT hand the goods over until the shop's line for the full amount is locked. The shop's signature stays with the buyer, who submits it to the network. The shop cannot take the goods
   and withhold the money, and the buyer does not get the money without giving the goods back.
 
 ## Customs (profile `customs/v0`)

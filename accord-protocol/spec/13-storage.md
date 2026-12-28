@@ -47,6 +47,7 @@ file.
   proves that the proof deadlines after the release were not missed by the storage.
 
 ## Journal mirror
+- A storage serves those it has agreed to serve; it MUST refuse a `url` in a private network, unless set up for that.
 - **Setting up:** the author sends `storage.mirror { url }` — the address where the storage will fetch the journal
   (node, gateway). The response `storage.mirroring` is a receipt with `author`. The storage subscribes to the journal
   (section 02, by event, without polling) and keeps the chain **as it received it**: private records as redacted records
@@ -81,14 +82,14 @@ the node is down).
   made are sent when the mirror is set up, copies of new ones at the moment of the record (on the journal event). The
   response is `storage.sealed.stored { stored }`.
 - **The storage** accepts copies only from the author of a journal it mirrors, one per place in the chain; if
-  there is already a redacted record in that place, `id` MUST match. Copies count toward the owner's quota. The storage
+  there is already a redacted record in that place, `id` MUST match. Copies and the bytes of the mirror itself count toward the owner's quota; when it runs out,
+  the mirror ends with `storage.log.closed { reason: "quota" }`. The storage
   does not know who the addressee is or what is inside.
 - **Serving.** `storage.log.records` and `storage.log.push` carry `sealed` — the copies for the places on the page. A
   copy may arrive later than the redacted record — then in a separate batch `storage.log.push { records: [], sealed }`.
 - **The reader** tries to open the copies with its key and MUST accept an opened one only if it is a record signed by
   the author and addressed to the reader, with the same `seq` and the same `id` as the redacted record in the verified
-  chain. This way a mirror cannot slip in a different record: the `id` of the redacted record is confirmed by the `prev`
-  of the author's next record.
+  chain. This way a mirror cannot slip in a different record: the redacted record is signed by the author.
 - The storage sees the number and size of private records and the number of addressees of each (by the number of
   capsules) — the same as it sees from the redacted records.
 
@@ -167,7 +168,7 @@ can stop holding and serving them — by a court warrant, and only that way.
   (`courts`, the storage's jurisdiction) and that `to` is this storage. Otherwise — `forbidden`.
 - **Execution.** The file is erased; `GET /blob/<digest>` answers 451 (RFC 7725) with the warrant id, and `storage.put`
   and an upload of the same digest are refused. A journal record in a mirror is replaced with a redacted record (section
-  02 §Private records), and its sealed copies are erased: the chain verifies, the content is gone. If it arrives from
+  02 §Private records) that names the warrant in `removed`, and its sealed copies are erased: the chain verifies, the content is gone. If it arrives from
   the author again, it becomes a redacted record again.
 - **Transparency.** The storage MUST record the execution in its journal:
   `storage.removed { warrant, blobs, records, author?, at }`. How many times and on whose warrants things were removed
@@ -175,6 +176,7 @@ can stop holding and serving them — by a court warrant, and only that way.
 - The warrant ends the storage of the file for all its owners.
 - A storage contract (§Storage contract) for a removed file: there will be no more proofs; the record of execution is
   the storage's argument before the arbiter.
+- The same warrant again gives the same `record`: it is executed once.
 
 ## Messages
 | Request → reply | Who | What |

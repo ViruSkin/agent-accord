@@ -1,10 +1,9 @@
 // The owner's side of device agents (spec 01 §Device agents, ADR 0110). A device is a participant itself: it searches, agrees and
 // pays without this gateway. Here the person takes a device as their own, gives it a power of attorney, an allowance and
 // rules, answers its questions and takes the permission back.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { AccordError, HttpChannel, createEnvelope, isDid, replyTo, request, seal, subscribeStream, describePolicy, policyErrors, MT_DEVICE_ANSWER, MT_DEVICE_GRANT, MT_DEVICE_HELLO, MT_DEVICE_PROBLEM, MT_DEVICE_PAIR, MT_DEVICE_STATUS, MT_DEVICE_WATCH,
+import { AccordError, HttpChannel, createEnvelope, isDid, replyTo, request, seal, subscribeStream, describePolicy, policyErrors, parseTime, readJson, writeJson, MT_DEVICE_ANSWER, MT_DEVICE_GRANT, MT_DEVICE_HELLO, MT_DEVICE_PROBLEM, MT_DEVICE_PAIR, MT_DEVICE_STATUS, MT_DEVICE_WATCH,
   type DeviceMoney, type DevicePolicy, type DeviceQuestion, type DeviceStatus, type Did, type Json, type MessageHandler, type NeedStatus, type StreamSubscription } from 'accord-core';
 import type { DeviceGrant } from '../../accord-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
@@ -27,9 +26,9 @@ export class Devices {
   private shown = new Set<string>();
   private stopped = false;
 
-  constructor(private readonly gw: Gateway) { this.all = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) as Saved[] : []; }
+  constructor(private readonly gw: Gateway) { this.all = readJson<Saved[]>(this.file, []); }
   private get file() { return join(this.gw.dir, 'devices.json'); }
-  private save() { writeFileSync(this.file, JSON.stringify(this.all, null, 2) + '\n', { mode: 0o600 }); }
+  private save() { writeJson(this.file, this.all); }
   private active(did: string): Saved { const d = this.all.find(x => x.did === did && !x.revoked_at); if (!d) throw new Error('no such device'); return d; }
   private async send(url: string, to: Did, type: string, body: Json): Promise<Json> { return (await request(new HttpChannel(url), this.gw.agent.keys, createEnvelope(this.gw.agent.keys, { to, type, body }), type)).body; }
 
@@ -57,7 +56,7 @@ export class Devices {
   static check(policy: DevicePolicy, allowance: DeviceMoney): void {
     const e = policyErrors(policy);
     if (!Number.isSafeInteger(allowance.amount) || allowance.amount < 1 || !allowance.currency) e.push('allowance: { amount, currency }');
-    if (!e.length && !(Date.parse(policy.until) > Date.now())) e.push('until: a date in the future');
+    if (!e.length && !((parseTime(policy.until) ?? 0) > Date.now())) e.push('until: a date in the future');
     if (e.length) throw new Error(e.join('; '));
   }
   /**
@@ -129,8 +128,9 @@ export class Devices {
     const key = `${d.did} ${q.id}`;
     if (this.shown.has(key)) return;
     this.shown.add(key);
+    // the device's own words go under its key: they must not replace what the gateway says about the question
     this.gw.requestConfirmation(`${d.name}: ${q.title}${q.amount ? `, up to ${q.amount.amount / 100} ${q.amount.currency}` : ''}`,
-      { device: d.name, why_asked: q.why, ...(q.says ? { device_says: q.says } : {}), ...(q.details as Record<string, Json>) },
+      { device: d.name, did: d.did, why_asked: q.why, ...(q.says ? { device_says: q.says } : {}), order: (q.details ?? null) as Json },
       async () => { await this.answer(d, q, true); return { device: d.name, answered: 'yes' } as unknown as Json; }, () => { void this.answer(d, q, false).catch(() => {}); });
   }
   private async answer(d: Saved, q: DeviceQuestion, ok: boolean): Promise<void> {
@@ -178,7 +178,7 @@ export function deviceTools(gw: Gateway): Tool[] {
       const link = x.link as unknown as DeviceLink, name = String(x.name), policy = x.policy as unknown as DevicePolicy, allowance = x.allowance as DeviceMoney;
       if (!isDid(link.did)) throw new Error('link: the did of the device');
       Devices.check(policy, allowance);
-      return askHuman(gw, `Let "${name}" order by itself`, { did: link.did, name, allowance: allowance as unknown as Json, rules: describePolicy(policy) } as unknown as Json, async () => { await D.grant(link, name, policy, allowance); return { granted: name } as unknown as Json; });
+      return askHuman(gw, `Let the device ${link.did} order by itself; you will see it as "${name}"`, { did: link.did, address: link.url, name, allowance: allowance as unknown as Json, rules: describePolicy(policy) } as unknown as Json, async () => { await D.grant(link, name, policy, allowance); return { granted: name } as unknown as Json; });
     },
   }, {
     name: 'accord_device_problem', title: 'Something is wrong with what a device ordered',

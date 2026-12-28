@@ -6,10 +6,10 @@
 //   — edit history comes from the source's journal, responses from the core's standard response schema.
 import {
   subscribeStream, verifyQueryMatch, fetchLog, HttpChannel, distanceM, RESPONSES_SCHEMA_NAME, RT_COMMENT, RT_REACTION, RT_CHECK,
-  MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, parseCaptureToken, verifyCapture, type Did, type Json, type RecordId, type SignedRecord, type CheckVerdict, type Filter,
+  MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, parseCaptureToken, verifyCapture, type Did, type Json, type RecordId, type SignedRecord, type CheckVerdict, type Filter, writeJson
 } from 'accord-core';
 import type { Agent, Hit, QueryTemplate } from '../../src/index.ts';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SCHEMA, FACT, STORY, TRANSLATION, PERSON_DISCLOSE, anchorOf, type Fact, type Story, type Geo, type Translation } from './profile.ts';
 import { purchase, play, fieldsOf, type ChainRef } from '../media/media.ts';
@@ -233,7 +233,7 @@ export async function witnessBond(a: Agent, o: { chain: ChainRef; indexer?: Did;
   if (!ix) throw new Error('no news indexer is connected');
   const b = await postBond(a, { did: ix.did, url: ix.url }, { witness: true }, { chain: o.chain, ...(o.maxDeposit !== undefined ? { maxDeposit: o.maxDeposit } : {}) });
   const x = { ...b, indexer: ix.did };
-  writeFileSync(bondFile(a), JSON.stringify([...bonds(a), x], null, 2));
+  writeJson(bondFile(a), [...bonds(a), x]);
   return x;
 }
 /** Complain to the news indexer about a record (for example, an eyewitness's false fact). The indexer opens the dispute. */
@@ -259,7 +259,7 @@ export interface NewsBudget { monthly: Money; per_item: Money }
 interface Spent { at: string; amount: number; currency: string; code: string; source: Did }
 const budgetFile = (a: Agent) => join(a.dir, 'news-budget.json');
 const readBudget = (a: Agent): { rule: NewsBudget | null; spent: Spent[] } => existsSync(budgetFile(a)) ? JSON.parse(readFileSync(budgetFile(a), 'utf8')) : { rule: null, spent: [] };
-export function setBudget(a: Agent, rule: NewsBudget | null) { writeFileSync(budgetFile(a), JSON.stringify({ ...readBudget(a), rule }, null, 2)); }
+export function setBudget(a: Agent, rule: NewsBudget | null) { writeJson(budgetFile(a), { ...readBudget(a), rule }); }
 export function budget(a: Agent): { rule: NewsBudget | null; spent_this_month: Money | null } {
   const b = readBudget(a), m = new Date().toISOString().slice(0, 7);
   return { rule: b.rule, spent_this_month: b.rule ? { amount: b.spent.filter(s => s.at.startsWith(m) && s.currency === b.rule!.monthly.currency).reduce((n, s) => n + s.amount, 0), currency: b.rule.monthly.currency } : null };
@@ -292,7 +292,7 @@ export async function readStory(a: Agent, h: Hit, o: { chain: ChainRef; consent?
   const r = await purchase(a, svc, { item: s.code }, { chain: o.chain, maxPrice: s.price.amount });
   const b = readBudget(a);
   b.spent.push({ at: new Date().toISOString(), amount: r.price.amount, currency: r.price.currency, code: s.code, source: h.author });
-  writeFileSync(budgetFile(a), JSON.stringify(b, null, 2));
+  writeJson(budgetFile(a), b);
   return { text: (await play(a, svc, s.code)).content, bought: r.price };
 }
 

@@ -5,9 +5,9 @@
 //   bun examples/taxi/driver.ts medical  --data data/driver --medical <did>=<url>
 //   bun examples/taxi/driver.ts shift    --data data/driver --car <car did> --hours 8 --out <car folder>/shift.json
 import { parseArgs } from 'node:util';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, applyForCredential, awaitCredential, selectDisclosures, type Did, type Json } from 'accord-core';
+import { HttpChannel, applyForCredential, awaitCredential, selectDisclosures, type Did, type Json, writeJson } from 'accord-core';
 import { Agent } from '../../src/agent.ts';
 import { signShift, type BundleT } from './profile.ts';
 
@@ -23,7 +23,7 @@ async function obtain(v: [Did, string], claims: Record<string, Json>, file: stri
   const app = await applyForCredential(new HttpChannel(v[1]), a.keys, v[0], { kind: 'person', claims });
   const done = app.credential ? app : await awaitCredential(v[1], a.keys, v[0], app.id);
   if (!done.credential || !done.disclosures) throw new Error(`not issued: ${done.reason ?? done.status}`);
-  writeFileSync(join(dir, file), JSON.stringify({ credential: done.credential, disclosures: done.disclosures }, null, 2) + '\n', { mode: 0o600 });
+  writeJson(join(dir, file), { credential: done.credential, disclosures: done.disclosures });
   return done.credential;
 }
 
@@ -46,7 +46,7 @@ try {
     const s = signShift(a.keys, { car: o.car as Did, from: new Date(Date.now() - 60_000), until: new Date(until), credentials: [
       { credential: lic.credential, disclosures: selectDisclosures(lic.disclosures, ['taxi_driver', 'anchor', 'human']) },
       { credential: med.credential, disclosures: selectDisclosures(med.disclosures, ['medical_ok']) }] });
-    writeFileSync(o.out, JSON.stringify(s, null, 2) + '\n');
+    writeJson(o.out, s);
     console.log(`shift for the car until ${s.until}`);
   } else { console.log('commands: init | license | medical | shift'); if (cmd) process.exit(2); }
 } catch (e) { console.error('error:', (e as Error).message); process.exit(1); }

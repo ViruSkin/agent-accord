@@ -2,11 +2,12 @@
 import { canonicalBytes, assertAccordJson, type Json } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 
 export const ENVELOPE_VERSION = 0;
 export const ENVELOPE_SIG_DOMAIN = 'accord/envelope/v0\n';
 export const DEFAULT_TTL_MS = 5 * 60_000;
-export const MAX_TTL_MS = 24 * 3600_000;
+export const MAX_TTL_MS = 3600_000;
 export const DEFAULT_SKEW_MS = 2 * 60_000;
 
 export interface UnsignedEnvelope {
@@ -25,7 +26,6 @@ export interface Envelope extends UnsignedEnvelope { sig: string }
 const FIELDS = ['v', 'id', 'from', 'to', 'type', 'reply_to', 'created_at', 'expires_at', 'body'] as const;
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const TYPE_RE = /^[a-z0-9][a-z0-9._-]*$/;
-const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
 export function envelopeSigningBytes(e: UnsignedEnvelope): Uint8Array {
   const u: Record<string, unknown> = {};
@@ -107,14 +107,18 @@ export function parseEnvelope(text: string, opts?: VerifyEnvelopeOptions): Envel
   return verifyEnvelope(raw, opts);
 }
 
-/** Replay protection: remembers (from, id) until the message expires. In memory; a participant MAY make its own. */
+/**
+ * Replay protection: remembers (from, id) until the message expires. The memory does not survive a restart, so a message created
+ * before the guard is not accepted: it may already have been handled by the previous process (spec 10 §Replay).
+ */
 export class ReplayGuard {
   private seen = new Map<string, number>();
-  constructor(private readonly skewMs = DEFAULT_SKEW_MS) {}
+  constructor(private readonly skewMs = DEFAULT_SKEW_MS, private readonly since = Date.now()) {}
 
   /** true — the message is new (and now remembered), false — already seen. */
   accept(e: Envelope, now: Date = new Date()): boolean {
     this.prune(now);
+    if (Date.parse(e.created_at) < this.since) return false;
     const key = `${e.from} ${e.id}`;
     if (this.seen.has(key)) return false;
     this.seen.set(key, Date.parse(e.expires_at) + this.skewMs);
@@ -150,7 +154,7 @@ function structuralErrors(r: unknown, signed: boolean): string[] {
   if (typeof o.type !== 'string' || !TYPE_RE.test(o.type)) e.push('type: a string of [a-z0-9._-]');
   if (o.reply_to !== null && (typeof o.reply_to !== 'string' || !ID_RE.test(o.reply_to))) e.push('reply_to: a message id or null');
   for (const k of ['created_at', 'expires_at'] as const)
-    if (typeof o[k] !== 'string' || !TIME_RE.test(o[k] as string) || Number.isNaN(Date.parse(o[k] as string))) e.push(`${k}: RFC 3339 in UTC`);
+    if (!isTime(o[k])) e.push(`${k}: RFC 3339 in UTC`);
   try { assertAccordJson(o.body, 'body'); } catch (err) { e.push((err as Error).message); }
   if (signed && typeof o.sig !== 'string') e.push('sig: a string');
   return e;

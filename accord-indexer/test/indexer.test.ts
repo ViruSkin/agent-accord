@@ -1,5 +1,5 @@
 import { describe, expect, test, afterAll } from 'bun:test';
-import { rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { rmSync, readFileSync } from 'node:fs';
 import {
   generateKeyPair, Log, MemoryLogStorage, createMessageServer, HttpChannel, request, createEnvelope, handleLogGet, issueCredential,
   selectDisclosures, verifyReceipt, schemaErrors, recordId, RT, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
@@ -235,7 +235,7 @@ describe('removal by court decision (spec 03, ADR 0062)', () => {
     expect(cix.copies(n.k.did).some(c => c.id === id)).toBe(false);
     // the same record is not accepted again (repeated registration from the start of the journal)
     const p = cix.participant(n.k.did)!;
-    writeFileSync(cdir + 'participants/' + n.k.did.slice(n.k.did.lastIndexOf(':') + 1) + '.json', JSON.stringify({ ...p, head: null }));
+    p.head = null;
     const again = await request(cch, n.k, createEnvelope(n.k, { to: cix.did, type: MT_INDEXER_REGISTER,
       body: { url: url(n.srv), credential: n.credential, disclosures: selectDisclosures(n.disclosures, ['organization', 'legal_name']) } as never }), MT_INDEXER_RECEIPT);
     expect((again.body as unknown as Receipt).rejected.find(x => x.id === id)?.errors.join()).toMatch(/court/);

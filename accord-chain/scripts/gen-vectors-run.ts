@@ -3,9 +3,9 @@
 // copies, documents, an issuer's successor, key rotation, a validator's equivocation. Writes accord-protocol/test-vectors/v0/chain-run.json. Run: bun run gen-vectors:run
 // The proofs are random: a rerun gives a different file with the same checks. A released file is not regenerated.
 import { rmSync, readFileSync } from 'node:fs';
-import { keyPairFromSeed, fromHex, toHex, hashId, signFact, rotateKeys, derivedNextSecret, signQuote, dealKeyBinding, type KeyPair, type Json, type HashId } from 'accord-core';
+import { keyPairFromSeed, fromHex, toHex, hashId, signFact, rotateKeys, signQuote, dealKeyBinding, type KeyPair, type Json, type HashId } from 'accord-core';
 import { newTicketSecret } from '../src/review-hidden.ts';
-import { ChainNode, ChainClient, Wallet, DEFAULT_PARAMS, genesisState, verifyBlock, blockId, txId, stateLeaves, leafHash, keyPath, stateProof, signVote,
+import { ChainNode, ChainClient, Wallet, bindGenesis, DEFAULT_PARAMS, genesisState, verifyBlock, blockId, txId, stateLeaves, leafHash, keyPath, stateProof, signVote,
   commitAmount, shutdownZk, txProofOk, needsProof, type Genesis, type Peer, type PlanPublic, type LineOpening, type Block, type State } from '../src/index.ts';
 import { issueCredential, auditTagKey } from 'accord-core';
 
@@ -13,18 +13,20 @@ const out = new URL('../../accord-protocol/test-vectors/v0/chain-run.json', impo
 const dir = new URL('../.test-data/vectors-run/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
 const seed = (n: number) => fromHex(n.toString(16).padStart(2, '0').repeat(32));
-const K = (n: number) => keyPairFromSeed(seed(n));
+// the stranger rotates its keys during the run: the next secret is committed to in advance
+const NEXT = fromHex('5a'.repeat(32));
+const K = (n: number) => keyPairFromSeed(seed(n), n === 0xea ? { next: NEXT } : {});
 const row = (name: string, n: number, k: KeyPair) => ({ name, seed_hex: toHex(seed(n)), did: k.did });
 const YEAR = 365 * 86_400_000, T0 = Date.now();
 const names = ['accreditor', 'ledger', 'validator_1', 'validator_2', 'validator_3', 'validator_4', 'issuer', 'verifier', 'alice', 'bob', 'stranger',
   'auditor_1', 'auditor_2', 'auditor_3', 'buyer_key', 'seller_key', 'arbiter_key', 'issuer_2', 'seller'];
 const ks = names.map((_, i) => K(0xe0 + i));
 const [accreditor, ledger, v1, v2, v3, v4, issuer, verifier, alice, bob, stranger, au1, au2, au3, kb, kSel, ka, issuer2, seller] = ks as KeyPair[];
-const g: Genesis = { v: 0, chain: 'accord-vectors-run', ledger: ledger!.did, time: T0, accreditors: [accreditor!.did],
+const g = bindGenesis({ v: 0, chain: 'accord-vectors-run', ledger: ledger!.did, time: T0, accreditors: [accreditor!.did],
   accreditations: [...[v1, v2, v3, v4].map(k => ({ subject: k!.did, roles: ['validator'], until: T0 + YEAR })),
-    { subject: issuer!.did, roles: ['issuer'], until: T0 + YEAR }, { subject: verifier!.did, roles: ['verifier'], until: T0 + YEAR }],
+    { subject: issuer!.did, roles: ['issuer'], until: T0 + YEAR }, { subject: verifier!.did, roles: ['verifier', 'reserve'], until: T0 + YEAR }],
   audit: { jurisdictions: [{ code: 'XX', members: [au1, au2, au3].map((k, i) => ({ did: k!.did, name: 'auditor ' + (i + 1), keyset: k!.keyset })), k: 2, currencies: ['THB'] }] },
-  params: DEFAULT_PARAMS };
+  params: DEFAULT_PARAMS });
 
 const nodes: ChainNode[] = [], peers: Peer[] = [];
 for (let i = 0; i < 4; i++) { const n = new ChainNode({ dir: dir + 'n' + i, genesis: g, keys: [v1, v2, v3, v4][i]!, port: 0, peers: [...peers], timeouts: { propose: 1500, vote: 800, step: 200 } }); nodes.push(n); peers.push({ did: n.did, url: n.url }); }
@@ -52,7 +54,7 @@ await step('shielded transfer to Bob without the sender\'s name', A.w.send(B.w.a
 await B.w.waitBalance('THB', 300_00);
 await step('Bob withdraws to an open account', B.w.withdraw(bob!.did, 100_00, 'THB'));
 await step('Bob deposits back into the shielded wallet', B.w.deposit(40_00, 'THB'));
-const red = await step('Bob makes a shielded redemption at the issuer', B.w.redeem(issuer!.did, 20_00, 'THB'));
+const red = await step('Bob makes a shielded redemption at the issuer', B.w.redeem(issuer!.did, 20_00, 'THB', bob!.did));
 await step('the issuer confirmed the payment for the redemption', I.c.send('redeem.paid', { id: (red as unknown as { id: string }).id }));
 
 // shielded escrow with a dispute: amounts and people are hidden, the arbiter's ruling has hidden amounts
@@ -113,7 +115,7 @@ const vote = (b: string) => signVote(v4!, { chain: g.chain, kind: 'precommit', h
 await step('equivocation of validator 4: the role is removed, the stake seized', St.send('validator.equivocation', { votes: [vote('a'), vote('b')] } as unknown as Json));
 
 // key rotation: the network learns of it from a signature by the new set and writes it to the state (the key_rotation leaf)
-rotateKeys(stranger!, derivedNextSecret(seed(0xe0 + names.indexOf('stranger'))), { now: new Date() });
+rotateKeys(stranger!, NEXT, { now: new Date() });
 await step('an outsider rotated their keys and announced it to the network', St.send('keys.rotate', {}));
 
 // wait until node 0 has executed everything, and stop the network
@@ -139,7 +141,7 @@ const sample = kinds.map(kd => leaves.find(l => String((l.k as unknown[])[0]) ==
 const pick = (kd: string) => leaves.find(l => String((l.k as unknown[])[0]) === kd)!.k as unknown[];
 await Bun.write(out, JSON.stringify({
   description: 'Accord: the Accord network, a live network of 4 nodes — shielded wallets, an anonymous sender, shielded escrow with a dispute, a hidden review ticket, audit copies, documents, an issuer\'s successor, key rotation, equivocation. See spec/12-network.md',
-  keys: names.map((n, i) => row(n, 0xe0 + i, ks[i]!)),
+  keys: names.map((n, i) => ({ ...row(n, 0xe0 + i, ks[i]!), ...(n === 'stranger' ? { next_seed_hex: toHex(NEXT) } : {}) })),
   genesis: g,
   story,
   checks: ['execute all blocks in order from genesis; before a block, check the proofs of shielded and anonymous operations (UltraHonk, circuits transfer / lock / claim / ratelimit); the results and state_root of each block match',

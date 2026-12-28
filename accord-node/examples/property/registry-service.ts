@@ -3,11 +3,11 @@
 // a state fee and a charge; acceptance only if the seller is the owner by the registry and there are no encumbrances; registration when
 // the seller has confirmed that the price is locked, and the state fee and charge are in escrow: the old document is revoked in the network, the new one
 // is with the buyer, the fact registered has its digest. Encumbrances: a pledge — on the lender's application, an arrest — on a warrant.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, draftDocument, signDocument, selectDisclosures, replyTo, documentDigest,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, verifyWarrant, type Offer, type Quote, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument } from 'accord-core';
-import { documentRevokeBody, type DealEvent } from '../../../accord-chain/src/index.ts';
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, verifyWarrant, type Offer, type Quote, type Did, type Json, type HashId, type TrustFeed, type MessageHandler, type HeldDocument, writeJson, offerId } from 'accord-core';
+import { documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, TITLE_TYPE, REGISTRY_CLAIM, LINE, FLINE, FORECLOSE, PAYOFF_LOCKED, salePlan, foreclosureSalePlan, samePlan, saleRoles, type ForeclosureQuoteTerms,
@@ -48,19 +48,11 @@ export class Registry {
   private get dir() { return join(this.node.dir, 'property'); }
   private get recFile() { return join(this.dir, 'records.json'); }
   private records(): Record<string, Rec> { return existsSync(this.recFile) ? JSON.parse(readFileSync(this.recFile, 'utf8')) : {}; }
-  private saveRec(r: Rec) { writeFileSync(this.recFile, JSON.stringify({ ...this.records(), [r.property]: r }, null, 2)); }
+  private saveRec(r: Rec) { writeJson(this.recFile, { ...this.records(), [r.property]: r }); }
   record(property: string): Rec | null { return this.records()[property] ?? null; }
   private caseFile(id: string) { return join(this.dir, 'cases', `${id.replace(':', '-')}.json`); }
   private case(id: string): Case | null { return existsSync(this.caseFile(id)) ? JSON.parse(readFileSync(this.caseFile(id), 'utf8')) as Case : null; }
-  /** Case of a deal: at acceptance it is recorded by the offer, later — by the deal. */
-  private caseFor(id: string): Case | null {
-    const c = this.case(id);
-    if (c) return c;
-    const d = this.node.deals().deal(id as HashId), oc = d ? this.case(d.agreement.offer.id) : null;
-    if (oc) this.saveCase(id, oc);
-    return oc;
-  }
-  private saveCase(id: string, c: Case) { writeFileSync(this.caseFile(id), JSON.stringify(c, null, 2) + '\n'); }
+  private saveCase(id: string, c: Case) { writeJson(this.caseFile(id), c); }
   private passport(): BundleT {
     const c = this.node.credentialState();
     if (!c?.credential || !c.disclosures) throw new AccordError('internal', 'the registry has no passport');
@@ -132,6 +124,7 @@ export class Registry {
         if (st.price.amount !== qt.price.amount || st.price.currency !== qt.price.currency) throw new AccordError('forbidden', 'the price is not the one the state fee was calculated from');
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+        if (p.currency !== qt.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(p.plan, salePlan(st, qt, !!creditor))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.registry !== qt.deal_key || JSON.stringify(p.pay_to?.registry) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the registry key and address must be from the quote');
         // buyer — only the fields for the record, sealed for us
@@ -139,13 +132,13 @@ export class Registry {
         const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
         if (!v.ok) throw new AccordError('forbidden', `buyer passport: ${v.errors.join('; ')}`);
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AccordError('forbidden', `the record needs the field ${f}`);
-        this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}), ...(creditor ? { creditor } : {}), ...(st.installments ? { seller_pledge: true } : {}) });
+        this.saveCase(offerId(offer), { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])), fee: false, duty: false, requested: false, ...(lender ? { lender, payoff: false } : {}), ...(creditor ? { creditor } : {}), ...(st.installments ? { seller_pledge: true } : {}) });
       },
       replay: true,
       escrow: async (e: DealEvent) => {
         // foreclosure sale: the proved amount of the buyer's deposit (the network checked the lower bound)
         if (e.kind === 'deposit' && e.change.role === 'buyer') {
-          const c = this.caseFor(e.escrow);
+          const c = this.case(e.escrow);
           if (!c?.foreclosure) return;
           // the amount is over all of the buyer's deposits in the deal (not an increment): a repeated event after connecting does not double it
           const deposited = (this.node.party?.deal(e.escrow)?.deposits ?? []).filter(x => x.role === 'buyer').reduce((s, x) => s + x.min, 0);
@@ -154,15 +147,14 @@ export class Registry {
           return;
         }
         if (e.kind === 'fact') {
-          const fc = e.change.fact as { event?: string; role?: string } | null;
-          const c = fc?.event === PAYOFF_LOCKED ? this.caseFor(e.escrow) : null;
-          if (!c?.lender || c.payoff || fc?.role !== 'lender') return;
+          const c = factBy(e, PAYOFF_LOCKED, 'lender') ? this.case(e.escrow) : null;
+          if (!c?.lender || c.payoff) return;
           this.saveCase(e.escrow, { ...c, payoff: true });
           await this.maybe(e.escrow as HashId);
           return;
         }
         if (e.kind !== 'line' || e.line?.opening?.recipient.owner !== this.node.payTo().owner) return;
-        const c = this.caseFor(e.escrow), d = this.node.deals().deal(e.escrow as HashId);
+        const c = this.case(e.escrow), d = this.node.deals().deal(e.escrow as HashId);
         if (!c || !d) return;
         const qt = d.agreement.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as RegistryQuoteTerms;
         const L = c.foreclosure ? FLINE : LINE;
@@ -193,17 +185,18 @@ export class Registry {
     if (!r.encumbrances.some(e => e.kind === 'foreclosure' && e.by === offer.roles.seller)) throw new AccordError('forbidden', 'the seller has no right to sell by warrant');
     const other = r.encumbrances.filter(e => e.by !== offer.roles.seller);
     if (other.length) throw new AccordError('forbidden', `encumbrance: ${other.map(e => e.kind).join(', ')}`);
-    if (ft.price.amount !== qt.price.amount) throw new AccordError('forbidden', 'the price is not the one the state fee was calculated from');
+    if (ft.price.amount !== qt.price.amount || ft.price.currency !== qt.price.currency) throw new AccordError('forbidden', 'the price is not the one the state fee was calculated from');
     const own = this.ownerOf(r.property), t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
     if (!own || own.did !== r.owner || ft.owner !== r.owner || JSON.stringify(own.pay_to) !== JSON.stringify(ft.owner_pay_to)) throw new AccordError('forbidden', 'the remainder does not go to the owner\'s address');
     if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+    if (p.currency !== qt.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the quotes');
     if (!samePlan(p.plan, foreclosureSalePlan(ft, qt))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
     if (p.keys?.registry !== qt.deal_key || p.keys?.owner !== r.owner || JSON.stringify(p.pay_to?.registry) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
     const cred = await unseal(t.buyer_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
     const v = verifyCredentialBundle(cred, offer.roles.buyer!, this.opts.trust.view);
     if (!v.ok) throw new AccordError('forbidden', `buyer passport: ${v.errors.join('; ')}`);
     for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AccordError('forbidden', `the record needs the field ${f}`);
-    this.saveCase(offer.id, { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])),
+    this.saveCase(offerId(offer), { property: r.property, seller: offer.roles.seller!, buyer: offer.roles.buyer!, buyer_claims: Object.fromEntries(qt.requires.fields.map(f => [f, v.claims[f]!])),
       fee: false, duty: false, requested: false, foreclosure: { deposited: 0, need: ft.price.amount - (ft.credit?.amount ?? 0) + qt.duty.amount } });
   }
 
@@ -258,7 +251,7 @@ export class Registry {
       // the seller's application: the price is locked (only the seller sees its amount), asks to record the transfer
       'property.register': async env => {
         const id = String((env.body as { agreement?: unknown } | null)?.agreement ?? '') as HashId;
-        const c = this.caseFor(id);
+        const c = this.case(id);
         if (!c || c.seller !== env.from) throw new AccordError('forbidden', 'the application must come from the seller in this deal');
         this.saveCase(id, { ...c, requested: true });
         void this.maybe(id);

@@ -57,8 +57,9 @@ describe('envelope', () => {
   });
 
   test('a repeat of the same message is rejected', () => {
-    const g = new ReplayGuard();
+    const g = new ReplayGuard(undefined, now.getTime() - 60_000);
     const e = msg();
+    expect(new ReplayGuard(undefined, now.getTime() + 60_000).accept(e, now)).toBe(false);   // created before the start: what we saw then is forgotten
     expect(g.accept(e, now)).toBe(true);
     expect(g.accept(e, now)).toBe(false);
     expect(g.accept(msg(), now)).toBe(true);

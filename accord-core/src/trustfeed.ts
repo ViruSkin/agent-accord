@@ -44,7 +44,7 @@ export class TrustFeed {
   /** Why the passport is not valid now (null — valid): revocation of the passport or of the verifier's accreditation, expiry. */
   credentialProblem(c: Pick<Credential, 'id' | 'issuer' | 'kind' | 'issued_at' | 'expires_at'>, now = new Date()): string | null {
     if (this.view.isCredentialRevoked(c.issuer, c.id)) return 'the passport is revoked';
-    if (!this.view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at))) return 'the verifier accreditation is revoked';
+    if (!this.view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at)) || !this.view.accreditationFor(c.issuer, c.kind, now)) return 'the verifier accreditation is revoked';
     if (Date.parse(c.expires_at) <= now.getTime()) return 'the passport has expired';
     return null;
   }

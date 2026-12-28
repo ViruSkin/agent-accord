@@ -3,7 +3,7 @@
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
-import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { ChainNode, ChainClient, Party, bindGenesis, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Accreditor } from '../../accord-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../accord-accreditor/src/server.ts';
 import { statePolicy } from '../../accord-accreditor/examples/state/policy.ts';
@@ -52,10 +52,10 @@ export async function startExchangeWorld(o: { dir: string }): Promise<ExchangeWo
   const [validator, chainAccreditor, chainId, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const issuerKeys = Object.fromEntries(CURRENCIES.map(c => [c, generateKeyPair()])) as Record<Cur, ReturnType<typeof generateKeyPair>>;
   const YEAR = 365 * 86_400_000, t0 = Date.now();
-  const genesis: Genesis = { v: 0, chain: 'accord-exchange', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
+  const genesis = bindGenesis({ v: 0, chain: 'accord-exchange', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, ...CURRENCIES.map(c => ({ subject: issuerKeys[c].did, roles: ['issuer'], until: t0 + YEAR })),
-      { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
-    params: DEFAULT_PARAMS };
+      { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }],
+    params: DEFAULT_PARAMS });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];

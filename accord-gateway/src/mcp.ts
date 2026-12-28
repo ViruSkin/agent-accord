@@ -13,10 +13,11 @@ export function mcpHandler(gw: Gateway, tools: (client: string | null) => Tool[]
   const factory = (ctx: { authInfo?: { clientId: string } }) => {
     // resources.subscribe — subscribers of the resource accord://events are notified at the moment of the event
     const server = new McpServer({ name: 'accord-gateway', version: '0.0.0' }, { instructions: GUIDE, capabilities: { resources: { subscribe: true, listChanged: true }, tools: { listChanged: true } } });
-    for (const t of tools(ctx.authInfo?.clientId ?? null)) {
+    const client = ctx.authInfo?.clientId ?? null;
+    for (const t of tools(client)) {
       server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.input }, async (args: Record<string, unknown>) => {
         try {
-          const out = await t.run(args);
+          const out = await gw.asClient(client, () => t.run(args));
           return { content: [{ type: 'text' as const, text: JSON.stringify(out, null, 2) }] };
         } catch (e) {
           return { isError: true, content: [{ type: 'text' as const, text: (e as Error).message }] };
@@ -28,7 +29,7 @@ export function mcpHandler(gw: Gateway, tools: (client: string | null) => Tool[]
     server.registerResource('schemas', 'accord://schemas', { title: 'Schemas of the connected indexers', mimeType: 'application/json' },
       async uri => ({ contents: [{ uri: uri.href, text: JSON.stringify(Object.fromEntries(gw.agent.indexers().flatMap(i => i.schemas.map(s => [s.name, s.body]))), null, 2) }] }));
     server.registerResource('events', EVENTS_URI, { title: 'Gateway events: confirmations, deals, payment, delivery', mimeType: 'application/json' },
-      async uri => ({ contents: [{ uri: uri.href, text: JSON.stringify(gw.recentEvents(), null, 2) }] }));
+      async uri => ({ contents: [{ uri: uri.href, text: JSON.stringify(gw.recentEvents(50, client ?? undefined), null, 2) }] }));
     return server;
   };
   // json — the tool's answer in a single body; keepAliveMs: 0 — no periodic pings in the streams

@@ -6,6 +6,7 @@
 import { canonicalBytes, HASH_ID_RE, type HashId, type Json } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 import { verifyCredentialBundle, type Credential, type Disclosure, type TrustView } from './credential.ts';
 import { DEFAULT_SKEW_MS } from './envelope.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -26,7 +27,6 @@ export interface CaptureClaim {
 export interface Capture extends CaptureClaim { sig: string; credential: Credential; disclosures: Disclosure[] }
 
 const FIELDS = ['v', 'device', 'hash', 'taken_at', 'zone'] as const;
-const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const claimOf = (c: CaptureClaim): CaptureClaim => Object.fromEntries(FIELDS.map(k => [k, c[k]])) as unknown as CaptureClaim;
 const sigBytes = (c: CaptureClaim) => concat(utf8(CAPTURE_SIG_DOMAIN), canonicalBytes(claimOf(c) as unknown as Json));
 
@@ -54,9 +54,11 @@ export type CaptureResult =
 /**
  * Verification: form, the device's signature, the device passport was valid at the moment of capture (the verifier is
  * accredited by a trusted accreditor, the passport is not revoked — revocation means the device key is no longer
- * trusted), the time is not in the future.
+ * trusted), the time is not in the future. The device itself says when the shot was taken, so its passport MUST also be valid when
+ * the proof was received: a device with an expired passport cannot date a shot back. received — when the checker got the proof (its
+ * own record; by default — now).
  */
-export function verifyCapture(raw: unknown, view: TrustView, o: { now?: Date } = {}): CaptureResult {
+export function verifyCapture(raw: unknown, view: TrustView, o: { now?: Date; received?: Date } = {}): CaptureResult {
   const c = raw as Capture;
   if (!c || typeof c !== 'object' || Array.isArray(c)) return { ok: false, errors: ['capture proof: an object'] };
   const errors: string[] = [];
@@ -64,18 +66,20 @@ export function verifyCapture(raw: unknown, view: TrustView, o: { now?: Date } =
   if (c.v !== 0) errors.push('v: expected 0');
   if (!isDid(c.device)) errors.push('device: did');
   if (typeof c.hash !== 'string' || !HASH_ID_RE.test(c.hash)) errors.push('hash: sha256:<hex>');
-  if (typeof c.taken_at !== 'string' || !TIME_RE.test(c.taken_at) || Number.isNaN(Date.parse(c.taken_at))) errors.push('taken_at: RFC 3339 UTC');
+  if (!isTime(c.taken_at)) errors.push('taken_at: RFC 3339 UTC');
   if (c.zone !== null && !(c.zone && Number.isSafeInteger(c.zone.lat_e6) && Number.isSafeInteger(c.zone.lon_e6) && Object.keys(c.zone).length === 2)) errors.push('zone: { lat_e6, lon_e6 } or null');
   if (typeof c.sig !== 'string') errors.push('sig: a string');
   if (errors.length) return { ok: false, errors };
   let sig: Uint8Array;
   try { sig = fromB64u(c.sig); } catch { return { ok: false, errors: ['sig: not base64url'] }; }
-  if (!verifyBytes(c.device, sig, sigBytes(c))) return { ok: false, errors: ['the device signature does not match'] };
+  if (!verifyBytes(c.device, sig, sigBytes(c), { at: c.taken_at })) return { ok: false, errors: ['the device signature does not match'] };
   const now = (o.now ?? new Date()).getTime();
   if (Date.parse(c.taken_at) > now + DEFAULT_SKEW_MS) return { ok: false, errors: ['taken_at: from the future'] };
   if (c.credential?.kind !== 'device') return { ok: false, errors: ['the passport is not a device passport'] };
   const p = verifyCredentialBundle({ credential: c.credential, disclosures: c.disclosures }, c.device, view, { now: new Date(c.taken_at) });
   if (!p.ok) return { ok: false, errors: p.errors.map(e => `device passport: ${e}`) };
+  const r = verifyCredentialBundle({ credential: c.credential, disclosures: c.disclosures }, c.device, view, { now: o.received ?? new Date(now) });
+  if (!r.ok) return { ok: false, errors: r.errors.map(e => `device passport when the proof was received: ${e}`) };
   return { ok: true, capture: c, device: c.device, claims: p.claims, accreditation: p.accreditation };
 }
 

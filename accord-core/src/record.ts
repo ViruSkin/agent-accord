@@ -2,6 +2,7 @@
 import { canonicalBytes, hashId, HASH_ID_RE, type HashId, type Json, assertAccordJson } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 
 export const RECORD_VERSION = 0;
 /** Signature prefix: separates a record's signature from signatures of other objects. */
@@ -23,22 +24,31 @@ export interface UnsignedRecord {
 }
 
 export interface SignedRecord extends UnsignedRecord {
-  sig: string; // base64url without padding, 64 bytes
+  /** Random 16 bytes of a record that is not public: without them its content could be guessed from the header. null — public. */
+  salt: string | null;
+  sig: string;
 }
 
-const FIELDS = ['v', 'author', 'seq', 'prev', 'type', 'schema', 'body', 'visibility', 'created_at'] as const;
+/**
+ * What the author signs: the place in the journal and the hash of the content (ADR 0116). So the header alone proves that the author
+ * wrote a record at this place and that it is not public — it is served instead of a private record (log.ts, RedactedRecord).
+ */
+export interface RecordHeader { v: 0; author: Did; seq: number; prev: RecordId | null; created_at: string; open: boolean; content: HashId }
+
+const FIELDS = ['v', 'author', 'seq', 'prev', 'type', 'schema', 'body', 'visibility', 'created_at', 'salt'] as const;
 const TYPE_RE = /^[a-z0-9][a-z0-9._-]*$/;
-const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+const SALT_RE = /^[A-Za-z0-9_-]{22}$/;
 
+export const recordHeader = (r: UnsignedRecord & { salt: string | null }): RecordHeader => ({ v: r.v, author: r.author, seq: r.seq, prev: r.prev, created_at: r.created_at,
+  open: r.visibility === 'public', content: hashId({ type: r.type, schema: r.schema, body: r.body, visibility: r.visibility, salt: r.salt } as unknown as Json) });
 /** The bytes that are signed. */
-export function recordSigningBytes(r: UnsignedRecord): Uint8Array {
-  const unsigned: Record<string, unknown> = {};
-  for (const k of FIELDS) unsigned[k] = r[k];
-  return concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes(unsigned));
-}
+export const headerSigningBytes = (h: RecordHeader): Uint8Array =>
+  concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes({ v: h.v, author: h.author, seq: h.seq, prev: h.prev, created_at: h.created_at, open: h.open, content: h.content }));
+export const recordSigningBytes = (r: UnsignedRecord & { salt: string | null }): Uint8Array => headerSigningBytes(recordHeader(r));
 
-/** Record identifier — the hash of the whole signed record. */
-export const recordId = (r: SignedRecord): RecordId => hashId(r);
+/** Record identifier — the hash of the signed header: the same for the record and for its header alone. */
+export const headerId = (h: RecordHeader & { sig: string }): RecordId => hashId({ v: h.v, author: h.author, seq: h.seq, prev: h.prev, created_at: h.created_at, open: h.open, content: h.content, sig: h.sig } as unknown as Json);
+export const recordId = (r: SignedRecord): RecordId => headerId({ ...recordHeader(r), sig: r.sig });
 
 export interface NewRecord {
   seq: number;
@@ -48,19 +58,23 @@ export interface NewRecord {
   schema?: string | null;
   visibility?: Visibility;
   created_at?: string;
+  /** For deterministic examples. */
+  salt?: string;
 }
 
 export function signRecord(keys: KeyPair, input: NewRecord): SignedRecord {
-  const unsigned: UnsignedRecord = {
-    v: RECORD_VERSION,
+  const visibility = input.visibility ?? 'public';
+  const unsigned = {
+    v: RECORD_VERSION as 0,
     author: keys.did,
     seq: input.seq,
     prev: input.prev,
     type: input.type,
     schema: input.schema ?? null,
     body: input.body,
-    visibility: input.visibility ?? 'public',
+    visibility,
     created_at: input.created_at ?? new Date().toISOString(),
+    salt: visibility === 'public' ? null : input.salt ?? toB64u(crypto.getRandomValues(new Uint8Array(16))),
   };
   const errors = structuralErrors(unsigned, false);
   if (errors.length) throw new TypeError(`invalid record: ${errors.join('; ')}`);
@@ -70,13 +84,14 @@ export function signRecord(keys: KeyPair, input: NewRecord): SignedRecord {
 
 export type VerifyResult = { ok: true; id: RecordId } | { ok: false; errors: string[] };
 
-export function verifyRecord(r: unknown): VerifyResult {
+/** anchored — the record's place in the journal is confirmed by a later record of the author's newer key set (spec 01 §Key rotation). */
+export function verifyRecord(r: unknown, o: { anchored?: boolean } = {}): VerifyResult {
   const errors = structuralErrors(r, true);
   if (errors.length) return { ok: false, errors };
   const rec = r as SignedRecord;
   let sig: Uint8Array;
   try { sig = fromB64u(rec.sig); } catch { return { ok: false, errors: ['sig: not base64url'] }; }
-  if (!verifyBytes(rec.author, sig, recordSigningBytes(rec), { at: rec.created_at })) return { ok: false, errors: ['sig: the signature does not match'] };
+  if (!verifyBytes(rec.author, sig, recordSigningBytes(rec), { at: rec.created_at, ...(o.anchored ? { anchored: true } : {}) })) return { ok: false, errors: ['sig: the signature does not match'] };
   return { ok: true, id: recordId(rec) };
 }
 
@@ -97,7 +112,7 @@ function structuralErrors(r: unknown, signed: boolean): string[] {
   if (typeof o.type !== 'string' || !TYPE_RE.test(o.type)) e.push('type: a string of [a-z0-9._-]');
   if (o.schema !== null && (typeof o.schema !== 'string' || o.schema.length === 0)) e.push('schema: a string or null');
   try { assertAccordJson(o.body, 'body'); } catch (err) { e.push((err as Error).message); }
-  if (typeof o.created_at !== 'string' || !TIME_RE.test(o.created_at) || Number.isNaN(Date.parse(o.created_at)))
+  if (!isTime(o.created_at))
     e.push('created_at: RFC 3339 in UTC, for example 2026-11-23T10:00:00Z');
   const vis = o.visibility;
   const visOk = vis === 'public' || vis === 'private' ||
@@ -105,6 +120,7 @@ function structuralErrors(r: unknown, signed: boolean): string[] {
       Array.isArray((vis as { to?: unknown }).to) && (vis as { to: unknown[] }).to.length > 0 &&
       (vis as { to: unknown[] }).to.every(isDid));
   if (!visOk) e.push('visibility: "public" | "private" | { to: [did, ...] }');
+  if (visOk && (vis === 'public' ? o.salt !== null : typeof o.salt !== 'string' || !SALT_RE.test(o.salt))) e.push('salt: 16 bytes in base64url, null for a public record');
   // key rotation is visible to everyone, otherwise a reader would not learn of it and would accept a signature by the
   // previous set (spec 02 §Private records)
   if (o.type === 'accord.keys.rotated' && vis !== 'public') e.push('accord.keys.rotated: public only');

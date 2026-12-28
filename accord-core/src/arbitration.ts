@@ -58,7 +58,8 @@ export async function arbiterRequestTotal(body: unknown, keys: KeyPair): Promise
 /**
  * Choosing an arbiter from the common list "by lot", in a way any party can verify:
  * the list is sorted, the index is the first 6 bytes of SHA-256(seed) modulo the length. The seed is deal data
- * (for example, quote ids), so no party can pick a convenient arbiter for the deal.
+ * (for example, quote ids). The lot spreads cases among arbiters; it does not protect from a party that asks for quotes again and
+ * again until it likes the result. What protects is the list itself: each party puts there only arbiters it trusts (spec 06).
  */
 export function pickArbiter(pool: Did[], seed: string): Did | null {
   const uniq = [...new Set(pool)].sort();
@@ -140,8 +141,8 @@ export function arbiterQuoteFee(q: { terms: unknown }, total?: number): number {
  * fee.
  */
 export interface PercentTariff { bp: number; min: number; max: number; currency: string }
-export const percentFee = (t: PercentTariff, total: number): number => Math.min(t.max, Math.max(t.min, Math.round(total * t.bp / 10_000)));
+export const percentFee = (t: PercentTariff, total: number): number => Math.min(t.max, Math.max(t.min, Number((BigInt(total) * BigInt(t.bp) + 5_000n) / 10_000n)));
 /** Cap on the arbiter fee a party accepts: at most bp of the deal amount and at most max. */
 export interface ArbiterFeeCap { bp: number; max: number }
 
-export const withinCap = (fee: number, total: number, cap: ArbiterFeeCap): boolean => fee <= cap.max && fee * 10_000 <= total * cap.bp;
+export const withinCap = (fee: number, total: number, cap: ArbiterFeeCap): boolean => fee <= cap.max && BigInt(fee) * 10_000n <= BigInt(total) * BigInt(cap.bp);

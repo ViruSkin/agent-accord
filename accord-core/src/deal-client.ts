@@ -1,27 +1,30 @@
 // Deal client (spec 04): quotes, the agreement offer and collecting acceptances, payment and its facts in the network.
 // Shared by a person's agent and an organization's node — whoever has keys, a folder and a connection to the network
 // (the narrow DealParty interface).
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { request, AccordError } from './http.ts';
-import { createEnvelope, type Channel } from './envelope.ts';
+import { createEnvelope, DEFAULT_SKEW_MS, type Channel } from './envelope.ts';
 import { verifyQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
 import { createOffer, verifyAcceptance, verifyAgreement, partiesOf, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Acceptance, type Agreement } from './agreement.ts';
 import { arbiterQuoteRequest, type DealTotal } from './arbitration.ts';
 import { keySetOf, type KeyPair, type Did } from './identity.ts';
 import { discover } from './discovery.ts';
 import { verifyPower, type PowerCheck } from './power.ts';
-import type { Json, HashId } from './canonical.ts';
+import { HASH_ID_RE, type Json, type HashId } from './canonical.ts';
+import { writeJson } from './store.ts';
 
 /** The network connection the client needs: locking, deposit, fact, events (Party from accord-chain). */
 export interface DealParty {
   lock(escrow: string, o: { plan: never; keys: Record<string, Did>; currency: string; lines: { cap: number; to: never }[]; cond?: { min: number; salt: string } }): Promise<unknown>;
   deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: never }[]): Promise<unknown>;
+  /** Payment terms: the party recognizes only a deal opened on them and lines in this currency. */
+  expectTerms?(escrow: string, payment: { plan: Json; keys: Record<string, Did>; currency?: string }): void;
   fact(escrow: string, role: string, event: string, data?: Record<string, Json>, amounts?: Record<string, { value: number; to: Did[] }>): Promise<unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(fn: (e: any) => void): () => unknown;
 }
-type R<P extends DealParty, K extends keyof DealParty> = Awaited<ReturnType<P[K]>>;
+type R<P extends DealParty, K extends 'lock' | 'deposit' | 'fact'> = Awaited<ReturnType<P[K]>>;
 type Addr<P extends DealParty> = Parameters<P['lock']>[1]['lines'][number]['to'];
 
 /** Payment in the agreement terms: a private escrow of the Accord Network (amounts are in the lines, not in the plan). */
@@ -91,6 +94,7 @@ export class DealClient<P extends DealParty = DealParty> {
         const res = await request(this.channel(url), this.keys, createEnvelope(this.keys, { to: party, type: MT_AGREEMENT_PROPOSE, body: { offer } as unknown as Json }), MT_AGREEMENT_ACCEPT);
         const a = (res.body as { acceptance?: Acceptance } | null)?.acceptance;
         const e = verifyAcceptance(a, offer);
+        if (Date.now() > Date.parse(offer.expires_at) + DEFAULT_SKEW_MS) e.push('the acceptance came after the offer deadline');
         if (e.length || a!.party !== party) { refusals.push({ party, reason: e.join('; ') || 'acceptance is not from this party' }); return; }
         const want = input.expectPrincipals?.[party];
         if (want !== undefined && a!.principal?.principal !== want) { refusals.push({ party, reason: 'the party accepted on behalf of someone other than promised' }); return; }
@@ -110,6 +114,8 @@ export class DealClient<P extends DealParty = DealParty> {
     const v = verifyAgreement(agreement);
     if (!v.ok || !v.complete) return { ok: false, offer, refusals: [{ party: this.keys.did, reason: 'the agreement is incomplete' }] };
     this.save(v.id, agreement);
+    const pay = (offer.terms as { payment?: Partial<ChainPaymentTerms> } | null)?.payment;
+    if (pay?.plan !== undefined && pay.keys) this.party?.expectTerms?.(v.id, { plan: pay.plan, keys: pay.keys, ...(typeof pay.currency === 'string' ? { currency: pay.currency } : {}) });
     await Promise.all(others.map(party => request(this.channel(input.urls[party]!), this.keys,
       createEnvelope(this.keys, { to: party, type: MT_AGREEMENT_COMPLETE, body: { agreement } as unknown as Json }), MT_AGREEMENT_STORED)));
     return { ok: true, id: v.id, agreement };
@@ -155,9 +161,10 @@ export class DealClient<P extends DealParty = DealParty> {
   }
 
   private save(id: HashId, a: Agreement) {
-    writeFileSync(join(this.aDir, `${fname(id)}.json`), JSON.stringify({ id, agreement: a, saved_at: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600 });
+    writeJson(join(this.aDir, `${fname(id)}.json`), { id, agreement: a, saved_at: new Date().toISOString() });
   }
   agreement(id: HashId): Agreement | null {
+    if (typeof id !== 'string' || !HASH_ID_RE.test(id)) return null;
     const p = join(this.aDir, `${fname(id)}.json`);
     return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as { agreement: Agreement }).agreement : null;
   }

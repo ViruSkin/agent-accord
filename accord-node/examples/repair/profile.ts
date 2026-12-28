@@ -71,6 +71,7 @@ export function checkArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number 
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });

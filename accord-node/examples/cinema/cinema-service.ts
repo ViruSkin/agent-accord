@@ -2,12 +2,12 @@
 // The organizer sets the rules for each screening: transferable tickets (for a group) or bound to a person, a limit per person by the passport
 // anchor, when the money goes to the cinema, returns to the box office. A ticket is a holder document for a one-time key;
 // a transferable one is registered in the network. At the entrance a turnstile calls the phone over the near channel: a holder proof for this challenge (ADR 0027).
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, offerId, seal, unseal, draftDocument, signDocument, verifyCredentialBundle, selectDisclosures, replyTo, holdingTag, documentDigest, requestEntry, type ProximityLink,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustView, type HeldDocument, type MessageHandler, type PresentationBody, type Document } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustView, type HeldDocument, type MessageHandler, type PresentationBody, type Document, writeJson } from 'accord-core';
+import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, TICKET_TYPE, ticketsPlan, samePlan, type TicketRules, type TicketsQuoteTerms, type TicketsPayment, type PricePart, type Money } from './profile.ts';
 
@@ -33,7 +33,9 @@ interface Issued { [deal: string]: { buyer: Did; session: string; docs: HeldDocu
 export class Cinema {
   readonly sessions = new Map<string, Session>();
   private holds = new Map<string, { session: string; seats: string[]; anchor: string; until: number }>();
+  private saveHolds() { const now = Date.now(); for (const [k, h] of this.holds) if (h.until <= now) this.holds.delete(k); this.save('holds.json', Object.fromEntries(this.holds)); }
   constructor(readonly node: Node, readonly data: CinemaFile, readonly opts: CinemaOptions, start = Date.now()) {
+    this.holds = new Map(Object.entries(this.read<Record<string, { session: string; seats: string[]; anchor: string; until: number }>>('holds.json', {})));
     const m = opts.minute_ms ?? 60_000;
     for (const s of data.sessions) {
       const film = data.films.find(f => f.code === s.film)!, hall = data.halls.find(h => h.id === s.hall)!;
@@ -63,7 +65,7 @@ export class Cinema {
   private read<T>(n: string, d: T): T { return existsSync(this.f(n)) ? JSON.parse(readFileSync(this.f(n), 'utf8')) as T : d; }
   private sold(): Sold { return this.read<Sold>('sold.json', {}); }
   private issued(): Issued { return this.read<Issued>('tickets-issued.json', {}); }
-  private save(n: string, v: unknown) { writeFileSync(this.f(n), JSON.stringify(v)); }
+  private save(n: string, v: unknown) { writeJson(this.f(n), v); }
   /** Taken seats of a screening: sold and reserved by quotes. */
   taken(session: string): Set<string> {
     const now = Date.now(), out = new Set(Object.keys(this.sold()[session] ?? {}));
@@ -108,11 +110,11 @@ export class Cinema {
         if (holders.length !== seats.length || new Set(holders).size !== holders.length) throw new AccordError('bad_request', 'a separate holder key is required for each ticket');
         if (this.perAnchor(s.id, anchor) + seats.length > s.rules.per_person) throw new AccordError('limit', `no more than ${s.rules.per_person} tickets per person for this screening`);
         const price: PricePart = { per_seat: s.price, total: { amount: s.price.amount * seats.length, currency: s.price.currency } };
-        this.holds.set(req.id, { session: s.id, seats, anchor, until: Date.now() + 10 * 60_000 });
+        this.holds.set(req.id, { session: s.id, seats, anchor, until: Date.now() + 10 * 60_000 }); this.saveHolds();
         const terms: TicketsQuoteTerms = {
           session: { id: s.id, title: s.title, venue: this.data.card.name, hall: s.hall.name, starts_at: new Date(s.starts_at).toISOString(), duration_min: s.duration_min },
           seats, holders, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json, rules: s.rules,
-          plan: { issue_ms: 10 * 60_000, start_ms: Math.max(0, s.starts_at - Date.now()) }, hold: req.id, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          plan: { issue_ms: 10 * 60_000, start_ms: Math.max(0, s.starts_at - Date.now()) }, hold: req.id, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -122,9 +124,13 @@ export class Cinema {
         const qt = q.terms as unknown as TicketsQuoteTerms;
         const p = (offer.terms as Record<string, Json>).payment as unknown as TicketsPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted network');
+        const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
+        if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(p.plan, ticketsPlan({ ...qt.plan, settle: qt.rules.settle }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.organizer !== qt.deal_key) throw new AccordError('forbidden', 'the organizer key must be from our quote');
-        if (!this.holds.has(qt.hold)) throw new AccordError('expired', 'the seat reserve has expired');
+        const h = this.holds.get(qt.hold);
+        if (!h || h.until <= Date.now()) throw new AccordError('expired', 'the seat reserve has expired');
+        h.until = acceptedUntil(offer); this.saveHolds();
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!, qt = q.terms as unknown as TicketsQuoteTerms;
@@ -132,8 +138,9 @@ export class Cinema {
         const sold = this.sold();
         for (const seat of qt.seats) (sold[qt.session.id] ??= {})[seat] = { deal: offerIdOf(a), anchor: h?.anchor ?? '' };
         this.save('sold.json', sold);
-        this.holds.delete(qt.hold);
+        this.holds.delete(qt.hold); this.saveHolds();
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d) return;
@@ -145,15 +152,24 @@ export class Cinema {
           if (e.line.opening.cap !== price.total.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — not issuing tickets`); return; }
           await this.issueTickets(e.escrow as HashId, offer.roles.buyer!, qt);
         }
-        if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'return') await this.handleReturn(e.escrow as HashId, qt);
+        // not paid, or refunded before the tickets were issued: the seats are on sale again
+        if (e.kind === 'unpaid' || (e.kind === 'closed' && !this.issued()[e.escrow])) this.free(e.escrow, qt);
+        if (factBy(e, 'return', 'buyer')) await this.handleReturn(e.escrow as HashId, qt);
       },
     };
+  }
+
+  /** The seats of this purchase go back on sale. */
+  private free(id: string, qt: TicketsQuoteTerms) {
+    const sold = this.sold(), of = sold[qt.session.id] ?? {};
+    for (const seat of qt.seats) if (of[seat]?.deal === id) delete of[seat];
+    this.save('sold.json', sold);
   }
 
   /** Issue tickets: a document for each seat, the holder key comes from the request; transferable ones are registered in the network. */
   private async issueTickets(id: HashId, buyer: Did, qt: TicketsQuoteTerms) {
     const all = this.issued();
-    if (all[id]) return;
+    if (all[id]) { if (!this.node.hasFact(id, 'issued', 'organizer')) await this.node.fact(id, 'issued', { tickets: all[id].docs.length }); return; }
     const s = this.sessions.get(qt.session.id)!;
     const c = this.node.credentialState()!;
     const signer: PresentationBody = { credential: c.credential!, disclosures: selectDisclosures(c.disclosures!, ['legal_name', 'organization']) };
@@ -186,7 +202,7 @@ export class Cinema {
     }
     for (const h of it.docs) await this.node.useDocument(h.document);      // the tickets are void: nobody can enter with them any more
     it.voided = true; this.save('tickets-issued.json', all);
-    const sold = this.sold(); for (const seat of qt.seats) delete sold[s.id]?.[seat]; this.save('sold.json', sold);
+    this.free(id, qt);
     const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
     const fee = Math.round(price.total.amount * s.rules.return_fee_pct / 100);
     const offer = this.node.deals().deal(id)!.agreement.offer;

@@ -136,7 +136,7 @@ export function watchRepairs(agent: Agent, tell: (n: RepairNotice) => void, disp
     if (agent.deals.agreement(id)?.offer.profile !== PROFILE) return;
     if (e.kind === 'released' && e.line?.payout === PAYOUT.value && !factOf(agent, id, 'ruling', 'arbiter')) tell({ id, kind: 'lost', reason: 'the item was not returned in time: its value goes to you' });
     const f = e.kind === 'fact' ? e.change.fact as unknown as Fact : null;
-    if (f?.role !== 'workshop') return;
+    if (!f || !e.first || f.role !== 'workshop') return;
     if (f.event === 'estimate') tell({ id, kind: 'estimate', reason: 'the workshop named a price after inspection' });
     if (f.event === 'ready') {
       const cm = String((f.data as { price?: unknown }).price), got = agent.party!.amount(cm)?.value;

@@ -46,6 +46,9 @@ bun run hub -- --replay recordings/demo.jsonl --speed 4   # replay a recording
 bun run hub -- --watch-dir ../accord-e2e/local-data/tap
 cd ../accord-e2e && ACCORD_TAP_DIR=local-data/tap bun run local
 ```
+The hub listens on 127.0.0.1 only and prints a link to the screen with a random token (`ACCORD_HUB_TOKEN` sets one's own): without it
+the hub shows nothing, since any page open on the same machine can reach the port.
+
 The screen is `web/` (TanStack Start + Tailwind + shadcn): see `web/README.md`.
 
 ## License

@@ -1,5 +1,5 @@
 // Indexer framework: schemas, participant registration, passport checks, copies of public records. spec: 03
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   mirrorsOf, subscribeMirroredLog, type StorageRef,
@@ -13,7 +13,9 @@ import {
   verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEWS_WATCH, MT_INDEXER_REVIEWS_PUSH, MT_INDEXER_REVIEW_LIST,
   asForkProof, findFork, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED, type ForkProof,
   verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED, RT_REVIEW_HIDDEN, reconnectPause,
+  atTime, isRedacted, readJson, writeFileAtomic, writeJson, request, createEnvelope, verifyChain, LOG_PAGE_MAX, MT_LOG_RECORDS,
 } from 'accord-core';
+import { isLoopback, outerUrl } from './address.ts';
 import { verifyHiddenReview } from '../../accord-chain/src/review-hidden.ts';
 
 /** The query subscription stream was closed by the indexer: the last event of the stream (spec 03 §Query subscription). */
@@ -37,6 +39,11 @@ export interface IndexerConfig {
   chains?: TrustedChain[];
   /** Courts whose removal warrants the indexer executes (spec 03 §Removal by court decision, ADR 0062). */
   courts?: Did[];
+  /**
+   * Whether participants' nodes and mirrors may have addresses inside a private network. Not set — only while the indexer itself listens on
+   * this machine (a local demonstration): otherwise anyone could make the indexer connect to what is closed from outside.
+   */
+  allow_local?: boolean;
 }
 
 export const DEFAULT_CONFIG: IndexerConfig = { accreditors: {}, require_credential: 'organization', required_claims: ['organization'] };
@@ -80,7 +87,13 @@ export interface IndexerPolicy {
 /** How the indexer accesses the network: HTTP by default; can be replaced in tests. */
 export type ChannelFactory = (url: string) => Channel;
 
-const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
+/** A did comes from messages: only a well-formed one becomes a file name. */
+const fileOf = (did: Did) => { if (!isDid(did)) throw new AccordError('bad_request', 'a did is required'); return did.slice(did.lastIndexOf(':') + 1); };
+/** How many bytes of reviews go into one envelope: with a margin below its limit. */
+const REVIEWS_PORTION = 512 * 1024;
+/** The longest pause between attempts to reach a participant that is offline. */
+const FOLLOW_PAUSE_MAX_MS = 60_000;
+const lines = (xs: unknown[]) => xs.map(x => JSON.stringify(x) + '\n').join('');
 
 export class Indexer {
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly config: IndexerConfig, private readonly channel: ChannelFactory) {}
@@ -96,7 +109,7 @@ export class Indexer {
     for (const s of schemas) { const e = schemaErrors(s); if (e.length) throw new Error(`schema ${(s as SchemaBody).name}: ${e.join('; ')}`); }
     const p = Indexer.paths(dir);
     createKeyFile(p.keys);
-    writeFileSync(p.config, JSON.stringify({ ...DEFAULT_CONFIG, ...config }, null, 2) + '\n');
+    writeJson(p.config, { ...DEFAULT_CONFIG, ...config });
     const ix = await Indexer.open(dir);
     for (const s of schemas) await ix.publishSchema(s);
     return ix;
@@ -105,12 +118,17 @@ export class Indexer {
   static async open(dir: string, channel: ChannelFactory = url => new HttpChannel(url)): Promise<Indexer> {
     const p = Indexer.paths(dir);
     const keys = loadKeyFile(p.keys);
-    const config = existsSync(p.config) ? { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(p.config, 'utf8')) } : DEFAULT_CONFIG;
+    const config = { ...DEFAULT_CONFIG, ...readJson<Partial<IndexerConfig>>(p.config, {}) };
     for (const d of [p.participants, p.copies, p.reviews, p.forks]) mkdirSync(d, { recursive: true });
     return new Indexer(dir, keys, await Log.open(keys, new FileLogStorage(p.log)), config, channel);
   }
 
   get did(): Did { return this.keys.did; }
+
+  private onThisMachine = true;
+  /** The service has started on this interface: whether inner addresses are allowed depends on it (allow_local is not set). */
+  listensOn(hostname: string): void { this.onThisMachine = isLoopback(hostname); }
+  private address(url: unknown): Promise<string> { return outerUrl(url, this.config.allow_local ?? this.onThisMachine); }
 
   private policy: IndexerPolicy = {};
   private searchGate?: (from: Did) => SearchGrant;
@@ -153,30 +171,47 @@ export class Indexer {
   private pPath(did: Did) { return join(Indexer.paths(this.dir).participants, `${fileOf(did)}.json`); }
   private cPath(did: Did) { return join(Indexer.paths(this.dir).copies, `${fileOf(did)}.jsonl`); }
 
-  participant(did: Did): Participant | null {
-    return existsSync(this.pPath(did)) ? JSON.parse(readFileSync(this.pPath(did), 'utf8')) as Participant : null;
-  }
-  participants(): Participant[] {
+  // Participants and copies are kept in memory: a search looks through all of them. Files are read once, every change goes to both;
+  // only this process writes them.
+  private known: Map<Did, Participant> | null = null;
+  private kept = new Map<Did, { all: StoredCopy[]; current: StoredCopy[] | null }>();
+  private people(): Map<Did, Participant> {
+    if (this.known) return this.known;
     const d = Indexer.paths(this.dir).participants;
-    return readdirSync(d).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(d, f), 'utf8')) as Participant);
+    return this.known = new Map(readdirSync(d).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(d, f), 'utf8')) as Participant).map(p => [p.did, p]));
   }
-  private saveParticipant(p: Participant) { writeFileSync(this.pPath(p.did), JSON.stringify(p, null, 2) + '\n'); }
+  participant(did: Did): Participant | null { return this.people().get(did) ?? null; }
+  participants(): Participant[] { return [...this.people().values()]; }
+  private saveParticipant(p: Participant) { writeJson(this.pPath(p.did), p); this.people().set(p.did, p); }
 
+  private store(did: Did) {
+    let x = this.kept.get(did);
+    if (!x) {
+      const f = this.cPath(did);
+      x = { all: existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as StoredCopy) : [], current: null };
+      if (x.all.length || this.participant(did)) this.kept.set(did, x);
+    }
+    return x;
+  }
   /** All accepted copies of a participant's records. */
-  copies(did: Did): StoredCopy[] {
-    if (!existsSync(this.cPath(did))) return [];
-    return readFileSync(this.cPath(did), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as StoredCopy);
+  copies(did: Did): StoredCopy[] { return [...this.store(did).all]; }
+  private addCopy(did: Did, c: StoredCopy) {
+    appendFileSync(this.cPath(did), lines([c]));
+    const x = this.store(did);
+    // the store may have just been read from the file, already with this copy
+    if (x.all.at(-1)?.id !== c.id) x.all.push(c);
+    x.current = null;
   }
 
   /** Active objects: for types with a key — the latest record by key. */
   current(did: Did): StoredCopy[] {
-    const byKey = new Map<string, StoredCopy>();
-    const out: StoredCopy[] = [];
-    for (const c of this.copies(did)) {
-      if (c.key === null) { out.push(c); continue; }
-      byKey.set(`${c.record.type} ${c.key}`, c);
+    const x = this.store(did);
+    if (!x.current) {
+      const byKey = new Map<string, StoredCopy>(), out: StoredCopy[] = [];
+      for (const c of x.all) { if (c.key === null) out.push(c); else byKey.set(`${c.record.type} ${c.key}`, c); }
+      x.current = [...out, ...byKey.values()].sort((a, b) => a.record.seq - b.record.seq);
     }
-    return [...out, ...byKey.values()].sort((a, b) => a.record.seq - b.record.seq);
+    return [...x.current];
   }
 
   /** Trust view: the journals of accreditors and of the verifiers they accredited. */
@@ -247,8 +282,8 @@ export class Indexer {
       if (this.live !== live) return;
       this.live = null;
       for (const [d, s] of live.subs) { const h = s.head(); if (h) heads.set(d, h); s.close(); }
-      // the first connection failed — this is not a gap: there was no live view yet (behaves as without a subscription)
-      if (!live.established && !this.trustGap) return;
+      // the first connection failed: revocations are not known, the same gap as a lost connection (if passports are not required, nothing depends on it)
+      if (!live.established && !this.trustGap && !this.config.require_credential) return;
       // a gap is an explicit event: both for our own listeners and for query subscribers (their data is no longer backed by trust checks)
       if (this.trustGap) return;                                     // the gap has already been announced, a retry failed
       this.trustGap = { view, heads, urls, reason, at: new Date().toISOString() };
@@ -301,11 +336,11 @@ export class Indexer {
   }
   disconnectTrust(): void { if (this.trustRetry) { clearTimeout(this.trustRetry); this.trustRetry = null; } const l = this.live; if (l) { this.live = null; for (const s of l.subs.values()) s.close(); } }
 
-  /** The trust view is interrupted — first try to restore it (on request, not on a timer); if that fails, refuse. */
+  /** There is no live trust view (never connected or interrupted) — first connect (on request, not on a timer); if that fails, refuse. */
   private async requireTrust(): Promise<void> {
-    if (!this.trustGap || !this.config.require_credential) return;
+    if (!this.config.require_credential || (this.live && !this.connecting)) return;
     try { await this.connectTrust(); }
-    catch { throw new AccordError('unavailable', `the trust view has been interrupted since ${this.trustGap?.at}: ${this.trustGap?.reason}; results may be out of date`); }
+    catch (e) { throw new AccordError('unavailable', `the trust view has been interrupted since ${this.trustGap?.at ?? 'the start'}: ${this.trustGap?.reason ?? (e as Error).message}; results may be out of date`); }
   }
 
   /** Check the participants' passports against the current trust view. Called on every new trust event. */
@@ -328,7 +363,7 @@ export class Indexer {
   async register(from: Did, body: unknown): Promise<Receipt> {
     const b = (body ?? {}) as { url?: unknown; credential?: unknown; disclosures?: unknown };
     let url: string;
-    try { url = new URL(String(b.url)).toString(); } catch { throw new AccordError('bad_request', 'url: node address'); }
+    try { url = await this.address(b.url); } catch (e) { throw new AccordError('bad_request', `url: node address: ${(e as Error).message}`); }
     let claims: Record<string, Json> = {};
     let credential: Participant['credential'] = null;
     if (this.config.require_credential) {
@@ -343,8 +378,8 @@ export class Indexer {
     }
     const prev = this.participant(from);
     if (this.fork(from)) throw new AccordError('chain_mismatch', 'a fork of the participant\'s journal is proven (02 §Fork)');
-    if (prev?.diverged) throw new AccordError('chain_mismatch', `the participant's journal history diverged: ${prev.diverged}`);
-    this.saveParticipant({ did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null, last_receipt: prev?.last_receipt ?? null });
+    // a diverged history is checked again in catchUp: the participant may have restored the journal the indexer knows
+    this.saveParticipant({ ...prev, did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null, last_receipt: prev?.last_receipt ?? null });
     return this.catchUp(from);
   }
 
@@ -408,7 +443,7 @@ export class Indexer {
       const gone = this.removed()[id];
       if (gone) { this.policy.settle?.(r, false); rejected.push({ id, errors: [`removed by court decision: warrant ${gone}`] }); continue; }
       const copy: StoredCopy = { record: r, id, schema: r.schema as RecordId, key: recordKey(schema, r.type, r.body) };
-      try { appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n'); }
+      try { this.addCopy(did, copy); }
       catch (e) { this.policy.settle?.(r, false); throw e; }
       this.policy.settle?.(r, true);
       accepted.push(id);
@@ -417,7 +452,8 @@ export class Indexer {
     const receipt = signReceipt(this.keys, { author: did, seq: head.seq, head: head.id, accepted, rejected, accepted_at: new Date().toISOString() });
     const m = mirrorsOf(records);
     const last = records.at(-1);
-    this.saveParticipant({ ...p, ...(last ? { last_record: last } : {}), head, synced_at: new Date().toISOString(), last_receipt: receipt, ...(m.length ? { mirrors: m } : {}) });
+    // the participant may have changed while the records were being checked (excluded, passport revoked)
+    this.saveParticipant({ ...this.participant(did)!, ...(last ? { last_record: last } : {}), head, synced_at: new Date().toISOString(), last_receipt: receipt, ...(m.length ? { mirrors: m } : {}) });
     for (const fn of this.receiptListeners) { try { fn(receipt); } catch { /* */ } }
     if (fresh.length) for (const fn of this.copyListeners) { try { fn(this.participant(did)!, fresh); } catch { /* */ } }
     return receipt;
@@ -425,16 +461,20 @@ export class Indexer {
 
   /**
    * Subscribe to a participant's journal: new records (catalog updates and so on) arrive
-   * at once, the indexer admits them and issues a receipt. If the history is replaced, the subscription
-   * is closed and the participant is marked as diverged.
+   * at once, the indexer admits them and issues a receipt. If the history is proven to be replaced, the subscription
+   * is closed and the participant is marked as diverged; any other failure only leads to a new attempt.
    */
-  async follow(did: Did, skip?: string, attempt?: number): Promise<void> {
+  async follow(did: Did, skip?: string, attempt = 0): Promise<void> {
     if (this.follows.has(did)) return;
     const p = this.participant(did);
     if (!p || p.credential?.revoked || p.diverged) return;
     // sources in order: the author, then their mirrors (spec 13): if the author is offline, the journal comes from a mirror
     const sources = [{ key: 'author', url: p.url, mirror: null as StorageRef | null }, ...(p.mirrors ?? []).map(m => ({ key: m.did, url: m.url, mirror: m }))];
     for (const src of sources.filter(s => s.key !== skip)) {
+      // before every connection: the name may point elsewhere now, and mirrors come from the participant's records
+      let url: string;
+      try { url = await this.address(src.url); } catch { continue; }
+      if (this.follows.has(did) || this.participant(did)?.diverged) return;
       // continue from the freshest known head: that of our own subscription or the one accepted at registration (catchUp)
       const h1 = this.heads.get(did) ?? null, h2 = this.participant(did)?.head ?? null;
       const anchor = (h1 && (!h2 || h1.seq >= h2.seq) ? h1 : h2) ?? undefined;
@@ -449,20 +489,20 @@ export class Indexer {
       // the connection was lost after it was established — go straight to the next source (on the loss event, not on a timer)
       const lost = () => { if (this.follows.get(did) !== sub) return; this.follows.delete(did); if (established && !this.closing.has(sub)) void this.follow(did, src.key); };
       const sub: LogSubscription = src.mirror
-        ? subscribeMirroredLog(src.url, this.keys, src.mirror.did, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
+        ? subscribeMirroredLog(url, this.keys, src.mirror.did, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
           // the mirror served the wrong thing — the mirror is at fault, not the author: on to the next source
           onError: () => { this.closing.add(sub); sub.close(); if (this.follows.get(did) === sub) { this.follows.delete(did); if (established) void this.follow(did, src.key); } } })
-        : subscribeLog(src.url, this.keys, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
-          onError: e => { const cur = this.participant(did); if (cur) this.saveParticipant({ ...cur, diverged: e.message }); this.unfollow(did); void this.proveFork(did).catch(() => {}); } });
+        : subscribeLog(url, this.keys, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
+          // the error itself proves nothing (clock skew, a damaged stream): the journal is read again and only then judged
+          onError: () => { this.closing.add(sub); if (this.follows.get(did) === sub) this.follows.delete(did); void this.judge(did).catch(() => false).then(out => { if (!out && established) void this.follow(did); }); } });
       this.follows.set(did, sub);
       try { await sub.ready; established = true; this.followSource.set(did, src.key); for (const fn of this.sourceListeners) { try { fn(did, src.key); } catch { /* */ } } return; }
       catch { if (this.follows.get(did) === sub) this.follows.delete(did); this.closing.add(sub); sub.close(); }
     }
-    // the journal was being followed and no source answers now: try again after a growing pause
-    if (skip === undefined && attempt === undefined) return;
+    // no source answers now: try again after a growing pause
+    if (this.follows.has(did) || this.participant(did)?.diverged) return;
     clearTimeout(this.followRetries.get(did));
-    const n = attempt ?? 0;
-    this.followRetries.set(did, setTimeout(() => { this.followRetries.delete(did); void this.follow(did, undefined, n + 1); }, reconnectPause(n)));
+    this.followRetries.set(did, setTimeout(() => { this.followRetries.delete(did); void this.follow(did, undefined, attempt + 1); }, reconnectPause(attempt, FOLLOW_PAUSE_MAX_MS)));
   }
   private followRetries = new Map<Did, ReturnType<typeof setTimeout>>();
   /** The journal head of the current subscription — the next source continues from it. */
@@ -486,13 +526,13 @@ export class Indexer {
   private async catchUp(did: Did): Promise<Receipt> {
     const p = this.participant(did)!;
     this.unfollow(did);
-    let fetched: { records: SignedRecord[]; head: LogHead | null };
-    try { fetched = await fetchLog(this.channel(p.url), this.keys, did, p.head ?? undefined); }
-    catch (e) {
-      this.saveParticipant({ ...p, diverged: (e as Error).message });
-      await this.proveFork(did).catch(() => null);
-      throw new AccordError('chain_mismatch', (e as Error).message);
-    }
+    let fetched: Awaited<ReturnType<Indexer['readLog']>>;
+    try {
+      if (p.diverged && await this.proveFork(did)) throw new AccordError('chain_mismatch', 'a fork of the participant\'s journal is proven (02 §Fork)');
+      fetched = await this.readLog(p.url, did, p.head ?? undefined);
+    } catch (e) { throw e instanceof AccordError && e.code === 'chain_mismatch' ? e : new AccordError('unavailable', `the participant's journal was not read: ${(e as Error).message}`); }
+    if (fetched.violated) { await this.exclude(did, fetched.violated); throw new AccordError('chain_mismatch', fetched.violated); }
+    if (p.diverged) { const { diverged: _, ...rest } = this.participant(did)!; this.saveParticipant(rest); }
     const head = fetched.head;
     if (!head) throw new AccordError('bad_request', 'the participant\'s journal is empty');
     const receipt = await this.ingest(did, fetched.records, head);
@@ -501,11 +541,49 @@ export class Indexer {
     return receipt;
   }
 
+  /**
+   * Read a participant's journal from a known head. violated — the author itself served, over its own signature, a chain that does not continue the
+   * known one; a failure to connect or to verify the answer is an exception and says nothing about the author.
+   */
+  private async readLog(url: string, did: Did, anchor?: LogHead): Promise<{ records: SignedRecord[]; head: LogHead | null; violated?: string }> {
+    const ch = this.channel(await this.address(url)), all: unknown[] = [];
+    for (let from = anchor ? anchor.seq + 1 : 0; ;) {
+      const res = await request(ch, this.keys, createEnvelope(this.keys, { to: did, type: MT_LOG_GET, body: { from_seq: from, limit: LOG_PAGE_MAX } }), MT_LOG_RECORDS);
+      const page = (res.body as { records?: unknown[] } | null)?.records ?? [];
+      all.push(...page);
+      if (page.length < LOG_PAGE_MAX) break;
+      from += page.length;
+    }
+    const chk = verifyChain(all, anchor);
+    if (!chk.ok) return { records: [], head: null, violated: `the journal does not continue the known history: ${chk.errors.map(e => e.error).join('; ')}` };
+    return { records: all.filter(r => !isRedacted(r)) as SignedRecord[], head: chk.head };
+  }
+
+  /** The journal subscription failed: is it the author's violation? Yes — they are excluded (true); no — it is only a failure. */
+  private async judge(did: Did): Promise<boolean> {
+    const p = this.participant(did);
+    if (!p || p.diverged) return true;
+    if (await this.proveFork(did).catch(() => null)) return true;
+    const { violated } = await this.readLog(p.url, did, p.head ?? undefined);
+    if (violated) await this.exclude(did, violated);
+    return violated !== undefined;
+  }
+  private async exclude(did: Did, reason: string): Promise<void> {
+    this.saveParticipant({ ...this.participant(did)!, diverged: reason });
+    this.unfollow(did);
+    await this.proveFork(did).catch(() => null);
+  }
+
   // ---------- fork (02 §Fork) ----------
 
   private forkPath(did: Did) { return join(Indexer.paths(this.dir).forks, `${fileOf(did)}.json`); }
   /** Proof of a fork in the author's journal, if there is one. */
-  fork(did: Did): ForkProof | null { const p = this.forkPath(did); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ForkProof : null; }
+  fork(did: Did): ForkProof | null {
+    let f = this.forked.get(did);
+    if (f === undefined) this.forked.set(did, f = readJson<ForkProof | null>(this.forkPath(did), null));
+    return f;
+  }
+  private forked = new Map<Did, ForkProof | null>();
 
   /**
    * Accept a fork proof (our own or sent by anyone): the author is no longer served,
@@ -514,7 +592,7 @@ export class Indexer {
   acceptFork(x: unknown): ForkProof {
     const f = asForkProof(x);
     if (!f) throw new AccordError('bad_request', 'this is not a fork proof: two different signed records by the author with the same seq');
-    if (!this.fork(f.author)) writeFileSync(this.forkPath(f.author), JSON.stringify(f) + '\n');
+    if (!this.fork(f.author)) { writeJson(this.forkPath(f.author), f); this.forked.set(f.author, f); }
     const p = this.participant(f.author);
     if (p) { this.saveParticipant({ ...p, diverged: `journal fork at seq ${f.seq}` }); this.unfollow(f.author); }
     return f;
@@ -526,7 +604,7 @@ export class Indexer {
     if (!p || this.fork(did)) return this.fork(did);
     const known = [...this.copies(did).map(c => c.record), ...(p.last_record ? [p.last_record] : [])];
     if (!known.length) return null;
-    const now = await fetchLog(this.channel(p.url), this.keys, did);
+    const now = await fetchLog(this.channel(await this.address(p.url)), this.keys, did);
     const f = findFork(known, now.records);
     return f ? this.acceptFork(f) : null;
   }
@@ -553,10 +631,19 @@ export class Indexer {
     return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord) : [];
   }
 
+  /** A portion of reviews that fits into an envelope, starting from number from; next — where to continue. */
+  private reviewsFrom(subject: Did, from: number): { subject: Did; reviews: SignedRecord[]; next?: number } {
+    const all = this.reviews(subject), reviews: SignedRecord[] = [];
+    let i = from;
+    for (let size = 0; i < all.length; i++) { size += JSON.stringify(all[i]).length; if (reviews.length && size > REVIEWS_PORTION) break; reviews.push(all[i]!); }
+    return { subject, reviews, ...(i < all.length ? { next: i } : {}) };
+  }
+
   // ---------- removal by court decision (spec 03, ADR 0062) ----------
 
   /** Removed records: record id → warrant id. */
-  removed(): Record<RecordId, string> { const f = Indexer.paths(this.dir).removed; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
+  removed(): Record<RecordId, string> { return this.gone ??= readJson<Record<RecordId, string>>(Indexer.paths(this.dir).removed, {}); }
+  private gone: Record<RecordId, string> | null = null;
 
   /**
    * Execute a court warrant: the warrant is signed by a trusted court, addressed to this indexer, has not expired and names the author's records.
@@ -569,12 +656,13 @@ export class Indexer {
     const w = v.warrant, sc = w.scope.remove;
     if (!(this.config.courts ?? []).includes(w.issuer)) throw new AccordError('forbidden', 'the warrant was not issued by a court this indexer trusts');
     if (w.to !== this.did || !sc) throw new AccordError('forbidden', 'the warrant is not for removal at this indexer');
-    if (!sc.records?.length || !sc.author) throw new AccordError('bad_request', 'an indexer holds only records: required are records and author');
-    const rm = this.removed();
+    if (!sc.records?.length || !isDid(sc.author)) throw new AccordError('bad_request', 'an indexer holds only records: required are records and author');
+    const rm = { ...this.removed() };
     for (const id of sc.records) rm[id as RecordId] = v.id;
-    writeFileSync(Indexer.paths(this.dir).removed, JSON.stringify(rm, null, 2) + '\n');
+    writeJson(Indexer.paths(this.dir).removed, rm);
+    this.gone = rm;
     const f = this.cPath(sc.author);
-    if (existsSync(f)) { const keep = this.copies(sc.author).filter(c => !rm[c.id]); writeFileSync(f, keep.map(c => JSON.stringify(c)).join('\n') + (keep.length ? '\n' : '')); }
+    if (existsSync(f)) { const keep = this.copies(sc.author).filter(c => !rm[c.id]); writeFileAtomic(f, lines(keep)); this.kept.delete(sc.author); }
     const p = this.participant(sc.author);
     if (p?.last_record && rm[recordId(p.last_record)]) { const { last_record: _, ...rest } = p; this.saveParticipant(rest); }
     // the review is signed with a role key: the author in the warrant is that key
@@ -582,7 +670,7 @@ export class Indexer {
     for (const name of readdirSync(rd).filter(n => n.endsWith('.jsonl'))) {
       const all = readFileSync(join(rd, name), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord);
       const keep = all.filter(r => !(r.author === sc.author && rm[recordId(r)]));
-      if (keep.length !== all.length) writeFileSync(join(rd, name), keep.map(r => JSON.stringify(r)).join('\n') + (keep.length ? '\n' : ''));
+      if (keep.length !== all.length) writeFileAtomic(join(rd, name), lines(keep));
     }
     return this.log.append({ type: RT_INDEXER_REMOVED, body: { warrant: w, records: sc.records, author: sc.author, at: new Date().toISOString() } as unknown as Json });
   }
@@ -676,7 +764,7 @@ export class Indexer {
             this.queryWatchClosers.add(close);
             send(MT_INDEXER_QUERY_WATCHING, { query_hash: qHash(q), ...(grant ? { until: new Date(grant.until).toISOString() } : {}) });
             // the end of the paid term is a one-shot trigger exactly at the moment it ends, not polling
-            if (grant) timer = atDeadline(grant.until, () => close('the pass has expired — a new search subscription is required'));
+            if (grant) timer = atTime(grant.until, () => close('the pass has expired — a new search subscription is required'));
           }, e => { closed = true; const x = e as AccordError; send('accord.error', { code: x.code ?? 'bad_request', message: x.detail ?? x.message }); });
         return stop;
       },
@@ -684,7 +772,7 @@ export class Indexer {
       [MT_INDEXER_REVIEWS_WATCH]: (env, send) => {
         const subject = (env.body as { subject?: unknown } | null)?.subject;
         if (!isDid(subject)) { send('accord.error', { code: 'bad_request', message: '{ subject }' }); return; }
-        send(MT_INDEXER_REVIEWS_PUSH, { subject, reviews: this.reviews(subject) as unknown as Json });
+        for (let from: number | undefined = 0; from !== undefined;) { const x = this.reviewsFrom(subject, from); send(MT_INDEXER_REVIEWS_PUSH, { subject, reviews: x.reviews as unknown as Json }); from = x.next; }
         const fn = (r: SignedRecord) => send(MT_INDEXER_REVIEWS_PUSH, { subject, reviews: [r] as unknown as Json });
         let set = this.reviewListeners.get(subject); if (!set) this.reviewListeners.set(subject, set = new Set());
         set.add(fn);
@@ -706,21 +794,17 @@ export class Indexer {
       [MT_INDEXER_SCHEMAS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_SCHEMA_LIST, body: { schemas: (await this.schemas()).map(s => s.record) as unknown as Json } }),
       [MT_INDEXER_REGISTER]: async env => receipt(env, await this.register(env.from, env.body)),
       [MT_INDEXER_REVIEW]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: await this.acceptReview(env.from, (env.body as { record?: unknown } | null)?.record) as unknown as Json }),
-      [MT_INDEXER_REVIEWS]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: { reviews: this.reviews(String((env.body as { subject?: unknown } | null)?.subject) as Did) as unknown as Json } }),
+      [MT_INDEXER_REVIEWS]: async env => {
+        const b = (env.body ?? {}) as { subject?: unknown; from?: unknown };
+        if (!isDid(b.subject)) throw new AccordError('bad_request', '{ subject: did, from?: number of the first review }');
+        // with from — by portions (next in the reply says where to continue); without it — all at once
+        return replyTo(this.keys, env, { type: MT_INDEXER_REVIEW_LIST, body: (Number.isSafeInteger(b.from) && (b.from as number) >= 0 ? this.reviewsFrom(b.subject, b.from as number) : { reviews: this.reviews(b.subject) }) as unknown as Json });
+      },
       [MT_INDEXER_REMOVE]: async env => replyTo(this.keys, env, { type: MT_INDEXER_REMOVED, body: { record: await this.remove((env.body as { warrant?: unknown } | null)?.warrant) as unknown as Json } }),
       [MT_INDEXER_FORK]: async env => { const f = this.acceptFork(env.body); return replyTo(this.keys, env, { type: MT_INDEXER_FORK_ACCEPTED, body: { author: f.author, seq: f.seq } }); },
       [MT_INDEXER_SEARCH]: async env => { this.gate(env.from); return replyTo(this.keys, env, { type: MT_INDEXER_RESULTS, body: (await this.search(env.body as unknown as SearchQuery)) as unknown as Json }); },
     };
   }
-}
-
-/** One-shot trigger at the moment deadline (ms). A long term is split into parts: setTimeout holds no more than ~24.8 days. */
-function atDeadline(deadline: number, fn: () => void): () => void {
-  const MAX = 2_147_483_647;
-  let t: ReturnType<typeof setTimeout>;
-  const arm = () => { const d = deadline - Date.now(); t = d > MAX ? setTimeout(arm, MAX) : setTimeout(fn, Math.max(0, d)); };
-  arm();
-  return () => clearTimeout(t);
 }
 
 export { isDid };

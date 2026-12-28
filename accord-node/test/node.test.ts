@@ -3,9 +3,10 @@ import { rmSync, readFileSync } from 'node:fs';
 import {
   generateKeyPair, Log, MemoryLogStorage, createMessageServer, serveParticipant, replyTo, issueCredential, signReceipt, recordId, verifyChain, HttpChannel,
   fetchLog, RT_SCHEMA, MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
+  MT_VERIFIER_APPLY, MT_VERIFIER_APPLICATION, unseal, type Sealed,
   type SchemaBody, type Json, type Disclosure, type Credential,
 } from 'accord-core';
-import { Node, startServer, MT_VERIFIER_APPLY, MT_VERIFIER_APPLICATION } from '../src/index.ts';
+import { Node, startServer } from '../src/index.ts';
 import { publishCatalog, type ShopFile } from '../examples/shop/publish-catalog.ts';
 
 const dir = new URL('../.test-data/node/', import.meta.url).pathname;
@@ -19,7 +20,9 @@ const verifier = generateKeyPair();
 let bundle: { credential: Credential; disclosures: Disclosure[] } | null = null;
 const verSrv = serveParticipant({ keys: verifier, port: 0, handlers: {
   [MT_VERIFIER_APPLY]: async e => {
-    bundle = issueCredential(verifier, { subject: e.from, kind: 'organization', ttlMs: 86_400_000, claims: { organization: true, ...((e.body as unknown as { claims: Record<string, Json> }).claims) } });
+    // the claims come sealed for the verifier
+    const claims = await unseal((e.body as unknown as { claims: Sealed }).claims, verifier) as Record<string, Json>;
+    bundle = issueCredential(verifier, { subject: e.from, kind: 'organization', ttlMs: 86_400_000, claims: { organization: true, ...claims } });
     return replyTo(verifier, e, { type: MT_VERIFIER_APPLICATION, body: { id: 'AAAAAAAAAAAAAAAAAAAAAA', status: 'pending', reason: null } });
   },
 }, streams: {

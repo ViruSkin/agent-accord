@@ -2,7 +2,8 @@
 // it is counted from the registration fact. The agent pays by a one-shot trigger at the moment of payment (spec 05 §Recurring payments) and only
 // the amount from the schedule; each payment is a separate agreement that refers to the purchase deal, with a receipt for the payment.
 // Early repayment is the remaining debt without interest. Once repaid, the bank lifts the pledge in the registry.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeJson } from 'accord-core';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Did, Json, HashId } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
@@ -12,7 +13,7 @@ import { PROFILE, installmentPlan, installmentDue, creditRest, type CreditQuoteT
 export interface Credit { bank: Did; url: string; chain: { did: Did; url: string }; currency: string; start: number; schedule: CreditSchedule; paid: number[]; autopay: boolean; done: boolean }
 const file = (a: Agent) => join(a.dir, 'credits.json');
 const credits = (a: Agent): Record<string, Credit> => existsSync(file(a)) ? JSON.parse(readFileSync(file(a), 'utf8')) : {};
-const save = (a: Agent, all: Record<string, Credit>) => writeFileSync(file(a), JSON.stringify(all, null, 2));
+const save = (a: Agent, all: Record<string, Credit>) => writeJson(file(a), all);
 export const credit = (a: Agent, id: HashId): Credit | null => credits(a)[id] ?? null;
 const update = (a: Agent, id: HashId, f: (c: Credit) => Credit) => { const all = credits(a); if (all[id]) { all[id] = f(all[id]!); save(a, all); } };
 

@@ -18,6 +18,7 @@ Logical fields of any record:
 | `body` | Content |
 | `visibility` | `"public"`, `"private"` or `{ "to": [did, …] }` |
 | `created_at` | Creation time by the author's clock, RFC 3339 in UTC (`…Z`) |
+| `salt` | `null` in a public record; otherwise 16 random bytes, base64url |
 | `sig` | Author's hybrid signature (spec 01 §Signature), base64url without padding |
 
 ## Canonical serialization, signature, identifier (v0)
@@ -25,8 +26,10 @@ Logical fields of any record:
 - Numbers MUST be safe integers (|n| ≤ 2⁵³−1). Fractional values (money, weight)
   are passed in minimal units or as a string.
 - Extra fields are NOT ALLOWED.
-- Bytes to sign: `"accord/record/v0\n"` ‖ JCS(record without `sig`).
-- Record identifier: `sha256:` + hex(SHA-256(JCS(record including `sig`))).
+- **The record header** (ADR 0116) is `{ v, author, seq, prev, created_at, open, content }`: `open` is whether `visibility` is
+  `"public"`, `content` is the hashId of `{ type, schema, body, visibility, salt }`.
+- Bytes to sign: `"accord/record/v0\n"` ‖ JCS(header).
+- Record identifier: `sha256:` + hex(SHA-256(JCS(header with `sig`))). It is the same for the record and for its header alone.
 - Test vectors: [../test-vectors/v0/records.json](../test-vectors/v0/records.json).
 
 ## Journal (v0)
@@ -78,6 +81,8 @@ A response is a participant's record about someone else's record. The standard c
 ## Requirements (draft)
 - A record MUST be serialized canonically so that its signature verifies unambiguously.
 - A record's identifier MUST be the hash of its canonical representation.
+- **Storing one's own journal.** Two processes MUST NOT write one journal at the same time, and a record MUST be on the disk
+  before it is shown to anyone: a record lost in a crash and written anew with the same `seq` is a provable fork of one's own.
 - Records are immutable. A correction or revocation is a new record that refers to the old one.
 - Private records MUST NOT be passed to indexers; their content SHOULD be encrypted
   for the addressees.
@@ -87,13 +92,15 @@ A **private record** of the journal (not to be confused with a note, the shielde
 record with `visibility` `"private"` or `{ to: [...] }`. It stays in the journal chain, but only the author and the
 addressees receive its content.
 - When serving the journal (`accord.log.get`, WebSocket subscription), a participant MUST replace each record that the
-  requester has no right to read with a **redacted record** `{ v: 0, redacted: true, author, seq, prev, id }`, where
-  `id` is that of the record.
-- A party verifying the chain MUST accept a redacted record in its place: `seq` in order, `prev` — the id of the
-  previous record. Its `id` is confirmed by the author's next record (its `prev`), so a redacted record cannot be
-  substituted.
-- A redacted record reveals neither the type, nor the addressees, nor the time of the record — only that there is a
-  private record in this place.
+  requester has no right to read with a **redacted record**: `redacted: true`, the header of the record and its `sig`.
+- A party verifying the chain MUST check a redacted record like any other: the author's signature over the header, `seq` in
+  order, `prev` — the id of the previous record. So nobody but the author can add, replace or continue anything in a journal,
+  including after its last record.
+- `open: true` in a redacted record means that a public record is being hidden. It MUST be rejected unless it has the
+  field `removed` — the id of the court warrant under which the contents were removed (section 13): hiding is then stated
+  openly, by whom and on what grounds.
+- A redacted record reveals neither the type nor the addressees — only that there is a private record in this place and its
+  time. The contents cannot be guessed from `content`: `salt` is known only to those who have the record.
 - A key rotation record (`accord.keys.rotated`) MUST be public: without it outsiders cannot verify signatures made after
   the rotation.
 
@@ -110,8 +117,8 @@ Format: `{ author, seq, records: [record, record] }`.
   (03 §Response, field `forks`). The indexer rejects a repeated registration of such an author (`chain_mismatch`).
 - **How an indexer finds out.** By itself: the author's journal does not continue the known head — the indexer fetches
   the whole journal and compares it with the records it has already seen (the copies and the last record received); a
-  different record found in the same place is the proof. If the difference is only in private records (redacted records
-  without a signature), there is no proof: the author is excluded as diverged, but not provably. From others:
+  different record found in the same place is the proof. Two different redacted records in the same place are
+  a proof as well: their headers are signed. From others:
   `indexer.fork` with the proof → `indexer.fork.accepted`; anyone MAY send it; the indexer MUST verify it itself.
 - An agent that has received a proof from one indexer MUST NOT trust this author's records from others and
   SHOULD pass the proof on to those who still serve the author — immediately, in response to their results.

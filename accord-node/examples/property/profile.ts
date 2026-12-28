@@ -119,6 +119,8 @@ export interface SellerQuoteTerms {
   installments?: { amount: Money; schedule: CreditSchedule };
   credential: BundleT; arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the deal must be open in the network (the first payment): later the object is on sale again. */
+  pay_by?: string;
 }
 /** Bank quote: the pledge payoff amount for this object, the borrower (seller), the bank's passport. */
 export interface LenderQuoteTerms { property: string; borrower: Did; payoff: Money; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
@@ -231,6 +233,7 @@ export function checkSaleArbiter(offer: Offer, myQuote: Quote, mine: Did[]): num
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });

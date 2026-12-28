@@ -108,6 +108,8 @@ export interface LandlordQuoteTerms {
   unit: string; from: string; months: number; price: Json; timing: LeaseTiming; title: DocumentPresentation;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the payment must be in the network: later the reserve is given up. */
+  pay_by?: string;
   /** Early move-out rules — signed in the quote. */
   early_exit?: EarlyExit;
   /** Renewal (ADR 0042): a new agreement of the same tenant for the same home, it starts when the previous one ends. */
@@ -137,6 +139,7 @@ export function checkLeaseArbiter(offer: Offer, myQuote: Quote, mine: Did[]): nu
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });

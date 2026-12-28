@@ -1,7 +1,9 @@
 // Offer, acceptance, multi-party agreement. spec: 04
 import { canonicalBytes, hashId, assertAccordJson, type HashId, type Json } from './canonical.ts';
-import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { historyFor, isDid, signBytes, verifyBytes, type Did, type KeyHistories, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
+import { DEFAULT_SKEW_MS } from './envelope.ts';
 import { verifyQuote, type Quote } from './quote.ts';
 import type { DocumentPresentation } from './document.ts';
 
@@ -82,7 +84,7 @@ function offerErrors(o: UnsignedOffer): string[] {
   if (typeof o.roles !== 'object' || o.roles === null || !Object.keys(o.roles).length || !Object.entries(o.roles).every(([r, d]) => /^[a-z_][a-z0-9_]*$/.test(r) && isDid(d))) e.push('roles: { role: did }');
   else if (!Object.values(o.roles).includes(o.author)) e.push('the author holds no role');
   if (!Array.isArray(o.quotes)) e.push('quotes: a list');
-  if (Number.isNaN(Date.parse(o.created_at)) || Number.isNaN(Date.parse(o.expires_at)) || Date.parse(o.expires_at) <= Date.parse(o.created_at)) e.push('offer dates');
+  if (!isTime(o.created_at) || !isTime(o.expires_at) || Date.parse(o.expires_at) <= Date.parse(o.created_at)) e.push('offer dates');
   if (o.principals !== undefined) {
     // power of attorney — only for the author's roles: other parties speak for themselves through their acceptances
     if (typeof o.principals !== 'object' || o.principals === null || Array.isArray(o.principals) || !Object.keys(o.principals).length) e.push('principals: { role: { principal, power } }');
@@ -96,7 +98,7 @@ function offerErrors(o: UnsignedOffer): string[] {
 }
 
 /** Offer verification: signature, structure, embedded quotes (issued to the author and valid at the time of the offer). */
-export function verifyOffer(raw: unknown): { ok: true; offer: Offer; id: HashId } | { ok: false; errors: string[] } {
+export function verifyOffer(raw: unknown, opts: KeyHistories = {}): { ok: true; offer: Offer; id: HashId } | { ok: false; errors: string[] } {
   const o = raw as Offer;
   if (typeof raw !== 'object' || raw === null) return { ok: false, errors: ['the offer must be an object'] };
   for (const k of Object.keys(o)) if (![...OFFER_FIELDS, 'sig'].includes(k as never)) return { ok: false, errors: [`${k}: extra field`] };
@@ -104,9 +106,9 @@ export function verifyOffer(raw: unknown): { ok: true; offer: Offer; id: HashId 
   if (e.length) return { ok: false, errors: e };
   let sig: Uint8Array;
   try { sig = fromB64u(o.sig); } catch { return { ok: false, errors: ['sig'] }; }
-  if (!verifyBytes(o.author, sig, offerSigningBytes(o), { at: o.created_at })) return { ok: false, errors: ['the offer signature does not match'] };
+  if (!verifyBytes(o.author, sig, offerSigningBytes(o), { at: o.created_at, ...historyFor(opts, o.author) })) return { ok: false, errors: ['the offer signature does not match'] };
   for (const q of o.quotes) {
-    const v = verifyQuote(q, { to: o.author });
+    const v = verifyQuote(q, { to: o.author, ...opts });
     if (!v.ok) return { ok: false, errors: [`quote: ${v.errors.join('; ')}`] };
     if (!partiesOf(o).includes(q.issuer)) return { ok: false, errors: ['quote from a participant outside the agreement'] };
     if (Date.parse(q.expires_at) < Date.parse(o.created_at)) return { ok: false, errors: ['the quote expired before the offer'] };
@@ -124,17 +126,19 @@ export function acceptOffer(keys: KeyPair, offer: Offer, now = new Date(), princ
   return { ...u, sig: toB64u(signBytes(keys, acceptanceSigningBytes(u))) };
 }
 
-export function verifyAcceptance(a: unknown, offer: Offer): string[] {
+export function verifyAcceptance(a: unknown, offer: Offer, opts: KeyHistories = {}): string[] {
   const x = a as Acceptance;
   if (typeof a !== 'object' || a === null || x.v !== 0 || !isDid(x.party)) return ['acceptance structure'];
   if (x.offer !== offerId(offer)) return ['acceptance of another offer'];
   if (!partiesOf(offer).includes(x.party) || x.party === offer.author) return ['acceptance is not from a party to the agreement'];
+  if (!isTime(x.accepted_at)) return ['accepted_at: a time'];
   if (Date.parse(x.accepted_at) > Date.parse(offer.expires_at)) return ['acceptance after the offer deadline'];
+  if (Date.parse(x.accepted_at) < Date.parse(offer.created_at) - DEFAULT_SKEW_MS) return ['acceptance before the offer'];
   const pe = principalErrors(x.principal, x.party);
   if (pe.length) return pe;
   let sig: Uint8Array;
   try { sig = fromB64u(x.sig); } catch { return ['sig']; }
-  if (!verifyBytes(x.party, sig, acceptanceSigningBytes(x), { at: x.accepted_at })) return ['the acceptance signature does not match'];
+  if (!verifyBytes(x.party, sig, acceptanceSigningBytes(x), { at: x.accepted_at, ...historyFor(opts, x.party) })) return ['the acceptance signature does not match'];
   return [];
 }
 
@@ -178,14 +182,22 @@ export function supersedeErrors(next: Agreement, prev: Agreement): string[] {
   return e;
 }
 
-export function verifyAgreement(a: unknown): AgreementResult {
+/**
+ * How long after the offer deadline the full set of signatures may still arrive. The times in the signatures are put by the
+ * signers, so whoever the agreement is brought to (the other party, the network) compares the deadline with its own clock:
+ * otherwise a party could hold an offer for weeks and sign it backdated when the price suits it (spec 04 §Conclusion).
+ */
+export const CONCLUDE_GRACE_MS = 10 * 60_000;
+export const concludedLate = (offer: Offer, now: number): boolean => now > Date.parse(offer.expires_at) + CONCLUDE_GRACE_MS;
+
+export function verifyAgreement(a: unknown, opts: KeyHistories = {}): AgreementResult {
   const ag = a as Agreement;
   if (typeof a !== 'object' || a === null || !Array.isArray(ag.acceptances)) return { ok: false, errors: ['expected { offer, acceptances }'] };
-  const vo = verifyOffer(ag.offer);
+  const vo = verifyOffer(ag.offer, opts);
   if (!vo.ok) return vo;
   const errors: string[] = [];
   const signed = new Set<Did>();
-  for (const x of ag.acceptances) { const e = verifyAcceptance(x, vo.offer); if (e.length) errors.push(...e); else signed.add(x.party); }
+  for (const x of ag.acceptances) { const e = verifyAcceptance(x, vo.offer, opts); if (e.length) errors.push(...e); else signed.add(x.party); }
   if (errors.length) return { ok: false, errors };
   const missing = partiesOf(vo.offer).filter(d => d !== vo.offer.author && !signed.has(d));
   return { ok: true, id: vo.id, complete: missing.length === 0, missing, offer: vo.offer };

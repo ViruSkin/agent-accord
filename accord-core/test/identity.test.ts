@@ -24,16 +24,16 @@ describe('identity', () => {
     const k = generateKeyPair();
     const msg = utf8('größe');
     const sig = signBytes(k, msg);
-    expect(verifyBytes(k.did, sig, msg)).toBe(true);
-    expect(verifyBytes(k.did, sig, utf8('größe!'))).toBe(false);
-    expect(verifyBytes(generateKeyPair().did, sig, msg)).toBe(false);
+    expect(verifyBytes(k.did, sig, msg, { live: true })).toBe(true);
+    expect(verifyBytes(k.did, sig, utf8('größe!'), { live: true })).toBe(false);
+    expect(verifyBytes(generateKeyPair().did, sig, msg, { live: true })).toBe(false);
   });
 
   test('a signature holds while ALL keys match: damage to any part breaks it', () => {
     const k = generateKeyPair(), msg = utf8('x'), sig = signBytes(k, msg);
-    for (const at of [10, sig.length - 3000, sig.length - 10]) { const s = sig.slice(); s[at] = s[at]! ^ 1; expect(verifyBytes(k.did, s, msg)).toBe(false); }
+    for (const at of [10, sig.length - 3000, sig.length - 10]) { const s = sig.slice(); s[at] = s[at]! ^ 1; expect(verifyBytes(k.did, s, msg, { live: true })).toBe(false); }
     // a signature by the classical keys alone (as if the post-quantum part were cut off) is not accepted
-    expect(verifyBytes(k.did, sig.slice(0, sig.length - 4627 - 4), msg)).toBe(false);
+    expect(verifyBytes(k.did, sig.slice(0, sig.length - 4627 - 4), msg, { live: true })).toBe(false);
   });
 
   test('a set without post-quantum keys is not accepted', () => {
@@ -45,7 +45,7 @@ describe('identity', () => {
   test('a root set also signs with SLH-DSA', () => {
     const r = generateKeyPair({ root: true }), msg = utf8('accreditation');
     expect(isRootKeySet(r.keyset)).toBe(true);
-    expect(verifyBytes(r.did, signBytes(r, msg), msg)).toBe(true);
+    expect(verifyBytes(r.did, signBytes(r, msg), msg, { live: true })).toBe(true);
   });
 
   test('hybrid key agreement: the sender and the recipient share one secret', () => {

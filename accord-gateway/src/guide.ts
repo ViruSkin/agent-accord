@@ -25,7 +25,7 @@ the sphere's tools through \`accord_call\`.
 
 ## How to work
 1. \`accord_whoami\` — what the person has: passport, indexers, nodes.
-2. No indexer — \`accord_add_indexer\` with a link. For an organisation the person knows personally —
+2. No indexer — \`accord_add_indexer\` with a link (the person confirms it). For an organisation the person knows personally —
    \`accord_add_node\`: searches will cover their own list too.
 3. \`accord_schemas\` — the schema's fields: which ones to filter by (filter), which are searched as text (search), the variant axes.
 4. \`accord_search\` — find. Translate the person's request into the schema's filters. The results include the reputation of the

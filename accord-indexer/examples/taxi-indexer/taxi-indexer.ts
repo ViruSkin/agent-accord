@@ -3,7 +3,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createKeyFile, loadKeyFile, replyTo, AccordError, TrustFeed, verifyReview, verifyEnvelope, hashId,
+  createKeyFile, loadKeyFile, replyTo, AccordError, TrustFeed, isTime, parseTime, verifyReview, verifyEnvelope, hashId,
   MT_INDEXER_SCHEMAS, MT_INDEXER_SCHEMA_LIST, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
   type Did, type Json, type KeyPair, type Envelope, type MessageHandler, type StreamHandler, type TrustedChain, type SignedRecord, type Quote,
 } from 'accord-core';
@@ -93,8 +93,8 @@ export class TaxiIndexer {
       // passenger: the request is open while the connection is open (or until the deadline); the cars' responses arrive over it
       [MT_REQUEST]: (env, send) => {
         const b = env.body as unknown as RideRequest;
-        if (!b || typeof b !== 'object' || !b.pickup || !b.dropoff || !b.route || !Number.isSafeInteger(b.route.distance_m) || (b.mode !== 'tariff' && b.mode !== 'bid' && b.mode !== 'meter') || typeof b.class !== 'string' || !Number.isSafeInteger(b.seats) || typeof b.expires_at !== 'string') throw new Error('{ pickup, dropoff, route, mode, class, seats, expires_at }');
-        if (b.at !== undefined && (typeof b.at !== 'string' || !(Date.parse(b.at) > Date.now()))) throw new Error('pre-order: at is a pickup time in the future');
+        if (!b || typeof b !== 'object' || !b.pickup || !b.dropoff || !b.route || !Number.isSafeInteger(b.route.distance_m) || (b.mode !== 'tariff' && b.mode !== 'bid' && b.mode !== 'meter') || typeof b.class !== 'string' || !Number.isSafeInteger(b.seats) || !isTime(b.expires_at)) throw new Error('{ pickup, dropoff, route, mode, class, seats, expires_at }');
+        if (b.at !== undefined && !((parseTime(b.at) ?? 0) > Date.now())) throw new Error('pre-order: at is a pickup time in the future');
         if (b.mode === 'bid' && (!b.offer || !Number.isSafeInteger(b.offer.amount))) throw new Error('haggling requires the passenger\'s price: offer');
         const r: OpenRequest = { id: env.id, passenger: env.from, body: b, cell: cellOf(b.pickup), send, sent: new Set() };
         this.requests.set(r.id, r);

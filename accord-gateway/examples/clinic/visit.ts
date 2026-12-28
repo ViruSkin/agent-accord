@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { Did, Json, HashId } from 'accord-core';
 import { quoteVisit, bookVisit, cancelVisit, confirmVisit, disputeVisit, type ChainRef, type ArbiterChoice } from '../../../accord-agent/examples/clinic/visit.ts';
 import type { Gateway } from '../../src/gateway.ts';
+import { esc } from '../../src/html.ts';
 import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export interface ClinicOptions {
@@ -15,13 +16,12 @@ export interface ClinicOptions {
   insurers: Record<Did, string>;
 }
 export const POLICY_TYPE = 'insurance.health.policy';
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /** Section of the person's personal page: their health card and policies in full (the AI does not see this). */
 export function documentsSection(gw: Gateway): string {
   const docs = gw.agent.documents.list().filter(h => h.document.type !== 'event.ticket');   // tickets have their own section
   if (!docs.length) return '';
-  return `<h2>Health card and documents</h2><ul>${docs.map(h => `<li><b>${esc(h.document.type)}</b> · issued ${h.document.issued_at.slice(0, 10)}, until ${h.document.expires_at.slice(0, 10)}<pre style="white-space:pre-wrap">${esc(JSON.stringify(gw.agent.documents.fields(h.document.id), null, 1))}</pre></li>`).join('')}</ul>`;
+  return `<h2>Health card and documents</h2><ul>${docs.map(h => `<li><b>${esc(h.document.type)}</b> · issued ${esc(h.document.issued_at.slice(0, 10))}, until ${esc(h.document.expires_at.slice(0, 10))}<pre style="white-space:pre-wrap">${esc(JSON.stringify(gw.agent.documents.fields(h.document.id), null, 1))}</pre></li>`).join('')}</ul>`;
 }
 
 /** Documents: a list without contents, and collecting new ones from clinics and insurers. Shared by spheres (the pharmacy uses them too). */

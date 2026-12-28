@@ -39,9 +39,16 @@ test('registry: all participants with roles and places on the map; keys do not l
   expect(reg.participants.filter(p => p.role === 'shop').every(p => p.places?.length)).toBe(true);
   expect(reg.participants.filter(p => p.role === 'carrier').every(p => p.zone)).toBe(true);
   expect(reg.participants.filter(p => p.secret).length).toBeGreaterThan(20);
-  const pub = await (await fetch(hub.url + '/registry')).json() as { participants: { secret?: string }[] };
+  const pub = await (await fetch(hub.url + '/registry', { headers: { authorization: `Bearer ${hub.token}` } })).json() as { participants: { secret?: string }[] };
   expect(pub.participants.some(p => p.secret)).toBe(false);
-});
+  // a page of another site on the same machine: without the token nothing, with it — not from a foreign origin, and it cannot pose as a source
+  const get = (path: string, headers = {}) => fetch(hub.url + path, { headers }).then(r => r.status);
+  expect(await get('/events')).toBe(403);
+  expect(await get('/live')).toBe(403);
+  expect(await get(`/events?token=${hub.token}`, { origin: 'https://example.org' })).toBe(403);
+  expect(await get('/tap', { origin: 'http://localhost:3000' })).toBe(403);
+  expect(() => startHub({ port: 0, hostname: '0.0.0.0' })).toThrow(/this machine/);
+}, 30_000);   // right after the start the world is still busy with proofs
 
 test('all steps of a deal are visible: quotes, offer, network events, journal records', async () => {
   await until(e => e.envelope?.type === 'chain.deal' && JSON.stringify(e.envelope.body).includes(deal));

@@ -6,7 +6,7 @@ setDefaultTimeout(180_000);
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { proximityPair, type DevicePolicy, type HashId, type Json } from '../../accord-core/src/index.ts';
-import { Gateway, startGateway, HitBook, coreTools } from '../../accord-gateway/src/index.ts';
+import { Gateway, startGateway, ownerRequest, HitBook, coreTools } from '../../accord-gateway/src/index.ts';
 import { Device, type DeviceService } from '../../accord-agent/src/index.ts';
 import { goodsForDevice } from '../../accord-agent/examples/commerce/device.ts';
 import { repairForDevice } from '../../accord-agent/examples/repair/device.ts';
@@ -72,7 +72,7 @@ describe('refrigerator', () => {
     expect(gw.devices.list()).toHaveLength(0);                          // the AI only proposed it
     await approve(c.confirmation);
     expect(fridge.allowanceLeft()).toBe(100_000);
-    expect(await (await fetch(srv.confirmUrl)).text()).toContain('everyday (commerce): without asking');
+    expect(await (await ownerRequest(srv.url, gw.ownerToken)).text()).toContain('everyday (commerce): without asking');
   });
 
   test('the owner is offline: the refrigerator buys the everyday item itself and meets the courier; its question waits', async () => {

@@ -43,5 +43,7 @@ export interface TicketsQuoteTerms {
   session: { id: string; title: string; venue: string; hall: string; starts_at: string; duration_min: number };
   seats: string[]; holders: Did[]; price: Json; rules: TicketRules; plan: Omit<PlanParams, 'settle'>;
   hold: string; deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the payment must be in the network: later the reserve is given up. */
+  pay_by?: string;
 }
 export interface TicketsPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }

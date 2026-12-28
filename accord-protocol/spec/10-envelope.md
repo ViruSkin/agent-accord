@@ -44,10 +44,11 @@ The recipient MUST check:
 1. the structure: all fields are present, there are no extra ones;
 2. the signature of `from`;
 3. `to` is the recipient itself;
-4. the times: `expires_at` is later than `created_at`, the lifetime is no more than **24 hours**, the message
+4. the times: `expires_at` is later than `created_at`, the lifetime is no more than **1 hour**, the message
    is not expired and not from the future, with a tolerance for clock skew (2 minutes
    by default);
-5. **replay**: the pair (`from`, `id`) has not been seen before the message's expiry.
+5. **replay**: the pair (`from`, `id`) has not been seen before the message's expiry. A recipient that keeps the pairs only
+   in memory MUST refuse messages created before it started: what it had seen before that is forgotten.
 
 The default lifetime is 5 minutes.
 
@@ -100,7 +101,8 @@ so the protocol hardly depends on the HTTP version.
   connection a subscription immediately sends the current state, then the changes.
 - **Inbox.** For someone who is offline: envelopes wait on the node until
   `expires_at` and are collected with an HTTP request. The request format comes later.
-- A node and an indexer SHOULD limit the envelope size (1 MiB as a guideline).
+- A participant MUST limit the size of a message while reading it, not after (1 MiB as a guideline), and the number of open
+  connections and subscriptions. An unexpected internal failure is answered with `internal` without its text.
 
 ## Errors
 An error is a signed reply of type `accord.error`, body `{ code, message }`. v0 codes:

@@ -17,7 +17,7 @@ Other networks, their coins and bridges to them are not used. Only mechanisms ar
 - **The node list** — those accredited with the `validator` role. If an accreditation is revoked, the node drops out
   from the next block.
 - **Issuers** (`src/state.ts`):
-  - a verifier attests the reserve (`reserve.attest`: amount and term);
+  - an organization with the role `reserve` attests the reserve (`reserve.attest`: amount and term);
   - an issuer issues (`issue`) only within the reserve minus its position;
   - redemption (`redeem`) is possible at any issuer of the currency; the issuer confirms the payment (`redeem.paid`);
   - **clearing:** an issuer that has redeemed money issued by others goes negative; the claim is settled by a transfer
@@ -37,7 +37,9 @@ Other networks, their coins and bridges to them are not used. Only mechanisms ar
 
   The limit does not concern amounts. A failed operation spends the limit too. A repeated operation is rejected, an
   operation is valid for 10 minutes from signing.
-- **Subscription instead of requests.** A participant connects to any node (`/watch`, a signed hello) and gets a
+- **A node is not taken at its word** (ADR 0117). A client knows the network's name, which is bound to the genesis, and starts from its
+  validators. Everything that concerns our deals, documents and ballots is checked with a proof against a block they signed.
+- **Subscription instead of requests.** A participant connects to any node (`/watch`, a signed answer to the node's challenge) and gets a
   snapshot of their account, then the events of each block that concern them. They learn the result of their operation
   there too.
 
@@ -49,7 +51,7 @@ An operation is a record signed by a participant, `{ v, chain, from, type, body,
 |---|---|---|
 | `accredit`, `unaccredit` | the network's accreditor | roles of organizations: `validator`, `issuer`, `verifier`… |
 | `passport.bind` / `passport.revoke` | holder / verifier | bind a passport / revoke it |
-| `reserve.attest` | verifier | an issuer's reserve: amount, term |
+| `reserve.attest` | `reserve` role | an issuer's reserve: amount, term |
 | `issue`, `redeem.paid`, `clearing.settle` | issuer | issuance, payment for a redemption, clearing |
 | `issuer.succession` / `issuer.assume` | the network's accreditor / successor | a departed issuer's position with its reserve passes to a successor (ADR 0068) |
 | `redeem`, `transfer` | anyone | redemption at an issuer, transfer |
@@ -94,7 +96,7 @@ Zero-knowledge proofs: a circuit in Noir, UltraHonk proofs (Barretenberg, WASM).
 - **Entry and exit are open:** issuance to a shielded wallet (`shield.mint`: the amount is visible, the recipient is
   not), top-up from an open account (`shield.deposit`), withdrawal to an open account (`shield.withdraw`), redemption
   (`shield.redeem`). On redemption the holder is not named on the network: outside the network they present to the
-  issuer a secret whose hash is in the operation. So the network knows how much money is in shielded wallets, and the
+  issuer a secret whose hash, together with the did of the holder, is in the operation. So the network knows how much money is in shielded wallets, and the
   sum of the issuers' positions still equals all the money.
 - **The shielded wallet key** is derived from the Accord key: a person has one key.
 - **A shielded address** is a did (to encrypt the note) and the note owner (a field element). It is passed to the payer

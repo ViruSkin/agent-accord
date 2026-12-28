@@ -2,11 +2,11 @@
 // free time is in the quote (the clinic keeps the live schedule). The clinic's rules are in the quote: no-show fee,
 // penalty for a failed visit, free cancellation. The patient pays, or the insurer with the patient's co-payment (insurer guarantee).
 // At the reception — a meeting with the patient's phone over the near channel; after the visit — a health card record (a holder document, ADR 0014).
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, AccordError, seal, unseal, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap, type ProximityLink } from 'accord-core';
+import { arbiterQuoteFee, AccordError, seal, unseal, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap, type ProximityLink, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Clinic, Doctor } from './clinic-service.ts';
 import { PROFILE, DEFAULT_FEE_CAP, clinicPlan, planParams, samePlan, payoutIndex, drawArbiter, arbiterSeed,
@@ -29,7 +29,8 @@ export interface DeskOptions {
   minute_ms?: number;
   log?: (s: string) => void;
 }
-interface Booking { doctor: string; from: number; to: number; quote: string }
+/** until — accepted but not concluded yet: held till then. */
+interface Booking { doctor: string; from: number; to: number; quote: string; until?: number }
 
 export class ClinicDesk {
   constructor(readonly clinic: Clinic, readonly data: ClinicFile, readonly opts: DeskOptions) {}
@@ -37,8 +38,9 @@ export class ClinicDesk {
   get did(): Did { return this.node.did; }
   private get minute() { return this.opts.minute_ms ?? 60_000; }
   private file() { return join(this.node.dir, 'bookings.json'); }
-  private bookings(): Booking[] { return existsSync(this.file()) ? JSON.parse(readFileSync(this.file(), 'utf8')) as Booking[] : []; }
-  private saveBookings(b: Booking[]) { writeFileSync(this.file(), JSON.stringify(b, null, 2) + '\n'); }
+  private bookings(): Booking[] { return existsSync(this.file()) ? (JSON.parse(readFileSync(this.file(), 'utf8')) as Booking[]).filter(b => b.until === undefined || b.until > Date.now()) : []; }
+  private saveBookings(b: Booking[]) { writeJson(this.file(), b); }
+  private book(b: Booking) { this.saveBookings([...this.bookings().filter(x => x.quote !== b.quote), b]); }
   rules(price: Money): ClinicRules {
     const r = this.data.rules;
     return { no_show_fee: { amount: Math.max(1, Math.round(price.amount * r.no_show_pct / 100)), currency: price.currency }, penalty: r.penalty,
@@ -76,7 +78,7 @@ export class ClinicDesk {
           price: await seal(price as unknown as Json, [req.from, this.did, ...(insurer ? [insurer] : [])]) as unknown as Json,
           rules: { free_cancel_before_ms: rules.free_cancel_before_ms, late_grace_ms: rules.late_grace_ms, confirm_ms: rules.confirm_ms },
           plan, insurer, arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, insurers: [...this.opts.insurers],
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -92,40 +94,54 @@ export class ClinicDesk {
         if (!samePlan(p.plan, clinicPlan({ ...qt.plan, insured }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.clinic !== qt.deal_key || JSON.stringify(p.pay_to?.clinic) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the clinic key and address must be from our quote');
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
+        if (p.currency !== price.price.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (insured) {
           // shares from the insurer guarantee: together exactly the price; the insurer is the one named in our quote and one we work with
           if (offer.roles.insurer !== qt.insurer || !this.opts.insurers.includes(offer.roles.insurer!)) throw new AccordError('forbidden', 'the insurer is not the one in the quote');
           const iq = offer.quotes.find(x => x.issuer === offer.roles.insurer);
           if (!iq || !verifyQuote(iq, { to: offer.author }).ok || (iq.terms as Record<string, Json>).clinic_quote !== q.id) throw new AccordError('forbidden', 'no insurer guarantee for our quote');
           const share = await unseal((iq.terms as Record<string, Json>).share as never, this.node.keys) as unknown as SharePart;
-          if (share.insured.amount + share.patient.amount !== price.price.amount) throw new AccordError('forbidden', 'the insurer\'s and the patient\'s shares do not equal the price');
+          if (share.insured.currency !== p.currency || share.patient.currency !== p.currency || share.insured.amount < 0 || share.patient.amount < 0
+            || share.insured.amount + share.patient.amount !== price.price.amount) throw new AccordError('forbidden', 'the insurer\'s and the patient\'s shares do not equal the price');
         }
         // an arbiter is required: drawn by lot among the common ones with a suitable fee, quotes of all common ones are attached
         const fees = new Map<Did, number>();
-        for (const aq of (t.arbiter_quotes ?? []) as unknown as Quote[]) if (verifyQuote(aq, { to: offer.author }).ok) fees.set(aq.issuer, arbiterQuoteFee(aq));
+        for (const aq of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
+          if (!verifyQuote(aq, { to: offer.author }).ok) continue;
+          if (fees.has(aq.issuer)) throw new AccordError('forbidden', 'two quotes from one arbiter');
+          fees.set(aq.issuer, arbiterQuoteFee(aq));
+        }
         const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(q.id) });
         if (pool.some(d => !fees.has(d))) throw new AccordError('forbidden', 'quotes from all common arbiters are required');
         if (!pick || offer.roles.arbiter !== pick) throw new AccordError('forbidden', 'the arbiter must be drawn by lot among the common ones');
-        const dur = this.data.services.find(s => s.code === qt.service.code)!.duration_min * this.minute;
-        if (!this.free(qt.doctor.id, Date.parse(qt.at), Date.parse(qt.at) + dur)) throw new AccordError('conflict', 'this time is already taken');
+        const from = Date.parse(qt.at), to = from + qt.service.duration_min * this.minute;
+        if (!this.free(qt.doctor.id, from, to)) throw new AccordError('conflict', 'this time is already taken');
+        this.book({ doctor: qt.doctor.id, from, to, quote: q.id, until: acceptedUntil(offer) });
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
         const qt = q.terms as unknown as ClinicQuoteTerms;
         const from = Date.parse(qt.at);
-        this.saveBookings([...this.bookings(), { doctor: qt.doctor.id, from, to: from + qt.service.duration_min * this.minute, quote: q.id }]);
+        this.book({ doctor: qt.doctor.id, from, to: from + qt.service.duration_min * this.minute, quote: q.id });
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d) return;
         const offer = d.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as ClinicPayment;
         const q = offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
-        if (e.kind === 'closed') { this.saveBookings(this.bookings().filter(b => b.quote !== q.id)); return; }
+        if (e.kind === 'closed' || e.kind === 'unpaid') { this.saveBookings(this.bookings().filter(b => b.quote !== q.id)); return; }
         const ix = payoutIndex(!!offer.roles.insurer);
-        if (e.kind !== 'line' || e.line?.payout !== ix.patient || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
-        // the patient's payment arrived: make the deposits — a penalty for the patient (if we fail the visit) and a guarantee of the arbiter's fee
+        if (e.kind !== 'line' || (e.line?.payout !== ix.patient && e.line?.payout !== ix.no_show) || this.node.hasLine(e.escrow, ix.penalty, 'clinic')) return;
+        // the patient's payment arrived — their share and the no-show fee, exactly by the quotes: make the deposits — a penalty for the patient (if we fail the visit) and a guarantee of the arbiter's fee
         const price = await unseal((q.terms as unknown as ClinicQuoteTerms).price as never, this.node.keys) as unknown as PricePart;
+        const iq = offer.roles.insurer ? offer.quotes.find(x => x.issuer === offer.roles.insurer) : undefined;
+        const share = iq ? (await unseal((iq.terms as Record<string, Json>).share as never, this.node.keys) as unknown as SharePart).patient.amount : price.price.amount;
+        const got = (payout: number) => this.node.party!.myLines(e.escrow).find(l => l.payout === payout && l.opening!.recipient.owner === this.node.payTo().owner)?.opening!.cap;
+        const paid = got(ix.patient), reserve = got(ix.no_show);
+        if ((paid === undefined && share > 0) || reserve === undefined) return;
+        if ((paid ?? 0) !== share || reserve !== price.no_show_fee.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — no visit`); return; }
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const r = await this.node.deposit(e.escrow as HashId, 'clinic', p.currency, [{ payout: ix.penalty, cap: price.penalty.amount, to: p.pay_to.patient! }, { payout: ix.arbiter, cap: fee, to: p.pay_to.arbiter! }])

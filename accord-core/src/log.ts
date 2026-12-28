@@ -1,7 +1,9 @@
 // Participant's journal. spec: 02 §Journal
 import { tap } from './tap.ts';
-import { recordId, signRecord, verifyRecord, type NewRecord, type RecordId, type SignedRecord } from './record.ts';
-import { knownGen, sigGen, verifyRotation, type Did, type KeyPair } from './identity.ts';
+import { headerId, headerSigningBytes, recordHeader, recordId, signRecord, verifyRecord, type NewRecord, type RecordHeader, type RecordId, type SignedRecord } from './record.ts';
+import { HASH_ID_RE } from './canonical.ts';
+import { isTime } from './time.ts';
+import { isDid, knownGen, sigGen, verifyBytes, verifyRotation, type Did, type KeyPair } from './identity.ts';
 import { fromB64u } from './bytes.ts';
 
 /** Journal head: the last record. */
@@ -9,11 +11,19 @@ export interface LogHead { author: Did; seq: number; id: RecordId }
 
 /**
  * Placeholder of a private record when the journal is served to someone the record is not addressed to (spec 02
- * §Private records, ADR 0029): its place in the chain (seq, prev, id) without the content. The id is confirmed by the
- * author's next record — its prev.
+ * §Private records, ADR 0029, 0116): the header signed by the author, without the content. Whoever serves the journal can neither
+ * invent such an entry nor pass a public record off as a private one.
  */
-export interface RedactedRecord { v: 0; redacted: true; author: Did; seq: number; prev: RecordId | null; id: RecordId }
+export interface RedactedRecord extends RecordHeader { redacted: true; sig: string; removed?: string }
 export const isRedacted = (r: unknown): r is RedactedRecord => typeof r === 'object' && r !== null && (r as { redacted?: unknown }).redacted === true;
+/** id of a journal entry: of a record or of its placeholder. */
+export const entryId = (r: SignedRecord | RedactedRecord): RecordId => isRedacted(r) ? headerId(r) : recordId(r);
+export function redactedErrors(x: RedactedRecord, o: { anchored?: boolean } = {}): string[] {
+  if (x.v !== 0 || Object.keys(x).length !== (x.removed === undefined ? 9 : 10) || (x.removed !== undefined && (typeof x.removed !== 'string' || !HASH_ID_RE.test(x.removed))) || !isDid(x.author) || !Number.isSafeInteger(x.seq) || x.seq < 0 || (x.prev !== null && (typeof x.prev !== 'string' || !HASH_ID_RE.test(x.prev)))
+    || !isTime(x.created_at) || typeof x.content !== 'string' || !HASH_ID_RE.test(x.content) || typeof x.sig !== 'string') return ['private record placeholder: fields'];
+  if (x.open !== false && x.removed === undefined) return ['a public record is hidden behind a placeholder'];
+  try { return verifyBytes(x.author, fromB64u(x.sig), headerSigningBytes(x), { at: x.created_at, ...o }) ? [] : ['private record placeholder: the signature does not match']; } catch { return ['private record placeholder: signature']; }
+}
 /** Whether reader may read the record: public, its own or addressed to it. */
 export function readableBy(r: SignedRecord, reader: Did | null): boolean {
   if (r.visibility === 'public') return true;
@@ -22,11 +32,15 @@ export function readableBy(r: SignedRecord, reader: Did | null): boolean {
 }
 /** The record as served to reader: the record itself or a placeholder. */
 export const redactFor = (r: SignedRecord, reader: Did | null): SignedRecord | RedactedRecord =>
-  readableBy(r, reader) ? r : { v: 0, redacted: true, author: r.author, seq: r.seq, prev: r.prev, id: recordId(r) };
+  readableBy(r, reader) ? r : { redacted: true, ...recordHeader(r), sig: r.sig };
+
+/** The place in the journal is already taken: append failed and changed nothing. */
+export class SeqTaken extends Error { constructor(expected: number, got: number) { super(`expected seq ${expected}, got ${got}`); } }
 
 /**
  * Storage of one author's journal. Implemented by each participant
- * (a file, SQLite, …). append MUST save the record atomically.
+ * (a file, SQLite, …). append MUST save the record atomically and throw SeqTaken if record.seq is not the next one: two records
+ * with one seq are a provable fork of one's own journal.
  */
 export interface LogStorage {
   head(): Promise<LogHead | null>;
@@ -44,7 +58,7 @@ export class MemoryLogStorage implements LogStorage {
     return last && this.lastId ? { author: last.author, seq: last.seq, id: this.lastId } : null;
   }
   async append(record: SignedRecord, id: RecordId): Promise<void> {
-    if (record.seq !== this.records.length) throw new Error(`expected seq ${this.records.length}, got ${record.seq}`);
+    if (record.seq !== this.records.length) throw new SeqTaken(this.records.length, record.seq);
     this.records.push(record);
     this.lastId = id;
   }
@@ -77,9 +91,13 @@ export class Log {
   /** Adds a record. Calls are queued so that there are never two records with the same seq. */
   append(entry: LogEntry): Promise<SignedRecord> {
     const run = this.queue.then(async () => {
-      const head = await this.storage.head();
-      const record = signRecord(this.keys, { ...entry, seq: head ? head.seq + 1 : 0, prev: head ? head.id : null });
-      await this.storage.append(record, recordId(record));
+      let record: SignedRecord;
+      // another process (the operator's command line) may write to the same journal: if it was first, take the next place
+      for (let attempt = 0; ; attempt++) {
+        const head = await this.storage.head();
+        record = signRecord(this.keys, { ...entry, seq: head ? head.seq + 1 : 0, prev: head ? head.id : null });
+        try { await this.storage.append(record, recordId(record)); break; } catch (e) { if (!(e instanceof SeqTaken) || attempt >= 20) throw e; }
+      }
       tap({ seen_by: record.author, dir: 'record', channel: 'log', record });
       for (const fn of this.listeners) { try { fn(record); } catch { /* a listener must not break the journal */ } }
       return record;
@@ -108,6 +126,7 @@ export const RT_KEYS_ROTATED = 'accord.keys.rotated';
  */
 export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
   const errors: ChainError[] = [];
+  if (!Array.isArray(records)) return { ok: false, errors: [{ seq: null, index: 0, error: 'the journal must be a list of records' }] };
   let expectedSeq = anchor ? anchor.seq + 1 : 0;
   let expectedPrev: RecordId | null = anchor ? anchor.id : null;
   const author: Did | undefined = anchor?.author;
@@ -116,18 +135,26 @@ export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
   // created_at (spec 01)
   let minGen = anchor ? knownGen(anchor.author) : 0;
 
+  // what comes before a record by a newer key set was written before the rotation: its place in the journal establishes the time
+  const genOf = (raw: unknown) => { try { return sigGen(fromB64u((raw as SignedRecord).sig)) ?? 0; } catch { return 0; } };
+  const gens = records.map(genOf), laterGen: number[] = [];
+  for (let i = records.length - 1, m = 0; i >= 0; i--) { laterGen[i] = m; m = Math.max(m, gens[i]!); }
+
   records.forEach((raw, index) => {
+    const gen = gens[index]!, anchored = gen < laterGen[index]! ? { anchored: true } : {};
     if (isRedacted(raw)) {
       const x = raw, seq = Number.isSafeInteger(x.seq) ? x.seq : null;
       const who = head?.author ?? author ?? x.author;
-      if (x.v !== 0 || typeof x.id !== 'string' || Object.keys(x).length !== 6) { errors.push({ seq, index, error: 'private record placeholder: fields' }); return; }
+      const e = redactedErrors(x, anchored);
+      if (e.length) { errors.push(...e.map(error => ({ seq, index, error }))); return; }
+      if (gen < minGen) errors.push({ seq, index, error: `signed by the previous key set (${gen}) after the rotation to ${minGen}` });
       if (x.author !== who) errors.push({ seq, index, error: `another author: ${x.author}` });
       if (x.seq !== expectedSeq) errors.push({ seq, index, error: `placeholder out of place: expected seq ${expectedSeq}` });
       if (x.prev !== expectedPrev) errors.push({ seq, index, error: 'prev does not match the id of the previous record' });
-      expectedSeq = x.seq + 1; expectedPrev = x.id; head = { author: x.author, seq: x.seq, id: x.id };
+      expectedSeq = x.seq + 1; expectedPrev = headerId(x); head = { author: x.author, seq: x.seq, id: expectedPrev };
       return;
     }
-    const res = verifyRecord(raw);
+    const res = verifyRecord(raw, anchored);
     const seq = typeof (raw as SignedRecord)?.seq === 'number' ? (raw as SignedRecord).seq : null;
     if (!res.ok) { errors.push(...res.errors.map(error => ({ seq, index, error }))); return; }
     const r = raw as SignedRecord;
@@ -135,7 +162,6 @@ export function verifyChain(records: unknown[], anchor?: LogHead): ChainResult {
     if (r.author !== who) errors.push({ seq, index, error: `another author: ${r.author}` });
     if (r.seq !== expectedSeq) errors.push({ seq, index, error: r.seq > expectedSeq ? `gap: expected seq ${expectedSeq}` : `repeat or rollback: expected seq ${expectedSeq}` });
     if (r.prev !== expectedPrev) errors.push({ seq, index, error: 'prev does not match the id of the previous record' });
-    const gen = (() => { try { return sigGen(fromB64u(r.sig)); } catch { return null; } })() ?? 0;
     if (gen < minGen) errors.push({ seq, index, error: `signed by the previous key set (${gen}) after the rotation to ${minGen}` });
     if (r.type === RT_KEYS_ROTATED) {
       const v = verifyRotation(r.body);

@@ -1,16 +1,16 @@
 // A node of the Accord network: stores blocks, checks and proposes them, accepts operations, sends out events.
 // Nodes are connected directly by WebSockets. On startup a node connects to all known nodes itself;
 // whoever starts later will connect to us. There are no timer-based retries.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair, closeOnSilence, reconnectPause, WS_IDLE_S } from 'accord-core';
-import { genesisState, keyHistoryOf, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
+import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair, closeOnSilence, reconnectPause, readCapped, WS_IDLE_S } from 'accord-core';
+import { Machine, resultForAll, genesisBound, genesisState, keyHistoryOf, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
 import { stateProof, type StateKey } from './merkle.ts';
-import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
+import { MAX_BLOCK_BYTES, MAX_BLOCK_TXS, blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
 import { Consensus, type ConsensusMemory, type ConsensusMsg } from './consensus.ts';
-import { proofBinding, txErrors, txId, signTx, type Tx } from './tx.ts';
+import { MAX_TX_BYTES, proofBinding, txErrors, txId, signTx, type Tx } from './tx.ts';
 import { accountView } from './views.ts';
-import { verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
+import { proofQueue, verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
 const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum']);
@@ -41,27 +41,31 @@ export const needsProof = (tx: Tx): boolean => SHIELDED.has(tx.type) || tx.type 
  * Check an operation's proofs (spec 12 §Shielded wallets, §Anonymous sender). The check is asynchronous, so
  * the node does it before executing the block; the execution gets only the result (proofOk).
  */
-export async function txProofOk(tx: Tx): Promise<boolean> {
+export async function txProofOk(tx: Tx, urgent = false): Promise<boolean> {
   const rl = (tx.body as { rl?: { proof?: unknown; inputs?: RateInputs } } | null)?.rl;
   const hexOk = (l: string[]) => l.every(x => typeof x === 'string' && /^0x[0-9a-f]{64}$/.test(x));
   const checks: Promise<boolean>[] = [];
-  if (SHIELDED.has(tx.type)) { const p = proofOf(tx); checks.push(p && hexOk(p.list) ? verifyWith(p.circuit, p.proof, p.list) : Promise.resolve(false)); }
-  if (tx.type === 'vote.cast') { const b = tx.body as { proof?: unknown; inputs?: PersonInputs }; let l: string[] = []; try { l = personPublic(b.inputs as PersonInputs); } catch { l = []; } checks.push(typeof b.proof === 'string' && l.length && hexOk(l) ? verifyWith('person', b.proof, l) : Promise.resolve(false)); }
-  if (rl) { let l: string[] = []; try { l = ratePublic(rl.inputs as RateInputs); } catch { l = []; } checks.push(typeof rl.proof === 'string' && l.length && hexOk(l) ? verifyWith('ratelimit', rl.proof, l) : Promise.resolve(false)); }
+  if (SHIELDED.has(tx.type)) { const p = proofOf(tx); checks.push(p && hexOk(p.list) ? verifyWith(p.circuit, p.proof, p.list, urgent) : Promise.resolve(false)); }
+  if (tx.type === 'vote.cast') { const b = tx.body as { proof?: unknown; inputs?: PersonInputs }; let l: string[] = []; try { l = personPublic(b.inputs as PersonInputs); } catch { l = []; } checks.push(typeof b.proof === 'string' && l.length && hexOk(l) ? verifyWith('person', b.proof, l, urgent) : Promise.resolve(false)); }
+  if (rl) { let l: string[] = []; try { l = ratePublic(rl.inputs as RateInputs); } catch { l = []; } checks.push(typeof rl.proof === 'string' && l.length && hexOk(l) ? verifyWith('ratelimit', rl.proof, l, urgent) : Promise.resolve(false)); }
   return checks.length > 0 && (await Promise.all(checks)).every(Boolean);
 }
 
 export interface Peer { did: Did; url: string }
 type P2P = ConsensusMsg
-  | { t: 'hello'; did: Did; height: number }
+  | { t: 'challenge'; c: string }
+  | { t: 'hello'; did: Did; height: number; c: string; sig: string }
   | { t: 'tx'; tx: Tx }
   | { t: 'get_blocks'; from: number }
   | { t: 'blocks'; items: { block: Block; commit: Commit }[] }
   | { t: 'decided'; block: Block; commit: Commit }
   | { t: 'closure_sig'; escrow: string; validator: Did; sig: string };
 
-export const WATCH_DOMAIN = 'accord/watch/v0\n';
-export const watchBytes = (w: { chain: string; did: Did; at: number }) => concat(utf8(WATCH_DOMAIN), canonicalBytes({ chain: w.chain, did: w.did, at: w.at }));
+export const WATCH_DOMAIN = 'accord/watch/v1\n';
+export const watchBytes = (w: { chain: string; did: Did; c: string }) => concat(utf8(WATCH_DOMAIN), canonicalBytes({ chain: w.chain, did: w.did, c: w.c }));
+/** The hello of a node answers the challenge of this very connection: someone else's or an old one is of no use (spec 12 §Links between nodes). */
+const helloBytes = (h: { chain: string; did: Did; c: string }) => concat(utf8('accord/p2p-hello/v1\n'), canonicalBytes({ chain: h.chain, did: h.did, c: h.c }));
+const challenge = () => toB64u(crypto.getRandomValues(new Uint8Array(32)));
 
 /** Write and wait for the disk: otherwise a power failure would erase what the node has already signed or decided. */
 function durable(path: string, flag: 'a' | 'w', text: string) {
@@ -70,8 +74,13 @@ function durable(path: string, flag: 'a' | 'w', text: string) {
 }
 
 const MAX_DELAY = 2 ** 31 - 1;
-const SYNC_BATCH = 200;
+const SYNC_BATCH = 200, SYNC_BYTES = 16 * 1024 * 1024;
+/** Limits of what strangers can make a node hold (spec 12 §Admission). */
+const MEMPOOL_TXS = 20_000, MEMPOOL_BYTES = 128 * 1024 * 1024, MEMPOOL_PER_SENDER = 1000, MEMPOOL_PER_STRANGER = 10, PROOF_QUEUE = 512;
+const SOCKETS_PER_NODE = 8, GUESTS = 64, BEACON_WAITERS = 1000, MAX_WATCHERS = 20_000;
 type Sock = { send(s: string): unknown; close(): unknown };
+/** A link to another node: what we asked it, who it has proven to be, how many old blocks it may still ask for. */
+interface Link { sock: Sock; c: string; did: Did | null; budget: number; at: number; busy: number }
 
 export interface NodeOptions {
   dir: string;
@@ -81,15 +90,23 @@ export interface NodeOptions {
   hostname?: string;
   peers?: Peer[];
   timeouts?: { propose: number; vote: number; step: number };
+  /** The node has stopped by itself because it could not go on. */
+  onFail?: (e: Error) => void;
   /** For tests: one's own clock. */
   clock?: () => number;
 }
+
+/** A root key set signs with SLH-DSA too (about 50 KB), and the signature carries the rotations. */
+const MAX_WATCH_HELLO = 256 * 1024;
 
 export class ChainNode {
   state: State;
   private mempool = new Map<HashId, Tx>();
   private consensus: Consensus;
-  private peers = new Map<Did, Sock>();
+  /** Links with the nodes that have proven who they are. One node may have several (it dialled us and we dialled it): none of them is displaced by another. */
+  private links = new Map<Sock, Link>();
+  private mempoolBytes = 0;
+  private bySender = new Map<Did, number>();
   private watchers = new Map<Sock, Did>();
   /** The events of recent blocks: to resend to a subscriber whose connection broke (from the height up to which it received everything). */
   private recent: { height: number; time: number; events: Executed['events'] }[] = [];
@@ -97,13 +114,14 @@ export class ChainNode {
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private server: ReturnType<typeof Bun.serve>;
   private blocksPath: string;
-  /** Decided blocks in order (for the beacon: the first block with a time not earlier than T). */
-  private decidedLog: { block: Block; commit: Commit }[] = [];
+  /** Where each decided block lies in the file and its time: the blocks themselves are not kept in memory. */
+  private index: { off: number; len: number; time: number }[] = [];
+  private blocksEnd = 0;
   private beaconWaiters = new Set<() => void>();
   /** The last decided block and the decision on it: for proofs of state leaves (/proof). */
   private lastDecided: { block: Block; commit: Commit } | null = null;
   private now: () => number;
-  private syncing = false;
+  private syncing = { height: -1, at: 0 };
   /** Operations whose proofs have been checked. The check is asynchronous — before the block is executed. */
   private verified = new Set<HashId>();
   private proofOk = (id: HashId) => this.verified.has(id);
@@ -113,35 +131,41 @@ export class ChainNode {
   private members: { index: number; leaf: string }[] = [];
   /** Validators' signatures under deal closure certificates (spec 07). */
   private closureSigs = new Map<string, Map<Did, string>>();
-  /** Messages from nodes are processed in order, with proofs checked before execution. */
-  private inbox: Promise<void> = Promise.resolve();
 
   constructor(private o: NodeOptions) {
     this.now = o.clock ?? (() => Date.now());
+    if (!genesisBound(o.genesis)) throw new Error('the network name must be bound to its genesis (bindGenesis)');
     mkdirSync(o.dir, { recursive: true });
     this.blocksPath = join(o.dir, 'blocks.jsonl');
     const gPath = join(o.dir, 'genesis.json');
     if (!existsSync(gPath)) writeFileSync(gPath, JSON.stringify(o.genesis, null, 2) + '\n');
     this.state = genesisState(o.genesis);
     // restore the state from our own blocks
-    if (existsSync(this.blocksPath)) for (const line of readFileSync(this.blocksPath, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      const { block, commit, bad } = JSON.parse(line) as { block: Block; commit: Commit; bad?: HashId[] };
-      this.lastDecided = { block, commit };
-      this.decidedLog.push({ block, commit });
-      // proofs were checked when the block was decided; those that failed are recorded next to the block — the same execution result
-      const failed = new Set(bad ?? []);
-      const v = verifyBlock(this.state, block, block.time, id => !failed.has(id));
-      if (!v.ok) throw new Error(`block ${block.height}: ${v.error}`);
-      this.state = v.exec.state;
-      this.notePool(v.exec.events);
+    if (existsSync(this.blocksPath)) {
+      const file = readFileSync(this.blocksPath);
+      for (let off = 0; off < file.length;) {
+        const nl = file.indexOf(10, off);
+        // the last line without an end was torn by a crash: the block was not acknowledged by us, the other nodes will send it again
+        if (nl < 0) { truncateSync(this.blocksPath, off); break; }
+        const { block, commit, bad } = JSON.parse(file.toString('utf8', off, nl)) as { block: Block; commit: Commit; bad?: HashId[] };
+        // proofs were checked when the block was decided; those that failed are recorded next to the block — the same execution result
+        const failed = new Set(bad ?? []);
+        const v = verifyBlock(this.state, block, block.time, id => !failed.has(id));
+        if (!v.ok) throw new Error(`block ${block.height}: ${v.error}`);
+        this.lastDecided = { block, commit };
+        this.index.push({ off, len: nl - off, time: block.time });
+        this.state = v.exec.state;
+        this.notePool(v.exec.events);
+        this.blocksEnd = off = nl + 1;
+      }
     }
     const votesPath = join(o.dir, 'consensus.json');
     this.consensus = new Consensus({
       keys: o.keys, chain: o.genesis.chain,
       validators: () => validatorsOf(this.state),
       build: () => this.build(),
-      valid: b => verifyBlock(this.state, b, this.now(), this.proofOk).ok,
+      valid: (b, fresh) => verifyBlock(this.state, b, this.now(), this.proofOk, fresh).ok,
+      failed: e => this.fail(e),
       broadcast: m => this.broadcast(m),
       decide: (b, c) => this.commit(b, c, true),
       behind: h => this.requestSync(h),
@@ -152,6 +176,9 @@ export class ChainNode {
       persist: m => { durable(votesPath + '.tmp', 'w', JSON.stringify(m)); renameSync(votesPath + '.tmp', votesPath); },
       ...(o.timeouts ? { timeouts: o.timeouts } : {}),
     }, this.state.height + 1);
+    // the proofs of our own recorded proposal and of the locked block have to be checked again: the results were only in memory
+    const m = existsSync(votesPath) ? JSON.parse(readFileSync(votesPath, 'utf8')) as ConsensusMemory : null;
+    if (m?.height === this.state.height + 1) void this.checkProofs([...m.proposals.map(p => p.block), m.lockedValue, m.validValue].flatMap(b => b?.txs ?? []), true);
     this.server = this.serve();
     for (const p of o.peers ?? []) if (p.did !== o.keys.did) this.dial(p);
     this.armDeadline();
@@ -164,11 +191,13 @@ export class ChainNode {
   onBlock(fn: (b: Block, ev: ChainEvent[], results: Executed['results']) => void) { this.blockListeners.add(fn); return () => this.blockListeners.delete(fn); }
 
   private stopped = false;
+  /** The node cannot go on (the disk is full, a decided block does not execute): it stops answering instead of living with a wrong state. */
+  private fail(e: Error) { console.error(`the node has stopped at height ${this.state.height}:`, e.stack); this.stop(); this.o.onFail?.(e); }
   stop() {
     this.stopped = true;
     this.consensus.stop();
     if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
-    for (const s of this.peers.values()) try { s.close(); } catch { /* */ }
+    for (const s of this.links.keys()) try { s.close(); } catch { /* */ }
     this.server.stop(true);
   }
 
@@ -181,11 +210,11 @@ export class ChainNode {
   }
 
   /** Check the proofs of shielded operations (once per operation). */
-  private async checkProofs(txs: Tx[]): Promise<void> {
+  private async checkProofs(txs: Tx[], urgent = false): Promise<void> {
     await Promise.all(txs.map(async tx => {
       const id = txId(tx);
       if (this.verified.has(id) || !needsProof(tx)) return;
-      if (await txProofOk(tx)) this.verified.add(id);
+      if (await txProofOk(tx, urgent)) this.verified.add(id);
     }));
   }
 
@@ -198,25 +227,72 @@ export class ChainNode {
     void this.submit(signTx(this.o.keys, { chain: this.state.chain, type: 'validator.equivocation', body: { votes: [a, b] } as unknown as Json, at: this.now() }));
   }
 
-  /** Accept an operation into the queue and send it to the nodes. */
+  /** Accept an operation into the queue and send it to the nodes. What cannot get into a block is refused here, before the costly checks. */
   async submit(tx: Tx, gossip = true): Promise<{ ok: true; id: HashId } | { ok: false; error: string }> {
-    const errs = txErrors(tx, this.state.chain, keyHistoryOf(this.state, tx.from));
-    if (errs.length) return { ok: false, error: errs.join('; ') };
+    const no = (error: string) => ({ ok: false as const, error });
+    const size = Buffer.byteLength(JSON.stringify(tx) ?? '');
+    if (size > MAX_TX_BYTES) return no(`the operation is larger than ${MAX_TX_BYTES} bytes`);
+    const errs = txErrors(tx, this.state.chain, keyHistoryOf(this.state, tx?.from));
+    if (errs.length) return no(errs.join('; '));
     const id = txId(tx);
-    if (this.state.seen[id] !== undefined) return { ok: false, error: 'the operation has already been accepted' };
-    if (needsProof(tx)) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'the proof does not verify' }; }
+    if (this.mempool.has(id)) return { ok: true, id };
+    if (this.mempool.size >= MEMPOOL_TXS || this.mempoolBytes + size > MEMPOOL_BYTES) return no('the node is overloaded: try later');
+    const known = new Machine(this.state, this.now()).limitOf(tx.from);
+    const cap = known === null || known.limit !== this.state.params.limits.none ? MEMPOOL_PER_SENDER : MEMPOOL_PER_STRANGER;
+    if ((this.bySender.get(tx.from) ?? 0) >= cap) return no('too many operations of this sender are waiting');
+    if (needsProof(tx) && !this.verified.has(id)) {
+      if (proofQueue() >= PROOF_QUEUE) return no('the node is overloaded: try later');
+      await this.checkProofs([tx]);
+      if (!this.verified.has(id)) return no('the proof does not verify');
+    }
+    const refused = this.refusal(tx, id);
+    if (refused) { this.verified.delete(id); return no(refused); }
     if (!this.mempool.has(id)) {
-      this.mempool.set(id, tx);
+      this.mempool.set(id, tx); this.mempoolBytes += size;
+      this.bySender.set(tx.from, (this.bySender.get(tx.from) ?? 0) + 1);
       if (gossip) this.broadcast({ t: 'tx', tx });
     }
     this.consensus.wake();
     return { ok: true, id };
   }
+  /** Why the operation could not be in the next block; null — it could. */
+  private refusal(tx: Tx, id: HashId): string | null {
+    return new Machine(this.state, Math.max(this.now(), this.state.time + 1), this.proofOk).admit(tx, id, true)?.error ?? null;
+  }
+  private forget(id: HashId) {
+    const tx = this.mempool.get(id);
+    this.verified.delete(id);
+    if (!tx) return;
+    this.mempool.delete(id); this.mempoolBytes -= Buffer.byteLength(JSON.stringify(tx));
+    const n = (this.bySender.get(tx.from) ?? 1) - 1;
+    if (n > 0) this.bySender.set(tx.from, n); else this.bySender.delete(tx.from);
+  }
+  /** Drop operations that can no longer get into a block and tell their senders: there will be no result from the network. */
+  private prune() {
+    for (const [id, tx] of [...this.mempool]) {
+      const error = this.refusal(tx, id);
+      if (error) { this.forget(id); this.refused(tx, id, error); }
+    }
+  }
+  private refused(tx: Tx, id: HashId, error: string) {
+    const all = resultForAll(tx);
+    const s = JSON.stringify({ t: 'events', height: this.state.height, time: this.state.time, events: [{ kind: 'tx', id, from: tx.from, type: tx.type, ok: false, error }] });
+    for (const [sock, did] of this.watchers) if (all || did === tx.from) try { sock.send(s); } catch { /* */ }
+  }
 
   private build(): Block {
-    const txs = [...this.mempool.values()].sort((a, b) => a.at - b.at || (a.sig < b.sig ? -1 : 1)).slice(0, 2000);
+    const sorted = [...this.mempool].sort((a, b) => a[1].at - b[1].at || (a[1].sig < b[1].sig ? -1 : 1));
+    const txs: Tx[] = [];
+    let bytes = 2;
+    for (const [, tx] of sorted) {
+      const n = Buffer.byteLength(JSON.stringify(tx)) + 1;
+      if (txs.length >= MAX_BLOCK_TXS || bytes + n > MAX_BLOCK_BYTES) break;
+      txs.push(tx); bytes += n;
+    }
     const time = Math.max(this.now(), this.state.time + 1);
-    return buildBlock(this.state, txs, time, this.did, this.proofOk).block;
+    const { block, exec } = buildBlock(this.state, txs, time, this.did, this.proofOk);
+    for (const r of exec.results) if (r.refused) { const tx = this.mempool.get(r.id); if (tx) { this.forget(r.id); this.refused(tx, r.id, r.error ?? 'refused'); } }
+    return block;
   }
 
   private hasWork() {
@@ -240,14 +316,15 @@ export class ChainNode {
     if (!v.ok) throw new Error(`a decided block does not execute: ${v.error}`);
     // the result of checking the proofs is stored with the block: on a restart the block is executed with the same result (spec 12 §Operation)
     const bad = b.txs.map(txId).filter((id, i) => needsProof(b.txs[i]!) && !this.verified.has(id));
-    durable(this.blocksPath, 'a', JSON.stringify({ block: b, commit: c, ...(bad.length ? { bad } : {}) }) + '\n');
+    const line = JSON.stringify({ block: b, commit: c, ...(bad.length ? { bad } : {}) }), len = Buffer.byteLength(line);
+    durable(this.blocksPath, 'a', line + '\n');
+    this.index.push({ off: this.blocksEnd, len, time: b.time }); this.blocksEnd += len + 1;
     this.state = v.exec.state;
     this.lastDecided = { block: b, commit: c };
-    this.decidedLog.push({ block: b, commit: c });
     for (const fn of [...this.beaconWaiters]) fn();
     this.notePool(v.exec.events);
-    for (const tx of b.txs) { const id = txId(tx); this.mempool.delete(id); this.verified.delete(id); }
-    for (const [id, tx] of this.mempool) if (this.state.seen[id] !== undefined || this.state.time - tx.at >= this.state.params.tx_ttl_ms) this.mempool.delete(id);
+    for (const tx of b.txs) this.forget(txId(tx));
+    if (this.mempool.size) this.prune();
     if (announce) this.broadcast({ t: 'decided', block: b, commit: c });
     this.consensus.reset(this.state.height + 1);
     this.deliver(b, v.exec);
@@ -257,16 +334,56 @@ export class ChainNode {
     if (this.hasWork()) queueMicrotask(() => this.consensus.wake());
   }
 
-  /** A block with its decision from another node (we are catching up or missed the decision). */
-  private accept(b: Block, c: Commit): boolean {
-    if (b.height !== this.state.height + 1 || c.block !== blockId(b) || c.height !== b.height) return false;
+  /** A block with its decision from another node (we are catching up or missed the decision). The decision is checked before the costly proofs. */
+  private async accept(b: Block, c: Commit): Promise<boolean> {
+    const next = () => b?.height === this.state.height + 1;
+    if (!next() || c?.block !== blockId(b) || c.height !== b.height) return false;
     if (!commitOk(c, validatorsOf(this.state), this.state.chain, did => keyHistoryOf(this.state, did))) return false;
-    try { this.commit(b, c, false); return true; } catch { return false; }
+    await this.checkProofs(b.txs, true);
+    if (!next() || this.stopped) return false;                       // decided by ourselves meanwhile
+    try { this.commit(b, c, false); return true; } catch (e) { this.fail(e as Error); return false; }
+  }
+  /** Decided blocks from the file, from the number i (from 0). */
+  private blocksAt(i: number, count: number): { block: Block; commit: Commit }[] {
+    const part: { block: Block; commit: Commit }[] = [];
+    if (i < 0 || i >= this.index.length) return part;
+    const fd = openSync(this.blocksPath, 'r');
+    try {
+      for (let bytes = 0; part.length < count && i < this.index.length; i++) {
+        const { off, len } = this.index[i]!, buf = Buffer.alloc(len);
+        if (part.length && bytes + len > SYNC_BYTES) break;
+        for (let n = 0, k; n < len && (k = readSync(fd, buf, n, len - n, off + n)) > 0;) n += k;
+        const { block, commit } = JSON.parse(buf.toString('utf8')) as { block: Block; commit: Commit };
+        part.push({ block, commit }); bytes += len;
+      }
+    } finally { closeSync(fd); }
+    return part;
+  }
+  /** The beacon: the first decided block with a time not earlier than at, and the one before it. */
+  private beacon(at: number) {
+    let lo = 0, hi = this.index.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (this.index[mid]!.time >= at) hi = mid; else lo = mid + 1; }
+    if (lo >= this.index.length) return null;
+    return { prev: lo > 0 ? this.blocksAt(lo - 1, 1)[0]!.block : null, ...this.blocksAt(lo, 1)[0]! };
   }
 
   // ---------- links between nodes ----------
-  private broadcast(m: P2P) { const s = JSON.stringify(m); for (const p of this.peers.values()) try { p.send(s); } catch { /* */ } }
-  private hello(): P2P { return { t: 'hello', did: this.did, height: this.state.height }; }
+  /** Validators and the nodes from our settings; the rest are guests: they get decided blocks but have no say. */
+  private trusted(did: Did) { return validatorsOf(this.state).includes(did) || !!this.o.peers?.some(p => p.did === did); }
+  private broadcast(m: P2P) {
+    const s = JSON.stringify(m);
+    for (const l of this.links.values()) if (l.did && (m.t === 'decided' || this.trusted(l.did))) try { l.sock.send(s); } catch { /* */ }
+  }
+  private hello(c: string): P2P {
+    const h = { chain: this.state.chain, did: this.did, c };
+    return { t: 'hello', did: this.did, height: this.state.height, c, sig: toB64u(signBytes(this.o.keys, helloBytes(h))) };
+  }
+  /** A new connection: ask the other side to prove who it is. */
+  private link(sock: Sock) {
+    const l: Link = { sock, c: challenge(), did: null, budget: 10, at: this.now(), busy: 0 };
+    this.links.set(sock, l);
+    sock.send(JSON.stringify({ t: 'challenge', c: l.c }));
+  }
 
   /** A link that broke is dialled again at once, then with a growing pause; missed blocks come after the hello. */
   private dial(p: Peer, attempt = 0, again = false) {
@@ -276,53 +393,82 @@ export class ChainNode {
     try { ws = new WebSocket(u.toString()); } catch { return; }
     let up = false;
     closeOnSilence(ws);
-    ws.onopen = () => { up = true; ws.send(JSON.stringify(this.hello())); };
+    ws.onopen = () => { up = true; this.link(ws as unknown as Sock); };
     ws.onmessage = ev => this.onPeer(ws as unknown as Sock, String(ev.data));
-    ws.onclose = () => { for (const [d, s] of this.peers) if (s === (ws as unknown as Sock)) this.peers.delete(d);
+    ws.onclose = () => { this.links.delete(ws as unknown as Sock);
       if (up || again) setTimeout(() => this.dial(p, up ? 0 : attempt + 1, true), reconnectPause(up ? 0 : attempt + 1)); };
     ws.onerror = () => { /* the node is not running yet — it will connect to us itself */ };
   }
 
   private requestSync(h: number) {
-    if (this.syncing || h <= this.state.height) return;
-    this.syncing = true;
+    const now = Date.now();
+    if (h <= this.state.height || (this.syncing.height === this.state.height && now - this.syncing.at < 1000)) return;   // already asked
+    this.syncing = { height: this.state.height, at: now };
     this.broadcast({ t: 'get_blocks', from: this.state.height + 1 });
-    queueMicrotask(() => { this.syncing = false; });
   }
 
   private onPeer(sock: Sock, raw: string) {
+    const l = this.links.get(sock);
     let m: P2P;
     try { m = JSON.parse(raw) as P2P; } catch { return; }
-    this.inbox = this.inbox.then(() => this.handlePeer(sock, m)).catch(() => {});
+    if (!l || !m || typeof m !== 'object') return;
+    this.handlePeer(l, m);
   }
+  /** Catching up goes in its own order, proposals in theirs, votes are handled at once: a flood of one does not hold up the others. */
+  private syncQueue: Promise<void> = Promise.resolve();
+  private proposalQueue: Promise<void> = Promise.resolve();
 
-  private async handlePeer(sock: Sock, m: P2P) {
+  private handlePeer(l: Link, m: P2P) {
+    const { sock } = l, say = (x: P2P) => { try { sock.send(JSON.stringify(x)); } catch { /* */ } };
+    if (m.t === 'challenge') { if (typeof m.c === 'string' && m.c.length === 43) say(this.hello(m.c)); return; }
+    if (m.t === 'hello') {
+      if (l.did || !isDid(m.did) || m.did === this.did || m.c !== l.c) return;
+      try { if (!verifyBytes(m.did, fromB64u(m.sig), helloBytes({ chain: this.state.chain, did: m.did, c: l.c }), { live: true, history: keyHistoryOf(this.state, m.did) })) return; } catch { return; }
+      const same = [...this.links.values()].filter(x => x.did === m.did).length, guests = [...this.links.values()].filter(x => x.did && !this.trusted(x.did)).length;
+      if (same >= SOCKETS_PER_NODE || (!this.trusted(m.did) && guests >= GUESTS)) { try { sock.close(); } catch { /* */ } return; }
+      l.did = m.did;
+      if (m.height > this.state.height) say({ t: 'get_blocks', from: this.state.height + 1 });
+      // what was sent while there was no link was lost: the waiting operations and our word at this height
+      if (this.trusted(m.did)) { for (const tx of [...this.mempool.values()].slice(0, 500)) say({ t: 'tx', tx }); for (const x of this.consensus.said()) say(x); }
+      return;
+    }
+    if (!l.did) return;                                                  // it has not said who it is
+    const trusted = this.trusted(l.did);
     switch (m.t) {
-      case 'hello':
-        if (!isDid(m.did)) return;
-        this.peers.set(m.did, sock);
-        if (m.height > this.state.height) sock.send(JSON.stringify({ t: 'get_blocks', from: this.state.height + 1 }));
-        // answer an incoming connection with our own hello, so that they know us too
+      case 'tx': {
+        // each link has a limited number of operations being checked
+        if (l.busy >= 64) return;
+        l.busy++;
+        void this.submit(m.tx, false).catch(() => {}).finally(() => { l.busy--; });
         return;
-      case 'tx': await this.submit(m.tx, false); return;
+      }
       case 'get_blocks': {
-        if (!Number.isSafeInteger(m.from) || m.from < 1) return;
-        const lines = existsSync(this.blocksPath) ? readFileSync(this.blocksPath, 'utf8').split('\n').filter(Boolean) : [];
-        const items = lines.slice(m.from - 1, m.from - 1 + SYNC_BATCH).map(l => JSON.parse(l) as { block: Block; commit: Commit });
-        if (items.length) sock.send(JSON.stringify({ t: 'blocks', items }));
+        if (!Number.isSafeInteger(m.from) || m.from < 1 || m.from > this.index.length) return;
+        const now = Date.now();
+        l.budget = Math.min(10, l.budget + Math.max(0, now - l.at) / 100); l.at = now;
+        if (l.budget < 1) return;
+        l.budget--;
+        say({ t: 'blocks', items: this.blocksAt(m.from - 1, SYNC_BATCH) });
         return;
       }
       case 'blocks': {
-        let n = 0;
-        await this.checkProofs((m.items ?? []).flatMap(it => it.block?.txs ?? []));
-        for (const it of m.items ?? []) { if (it.block.height <= this.state.height) continue; if (!this.accept(it.block, it.commit)) break; n++; }
-        if (n === SYNC_BATCH) sock.send(JSON.stringify({ t: 'get_blocks', from: this.state.height + 1 }));
+        if (!trusted || !Array.isArray(m.items) || m.items.length > SYNC_BATCH) return;
+        this.syncQueue = this.syncQueue.then(async () => {
+          let n = 0;
+          for (const it of m.items) { if (!it?.block || it.block.height <= this.state.height) continue; if (!(await this.accept(it.block, it.commit))) break; n++; }
+          if (n) say({ t: 'get_blocks', from: this.state.height + 1 });
+        }).catch(() => {});
         return;
       }
-      case 'decided': await this.checkProofs(m.block?.txs ?? []); this.accept(m.block, m.commit); return;
-      case 'closure_sig': this.addClosureSig(m.escrow, m.validator, m.sig); return;
-      case 'proposal': await this.checkProofs(m.p?.block?.txs ?? []); this.consensus.receive(m); return;
-      case 'vote': this.consensus.receive(m); return;
+      case 'decided': if (trusted) this.syncQueue = this.syncQueue.then(async () => { if (m.block?.height > this.state.height + 1) this.requestSync(m.block.height); else await this.accept(m.block, m.commit); }).catch(() => {}); return;
+      case 'closure_sig': if (trusted) this.addClosureSig(m.escrow, m.validator, m.sig); return;
+      case 'proposal':
+        if (!trusted) return;
+        // a proposal of another height is only a sign that we are behind; the proofs are checked for those that can be voted for
+        if (!this.consensus.worth(m.p)) { this.consensus.receive(m); return; }
+        this.proposalQueue = this.proposalQueue.then(async () => { if (this.consensus.worth(m.p)) await this.checkProofs(m.p.block.txs ?? [], true); this.consensus.receive(m); }).catch(() => {});
+        return;
+      case 'vote': if (trusted) this.consensus.receive(m); return;
     }
   }
 
@@ -341,7 +487,7 @@ export class ChainNode {
   private addClosureSig(escrow: string, validator: Did, sig: string) {
     const c = this.state.pescrows[escrow]?.closure as unknown as ChainClosure | undefined;
     if (!c || !validatorsOf(this.state).includes(validator)) return;
-    try { if (!verifyBytes(validator, fromB64u(sig), closureCertBytes(c))) return; } catch { return; }
+    try { if (!verifyBytes(validator, fromB64u(sig), closureCertBytes(c), { live: true, history: keyHistoryOf(this.state, validator) })) return; } catch { return; }
     let m = this.closureSigs.get(escrow); if (!m) this.closureSigs.set(escrow, m = new Map());
     m.set(validator, sig);
   }
@@ -381,23 +527,28 @@ export class ChainNode {
 
   private serve() {
     const node = this;
-    return Bun.serve<{ kind: 'p2p' | 'watch' }, never>({
+    return Bun.serve<{ kind: 'p2p' | 'watch'; c: string }, never>({
       port: this.o.port, hostname: this.o.hostname ?? '127.0.0.1',
       // a proof check may wait in the engine's queue: do not cut off the request for being idle
       idleTimeout: 0,
       async fetch(req, srv) {
         const url = new URL(req.url);
-        if (url.pathname === '/p2p' || url.pathname === '/watch') return srv.upgrade(req, { data: { kind: url.pathname === '/p2p' ? 'p2p' : 'watch' } }) ? undefined : new Response('upgrade', { status: 400 });
+        if (url.pathname === '/p2p' || url.pathname === '/watch') return srv.upgrade(req, { data: { kind: url.pathname === '/p2p' ? 'p2p' : 'watch', c: challenge() } }) ? undefined : new Response('upgrade', { status: 400 });
         if (url.pathname === '/tx' && req.method === 'POST') {
-          let tx: Tx; try { tx = await req.json() as Tx; } catch { return Response.json({ ok: false, error: 'json' }, { status: 400 }); }
+          let tx: Tx;
+          const text = await readCapped(req, MAX_TX_BYTES);
+          if (text === null) return Response.json({ ok: false, error: `the operation is larger than ${MAX_TX_BYTES} bytes` }, { status: 413 });
+          try { tx = JSON.parse(text) as Tx; } catch { return Response.json({ ok: false, error: 'json' }, { status: 400 }); }
           try {
             const r = await node.submit(tx);
             return Response.json(r, { status: r.ok ? 202 : 400 });
           } catch (e) {
             console.error('node: failure while accepting an operation', (e as Error).stack);
-            return Response.json({ ok: false, error: `node failure: ${(e as Error).message}` }, { status: 500 });
+            return Response.json({ ok: false, error: 'node failure' }, { status: 500 });
           }
         }
+        // anyone checks it against the network's name
+        if (url.pathname === '/genesis') return Response.json(node.o.genesis);
         // outcomes of closed deals in a batch: for a party that was switched off when the deal closed (not polling — once at startup)
         if (url.pathname === '/closed') return Response.json(Object.fromEntries((url.searchParams.get('ids') ?? '').split(',').filter(Boolean).slice(0, 100)
           .map(id => { const e = node.state.pescrows[id]; return [id, e?.state === 'closed' ? e.closure : null]; })));
@@ -429,7 +580,7 @@ export class ChainNode {
           try { key = JSON.parse(url.searchParams.get('key') ?? ''); if (!Array.isArray(key) || !key.every(x => typeof x === 'string' || Number.isSafeInteger(x))) throw 0; } catch { return Response.json({ error: 'key: a JSON array of strings and numbers' }, { status: 400 }); }
           const d = node.decided();
           if (!d) return Response.json({ error: 'there are no blocks yet' }, { status: 404 });
-          return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key) });
+          return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key), head: stateProof(node.state, ['head']) });
         }
         if (url.pathname === '/ballot') { const bl = node.state.ballots?.[url.searchParams.get('id') ?? '']; return Response.json(bl ? { organizer: bl.organizer, title: bl.title, options: bl.options, opened_at: bl.opened_at, close_at: bl.close_at, tally: bl.tally, closed: bl.closed, voted: Object.keys(bl.nfs).length } : null); }
         if (url.pathname === '/tax') return Response.json(node.state.tax?.rates ?? []);
@@ -448,35 +599,40 @@ export class ChainNode {
         if (url.pathname === '/beacon') {
           const at = Number(url.searchParams.get('at'));
           if (!Number.isSafeInteger(at)) return Response.json({ error: 'at: ms' }, { status: 400 });
-          const find = () => { const i = node.decidedLog.findIndex(x => x.block.time >= at); return i < 0 ? null : { prev: i > 0 ? node.decidedLog[i - 1]!.block : null, ...node.decidedLog[i]! }; };
+          const find = () => node.beacon(at);
           let r = find();
-          if (!r && url.searchParams.get('wait') === '1') r = await new Promise(res => { const fn = () => { const x = find(); if (x) { node.beaconWaiters.delete(fn); res(x); } }; node.beaconWaiters.add(fn); req.signal.addEventListener('abort', () => node.beaconWaiters.delete(fn)); });
+          if (!r && url.searchParams.get('wait') === '1') {
+            if (node.beaconWaiters.size >= BEACON_WAITERS) return Response.json({ error: 'too many are waiting' }, { status: 503 });
+            // only the time is compared with each new block; the block is read once, when it has come
+            r = await new Promise(res => { const fn = () => { if (node.state.time >= at) { node.beaconWaiters.delete(fn); res(find()); } }; node.beaconWaiters.add(fn); req.signal.addEventListener('abort', () => { node.beaconWaiters.delete(fn); res(null); }); });
+          }
           return r ? Response.json(r) : Response.json({ error: 'there is no such block yet' }, { status: 404 });
         }
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });
       },
       websocket: {
-        idleTimeout: WS_IDLE_S,
-        open(ws) { if (ws.data.kind === 'p2p') ws.send(JSON.stringify(node.hello())); },
+        idleTimeout: WS_IDLE_S, maxPayloadLength: 64 * 1024 * 1024,
+        open(ws) { if (ws.data.kind === 'p2p') node.link(ws as unknown as Sock); else ws.send(JSON.stringify({ t: 'challenge', c: ws.data.c })); },
         message(ws, msg) {
           if (ws.data.kind === 'p2p') { node.onPeer(ws as unknown as Sock, String(msg)); return; }
-          // a participant's subscription to their own account: a signed hello
-          let w: { chain: string; did: Did; at: number; sig: string };
+          // a participant's subscription to their own account: a signed answer to the challenge of this connection
+          let w: { chain: string; did: Did; c: string; sig: string };
+          if (msg.length > MAX_WATCH_HELLO || node.watchers.size >= MAX_WATCHERS) { ws.close(); return; }
           try { w = JSON.parse(String(msg)); } catch { ws.close(); return; }
           let ok = false;
-          try { ok = w.chain === node.state.chain && isDid(w.did) && Math.abs(node.now() - w.at) < 120_000 && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w)); } catch { ok = false; }
+          try { ok = w.chain === node.state.chain && isDid(w.did) && w.c === ws.data.c && verifyBytes(w.did, fromB64u(w.sig), watchBytes(w), { live: true, history: keyHistoryOf(node.state, w.did) }); } catch { ok = false; }
           if (!ok) { ws.close(); return; }
           node.watchers.set(ws as unknown as Sock, w.did);
           const since = (w as { since?: unknown }).since;
-          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members,
+          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members, keys: node.state.key_rotations ?? {},
             // open shielded deals also go to everyone: who a party is, they learn by their own keys and openings
             pescrows: Object.values(node.state.pescrows).filter(e => e.state === 'locked') }));
           if (Number.isSafeInteger(since)) node.replay(ws as unknown as Sock, w.did, since as number);
         },
         close(ws) {
           node.watchers.delete(ws as unknown as Sock);
-          for (const [d, s] of node.peers) if (s === (ws as unknown as Sock)) node.peers.delete(d);
+          node.links.delete(ws as unknown as Sock);
         },
       },
     });
@@ -486,7 +642,7 @@ export class ChainNode {
 /** How many recent blocks a node remembers in order to resend events after a broken connection. */
 const RECENT_BLOCKS = 1000;
 
-export const signWatch = (keys: KeyPair, chain: string, at = Date.now()) => {
-  const w = { chain, did: keys.did, at };
+export const signWatch = (keys: KeyPair, chain: string, c: string) => {
+  const w = { chain, did: keys.did, c };
   return { ...w, sig: toB64u(signBytes(keys, watchBytes(w))) } as unknown as Json;
 };

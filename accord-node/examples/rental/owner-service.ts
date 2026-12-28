@@ -1,11 +1,11 @@
 // Example of an owner node (ADR 0013, profile rental/v0): a rental company or a private person. A quote with date booking, a check of the renter's
 // driving license by their passport, acceptance only by the profile's plan with an arbiter drawn by lot, a guarantee of the arbiter's fee,
 // a handover act and a return act with the renter's meeting proof, a damage claim.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { presentDocument, documentDigest, type HeldDocument, seal, unseal, AccordError, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'accord-core';
-import { commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+import { presentDocument, documentDigest, type HeldDocument, seal, unseal, AccordError, verifyCredentialBundle, replyTo, toHex, fromHex, keyPairFromSeed, type Did, type Json, type HashId, type KeyPair, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, writeJson } from 'accord-core';
+import { commitAmount, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, DAY_MS, rentalPlan, samePlan, checkRentalArbiter, actHash, actId, returnAmounts,
   type Act, type BundleT, type Money, type Geo, type OwnerQuoteTerms, type PricePart, type RentalPayment, type PlanParams } from './profile.ts';
@@ -31,6 +31,8 @@ export interface OwnerOptions {
 /** What the owner keeps about a deal: dates, price, acts. */
 interface DealFile { plate: string; days: number; per_day: number; handover?: Act; ret?: Act; pending?: Act; deposit_seen?: number; deposit?: number; extended?: string; fine?: HeldDocument }
 
+interface Booking { plate: string; from: number; to: number; quote: string; until?: number }
+
 export class RentalOwner {
   readonly units = new Map<string, Unit>();
   constructor(readonly node: Node, readonly opts: OwnerOptions) { mkdirSync(this.dDir, { recursive: true }); }
@@ -38,11 +40,13 @@ export class RentalOwner {
   private get dDir() { return join(this.node.dir, 'rental'); }
   private get day() { return this.opts.day_ms ?? DAY_MS; }
   private dealFile(id: string): DealFile | null { const p = join(this.dDir, `${id.replace(':', '-')}.json`); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as DealFile : null; }
-  private saveDeal(id: string, d: DealFile) { writeFileSync(join(this.dDir, `${id.replace(':', '-')}.json`), JSON.stringify(d, null, 2) + '\n'); }
+  private saveDeal(id: string, d: DealFile) { writeJson(join(this.dDir, `${id.replace(':', '-')}.json`), d); }
   private bookingsFile() { return join(this.dDir, 'bookings.json'); }
-  private bookings(): { plate: string; from: number; to: number; quote?: string }[] { return existsSync(this.bookingsFile()) ? JSON.parse(readFileSync(this.bookingsFile(), 'utf8')) : []; }
+  /** until — accepted but not concluded yet: held till then. */
+  private bookings(): Booking[] { return existsSync(this.bookingsFile()) ? (JSON.parse(readFileSync(this.bookingsFile(), 'utf8')) as Booking[]).filter(b => b.until === undefined || b.until > Date.now()) : []; }
+  private book(b: Booking) { writeJson(this.bookingsFile(), [...this.bookings().filter(x => x.quote !== b.quote), b]); }
   /** Release the booking: the vehicle was returned or the rental closed — the vehicle is free again. */
-  private release(quote: string) { writeFileSync(this.bookingsFile(), JSON.stringify(this.bookings().filter(b => b.quote !== quote), null, 2) + '\n'); }
+  private release(quote: string) { writeJson(this.bookingsFile(), this.bookings().filter(b => b.quote !== quote)); }
   addUnit(u: Unit) { this.units.set(u.plate, u); }
 
   /** Whether the vehicle is free on these dates. */
@@ -64,7 +68,7 @@ export class RentalOwner {
         const price: PricePart = { per_day: u.per_day, total: { amount: u.per_day.amount * days, currency: u.per_day.currency }, deposit: u.deposit };
         const terms: OwnerQuoteTerms = { plate: u.plate, from: new Date(from).toISOString(), days, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
           unit: u.bundle, plan, arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -76,6 +80,8 @@ export class RentalOwner {
         const t = offer.terms as Record<string, Json>;
         const p = t.payment as unknown as RentalPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+        const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
+        if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkRentalArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(p.plan, rentalPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.owner !== qt.deal_key || JSON.stringify(p.pay_to?.owner) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
@@ -86,14 +92,17 @@ export class RentalOwner {
         if (!v.ok) throw new AccordError('forbidden', `renter passport: ${v.errors.join('; ')}`);
         const u = this.units.get(qt.plate)!;
         if (v.claims.human !== true || (u.category === 'A' ? v.claims.license_a : v.claims.license_b) !== true) throw new AccordError('forbidden', `a driving license of category ${u.category} is required`);
-        if (!this.free(qt.plate, Date.parse(qt.from), Date.parse(qt.from) + qt.days * this.day)) throw new AccordError('conflict', 'already taken on these dates');
+        const from = Date.parse(qt.from), to = from + qt.days * this.day;
+        if (!this.free(qt.plate, from, to)) throw new AccordError('conflict', 'already taken on these dates');
+        this.book({ plate: qt.plate, from, to, quote: q.id, until: acceptedUntil(offer) });
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
         const qt = q.terms as unknown as OwnerQuoteTerms;
         const from = Date.parse(qt.from);
-        writeFileSync(this.bookingsFile(), JSON.stringify([...this.bookings(), { plate: qt.plate, from, to: from + qt.days * this.day, quote: q.id }], null, 2) + '\n');
+        this.book({ plate: qt.plate, from, to: from + qt.days * this.day, quote: q.id });
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d) return;
@@ -102,15 +111,17 @@ export class RentalOwner {
         // the renter's deposit that came to us (including the additional payment for an extension)
         if (e.kind === 'line' && e.line?.payout === PAYOUT.deposit && e.line.opening?.recipient.owner === this.node.payTo().owner) {
           const f = this.dealFile(e.escrow) ?? ({} as DealFile);
-          this.saveDeal(e.escrow, { ...f, deposit_seen: (f.deposit_seen ?? 0) + e.line.opening.cap });
+          // counted over all the lines: a repeated event adds nothing
+          this.saveDeal(e.escrow, { ...f, deposit_seen: this.node.party!.myLines(e.escrow).filter(l => l.payout === PAYOUT.deposit && l.opening!.recipient.owner === this.node.payTo().owner).reduce((s, l) => s + l.opening!.cap, 0) });
         }
-        if (myQuote && (e.kind === 'closed' || (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'returned'))) this.release(myQuote.id);
+        if (myQuote && (e.kind === 'closed' || e.kind === 'unpaid' || factBy(e, 'returned', 'owner'))) this.release(myQuote.id);
         if (e.kind === 'line' && e.line?.payout === PAYOUT.rent && e.line.opening?.recipient.owner === this.node.payTo().owner) {
           const q = offer.quotes.find(x => x.issuer === this.did)!;
           const qt = q.terms as unknown as OwnerQuoteTerms;
           const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
           if (e.line.opening.cap !== price.total.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — not handing over`); return; }
           this.saveDeal(e.escrow, { ...(this.dealFile(e.escrow) ?? {}), plate: qt.plate, days: qt.days, per_day: price.per_day.amount, deposit: price.deposit.amount });
+          if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'owner')) return;
           // guarantee of the arbiter's fee: if we turn out to be wrong, we pay
           const aq = ((offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
           const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
@@ -124,7 +135,7 @@ export class RentalOwner {
   /** Handover act: photos, mileage, fuel. The renter looks at it and confirms the meeting under this act. */
   handoverAct(id: HashId, o: { photos: string[]; odometer_km: number; fuel_pct: number }): Act {
     const d = this.dealFile(id);
-    if (!d) throw new Error('the rental is not paid');
+    if (!d?.plate || (d.deposit_seen ?? 0) < (d.deposit ?? 0)) throw new Error('the rental is not paid or the deposit is not locked');
     const act: Act = { kind: 'handover', plate: d.plate, photos: o.photos, odometer_km: o.odometer_km, fuel_pct: o.fuel_pct, at: new Date().toISOString() };
     this.saveDeal(id, { ...d, pending: act });
     return act;
@@ -173,7 +184,7 @@ export class RentalOwner {
         const r = await this.node.fact(id, 'extended', mine!.data as Record<string, Json>, 'owner');
         if (!r.ok) throw new AccordError('internal', r.error ?? 'the network did not accept it');
         this.saveDeal(id, { ...f, extended: new Date(until).toISOString() });
-        writeFileSync(this.bookingsFile(), JSON.stringify(this.bookings().map(b => b.quote === d.agreement.offer.quotes.find(x => x.issuer === this.did)!.id ? { ...b, to: until } : b), null, 2) + '\n');
+        writeJson(this.bookingsFile(), this.bookings().map(b => b.quote === d.agreement.offer.quotes.find(x => x.issuer === this.did)!.id ? { ...b, to: until } : b));
         return replyTo(this.node.keys, env, { type: 'rental.extend', body: { until: new Date(until).toISOString() } });
       },
       // fine: the renter collects the authority's document to check it themselves
@@ -239,7 +250,7 @@ export function loadUnits(dir: string): Unit[] {
 export function saveUnit(dir: string, u: Unit) {
   mkdirSync(join(dir, 'units'), { recursive: true });
   const { keys, ...rest } = u;
-  writeFileSync(join(dir, 'units', `${u.plate.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`), JSON.stringify({ ...rest, seed_hex: toHex(keys.secretKey) }, null, 2) + '\n', { mode: 0o600 });
+  writeJson(join(dir, 'units', `${u.plate.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.json`), { ...rest, seed_hex: toHex(keys.secretKey) });
 }
 
 // bun examples/rental/owner-service.ts --data data/rent1 --port 7430 --chain <network did>=<url> --chain-id <name> --accreditor <did>=<url> [--day-ms N]

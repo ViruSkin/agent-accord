@@ -88,7 +88,8 @@ the seller's.
 
 1. The agent finds a listing, takes the seller's quote, checks the title document.
 2. The agent takes the registry's quote — the statement — and checks it (see above); chooses an arbiter by lot.
-3. Agreement; the buyer locks the price, the fee and the duty in three lines.
+3. Agreement; the buyer locks the price, the fee and the duty in three lines. The registry keeps the case under the deal id (the hash of
+   the signed offer): an identifier chosen by the author does not name a case.
 4. The seller sees the price line for its amount (only the seller sees it), posts the guarantee of the arbiter's fee and
    submits to the registry the application `property.register` `{ agreement }`.
 5. The registry sees its lines for the fee and the duty with the amounts from the quote, and the seller's application.

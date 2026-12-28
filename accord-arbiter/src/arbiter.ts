@@ -1,14 +1,14 @@
 // Arbiter framework: takes the arbiter role in agreements, runs dispute cases, issues a ruling
 // as a signed fact 'ruling' — the ledger pays out on it at once. spec: 06
 // An arbiter is an organization, so it is built on the node framework (accord-node): journal, passport, deals, ledger subscription.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  replyTo, AccordError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
+  replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
   type TrustView,  type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
 } from 'accord-core';
-import type { DealEvent, PlanPublic, ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { factBy, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 /** Payment in the agreement: shielded escrow of the Accord Network (a plan without amounts). */
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
@@ -31,7 +31,12 @@ export interface Ruling {
   /** Whose deposits to withhold: the losing party pays the arbiter. */
   forfeit?: string[];
   reason: string;
+  /** Rule even though nobody has deposited our fee: the case will not be paid. */
+  unpaid?: boolean;
 }
+
+/** Statements and evidence in one case: how many from one party, and the size of one (text and data, bytes of JSON). */
+const MAX_EVIDENCE = 100, MAX_EVIDENCE_BYTES = 256 * 1024;
 
 export interface ArbiterConfig { tariff: ArbiterTariff }
 /** No tariff — free for any amount. */
@@ -48,15 +53,12 @@ export class Arbiter {
     const bad = tariffErrors(tariff);
     if (bad.length) throw new Error(`tariff: ${bad.join('; ')}`);
     await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
-    writeFileSync(join(dir, 'arbiter.json'), JSON.stringify({ tariff }, null, 2) + '\n');
+    writeJson(join(dir, 'arbiter.json'), { tariff });
     return Arbiter.open(dir);
   }
 
   /** The arbiter's tariff is brackets by deal amount: the fee for a particular deal is named in the quote. */
-  config(): ArbiterConfig {
-    const p = join(this.node.dir, 'arbiter.json');
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterConfig : { tariff: FREE_TARIFF };
-  }
+  config(): ArbiterConfig { return readJson<ArbiterConfig>(join(this.node.dir, 'arbiter.json'), { tariff: FREE_TARIFF }); }
   static async open(dir: string): Promise<Arbiter> {
     const n = await Node.open(dir);
     mkdirSync(join(dir, 'cases'), { recursive: true });
@@ -68,8 +70,7 @@ export class Arbiter {
   // ---------- accreditation ----------
 
   accreditation(): { accreditor: Did; url: string; application_id: string; status: string; stake: { id: string } } | null {
-    const p = join(this.node.dir, 'accreditation.json');
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
+    return readJson(join(this.node.dir, 'accreditation.json'), null);
   }
 
   /** Application to an accreditor: a stake in the Accord Network in its favor (an open transaction) and an application with the arbiter's address. */
@@ -84,7 +85,7 @@ export class Arbiter {
       body: { role: 'arbiter', name: input.name, url: pub, stake } as unknown as Json }), 'accreditor.application');
     const b = res.body as { id: string; status: string };
     const st = { accreditor: input.accreditor, url: input.url, application_id: b.id, status: b.status, stake };
-    writeFileSync(join(this.node.dir, 'accreditation.json'), JSON.stringify(st, null, 2) + '\n');
+    writeJson(join(this.node.dir, 'accreditation.json'), st);
     return st;
   }
 
@@ -98,7 +99,7 @@ export class Arbiter {
         onEvent: env => {
           const s = (env.body as { status: string }).status;
           if (s === 'pending') return;
-          writeFileSync(join(this.node.dir, 'accreditation.json'), JSON.stringify({ ...cur, status: s }, null, 2) + '\n');
+          writeJson(join(this.node.dir, 'accreditation.json'), { ...cur, status: s });
           done = true; sub.close(); resolve(s);
         },
         onError: e => { if (!done) reject(e); },
@@ -109,12 +110,19 @@ export class Arbiter {
 
   // ---------- cases ----------
 
-  case(id: HashId): ArbiterCase | null {
-    const p = join(this.casesDir, `${fname(id)}.json`);
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ArbiterCase : null;
+  private casePath(id: string) { return join(this.casesDir, `${fname(id)}.json`); }
+  case(id: HashId): ArbiterCase | null { return readJson<ArbiterCase | null>(this.casePath(id), null); }
+  cases(): ArbiterCase[] { return readdirSync(this.casesDir).filter(f => f.endsWith('.json')).map(f => readJson<ArbiterCase>(join(this.casesDir, f), null as never)); }
+  /** Change a case: the service and the command line (another process) do it one at a time, on the latest version. */
+  private change(id: HashId, fn: (c: ArbiterCase) => ArbiterCase): ArbiterCase {
+    const c = withFileLock(this.casePath(id), () => { const c = fn(this.case(id) ?? this.blank(id)); writeJson(this.casePath(id), c); return c; });
+    this.emit(id);
+    return c;
   }
-  cases(): ArbiterCase[] { return readdirSync(this.casesDir).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.casesDir, f), 'utf8')) as ArbiterCase); }
-  private save(c: ArbiterCase) { writeFileSync(join(this.casesDir, `${fname(c.agreement)}.json`), JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); this.emit(c.agreement); }
+  /** The ruling being announced: kept until the network accepts it, so that a failure in between does not leave the case open. */
+  private draftPath(id: string) { return join(this.casesDir, `${fname(id)}.draft`); }
+  /** The parties' signed envelopes with statements and evidence, as received: who said what can be proven to anyone. */
+  private envelopesPath(id: string) { return join(this.casesDir, `${fname(id)}.envelopes.jsonl`); }
 
   /** A change of a case goes to subscribers at once. Changes from the command line arrive through watchCases. */
   onCase(fn: (c: ArbiterCase) => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -131,27 +139,56 @@ export class Arbiter {
 
   private blank(id: HashId): ArbiterCase { return { agreement: id, status: 'open', opened_by: null, statement: null, opened_at: null, evidence: [], ruling: null }; }
 
-  dispute(from: Did, body: unknown): ArbiterCase {
-    const b = body as { agreement?: HashId; statement?: string; data?: Json };
+  dispute(env: Envelope): ArbiterCase {
+    const b = env.body as { agreement?: HashId; statement?: string; data?: Json } | null;
     if (typeof b?.agreement !== 'string' || typeof b.statement !== 'string' || !b.statement.trim()) throw new AccordError('bad_request', '{ agreement, statement }');
-    this.deal(b.agreement, from);
-    const c = this.case(b.agreement) ?? this.blank(b.agreement);
-    if (c.status === 'ruled') throw new AccordError('conflict', 'the case has already been ruled on');
-    if (!c.opened_by) Object.assign(c, { opened_by: from, statement: b.statement, opened_at: new Date().toISOString() });
-    else c.evidence.push({ from, text: b.statement, data: b.data ?? null, at: new Date().toISOString() });
-    this.save(c);
-    return c;
+    return this.add(env, b.agreement, b.statement, b.data, true);
   }
 
-  evidence(from: Did, body: unknown): ArbiterCase {
-    const b = body as { agreement?: HashId; text?: string; data?: Json };
+  /** Evidence belongs to a case: it is opened by a party's statement or by a dispute declared on the network. */
+  evidence(env: Envelope): ArbiterCase {
+    const b = env.body as { agreement?: HashId; text?: string; data?: Json } | null;
     if (typeof b?.agreement !== 'string' || typeof b.text !== 'string') throw new AccordError('bad_request', '{ agreement, text }');
-    this.deal(b.agreement, from);
-    const c = this.case(b.agreement) ?? this.blank(b.agreement);
-    if (c.status === 'ruled') throw new AccordError('conflict', 'the case has already been ruled on');
-    c.evidence.push({ from, text: b.text, data: b.data ?? null, at: new Date().toISOString() });
-    this.save(c);
-    return c;
+    return this.add(env, b.agreement, b.text, b.data, false);
+  }
+
+  private add(env: Envelope, id: HashId, text: string, data: Json | undefined, opens: boolean): ArbiterCase {
+    this.deal(id, env.from);
+    if (Buffer.byteLength(JSON.stringify({ text, data: data ?? null })) > MAX_EVIDENCE_BYTES) throw new AccordError('bad_request', `at most ${MAX_EVIDENCE_BYTES} bytes at a time: large files go to a storage, their digests here`);
+    if (!opens && !this.case(id)) throw new AccordError('conflict', 'there is no dispute in this deal: first arbiter.dispute');
+    const at = new Date().toISOString();
+    return this.change(id, c => {
+      if (c.status === 'ruled') throw new AccordError('conflict', 'the case has already been ruled on');
+      if (c.evidence.filter(e => e.from === env.from).length >= MAX_EVIDENCE) throw new AccordError('limit', `at most ${MAX_EVIDENCE} statements from one party`);
+      if (opens && !c.opened_by) Object.assign(c, { opened_by: env.from, statement: text, opened_at: at });
+      else c.evidence.push({ from: env.from, text, data: data ?? null, at });
+      appendFileSync(this.envelopesPath(id), JSON.stringify(env) + '\n', { mode: 0o600 });
+      return c;
+    });
+  }
+
+  /** The network has accepted our ruling: the case is closed with it. */
+  private ruled(id: HashId, ruling: Json) {
+    if (this.case(id)?.status !== 'ruled') this.change(id, c => ({ ...c, status: 'ruled', ruling: readJson<Json>(this.draftPath(id), ruling) }));
+    rmSync(this.draftPath(id), { force: true });
+  }
+
+  /** Whether our fee is on the network: a line for the arbiter's payout with at least the amount from our quote. */
+  private feeFunded(id: HashId, offer: Offer): boolean {
+    const fee = (offer.quotes.find(q => q.issuer === this.did)?.terms as { fee?: { amount: number; currency: string } } | undefined)?.fee;
+    if (!fee?.amount) return true;
+    const d = this.node.party?.deal(id);
+    return !!d && d.lines.some(l => l && !l.wrong && l.state === 'locked' && d.plan.payouts[l.payout]?.to === ARBITER_ROLE && l.opening?.currency === fee.currency && l.opening.cap >= fee.amount);
+  }
+
+  /** The same, if the deposit has just been made and its event is still on the way to us (a one-off limit on waiting). */
+  private feeSeen(id: HashId, offer: Offer, ms = 5000): Promise<boolean> {
+    if (this.feeFunded(id, offer)) return Promise.resolve(true);
+    return new Promise(res => {
+      const end = (v: boolean) => { off(); clearTimeout(t); res(v); };
+      const off = this.node.onEscrow(e => { if (e.escrow === id && this.feeFunded(id, offer)) end(true); });
+      const t = setTimeout(() => end(this.feeFunded(id, offer)), ms);
+    });
   }
 
   /**
@@ -176,14 +213,18 @@ export class Arbiter {
       if (!Number.isSafeInteger(amount) || amount < 0) throw new Error(`${role}: the amount must be an integer ≥ 0`);
     }
     if (r.forfeit?.some(x => !(x in offer.roles))) throw new Error('forfeit: roles from the agreement');
+    // the network may already have our ruling: a failure came before we wrote it down
+    const known = this.node.party?.deal(id)?.facts.find(f => f.event === RULING_EVENT && f.role === ARBITER_ROLE);
+    if (known) { this.ruled(id, (known.data ?? null) as Json); throw new Error('the case has already been ruled on — the ruling is final'); }
+    if (!r.unpaid && !(await this.feeSeen(id, offer))) throw new Error('nobody has deposited the arbiter\'s fee for this case: whoever disputes makes the deposit (spec 06 §Dispute)');
     const data: Record<string, Json> = { reason: r.reason, forfeit: (r.forfeit ?? []) as Json };
     const amounts: Record<string, { value: number; to: Did[] }> = {};
     for (const [field, to] of allowed) amounts[field] = { value: r.amounts[field] ?? 0, to };   // not specified — do not pay
-    const view = await this.node.fact(id, RULING_EVENT, data, ARBITER_ROLE, amounts);
-    if (!view.ok) throw new Error(`the network did not accept the ruling: ${view.error}`);
     const ruling: Record<string, Json> = { ...data, ...r.amounts };
-    const c = this.case(id) ?? this.blank(id);
-    this.save({ ...c, status: 'ruled', ruling });
+    writeJson(this.draftPath(id), ruling);
+    const view = await this.node.fact(id, RULING_EVENT, data, ARBITER_ROLE, amounts);
+    if (!view.ok) { rmSync(this.draftPath(id), { force: true }); throw new Error(`the network did not accept the ruling: ${view.error}`); }
+    this.ruled(id, ruling);
     return view;
   }
 
@@ -210,7 +251,7 @@ export class Arbiter {
           deal_key: self.node.dealKey(`quote:${req.id}`), pay_to: self.node.payTo() as unknown as Json }, ttlMs: 10 * 60_000 };
       },
       async accept(offer, ctx) {
-        if (!ctx.roles.includes(ARBITER_ROLE)) throw new AccordError('forbidden', 'in agreements we act only as the arbiter');
+        if (ctx.roles.length !== 1 || ctx.roles[0] !== ARBITER_ROLE) throw new AccordError('forbidden', 'in agreements we act only as the arbiter');
         const p = paymentOf(offer);
         if (!p?.plan || !p.plan.payouts.every(x => hasRuling(x.release))) throw new AccordError('forbidden', 'in the payment plan the arbiter\'s ruling must be able to release every payout');
         const q = ctx.myQuotes[0];
@@ -223,7 +264,10 @@ export class Arbiter {
       escrow: (e: DealEvent) => {
         // a dispute reported to the network opens a case even if there is no statement yet
         const f = e.change.fact as { event?: string } | undefined;
-        if (e.kind === 'fact' && /disput/.test(f?.event ?? '') && this.node.deals().deal(e.escrow as HashId) && !this.case(e.escrow as HashId)) this.save(this.blank(e.escrow as HashId));
+        if (e.kind === 'fact' && /disput/.test(f?.event ?? '') && this.node.deals().deal(e.escrow as HashId) && !this.case(e.escrow as HashId)) this.change(e.escrow as HashId, c => c);
+        // our own ruling from the network, also after a restart (the snapshot of deals comes as the same events)
+        const mine = factBy(e, RULING_EVENT, ARBITER_ROLE);
+        if (mine && this.node.deals().deal(e.escrow as HashId)) this.ruled(e.escrow as HashId, (mine.data ?? null) as Json);
         if (extra.escrow) return extra.escrow(e);
       },
     };
@@ -231,8 +275,8 @@ export class Arbiter {
 
   handlers(): Record<string, MessageHandler> {
     return {
-      [MT_ARBITER_DISPUTE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.dispute(env.from, env.body) as unknown as Json }),
-      [MT_ARBITER_EVIDENCE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.evidence(env.from, env.body) as unknown as Json }),
+      [MT_ARBITER_DISPUTE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.dispute(env) as unknown as Json }),
+      [MT_ARBITER_EVIDENCE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.evidence(env) as unknown as Json }),
     };
   }
 

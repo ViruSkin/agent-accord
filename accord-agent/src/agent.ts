@@ -1,5 +1,5 @@
 // Framework of a person's agent: passport, indexers, search with verification, comparing indexers. spec: 03, 09
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
@@ -11,7 +11,7 @@ import {
   issuePower, presentPower, powerCovers, hashId, statusTag, type PowerCheck, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
-  type DealBehavior, type MessageHandler, type Receipt, type Visibility,
+  type DealBehavior, type MessageHandler, type Receipt, type Visibility, writeJson, canonicalString, verifyPower,
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
@@ -49,6 +49,8 @@ export interface PersonCredentialState {
 }
 
 export type ChannelFactory = (url: string) => Channel;
+/** How many signed search responses are kept. */
+const KEEP_EVIDENCE = 500;
 const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
 /** A person from the trust circle: did and the address where their journal can be read (gateway or mirror). */
@@ -78,12 +80,16 @@ export class Agent {
    * The rotation record goes into the own journal: subscribers (indexers, deal parties) learn at once, and signatures made
    * later with the previous keys no longer pass with them.
    */
-  async rotateKeys(o: { nextPath?: string; afterPath?: string } = {}): Promise<{ rotation: KeyRotation; record: SignedRecord }> {
+  async rotateKeys(o: { nextPath?: string; afterPath?: string; leaked?: boolean } = {}): Promise<{ rotation: KeyRotation; record: SignedRecord }> {
     const p = Agent.paths(this.dir);
     const party = this.party;
-    return rotateParticipantKeys(p.keys, this.keys, this.log, { nextPath: o.nextPath ?? p.next, ...(o.afterPath ? { afterPath: o.afterPath } : {}),
+    return rotateParticipantKeys(p.keys, this.keys, this.log, { nextPath: o.nextPath ?? p.next, ...(o.afterPath ? { afterPath: o.afterPath } : {}), ...(o.leaked ? { leaked: true } : {}),
       // the network learns of the rotation from a signature by the new set: from then on it rejects operations signed by the previous set (spec 12 §Key rotation)
-      ...(party ? { announce: () => party.client.send('keys.rotate', {}) } : {}) });
+      ...(party ? { announce: async () => {
+      await party.client.must('keys.rotate', {});
+      // the former secret opens the former wallet too; with open deals the money is moved by hand once they are closed
+      if (o.leaked) await party.moveWallet().catch(e => console.error(`the wallet has not been moved to the new keys: ${(e as Error).message}`));
+    } } : {}) });
   }
 
   // ---------- holder documents (ADR 0014) ----------
@@ -98,7 +104,7 @@ export class Agent {
   holderKey(ref: string): Did {
     if (!this.party) throw new Error('the agent is not connected to the network');
     const did = this.party.dealKey(ref).did;
-    const all = this.docKeys(); if (!all[did]) { all[did] = ref; writeFileSync(this.docKeysFile(), JSON.stringify(all)); }
+    const all = this.docKeys(); if (!all[did]) { all[did] = ref; writeJson(this.docKeysFile(), all); }
     return did;
   }
   /** Holder key (one-time): to sign a request with it, for example a search with a pass. */
@@ -107,7 +113,7 @@ export class Agent {
   /** Search passes by indexer (spec 03 §Search subscription). */
   searchPasses(): Record<string, SearchPass> { return existsSync(this.passesFile()) ? JSON.parse(readFileSync(this.passesFile(), 'utf8')) as Record<string, SearchPass> : {}; }
   /** Search at the indexer with this pass (sign the search with its key). */
-  useSearchPass(p: SearchPass) { writeFileSync(this.passesFile(), JSON.stringify({ ...this.searchPasses(), [p.issuer]: p })); }
+  useSearchPass(p: SearchPass) { writeJson(this.passesFile(), { ...this.searchPasses(), [p.issuer]: p }); }
   /** Which key signs the search: with a valid pass — the pass key, otherwise the own did. */
   private searchKeys(indexer: Did): KeyPair {
     const p = this.searchPasses()[indexer];
@@ -125,7 +131,7 @@ export class Agent {
   /** Who holds the document now (according to the network). */
   async documentHolder(id: string): Promise<Did | null> {
     const h = this.documents.get(id); if (!h) throw new Error('no such document');
-    return (await documentHolding((await this.chainOf()).url, h.document, h.document.sigs[0]!.by))?.holder ?? null;
+    return (await documentHolding(await this.chainOf(), h.document, h.document.sigs[0]!.by))?.holder ?? null;
   }
   /**
    * Transfer a document (give a ticket as a gift): our one-time key signs the operation, and the network checks that we hold it and
@@ -148,10 +154,10 @@ export class Agent {
   async acceptDocument(h: HeldDocument): Promise<void> {
     const v = verifyDocument(h.document);
     if (!v.ok) throw new Error(`document: ${v.errors.join('; ')}`);
-    const holder = (await documentHolding((await this.chainOf()).url, h.document, h.document.sigs[0]!.by))?.holder;
+    const holder = (await documentHolding(await this.chainOf(), h.document, h.document.sigs[0]!.by))?.holder;
     if (!holder || !this.docKeys()[holder]) throw new Error('we are not the holder of this document in the network');
-    this.documents.add([h], { transferred: true });
-    const all = this.heldBy(); all[h.document.id] = holder; writeFileSync(join(this.dir, 'document-holders.json'), JSON.stringify(all));
+    if (!this.documents.add([h], { transferred: true }) && !this.documents.get(h.document.id)) throw new Error('the document was not accepted: the fields are not from it, or it was given away');
+    const all = this.heldBy(); all[h.document.id] = holder; writeJson(join(this.dir, 'document-holders.json'), all);
   }
   /** Open data sealed to our one-time holder key (for example, the key of a channel period). */
   async unsealForHolder(s: unknown, holder: string): Promise<Json> {
@@ -207,7 +213,7 @@ export class Agent {
     if (!c?.credential || !c.disclosures) throw new Error('a power of attorney is signed with a passport: there is no passport');
     const h = issuePower(this.keys, { representative, scope, ttlMs: o.ttlMs, signer: { credential: c.credential, disclosures: selectDisclosures(c.disclosures, o.disclose ?? []) } });
     const f = join(this.dir, 'powers-granted.json');
-    writeFileSync(f, JSON.stringify([...this.powersGranted(), h]), { mode: 0o600 });
+    writeJson(f, [...this.powersGranted(), h]);
     return h;
   }
   /** Powers of attorney we have issued (so that we can revoke them). */
@@ -229,17 +235,34 @@ export class Agent {
     const holders = Array.from({ length: o.holders ?? 5 }, (_, i) => this.holderKey(`power:${power.document.id}:${i}`));
     return { power, pay_to: this.payTo(), holders };
   }
-  /** Accept a power of attorney (we are the representative): only one issued to us, and only a power of attorney; with a kit, also the address and the keys. */
-  acceptPower(x: HeldDocument | PowerKit): boolean {
+  /**
+   * Accept a power of attorney (we are the representative): false — it is not a power of attorney issued to us; one that does not
+   * verify is an error. With a kit, also the address and the keys: the money of the principal will go to this address, so it is
+   * taken only under a verified power of attorney and never replaced by another one. authority — whom we trust to appoint
+   * representatives by law.
+   */
+  async acceptPower(x: HeldDocument | PowerKit, o: { authority?: PowerCheck['authority'] } = {}): Promise<boolean> {
     const h = 'power' in x ? x.power : x;
-    if (h.document.type !== POWER_TYPE || h.document.holder !== this.did) return false;
+    if (h?.document?.type !== POWER_TYPE || h.document.holder !== this.did) return false;
+    const f = Object.fromEntries((h.disclosures ?? []).map(d => [d.name, d.value])) as unknown as Partial<PowerFields>;
+    const principal = f.principal as Did;
+    if (Object.keys(this.accreditors()).length) {
+      // the check is the one every party of a deal will make; offline, revocation is left to them
+      const { revoked, ...check } = await this.powerCheck();
+      const v = await verifyPower(presentPower(h), { representative: this.did, principal, profile: String(f.profiles?.[0]), role: String(f.roles?.[0]), check: { ...check, ...(this.party && revoked ? { revoked } : {}), ...(o.authority ? { authority: o.authority } : {}) } });
+      if (!v.ok) throw new Error(v.errors.join('; '));
+    } else {
+      // nobody to check passports by: at least the principal's own signature
+      const v = verifyDocument(h.document);
+      if (!v.ok || f.basis !== 'consent' || !v.signers.includes(principal)) throw new Error('the power of attorney is not signed by the principal, and there is no trusted accreditor to check another signer');
+    }
+    const all = this.kits(), k = all[principal];
+    if ('power' in x && k && canonicalString(k.pay_to as unknown as Json) !== canonicalString(x.pay_to as unknown as Json)) throw new Error('we already have another payout address of this principal: it is not replaced');
     this.documents.add([h]);
-    if (!this.documents.get(h.document.id)) return false;
+    if (!this.documents.get(h.document.id)) throw new Error('the fields are not from this power of attorney');
     if ('power' in x) {
-      const principal = (h.disclosures.find(d => d.name === 'principal')?.value) as Did;
-      const all = this.kits(), k = all[principal] ?? { pay_to: x.pay_to, holders: [] };
-      all[principal] = { pay_to: x.pay_to, holders: [...k.holders, ...x.holders.filter(d => !k.holders.includes(d))] };
-      writeFileSync(this.kitsFile(), JSON.stringify(all), { mode: 0o600 });
+      all[principal] = { pay_to: x.pay_to, holders: [...new Set([...(k?.holders ?? []), ...x.holders])] };
+      writeJson(this.kitsFile(), all);
     }
     return true;
   }
@@ -253,7 +276,7 @@ export class Agent {
     const d = k?.holders[0];
     if (!d) throw new Error('no holder keys from the principal are left: ask them for a new kit');
     all[principal] = { ...k!, holders: k!.holders.slice(1) };
-    writeFileSync(this.kitsFile(), JSON.stringify(all), { mode: 0o600 });
+    writeJson(this.kitsFile(), all);
     return d;
   }
   /** Powers of attorney we hold (as representative): from whom, for what, until when. */
@@ -281,7 +304,7 @@ export class Agent {
     const f = await this.trust();
     return { view: () => f.view, revoked: async doc => {
       if (!this.party) throw new Error('the agent is not connected to the network: cannot check whether the power of attorney is revoked');
-      return !!(await documentRevocation(this.party.client.url, doc));
+      return !!(await documentRevocation(this.party.client, doc));
     } };
   }
   /** The principals field of the offer: our role acts for principal. No power of attorney — an error. */
@@ -321,7 +344,7 @@ export class Agent {
   private allowances(): Record<string, { tag?: string; signers?: Did[]; power?: HeldDocument['document']; closed: boolean }> {
     return existsSync(this.allowancesFile()) ? JSON.parse(readFileSync(this.allowancesFile(), 'utf8')) : {};
   }
-  private saveAllowances(a: ReturnType<Agent['allowances']>) { writeFileSync(this.allowancesFile(), JSON.stringify(a), { mode: 0o600 }); }
+  private saveAllowances(a: ReturnType<Agent['allowances']>) { writeJson(this.allowancesFile(), a); }
   /** The power of attorney is revoked (by one of its signers): close the allowance under it, once. */
   private async closeOnRevoke(tag: string, by: Did) {
     const all = this.allowances();
@@ -329,17 +352,25 @@ export class Agent {
       if (a.closed || !a.tag || a.tag !== tag || !a.signers?.includes(by)) continue;
       all[escrow] = { ...a, closed: true }; this.saveAllowances(all);
       const r = await this.closeAllowance(escrow).catch(e => ({ ok: false, error: (e as Error).message }));
-      if (!r.ok && !/closed|ruled/.test(r.error ?? '')) { const x = this.allowances(); x[escrow] = { ...a, closed: false }; this.saveAllowances(x); }
+      if (!r.ok && !/closed|ruled/.test(r.error ?? '')) { const x = this.allowances(); x[escrow] = { ...a, closed: false }; this.saveAllowances(x); this.unchecked.add(escrow); }
     }
   }
+  /** Allowances whose power of attorney could not be checked (or that could not be closed): tried again on the next network event. */
+  private readonly unchecked = new Set<string>();
+  private checking = false;
   /** After startup: powers of attorney revoked while the agent was offline — a single request to the network. */
-  private async recoverRevoked() {
-    if (!this.party) return;
-    for (const [, a] of Object.entries(this.allowances())) {
-      if (a.closed || !a.power || !a.tag) continue;
-      const r = await documentRevocation(this.party.client.url, a.power).catch(() => null);
-      if (r) await this.closeOnRevoke(a.tag, r.by);
-    }
+  private async recoverRevoked(ids: string[] = Object.keys(this.allowances())) {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      for (const id of ids) {
+        const a = this.allowances()[id];
+        this.unchecked.delete(id);
+        if (!this.party || !a || a.closed || !a.power || !a.tag) continue;
+        try { const r = await documentRevocation(this.party.client, a.power); if (r) await this.closeOnRevoke(a.tag, r.by); }
+        catch { this.unchecked.add(id); }
+      }
+    } finally { this.checking = false; }
   }
   /** Principal: close the allowance — the remainder returns at once; spending already made stays in its deals. */
   async closeAllowance(escrow: string) {
@@ -351,7 +382,7 @@ export class Agent {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     this.party.bind(`allowance:${ref}`, escrow);
     const all = this.allowancesHeldRaw(); all[escrow] = { ref, ...(principal ? { principal } : {}) };
-    writeFileSync(join(this.dir, 'allowances-held.json'), JSON.stringify(all), { mode: 0o600 });
+    writeJson(join(this.dir, 'allowances-held.json'), all);
   }
   private allowancesHeldRaw(): Record<string, { ref: string; principal?: Did }> { const f = join(this.dir, 'allowances-held.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
   /** Allowances that principals opened to us: how much is left. */
@@ -374,11 +405,13 @@ export class Agent {
   async payFromAllowance(escrow: string, deal: HashId, lines: { payout: number; cap: number; to: ShieldedAddress }[], role?: string) {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
     const a = this.deals.agreement(deal);
-    const p = (a?.offer.terms as { payment?: { plan: PlanPublic; keys: Record<string, Did> } } | null)?.payment;
+    const p = (a?.offer.terms as { payment?: { currency?: string; plan: PlanPublic; keys: Record<string, Did> } } | null)?.payment;
     if (!p) throw new Error('the agreement has no payment through the network');
+    if (!role) this.deals.payable(deal);
     const d = this.party.deal(escrow);
     const idx = d?.lines.findIndex(x => x?.state === 'locked' && !!x.opening && x.opening.recipient.owner === this.party!.address.owner) ?? -1;
     if (idx < 0) throw new Error('the allowance has no open line for us');
+    if (p.currency !== undefined && p.currency !== d!.lines[idx]!.opening!.currency) throw new Error(`the allowance is in ${d!.lines[idx]!.opening!.currency}, the deal is in ${p.currency}`);
     const left = d!.lines[idx]!.opening!.cap, need = lines.reduce((s, l) => s + l.cap, 0);
     if (need > left) throw new Error(`left in the allowance: ${left}, needed: ${need}`);
     const f = await this.party.fact(escrow, 'representative', 'spend', { moves: [{ escrow: deal, terms: hashId({ plan: p.plan, keys: p.keys } as unknown as Json) }] });
@@ -424,8 +457,8 @@ export class Agent {
   /** The ballot: question, options, votes, whether it is closed (a single request). */
   async ballot(ballot: string): Promise<{ title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; voted: number } | null> {
     if (!this.party) throw new Error('the agent is not connected to the Accord Network');
-    const u = new URL('/ballot', this.party.client.url); u.searchParams.set('id', ballot);
-    return (await fetch(u)).json() as never;
+    const b = await this.party.client.proven(['ballot', ballot]) as { title: string; options: string[]; tally: number[]; closed: boolean; close_at: number; nfs: Record<string, true> } | null;
+    return b && { title: b.title, options: b.options, tally: b.tally, closed: b.closed, close_at: b.close_at, voted: Object.keys(b.nfs).length };
   }
   /** Ballot result — at the moment of the deadline, by a network event. */
   onBallotClosed(fn: (e: { ballot: string; title: string; options: string[]; tally: number[] }) => void): () => void {
@@ -440,7 +473,7 @@ export class Agent {
   bankAccount(): IssuerRef | null { const p = Agent.paths(this.dir).bank; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as IssuerRef : null; }
   /** Pay from the bank account: whatever the wallet lacks to pay for a deal, the bank issues at the moment of locking. */
   setBankAccount(bank: IssuerRef) {
-    writeFileSync(Agent.paths(this.dir).bank, JSON.stringify(bank, null, 2) + '\n', { mode: 0o600 });
+    writeJson(Agent.paths(this.dir).bank, bank);
     if (this.party) payFromAccount(this.party, bank);
   }
   /** Top up the wallet from the bank account manually (usually not needed: when paying, the missing sum is issued automatically). */
@@ -460,7 +493,7 @@ export class Agent {
     return cashOut(this.party, bank, amount, currency);
   }
   accreditors(): Record<Did, string> { const p = Agent.paths(this.dir).trust; return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as { accreditors: Record<Did, string> }).accreditors : {}; }
-  addAccreditor(did: Did, url: string) { writeFileSync(Agent.paths(this.dir).trust, JSON.stringify({ accreditors: { ...this.accreditors(), [did]: url } }, null, 2) + '\n'); }
+  addAccreditor(did: Did, url: string) { writeJson(Agent.paths(this.dir).trust, { accreditors: { ...this.accreditors(), [did]: url } }); }
 
   private own: OwnNodes | null = null;
   /** Own node list: shops and carriers found without an indexer. */
@@ -478,7 +511,11 @@ export class Agent {
   provided(behavior: DealBehavior<unknown> = {}): ProviderDeals { return new ProviderDeals(join(this.dir, 'provided'), this.keys, behavior, () => this.party); }
   /** Message handlers of a provider agent: own journal (indexers fetch it) and deals. */
   handlers(behavior?: DealBehavior<unknown>): Record<string, MessageHandler> {
-    return { [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env), ...(behavior ? this.provided(behavior).handlers() : {}) };
+    if (behavior) {
+      this.served = this.provided(behavior);
+      for (const d of this.party ? this.served.deals() : []) if (d.status === 'accepted' && this.party!.deal(d.id)) this.concludeOpened(d.id);
+    }
+    return { [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env), ...(this.served && behavior ? this.served.handlers() : {}) };
   }
   /** Publish a record under an indexer schema to the own journal (the indexer fetches it by subscription). */
   async publish(indexer: Did, schemaRef: string, type: string, body: Json, visibility: Visibility = 'public'): Promise<SignedRecord> {
@@ -535,6 +572,9 @@ export class Agent {
     const res = await request(this.channel(ix.url), this.keys, createEnvelope(this.keys, { to: indexer, type: MT_INDEXER_REGISTER, body, ttlMs: 60_000 }), MT_INDEXER_RECEIPT);
     const v = verifyReceipt(res.body);
     if (!v.ok || v.receipt.indexer !== indexer || v.receipt.author !== this.did) throw new Error(`the receipt failed verification${v.ok ? '' : ': ' + v.errors.join('; ')}`);
+    // the indexer must see the same journal we have (as Node.receive)
+    const mine = await this.log.get(v.receipt.seq);
+    if (!mine || recordId(mine) !== v.receipt.head) throw new Error('the indexer sees a different journal history');
     return v.receipt;
   }
 
@@ -548,23 +588,45 @@ export class Agent {
     if (bank) payFromAccount(p, bank);
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
-      for (const fn of this.dealListeners.keys()) { try { fn(e); } catch { /* */ } }
+      for (const fn of this.dealListeners.keys()) this.deliver(fn, e);
     });
+    for (const d of this.provided().deals()) if (d.status === 'accepted' && p.deal(d.id)) this.concludeOpened(d.id);
     // what was missed goes to those that tolerate a replay
-    for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(fn);
+    for (const [fn, o] of this.dealListeners) if (o.replay) p.replay(e => this.deliver(fn, e));
     // allowances close the moment the power of attorney is revoked, by a network event; what was revoked while we were away — by a one-time check
-    p.client.on(e => { if (e.kind === 'document' && e.state === 'revoked') void this.closeOnRevoke(e.tag as string, e.by as Did); });
+    p.client.on(e => {
+      if (e.kind === 'document' && e.state === 'revoked') void this.closeOnRevoke(e.tag as string, e.by as Did);
+      else if (this.unchecked.size) void this.recoverRevoked([...this.unchecked]);
+    });
     await this.recoverRevoked();
     return p;
   }
   private dealListeners = new Map<DealListener, { replay: boolean }>();
+  private served: ProviderDeals | null = null;
+  /** Deals whose events wait until the conclusion is handled: deal → the tail of its queue. */
+  private readonly waiting = new Map<string, Promise<void>>();
+  /** A deal opened in the network on the terms we accepted is concluded, even if its author never told us so (spec 04 §Message exchange). */
+  private concludeOpened(id: string) {
+    const served = this.served;
+    if (!served || this.waiting.has(id) || served.deal(id as HashId)?.status !== 'accepted') return;
+    this.enqueue(id, async () => { await served.concludeByNetwork(id as HashId, this.party?.deal(id)?.funded_at ?? 0); });
+  }
+  private enqueue(id: string, fn: () => void | Promise<void>) {
+    const tail = (this.waiting.get(id) ?? Promise.resolve()).then(fn).catch(() => { /* */ }).then(() => { if (this.waiting.get(id) === tail) this.waiting.delete(id); });
+    this.waiting.set(id, tail);
+  }
+  private deliver(fn: DealListener, e: Parameters<DealListener>[0]) {
+    if (e.kind === 'opened') this.concludeOpened(e.escrow);
+    if (this.waiting.has(e.escrow)) this.enqueue(e.escrow, () => fn(e));
+    else { try { fn(e); } catch { /* */ } }
+  }
   /**
    * Events of own deals in the network; they survive a reconnect. replay — immediately and on every connection receive a snapshot
    * of open deals (what happened while the agent was offline); the handler must tolerate a replay.
    */
   onDeals(fn: DealListener, o: { replay?: boolean } = {}): () => void {
     this.dealListeners.set(fn, { replay: !!o.replay });
-    if (o.replay) this.party?.replay(fn);
+    if (o.replay) this.party?.replay(e => this.deliver(fn, e));
     return () => { this.dealListeners.delete(fn); };
   }
   /** Shielded address for payouts and refunds. */
@@ -605,7 +667,8 @@ export class Agent {
    * Answer a meeting challenge over the near channel (Bluetooth LE, NFC): find the deal, check that its party is calling and
    * that it is nearby, ask the person (confirm) and sign the confirmation for this challenge. null — refusal.
    */
-  answerMeeting(link: ProximityLink, confirm: (r: MeetingRequest) => boolean | Promise<boolean>): Promise<MeetingToken | null> {
+  async answerMeeting(link: ProximityLink, confirm: (r: MeetingRequest) => boolean | Promise<boolean>): Promise<MeetingToken | null> {
+    await this.party?.caughtUp();
     return answerMeeting(link, { deals: this.meetingDeals(), confirm });
   }
   /**
@@ -646,8 +709,8 @@ export class Agent {
 
   /** Trust circle (spec 07 §Trust circle): people chosen by the person. Kept only by the agent. */
   circle(): CircleMember[] { const p = Agent.paths(this.dir).circle; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as CircleMember[] : []; }
-  addToCircle(m: CircleMember) { writeFileSync(Agent.paths(this.dir).circle, JSON.stringify([...this.circle().filter(x => x.did !== m.did), m], null, 2) + '\n', { mode: 0o600 }); }
-  removeFromCircle(did: Did) { writeFileSync(Agent.paths(this.dir).circle, JSON.stringify(this.circle().filter(x => x.did !== did), null, 2) + '\n', { mode: 0o600 }); }
+  addToCircle(m: CircleMember) { writeJson(Agent.paths(this.dir).circle, [...this.circle().filter(x => x.did !== m.did), m]); }
+  removeFromCircle(did: Did) { writeJson(Agent.paths(this.dir).circle, this.circle().filter(x => x.did !== did)); }
   /** "This anonymous review is mine" notes from the circle's journals, checked against the reviews themselves: review signature → did. */
   private circleClaims(claims: { by: Did; body: unknown }[], reviews: Map<string, SignedRecord>): Record<string, Did> {
     const out: Record<string, Did> = {};
@@ -658,7 +721,7 @@ export class Agent {
     return recs.filter(r => r.type === RT_REVIEW_CLAIM && (r.body as { subject?: unknown } | null)?.subject === subject).map(r => ({ by, body: r.body }));
   }
 
-  saveClosure(c: Closure) { writeFileSync(join(Agent.paths(this.dir).closures, `${c.agreement.replace(':', '-')}.json`), JSON.stringify(c, null, 2) + '\n'); }
+  saveClosure(c: Closure) { writeJson(join(Agent.paths(this.dir).closures, `${c.agreement.replace(':', '-')}.json`), c); }
   closure(agreement: string): Closure | null {
     const p = join(Agent.paths(this.dir).closures, `${agreement.replace(':', '-')}.json`);
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Closure : null;
@@ -802,7 +865,7 @@ export class Agent {
     const p = Agent.paths(this.dir).credential;
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as PersonCredentialState : null;
   }
-  private saveCredential(s: PersonCredentialState) { writeFileSync(Agent.paths(this.dir).credential, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 }); }
+  private saveCredential(s: PersonCredentialState) { writeJson(Agent.paths(this.dir).credential, s); }
 
   async applyCredential(verifier: Did, url: string, claims: Record<string, Json>): Promise<PersonCredentialState> {
     const a = await applyForCredential(this.channel(url), this.keys, verifier, { kind: 'person', claims });
@@ -827,7 +890,7 @@ export class Agent {
     const p = Agent.paths(this.dir).copies;
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : [];
   }
-  private saveCopies(c: ReturnType<Agent['credentialCopies']>) { writeFileSync(Agent.paths(this.dir).copies, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); }
+  private saveCopies(c: ReturnType<Agent['credentialCopies']>) { writeJson(Agent.paths(this.dir).copies, c); }
 
   /**
    * Get from the verifier n copies of own passport to new one-time keys. claims — which claims to carry over to
@@ -886,7 +949,7 @@ export class Agent {
     if (maybeUrl) { did = didOrUrl as Did; url = maybeUrl; }
     else { url = didOrUrl; const info = await discover(url); if (info.role !== 'indexer') throw new Error(`the link does not lead to an indexer but to ${info.role}`); did = info.did; }
     const e: IndexerEntry = { did, url, schemas: await fetchIndexerSchemas(this.channel(url), this.keys, did), added_at: new Date().toISOString() };
-    writeFileSync(this.iPath(did), JSON.stringify(e, null, 2) + '\n');
+    writeJson(this.iPath(did), e);
     return e;
   }
 
@@ -988,8 +1051,10 @@ export class Agent {
   }
 
   private saveEvidence(r: SearchResponse, q: SearchQuery) {
-    const name = `${r.at.replace(/[:.]/g, '-')}-${toHex(new TextEncoder().encode(queryHash(q))).slice(-12)}.json`;
-    writeFileSync(join(Agent.paths(this.dir).evidence, name), JSON.stringify({ query: q, response: r }, null, 2) + '\n');
+    const dir = Agent.paths(this.dir).evidence, name = `${r.at.replace(/[:.]/g, '-')}-${toHex(new TextEncoder().encode(queryHash(q))).slice(-12)}.json`;
+    writeJson(join(dir, name), { query: q, response: r });
+    // the name begins with the time: the oldest go first
+    for (const f of readdirSync(dir).sort().slice(0, -KEEP_EVIDENCE)) rmSync(join(dir, f), { force: true });
   }
 }
 

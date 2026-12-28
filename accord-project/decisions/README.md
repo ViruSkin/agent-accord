@@ -132,3 +132,6 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0112. Common facts and the "travel" sphere](0112-common-facts-and-travel.md) — accepted
 - [0113. The "parcels" sphere](0113-domain-parcel.md) — accepted
 - [0114. One-time blind tokens and the "city transport" sphere](0114-one-time-tokens-and-transit.md) — accepted
+- [0115. The life of a key: a one-time signature on a rotation, the network as its clock](0115-key-lifecycle.md) — accepted
+- [0116. The author signs the header of a record](0116-record-header.md) — accepted
+- [0117. The network: nothing on one node's word](0117-nothing-on-a-nodes-word.md) — accepted

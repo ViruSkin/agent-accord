@@ -3,7 +3,8 @@ import { request } from './http.ts';
 import { createEnvelope, type Channel } from './envelope.ts';
 import { verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { fromB64u, toB64u, toHex } from './bytes.ts';
-import { ristretto255_oprf } from '@noble/curves/ed25519.js';
+import { seal, unseal, type Sealed } from './sealed.ts';
+import { ristretto255, ristretto255_oprf } from '@noble/curves/ed25519.js';
 import type { Json } from './canonical.ts';
 import { verifyUserCredential } from './user-credential.ts';
 import { MT_PRESENT, verifyCredentialBundle, credentialSigningBytes, disclosureDigest, type Credential, type CredentialKind, type Disclosure, type PresentationResult, type TrustView } from './credential.ts';
@@ -15,9 +16,17 @@ export const MT_VERIFIER_WATCH = 'verifier.watch';
 
 export interface CredentialApplication { id: string; status: string; reason: string | null; credential?: Credential; disclosures?: Disclosure[] }
 
+/** The reply with the passport opened: the verifier seals { credential, disclosures } for the applicant. */
+async function openedApplication(body: unknown, keys: KeyPair): Promise<CredentialApplication> {
+  const { sealed, ...b } = body as CredentialApplication & { sealed?: Sealed };
+  return sealed ? { ...b, ...(await unseal(sealed, keys) as unknown as { credential: Credential; disclosures: Disclosure[] }) } : b;
+}
+
+/** The claims go to the verifier sealed. */
 export async function applyForCredential(ch: Channel, keys: KeyPair, verifier: Did, input: { kind: CredentialKind; claims: Record<string, Json>; audience?: Did }): Promise<CredentialApplication> {
-  const res = await request(ch, keys, createEnvelope(keys, { to: verifier, type: MT_VERIFIER_APPLY, body: input as unknown as Json }), MT_VERIFIER_APPLICATION);
-  return res.body as unknown as CredentialApplication;
+  const body = { ...input, claims: await seal(input.claims, [verifier]) } as unknown as Json;
+  const res = await request(ch, keys, createEnvelope(keys, { to: verifier, type: MT_VERIFIER_APPLY, body }), MT_VERIFIER_APPLICATION);
+  return openedApplication(res.body, keys);
 }
 
 
@@ -32,12 +41,13 @@ export function awaitCredential(verifierUrl: string, keys: KeyPair, verifier: Di
   return new Promise((resolve, reject) => {
     let done = false;
     const sub = subscribeStream(verifierUrl, keys, verifier, MT_VERIFIER_WATCH, { id }, {
-      onEvent: env => {
-        if (env.type !== MT_VERIFIER_APPLICATION) return;
-        const b = env.body as unknown as CredentialApplication;
-        if (b.status === 'pending') return;
-        if (b.credential && b.credential.subject !== keys.did) { done = true; sub.close(); reject(new Error('the verifier issued the passport for a different key')); return; }
-        done = true; sub.close(); resolve(b);
+      onEvent: async env => {
+        if (env.type !== MT_VERIFIER_APPLICATION || done || (env.body as { status?: string }).status === 'pending') return;
+        done = true;   // opening takes a moment: the connection may close meanwhile
+        let b: CredentialApplication;
+        try { b = await openedApplication(env.body, keys); } catch (e) { sub.close(); reject(e as Error); return; }
+        if (b.credential && b.credential.subject !== keys.did) { sub.close(); reject(new Error('the verifier issued the passport for a different key')); return; }
+        sub.close(); resolve(b);
       },
       onError: e => { if (!done) reject(e); },
       onClose: () => { if (!done) reject(new Error('the connection to the verifier closed before the decision')); },
@@ -81,23 +91,41 @@ export function anchorInput(country: string, number: string): Uint8Array {
 
 /** The sphere's key at the accreditor: derived from its secret anchor seed and the sphere name. */
 export function anchorKey(seed: Uint8Array, sphere: string): Uint8Array {
-  return ristretto255_oprf.oprf.deriveKeyPair(seed, new TextEncoder().encode(`accord/anchor/v1/${sphere}`)).secretKey;
+  return ristretto255_oprf.voprf.deriveKeyPair(seed, new TextEncoder().encode(`accord/anchor/v1/${sphere}`)).secretKey;
 }
 
-/** The accreditor's side: evaluate the function on a blinded input. It does not learn the input. */
-export function evaluateAnchor(key: Uint8Array, blinded: string): string {
-  return toB64u(ristretto255_oprf.oprf.blindEvaluate(key, fromB64u(blinded)));
+/** The public key of a sphere's anchor key: the same for every verifier. */
+const anchorPublicKey = (key: Uint8Array): string => toB64u(ristretto255.Point.BASE.multiply(ristretto255.Point.Fn.fromBytes(key)).toBytes());
+
+/** The accreditor's reply: the evaluation, the proof that it was made with the key, and the key. */
+export interface AnchorValue { evaluated: string; proof: string; key: string }
+/** The accreditor's side: evaluate the function on a blinded input with a proof of the key used (VOPRF). It does not learn the input. */
+export function evaluateAnchor(key: Uint8Array, blinded: string): AnchorValue {
+  const pub = anchorPublicKey(key), r = ristretto255_oprf.voprf.blindEvaluate(key, fromB64u(pub), fromB64u(blinded));
+  return { evaluated: toB64u(r.evaluated), proof: toB64u(r.proof), key: pub };
 }
 
-/** Anchor by a document issued once in a lifetime: OPRF with the sphere's key at the accreditor, the input is blinded. */
-export async function requestAnchor(channel: Channel, keys: KeyPair, accreditor: Did, input: { sphere: string; country: string; number: string }): Promise<string> {
+/** Where the requester keeps the key of a sphere it saw first. */
+export interface AnchorPins { get(id: string): string | undefined; set(id: string, key: string): void }
+
+/**
+ * Anchor by a document issued once in a lifetime: VOPRF with the sphere's key at the accreditor, the input is blinded. The proof shows which key
+ * was used; pins — the key seen the first time is required ever after: with a separate key the accreditor could mark one person's request.
+ */
+export async function requestAnchor(channel: Channel, keys: KeyPair, accreditor: Did, input: { sphere: string; country: string; number: string }, pins?: AnchorPins): Promise<string> {
   if (!ANCHOR_SPHERE_RE.test(input.sphere)) throw new Error('sphere: the sphere name');
   const x = anchorInput(input.country, input.number);
-  const b = ristretto255_oprf.oprf.blind(x);
+  const b = ristretto255_oprf.voprf.blind(x);
   const res = await request(channel, keys, createEnvelope(keys, { to: accreditor, type: MT_ANCHOR_REQUEST, body: { sphere: input.sphere, blinded: toB64u(b.blinded) } }), MT_ANCHOR);
-  const e = (res.body as { evaluated?: unknown } | null)?.evaluated;
-  if (typeof e !== 'string') throw new Error('the accreditor did not return an anchor response');
-  return `anchor:${input.sphere}:${toHex(ristretto255_oprf.oprf.finalize(x, b.blind, fromB64u(e)))}`;
+  const e = res.body as Partial<AnchorValue> | null;
+  if (typeof e?.evaluated !== 'string' || typeof e.proof !== 'string' || typeof e.key !== 'string') throw new Error('the accreditor did not return an anchor response');
+  const id = `${accreditor}|${input.sphere}`, pinned = pins?.get(id);
+  if (pinned !== undefined && pinned !== e.key) throw new Error('the accreditor answered with another anchor key: the anchor would not match the earlier ones');
+  let out: Uint8Array;
+  try { out = ristretto255_oprf.voprf.finalize(x, b.blind, fromB64u(e.evaluated), b.blinded, fromB64u(e.key), fromB64u(e.proof)); }
+  catch { throw new Error('the accreditor did not prove which anchor key it used'); }
+  if (pinned === undefined) pins?.set(id, e.key);
+  return `anchor:${input.sphere}:${toHex(out)}`;
 }
 
 // ---------- passport copy batch (spec 09 §Passport copy batch, ADR 0065) ----------
@@ -110,8 +138,9 @@ export const MT_VERIFIER_COPIES_ISSUED = 'verifier.copies.issued';
  * verified: the verifier's signature, its own key, the claims belong to it.
  */
 export async function requestCredentialCopies(ch: Channel, keys: KeyPair, verifier: Did, input: { credential: Credential; disclosures: Disclosure[]; keys: Did[] }): Promise<{ credential: Credential; disclosures: Disclosure[] }[]> {
-  const r = await request(ch, keys, createEnvelope(keys, { to: verifier, type: MT_VERIFIER_COPIES, body: input as unknown as Json }), MT_VERIFIER_COPIES_ISSUED);
-  const copies = ((r.body as { copies?: unknown } | null)?.copies ?? []) as { credential: Credential; disclosures: Disclosure[] }[];
+  const body = { sealed: await seal(input as unknown as Json, [verifier]) } as unknown as Json;
+  const r = await request(ch, keys, createEnvelope(keys, { to: verifier, type: MT_VERIFIER_COPIES, body }), MT_VERIFIER_COPIES_ISSUED);
+  const copies = ((await unseal((r.body as unknown as { sealed: Sealed }).sealed, keys) as { copies?: unknown } | null)?.copies ?? []) as { credential: Credential; disclosures: Disclosure[] }[];
   if (!Array.isArray(copies) || copies.length !== input.keys.length) throw new Error('the verifier issued a wrong number of copies');
   copies.forEach((c, i) => {
     const sig = (() => { try { return fromB64u(c.credential.sig); } catch { return new Uint8Array(); } })();

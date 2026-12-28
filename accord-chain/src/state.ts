@@ -2,17 +2,17 @@
 // The same set of blocks gives the same state on any node: only integers,
 // time is only the network clock (block time), no Date.now() and no randomness.
 import {
-  verifyAgreement, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
+  verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
-  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotationTimes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
+  credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotations, rotationId, parseTime, type KeyTimeline, type Anchored, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'accord-core';
 import { txErrors, txId, rateMessage, type Tx } from './tx.ts';
-import { memberTreeOf, keepMemberTree, MemberTree } from './members.ts';
+import { memberTreeOf, keepMemberTree, savedMembers, MemberTree } from './members.ts';
 import { appendLeaf, merklePath, GROUP_N, assetField, fieldOf, hex, isFieldHex, unhex, escrowField, memberLeaf, ZEROS, DEPTH, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type MoveInputs, type MoveOutInputs, moveLeaf, taxCommitment, TAX_ROWS, type TaxRow, voteScope, voteMessage, type PersonInputs } from './zk.ts';
 import { isNoteCipher, type NoteCipher } from './notes.ts';
 import { equivocationOf, type Equivocation } from './equivocation.ts';
-import { trackState } from './merkle.ts';
+import { trackState, checkpoint } from './merkle.ts';
 
 export interface Limit { burst: number; per_min: number }
 
@@ -56,6 +56,16 @@ export interface Genesis {
     /** Operation limit: without a passport, default for a person and for an organization. A passport may set its own (the ops claim). */
     limits: { none: Limit; person: Limit; organization: Limit };
   };
+}
+
+/**
+ * The network's name is bound to its genesis (spec 12 §Genesis): name.hash. Operations, votes and subscriptions carry the name, so those of a
+ * network with another genesis do not fit, and a client that knows the name can check a genesis taken from any node.
+ */
+export function bindGenesis(g: Genesis): Genesis { return { ...g, chain: `${g.chain}.${hashId(g as unknown as Json).slice(7, 39)}` }; }
+export function genesisBound(g: Genesis): boolean {
+  const m = /^(.+)\.[0-9a-f]{32}$/.exec(g?.chain ?? '');
+  return !!m && bindGenesis({ ...g, chain: m[1]! }).chain === g.chain;
 }
 
 export const DEFAULT_PARAMS: Genesis['params'] = {
@@ -148,14 +158,16 @@ export interface PEscrow {
 /** The operation allowance of the one-time keys of one shielded deal: facts, deposits, claiming lines. */
 export const PESCROW_OPS = 32;
 const NO_LINE = 99;
+/** Leaves in the note tree; an operation that does not fit is refused. */
+export const POOL_MAX = 2 ** DEPTH;
 const funderOf = (plan: PlanPublic, i: number): string => { const po = plan.payouts[i]!; return po.from_deposit ?? (po.from_deposits || po.pool ? '*' : plan.payer); };
 
 export interface Stake { id: string; party: Did; beneficiary: Did; amount: number; currency: string; purpose: string; at: number; state: 'locked' | 'released' | 'slashed' }
 
 export interface State {
   chain: string;
-  /** Participants' key rotations known to the network: did → the time of each rotation in order (spec 12 §Key rotation). */
-  key_rotations?: Record<Did, string[]>;
+  /** Participants' key rotations known to the network: did → each rotation in order: its id, the time of the block that recorded it, whether the previous secrets are stolen (spec 12 §Key rotation). */
+  key_rotations?: Record<Did, Anchored[]>;
   audit?: AuditConfig | null;
   /** Audit copies of shielded operations: operation id → copy. */
   audits?: Record<string, AuditCopy>;
@@ -249,6 +261,8 @@ export type ChainEvent =
   /** Events of shielded deals — to all subscribers: they hold only one-time keys and hashes, no amounts or people. */
   | { kind: 'pescrow'; id: string; change: Record<string, Json>; to: Did[]; all: true }
   | { kind: 'pool'; outputs: { index: number; cm: string; note: NoteCipher | null }[]; nullifiers: string[]; to: Did[]; all: true }
+  /** The participant's key rotations as recorded by the network — to everyone: from now on its previous set is not accepted. */
+  | { kind: 'keys'; did: Did; rotations: Anchored[]; to: Did[]; all: true }
   /** A document revocation — to all subscribers: the event holds only the tag (only someone who has the document recognizes it) and who revoked it. */
   | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true }
   /** The result of a ballot at the deadline — to everyone (ADR 0100). */
@@ -271,10 +285,13 @@ export function genesisState(g: Genesis): State {
 /** The state root (spec 12 §State root): a sparse Merkle tree over the state leaves. */
 export { stateRoot as stateHash } from './merkle.ts';
 
-/** A participant's key rotations recorded in the network state — so that all nodes check signatures the same way. */
-export function keyHistoryOf(s: Pick<State, 'key_rotations'>, did: Did): { gen: number; supersededAt(n: number): string | null } {
+/**
+ * A participant's key rotations as the network state has them: which rotation, the time of the block that recorded it, whether the
+ * previous secrets were declared stolen. All checks inside the machine take the history from here, so all nodes decide alike.
+ */
+export function keyHistoryOf(s: Pick<State, 'key_rotations'>, did: Did): KeyTimeline {
   const t = s.key_rotations?.[did] ?? [];
-  return { gen: t.length, supersededAt: n => t[n] ?? null };
+  return { ids: t.map(r => r.id), supersededAt: n => t[n]?.time ?? null, leaked: n => t[n]?.leaked ?? false };
 }
 
 export const hasRole = (s: State, did: string, role: string, at = s.time): boolean => {
@@ -293,9 +310,14 @@ const issuesAsset = (s: State, did: string, c: string, at: number) => hasRole(s,
 
 /**
  * State transitions. The object lives while one block is applied: it collects events for subscribers.
- * Every operation first checks everything, then changes the state: a failed operation changes nothing
- * except the limit spent.
+ * A failed operation changes nothing except the limit spent: its writes are rolled back.
  */
+/** Key rotations of one participant the network keeps: each signature carries them all. */
+export const MAX_ROTATIONS = 64;
+/** The result of an anonymous operation and of operations of shielded deals (signed by one-time keys) goes to everyone. */
+export const resultForAll = (tx: Tx): boolean => !!(tx.body as { rl?: unknown } | null)?.rl
+  || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type === 'vote.cast'));
+
 export class Machine {
   readonly events: ChainEvent[] = [];
   /**
@@ -315,6 +337,8 @@ export class Machine {
   }
 
   private emit(e: ChainEvent) { this.events.push(e); }
+  /** Key histories for every check of a signature here: never the memory of the process. */
+  private readonly hist = { historyOf: (did: Did): KeyTimeline => keyHistoryOf(this.s, did) };
 
   // ---------- money ----------
   bal(did: string, c: string) { return this.s.balances[did]?.[c] ?? 0; }
@@ -346,7 +370,7 @@ export class Machine {
     return { key: did, limit: this.s.params.limits.none };
   }
   /** Spend one operation from the allowance. The allowance refills evenly; it is counted at the moment of the operation. */
-  charge(did: Did): boolean {
+  charge(did: Did, dry = false): boolean {
     const l = this.limitOf(did);
     if (!l) return true;
     const cap = l.limit.burst * 1000;
@@ -354,7 +378,7 @@ export class Machine {
     const refill = Math.floor(Math.max(0, this.time - b.at) * l.limit.per_min * 1000 / 60_000);
     const milli = Math.min(cap, b.milli + refill);
     if (milli < 1000) return false;
-    this.s.buckets[l.key] = { milli: milli - 1000, at: this.time };
+    if (!dry) this.s.buckets[l.key] = { milli: milli - 1000, at: this.time };
     return true;
   }
 
@@ -362,7 +386,7 @@ export class Machine {
    * A role key of a shielded deal spends that deal's allowance, not the key's limit: one-time keys have no
    * passport, and a deal needs several facts and claims. true — the operation is paid for by the deal's allowance.
    */
-  private chargeDeal(tx: Tx): boolean {
+  private chargeDeal(tx: Tx, id: HashId, dry: boolean): boolean {
     // admitting a deal to a group and proving the amount (the organizer, with their own key): from the allowance of the deal being admitted
     // (for a proof — the first of its deals)
     if (tx.type === 'group.join' || tx.type === 'group.sum') {
@@ -371,31 +395,34 @@ export class Machine {
       const g = typeof b?.group === 'string' ? this.s.groups?.[b.group] : undefined;
       const e = typeof b?.escrow === 'string' ? this.s.pescrows[b.escrow] : undefined;
       if (!g || !e || g.owner !== tx.from || !planGroups(e.plan).includes(b!.group as string) || e.ops >= PESCROW_OPS) return false;
-      e.ops++;
+      if (!dry) e.ops++;
       return true;
     }
     // a line move is an operation of the source deal (its payer proves the right with the move circuit)
     if (tx.type === 'shield.escrow.move') {
-      const src = (tx.body as { from?: { escrow?: unknown } } | null)?.from?.escrow;
+      const b = tx.body as { from?: { escrow?: unknown }; inputs?: MoveInputs } | null, src = b?.from?.escrow;
       const e = typeof src === 'string' ? this.s.pescrows[src] : undefined;
-      if (!e || e.ops >= PESCROW_OPS) return false;
-      e.ops++;
+      // only whoever has proven the right to a line of this very deal spends its allowance
+      if (!e || e.ops >= PESCROW_OPS || !isFieldHex(b?.inputs?.src_escrow) || unhex(b!.inputs!.src_escrow) !== escrowField(e.id) || !this.proofOk(id)) return false;
+      if (!dry) e.ops++;
       return true;
     }
     // a hidden move is an operation of the destination deal, if it is already open (the network does not know the source)
     if (tx.type === 'shield.move.out') {
-      const d = (tx.body as { escrow?: unknown } | null)?.escrow;
+      const b = tx.body as { escrow?: unknown; inputs?: MoveOutInputs } | null, d = b?.escrow, p = b?.inputs;
       const e = typeof d === 'string' ? this.s.pescrows[d] : undefined;
-      if (!e || e.ops >= PESCROW_OPS) return false;
-      e.ops++;
+      // only a proven move into this very deal, not made before
+      if (!e || e.ops >= PESCROW_OPS || !isFieldHex(p?.escrow) || unhex(p!.escrow) !== escrowField(e.id) || !isFieldHex(p?.terms)
+        || unhex(p!.terms) !== escrowField(hashId({ plan: e.plan, keys: e.keys } as unknown as Json)) || !isFieldHex(p?.nf) || this.s.pool.nullifiers[p!.nf] || !this.proofOk(id)) return false;
+      if (!dry) e.ops++;
       return true;
     }
     if (tx.type !== 'shield.escrow.fact' && tx.type !== 'shield.escrow.claim' && tx.type !== 'shield.escrow.deposit' && tx.type !== 'review.ticket') return false;
     const b = tx.body as { escrow?: unknown; fact?: { agreement?: unknown } } | null;
-    const id = tx.type === 'shield.escrow.fact' ? b?.fact?.agreement : b?.escrow;
-    const e = typeof id === 'string' ? this.s.pescrows[id] : undefined;
+    const deal = tx.type === 'shield.escrow.fact' ? b?.fact?.agreement : b?.escrow;
+    const e = typeof deal === 'string' ? this.s.pescrows[deal] : undefined;
     if (!e || !Object.values(e.keys).includes(tx.from) || e.ops >= PESCROW_OPS) return false;
-    e.ops++;
+    if (!dry) e.ops++;
     return true;
   }
 
@@ -403,7 +430,7 @@ export class Machine {
    * Anonymous limit: a proof that "my passport is in the list, this is my k-th operation in this minute, k < limit".
    * A repeated tag means the limit is used up. null — the operation is paid for.
    */
-  private chargeAnon(tx: Tx, id: HashId): string | null {
+  private chargeAnon(tx: Tx, id: HashId, dry: boolean): string | null {
     const rl = (tx.body as { rl?: { proof?: unknown; inputs?: RateInputs } }).rl!;
     const p = rl.inputs as RateInputs;
     if (typeof rl.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg) || !Number.isSafeInteger(p.epoch)) return 'rl: { proof, inputs }';
@@ -412,9 +439,8 @@ export class Machine {
     if (!Object.hasOwn(this.s.members.roots, p.root)) return 'rl: unknown list of participants';
     if (unhex(p.msg) !== fieldOf(rateMessage(tx))) return 'rl: the proof is for another operation';
     if (!this.proofOk(id)) return 'rl: the proof does not verify';
-    const used = (this.s.rate[String(p.epoch)] ??= {});
-    if (used[p.nf]) return 'rate_limited';
-    used[p.nf] = true;
+    if (this.s.rate[String(p.epoch)]?.[p.nf]) return 'rate_limited';
+    if (!dry) (this.s.rate[String(p.epoch)] ??= {})[p.nf] = true;
     return null;
   }
 
@@ -438,7 +464,7 @@ export class Machine {
     if (typeof c.issued_at !== 'string' || !verifyBytes(c.issuer, sig, credentialSigningBytes(c), { at: c.issued_at, history: keyHistoryOf(this.s, c.issuer) })) fail('bad_request', 'passport: the signature does not match');
     if (c.subject !== from) fail('forbidden', 'a passport can be presented only by its holder');
     if (!hasRole(this.s, c.issuer, 'verifier', this.time)) fail('forbidden', 'the passport was issued by a verifier that is not accredited');
-    const exp = Date.parse(c.expires_at);
+    const exp = parseTime(c.expires_at) ?? 0;
     if (!(exp > this.time)) fail('bad_request', 'the passport has expired');
     const key = `${c.issuer}#${c.id}`;
     if (this.s.revoked[key]) fail('forbidden', 'the passport has been revoked');
@@ -475,46 +501,74 @@ export class Machine {
     for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') this.evaluateP(e);
   }
 
-  /** Apply an operation. The result is always written to the block: success or the reason for refusal. */
-  apply(tx: Tx): { ok: boolean; error: string | null; code: string | null } {
+  /**
+   * Whether an operation may be in a block at all (spec 12 §Admission): the form and signature, not a repeat, the validity period, a key
+   * history that does not contradict the known one, the limit. A refused operation leaves no trace: it is not written to
+   * a block, and a block that holds one is invalid. dry — only check, change nothing.
+   */
+  admit(tx: Tx, id: HashId, dry = false): { code: string; error: string } | null {
+    const no = (code: string, error: string) => ({ code, error });
+    const errs = txErrors(tx, this.s.chain, keyHistoryOf(this.s, tx?.from));
+    if (errs.length) return no('bad_request', errs.join('; '));
+    if (this.s.seen[id] !== undefined) return no('duplicate', 'the operation has already been accepted');
+    // the term is strict: at the moment at + ttl the entry of the accepted operation is already forgotten (begin), so the operation itself is no longer valid
+    if (tx.at > this.time + this.s.params.max_drift_ms || this.time - tx.at >= this.s.params.tx_ttl_ms) return no('expired', 'the operation is outside its validity period');
+    const rotations = sigRotations(fromB64u(tx.sig)) ?? [], known = this.s.key_rotations?.[tx.from] ?? [];
+    if (rotations.length > MAX_ROTATIONS) return no('bad_request', `at most ${MAX_ROTATIONS} key rotations`);
+    if ((tx.body as { rl?: unknown } | null)?.rl) {
+      const err = this.chargeAnon(tx, id, dry);
+      if (err) return err === 'rate_limited' ? no('rate_limited', 'the passport\'s operation limit is exceeded') : no('bad_request', err);
+    } else if (tx.type === 'vote.cast') {
+      // a vote is signed by a one-time key: it is limited by the passport's tag (one vote), so only a vote that counts gets into a block
+      const err = this.voteErrors(tx, id);
+      if (err) return no(err.code, err.message);
+    } else if (!this.chargeDeal(tx, id, dry) && !this.charge(tx.from, dry)) return no('rate_limited', 'the passport\'s operation limit is exceeded');
+    if (dry) return null;
+    // a signature by a new set tells the network of a key rotation: its time for everyone is the time of this block
+    if (rotations.length > known.length) {
+      const added = rotations.slice(known.length).map(r => ({ id: rotationId(r), time: this.time, leaked: r.leaked }));
+      (this.s.key_rotations ??= {})[tx.from] = [...known, ...added];
+      this.emit({ kind: 'keys', did: tx.from, rotations: [...known, ...added], to: [], all: true });
+    }
+    this.s.seen[id] = tx.at + this.s.params.tx_ttl_ms;
+    return null;
+  }
+
+  /** Apply an operation. refused — it was not admitted (admit): there was nothing to execute. A failed execution changes nothing. */
+  apply(tx: Tx): { ok: boolean; error: string | null; code: string | null; refused?: true } {
     const id = txId(tx);
-    const errs = txErrors(tx, this.s.chain, keyHistoryOf(this.s, tx.from));
-    // a signature by a new set tells the network of a key rotation: signatures by the previous set are no longer accepted
-    if (!errs.length) { const e = this.learnKeys(tx.from, tx.sig); if (e) errs.push(e); }
-    // the result of an anonymous operation and of operations of shielded deals (signed by one-time keys) — to everyone
-    const anon = !!(tx.body as { rl?: unknown } | null)?.rl;
-    const broadcast = anon || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type === 'vote.cast'));
+    const no = this.admit(tx, id);
+    if (no) return { ok: false, ...no, refused: true };
+    const broadcast = resultForAll(tx);
     const done = (ok: boolean, code: string | null, error: string | null) => {
       // the result of an anonymous operation — to everyone: the sender is not named, and this is the only way they can learn it
       this.emit({ kind: 'tx', id, from: tx.from, type: tx.type, ok, error, to: [tx.from], ...(broadcast ? { all: true as const } : {}) });
       return { ok, error, code };
     };
-    if (errs.length) return done(false, 'bad_request', errs.join('; '));
-    if (this.s.seen[id] !== undefined) return done(false, 'duplicate', 'the operation has already been accepted');
-    // the term is strict: at the moment at + ttl the entry of the accepted operation is already forgotten (begin), so the operation itself is no longer valid
-    if (tx.at > this.time + this.s.params.max_drift_ms || this.time - tx.at >= this.s.params.tx_ttl_ms) return done(false, 'expired', 'the operation is outside its validity period');
-    if (anon) { const err = this.chargeAnon(tx, id); if (err) return done(false, err === 'rate_limited' ? 'rate_limited' : 'bad_request', err === 'rate_limited' ? 'the passport\'s operation limit is exceeded' : err); }
-    // a vote is signed by a one-time key: it is limited by the passport's tag (one vote), not by the key's limit
-    else if (tx.type !== 'vote.cast' && !this.chargeDeal(tx) && !this.charge(tx.from)) return done(false, 'rate_limited', 'the passport\'s operation limit is exceeded');
-    this.s.seen[id] = tx.at + this.s.params.tx_ttl_ms;
+    const undo = checkpoint(this.s), events = this.events.length, members = savedMembers(this.raw);
     try {
       this.handle(tx, id);
       return done(true, null, null);
     } catch (e) {
+      undo.rollback(); this.events.length = events; members();
       if (e instanceof TxError) return done(false, e.code, e.message);
       return done(false, 'internal', (e as Error).message);
-    }
+    } finally { undo.close(); }
   }
 
-  /** Remember the key rotations from the signature; the history must not diverge from the one the network already knows. */
-  private learnKeys(did: Did, sig: string): string | null {
-    let times: string[] | null;
-    try { times = sigRotationTimes(fromB64u(sig)); } catch { times = null; }
-    if (!times) return 'tx: signature';
-    const known = this.s.key_rotations?.[did] ?? [];
-    for (let i = 0; i < Math.min(times.length, known.length); i++) if (times[i] !== known[i]) return 'tx: the key rotation history diverges from the one known to the network';
-    if (times.length > known.length) (this.s.key_rotations ??= {})[did] = times;
-    return null;
+  /** Why a vote does not count; null — it does. */
+  private voteErrors(tx: Tx, id: HashId): TxError | null {
+    const b = (tx.body ?? {}) as { ballot?: unknown; choice?: unknown; proof?: unknown; inputs?: PersonInputs };
+    const bl = typeof b.ballot === 'string' ? this.s.ballots?.[b.ballot] : undefined;
+    if (!bl) return new TxError('not_found', 'no such ballot');
+    if (bl.closed || bl.close_at <= this.time) return new TxError('conflict', 'the ballot is closed');
+    if (!Number.isInteger(b.choice) || (b.choice as number) < 0 || (b.choice as number) >= bl.options.length) return new TxError('bad_request', 'choice: option number');
+    const p = b.inputs;
+    if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg)) return new TxError('bad_request', '{ proof, inputs: { root, scope, nf, msg } }');
+    if (p.scope !== voteScope(b.ballot as string) || p.msg !== voteMessage(b.ballot as string, b.choice as number)) return new TxError('bad_request', 'the tag is not for this ballot or not for this choice');
+    if (p.root !== this.s.members.root && this.s.members.roots[p.root] === undefined) return new TxError('bad_request', 'the passport list is out of date');
+    if (bl.nfs[p.nf]) return new TxError('conflict', 'this passport has already voted');
+    return this.proofOk(id) ? null : new TxError('bad_proof', 'the proof does not verify');
   }
 
   private handle(tx: Tx, id: HashId) {
@@ -591,18 +645,10 @@ export class Machine {
       }
       case 'vote.cast': {
         // a vote comes from a one-time key; the right to vote is the passport's tag (the person circuit): one passport — one vote
-        const b = tx.body as { ballot?: unknown; choice?: unknown; proof?: unknown; inputs?: PersonInputs };
-        const bl = typeof b.ballot === 'string' ? this.s.ballots?.[b.ballot] : undefined;
-        if (!bl) fail('not_found', 'no such ballot');
-        if (bl!.closed || bl!.close_at <= this.time) fail('conflict', 'the ballot is closed');
-        if (!Number.isInteger(b.choice) || (b.choice as number) < 0 || (b.choice as number) >= bl!.options.length) fail('bad_request', 'choice: option number');
-        const p = b.inputs;
-        if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !isFieldHex(p.nf) || !isFieldHex(p.msg)) fail('bad_request', '{ proof, inputs: { root, scope, nf, msg } }');
-        if (p!.scope !== voteScope(b.ballot as string) || p!.msg !== voteMessage(b.ballot as string, b.choice as number)) fail('bad_request', 'the tag is not for this ballot or not for this choice');
-        if (p!.root !== this.s.members.root && this.s.members.roots[p!.root] === undefined) fail('bad_request', 'the passport list is out of date');
-        if (bl!.nfs[p!.nf]) fail('conflict', 'this passport has already voted');
-        if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
-        bl!.nfs[p!.nf] = true; bl!.tally[b.choice as number]! += 1;
+        const err = this.voteErrors(tx, id);
+        if (err) throw err;
+        const b = tx.body as unknown as { ballot: string; choice: number; inputs: PersonInputs }, bl = this.s.ballots![b.ballot]!;
+        bl.nfs[b.inputs.nf] = true; bl.tally[b.choice]! += 1;
         return;
       }
       // ----- tax in deal (ADR 0099) -----
@@ -645,7 +691,7 @@ export class Machine {
         const role = b.role, srole = b.subject_role, subject = b.subject;
         if (typeof role !== 'string' || e!.keys[role] !== from) fail('forbidden', 'the ticket is not signed with this role\'s key');
         if (typeof srole !== 'string' || srole === role || !e!.keys[srole]) fail('bad_request', 'subject_role: another role of this deal');
-        if (!isDid(subject) || linkedRoleKey(b.link, subject, srole as string, e!.id) !== e!.keys[srole as string]) fail('forbidden', 'the subject of the review is not linked to this role\'s key');
+        if (!isDid(subject) || linkedRoleKey(b.link, subject, srole as string, e!.id, this.hist) !== e!.keys[srole as string]) fail('forbidden', 'the subject of the review is not linked to this role\'s key');
         if (!isFieldHex(b.secret_hash)) fail('bad_request', 'secret_hash: a field element');
         const tk = `${e!.id} ${role}`;
         if (this.s.ticketed?.[tk] !== undefined) fail('conflict', 'this role already has a ticket for the deal');
@@ -682,7 +728,8 @@ export class Machine {
       }
       // ----- issuers -----
       case 'reserve.attest': {
-        if (!hasRole(this.s, from, 'verifier', this.time)) fail('forbidden', 'a reserve is attested by an accredited verifier');
+        // a separate role: the right to issue passports does not give the right to vouch for issuers' money
+        if (!hasRole(this.s, from, 'reserve', this.time)) fail('forbidden', 'a reserve is attested by whoever is accredited with the reserve role');
         const c = cur(b.currency);
         if (!isDid(b.issuer) || !issuesAsset(this.s, b.issuer as string, c, this.time)) fail('bad_request', 'issuer: an accredited issuer of this asset');
         if (!Number.isSafeInteger(b.amount) || (b.amount as number) < 0 || !Number.isSafeInteger(b.until) || (b.until as number) <= this.time) fail('bad_request', '{ issuer, currency, amount, until }');
@@ -800,7 +847,7 @@ export class Machine {
       }
       // ----- validator equivocation -----
       case 'validator.equivocation': {
-        const r = equivocationOf(b.votes, this.s.chain);
+        const r = equivocationOf(b.votes, this.s.chain, this.hist.historyOf);
         if (!r.ok) fail('bad_request', r.error);
         const e = (r as { e: Equivocation }).e, v = e.validator as Did;
         const book = this.s.equivocations ??= {};
@@ -951,6 +998,7 @@ export class Machine {
       if (next < 0) fail('internal', 'the pool would go below zero');
       pool.supply[c] = next;
     }
+    if (pool.size + p.cm.length > POOL_MAX) fail('full', 'the note tree is full');
     for (const nf of p.nf) pool.nullifiers[nf] = true;
     const frontier = pool.frontier.map(unhex);
     const outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
@@ -972,6 +1020,7 @@ export class Machine {
   }
   private poolAppend(nfs: string[], cms: string[], notes: (NoteCipher | null)[]) {
     const pool = this.s.pool;
+    if (pool.size + cms.length > POOL_MAX) fail('full', 'the note tree is full');   // beyond the capacity the root would lose all notes
     for (const nf of nfs) pool.nullifiers[nf] = true;
     const frontier = pool.frontier.map(unhex);
     const outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
@@ -1197,7 +1246,7 @@ export class Machine {
     if (typeof f!.role !== 'string' || e!.keys[f!.role] !== f!.party) fail('forbidden', 'the fact is not signed with this role\'s key');
     let sig: Uint8Array = new Uint8Array();
     try { sig = fromB64u(f!.sig); } catch { fail('bad_request', 'sig'); }
-    if (!verifyBytes(f!.party, sig, factSigningBytes(f!))) fail('bad_request', 'the fact\'s signature does not match');
+    if (!verifyBytes(f!.party, sig, factSigningBytes(f!), { live: true, history: keyHistoryOf(this.s, f!.party) })) fail('bad_request', 'the fact\'s signature does not match');
     if (e!.facts.some(x => x.fact.sig === f!.sig)) return;
     if (f!.event === 'ruling' && e!.facts.some(x => x.fact.event === 'ruling' && x.fact.role === f!.role)) fail('conflict', 'the case has already been ruled on: a second ruling is not allowed');
     if (namesAmount(e!.plan as unknown as EscrowPlan, f!) && e!.facts.some(x => x.fact.event === f!.event && x.fact.role === f!.role)) fail('conflict', 'the amount is already named by this fact: it cannot be named twice');
@@ -1210,7 +1259,7 @@ export class Machine {
       if (role === f!.role) fail('bad_request', 'a meeting is confirmed by the other party');
       const sums = cosignedSumsErrors(e!.plan as unknown as EscrowPlan, f!);
       if (sums.length) fail('bad_request', sums.join('; '));
-      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, since: e!.funded_at, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party });
+      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, since: e!.funded_at, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party, ...this.hist });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
     const hide = this.hiddenMoves(e!, f!);
@@ -1477,10 +1526,12 @@ export class Machine {
   private change(e: Escrow, change: EscrowChange) { this.emit({ kind: 'escrow', id: e.id, change, to: this.parties(e) }); }
 
   private openEscrow(from: Did, agreement: unknown) {
-    const v = verifyAgreement(agreement);
+    const v = verifyAgreement(agreement, this.hist);
     if (!v.ok) fail('bad_request', v.errors.join('; '));
     if (!v.ok) return;
     if (!v.complete) fail('bad_request', 'the agreement is not concluded: not everyone has signed');
+    // the times in the signatures are put by the signers; the network compares the offer deadline with its own clock
+    if (concludedLate(v.offer, this.time)) fail('expired', 'the offer deadline has passed: the agreement was brought too late');
     const plan = (v.offer.terms as { payment?: unknown } | null)?.payment as EscrowPlan;
     const pe = planErrors(plan, v.offer);
     if (pe.length) fail('bad_request', `payment plan: ${pe.join('; ')}`);
@@ -1500,7 +1551,7 @@ export class Machine {
     const e = typeof f?.agreement === 'string' ? this.s.escrows[f.agreement] : undefined;
     if (!e) fail('not_found', 'no funds have been locked for this agreement');
     if (!this.parties(e!).includes(from)) fail('forbidden', 'facts are sent by the parties to the agreement');
-    const errs = verifyFact(fact, e!.agreement.offer, e!.id);
+    const errs = verifyFact(fact, e!.agreement.offer, e!.id, this.hist);
     if (errs.length) fail('bad_request', errs.join('; '));
     const ff = fact as ReceivedFact['fact'];
     if (e!.facts.some(x => x.fact.sig === ff.sig)) return;
@@ -1516,7 +1567,7 @@ export class Machine {
       if (role === ff.role) fail('bad_request', 'a meeting is confirmed by the other party');
       const sums = cosignedSumsErrors(e!.plan, ff);
       if (sums.length) fail('bad_request', sums.join('; '));
-      const errs = meetingErrors(cosign, { key: e!.agreement.offer.roles[role] as Did | undefined, escrow: e!.id, now: this.time, since: e!.funded_at, about: (ff.data as { about?: unknown } | null)?.about, peer: ff.party });
+      const errs = meetingErrors(cosign, { key: e!.agreement.offer.roles[role] as Did | undefined, escrow: e!.id, now: this.time, since: e!.funded_at, about: (ff.data as { about?: unknown } | null)?.about, peer: ff.party, ...this.hist });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
     e!.facts.push({ fact: ff, received_at: this.time });

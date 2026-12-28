@@ -1,7 +1,7 @@
 // Accord network reference examples (spec 12): operations, blocks, results, state hashes; the Poseidon2 hash, notes, the tree.
 // Writes accord-protocol/test-vectors/v0/chain.json. Run: bun run gen-vectors
 import { keyPairFromSeed, fromHex, toHex, createOffer, acceptOffer, signFact, utf8, type KeyPair, type Json, type HashId } from 'accord-core';
-import { stateProof, stateLeaves, leafHash, keyPath, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
+import { stateProof, stateLeaves, leafHash, keyPath, bindGenesis, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
   fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
 
 const out = new URL('../../accord-protocol/test-vectors/v0/chain.json', import.meta.url);
@@ -11,10 +11,10 @@ const row = (name: string, n: number, k: KeyPair) => ({ name, seed_hex: toHex(se
 const T0 = Date.parse('2026-11-28T09:00:00Z'), YEAR = 365 * 86_400_000;
 
 const [accreditor, ledger, v1, v2, v3, v4, issuer, verifier, alice, bob, stranger] = [0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda].map(K) as KeyPair[];
-const g: Genesis = { v: 0, chain: 'accord-vectors', ledger: ledger!.did, time: T0, accreditors: [accreditor!.did],
+const g = bindGenesis({ v: 0, chain: 'accord-vectors', ledger: ledger!.did, time: T0, accreditors: [accreditor!.did],
   accreditations: [...[v1, v2, v3, v4].map(k => ({ subject: k!.did, roles: ['validator'], until: T0 + YEAR })),
-    { subject: issuer!.did, roles: ['issuer'], until: T0 + YEAR }, { subject: verifier!.did, roles: ['verifier'], until: T0 + YEAR }],
-  params: DEFAULT_PARAMS };
+    { subject: issuer!.did, roles: ['issuer'], until: T0 + YEAR }, { subject: verifier!.did, roles: ['verifier', 'reserve'], until: T0 + YEAR }],
+  params: DEFAULT_PARAMS });
 const tx = (k: KeyPair, type: Tx['type'], body: Json, at: number) => signTx(k, { chain: g.chain, type, body, at });
 
 // an agreement with a plan for open escrow
@@ -47,10 +47,12 @@ const plan_blocks: { name: string; time: number; txs: Tx[]; expect_codes: (strin
 ];
 
 let s = genesisState(g);
-const blocks: { name: string; block: Block; results: { id: HashId; ok: boolean; code: string | null }[]; state_hash: HashId; balances: unknown }[] = [];
+const blocks: { name: string; block: Block; results: { id: HashId; ok: boolean; code: string | null }[]; state_hash: HashId; balances: unknown; refused: { tx: Tx; code: string | null }[] }[] = [];
 for (const b of plan_blocks) {
   const { block, exec } = buildBlock(s, b.txs, b.time, v1!.did);
-  blocks.push({ name: b.name, block, results: exec.results.map(r => ({ id: r.id, ok: r.ok, code: r.code })), state_hash: block.state, balances: exec.state.balances });
+  blocks.push({ name: b.name, block, results: exec.results.filter(r => !r.refused).map(r => ({ id: r.id, ok: r.ok, code: r.code })), state_hash: block.state, balances: exec.state.balances,
+    // never in a block: an operation that is not admitted leaves no trace
+    refused: exec.results.filter(r => r.refused).map(r => ({ tx: b.txs.find(t => txId(t) === r.id)!, code: r.code })) });
   s = exec.state;
 }
 const f = (x: bigint) => hex(x);
@@ -67,6 +69,7 @@ await Bun.write(out, JSON.stringify({
   blocks: blocks.map(b => ({ ...b, block_id: blockId(b.block) })),
   checks: ['each operation: id = JCS hash of the operation; signature over "accord/tx/v0\\n" ‖ JCS(without sig)',
     'execute the blocks in order from genesis: the results (ok, code) and state_hash of each block match',
+    'a block with an operation from refused added to it is not valid: such an operation is not admitted (expired, repeated, over the limit)',
     'invariant: the issuer\'s position = the money in circulation (open accounts + escrow + stakes)'],
   state_root: {
     rule: 'spec 12 §State root: leaves { k, v }, path — SHA-256(JCS(k)), leaf — SHA-256("accord/state-leaf/v1\\n" ‖ JCS({k, v})), node — SHA-256("accord/state-node/v1\\n" ‖ left ‖ right), empty — 32 zero bytes; a subtree with one leaf is the leaf itself',

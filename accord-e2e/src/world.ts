@@ -6,7 +6,7 @@ export const CUR = 'RUB';
 import { rmSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, TrustFeed, generateKeyPair, type ArbiterTariff, type Did, type Json, type KeyPair } from '../../accord-core/src/index.ts';
-import { ChainNode, ChainClient, Party, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { ChainNode, ChainClient, Party, bindGenesis, DEFAULT_PARAMS, type Genesis, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Accreditor } from '../../accord-accreditor/src/accreditor.ts';
 import { startServer as accServe } from '../../accord-accreditor/src/server.ts';
 import { statePolicy } from '../../accord-accreditor/examples/state/policy.ts';
@@ -135,13 +135,13 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   for (const a of auditors) { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrls.push(url(s)); }
   for (const a of auditorsTH) { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrlsTH.push(url(s)); }
   const member = (a: Auditor, u: string) => ({ did: a.did, name: a.node.config().name ?? 'auditor', keyset: a.keys.keyset, url: u });
-  const genesis: Genesis = { v: 0, chain: 'accord-e2e', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
-    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
+  const genesis = bindGenesis({ v: 0, chain: 'accord-e2e', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
+    accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS,
     ...(auditors.length ? { audit: { jurisdictions: [
       { code: 'RU', members: auditors.map((a, i) => ({ ...member(a, auditUrls[i]!), ...(i === 1 ? { tax: true } : {}) })), k: 2, currencies: [CUR] },
       { code: 'TH', members: auditorsTH.map((a, i) => ({ ...member(a, auditUrlsTH[i]!), ...(i === 1 ? { tax: true } : {}) })), k: 2, currencies: ['THB'] },
-    ] } } : {}) };
+    ] } } : {}) });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: P.chain ?? 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   /** Whose closure certificates we trust: the world's network and its validator. */

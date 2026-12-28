@@ -2,10 +2,10 @@
 // examples: online cinema (subscription and film rental for a time), music (subscription and buying a track forever), an author's
 // channel (subscription, private posts). Access is a holder document bound to a person, for a one-time key; the service gives out a video, a track or a channel
 // period key only for a fresh holder proof. How the service shares the money with rights holders is its own business.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, seal, unseal, draftDocument, signDocument, selectDisclosures, replyTo, documentDigest, holderProofErrors, newGroupKey, encryptWithKey,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type TrustView, type Did, type Json, type HashId, type HeldDocument, type MessageHandler, type PresentationBody, type HolderProof } from 'accord-core';
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type TrustView, type Did, type Json, type HashId, type HeldDocument, type MessageHandler, type PresentationBody, type HolderProof, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -74,9 +74,12 @@ export class MediaService {
         const q = ctx.myQuotes[0];
         if (!q || !ctx.roles.includes('provider') || Object.keys(offer.roles).sort().join(',') !== 'buyer,provider') throw new AccordError('forbidden', 'roles must be buyer and provider, with our quote');
         const p = (offer.terms as Record<string, Json>).payment as unknown as MediaPayment | undefined;
+        const { price } = await unseal((q.terms as unknown as MediaQuoteTerms).price as never, this.node.keys) as unknown as { price: Money };
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, mediaPlan({ issue_ms: 10 * 60_000 }))) throw new AccordError('forbidden', `the payment does not follow profile ${PROFILE}`);
+        if (p.currency !== price.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (p.keys?.provider !== (q.terms as unknown as MediaQuoteTerms).deal_key) throw new AccordError('forbidden', 'the service key must be from our quote');
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -93,7 +96,7 @@ export class MediaService {
   /** Issue access: a document bound to a person, for the holder's key, with a term; then the fact "issued" — the payout to the service. */
   private async issue(id: HashId, buyer: Did, qt: MediaQuoteTerms, principal?: Did) {
     const all = this.issued();
-    if (all[id]) return;
+    if (all[id]) { if (!this.node.hasFact(id, 'issued', 'provider')) await this.node.fact(id, 'issued', { kind: 'plan' in qt.what ? 'subscription' : qt.what.hours ? 'rental' : 'purchase' }); return; }
     const w = qt.what;
     const fields: AccessFields = { service: this.data.card.name, kind: 'plan' in w ? 'subscription' : w.hours ? 'rental' : 'purchase', ...('plan' in w ? { plan: w.plan } : { item: w.item }),
       title: w.title, from: qt.access.from, until: qt.access.until };
@@ -101,7 +104,7 @@ export class MediaService {
     const c = this.node.credentialState()!;
     const signer: PresentationBody = { credential: c.credential!, disclosures: selectDisclosures(c.disclosures!, ['legal_name', 'organization']) };
     all[id] = { buyer, ...(principal ? { principal } : {}), docs: [{ document: signDocument(this.node.keys, document), disclosures, signers: [signer] }] };
-    writeFileSync(this.f('access-issued.json'), JSON.stringify(all));
+    writeJson(this.f('access-issued.json'), all);
     const r = await this.node.fact(id, 'issued', { kind: fields.kind });
     this.opts.log?.(r.ok ? `access for ${id}: ${fields.title} until ${fields.until}` : `"issued" not accepted: ${r.error}`);
   }
@@ -126,7 +129,7 @@ export class MediaService {
   // ---------- channel: private posts ----------
   private epochKey(epoch: number): string {
     const keys = this.read<Record<string, string>>('epoch-keys.json', {});
-    if (!keys[epoch]) { keys[epoch] = newGroupKey(); writeFileSync(this.f('epoch-keys.json'), JSON.stringify(keys), { mode: 0o600 }); }
+    if (!keys[epoch]) { keys[epoch] = newGroupKey(); writeJson(this.f('epoch-keys.json'), keys); }
     return keys[epoch]!;
   }
   /** Channel post: in the open journal, encrypted with the key of the current period — readable by subscribers of this period. */

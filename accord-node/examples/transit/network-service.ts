@@ -1,8 +1,8 @@
 // The transport network of profile transit/v0 (ADR 0114): issues the tokens of the day blindly, marks the used ones for all operators, sends the bill
 // and shares the money by the number of tokens each operator collected. It knows how many times a passenger rode, but not where or when.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, answerTokens, arbiterQuoteFee, keySetOf, offerId, replyTo, tokenKey, tokenValid, type ArbiterFeeCap, type Did, type Envelope, type HashId, type Json, type KeySet, type MessageHandler, type Token, type TokenAnswer } from 'accord-core';
+import { AccordError, answerTokens, arbiterQuoteFee, keySetOf, offerId, replyTo, tokenKey, tokenValid, type ArbiterFeeCap, type Did, type Envelope, type HashId, type Json, type KeySet, type MessageHandler, type Token, type TokenAnswer, writeJson, type Quote } from 'accord-core';
 import type { DealEvent, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Node } from '../../src/node.ts';
@@ -37,7 +37,7 @@ export class TransitNetwork {
   }
   get did() { return this.node.did; }
   private read<T>(name: string, none: T): T { const f = join(this.dir, `${name}.json`); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as T : none; }
-  private write(name: string, v: unknown) { writeFileSync(join(this.dir, `${name}.json`), JSON.stringify(v) + '\n', { mode: 0o600 }); }
+  private write(name: string, v: unknown) { writeJson(join(this.dir, `${name}.json`), v); }
   private usedOf(day: string): Record<string, Used> { let u = this.used.get(day); if (!u) this.used.set(day, u = this.read(`used-${day}`, {} as Record<string, Used>)); return u; }
   private key(d: Day) { return tokenKey(this.opts.seed, `transit/${d.day}`); }
   pass(id: string): Pass | undefined { return this.passes[id]; }
@@ -91,7 +91,7 @@ export class TransitNetwork {
         if (!p.paid) this.savePass(e.escrow, { ...p, paid: true });
         if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'network')) return;
         const o = this.node.deals().deal(e.escrow as HashId)!.agreement.offer, pay = (o.terms as unknown as { payment: TransitPayment }).payment;
-        const r = await this.node.deposit(e.escrow as HashId, 'network', pay.currency, [{ payout: PAYOUT.arbiter, cap: arbiterQuoteFee(o.quotes.find(q => q.issuer === o.roles.arbiter)!), to: pay.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        const r = await this.node.deposit(e.escrow as HashId, 'network', pay.currency, [{ payout: PAYOUT.arbiter, cap: arbiterQuoteFee(((o.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(q => q.issuer === o.roles.arbiter)!), to: pay.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
         if (!r.ok) this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`);
       },
     };

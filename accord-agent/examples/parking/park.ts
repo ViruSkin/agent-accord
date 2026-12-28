@@ -1,9 +1,9 @@
 // Parking at the driver's agent (profile parking/v0, ADR 0109): a quote with a tariff, the cap for the whole stay in escrow, entry
 // and exit are meetings at the gate. The agent calculates the bill itself by the tariff from the quote and confirms only that; the excess
 // comes back at once. If an exit is recorded without confirmation, the agent checks the bill on the event and disputes it if it is wrong.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, commonArbiters, request, createEnvelope, HttpChannel, openDispute, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type Fact, type MeetingToken, type ProximityLink } from 'accord-core';
+import { arbiterQuoteFee, commonArbiters, request, createEnvelope, HttpChannel, openDispute, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type Fact, type MeetingToken, type ProximityLink, writeJson, atTime } from 'accord-core';
 import { sumOpens, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, parkingPlan, drawArbiter, capOf, feeOf, markHash, type Mark, type QuoteTerms } from './profile.ts';
@@ -94,7 +94,7 @@ export async function confirmMark(agent: Agent, id: HashId, kind: Mark['kind'], 
   if (!mark) throw new Error('the gate did not give a mark');
   checkMark(agent, id, mark, kind);
   if (markHash(mark) !== hash) throw new Error('the gate asks to sign a different mark');
-  if (kind === 'entry') writeFileSync(file(agent), JSON.stringify({ ...entries(agent), [id]: mark.at }, null, 2) + '\n');
+  if (kind === 'entry') writeJson(file(agent), { ...entries(agent), [id]: mark.at });
   return mark;
 }
 /** At the gate: the device itself checks the mark and confirms the meeting for it. */
@@ -120,26 +120,25 @@ export async function disputeParking(agent: Agent, id: HashId, reason: string) {
 }
 
 export type ParkingNotice = { id: HashId; kind: 'left_unconfirmed' | 'overcharge' | 'limit_near'; reason: string };
-const MAX_DELAY = 2 ** 31 - 1;
 /**
  * Watch parking stays by network events. An exit recorded without our confirmation — the bill is checked at once: by the tariff —
  * tell the person (they can object), not by the tariff — a dispute. The parking limit is near — a one-shot trigger
  * warn_ms before it: overstaying costs the whole cap.
  */
 export function watchParking(agent: Agent, tell: (n: ParkingNotice) => void, o: { warn_ms: number; dispute?: (id: HashId, reason: string) => Promise<unknown> }): () => void {
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const drop = (id: string) => { clearTimeout(timers.get(id)); timers.delete(id); };
+  const timers = new Map<string, () => void>();
+  const drop = (id: string) => { timers.get(id)?.(); timers.delete(id); };
   const off = agent.party!.on((e: DealEvent) => {
     const id = e.escrow as HashId;
     if (agent.deals.agreement(id)?.offer.profile !== PROFILE) return;
     if (e.kind === 'closed') { drop(id); return; }
     const f = e.kind === 'fact' ? e.change.fact as unknown as Fact : null;
-    if (f?.role !== 'parking') return;
+    if (!f || !e.first || f.role !== 'parking') return;
     const { terms } = termsOf(agent, id);
     if (f.event === 'entered') {
       const end = (agent.party!.deal(id)?.funded_at ?? Date.now()) + terms.plan.hold_ms + terms.plan.max_ms;
-      const arm = () => { const left = end - o.warn_ms - Date.now(); timers.set(id, setTimeout(() => left > MAX_DELAY ? arm() : tell({ id, kind: 'limit_near', reason: `parking is paid until ${new Date(end).toISOString()}: leave or dispute` }), Math.max(0, Math.min(left, MAX_DELAY)))); };
-      arm();
+      drop(id);
+      timers.set(id, atTime(end - o.warn_ms, () => tell({ id, kind: 'limit_near', reason: `parking is paid until ${new Date(end).toISOString()}: leave or dispute` })));
     }
     if (f.event !== 'left') return;
     drop(id);

@@ -18,7 +18,9 @@ accredited organizations; a block is final at the moment it is decided.
 
 ## Genesis
 `{ v: 0, chain, ledger, time, accreditors, accreditations, params, audit? }`
-- `chain` — the network's name, included in every signature of a transaction, vote and proposal.
+- `chain` — the network's name, included in every signature of a transaction, vote and proposal. It is **bound to the genesis**:
+  `name.h`, where `h` is the first 32 hexadecimal digits of the SHA-256 of JCS(genesis with `chain` = `name`). A node MUST NOT start
+  with a genesis whose name is not bound, and a client that knows the network's name checks a genesis taken from any node.
 - `ledger` — the did by which agreements name the network in the payment plan (`plan.ledger`, section 05).
 - `accreditors` — the network's accreditors: only they change accreditations; their transactions are not limited.
 - `accreditations` — `[{ subject, roles, until }]`: the first validators, issuers, verifiers.
@@ -35,11 +37,14 @@ body, at }). The transaction id is the hash (JCS) of the whole transaction inclu
 A transaction is **accepted for execution** if, in this order:
 1. its form and signature are valid, `chain` is this network, and there are no extra fields; the signature is checked
    against the sender's key rotations known to the **network** (§Key rotation), not to the node's memory: a signature by a
-   set that the network already knows to be rotated out is not accepted;
+   set that the network already knows to be rotated out is not accepted. The size is no more than 512 KiB;
 2. no transaction with the same id is among the accepted ones (`duplicate`);
 3. `at ≤ block time + max_drift_ms` and `block time − at < tx_ttl_ms` (`expired`) — strictly: at the moment `at + tx_ttl_ms`
    the acceptance entry has already been forgotten (§Block execution), so the transaction itself is no longer valid;
 4. the transaction limit allows it (§Transaction limit, `rate_limited`).
+
+A transaction that is not accepted (1–4) leaves no trace in the state and MUST NOT be in a block: a block with such a
+transaction is not valid. The node refuses it to the sender at once.
 
 An accepted transaction is remembered until `at + tx_ttl_ms` (a repeat is rejected) and is executed. A failed execution
 **changes nothing** except the limit spent and the "accepted" mark. The result of each transaction — success or a refusal
@@ -56,7 +61,7 @@ code — is part of executing the block.
 | `passport.bind` `{ credential, disclosures }` | holder | bind a passport to an account (limit) |
 | `passport.enroll` `{ credential, disclosures, secret_hash }` | holder | enroll a passport in the anonymous limit list |
 | `passport.revoke` `{ id }` | verifier | revoke a passport it issued |
-| `reserve.attest` `{ issuer, currency, amount, until }` | verifier | attest an issuer's reserve |
+| `reserve.attest` `{ issuer, currency, amount, until }` | `reserve` role | attest an issuer's reserve |
 | `issue` `{ currency, amount, to }` | issuer | issuance to an open account |
 | `redeem` `{ currency, amount, issuer }` | anyone | redemption at any issuer of this currency |
 | `redeem.paid` `{ id }` | issuer | the payment for a redemption has been made |
@@ -89,8 +94,10 @@ An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (th
 the hash (JCS) of the list of transactions; the **block id** is the hash (JCS) of the header (ADR 0064). A state leaf proof
 carries the header, not the block: the block's transactions do not travel with it.
 - `height` — the previous one + 1; `prev` — the id of the previous block (`null` for the first).
-- `time` strictly increases and is not ahead of the checking node's clock by more than `max_drift_ms`.
-- A block does not contain two transactions with the same signature.
+- `time` strictly increases and is not ahead of the checking node's clock by more than `max_drift_ms`. A validator MUST NOT vote for a new
+  proposal whose time lags behind its own clock by more than 10 s: otherwise the proposer would hold back deadlines and let
+  through what has expired. Blocks already decided or locked are not subject to this.
+- A block holds no more than 2000 transactions and 8 MiB; it does not contain two transactions with the same signature.
 - `state` — the state root after the block (§State root). A node MUST execute the block itself and compare the root.
 
 **Block execution** at block time `T`:
@@ -122,6 +129,11 @@ The Tendermint algorithm ("The latest gossip on BFT consensus", 2018) with equal
   (`locked`, `valid`), to disk before sending it. After a restart it continues the height from the same round, and at a step
   where it has already voted it repeats the recorded vote. If a vote is recorded at a height ahead of its blocks, it
   MUST NOT vote before that height.
+- **What starts a height.** Only a message of a current validator with a valid signature makes a node start a height, catch up
+  or keep a message for a later round (no further than 64 rounds ahead). A decision is checked before the proofs of the block it
+  is about, and only the fact that a block is valid is remembered, never that it is not.
+- **A new link.** After introducing themselves, nodes send each other the waiting transactions and their own messages of the
+  current height: what was sent while there was no link is otherwise lost.
 - Round timeouts (v0: proposal 1500 ms, vote 800 ms, increase per round 400 ms) are one-shot, not periodic.
 
 ## Equivocation
@@ -131,7 +143,8 @@ The Tendermint algorithm ("The latest gossip on BFT consensus", 2018) with equal
   (otherwise seizure would return the money to the validator itself: `bad_request`). The network's accreditor SHOULD
   accredit a validator only with such a stake; this is the accreditor's own rule, and the network does not enforce it.
 - **The proof** is submitted by anyone with the `validator.equivocation` transaction. The network checks both votes itself
-  (signatures, one network, one step, different blocks): `bad_request` if it is not a proof; `conflict` if this
+  (signatures, one network, one step, different blocks); a vote by a key set whose rotation declared a leak is not a proof, since
+  a thief can make it: `bad_request` if it is not a proof; `conflict` if this
   equivocation has already been proven.
 - **The outcome**, in one block: the `validator` role is removed from the validator (from the next height it is not in the
   list); all its validator stakes in the `locked` state are seized in favor of the beneficiaries (`slashed`). If there is
@@ -156,7 +169,7 @@ Each transaction spends one unit of the sender's allowance of transactions. The 
 
 ## Accreditation and passports
 - `accredit` replaces the subject's roles (unique, in order) and term; `unaccredit` deletes the accreditation.
-  Roles in v0: `validator`, `issuer`, `verifier`. A role is in force while `until` > network time.
+  Roles in v0: `validator`, `issuer`, `verifier` (passports), `reserve` (attests issuers' reserves). A role is in force while `until` > network time.
 - **A passport** (section 09) is accepted if the signature is valid, `subject` is the sender, it was issued by a `verifier`
   accredited on the network, it has not expired, it has not been revoked, and the disclosed claims are from the passport.
 - `passport.revoke` is available only to the verifier that issued it; the revocation key is `issuer#id`.
@@ -165,20 +178,23 @@ Each transaction spends one unit of the sender's allowance of transactions. The 
   roots are invalid.
 
 ## Key rotation
-- The network keeps participants' key rotations in its state: the leaf `["key_rotation", did]` holds the time of each
-  rotation in order. It learns of a rotation from the signature of an accepted transaction: a signature by a new set carries
-  the rotation history (section 01). The history in the signature MUST continue the one known to the network (otherwise
-  `bad_request`).
-- The signature of a transaction, vote, block proposal and passport is checked against these rotations, not against the
-  node's memory: otherwise nodes that had seen different things would diverge in the root. A transaction, a vote and a
-  proposal are live: a set that the network knows to be rotated out is not accepted at all; a passport is checked as of the
-  time it was issued.
+- The network keeps participants' key rotations in its state: the leaf `["key_rotation", did]` holds
+  `[{ id, time, leaked }]` — the hashId of each rotation record, the time of the block that recorded it, and whether a leak was
+  declared. It learns of a rotation from the signature of an accepted transaction (section 01). The history in the signature MUST
+  continue the one known to the network (otherwise `bad_request`); a participant has at most 64 rotations.
+- **Everything the network checks is checked against these rotations** — transactions, votes, proposals, passports, agreements,
+  facts, meeting proofs, deal key bindings — and never against the memory of the process: nodes that had heard different things
+  would otherwise diverge in the root. Transactions, votes and proposals are live: a set the network knows to be rotated out is
+  not accepted; the rest is checked as of the time it carries (section 01 §Signatures by a former set).
+- **The network is the clock of rotations.** The time of a rotation for everyone is the time of its block, not `at`. The rotations come
+  in the snapshot and as the event `keys { did, rotations }` of the subscription; participants use them instead of what they
+  heard from signatures. If the key history has forked, the branch recorded by the network is the right one.
 - `keys.rotate {}` announces a rotation when there is nothing else to send: after rotating a key that may have leaked, a
   participant SHOULD send it at once, and then nothing more can be done on the network with the previous set. A verifier
   and a validator MUST do so.
 
 ## Issuers' money
-- **Reserve.** `reserve.attest` from an accredited verifier: the issuer holds `amount` of the national currency until
+- **Reserve.** `reserve.attest` from an organization accredited with the role `reserve` (a verifier of passports has no such right): the issuer holds `amount` of the national currency until
   `until`. A new attestation replaces the previous one.
 - **An issuer's position** in a currency is `{ position, issued, redeemed }`: issued minus redeemed at it, adjusted for
   clearing.
@@ -214,15 +230,17 @@ There is no separate "bank payment" mode: a bank takes part in settlement as an 
 national currency itself, outside the network. The messages are envelopes to the issuer (section 10).
 - **Payment from an account** — `issuer.fund { amount, currency, to }` → `issuer.funded { tx }`. `to` is the client's
   shielded address. The issuer MUST first debit `amount` from the account of the envelope's sender, then issue exactly that
-  amount to `to` (`shield.mint`). If the issuance did not go through, the issuer MUST return the amount to the account.
+  amount to `to` (`shield.mint`). If the issuance did not go through, the issuer MUST return the amount to the account — but only when it knows that it
+  did not: if the answer was lost, the outcome is learned from the network (the transaction either appears before it expires, or
+  never will).
   Errors: `insufficient_funds` (not enough in the account), `limit`, `bad_request` (it does not issue this currency).
 - A party that pays from an account asks to issue only the shortfall for the lock or deposit. It MUST wait for the issuance
   in its wallet and only then lock.
-- **Withdrawal to an account** — first `shield.redeem` at this issuer, then `issuer.cashout { redemption, secret }` →
+- **Withdrawal to an account** — first `shield.redeem` at this issuer, then `issuer.cashout { sealed }` with `{ redemption, secret }` sealed for the issuer →
   `issuer.cashed { amount, currency }`. The issuer MUST check that:
   - it has the redemption `redemption`;
   - it has not been paid yet (`conflict`);
-  - `sha256(secret) = claim` (`forbidden`).
+  - `sha256(secret ‖ did of the envelope's sender) = claim` (`forbidden`): the secret is of no use to anyone else.
 
   It then credits the amount to the sender's account and marks `redeem.paid`. For a redemption the issuer has not
   seen yet, it waits through the subscription to its own account until a one-shot deadline, without polling (`not_found` at
@@ -354,7 +372,9 @@ one-time wallet:
 - the audit copy (section 11) is for the owner's transaction: `by` in it is the owner's did and their tag for search by person;
 - the remainder and refunds of the deal come to the one-time wallet, and the owner transfers them to themselves from there.
 The network does not distinguish such a wallet from any other.
-
+- **After a leak.** The wallet's keys are derived from the first key set and do not change with a planned rotation. If the secret
+  may have been stolen, the owner MUST move the money to an address derived from the new set: a rotation alone does not close the
+  former wallet. Lines of open deals are bound to the former address and are paid out there first.
 
 ## Shielded escrow
 "Claimed by whoever is entitled": the network sees the plan's conditions and the roles' one-time keys, but neither amounts
@@ -616,16 +636,21 @@ decided block with a time not earlier than T. Before T nobody knows it, after T 
 
 ## Node and participants
 - `POST /tx` — accept a transaction into the queue (and send it to the other nodes).
-- `/watch` (WebSocket) — a participant's subscription: the first message is `{ chain, did, at, since?, sig }`, signed over
-  `"accord/watch/v0\n"` ‖ JCS({ chain, did, at }), `|node clock − at| < 120 s`. The response is `{ t: "snapshot", height,
-  time, account, pool, members, pescrows }`, then `{ t: "events", height, time, events, account? }` for each
+- `/watch` (WebSocket) — a participant's subscription: the node sends `{ t: "challenge", c }` (random 32 bytes), the participant answers `{ chain, did, c, since?, sig }`, signed over
+  `"accord/watch/v1\n"` ‖ JCS({ chain, did, c }): a signature seen elsewhere opens nothing. The response is `{ t: "snapshot", height,
+  time, account, pool, members, keys, pescrows }`, then `{ t: "events", height, time, events, account? }` for each
   block — only the events that concern the participant, and the common ones (pool notes, the list of participants, shielded
   deals, results of anonymous transactions). `since` — resend the events of missed blocks. The participant learns the result of
   its transaction here too, not by polling.
 - Read-only: `/proof?key=` (a state leaf with a proof, §State root), `/tickets?subject=` (review tickets), `/status` (height, validators), `/closure?id=` (the closure certificate), `/closed?ids=` (outcomes of closed deals in batches of up to 100, for a party that was switched off when the deal closed: once at startup, not polling), `/hidden?cm=` (hidden move leaves by line hashes), `/uses?tags=` (document
   uses), `/holding?issuer=&tag=` (the holder of a transferable document), `/revocations?tags=` (document revocations: tag → who → when),
   `/audit` (auditors and copies).
-- `/p2p` (WebSocket) — between nodes: `hello { did, height }`, `tx`, `proposal`, `vote`, `decided { block, commit }`,
+- `/genesis` — the genesis: anyone checks it against the network's name.
+- A participant MUST NOT act on the word of one node: what a node says about its deal is checked with a proof (§State root,
+  "Light client") before releasing, claiming or handing anything over.
+- `/p2p` (WebSocket) — between nodes: each side sends `challenge { c }` and is answered `hello { did, height, c, sig }`, signed over
+  `"accord/p2p-hello/v1\n"` ‖ JCS({ chain, did, c }); a node that has not introduced itself is not listened to. Validators and the
+  nodes from the settings take part, the others are guests: they get decided blocks but have no say, and their number is limited. Then `tx`, `proposal`, `vote`, `decided { block, commit }`,
   `get_blocks { from }` → `blocks { items: [{ block, commit }] }`, `closure_sig`. A node that has fallen behind catches up
   from its neighbors' blocks and checks every decision (the quorum's signatures). There are no timer-based reconnections.
 - **Restarting a node.** A node stores, next to a block, the result of checking the proofs of its transactions, and on recovery
@@ -651,7 +676,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | Key | Value |
 |---|---|
 | `["config"]` | `{ chain, ledger, params, accreditors, audit }` — from genesis |
-| `["head"]` | `{ height, time }` after the block (the block id is not part of the root) |
+| `["head"]` | `{ height, time, validators }` after the block (the block id is not part of the root) |
 | `["accreditation", did]` | `{ roles, until, by }` |
 | `["passport", did]` | `{ key, issuer, kind, limit, expires }` — the bound passport |
 | `["revoked", issuer#id]` | `true` |
@@ -683,7 +708,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["ticket_root", participant, root]` | the time when the root became current |
 | `["ticketed", "deal role"]` | the time of the ticket |
 | `["succession", id]` | a decision on an issuer's successor (ADR 0068) |
-| `["key_rotation", did]` | the time of each key rotation of a participant, in order (§Key rotation) |
+| `["key_rotation", did]` | `[{ id, time, leaked }]` — the key rotations of a participant in order (§Key rotation) |
 | `["hidden_line", line]` | a hidden move: the leaf number in the note tree, deadline, destination (`commit`) — for a payer who missed the event (§Hidden move) |
 | `["group", id]` | a threshold group: organizer, `min`, `max`, `decide_at`, admitted deals, outcome (§Groups, ADR 0088) |
 | `["posted", did, topic]` | a common fact: `{ values, at }` (§Common facts, ADR 0112) |
@@ -698,9 +723,15 @@ path matches ours over the whole length of `siblings`. To check: assemble the ha
 and compare it with the root from the block.
 
 **Light client.** A person's phone does not store the state: a node serves `/proof?key=<key JSON>` →
-`{ block, commit, proof }`, where `block` is the block header (§Block). The client MUST check that the decision is signed by a
+`{ block, commit, proof, head }`, where `block` is the block header (§Block) and `head` is a proof of the leaf `["head"]`. The client MUST check that the decision is signed by a
 quorum of validators known to it, that it is about this block, and that the proof matches `block.state`. In this way a
 balance, a document use or the outcome of a deal is checked without trusting the node.
+- The first list of validators is from the genesis, checked against the network's name; the next ones are from the proven `head`. A client
+  SHOULD keep the last list and height between runs; if most of the validators have changed since the genesis, a client that starts
+  anew MUST get a later list from someone it trusts (its settings, several participants), not from the node alone.
+- The client MUST remember the greatest height it has seen and refuse an answer from an earlier one: a node could otherwise show
+  the state as it was before a revocation. That an answer is the very latest cannot be proven: blocks appear only when there is
+  work. A client for which this matters asks several nodes.
 
 ## Test vectors
 [../test-vectors/v0/chain.json](../test-vectors/v0/chain.json) — transactions, blocks, results and state roots; state leaves

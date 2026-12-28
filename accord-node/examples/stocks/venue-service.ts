@@ -4,9 +4,9 @@
 // the side nor the size of an order. After the close the venue matches the orders at one price, signs the result and names in
 // each order's mark its settlement deals (with plan hashes): the cover moves there, bypassing the wallet (ADR 0094).
 // Whoever did not move it pays a penalty from the cover; the venue passes it on to the affected counterparties.
-import { AccordError, offerId, arbiterQuoteFee, selectDisclosures, signCallResult, orderCommit, isIsin, type Did, type Json, type HashId, type PresentationBody, type CallResult, type CallOrder, type RevealedOrder } from 'accord-core';
+import { AccordError, offerId, arbiterQuoteFee, selectDisclosures, signCallResult, orderCommit, isIsin, type Did, type Json, type HashId, type PresentationBody, type CallResult, type CallOrder, type RevealedOrder, writeJson, atTime } from 'accord-core';
 import { decryptFor, Wallet, type DealEvent, type LineOpening } from '../../../accord-chain/src/index.ts';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -35,7 +35,7 @@ interface OrderTerms { market: string; commit: string; reveal_ms: number; settle
 
 export class Venue {
   private readonly periods = new Map<string, Period>();
-  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly timers = new Set<() => void>();
   /** Settlements: settlement deal → its fill and outcome. */
   private readonly settles = new Map<string, { market: string; buy: string; sell: string }>();
   private readonly resultFns: ((r: CallResult) => void)[] = [];
@@ -44,10 +44,10 @@ export class Venue {
   get did(): Did { return this.node.did; }
   onResult(fn: (r: CallResult) => void) { this.resultFns.push(fn); }
   /** Stop the venue: triggers are cleared, deal events are not handled, quotes are not issued. */
-  stop() { this.stopped = true; for (const t of this.timers) clearTimeout(t); this.timers.clear(); }
+  stop() { this.stopped = true; for (const cancel of this.timers) cancel(); this.timers.clear(); }
 
   private get dir() { const d = join(this.node.dir, 'stocks'); mkdirSync(d, { recursive: true }); return d; }
-  private save(p: Period) { writeFileSync(join(this.dir, `${p.market.replace(/[^A-Za-z0-9]/g, '-')}.json`), JSON.stringify(p, null, 2) + '\n'); }
+  private save(p: Period) { writeJson(join(this.dir, `${p.market.replace(/[^A-Za-z0-9]/g, '-')}.json`), p); }
 
   /**
    * After a restart: periods come from files; settlement deals — from the result; events of open deals — from the network snapshot; settlement deals
@@ -81,8 +81,8 @@ export class Venue {
   private get tol() { return this.opts.tolerance_ms ?? 2000; }
 
   private once(at: number, fn: () => Promise<void>) {
-    const t = setTimeout(() => { this.timers.delete(t); void fn().catch(e => this.opts.log?.(`venue: ${(e as Error).message}`)); }, Math.max(0, at - Date.now()));
-    this.timers.add(t);
+    const cancel = atTime(at, () => { this.timers.delete(cancel); void fn().catch(e => this.opts.log?.(`venue: ${(e as Error).message}`)); });
+    this.timers.add(cancel);
   }
 
   /** Open a period for a security: orders are accepted until closes_at; the result — by a one-shot trigger after the reveal window. */

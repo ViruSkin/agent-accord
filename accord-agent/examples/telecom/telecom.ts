@@ -4,12 +4,12 @@
 // outages, thresholds. The agent measures speed to the operator's probe when real load hits a bandwidth below the
 // guarantee or the person asks, not by a timer. For each period the agent pays itself by a one-shot trigger, having recalculated the bill:
 // the fee, the overage and the compensation for hours without guarantee. The agent also checks the closing act itself.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, verifyCredentialBundle, subscribeStream, request, createEnvelope,
   documentDigest, hashId, verifyEnvelope, type KeyPair, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type StreamSubscription,
-  type MeetingToken, type ProximityLink } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+  type MeetingToken, type ProximityLink, writeJson } from 'accord-core';
+import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, EMERGENCY_CALL, DEFAULT_FEE_CAP, telecomPlan, periodPlan, drawArbiter, hasAllowances, periodStart, periodOf, billOf, hoursWithout,
   compensationOf, overageOf, usageChainErrors, usageHash, signAck, signDevice, measurementErrors, within, signDown, actHash, type ConnectAct,
@@ -66,7 +66,7 @@ export interface Contract {
 }
 const file = (a: Agent) => join(a.dir, 'telecom.json');
 const all = (a: Agent): Record<string, Contract> => existsSync(file(a)) ? JSON.parse(readFileSync(file(a), 'utf8')) : {};
-const saveAll = (a: Agent, c: Record<string, Contract>) => writeFileSync(file(a), JSON.stringify(c, null, 2));
+const saveAll = (a: Agent, c: Record<string, Contract>) => writeJson(file(a), c);
 export const contract = (a: Agent, id: HashId): Contract | null => all(a)[id] ?? null;
 const update = (a: Agent, id: HashId, f: (c: Contract) => Contract) => { const x = all(a); if (x[id]) { x[id] = f(x[id]!); saveAll(a, x); } };
 
@@ -264,7 +264,7 @@ function watchFacts(agent: Agent) {
     if (e.kind !== 'fact') return;
     const f = e.change.fact as unknown as { event: string; role: string; data: Record<string, Json> } | null;
     const id = e.escrow as HashId, c = contract(agent, id);
-    if (!c || !f || f.role !== 'operator') return;
+    if (!c || !f || !factBy(e, f.event, 'operator')) return;             // a repeated fact changes nothing
     if (f.event === 'activated' && c.plan.kind === 'mobile') void fetchSim(agent, id, String(f.data.about)).catch(err => tell({ agreement: id, kind: 'usage', detail: (err as Error).message }));
     if (f.event === 'activated' && c.plan.kind === 'home') tell({ agreement: id, kind: 'activated', detail: String(f.data.about) });
     if (f.event === 'closing') void checkClosing(agent, id, f.data).catch(err => tell({ agreement: id, kind: 'closing', detail: (err as Error).message }));

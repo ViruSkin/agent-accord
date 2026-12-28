@@ -1,12 +1,13 @@
 // Provider deals: quotes, offers, agreements — for any participant that offers something
 // (an organization's node, the gateway of a person who sells). spec: 04
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { signQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
-import { verifyOffer, acceptOffer, verifyAgreement, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Agreement, type UnsignedAcceptance } from './agreement.ts';
+import { verifyOffer, acceptOffer, verifyAgreement, concludedLate, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Agreement, type UnsignedAcceptance } from './agreement.ts';
 import { replyTo, type Envelope } from './envelope.ts';
 import { AccordError, type MessageHandler } from './http.ts';
-import type { Json, HashId } from './canonical.ts';
+import { HASH_ID_RE, type Json, type HashId } from './canonical.ts';
+import { writeFileAtomic, writeJson } from './store.ts';
 import type { KeyPair, Did } from './identity.ts';
 import { verifyPower, type PowerCheck, type PowerFields } from './power.ts';
 
@@ -14,7 +15,7 @@ import { verifyPower, type PowerCheck, type PowerFields } from './power.ts';
 export interface DealKeys {
   bindKey(key: Did, escrow: string): boolean;
   /** Payment terms from the agreement: a deal opened in the network with another plan or keys is not recognized by the party (spec 05 §Network). */
-  expectTerms?(escrow: string, payment: { plan: Json; keys: Record<string, Did> }): void;
+  expectTerms?(escrow: string, payment: { plan: Json; keys: Record<string, Did>; currency?: string }): void;
 }
 
 /** Behavior of a specific provider (a shop, a person who sells…). To refuse, throw an AccordError. */
@@ -63,7 +64,9 @@ export class ProviderDeals {
     const p = join(this.qDir, `${id}.json`);
     return /^[A-Za-z0-9_-]{22}$/.test(id) && existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Quote : null;
   }
+  /** id comes from messages: only a hash becomes a file name. */
   deal(id: HashId): StoredDeal | null {
+    if (typeof id !== 'string' || !HASH_ID_RE.test(id)) return null;
     const p = join(this.aDir, `${fname(id)}.json`);
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as StoredDeal : null;
   }
@@ -78,17 +81,34 @@ export class ProviderDeals {
   bindAll(p: DealKeys | null = this.partyOf()) {
     if (!p) return;
     for (const d of this.deals()) {
-      const pay = (d.agreement.offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did> } } | null)?.payment;
+      const pay = (d.agreement.offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did>; currency?: string } } | null)?.payment;
       if (!pay?.keys) continue;
       for (const r of rolesOf(d.agreement.offer, this.keys.did)) if (pay.keys[r]) p.bindKey(pay.keys[r]!, d.id);
-      if (pay.plan !== undefined) p.expectTerms?.(d.id, { plan: pay.plan, keys: pay.keys });
+      if (pay.plan !== undefined) p.expectTerms?.(d.id, { plan: pay.plan, keys: pay.keys, ...(typeof pay.currency === 'string' ? { currency: pay.currency } : {}) });
     }
   }
   /** The agreement a quote is already part of, or null. */
   private usedBy(quoteId: string): string | null { const p = join(this.qDir, `${quoteId}.used`); return existsSync(p) ? readFileSync(p, 'utf8').trim() : null; }
   /** Quotes being accepted right now (there is a wait between the check and the write). */
   private claiming = new Map<string, string>();
-  private save(d: StoredDeal) { writeFileSync(join(this.aDir, `${fname(d.id)}.json`), JSON.stringify(d, null, 2) + '\n', { mode: 0o600 }); }
+  private save(d: StoredDeal) { writeJson(join(this.aDir, `${fname(d.id)}.json`), d); }
+
+  /**
+   * The deal was opened in the network on the terms we accepted: it is concluded even if the author has not said so (it may have
+   * lost the connection right after paying). Without this we would see the payment and refuse to act. Harmless to repeat.
+   */
+  /** at — when the network opened it: after the offer deadline (and the grace) the deal is not concluded — the terms were held for too long. */
+  async concludeByNetwork(id: HashId, at: number): Promise<StoredDeal | null> {
+    const d = this.deal(id);
+    if (!d || d.status === 'concluded' || concludedLate(d.agreement.offer, at)) return d;
+    return this.conclude(id, d.agreement);
+  }
+  private async conclude(id: HashId, agreement: Agreement): Promise<StoredDeal> {
+    const d: StoredDeal = { id, status: 'concluded', agreement, updated_at: new Date().toISOString() };
+    this.save(d);
+    if (this.behavior.concluded) await this.behavior.concluded(agreement);
+    return d;
+  }
 
   handlers(): Record<string, MessageHandler> {
     const h: Record<string, MessageHandler> = {
@@ -116,25 +136,26 @@ export class ProviderDeals {
           const used = this.usedBy(q.id);
           if ((used && used !== v.id) || (this.claiming.has(q.id) && this.claiming.get(q.id) !== v.id)) throw new AccordError('conflict', `quote ${q.id} is already part of another agreement`);
         }
+        // the quotes are taken before the first wait: a second offer with the same quote arriving meanwhile is refused
+        const principals: Record<string, PowerFields> = {};
+        for (const q of myQuotes) this.claiming.set(q.id, v.id);
+        try {
         // the author acts for someone else: the power of attorney is verified before everything else, revocation — by
         // the network at this moment
-        const principals: Record<string, PowerFields> = {};
         for (const [role, p] of Object.entries(offer.principals ?? {})) {
           if (!this.behavior.powers) throw new AccordError('forbidden', 'deals by power of attorney are not accepted');
           const r = await verifyPower(p.power, { representative: offer.author, principal: p.principal, profile: offer.profile, role, check: this.behavior.powers });
           if (!r.ok) throw new AccordError('forbidden', r.errors.join('; '));
           principals[role] = r.fields;
         }
-        for (const q of myQuotes) this.claiming.set(q.id, v.id);
-        try {
           if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes, principals });
+          for (const q of myQuotes) writeFileAtomic(join(this.qDir, `${q.id}.used`), v.id + '\n');
         } finally { for (const q of myQuotes) if (this.claiming.get(q.id) === v.id) this.claiming.delete(q.id); }
-        for (const q of myQuotes) writeFileSync(join(this.qDir, `${q.id}.used`), v.id + '\n');
         // the deal key from our quote is now the key of this deal in the network
         const keys = ((offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
         for (const r of roles) if (keys[r]) this.partyOf()?.bindKey(keys[r]!, v.id);
-        const pay = (offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did> } } | null)?.payment;
-        if (pay?.plan !== undefined && pay.keys) this.partyOf()?.expectTerms?.(v.id, { plan: pay.plan, keys: pay.keys });
+        const pay = (offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did>; currency?: string } } | null)?.payment;
+        if (pay?.plan !== undefined && pay.keys) this.partyOf()?.expectTerms?.(v.id, { plan: pay.plan, keys: pay.keys, ...(typeof pay.currency === 'string' ? { currency: pay.currency } : {}) });
         const acting = this.behavior.actingFor ? await this.behavior.actingFor(offer, { roles, myQuotes }) : null;
         const acceptance = acceptOffer(this.keys, offer, new Date(), acting ?? undefined);
         this.save({ id: v.id, status: 'accepted', agreement: { offer, acceptances: [acceptance] }, updated_at: new Date().toISOString() });
@@ -148,17 +169,17 @@ export class ProviderDeals {
         if (env.from !== v.offer.author) throw new AccordError('forbidden', 'the conclusion is reported by the offer author');
         const mine = this.deal(v.id);
         if (!mine) throw new AccordError('not_found', 'we did not accept this offer');
-        if (mine.status !== 'concluded') {
-          this.save({ id: v.id, status: 'concluded', agreement: a!, updated_at: new Date().toISOString() });
-          if (this.behavior.concluded) await this.behavior.concluded(a!);
-        }
+        if (mine.status !== 'concluded' && concludedLate(v.offer, Date.now())) throw new AccordError('expired', 'the offer deadline has passed: the agreement came too late');
+        if (mine.status !== 'concluded') await this.conclude(v.id, a!);
+        // the network may have been first: the full set of signatures is kept anyway
+        else if (mine.agreement.acceptances.length < a!.acceptances.length) this.save({ ...mine, agreement: a! });
         return replyTo(this.keys, env, { type: MT_AGREEMENT_STORED, body: { id: v.id } });
       },
     };
     if (this.behavior.quote) h[MT_QUOTE_REQUEST] = async env => {
       const r = await this.behavior.quote!(env);
       const q = signQuote(this.keys, { to: env.from, profile: r.profile, request: env.body, terms: r.terms, ttlMs: r.ttlMs });
-      writeFileSync(join(this.qDir, `${q.id}.json`), JSON.stringify(q, null, 2) + '\n');
+      writeJson(join(this.qDir, `${q.id}.json`), q);
       return replyTo(this.keys, env, { type: MT_QUOTE, body: { quote: q } as unknown as Json });
     };
     return h;

@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  keyPairFromSeed, fromHex, toHex, fromB64u, toB64u, utf8, concat, canonicalBytes, verifyBytes, verifyRotation, forgetKeySet, rememberKeySet, didOf,
+  keyPairFromSeed, fromHex, toHex, fromB64u, toB64u, utf8, concat, canonicalBytes, verifyBytes, verifyRotation, forgetKeySet, didOf,
   verifyAgreement, offerId, offerSigningBytes, verifyFact, factSigningBytes, planErrors, evalCond, payoutAmount, meetingErrors,
   verifyDocument, documentDigest, useTag, holdingTag, holderProofErrors, schemaId, schemaErrors, validateBySchema,
   queryErrors, matchRecord, hitDistance, hitSortKey, compareHits, verifySearchResults, seamErrors, omissionProof,
@@ -24,12 +24,13 @@ describe('test vectors by section', () => {
     const v = load('identity.json'); if (!v) return;
     const k = v.keys[0];
     expect(didOf(k.inception_keyset)).toBe(k.did);
-    rememberKeySet(k.inception_keyset);                 // the checker knows the first set (from the record about the did)
-    expect(verifyRotation(v.rotation).ok).toBe(true);
-    for (const x of v.invalid) expect(verifyRotation(x.rotation).ok).toBe(false);
     forgetKeySet(k.did);
-    expect(verifyBytes(k.did, fromB64u(v.signature_after), fromHex(v.message_hex))).toBe(true);
-    expect(verifyBytes(k.did, fromB64u(v.signature_before), fromHex(v.message_hex))).toBe(true);
+    expect(verifyBytes(k.did, fromB64u(v.signature_after), fromHex(v.message_hex), { live: true })).toBe(true);
+    expect(verifyRotation(v.rotation).ok).toBe(true);   // the signature has shown the history
+    for (const x of v.invalid) expect([x.reason, verifyRotation(x.rotation).ok]).toEqual([x.reason, false]);
+    // the rotation is known now: the previous set is good only for what the checker knows to be earlier
+    expect(verifyBytes(k.did, fromB64u(v.signature_before), fromHex(v.message_hex), { live: true })).toBe(false);
+    expect(verifyBytes(k.did, fromB64u(v.signature_before), fromHex(v.message_hex), { at: v.before_at, anchored: true })).toBe(true);
   });
 
   test('04: agreements', () => {
@@ -81,7 +82,7 @@ describe('test vectors by section', () => {
     expect(hello.hint).toBe(d.meeting.hint);
     const inner = await unbox(mk, hello.box);
     const carrier = m.keys.find((x: { name: string }) => x.name === 'carrier').did;
-    expect(verifyBytes(carrier, fromB64u(inner.sig), concat(utf8('accord/meet-hello/v1\n'), canonicalBytes({ escrow: m.escrow, role: inner.role, with: inner.with, challenge: hello.challenge, at: inner.at, about: inner.about } as Json)))).toBe(true);
+    expect(verifyBytes(carrier, fromB64u(inner.sig), concat(utf8('accord/meet-hello/v1\n'), canonicalBytes({ escrow: m.escrow, role: inner.role, with: inner.with, challenge: hello.challenge, at: inner.at, about: inner.about } as Json)), { live: true })).toBe(true);
     expect(pongsOk(m.frames, mk)).toBe(8);
     const tokFrame = m.frames.find((f: { frame: { t: string } }) => f.frame.t === 'token').frame;
     expect(await unbox(mk, tokFrame.box)).toEqual(m.token);
@@ -90,7 +91,7 @@ describe('test vectors by section', () => {
     // entry
     const e = v.entry_session, ek = fromHex(d.entry.link_key_hex);
     const ent = e.frames[0].frame;
-    expect(verifyBytes(ent.venue, fromB64u(ent.sig), concat(utf8('accord/entry-hello/v1\n'), canonicalBytes({ venue: ent.venue, challenge: ent.challenge, at: ent.at })))).toBe(true);
+    expect(verifyBytes(ent.venue, fromB64u(ent.sig), concat(utf8('accord/entry-hello/v1\n'), canonicalBytes({ venue: ent.venue, challenge: ent.challenge, at: ent.at })), { live: true })).toBe(true);
     expect(e.frames.find((f: { frame: { t: string } }) => f.frame.t === 'present').frame.hint).toBe(d.entry.hint);
     expect(pongsOk(e.frames, ek)).toBe(8);
     const pf = e.frames.find((f: { frame: { t: string } }) => f.frame.t === 'proof').frame;
@@ -166,9 +167,9 @@ describe('test vectors by section', () => {
     expect(auditSealedErrors(s.copy, s.members, s.k)).toEqual([]);
     expect(auditSealedErrors(s.copy, [...s.members].reverse(), s.k).length).toBeGreaterThan(0);
     const kp = (name: string) => { const k = v.keys.find((x: { name: string }) => x.name === name); return keyPairFromSeed(fromHex(k.seed_hex)); };
-    const [t, b] = [await openAuditShare(s.copy, kp('tax')), await openAuditShare(s.copy, kp('bank'))];
-    expect(await openAudit(s.copy, [t, b])).toEqual(s.expected_value);
-    await expect(openAudit(s.copy, [t])).rejects.toThrow();
+    const [t, b] = [await openAuditShare(s.copy, kp('tax'), s.context), await openAuditShare(s.copy, kp('bank'), s.context)];
+    expect(await openAudit(s.copy, [t, b], s.context)).toEqual(s.expected_value);
+    await expect(openAudit(s.copy, [t], s.context)).rejects.toThrow();
     expect(verifyWarrant(v.warrant.warrant, { now: new Date(v.warrant.verify_at) }).ok).toBe(true);
     expect(verifyWarrant(v.warrant.warrant, { now: new Date(v.warrant.expired_at) }).ok).toBe(false);
     expect(verifyWarrant(v.warrant.tampered, { now: new Date(v.warrant.verify_at) }).ok).toBe(false);

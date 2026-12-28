@@ -5,7 +5,7 @@
 // the campaign's pooled deal (plan and keys follow the profile) and moves the pledge there with a hidden move (ADR 0094, 0095): the network does not see
 // which pledges make up the contract; the organizer receives no money. If the award does not follow the profile, the pledge returns to its owner within the move period.
 import { verifyCredentialBundle, type Did, type Json, type Quote, type HashId } from 'accord-core';
-import { hex, randomField, isFieldHex, moveCommit, decryptFor, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { hex, randomField, isFieldHex, moveCommit, decryptFor, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, pledgePlan, contractPlan, contractId, contractKeys, contractTerms, type Award, type AwardData, type AwardSecret, type FundQuoteTerms, type Money } from './profile.ts';
 
@@ -51,7 +51,7 @@ export async function pledge(agent: Agent, c: CheckedCampaign, o: { amount: numb
   const outcome = new Promise<PledgeOutcome>(resolve => {
     const off = agent.onDeals((e: DealEvent) => {
       if (e.escrow !== id) return;
-      if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'cancel') cancelled = true;
+      if (factBy(e, 'cancel', 'backer')) cancelled = true;
       if (e.kind === 'group') { off(); resolve(e.change.outcome === 'reached' ? { result: 'reached' } : { result: 'refunded', reason: 'target not reached' }); }
       else if (e.kind === 'closed' && (e.change.closure as { refunded?: boolean } | null)?.refunded) { off(); resolve({ result: 'refunded', reason: cancelled ? 'withdrawn before the decision' : 'refund' }); }
     }, { replay: true });

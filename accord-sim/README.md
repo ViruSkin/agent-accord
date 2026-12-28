@@ -64,7 +64,7 @@ Also:
 bun install
 bun run generate              # out/world.json and a summary of shops and delivery
 bun run world                 # bring the world up in one process (Ctrl+C to stop)
-bun run sim                   # everything at once: the observer hub, the world, the bots, the screen → http://localhost:3000
+bun run sim                   # everything at once: the observer hub, the world, the bots, the screen → the link it prints
                               # PIDs of the world and the screen are in .pids/sim.pids; to stop: Ctrl+C or kill <world PID>
 bun run sim -- --speed 3      # faster; --no-web — without the screen; --duration 60 — stop after a minute
 bun test                      # generation is deterministic, all catalogs pass the schemas; purchases of different categories

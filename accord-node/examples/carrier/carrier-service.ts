@@ -53,6 +53,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
         deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json,
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json } };
     },
+    replay: true,
     async escrow(e: DealEvent) {
       // opening of our line: check it against the price in the quote and make the guarantee deposit (the arbiter's fee)
       if (e.kind !== 'line' || !e.line?.opening || e.line.payout !== PAYOUT.carrier || e.line.opening.recipient.owner !== node.payTo().owner) return;
@@ -63,7 +64,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       if (!price || e.line.opening.cap !== price.price.amount) { opts.log?.(`the payment line for ${e.escrow} is wrong — not picking up`); return; }
       opts.log?.(`the delivery payment for ${e.escrow} is locked for us — can pick up when the shop hands over`);
       const fee = feeOf(offer);
-      if (fee !== null && p.pay_to.arbiter) {
+      if (fee !== null && p.pay_to.arbiter && !node.hasLine(e.escrow, PAYOUT.arbiter, 'carrier')) {
         const r = await node.deposit(e.escrow as HashId, 'carrier', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter }]).catch(err => ({ ok: false, error: (err as Error).message }));
         opts.log?.(r.ok ? `guarantee deposit made: ${fee}` : `failed to make the guarantee deposit: ${r.error}`);
       }
@@ -77,6 +78,8 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       checkParcel(offer);
       const mine = await openPart<{ price: Money }>(qt.price, node.keys), theirs = await openPart<{ price: Money }>(del?.price, node.keys);
       if (!mine || !theirs || !same(theirs.price, mine.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AccordError('forbidden', 'the delivery terms do not match the quote');
+      // the price was for this point and this service: the agreement promises the buyer no other
+      if (!same(del.to_zone, qt.to) || del.service !== qt.service || del.eta_hours !== qt.eta_hours) throw new AccordError('forbidden', 'the destination, service or time are not the ones in our quote');
       const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
       // the courier checks insurance only by its participants: its terms are not open to the courier and not needed
       await checkInsurance(offer, fee, null, null);

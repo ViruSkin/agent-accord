@@ -23,7 +23,7 @@ A signed commitment by a node to hold the terms until a deadline, including a re
   Signature: `"accord/quote/v0\n"` ‖ JCS(without `sig`). `to` is whom it was issued to: a quote cannot be passed
   to someone else.
 - If the terms contain a deal key `deal_key`, the node MUST add `deal_key_proof` to the terms — a signature over
-  `"accord/deal-key/v1\n"` ‖ JCS(`{ deal_key, issuer }`): "this key is mine", without the addressee or the terms. It
+  `"accord/deal-key/v2\n"` ‖ JCS(`{ deal_key, issuer, at }`): "this key is mine", without the addressee or the terms. It
   links a party to its role key without revealing whom the quote was for (section 07 §Anonymous review).
 
 ## Offer (v0)
@@ -43,7 +43,11 @@ principals?, sig }`. Signature: `"accord/offer/v0\n"` ‖ JCS(without `sig`).
   accepts as a representative (§Deal by power of attorney). Signature:
   `"accord/acceptance/v0\n"` ‖ JCS(without `sig`).
 - **An agreement** = `{ offer, acceptances }`. It is concluded when all participants other than the author have
-  signed an acceptance and each acceptance was given before the offer's `expires_at`.
+  signed an acceptance and each acceptance was given before the offer's `expires_at` and not before its `created_at`.
+- **Late conclusion.** `accepted_at` is the word of whoever accepts. A party that receives `agreement.complete`, and the network
+  that opens the escrow, MUST compare `expires_at` with their own clock (the network — with the block time) and refuse
+  (`expired`) if more than 10 minutes have passed since it. Otherwise a party could hold an offer for weeks and accept it
+  backdated when the price suits it.
 - One party's acceptance means nothing until all have signed.
 
 ## Message exchange (v0)
@@ -56,10 +60,22 @@ principals?, sig }`. Signature: `"accord/offer/v0\n"` ‖ JCS(without `sig`).
    The response is `agreement.stored`. If anyone refused, there is no agreement, and `complete` is not
    sent out.
 
+**A deal opened in the network is concluded.** If a party has accepted and the deal opens in the network under exactly the agreed plan and
+keys, the party MUST treat the agreement as concluded, even if the author never sent it the full set of acceptances. The moment of
+conclusion is then the time of the block that opened the deal.
+
+**Payment deadline.** A quote MAY carry `pay_by` in its terms: until when the payment has to be locked in the network. If the deal is not in
+the network by then, the issuer of the quote MAY release what it has reserved, and it is not obliged to fulfil a deal opened later. An
+agent MUST NOT lock money after the earliest `pay_by` of the offer's quotes.
+
 ## Private terms — sealed data (v1)
 Some of the terms are not visible to all parties (for example, the exact address is only for the carrier).
 Such a part is put in `terms` in sealed form:
-`{ v: 1, alg: "x25519-mlkem1024-hkdf-sha256-aes256gcm", recipients: [{ to, epk, kct, nonce, key }], nonce, ct }`.
+`{ v: 1, alg: "x25519-mlkem1024-hkdf-sha256-aes256gcm", recipients: [{ to, epk, kct, nonce, key }], nonce, ct, commit }`.
+- **Commitment.** `commit` = SHA-256(`"accord/sealed-commit/v1\n"` ‖ content key ‖ SHA-256(contents)), base64url. Whoever opened the
+  data MUST check it. All recipients have thus been given the same thing under the signature, and a recipient whose capsule
+  does not open MAY be shown the content key by another one (for example, an arbiter by a party) and be sure that these are
+  the signed terms.
 - The content key is random, AES-256-GCM. For each recipient it is wrapped with a key from
   the hybrid X25519 + ML-KEM-1024 agreement (spec 01 §Key agreement, purpose `sealed`).
 - The offer's signature covers the sealed data. It cannot be substituted unnoticed.
@@ -143,6 +159,7 @@ son for his mother at her request.
   check powers of attorney MUST treat such an acceptance as a refusal. If the party named the principal in advance (for
   example, in a quote), an acceptance in another name or without a power of attorney is also a refusal. The profile
   directs the money for the deal to the principal: the payout address in the quote is the principal's.
+- **Payout address.** A payout address in the deal that contradicts the power of attorney is a refusal.
 - Who acts for whom in a concluded agreement is given by the offer's `principals` and the acceptances' `principal`.
 
 ## Where it is stored

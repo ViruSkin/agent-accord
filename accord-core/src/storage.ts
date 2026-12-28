@@ -6,9 +6,10 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { canonicalBytes, type HashId, type Json } from './canonical.ts';
 import { signBytes, verifyBytes, isDid, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, toHex, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 import { createEnvelope, type Envelope } from './envelope.ts';
 import { request, HttpChannel, type Requester } from './http.ts';
-import { verifyChain, isRedacted, readableBy, type Log, type LogHead } from './log.ts';
+import { verifyChain, isRedacted, entryId, readableBy, type Log, type LogHead } from './log.ts';
 import { recordId, verifyRecord } from './record.ts';
 import { seal, unseal, isSealed, type Sealed } from './sealed.ts';
 import { fetchLog } from './logsync.ts';
@@ -64,12 +65,12 @@ export function signStorageReceipt(keys: KeyPair, r: Omit<StorageReceipt, 'sig' 
 }
 export function storageReceiptErrors(raw: unknown, expect: { storage?: Did; owner?: Did; blob?: HashId; author?: Did } = {}): string[] {
   const r = raw as StorageReceipt;
-  if (!r || r.v !== 0 || !isDid(r.storage) || !isDid(r.owner) || typeof r.until !== 'string' || typeof r.at !== 'string' || typeof r.sig !== 'string') return ['storage receipt: fields'];
+  if (!r || r.v !== 0 || !isDid(r.storage) || !isDid(r.owner) || !isTime(r.until) || !isTime(r.at) || typeof r.sig !== 'string') return ['storage receipt: fields'];
   if (expect.storage && r.storage !== expect.storage) return ['the receipt is from another storage'];
   if (expect.owner && r.owner !== expect.owner) return ['the receipt is for another owner'];
   if (expect.blob && r.blob !== expect.blob) return ['the receipt is for another file'];
   if (expect.author && r.author !== expect.author) return ['the receipt is for a mirror of another journal'];
-  try { if (!verifyBytes(r.storage, fromB64u(r.sig), receiptBytes(r))) return ['the receipt signature does not match']; } catch { return ['receipt signature']; }
+  try { if (!verifyBytes(r.storage, fromB64u(r.sig), receiptBytes(r), { at: r.at })) return ['the receipt signature does not match']; } catch { return ['receipt signature']; }
   return [];
 }
 
@@ -235,7 +236,7 @@ export async function fetchMirroredLog(ch: Requester, keys: KeyPair, storage: Di
   if (!chk.ok) throw new Error(`mirror ${storage}: journal ${author} failed verification: ${chk.errors.map(e => e.error).join('; ')}`);
   if (chk.head && chk.head.author !== author) throw new Error('the mirror served the journal of another author');
   // private records addressed to us — from the sealed copies to the places of the placeholders
-  const stubs = new Map(all.filter(isRedacted).map(s => [s.seq, s.id] as const));
+  const stubs = new Map(all.filter(isRedacted).map(s => [s.seq, entryId(s)] as const));
   const opened = await openSealedCopies(keys, author, stubs, copies);
   const records = [...all.filter(r => !isRedacted(r)) as SignedRecord[], ...opened].sort((a, b) => a.seq - b.seq);
   return { records, head: chk.head };
@@ -290,7 +291,7 @@ export function subscribeMirroredLog(url: string, keys: KeyPair, storage: Did, a
         if (!chk.ok) { opts.onError?.(new Error(`mirror: the journal does not continue the known history: ${chk.errors.map(e => e.error).join('; ')}`)); sub.close(); return; }
         if (chk.head && chk.head.author !== author) { opts.onError?.(new Error('the mirror served the journal of another author')); sub.close(); return; }
         head = chk.head;
-        for (const s of all.filter(isRedacted)) stubs.set(s.seq, s.id);
+        for (const s of all.filter(isRedacted)) stubs.set(s.seq, entryId(s));
         plain = all.filter(e => !isRedacted(e)) as SignedRecord[];
       }
       const copies = b.sealed;

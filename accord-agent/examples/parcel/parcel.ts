@@ -66,8 +66,8 @@ export async function sendParcel(agent: Agent, c: CheckedWay, chain: ChainRef): 
 }
 /** Every leg has put up the declared value, to us: only then can the parcel be given away. */
 export function secured(agent: Agent, id: HashId): boolean {
-  const t = termsOf(offerOf(agent, id)), n = payoutsOf(t.plan.legs.length), lines = agent.party?.deal(id)?.lines ?? [];
-  return t.plan.legs.every((_, i) => lines.some(l => l?.payout === n.value(i) && l.funder === legRole(i) && l.opening?.cap === t.parcel.value && l.opening.recipient.owner === agent.payTo().owner));
+  const t = termsOf(offerOf(agent, id)), n = payoutsOf(t.plan.legs.length), lines = agent.party?.myLines(id) ?? [];   // in the deal's currency only
+  return t.plan.legs.every((_, i) => lines.some(l => l.payout === n.value(i) && l.funder === legRole(i) && l.opening?.cap === t.parcel.value && l.opening.recipient.owner === agent.payTo().owner));
 }
 export const cancelParcel = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel');
 /** Hand the parcel over to the first leg: the act goes to it, its device signs it nearby. */
@@ -148,12 +148,12 @@ export function watchParcels(agent: Agent, tell: (n: ParcelNotice) => void): () 
     let o: Offer;
     try { o = offerOf(agent, e.escrow); } catch { return; }
     const id = e.escrow as HashId, t = termsOf(o), n = t.plan.legs.length, hands = handsOf(n);
-    if (e.kind === 'released' && e.line && e.line.payout >= n && e.line.payout < 2 * n && !factsOf(agent, id).some(f => f.event === 'ruling')) tell({ id, kind: 'lost', text: `${legRole(e.line.payout - n)} did not hand the parcel on in time: its value goes to the sender` });
+    if (e.kind === 'released' && e.line && e.line.payout >= n && e.line.payout < 2 * n && !factsOf(agent, id).some(f => f.event === 'ruling' && f.role === 'arbiter')) tell({ id, kind: 'lost', text: `${legRole(e.line.payout - n)} did not hand the parcel on in time: its value goes to the sender` });
     const f = e.kind === 'fact' ? e.change.fact as unknown as Fact : null;
-    if (!f) return;
-    if (f.event === 'ready') tell({ id, kind: 'ready', text: 'the parcel is waiting for the recipient' });
-    if (f.event === 'returned') tell({ id, kind: 'returned', text: 'the parcel is back with the sender' });
-    if (f.event !== 'passed') return;
+    if (!f || !e.first) return;
+    if (f.event === 'ready' && hands.includes(f.role)) tell({ id, kind: 'ready', text: 'the parcel is waiting for the recipient' });
+    if (f.event === 'returned' && f.role === legRole(n - 1)) tell({ id, kind: 'returned', text: 'the parcel is back with the sender' });
+    if (f.event !== 'passed' || !hands.includes(f.role)) return;
     const i = hands.indexOf(f.role), to = hands[i + 1]!;
     tell(to === 'recipient' ? { id, kind: 'delivered', text: 'the recipient has the parcel' } : { id, kind: 'moved', text: `the parcel is with ${to}` });
     if (i > 0 && o.roles.sender === agent.did) void actsOf(agent, id, i - 1).then(a => { if (a.out?.defects.length) tell({ id, kind: 'damaged', text: `${f.role} handed it on with: ${a.out.defects.join(', ')}` }); }, () => { /* the leg does not answer — the act stays with the taker */ });

@@ -3,9 +3,11 @@
 // the quote), deposits a line to the client in its own currency — with a proof that the deposit meets the plan's hidden
 // condition. The network releases both payouts at once; no such deposit in time — everyone gets back what they paid in. The exchanger holds the amount to pay out for
 // a quote and a deal: it does not quote more than it has in the payout currency.
-import { AccordError, selectDisclosures, type Did, type Json, type HashId, type PresentationBody } from 'accord-core';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { AccordError, selectDisclosures, type Did, type Json, type HashId, type PresentationBody, writeJson } from 'accord-core';
 import { hex, randomField, type DealEvent, type ShieldedAddress, type TxResult } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, FX_CLAIM, PAYOUT, exchangePlan, exchangeCommit, samePlan, getAmount, type Pair, type Money, type ExchangeQuoteTerms, type ExchangePayment } from './profile.ts';
 
@@ -21,9 +23,11 @@ export interface ExchangerOptions {
 
 export class Exchanger {
   /** The amount to pay out that we hold: for a quote (until it expires) and for a deal (until it closes). */
-  private held = new Map<string, { get: Money; until: number }>();
+  private held: Map<string, { get: Money; until: number }>;
   private depositing = new Set<string>();
-  constructor(readonly node: Node, readonly opts: ExchangerOptions) {}
+  constructor(readonly node: Node, readonly opts: ExchangerOptions) { this.held = new Map(existsSync(this.file) ? Object.entries(JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, { get: Money; until: number }>) : []); }
+  private get file() { return join(this.node.dir, 'held.json'); }
+  private saveHeld() { writeJson(this.file, Object.fromEntries(this.held)); }
   get did(): Did { return this.node.did; }
 
   /** A new rate for a pair: applies to the next quotes; those already issued keep theirs until they expire. */
@@ -67,10 +71,10 @@ export class Exchanger {
         if (get.amount <= 0) throw new AccordError('limit', 'too little to exchange');
         const have = this.node.party?.wallet.balance(pair.get) ?? 0;
         if (have - this.heldIn(pair.get) < get.amount) throw new AccordError('conflict', `we cannot pay out that much ${pair.get} right now`);
-        this.held.set(req.id, { get, until: Date.now() + ttl });
+        this.held.set(req.id, { get, until: Date.now() + ttl }); this.saveHeld();
         const terms: ExchangeQuoteTerms = { give: { amount: give.amount, currency: give.currency }, get, rate_e6: pair.rate_e6, plan: { deposit_ms: this.opts.deposit_ms },
           salt: hex(randomField()), hold: req.id,
-          credential: this.passport() as unknown as Json, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          credential: this.passport() as unknown as Json, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy(ttl + 60_000) };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: ttl };
       },
       accept: async (offer, ctx) => {
@@ -85,6 +89,7 @@ export class Exchanger {
         if (p.keys?.exchanger !== t.deal_key || !p.pay_to?.client) throw new AccordError('forbidden', 'the exchanger key must be from our quote and the client address must be in the payment');
         const h = this.held.get(t.hold);
         if (!h || h.until <= Date.now()) throw new AccordError('expired', 'we no longer hold the quoted rate');
+        h.until = acceptedUntil(offer); this.saveHeld();
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did);
@@ -93,6 +98,7 @@ export class Exchanger {
         // the amount to pay out is held for the deal until it closes, not until the quote expires
         this.held.delete(t.hold);
         this.held.set(`deal:${t.hold}`, { get: t.get, until: Number.MAX_SAFE_INTEGER });
+        this.saveHeld();
       },
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
@@ -100,7 +106,7 @@ export class Exchanger {
         const q = d.agreement.offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
         const t = q.terms as unknown as ExchangeQuoteTerms;
-        if (e.kind === 'closed') { this.held.delete(`deal:${t.hold}`); return; }
+        if (e.kind === 'closed' || e.kind === 'unpaid') { this.held.delete(`deal:${t.hold}`); this.saveHeld(); return; }
         if (e.kind !== 'line' || e.line?.payout !== PAYOUT.exchanger || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const op = e.line.opening;
         if (op.currency !== t.give.currency || op.cap !== t.give.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — not making the deposit`); return; }

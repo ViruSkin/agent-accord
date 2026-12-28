@@ -8,10 +8,10 @@
 //
 // AP2 signatures (ES256) are classical. So the gateway accepts a mandate's root only if it issued it itself and it has not been revoked:
 // forging the root's signature gains nothing. Everything that goes to the network is still signed with the person's hybrid key.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { verifyUserCredential, verifyHybridJws, b64uJson, VCT_USER, type Json, type Did, type TrustView } from 'accord-core';
+import { verifyUserCredential, verifyHybridJws, b64uJson, readJson, writeJson, VCT_USER, type Json, type Did, type TrustView } from 'accord-core';
 import type { DelegationRequest, DelegateData } from './surface.ts';
 import type { Gateway } from '../gateway.ts';
 import type { Tool } from '../tools.ts';
@@ -52,15 +52,15 @@ export class Ap2 {
   constructor(private gw: Gateway) {}
 
   private paths() { return { key: join(this.gw.dir, 'ap2-key.json'), state: join(this.gw.dir, 'ap2.json') }; }
-  private state(): State { const p = this.paths().state; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as State : { issued: {} }; }
-  private save(s: State) { writeFileSync(this.paths().state, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 }); }
+  private state(): State { return readJson<State>(this.paths().state, { issued: {} }); }
+  private save(s: State) { writeJson(this.paths().state, s); }
 
   /** The gateway's ES256 key for AP2 mandates and receipts. For AP2 only: the person's network keys are different (hybrid). */
   async signingKey(): Promise<EcKeyPair> {
     if (this.key) return this.key;
     const p = this.paths().key;
-    if (existsSync(p)) this.key = JSON.parse(readFileSync(p, 'utf8')) as EcKeyPair;
-    else { this.key = await generateEcKey('ap2-' + sha256b64u(this.gw.did).slice(0, 12)); writeFileSync(p, JSON.stringify(this.key) + '\n', { mode: 0o600 }); }
+    if (existsSync(p)) this.key = readJson<EcKeyPair | null>(p, null)!;
+    else { this.key = await generateEcKey('ap2-' + sha256b64u(this.gw.did).slice(0, 12)); writeJson(p, this.key); }
     return this.key;
   }
   async publicJwk(): Promise<EcJwk> { return (await this.signingKey()).publicJwk; }
@@ -160,7 +160,7 @@ export class Ap2 {
     const ck: ClosedCheckoutMandate = { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash };
     const pm: ClosedPaymentMandate = { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: INSTRUMENT };
     const c = this.gw.confirmation(id)!;
-    const summary = [`payee: ${p.payment.payee.name}`, `amount: ${p.payment.amount.amount} (${p.payment.amount.currency}, in minor units)`, ...p.payment.items.map(i => `${i.title} × ${i.quantity}`)];
+    const summary = [`payee: ${this.gw.who(p.payment.payee.id as Did, p.payment.payee.name)}`, `amount: ${p.payment.amount.amount} (${p.payment.amount.currency}, in minor units)`, ...p.payment.items.map(i => `${i.title} × ${i.quantity}`)];
     return this.delegate('closed', id, [ck as unknown as Record<string, unknown>, pm as unknown as Record<string, unknown>], c.title, summary);
   }
 
@@ -201,7 +201,7 @@ export class Ap2 {
       const ct = one(0), pt = one(1);
       this.reserved.set(d.confirmation, { payment: '', checkout: '', amount: 0, consumed: false, checkoutTokens: ct, paymentTokens: pt });
       this.gw.push('ap2.mandates', { confirmation: d.confirmation, signed_by: 'device', checkout_mandate: chainString(ct), payment_mandate: chainString(pt),
-        checkout_receipt: await this.receipt({ status: 'Success', reference: leafReference(ct), order_id: d.confirmation }) });
+        checkout_receipt: await this.receipt({ status: 'Success', reference: leafReference(ct), order_id: d.confirmation }) }, d.confirmation);
     }
     // the decision does not wait for execution: the status changes immediately, the outcome arrives as an event
     void this.gw.decide(d.confirmation, true, 'device').catch(() => {});
@@ -217,7 +217,7 @@ export class Ap2 {
     const iat = now(), exp = iat + Math.round(ttl * 3600);
     const co: OpenCheckoutMandate = { vct: VCT.checkoutOpen, constraints: cc, cnf: { jwk }, iat, exp };
     const po0: OpenPaymentMandate = { vct: VCT.paymentOpen, constraints: pc, cnf: { jwk }, iat, exp, payment_instrument: INSTRUMENT };
-    const summary = [...describeOpen(co, po0), ...(cc.some(c => c.type === 'checkout.allowed_merchants') ? [] : ['from any merchant']), `valid until ${new Date(exp * 1000).toISOString()}`];
+    const summary = [...describeOpen(co, po0, m => this.gw.who(m.id as Did, m.name)), ...(cc.some(c => c.type === 'checkout.allowed_merchants') ? [] : ['from any merchant']), `valid until ${new Date(exp * 1000).toISOString()}`];
     const title = input.title ? String(input.title).slice(0, 120) : 'Purchases without your confirmation';
     if (this.device()) {
       // the person's device signs the mandates under its user credential; the gateway only passes them on and verifies
@@ -394,7 +394,7 @@ export class Ap2 {
     const s = this.state();
     const pr = s.issued[pp.ref]!, cr = s.issued[cc.ref]!;
     const once = !reusable(pp.open as unknown as OpenPaymentMandate);
-    pr.usage = { total_amount: pr.usage.total_amount + p.payment.amount.amount, total_uses: pr.usage.total_uses + 1, last_at: new Date().toISOString(), prev_at: pr.usage.last_at ?? null };
+    pr.usage = { total_amount: pr.usage.total_amount + p.payment.amount.amount, total_uses: pr.usage.total_uses + 1, last_at: pr.usage.last_at ?? null, in_flight: { ...pr.usage.in_flight, [id]: new Date().toISOString() } };
     if (once) { pr.consumed = true; cr.consumed = true; }
     this.save(s);
     this.reserved.set(id, { payment: pp.ref, checkout: cc.ref, amount: p.payment.amount.amount, consumed: once, checkoutTokens: cc.tokens, paymentTokens: pp.tokens });
@@ -416,7 +416,7 @@ export class Ap2 {
     const pTok = await issueSd({ typ: 'dc+sd-jwt', claims: root, mandate: pm as unknown as Record<string, unknown>, key: k });
     this.reserved.set(id, { payment: '', checkout: '', amount: 0, consumed: false, checkoutTokens: [cTok], paymentTokens: [pTok] });
     this.gw.push('ap2.mandates', { confirmation: id, checkout_mandate: chainString([cTok]), payment_mandate: chainString([pTok]),
-      checkout_receipt: await this.receipt({ status: 'Success', reference: leafReference([cTok]), order_id: id }) });
+      checkout_receipt: await this.receipt({ status: 'Success', reference: leafReference([cTok]), order_id: id }) }, id);
   }
 
   /** The payment's outcome: a payment receipt; if it failed, the reservation under the mandate is released. */
@@ -424,15 +424,27 @@ export class Ap2 {
     const r = this.reserved.get(id);
     if (!r) return;
     this.reserved.delete(id);
-    if (!ok && r.payment) {
+    if (r.payment) {
       const s = this.state(), pr = s.issued[r.payment], cr = s.issued[r.checkout];
-      if (pr) { pr.usage = { total_amount: pr.usage.total_amount - r.amount, total_uses: pr.usage.total_uses - 1, last_at: pr.usage.prev_at ?? null, prev_at: null }; if (r.consumed) pr.consumed = false; }
-      if (cr && r.consumed) cr.consumed = false;
+      if (pr) {
+        const { [id]: at, ...in_flight } = pr.usage.in_flight ?? {}, u = pr.usage;
+        // only this payment is released; others under the same mandate may still be in progress
+        pr.usage = ok ? { ...u, in_flight, last_at: at && (!u.last_at || at > u.last_at) ? at : u.last_at ?? null }
+          : { ...u, in_flight, total_amount: u.total_amount - r.amount, total_uses: u.total_uses - 1 };
+        if (!ok && r.consumed) pr.consumed = false;
+      }
+      if (cr && !ok && r.consumed) cr.consumed = false;
       this.save(s);
     }
     const receipt = await this.receipt({ status: ok ? 'Success' : 'Error', reference: leafReference(r.paymentTokens), payment_id: id,
       ...(ok ? {} : { error: 'invalid_mandate', error_description: error ?? 'the payment was not executed' }) });
-    this.gw.push('ap2.payment_receipt', { confirmation: id, status: ok ? 'Success' : 'Error', receipt });
+    this.gw.push('ap2.payment_receipt', { confirmation: id, status: ok ? 'Success' : 'Error', receipt }, id);
+  }
+
+  /** The confirmation is forgotten by the gateway: what was prepared for it is not needed either. */
+  forget(id: string): void {
+    this.prepared.delete(id); this.preparing.delete(id); this.deviceResults.delete(id);
+    for (const [k, d] of this.delegations) if (d.confirmation === id) this.delegations.delete(k);
   }
 
   /** Active open mandates (for the person's page). */

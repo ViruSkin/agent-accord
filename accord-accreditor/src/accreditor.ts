@@ -1,11 +1,11 @@
 // Accreditor framework: applications, the journal of accreditations and revocations, arbiters' stakes. Whom to accept and
 // how to decide is set by the rules of a particular accreditor (AccreditorPolicy, examples in examples/). spec: 09, 06
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ChainClient } from '../../accord-chain/src/index.ts';
 import {
-  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, anchorKey, ANCHOR_SPHERE_RE,
-  TrustView, CREDENTIAL_KINDS, MT_ANCHOR_REQUEST, MT_ANCHOR,
+  Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, AccordError, RT, MT_LOG_GET, isDid, recordId, toB64u, fromB64u, evaluateAnchor, type AnchorValue, anchorKey, ANCHOR_SPHERE_RE,
+  TrustView, CREDENTIAL_KINDS, readJson, writeJson, withFileLock, MT_ANCHOR_REQUEST, MT_ANCHOR,
   type StreamHandler, type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type RecordId, type Json,
 } from 'accord-core';
 
@@ -34,7 +34,13 @@ export interface Application {
   decided_at: string | null;
   accreditation: RecordId | null;
   reason: string | null;
+  /** The process that is making the decision right now (the service or the command line). */
+  deciding?: number;
 }
+
+/** Anyone may apply with a fresh key: how many applications wait for a decision at most, how many refused ones are kept, text length. */
+const MAX_PENDING = 1000, MAX_REJECTED = 1000, MAX_TEXT = 500;
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === 'EPERM'; } };
 
 const KINDS: readonly CredentialKind[] = CREDENTIAL_KINDS;
 
@@ -57,8 +63,8 @@ const DAY = 86_400_000;
 export class Accreditor {
   private appListeners = new Set<(a: Application) => void>();
   onApplication(fn: (a: Application) => void): () => void { this.appListeners.add(fn); return () => this.appListeners.delete(fn); }
-  /** Notify subscribers of a change of an application (on a decision and on a file system notification). */
-  emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
+  /** Notify subscribers of a decision (when it is made here and on a file system notification). */
+  emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } if (a.status !== 'pending') for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly policy: AccreditorPolicy) {}
 
   static paths(dir: string) {
@@ -83,7 +89,7 @@ export class Accreditor {
   /** Settings: the Accord Network where arbiters hold their stake, and its minimum size. */
   config(): { chain: { did: Did; url: string; chain: string } | null; arbiter_min_stake: { amount: number; currency: string } } {
     const p = Accreditor.paths(this.dir).config;
-    const c = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
+    const c = readJson<Partial<ReturnType<Accreditor['config']>>>(p, {});
     return { chain: null, arbiter_min_stake: { amount: 0, currency: 'THB' }, ...c };
   }
 
@@ -108,7 +114,7 @@ export class Accreditor {
       const off = c.on(() => { const s = find(); if (s) { clearTimeout(t); off(); res(s); } });
     });
   }
-  setConfig(c: Partial<ReturnType<Accreditor['config']>>) { writeFileSync(Accreditor.paths(this.dir).config, JSON.stringify({ ...this.config(), ...c }, null, 2) + '\n'); }
+  setConfig(c: Partial<ReturnType<Accreditor['config']>>) { const p = Accreditor.paths(this.dir).config; withFileLock(p, () => writeJson(p, { ...this.config(), ...c })); }
 
   // ---------- applications ----------
 
@@ -127,13 +133,45 @@ export class Accreditor {
     return JSON.parse(readFileSync(this.appPath(id), 'utf8')) as Application;
   }
 
-  private save(a: Application) { writeFileSync(this.appPath(a.id), JSON.stringify(a, null, 2) + '\n'); }
+  private save(a: Application) { writeJson(this.appPath(a.id), a); }
+
+  private deciding = new Set<string>();
+  /**
+   * Decide on an application: only one decision at a time, also when the service and the command line do it at once. A decision
+   * interrupted by a failure leaves the application pending.
+   */
+  private async decide(id: string, fn: (a: Application) => Promise<Application>): Promise<Application> {
+    this.application(id);
+    if (this.deciding.has(id)) throw new Error('the application is being decided');
+    this.deciding.add(id);
+    try {
+      const a = withFileLock(this.appPath(id), () => {
+        const { deciding, ...a } = this.application(id);
+        if (a.status !== 'pending') throw new Error(`the application is already ${a.status}`);
+        if (deciding && deciding !== process.pid && alive(deciding)) throw new Error('the application is being decided');
+        this.save({ ...a, deciding: process.pid });
+        return a;
+      });
+      let done = a;
+      try { done = await fn(a); } finally { this.save(done); }
+      this.emitApplication(id);
+      return done;
+    } finally { this.deciding.delete(id); }
+  }
 
   async apply(verifier: Did, body: unknown, now = new Date()): Promise<Application> {
     const b = (body ?? {}) as { name?: unknown; kinds?: unknown; contact?: unknown; url?: unknown; role?: unknown; stake?: unknown };
+    for (const k of ['name', 'contact', 'url'] as const) if (typeof b[k] === 'string' && (b[k] as string).length > MAX_TEXT) throw new AccordError('bad_request', `${k}: at most ${MAX_TEXT} characters`);
     if (typeof b.name !== 'string' || !b.name.trim()) throw new AccordError('bad_request', 'name: required string');
     const role: ApplicantRole = b.role === 'arbiter' ? 'arbiter' : 'verifier';
     if (this.policy.roles && !this.policy.roles.includes(role)) throw new AccordError('forbidden', `we accredit only: ${this.policy.roles.join(', ')}`);
+    const pendingOf = () => {
+      const all = this.applications(), mine = all.find(a => a.verifier === verifier);
+      if (!mine && all.length >= MAX_PENDING) throw new AccordError('limit', 'too many applications are waiting for a decision');
+      return mine;
+    };
+    const before = pendingOf();
+    if (before) return before;
     let stake: StakeRef | null = null;
     if (role === 'arbiter') {
       // arbiter: an address is required, the stake is in the Accord Network in our favor (we see it ourselves over the subscription), not below the minimum
@@ -146,11 +184,14 @@ export class Accreditor {
       if (!s) throw new AccordError('bad_request', 'there is no stake with this id in our favor');
       if (s.party !== verifier || s.beneficiary !== this.did || s.state !== 'locked') throw new AccordError('bad_request', 'the stake must be locked by the applicant in favor of the accreditor');
       if (s.currency !== cfg.arbiter_min_stake.currency || s.amount < cfg.arbiter_min_stake.amount) throw new AccordError('bad_request', `the stake must be at least ${cfg.arbiter_min_stake.amount} ${cfg.arbiter_min_stake.currency}`);
+      // one stake answers for one accreditation: otherwise refusing a second application would release the stake of the first one, and
+      // a revoked arbiter would come back with the stake it had
+      if (this.applications(true).some(a => a.stake?.id === s.id)) throw new AccordError('conflict', 'this stake has already been used in another application');
       stake = { chain: cfg.chain.did, id: s.id, amount: s.amount, currency: s.currency };
     }
     const kinds = role === 'arbiter' ? ['organization'] : Array.isArray(b.kinds) && b.kinds.length ? b.kinds : null;
     if (!kinds || !kinds.every(k => KINDS.includes(k as CredentialKind))) throw new AccordError('bad_request', 'kinds: list of person | organization | vehicle');
-    const pending = this.applications().find(a => a.verifier === verifier);
+    const pending = pendingOf();   // it may have appeared while we were waiting for the stake
     if (pending) return pending;
     const a: Application = {
       id: toB64u(crypto.getRandomValues(new Uint8Array(16))),
@@ -175,38 +216,38 @@ export class Accreditor {
 
   /** Approve an application: the accreditation is written to the journal. */
   async approve(id: string, opts: { days?: number; kinds?: CredentialKind[]; now?: Date } = {}): Promise<Application> {
-    const a = this.application(id);
-    if (a.status !== 'pending') throw new Error(`the application is already ${a.status}`);
-    const now = opts.now ?? new Date();
-    const kinds = opts.kinds ?? a.kinds;
-    const until = new Date(now.getTime() + (opts.days ?? 365) * DAY).toISOString();
-    const rec = (a.role ?? 'verifier') === 'arbiter'
-      ? await this.log.append({ type: RT.arbiterAccreditation, created_at: now.toISOString(), body: {
-          arbiter: a.verifier, valid_from: now.toISOString(), valid_until: until, url: a.url!, name: a.name, stake: a.stake as unknown as Json } })
-      : await this.log.append({ type: RT.accreditation, created_at: now.toISOString(), body: {
-          verifier: a.verifier, kinds, valid_from: now.toISOString(), valid_until: until,
-          deposit: null, name: a.name, ...(a.url ? { url: a.url } : {}) } });
-    const done: Application = { ...a, status: 'approved', decided_at: now.toISOString(), accreditation: recordId(rec) };
-    this.save(done);
-    this.emitApplication(a.id);
-    return done;
+    return this.decide(id, async a => {
+      const now = opts.now ?? new Date();
+      const kinds = opts.kinds ?? a.kinds;
+      const until = new Date(now.getTime() + (opts.days ?? 365) * DAY).toISOString();
+      const rec = (a.role ?? 'verifier') === 'arbiter'
+        ? await this.log.append({ type: RT.arbiterAccreditation, created_at: now.toISOString(), body: {
+            arbiter: a.verifier, valid_from: now.toISOString(), valid_until: until, url: a.url!, name: a.name, stake: a.stake as unknown as Json } })
+        : await this.log.append({ type: RT.accreditation, created_at: now.toISOString(), body: {
+            verifier: a.verifier, kinds, valid_from: now.toISOString(), valid_until: until,
+            deposit: null, name: a.name, ...(a.url ? { url: a.url } : {}) } });
+      return { ...a, status: 'approved', decided_at: now.toISOString(), accreditation: recordId(rec) };
+    });
   }
 
   async reject(id: string, reason: string, now = new Date()): Promise<Application> {
-    const a = this.application(id);
-    if (a.status !== 'pending') throw new Error(`the application is already ${a.status}`);
-    // an arbiter was refused — the stake is returned
-    if (a.stake) await this.resolve(a.stake.id, 'release');
-    const done: Application = { ...a, status: 'rejected', decided_at: now.toISOString(), reason };
-    this.save(done);
-    this.emitApplication(a.id);
+    const done = await this.decide(id, async a => {
+      // an arbiter was refused — the stake is returned
+      if (a.stake) await this.resolve(a.stake.id, 'release');
+      return { ...a, status: 'rejected', decided_at: now.toISOString(), reason };
+    });
+    // the applicant has already been told: only the latest refusals are kept
+    const old = this.applications(true).filter(a => a.status === 'rejected').sort((a, b) => b.decided_at!.localeCompare(a.decided_at!)).slice(MAX_REJECTED);
+    for (const a of old) rmSync(this.appPath(a.id), { force: true });
     return done;
   }
 
   private async resolve(stakeId: string, action: 'release' | 'slash') {
-    const r = await (await this.connectChain()).send('stake.resolve', { id: stakeId, action });
+    const c = await this.connectChain();
+    // the previous attempt was interrupted after the network had already carried it out
+    if (c.account?.stakes.find(s => s.id === stakeId)?.state === (action === 'release' ? 'released' : 'slashed')) return;
+    const r = await c.send('stake.resolve', { id: stakeId, action });
     if (!r.ok) throw new Error(`stake: ${r.error}`);
-    return r;
   }
 
   /**
@@ -234,16 +275,19 @@ export class Accreditor {
   /** Secret anchor seed: created on the first request, kept only by the accreditor; the sphere key is derived from it. */
   private anchorSeed(): Uint8Array {
     const p = join(this.dir, 'anchor-seed.json');
-    if (!existsSync(p)) writeFileSync(p, JSON.stringify({ seed: toB64u(crypto.getRandomValues(new Uint8Array(32))) }) + '\n', { mode: 0o600 });
-    return fromB64u((JSON.parse(readFileSync(p, 'utf8')) as { seed: string }).seed);
+    return withFileLock(p, () => {
+      const seed = readJson<{ seed: string } | null>(p, null)?.seed ?? toB64u(crypto.getRandomValues(new Uint8Array(32)));
+      if (!existsSync(p)) writeJson(p, { seed });
+      return fromB64u(seed);
+    });
   }
 
   /**
-   * Anchor by a document issued once in a lifetime (spec 09 §Reputation anchor, ADR 0067): an OPRF with the sphere key over the blinded
+   * Anchor by a document issued once in a lifetime (spec 09 §Reputation anchor, ADR 0067): a VOPRF with the sphere key over the blinded
    * 'country|number'. The accreditor does not see the number; without its key the anchor cannot be computed, so numbers cannot be brute-forced.
    * Only a verifier accredited by us at this moment may ask.
    */
-  async anchor(from: Did, body: unknown, now = new Date()): Promise<string> {
+  async anchor(from: Did, body: unknown, now = new Date()): Promise<AnchorValue> {
     const b = (body ?? {}) as { sphere?: unknown; blinded?: unknown };
     if (typeof b.sphere !== 'string' || !ANCHOR_SPHERE_RE.test(b.sphere)) throw new AccordError('bad_request', 'sphere: sphere name');
     if (typeof b.blinded !== 'string' || b.blinded.length > 64) throw new AccordError('bad_request', 'blinded: blinded document number (OPRF), a number in the clear is not accepted');
@@ -273,7 +317,7 @@ export class Accreditor {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(await this.apply(env.from, env.body))),
-      [MT_ANCHOR_REQUEST]: async env => replyTo(this.keys, env, { type: MT_ANCHOR, body: { evaluated: await this.anchor(env.from, env.body) } }),
+      [MT_ANCHOR_REQUEST]: async env => replyTo(this.keys, env, { type: MT_ANCHOR, body: await this.anchor(env.from, env.body) as unknown as Json }),
     };
   }
 }

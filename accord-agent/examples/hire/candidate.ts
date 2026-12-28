@@ -2,9 +2,9 @@
 // each employer gets a separate unused copy, a separate one-time application key and only the fields the vacancy
 // requires. When copies run out, the agent itself asks the issuer for new ones. When hired, the person links the application to themselves and
 // shows the passport; until then the employer does not know who they are.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hashId, request, createEnvelope, HttpChannel, unseal, seal, isSealed, selectDisclosures, type Did, type Json, type HeldDocument, type HashId, type Quote } from 'accord-core';
+import { hashId, request, createEnvelope, HttpChannel, unseal, seal, isSealed, selectDisclosures, type Did, type Json, type HeldDocument, type HashId, type Quote, writeJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, DOC, MT_REFERENCE, referenceErrors, applyChallenge, signLink, type Vacancy, type Application, type JobOfferTerms, type Money } from './profile.ts';
 
@@ -13,7 +13,7 @@ export interface Place { did: Did; url: string }
 /** Record of copies: which copy was shown to whom (one copy — one checker). */
 const usedFile = (a: Agent) => join(a.dir, 'hire-copies.json');
 const used = (a: Agent): Record<string, Did> => existsSync(usedFile(a)) ? JSON.parse(readFileSync(usedFile(a), 'utf8')) : {};
-const markUsed = (a: Agent, id: string, to: Did) => writeFileSync(usedFile(a), JSON.stringify({ ...used(a), [id]: to }));
+const markUsed = (a: Agent, id: string, to: Did) => writeJson(usedFile(a), { ...used(a), [id]: to });
 /** Where a document of this type comes from (so that copies can be requested). */
 const sourcesFile = (a: Agent) => join(a.dir, 'hire-sources.json');
 const sources = (a: Agent): Record<string, Place> => existsSync(sourcesFile(a)) ? JSON.parse(readFileSync(sourcesFile(a), 'utf8')) : {};
@@ -24,7 +24,7 @@ export const freshKeys = (agent: Agent, n: number) => Array.from({ length: n }, 
 /** Collect issued copies from the issuer; remember where this type of document comes from. */
 export async function collectCopies(agent: Agent, issuer: Place, type: string) {
   const n = await agent.fetchDocuments(issuer.did, issuer.url);
-  writeFileSync(sourcesFile(agent), JSON.stringify({ ...sources(agent), [type]: issuer }));
+  writeJson(sourcesFile(agent), { ...sources(agent), [type]: issuer });
   return n;
 }
 /** Ask the issuer for more copies to new keys (with own did, since the document was issued to it). */
@@ -101,6 +101,6 @@ export async function takeReference(agent: Agent, employer: Place, contract: Has
   if (!isSealed(s)) throw new Error('the copies must be sealed to us');
   const docs = ((await unseal(s, agent.keys)) as unknown as { documents: HeldDocument[] }).documents;
   agent.documents.add(docs);
-  writeFileSync(sourcesFile(agent), JSON.stringify({ ...sources(agent), [DOC.reference]: employer }));
+  writeJson(sourcesFile(agent), { ...sources(agent), [DOC.reference]: employer });
   return draft;
 }

@@ -11,6 +11,8 @@ export interface ParticipantInfo {
   zone?: { center: Geo; radius_m: number };
   /** Simulation only: the secret key, so that "god mode" can open sealed content. */
   secret?: string;
+  /** The commitment to the next key set: the did is made from it too (simulation only, together with secret). */
+  next?: string;
 }
 
 export interface Registry { world?: { name: string; center: Geo; currency: string }; participants: ParticipantInfo[] }

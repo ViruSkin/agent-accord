@@ -2,9 +2,8 @@
 // is covered, what is not (for example, dentistry), the annual limit, the patient's share. Before booking, the patient's agent asks for
 // a guarantee for a specific visit: the insurer calculates its share given the rest of the limit and places it as a deposit in the deal —
 // the clinic receives it under the same rules as the patient's share. The rest is for the patient to pay. The limit is kept by the insurer, off the network.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, seal, unseal, draftDocument, signDocument, verifyDocumentPresentation, verifyQuote, replyTo, selectDisclosures, hashId,
+import { AccordError, readJson, writeJson, withFileLock, type ChainClosure, seal, unseal, draftDocument, signDocument, verifyDocumentPresentation, verifyQuote, replyTo, selectDisclosures, hashId,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type Quote, type TrustView, type HeldDocument, type MessageHandler, type PresentationBody } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node, DealBehavior } from '../../../accord-node/src/index.ts';
@@ -14,16 +13,16 @@ export const POLICY_TYPE = 'insurance.health.policy';
 /** Policy terms: service categories, exclusions, annual limit, the patient's share (%). */
 export interface PolicyTerms { plan: string; covers: string[]; excludes: string[]; annual_limit: Money; copay_pct: number }
 /** Policy limits: paid and promised (for guarantee requests; until the guarantee expires or the deal ends). */
-interface Ledger { [policy: string]: { spent: number; held: Record<string, { amount: number; until: number }> } }
+interface Ledger { [policy: string]: { spent: number; held: Record<string, { amount: number; until: number; /** Our share has gone to the clinic: written off when the deal closes. */ paid?: boolean }> } }
 
 export class HealthInsurer {
   constructor(readonly node: Node, readonly opts: { view: TrustView; clinics: Did[]; chains: Did[]; log?: (s: string) => void }) {}
   get did(): Did { return this.node.did; }
   private file() { return join(this.node.dir, 'policies.json'); }
   private issuedFile() { return join(this.node.dir, 'issued-policies.json'); }
-  private ledger(): Ledger { return existsSync(this.file()) ? JSON.parse(readFileSync(this.file(), 'utf8')) as Ledger : {}; }
-  private saveLedger(l: Ledger) { writeFileSync(this.file(), JSON.stringify(l, null, 2) + '\n'); }
-  private issued(): HeldDocument[] { return existsSync(this.issuedFile()) ? JSON.parse(readFileSync(this.issuedFile(), 'utf8')) as HeldDocument[] : []; }
+  private ledger(): Ledger { return readJson<Ledger>(this.file(), {}); }
+  private saveLedger(l: Ledger) { writeJson(this.file(), l); }
+  private issued(): HeldDocument[] { return readJson<HeldDocument[]>(this.issuedFile(), []); }
 
   /** Issue a policy to a person: a document signed by the insurer, with the insurer's passport attached. */
   issuePolicy(holder: Did, terms: PolicyTerms, ttlMs = 365 * 86_400_000): HeldDocument {
@@ -33,7 +32,8 @@ export class HealthInsurer {
     if (!c?.credential || !c.disclosures) throw new Error('the insurer has no passport');
     const signer: PresentationBody = { credential: c.credential, disclosures: selectDisclosures(c.disclosures, ['legal_name', 'organization']) };
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [signer] };
-    writeFileSync(this.issuedFile(), JSON.stringify([...this.issued(), held]));
+    // policies are issued from the command line while the service is running
+    withFileLock(this.issuedFile(), () => writeJson(this.issuedFile(), [...this.issued(), held]));
     return held;
   }
   /** The rest of the policy limit (counting what is promised in valid guarantees). */
@@ -53,6 +53,7 @@ export class HealthInsurer {
 
   behavior(): DealBehavior {
     return {
+      replay: true,   // deals opened, paid or closed while the service was off
       /** Guarantee for a visit: { policy (presentation of the policy), clinic_quote (the clinic's quote, with the price sealed for us too) }. */
       quote: async req => {
         const b = (req.body ?? {}) as { policy?: unknown; clinic_quote?: unknown };
@@ -107,29 +108,33 @@ export class HealthInsurer {
         const qt = q.terms as Record<string, Json>;
         const ix = payoutIndex(true);
         const share = await unseal(qt.share as never, this.node.keys) as unknown as SharePart;
-        if (e.kind === 'opened' && !this.deposited.has(e.escrow)) {
+        const line = this.node.party?.deal(e.escrow)?.lines.find(l => l?.funder === 'insurer');
+        if (e.kind === 'opened' && !line && !this.deposited.has(e.escrow)) {
           // the patient has deposited their share — we deposit ours: the clinic receives it under the visit rules; on a no-show or cancellation it returns to us
           this.deposited.add(e.escrow);
           const r = await this.node.deposit(e.escrow as HashId, 'insurer', p.currency, [{ payout: ix.insured, cap: share.insured.amount, to: p.pay_to.clinic! }]).catch(err => ({ ok: false, error: (err as Error).message }));
           this.opts.log?.(r.ok ? `guarantee for ${e.escrow}: ${share.insured.amount} deposited` : `guarantee was not deposited: ${(r as { error?: string }).error}`);
         }
-        // our line went to the clinic (a payout under the visit rules or by an arbiter's ruling)
-        if (e.kind === 'released' && e.line?.payout === ix.insured) this.paid.add(e.escrow);
+        // our line went to the clinic (a payout under the visit rules or by an arbiter's ruling): remembered on disk until the deal closes
+        if (e.kind === 'released' && e.line?.payout === ix.insured) {
+          const l = this.ledger(), h = l[qt.policy as string]?.held[qt.hold as string];
+          if (h && !h.paid) { h.paid = true; this.saveLedger(l); }
+        }
         if (e.kind === 'closed') {
-          // limit: if the clinic was paid, we write it off, otherwise the promised amount is released
-          const paid = this.paid.has(e.escrow);
-          const l = this.ledger(), entry = l[qt.policy as string];
-          if (entry) {
-            delete entry.held[qt.hold as string];
-            if (paid) entry.spent += share.insured.amount;
-            this.saveLedger(l);
-          }
+          // limit: if the clinic was paid, we write it off, otherwise the promised amount is released. The hold is removed at the same time,
+          // so a repeated event changes nothing
+          const l = this.ledger(), entry = l[qt.policy as string], h = entry?.held[qt.hold as string];
+          if (!entry || !h) return;
+          // the deal closed while we were off and its lines are gone or already claimed: the network's closure tells whether it was refunded
+          const paid = h.paid || line?.state === 'released' || (line?.state !== 'refundable' && (e.change.closure as unknown as ChainClosure | undefined)?.refunded === false);
+          delete entry.held[qt.hold as string];
+          if (paid) entry.spent += share.insured.amount;
+          this.saveLedger(l);
         }
       },
     };
   }
   private deposited = new Set<string>();
-  private paid = new Set<string>();
 }
 
 // bun examples/health/health-insurer.ts serve  --data <folder> --port 7910 --chain <did>=<url> --chain-id <name> --accreditor <did>=<url> --clinic <did> …

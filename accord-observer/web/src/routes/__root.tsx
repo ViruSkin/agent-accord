@@ -13,10 +13,15 @@ export const Route = createRootRoute({
 
 const hubUrl = () => {
   if (typeof window === 'undefined') return ''
-  const q = new URLSearchParams(window.location.search).get('hub')
+  // the hub prints the link with its address and token after #: this part is not sent to any server; it is remembered for the tab
+  const q = new URLSearchParams(window.location.hash.slice(1)).get('hub')
+  if (q) {
+    sessionStorage.setItem('hub', q)
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search)
+  }
   // the hub listens on IPv4 loopback; "localhost" may resolve to ::1 in the browser
   const host = window.location.hostname === 'localhost' ? '127.0.0.1' : window.location.hostname
-  return q ?? 'ws://' + host + ':7950/live'
+  return q ?? sessionStorage.getItem('hub') ?? 'ws://' + host + ':7950/live'
 }
 
 function RootDocument({ children }: { children: React.ReactNode }) {

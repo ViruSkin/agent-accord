@@ -2,7 +2,7 @@
 // certificate: the closing is signed by more than 2/3 of the validators. Everyone calculates reputation on their own.
 // spec: 07
 import { verifyRecord, signRecord, recordId, type SignedRecord } from './record.ts';
-import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { isDid, signBytes, verifyBytes, type Did, type KeyHistories, type KeyPair } from './identity.ts';
 import { canonicalBytes, type HashId, type Json } from './canonical.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { verifyQuote, verifyDealKeyBinding, dealKeyBinding, type Quote, type DealKeyBinding } from './quote.ts';
@@ -55,14 +55,14 @@ export const signChainClosure = (keys: KeyPair, c: ChainClosure) => ({ validator
 export function verifyClosureCert(raw: unknown, trusted: TrustedChain[]): { ok: true; closure: ChainClosure } | { ok: false; errors: string[] } {
   const x = raw as ClosureCert;
   const c = x?.closure;
-  if (!c || c.v !== 1 || !isDid(c.chain) || typeof c.agreement !== 'string' || !c.keys || typeof c.keys !== 'object' || !Array.isArray(x.sigs)) return { ok: false, errors: ['certificate: invalid format'] };
+  if (!c || c.v !== 1 || !isDid(c.chain) || typeof c.agreement !== 'string' || !Number.isSafeInteger(c.closed_at) || !c.keys || typeof c.keys !== 'object' || !Array.isArray(x.sigs)) return { ok: false, errors: ['certificate: invalid format'] };
   const t = trusted.find(z => z.chain === c.chain);
   if (!t) return { ok: false, errors: ['certificate: the network is not trusted'] };
   const bytes = closureCertBytes(c);
   const ok = new Set<Did>();
   for (const s of x.sigs) {
     if (!t.validators.includes(s.validator) || ok.has(s.validator)) continue;
-    try { if (verifyBytes(s.validator, fromB64u(s.sig), bytes)) ok.add(s.validator); } catch { /* */ }
+    try { if (verifyBytes(s.validator, fromB64u(s.sig), bytes, { at: c.closed_at })) ok.add(s.validator); } catch { /* */ }
   }
   if (ok.size < Math.floor(2 * t.validators.length / 3) + 1) return { ok: false, errors: ['certificate: too few validator signatures'] };
   return { ok: true, closure: c };
@@ -94,18 +94,18 @@ export const REVIEW_AUTHOR_DOMAIN = 'accord/review-author/v1\n';
 const authorBytes = (o: { agreement: string; author: Did; subject: Did; role: string }) => concat(utf8(REVIEW_AUTHOR_DOMAIN), canonicalBytes({ agreement: o.agreement, author: o.author, subject: o.subject, role: o.role }));
 
 /** Role key from the link: a quote (deal_key) or an offer (payment.keys[role]). null — the link is not valid. */
-export function linkedRoleKey(link: unknown, subject: Did, role: string, agreement: string): Did | null {
+export function linkedRoleKey(link: unknown, subject: Did, role: string, agreement: string, o: KeyHistories = {}): Did | null {
   const l = link as Record<string, unknown> | null;
   if (!l || typeof l !== 'object') return null;
   // deal key binding (anonymous review): without the quote's addressee
-  if ('deal_key' in l) { const b = verifyDealKeyBinding(l); return b && b.issuer === subject ? b.deal_key : null; }
+  if ('deal_key' in l) { const b = verifyDealKeyBinding(l, o); return b && b.issuer === subject ? b.deal_key : null; }
   if ('issuer' in l) {
-    const v = verifyQuote(l);
+    const v = verifyQuote(l, o);
     if (!v.ok || v.quote.issuer !== subject) return null;
     const k = (v.quote.terms as { deal_key?: unknown } | null)?.deal_key;
     return isDid(k) ? k : null;
   }
-  const v = verifyOffer(l);
+  const v = verifyOffer(l, o);
   if (!v.ok || v.offer.author !== subject || offerId(v.offer) !== agreement) return null;
   const k = ((v.offer.terms as { payment?: { keys?: Record<string, unknown> } } | null)?.payment?.keys ?? {})[role];
   return isDid(k) ? k : null;
@@ -134,7 +134,7 @@ export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: tr
   const ak = cl.keys[b.author_proof.role];
   let sig: Uint8Array;
   try { sig = fromB64u(b.author_proof.sig); } catch { return { ok: false, errors: ['author: signature'] }; }
-  if (!ak || ak === key || !verifyBytes(ak, sig, authorBytes({ agreement: b.agreement, author: rec.author, subject: b.subject, role: b.role })))
+  if (!ak || ak === key || !verifyBytes(ak, sig, authorBytes({ agreement: b.agreement, author: rec.author, subject: b.subject, role: b.role }), { live: true }))
     return { ok: false, errors: ['the review author was not a party to the deal'] };
   // anonymous review (spec 07 §Anonymous review): the record's author is the one-time key of its role in this deal
   return { ok: true, review: rec, body: b, closure: cl, anonymous: rec.author === ak };
@@ -274,7 +274,7 @@ export function reviewClaim(review: SignedRecord, roleKey: KeyPair, by: Did): Re
 export function verifyReviewClaim(claim: unknown, by: Did, review: SignedRecord): boolean {
   const c = claim as Partial<ReviewClaimBody> | null;
   if (!c || c.review !== review.sig || typeof c.proof !== 'string') return false;
-  try { return verifyBytes(review.author, fromB64u(c.proof), claimBytes(review.sig, by)); } catch { return false; }
+  try { return verifyBytes(review.author, fromB64u(c.proof), claimBytes(review.sig, by), { live: true }); } catch { return false; }
 }
 
 // ---------- publishing and getting reviews ----------
@@ -313,8 +313,17 @@ export const sendReview = async (ch: Channel, keys: KeyPair, indexer: Did, recor
   (await request(ch, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_REVIEW, body: { record } as unknown as Json }), MT_INDEXER_REVIEW_LIST)).body;
 
 /** Reviews about a participant collected by an indexer. Verifying them is up to whoever asked. */
-export const fetchReviews = async (ch: Channel, keys: KeyPair, indexer: Did, subject: Did): Promise<SignedRecord[]> =>
-  ((await request(ch, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_REVIEWS, body: { subject } }), MT_INDEXER_REVIEW_LIST)).body as unknown as { reviews: SignedRecord[] }).reviews ?? [];
+export async function fetchReviews(ch: Channel, keys: KeyPair, indexer: Did, subject: Did): Promise<SignedRecord[]> {
+  const all: SignedRecord[] = [];
+  for (let from = 0; ;) {
+    const b = (await request(ch, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_REVIEWS, body: { subject, from } }), MT_INDEXER_REVIEW_LIST)).body as { reviews?: SignedRecord[]; next?: number | null };
+    all.push(...(b.reviews ?? []));
+    if (!Number.isSafeInteger(b.next) || b.next! <= from || all.length >= MAX_REVIEWS) return all;
+    from = b.next!;
+  }
+}
+/** The most reviews we take from one indexer: its answers must not grow without end. */
+const MAX_REVIEWS = 10_000;
 
 import { subscribeStream, type StreamSubscription } from './ws.ts';
 /** Subscribe to reviews about a participant at an indexer: past ones at once, new ones by event. Verifying is up to the subscriber. */
