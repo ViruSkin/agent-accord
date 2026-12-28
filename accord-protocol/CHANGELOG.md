@@ -35,6 +35,7 @@
   `purselock`, `pursepay`, root leaf `["purse", id]`, event `purse` (spec 12); the charter and the message `purse.message` (spec 01). `agreement` in `entry` (ADR 0128). Budgets (ADR 0129): `budget` in the charter and in `ask`, `round` in `entry`.
 - Assembly of a joint purse (ADR 0130): `change { weights, bp }`, up to 256 members, transactions `purse.motion`, `purse.vote`, root leaf `["motion", id]`, event `motion`; a rule left unchanged keeps its
   uses; `only` in a rule of the charter, the message `motion`.
+- Tax back when a purchase is returned (spec 12 §Tax back, commerce, ADR 0136): the message `tax.back`, `treasury.url` in the rate table, `tax_cm` in a claimed line, `tax_sig` in a return agreement.
 - **Breaking:** kinds of tax (spec 12, 11, ADR 0135): `rates` instead of `bp` in `tax.rate`, `payouts[i].tax` is the hash of the terms of tax, `tax` in the opening of a line, `tax_terms` in `claimtax` and in the audit copy; `tax` in a shop's quote (commerce).
 - **Breaking:** the tax note is sealed for the treasury inside the proof (spec 12, ADR 0134): `treasury.key` in `tax.rate`, `sealed` instead of the third note in a claim, `tax_ct` and `tax_seen` in `claimtax`.
 - A will (spec 01, 12, ADR 0133): `will.*` transactions, the circuit `inherit`, leaves `will` and `will_note`, messages `accord.pay_to`, `will.file`. **Breaking:** the note owner is `H([nk, auth, will])`, the nullifier of ordinary notes is by `nk`,

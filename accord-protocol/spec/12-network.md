@@ -610,10 +610,10 @@ the address. It belongs to ordinary wallets; joint purses go by their own rules.
 
 ## Tax in deal (ADR 0099)
 Tax is withheld at the moment of payout, not from a report.
-- **Rate.** `tax.rate { currency, rates: [{ kind, bp }], treasury: { did, owner, key } }` — from an authority of a jurisdiction with `tax: true`
+- **Rate.** `tax.rate { currency, rates: [{ kind, bp }], treasury: { did, owner, key, url? } }` — from an authority of a jurisdiction with `tax: true`
   (section 11 §Auditors) whose jurisdiction includes the currency; `rates` — 1 to 8 different kinds (ADR 0135), the first one is the ordinary; `kind` — `[a-z][a-z0-9_.-]{0,30}`,
   `bp` — 0…10000 basis points; `treasury` — the
-  treasury's shielded address and its key for sealings. A new list for a currency replaces the previous one; the table has at most 8 currencies. The
+  treasury's shielded address, its key for sealings and the address for requests (http or https, up to 256 characters, §Tax back). A new list for a currency replaces the previous one; the table has at most 8 currencies. The
   table is in the state root (`["tax"]`) and available by the `/tax` request.
 - **Terms of tax** `{ parts: [{ kind, share }], salt }`: what a payout is for — 1 to 4 parts, `share` — an integer > 0 (for example, the price of the part), the sum up to 2⁵³ − 1.
   Their hash is `H([kind₁, share₁, …, kind₄, share₄, salt], TAXTERMS)`: a kind is the bytes of its name as a big-endian integer, empty places are zeros.
@@ -639,6 +639,19 @@ Tax is withheld at the moment of payout, not from a report.
 - Who declares a payout taxable is decided by the sphere profile and the law of the jurisdiction; the network only guarantees
   that what was declared is withheld. The tax authority sees turnover not declared taxable in the turnover report
   (section 11) and by warrant.
+
+### Tax back (ADR 0136)
+The money for a purchase has gone back by another deal: the treasury returns the tax withheld from it. The network keeps in a claimed line of a taxable payout `tax_cm` — the hash of the table the tax was withheld by.
+- **The buyer's signature.** Before the money of the return is locked, the payer of the purchase signs with their key in it `"accord/tax-return/v1\n" ‖ JCS({ chain, purchase: { escrow, payout }, key, to, parts })`: `payout` — the number of the taxed payout in the plan,
+  `key` — the key of the recipient in the return deal, `to` — the owner of the address the money goes to, `parts` — `[{ kind, share }]`, what the returned sum consists of.
+- **The request** `tax.back { sealed }` to `treasury.url`, signed with the seller's key in the purchase. Sealed for the treasury: `{ purchase: { escrow, line, amount, currency, terms, table }, back, parts, sig, pay_to }` — the line's number, the amount before the tax, the terms of tax and the
+  table as it was; `back` — the opening of the line of the return deal. The `did` in addresses SHOULD be the key of the request: the treasury does not need the names.
+- **The treasury MUST check** by the proven state of the network: the line of the purchase is claimed as a payout and is taxable; the request is signed by the key of its recipient; the tax note for this line has come to its wallet; the table and the terms match their hashes and give exactly this tax;
+  the line of the return deal fits its opening, is claimed as a payout and went in full; `parts` add up to its sum; the signature is that of the payer's key in the purchase.
+- **How much.** The treasury MUST count what has been returned of each kind for a line of a purchase. No more of a kind can be returned than was paid for it. The tax for the returned sum is `⌊sum × bp / 10000⌋` at the rate of the purchase, for a kind returned in full — all that was withheld for it; the refund is the difference
+  between after and before.
+- **Once.** One line of a return deal gives one refund. It MUST be recorded with its note before it is paid; a repeated request gets the same answer `{ refunded, cm }`.
+- The seller SHOULD ask when the return deal is over. If the treasury cannot be reached, the seller repeats the request with growing pauses; a refusal (`forbidden`, `bad_request`) is final.
 
 ## Secret ballot (ADR 0100)
 Every person whose passport is enrolled in the network's anonymous list (§Anonymous sender) can vote: one passport — one
