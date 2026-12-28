@@ -129,7 +129,8 @@ export type PurseMessage =
   | { t: 'withdrawn'; ask: string }
   | { t: 'entry'; purse: string; entry: PurseEntry; openings?: Json; agreement?: Json }
   /** Proposed to the assembly: the text and the new charter behind the hashes on the network. */
-  | { t: 'motion'; motion: string; purse: string; about: PurseMotionText; charter?: PurseCharter }
+  | { t: 'motion'; motion: string; purse: string; about: PurseMotionText; charter?: PurseCharter;
+      /** Somebody goes: the money moves to this purse, opened with the new charter. secret — of its members, only to those who stay. */ move?: { purse: string; secret?: string } }
   | { t: 'leaving'; purse: string }
   | { t: 'removed'; purse: string }
   /** I am online at this address: send what has been waiting for me. */
