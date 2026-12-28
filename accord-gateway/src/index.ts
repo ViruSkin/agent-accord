@@ -10,3 +10,5 @@ export * from './ap2/mandates.ts';
 export * from './ap2/jose.ts';
 export * from './ap2/surface.ts';
 export * from './doc.ts';
+export * from './owner.ts';
+export { esc } from './html.ts';

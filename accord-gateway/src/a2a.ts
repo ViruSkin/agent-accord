@@ -2,8 +2,8 @@
 // Skills = the same gateway tools. A call is a message with a data part: { tool, arguments }.
 // Task changes (the person's confirmation, deal, payment, events) are streamed (SSE), without polling.
 import {
-  DefaultRequestHandler, InMemoryTaskStore, JsonRpcTransportHandler, AgentEvent, defaultServerCallContextBuilder, validateVersion, UnauthenticatedUser,
-  type AgentExecutor, type ExecutionEventBus, type RequestContext,
+  DefaultRequestHandler, InMemoryTaskStore, JsonRpcTransportHandler, AgentEvent, defaultServerCallContextBuilder, validateVersion,
+  type AgentExecutor, type ExecutionEventBus, type RequestContext, type TaskStore,
 } from '@a2a-js/sdk/server';
 import { TaskState, Role, SSE_HEADERS, formatSSEEvent, A2A_VERSION_HEADER, type AgentCard, type Part, type Message } from '@a2a-js/sdk';
 import { z } from 'zod';
@@ -54,6 +54,34 @@ export function agentCard(base: string, tools: Tool[]): AgentCard {
   };
 }
 
+/** Tasks remembered for one AI connection; the oldest are forgotten. */
+const MAX_TASKS = 200;
+/** Event streams open at the same time. */
+const MAX_WATCHES = 100;
+/** Tasks by owner: one AI connection sees neither the tasks of another nor their results. */
+class Tasks implements TaskStore {
+  private own = new Map<string, { store: InMemoryTaskStore; ids: Set<string> }>();
+  private of(c: { user?: { userName: string } }) {
+    const k = c.user?.userName ?? '';
+    let x = this.own.get(k);
+    if (!x) this.own.set(k, x = { store: new InMemoryTaskStore(), ids: new Set() });
+    return x;
+  }
+  async save(...[task, c]: Parameters<TaskStore['save']>) {
+    const x = this.of(c);
+    x.ids.add(task.id);
+    if (x.ids.size > MAX_TASKS) {
+      // the library's store cannot delete: start a new one with the latest half
+      const keep = [...x.ids].slice(-MAX_TASKS / 2), store = new InMemoryTaskStore();
+      for (const id of keep) { const t = await x.store.load(id, c); if (t) await store.save(t, c); }
+      x.store = store; x.ids = new Set(keep);
+    }
+    await x.store.save(task, c);
+  }
+  load(...[id, c]: Parameters<TaskStore['load']>) { return this.of(c).store.load(id, c); }
+  list(...[p, c]: Parameters<TaskStore['list']>) { return this.of(c).store.list(p, c); }
+}
+
 class GatewayExecutor implements AgentExecutor {
   private cancels = new Map<string, () => void>();
   constructor(private gw: Gateway, private tools: () => Tool[]) {}
@@ -83,11 +111,12 @@ class GatewayExecutor implements AgentExecutor {
     status(TaskState.TASK_STATE_WORKING);
 
     if (call.tool === WATCH_SKILL) {
+      if (this.cancels.size >= MAX_WATCHES) { finish(TaskState.TASK_STATE_REJECTED, [textPart('too many event streams are open — cancel those you no longer need')]); return; }
       let after = Number(call.arguments?.after ?? 0);
       let stopped = false;
       this.cancels.set(taskId, () => { stopped = true; finish(TaskState.TASK_STATE_CANCELED); });
       while (!stopped) {
-        const e: GatewayEvent = await this.gw.nextEvent(after);   // waiting for an event, not polling
+        const e: GatewayEvent = await this.gw.nextEvent(after, this.gw.client());   // waiting for an event, not polling
         if (stopped) break;
         after = e.seq;
         artifact(e.kind, e);
@@ -110,11 +139,12 @@ class GatewayExecutor implements AgentExecutor {
     status(TaskState.TASK_STATE_WORKING, [textPart('waiting for the person\'s confirmation in the gateway')]);
     let after = this.gw.lastSeq() - 1;
     for (;;) {
-      const e = await this.gw.nextEvent(after);
+      const e = await this.gw.nextEvent(after, this.gw.client());
       after = e.seq;
       const d = e.data as { id?: string } | null;
       if (d?.id !== confirmation) continue;
       if (e.kind === 'confirmation.declined') { finish(TaskState.TASK_STATE_REJECTED, [textPart('declined by the person')]); return; }
+      if (e.kind === 'confirmation.expired') { finish(TaskState.TASK_STATE_REJECTED, [textPart('the person did not answer in time')]); return; }
       if (e.kind === 'confirmation.confirmed') { status(TaskState.TASK_STATE_WORKING, [textPart('confirmed by the person, in progress')]); continue; }
       if (e.kind === 'action.done') { artifact('action', (e.data as { result: Json }).result); finish(TaskState.TASK_STATE_COMPLETED); return; }
       if (e.kind === 'action.failed') { finish(TaskState.TASK_STATE_FAILED, [textPart(String((e.data as { error: string }).error))]); return; }
@@ -152,7 +182,7 @@ class GatewayExecutor implements AgentExecutor {
     artifact({ [AP2_CHECKOUT_RECEIPT_KEY]: out.checkout_receipt });
     status(TaskState.TASK_STATE_WORKING, [textPart('the payment is in progress')]);
     for (let seq = after; ;) {
-      const e = await this.gw.nextEvent(seq);
+      const e = await this.gw.nextEvent(seq, this.gw.client());
       seq = e.seq;
       const d = e.data as { confirmation?: string; status?: string; receipt?: string } | null;
       if (e.kind !== 'ap2.payment_receipt' || d?.confirmation !== confirmation) continue;
@@ -174,14 +204,15 @@ export function a2aHandler(gw: Gateway, tools: () => Tool[], base: () => string)
   let transport: JsonRpcTransportHandler | null = null;
   const ensure = () => {
     if (!handler) {
-      handler = new DefaultRequestHandler(agentCard(base(), tools()), new InMemoryTaskStore(), new GatewayExecutor(gw, tools));
+      handler = new DefaultRequestHandler(agentCard(base(), tools()), new Tasks(), new GatewayExecutor(gw, tools));
       transport = new JsonRpcTransportHandler(handler);
     }
     return { handler, transport: transport! };
   };
   return {
     card: async (): Promise<Response> => new Response(JSON.stringify(agentCard(base(), tools())), { headers: { 'content-type': 'application/json', 'cache-control': 'no-cache' } }),
-    rpc: async (req: Request): Promise<Response> => {
+    /** client — the AI connection the call comes from. */
+    rpc: async (req: Request, client: string): Promise<Response> => {
       if (req.method !== 'POST') return new Response('method not allowed', { status: 405 });
       const { handler, transport } = ensure();
       let body: Record<string, unknown>;
@@ -189,17 +220,17 @@ export function a2aHandler(gw: Gateway, tools: () => Tool[], base: () => string)
       const headers = Object.fromEntries(req.headers.entries());
       // extensions requested by the client — the A2A-Extensions header (a comma-separated list of URIs)
       const requested = (req.headers.get('A2A-Extensions') ?? '').split(',').map(s => s.trim()).filter(Boolean);
-      const context = defaultServerCallContextBuilder({ extensions: requested, user: new UnauthenticatedUser(), headers, requestedVersion: req.headers.get(A2A_VERSION_HEADER) ?? undefined });
+      const context = defaultServerCallContextBuilder({ extensions: requested, user: { isAuthenticated: true, userName: client }, headers, requestedVersion: req.headers.get(A2A_VERSION_HEADER) ?? undefined });
       try { validateVersion(context.requestedVersion, await handler.getAgentCard(), 'JSONRPC'); }
       catch (e) { return Response.json({ jsonrpc: '2.0', id: body.id ?? null, error: JsonRpcTransportHandler.mapToJSONRPCError(e) }); }
-      const out = await transport.handle(body, context);
+      const out = await gw.asClient(client, () => transport.handle(body, context));
       // the accepted extension goes in the A2A-Extensions response header (the stream starts before the executor marks it)
       const ext: Record<string, string> = requested.includes(AP2_A2A_EXTENSION_URI) && tools().some(t => t.name === 'ap2_pay') ? { 'A2A-Extensions': AP2_A2A_EXTENSION_URI } : {};
       if (out && typeof (out as AsyncGenerator)[Symbol.asyncIterator] === 'function') {
         const it = out as AsyncGenerator<unknown>;
         const stream = new ReadableStream({
           async pull(ctrl) {
-            const { value, done } = await it.next();
+            const { value, done } = await gw.asClient(client, () => it.next());
             if (done) ctrl.close(); else ctrl.enqueue(new TextEncoder().encode(formatSSEEvent(value)));
           },
           async cancel() { await it.return?.(undefined); },

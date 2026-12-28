@@ -59,7 +59,7 @@ export class Ap2Error extends Error {
 }
 
 const isInt = (v: unknown): v is number => Number.isSafeInteger(v);
-const merchantOk = (m: unknown): m is Merchant => !!m && typeof (m as Merchant).id === 'string' && typeof (m as Merchant).name === 'string';
+const merchantOk = (m: unknown): m is Merchant => !!m && typeof (m as Merchant).id === 'string' && (m as Merchant).id !== '' && typeof (m as Merchant).name === 'string';
 /** The merchant matches: by id, and if there is no id, by name and website (as in the AP2 SDK). */
 export const sameMerchant = (a: Partial<Merchant>, b: Partial<Merchant>): boolean =>
   a.id && b.id ? a.id === b.id : !!a.name && !!a.website && a.name === b.name && a.website === b.website;
@@ -139,8 +139,13 @@ export function checkCheckout(open: OpenCheckoutMandate, checkout: Checkout): st
   return v;
 }
 
-/** How much has already been charged under an open Payment Mandate (kept by the gateway); last_at — when the last payment was (for the frequency). */
-export interface MandateUsage { total_amount: number; total_uses: number; last_at?: string | null; prev_at?: string | null }
+/**
+ * How much has already been charged under an open Payment Mandate (kept by the gateway); last_at — when the last completed payment was,
+ * in_flight — payments whose outcome is not known yet (payment number → time): each is released on its own if it fails.
+ */
+export interface MandateUsage { total_amount: number; total_uses: number; last_at?: string | null; in_flight?: Record<string, string> }
+/** The last payment for the frequency: payments in progress count too. */
+export const lastUse = (u: MandateUsage): string | null => [u.last_at, ...Object.values(u.in_flight ?? {})].reduce<string | null>((m, t) => t && (!m || t > m) ? t : m, null);
 
 /** An AP2 recurrence period in days or months; ON_DEMAND — no frequency limit. */
 const PERIOD: Record<string, { days?: number; months?: number }> = { DAILY: { days: 1 }, WEEKLY: { days: 7 }, BIWEEKLY: { days: 14 }, MONTHLY: { months: 1 }, QUARTERLY: { months: 3 }, ANNUALLY: { months: 12 } };
@@ -184,7 +189,7 @@ export function checkPayment(open: OpenPaymentMandate, closed: ClosedPaymentMand
       case 'payment.allowed_payment_instruments': if (!(c.allowed as PaymentInstrument[]).some(i => i.id === closed.payment_instrument.id)) v.push('the payment method is not allowed by the mandate'); break;
       case 'payment.agent_recurrence': {
         if (c.max_occurrences !== undefined && usage.total_uses >= (c.max_occurrences as number)) v.push(`the mandate has already been used ${usage.total_uses} times out of ${String(c.max_occurrences)}`);
-        const next = usage.last_at ? nextAllowedDate(usage.last_at, String(c.frequency)) : null;
+        const last = lastUse(usage), next = last ? nextAllowedDate(last, String(c.frequency)) : null;
         if (next && now.toISOString().slice(0, 10) < next) v.push(`frequency ${String(c.frequency)}: the next payment not before ${next}`);
         break;
       }
@@ -204,18 +209,21 @@ export function checkPayment(open: OpenPaymentMandate, closed: ClosedPaymentMand
 /** A reusable mandate: with agent_recurrence — several payments within the budget; without it — one (AP2 §Autonomous). */
 export const reusable = (open: OpenPaymentMandate): boolean => open.constraints.some(c => c.type === 'payment.agent_recurrence');
 
-/** For the person, in words: what an open mandate allows. */
-export function describeOpen(co: OpenCheckoutMandate, po: OpenPaymentMandate): string[] {
+/**
+ * For the person, in words: what an open mandate allows. who — how to name a merchant: the match is by id, and the name in the mandate comes
+ * from the AI, so it alone must not be shown.
+ */
+export function describeOpen(co: OpenCheckoutMandate, po: OpenPaymentMandate, who: (m: Merchant) => string): string[] {
   const money = (x: number, cur: string) => `${x / 100} ${cur}`;
   const out: string[] = [];
   for (const c of co.constraints) {
-    if (c.type === 'checkout.allowed_merchants') out.push(`only from: ${(c.allowed as Merchant[]).map(m => m.name).join(', ')}`);
+    if (c.type === 'checkout.allowed_merchants') out.push(`only from: ${(c.allowed as Merchant[]).map(who).join(', ')}`);
     if (c.type === 'checkout.line_items') out.push(`only these items: ${(c.items as { quantity: number; acceptable_items?: Item[] }[]).map(r => `${r.acceptable_items?.length ? r.acceptable_items.map(i => i.title ?? i.id).join(' or ') : 'any'} × ${r.quantity}`).join('; ')}`);
   }
   for (const c of po.constraints) {
     if (c.type === 'payment.amount_range') out.push(`per payment: at most ${money(c.max as number, String(c.currency))}${c.min ? `, at least ${money(c.min as number, String(c.currency))}` : ''}`);
     if (c.type === 'payment.budget') out.push(`in total at most ${String(c.max)} ${String(c.currency)}`);
-    if (c.type === 'payment.allowed_payees') out.push(`pay only: ${(c.allowed as Merchant[]).map(m => m.name).join(', ')}`);
+    if (c.type === 'payment.allowed_payees') out.push(`pay only: ${(c.allowed as Merchant[]).map(who).join(', ')}`);
     if (c.type === 'payment.allowed_payment_instruments') out.push(`payment method only: ${((c.allowed ?? []) as { type?: string; description?: string; id?: string }[]).map(i => i.description ?? i.type ?? i.id).join(', ')}`);
     if (c.type === 'payment.agent_recurrence') out.push(`repeat: ${String(c.frequency)}${c.max_occurrences ? `, at most ${String(c.max_occurrences)} times` : ''}`);
     if (c.type === 'payment.execution_date') out.push(`pay ${c.not_before ? `from ${String(c.not_before)} ` : ''}${c.not_after ? `until ${String(c.not_after)}` : ''}`);

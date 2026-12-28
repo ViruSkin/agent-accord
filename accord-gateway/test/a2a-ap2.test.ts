@@ -20,7 +20,7 @@ async function client(extensions: string[]) {
   const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
     const req = new Request(input, init);
     if (extensions.length) req.headers.set('A2A-Extensions', extensions.join(', '));
-    return new URL(req.url).pathname === '/a2a' ? h.rpc(req) : h.card();
+    return new URL(req.url).pathname === '/a2a' ? h.rpc(req, 'ai') : h.card();
   }) as typeof fetch;
   return new ClientFactory(ClientFactoryOptions.createFrom(ClientFactoryOptions.default, { transports: [new JsonRpcTransportFactory({ fetchImpl })] })).createFromAgentCard(agentCard(base, tools()));
 }
@@ -86,7 +86,7 @@ test('payment by mandates over A2A: the checkout receipt and the payment receipt
 });
 
 test('the accepted extension is in the response header', async () => {
-  const rpc = (ext?: string) => h.rpc(new Request(base + '/a2a', { method: 'POST', headers: { 'content-type': 'application/json', 'A2A-Version': '1.0', ...(ext ? { 'A2A-Extensions': ext } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'GetTask', params: { id: 'none' } }) }));
+  const rpc = (ext?: string) => h.rpc(new Request(base + '/a2a', { method: 'POST', headers: { 'content-type': 'application/json', 'A2A-Version': '1.0', ...(ext ? { 'A2A-Extensions': ext } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'GetTask', params: { id: 'none' } }) }), 'ai');
   expect((await rpc(AP2_A2A_EXTENSION_URI)).headers.get('A2A-Extensions')).toBe(AP2_A2A_EXTENSION_URI);
   expect((await rpc(AP2_A2A_EXTENSION_URI + '/v2')).headers.get('A2A-Extensions')).toBeNull();   // only the exact URI
   expect((await rpc()).headers.get('A2A-Extensions')).toBeNull();

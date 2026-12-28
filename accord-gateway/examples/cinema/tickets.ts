@@ -6,10 +6,10 @@ import { z } from 'zod';
 import type { Json, HashId, HeldDocument, Did, ProximityLink, HolderProof } from 'accord-core';
 import { quoteTickets, buyTickets, fetchTickets, returnTickets, tickets, enter, type ChainRef } from '../../../accord-agent/examples/cinema/tickets.ts';
 import type { Gateway } from '../../src/gateway.ts';
+import { esc } from '../../src/html.ts';
 import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
 export const TICKETS_PROFILE = 'tickets/v0';
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const field = (h: HeldDocument, n: string) => h.disclosures.find(d => d.name === n)?.value;
 
 /** Section of the person's page: their tickets. There are no codes to show — at the entrance the turnstile calls the phone. */
@@ -17,7 +17,7 @@ export function ticketsSection(gw: Gateway): string {
   const list = tickets(gw.agent).filter(h => Date.parse(h.document.expires_at) > Date.now());
   if (!list.length) return '';
   return `<h2>Tickets</h2><p>At the entrance the turnstile will call your phone over the near channel — confirm the entry here.</p><ul>${list.map(h =>
-    `<li><b>${esc(String(field(h, 'title')))}</b> · ${esc(String(field(h, 'starts_at')))} · ${esc(String(field(h, 'hall')))}, row ${field(h, 'row')}, seat ${field(h, 'seat')}${h.document.transfers ? '' : ' · personal'}</li>`).join('')}</ul>`;
+    `<li><b>${esc(field(h, 'title'))}</b> · ${esc(field(h, 'starts_at'))} · ${esc(field(h, 'hall'))}, row ${esc(field(h, 'row'))}, seat ${esc(field(h, 'seat'))}${h.document.transfers ? '' : ' · personal'}</li>`).join('')}</ul>`;
 }
 
 /**

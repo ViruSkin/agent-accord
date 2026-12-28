@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { Gateway } from './gateway.ts';
 import { startGateway } from './server.ts';
+import { ownerLink } from './owner.ts';
 import { commerceSphere } from '../examples/commerce/purchase.ts';
 import { taxiSphere } from '../examples/taxi/ride.ts';
 import { rentalSphere } from '../examples/rental/rent.ts';
@@ -22,7 +23,8 @@ Usage: bun run cli <command> [options]    data: --data <directory> or ACCORD_DAT
   client add <name>             issue a connection key to an AI agent (shown once)
   client list                   connections of AI agents
   client revoke <id>            revoke a key: this AI can no longer connect
-  keys rotate [--next <file>] [--after <file>]
+  link [--port 7700]            a new one-time link to your confirmations page (works once, for 15 minutes, while the gateway is up)
+  keys rotate [--next <file>] [--after <file>] [--leaked]
                                 rotate the keys to the set announced in advance (the next-key secret, by default next-key.json
                                 in the gateway directory — it SHOULD be kept off this machine); same did, passport and wallet
   serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news]
@@ -31,7 +33,7 @@ Usage: bun run cli <command> [options]    data: --data <directory> or ACCORD_DAT
                                 start the gateway: MCP on /mcp, confirmations for the person on /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' } } });
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -47,11 +49,12 @@ try {
       else throw new Error('client add <name> | list | revoke <id>');
       break;
     }
+    case 'link': { const gw = await Gateway.open(dir); console.log(ownerLink(`http://${o.host ?? '127.0.0.1'}:${o.port ?? 7700}`, gw.ownerToken)); gw.agent.close(); break; }
     case 'keys': {
       // key rotation is done only by the person and only here: the AI never sees the next-key secret. The gateway is stopped meanwhile.
-      if (sub !== 'rotate') throw new Error('keys rotate [--next <next-key secret file>] [--after <where to write the new one>]');
+      if (sub !== 'rotate') throw new Error('keys rotate [--next <next-key secret file>] [--after <where to write the new one>] [--leaked]');
       const gw = await Gateway.open(dir);
-      const r = await gw.agent.rotateKeys({ ...(o.next ? { nextPath: String(o.next) } : {}), ...(o.after ? { afterPath: String(o.after) } : {}) });
+      const r = await gw.agent.rotateKeys({ ...(o.next ? { nextPath: String(o.next) } : {}), ...(o.after ? { afterPath: String(o.after) } : {}), ...(o.leaked ? { leaked: true } : {}) });
       console.log(`keys rotated: set ${r.rotation.n}, same did (${gw.agent.did}). Move the new next-key secret off this machine.`);
       gw.agent.close(); break;
     }
@@ -86,7 +89,7 @@ try {
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
         ownerSections: [ticketsSection, documentsSection] });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('there are no AI connection keys yet — issue one: bun run cli client add <name>');
-      console.log(`the gateway is up — a link for any AI agent (it connects with a key): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  text: ${s.docUrl}\n  for you (confirmations; do not give this link to anyone): ${s.confirmUrl}`);
+      console.log(`the gateway is up — a link for any AI agent (it connects with a key): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  text: ${s.docUrl}\n  for you (confirmations; the link works once, for 15 minutes — do not give it to anyone; a new one: bun run cli link): ${s.confirmUrl}`);
       break;
     }
     default: console.log(HELP); if (cmd) process.exit(2);

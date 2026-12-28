@@ -48,11 +48,13 @@ export interface SphereControl {
 
 const toolCard = (t: Tool) => ({ name: t.name, title: t.title, description: t.description, input: z.toJSONSchema(t.input) as unknown as Json });
 
+/** Finds kept; the oldest are dropped (the AI searches again). */
+const MAX_HITS = 5000;
 /** Finds are remembered under short numbers so that the AI can refer to a listing. */
 export class HitBook {
   private hits = new Map<string, Hit>();
   private n = 0;
-  put(h: Hit): string { const id = `h${++this.n}`; this.hits.set(id, h); return id; }
+  put(h: Hit): string { const id = `h${++this.n}`; this.hits.set(id, h); if (this.hits.size > MAX_HITS) this.hits.delete(this.hits.keys().next().value!); return id; }
   get(id: string): Hit { const h = this.hits.get(id); if (!h) throw new Error(`no find ${id} — call accord_search first`); return h; }
 }
 
@@ -65,6 +67,14 @@ const filterSchema = z.object({
   max: z.union([z.number(), z.string()]).optional(),
   currency: z.string().optional(),
 });
+
+/** An address from the AI: only http(s); the person sees it whole before the gateway goes there. */
+function httpUrl(x: unknown): string {
+  let u: URL;
+  try { u = new URL(String(x)); } catch { throw new Error('url: a link is expected, for example https://…'); }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) throw new Error('url: http(s) without a name and password');
+  return u.toString();
+}
 
 export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): Tool[] {
   const a = gw.agent;
@@ -82,15 +92,21 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
     },
     {
       name: 'accord_add_indexer', title: 'Connect an indexer',
-      description: 'Connect an indexer by link. The gateway finds out its did and data schemas by itself.',
+      description: 'Connect an indexer by link. The gateway finds out its did and data schemas by itself. The person confirms it: from then on their searches go there.',
       input: z.object({ url: z.string().describe('link to the indexer, for example http://127.0.0.1:7300') }),
-      async run(x) { const e = await a.addIndexer(String(x.url)); return { did: e.did, schemas: e.schemas.map(s => ({ name: s.name, version: s.version, record_types: Object.keys(s.body.record_types) })) } as unknown as Json; },
+      async run(x) {
+        const url = httpUrl(x.url);
+        return askHuman(gw, `Search through the indexer ${url}`, { url }, async () => { const e = await a.addIndexer(url); return { did: e.did, schemas: e.schemas.map(s => ({ name: s.name, version: s.version, record_types: Object.keys(s.body.record_types) })) } as unknown as Json; });
+      },
     },
     {
       name: 'accord_add_node', title: 'Add a node to the person\'s own list',
-      description: 'Add an organisation\'s node by link to the person\'s own list, without an indexer. The gateway checks the organisation\'s passport against the person\'s trusted accreditors, fetches its schemas and records and subscribes to changes. accord_search also searches this list.',
+      description: 'Add an organisation\'s node by link to the person\'s own list, without an indexer. The gateway checks the organisation\'s passport against the person\'s trusted accreditors, fetches its schemas and records and subscribes to changes. accord_search also searches this list. The person confirms it.',
       input: z.object({ url: z.string().describe('link to the node, for example http://127.0.0.1:7400') }),
-      async run(x) { const n = await a.nodes.add(String(x.url)); return { did: n.did, name: String(n.claims.legal_name ?? n.name), passport_until: n.credential.expires_at } as unknown as Json; },
+      async run(x) {
+        const url = httpUrl(x.url);
+        return askHuman(gw, `Add the node ${url} to your own list`, { url }, async () => { const n = await a.nodes.add(url); return { did: n.did, name: String(n.claims.legal_name ?? n.name), passport_until: n.credential.expires_at } as unknown as Json; });
+      },
     },
     {
       name: 'accord_schemas', title: 'Indexers\' data schemas',
@@ -134,6 +150,7 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
           const r = await a.reputation(h.author, gw.trustedChains);
           reps.set(h.author, { reviewed_deals: r.reviewed_deals, rating: r.rating, disputed: r.disputed, refunded: r.refunded });
         }
+        for (const h of hits) gw.learnName(h.author, h.claims);
         const opened = spheres?.openForSchema(t.schema) ?? [];
         return {
           indexers: outcomes.map(o => ({ indexer: o.indexer, found: o.total, problems: o.errors })),
@@ -185,7 +202,7 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       name: 'accord_next_event', title: 'Wait for an event',
       description: 'Wait for the next event after number after: the person\'s decision, a deal, a payment, facts from other parties, payouts, sphere events. Returns as soon as the event happens. If your client supports subscriptions, the resource accord://events is more convenient.',
       input: z.object({ after: z.number().int().min(0).optional().describe('number of the last event you received; 0 — from the beginning') }),
-      async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
+      async run(x) { return (await gw.nextEvent(Number(x.after ?? 0), gw.client())) as unknown as Json; },
     },
     ...powerTools(gw),
     ...moneyTools(gw),
@@ -218,7 +235,7 @@ function powerTools(gw: Gateway): Tool[] {
     input: z.object({ representative: z.string(), profiles: z.array(z.string()).min(1), roles: z.array(z.string()).min(1), days: z.number().int().positive().max(366) }),
     async run(x) {
       const rep = String(x.representative) as Did, scope = { profiles: (x.profiles as string[]), roles: (x.roles as string[]) };
-      return askHuman(gw, `Power of attorney for ${rep.slice(0, 24)}… for ${scope.profiles.join(', ')} in the roles ${scope.roles.join(', ')}, ${Number(x.days)} days`, { representative: rep, ...scope, days: Number(x.days) } as unknown as Json,
+      return askHuman(gw, `Power of attorney for ${gw.who(rep)} for ${scope.profiles.join(', ')} in the roles ${scope.roles.join(', ')}, ${Number(x.days)} days`, { representative: rep, ...scope, days: Number(x.days) } as unknown as Json,
         async () => ({ kit: a.grantPowerKit(rep, scope, { ttlMs: Number(x.days) * day }) }) as unknown as Json);
     },
   }, {
@@ -226,7 +243,7 @@ function powerTools(gw: Gateway): Tool[] {
     description: 'Accept a power of attorney bundle sent by the principal (the result of their accord_power_grant). Only one granted to this person is accepted.',
     input: z.object({ kit: z.record(z.string(), z.any()) }),
     async run(x) {
-      if (!a.acceptPower(x.kit as never)) throw new Error('this is not a power of attorney for this person');
+      if (!await a.acceptPower(x.kit as never)) throw new Error('this is not a power of attorney for this person');
       return { held: a.powersHeld() } as unknown as Json;
     },
   }, {
@@ -254,7 +271,9 @@ function powerTools(gw: Gateway): Tool[] {
     async run(x) {
       const power = x.power ? a.powersGranted().find(h => h.document.id === x.power) : undefined;
       if (x.power && !power) throw new Error('the person has not granted such a power of attorney');
-      return askHuman(gw, `Allowance: ${Number(x.amount) / 100} ${String(x.currency)} in the representative's name`, { amount: Number(x.amount), currency: String(x.currency), power: power?.document.id ?? null } as unknown as Json, async () => {
+      return askHuman(gw, `Allowance: ${Number(x.amount) / 100} ${String(x.currency)} in the representative's name`, { amount: Number(x.amount), currency: String(x.currency),
+        // the money goes to whoever holds this key: the person compares it with what the representative told them
+        recipient: power ? gw.who(power.document.holder) : 'not tied to a power of attorney: check the key with the representative', key: String(x.key), pay_to: x.pay_to as Json, power: power?.document.id ?? null } as unknown as Json, async () => {
         const escrow = await a.openAllowance({ key: String(x.key) as Did, pay_to: x.pay_to as never }, { amount: Number(x.amount), currency: String(x.currency), ...(power ? { power } : {}) });
         return { allowance: escrow, note: 'pass the id to the representative: they use accord_allowance_accept' } as unknown as Json;
       });
@@ -299,7 +318,7 @@ function moneyTools(gw: Gateway): Tool[] {
     input: z.object({ did: z.string(), url: z.string() }),
     async run(x) {
       const bank = { did: String(x.did) as Did, url: String(x.url) };
-      return askHuman(gw, `Pay from the account at bank ${bank.did.slice(0, 24)}… (${bank.url})`, bank as unknown as Json, async () => { a.setBankAccount(bank); return { bank } as unknown as Json; });
+      return askHuman(gw, `Pay from the account at bank ${gw.who(bank.did)}, ${bank.url}`, bank as unknown as Json, async () => { a.setBankAccount(bank); return { bank } as unknown as Json; });
     },
   }, {
     name: 'accord_bank_fund', title: 'Top up the wallet from the account',
@@ -397,7 +416,7 @@ export function payeeOf(h: Hit): { id: string; name: string } {
 export function askHuman(gw: Gateway, title: string, details: Json, action: () => Promise<Json>, payment?: PaymentRequest): Json {
   const c = gw.requestConfirmation(title, details, action, undefined, payment);
   return { confirmation: c.id, status: 'waiting for the person\'s confirmation', summary: details,
-    next: 'Ask the person to confirm in the gateway. Then call accord_next_event: confirmation.confirmed or declined will arrive, then action.done with the result.'
+    next: 'Ask the person to confirm in the gateway. Then call accord_next_event: confirmation.confirmed, declined or expired will arrive, then action.done with the result.'
       + (payment ? ' This is a payment: if the person has granted open AP2 mandates, it can be paid without them (ap2_checkout, then ap2_pay).' : '') } as unknown as Json;
 }
 

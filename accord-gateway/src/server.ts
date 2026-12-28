@@ -7,19 +7,19 @@ import { coreTools, HitBook, type Tool, type Sphere, type SphereControl } from '
 import { mcpHandler } from './mcp.ts';
 import { a2aHandler, AGENT_CARD_PATH, A2A_PATH } from './a2a.ts';
 import { accordDoc } from './doc.ts';
-
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+import { esc, PAGE_HEADERS } from './html.ts';
+import { OwnerAccess, ownerLink } from './owner.ts';
 
 /**
  * Signed acts (of handover, of return): at a meeting over the near channel (ADR 0026) the person's device confirms
  * only these. There are no codes to show: a meeting confirmation is signed for the challenge of the party that is nearby.
  */
 /** Open AP2 mandates: what the person has allowed the AI to do without confirmation; revoking is immediate. */
-function mandatesSection(gw: Gateway, token: string): string {
+function mandatesSection(gw: Gateway): string {
   const list = gw.ap2.active();
   if (!list.length) return '';
   return `<h2>Allowed to the AI without confirmation (AP2)</h2><ul>${list.map(m => `<li><b>${esc(m.title)}</b> · spent ${m.usage.total_amount / 100}, payments ${m.usage.total_uses}<ul>${m.summary.map(s => `<li>${esc(s)}</li>`).join('')}</ul>
-    <form method="post" action="/confirm?token=${encodeURIComponent(token)}"><input type="hidden" name="revoke" value="${esc(m.ref)}"><button>Revoke</button></form></li>`).join('')}</ul>`;
+    <form method="post"><input type="hidden" name="revoke" value="${esc(m.ref)}"><button>Revoke</button></form></li>`).join('')}</ul>`;
 }
 
 function actsSection(gw: Gateway): string {
@@ -71,22 +71,30 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   const tools = (client: string | null = null) => { const sp = control(client); return [...coreTools(gw, book, spheres.length ? sp : undefined), ...(o.extraTools?.(gw, book) ?? []), ...sp.tools()]; };
   const mcp = mcpHandler(gw, tools);
   changed = () => mcp.toolsChanged();
-  const tokenOk = (req: Request) => new URL(req.url).searchParams.get('token') === gw.ownerToken;
+  const owner = new OwnerAccess(gw.ownerToken);
+  const refuse = () => new Response('the owner\'s personal link is required: bun run cli link', { status: 403, headers: { 'cache-control': 'no-store' } });
 
   const confirmPage = async (req: Request): Promise<Response> => {
-    if (!tokenOk(req)) return new Response('the owner\'s personal link is required', { status: 403 });
-    const url = new URL(req.url);
+    const code = new URL(req.url).searchParams.get('link');
+    if (code !== null) {
+      if (req.method !== 'GET' || !owner.redeem(code)) return refuse();
+      // not a redirect: a link opened from another site would arrive at the page without the SameSite=Strict cookie
+      return new Response('<!doctype html><meta http-equiv="refresh" content="0;url=/confirm"><a href="/confirm">Confirmations</a>',
+        { headers: { ...PAGE_HEADERS, 'referrer-policy': 'no-referrer', 'set-cookie': owner.cookie(req) } });
+    }
+    if (!owner.session(req)) return refuse();
     if (req.method === 'POST') {
+      if (!OwnerAccess.ownPage(req)) return refuse();
       const f = await req.formData();
       if (f.get('revoke_device')) await gw.devices.revoke(String(f.get('revoke_device')) as Did).catch(() => { /* already gone */ });
       else if (f.get('revoke')) { try { gw.ap2.revoke(String(f.get('revoke'))); } catch { /* already gone */ } }
       else await gw.decide(String(f.get('id')), f.get('decision') === 'yes').catch(() => {});
-      return Response.redirect(`${url.origin}/confirm?token=${encodeURIComponent(gw.ownerToken)}`, 303);
+      return new Response(null, { status: 303, headers: { location: '/confirm', 'cache-control': 'no-store' } });
     }
-    const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${p.status}<pre>${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' && p.device ? '<p>Confirm on your device.</p>' : ''}${p.status === 'pending' && !p.device ? `
-      <form method="post"><input type="hidden" name="id" value="${p.id}"><button name="decision" value="yes">Confirm</button> <button name="decision" value="no">Decline</button></form>` : ''}</li>`).join('');
+    const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${esc(p.status)}${p.payment ? `<p>Paid to: ${esc(gw.who(p.payment.payee.id as Did, p.payment.payee.name))}</p>` : ''}<pre style="white-space:pre-wrap">${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' && p.device ? '<p>Confirm on your device.</p>' : ''}${p.status === 'pending' && !p.device ? `
+      <form method="post"><input type="hidden" name="id" value="${esc(p.id)}"><button name="decision" value="yes">Confirm</button> <button name="decision" value="no">Decline</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>Accord — confirmations</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
-      <h1>Confirmations</h1><p>Actions an AI agent has prepared in your name.</p><ul>${rows || '<li>none</li>'}</ul>${devicesSection(gw)}${mandatesSection(gw, gw.ownerToken)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      <h1>Confirmations</h1><p>Actions an AI agent has prepared in your name.</p><ul>${rows || '<li>none</li>'}</ul>${devicesSection(gw)}${mandatesSection(gw)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: PAGE_HEADERS });
   };
 
   /** AI endpoint: only with a connection key (Authorization: Bearer <key>). */
@@ -99,12 +107,13 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   };
 
   /**
-   * Connect the person's device (ADR 0069) — only through the personal link: POST { device: did } → a user credential
-   * for the device's key from the verifier that issued the passport.
+   * Connect the person's device (ADR 0069) — only with the person's one-time code (Authorization: Bearer) or session:
+   * POST { device: did } → a user credential for the device's key from the verifier that issued the passport.
    */
   const enroll = async (req: Request): Promise<Response> => {
-    if (!tokenOk(req)) return new Response('the owner\'s personal link is required', { status: 403 });
     if (req.method !== 'POST') return new Response('POST { device }', { status: 405 });
+    const code = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '')?.[1];
+    if (code ? !owner.redeem(code) : !(owner.session(req) && OwnerAccess.ownPage(req))) return refuse();
     const b = await req.json().catch(() => null) as { device?: unknown } | null;
     if (!isDid(b?.device)) return Response.json({ error: 'device: the did of the device key' }, { status: 400 });
     try { return Response.json({ user_credential: await gw.ap2.enrollDevice(b.device), gateway: gw.did }); }
@@ -146,8 +155,8 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     mcpUrl: `${base}/mcp`,
     agentCardUrl: `${base}${AGENT_CARD_PATH}`,
     docUrl: `${base}/accord.md`,
-    /** For the person only. */
-    confirmUrl: `${base}/confirm?token=${encodeURIComponent(gw.ownerToken)}`,
+    /** For the person only. Every reading gives a new link: it works once. */
+    get confirmUrl() { return ownerLink(base, gw.ownerToken); },
     stop(force?: boolean) { void mcp.close(); gw.stop(); srv.stop(force); },
   };
 }
