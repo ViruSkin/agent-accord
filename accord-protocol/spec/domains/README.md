@@ -32,4 +32,7 @@ Each sphere is a folder `<name>/` with a description of the profile according to
 | [travel](travel/README.md) | Flights, trains, coaches: lateness by the stations' common facts, compensation from the carrier's deposit, connections between carriers | draft v0, implemented |
 | [parcel](parcel/README.md) | Post, couriers, parcel lockers: hand-overs are meetings under an act, the holder answers for the declared value | draft v0, implemented |
 | [transit](transit/README.md) | City transport: a daily maximum across operators, rides by blind one-time tokens | draft v0, implemented |
+| [payroll](payroll/README.md) | Wages: the pay is locked at the start of the period, a part in shares, leave, notice and severance | draft v0, implemented |
+| [benefits](benefits/README.md) | State payments by a document, in money or in shares | draft v0, implemented |
+| [appointment](appointment/README.md) | Booking a master: free times, a no-show fee, a move, a replaced master | draft v0, implemented |
 | [search-pass](search-pass/README.md) | A search subscription at an indexer: payment for a period, unlinkable (a common core profile) | draft v0, implemented |

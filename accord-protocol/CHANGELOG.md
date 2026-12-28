@@ -27,6 +27,9 @@
 - Profile `travel/v0` (spec/domains/travel, ADR 0112): flights, trains, coaches — station calls, compensation steps, connections.
 - Profile `parcel/v0` (spec/domains/parcel, ADR 0113): parcels through several hands — message `parcel.act`, facts `passed`, `returned`, `ready`.
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
+- Profile `payroll/v0` (spec/domains/payroll, ADR 0123): wages — messages `payroll.leave`, `payroll.notice`.
+- Profile `benefits/v0` (spec/domains/benefits, ADR 0124): state payments in a currency or an ISIN — record `benefits.report`.
+- Profile `appointment/v0` (spec/domains/appointment, ADR 0125): booking a master — message `appointment.slots`.
 - Profile `transit/v0` (spec/domains/transit, ADR 0114): city transport — records `transit.day`, `transit.split`, messages `transit.tokens`, `transit.ride`, `transit.close`.
 - Subscriptions recover (spec 10 §WebSocket, ADR 0111): reconnection with a growing pause, a ping on idle connections, a refusal is final.
 - Device agents (spec 01, ADR 0110): messages `device.pair`, `device.grant`, `device.watch`, `device.status`, `device.answer`, `device.problem`, `device.hello` — an appliance, vehicle or bot orders for its owner by itself.
