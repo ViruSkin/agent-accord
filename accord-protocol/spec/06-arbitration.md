@@ -50,7 +50,8 @@ How a dispute under an agreement is resolved if the parties disagree.
 3. A party sends the arbiter `arbiter.dispute` `{ agreement, statement, data? }`. The response is the case
    (`arbiter.case`).
 4. The parties send explanations and evidence: `arbiter.evidence` `{ agreement, text, data? }`.
-   The arbiter MUST NOT admit outsiders to the case.
+   The arbiter MUST NOT admit outsiders to the case. It accepts evidence only while the dispute is open, limits its size
+   and keeps the signed envelopes.
 5. The arbiter receives all signed facts of the deal from the ledger by subscription, like any party.
 6. A party can follow the case with the stream `arbiter.watch` `{ agreement }`.
 
@@ -66,6 +67,11 @@ How a dispute under an agreement is resolved if the parties disagree.
   feasible: there is something to withhold from.
 - The payment plan takes the payout amount from the ruling, if there is one (`amount_from` is a list
   of sources, with the arbiter's ruling first). The network returns the remainder to the payer.
+- An arbiter SHOULD NOT rule until its fee is deposited: afterwards there is nothing to take it from.
+- **A capsule that does not open.** If the terms sealed for the arbiter do not open, a party shows the content key; `commit`
+  (section 04 §Private terms) proves that these are the signed terms.
+- **Choosing by lot** spreads the cases; it does not protect from collusion, since a party can try offers. The protection is the
+  list of arbiters both parties trust.
 - A ruling is final: a second ruling in the same case is NOT ALLOWED — the network rejects a second `ruling` fact
   from the same role (`conflict`).
 - The network applies the ruling at the moment it is received, and the parties learn of it by subscription.
@@ -83,7 +89,8 @@ How a dispute under an agreement is resolved if the parties disagree.
   `release` | `slash`).
 - Application to the accreditor: `accreditor.apply { role: "arbiter", name, url, stake }`. The accreditor MUST
   check the receipt (a ledger it trusts, the applicant = `party`, itself = `beneficiary`,
-  `state = locked`, the amount not below the minimum). On refusal the stake is returned.
+  `state = locked`, the amount not below the minimum) and that this stake has not served another application: one stake —
+  one application. On refusal the stake is returned.
 - Approval is an `accord.accreditation.arbiter` record in the accreditor's journal:
   `{ arbiter, valid_from, valid_until, url, name, stake }`. Revocation is an
   `accord.accreditation.revoke` record; for bias or a violation the accreditor MAY slash the stake.

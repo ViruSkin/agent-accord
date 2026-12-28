@@ -1,6 +1,20 @@
 # Specification changes
 
 ## [Unreleased]
+- **Breaking:** identity and key rotation (spec 01, ADR 0115): the did is the hash of the head of the first set, signatures `AXS3`, a rotation is
+  signed by a one-time hash key (LM-OTS), `next` commits to it too, `leaked`; the rules for signatures by a former set.
+- **Breaking:** the author signs the header of a record (spec 02, ADR 0116): `salt`, a new record id, a redacted record is the signed header, `removed`
+  for court removal.
+- **Breaking:** the network (spec 12, ADR 0117): the name bound to the genesis, role `reserve`, refused transactions are not in blocks, limits of a
+  block and a transaction, `validators` in the leaf `head`, `[{ id, time, leaked }]` in `key_rotation`, challenges in `/watch` and `/p2p`,
+  `/genesis`, `head` in `/proof`.
+- **Breaking:** sealed data has `commit` (spec 04); audit copies are bound to their transaction and have share commitments (spec 11); a deal key proof
+  carries `at` (`accord/deal-key/v2`).
+- **Breaking:** envelopes live for no more than an hour (spec 10); the claim of a redemption is bound to its holder, `issuer.cashout` is sealed (spec 12);
+  passports and claims travel sealed, the reputation anchor is a VOPRF with a proof (spec 09).
+- A deal opened in the network under the agreed plan is concluded; quotes may carry `pay_by` (spec 04); what a party checks before it acts (spec 05).
+- An agreement cannot be concluded later than 10 minutes after the offer expires (spec 04). An accreditation must be in force now, not only at
+  the time of issue (spec 09). A stake serves one arbiter application (spec 06). Mirror bytes count toward the quota (spec 13).
 - Common facts (ADR 0112): transaction `fact.post`, condition `posted`, root leaf `["posted", did, topic]`, event `posted` (spec 05, spec 12 §Common facts).
 - Profile `travel/v0` (spec/domains/travel, ADR 0112): flights, trains, coaches — station calls, compensation steps, connections.
 - Profile `parcel/v0` (spec/domains/parcel, ADR 0113): parcels through several hands — message `parcel.act`, facts `passed`, `returned`, `ready`.

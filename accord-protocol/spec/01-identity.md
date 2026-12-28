@@ -23,22 +23,27 @@ A participant is a **key set**, canonical JSON (JCS):
   `slh-dsa-sha2-256f` is a **root key set**. Those whose keys live long and sign rarely SHOULD have a root key
   set: accreditors and issuers.
 - `kem` MUST contain `x25519` (32 bytes) and `ml-kem-1024` (1568 bytes) — in this order.
-- `next` is the `hashId` of `{ sign, kem }` of the next set: the key rotation is declared in advance, while the
-  keys of the next set themselves are not shown until the rotation.
+- `next` is the commitment to the next set and to the one-time key that will sign the rotation to it (§Key rotation):
+  the rotation is declared in advance, and neither key is shown until then. `sha256:` and 64 zeros means that this set
+  cannot be rotated (one-time role keys and the like).
 - There are no other fields or algorithms. A set with an unknown algorithm, without a mandatory key, or with a different
   order or key length MUST NOT be accepted.
 
 ## Identifier
-`did:accord:z` + base58btc(SHA-256(canonical bytes of the key set)), 32 bytes of hash.
+The **head of a set** is `{ "v": 1, "keys": hashId({ sign, kem }), "next": … }`.
+`did:accord:z` + base58btc(SHA-256(JCS(head of the first set))), 32 bytes of hash.
 
 ## Signature
 A signature over bytes `M` (each kind of object has its own prefix, for example `accord/record/v0\n`):
 - the input of each algorithm is `accord/sig/v1\n` ‖ signer's did ‖ `\n` ‖ `M`;
-- the signature bytes: `AXS1` ‖ u32be(length) ‖ canonical key set ‖ for each `sign` key in
-  order: u32be(length) ‖ signature;
-- the verifying party MUST make sure that the set is valid, its hash gives the signer's did, there are signatures for
-  all keys of the set and **all** of them verify, and there are no extra bytes. A signature by classical keys alone
-  MUST NOT be accepted.
+- the signature bytes: `AXS3` ‖ u32be(length) ‖ JCS(`{ inception, rotations, sign, kem }`) ‖ for each `sign` key in
+  order: u32be(length) ‖ signature. `inception` is the head of the first set, `rotations` are all rotation records in
+  order (§Key rotation), `sign` and `kem` are the current set;
+- the verifying party MUST make sure that `inception` gives the signer's did, the rotations lead from it to the current
+  set, the set is valid, there are signatures for all keys of the set and **all** of them verify, and there are no extra
+  bytes. A signature by classical keys alone MUST NOT be accepted;
+- the signature itself proves that the current set belongs to this did: there is no need to ask anyone. Whether the set
+  was in force at the time of the signature is a separate question (§Signatures by a former set).
 - Ed25519 — RFC 8032; ML-DSA-87 — FIPS 204; SLH-DSA-SHA2-256f — FIPS 205 (pure mode, empty context).
   ML-DSA and SLH-DSA signatures SHOULD be made with randomness (hedged): the same signature never repeats.
 
@@ -49,37 +54,48 @@ HKDF-SHA256(ikm = X25519 shared secret ‖ ML-KEM secret, salt = epk ‖ kct ‖
 info = `accord/kem/v1 ` + purpose), 32 bytes.
 
 ## Master secret (recommendation for implementations)
-All keys of the set are derived from a 32-byte secret: HKDF-SHA256(seed, info = `accord/key/v1 ` + algorithm
-name). The secret of the next set SHOULD be created separately (the **next-key secret**) and stored off the
-machine where the participant runs: then a stolen secret of the current set does not let anyone rotate keys on the
-owner's behalf. If there is no separate one, it is derived as HKDF(seed, `accord/key/v1 next`); such a rotation protects
-against a broken algorithm, but not against theft of the secret.
+All keys of the set are derived from a 32-byte secret: HKDF-SHA256(seed, info = `accord/key/v1 ` + algorithm name).
+The **next-key secret** is another random 32 bytes, created together with the did. Two independent secrets are derived
+from it: `accord/key/v1 set` — the secret of the next set, `accord/key/v1 rotation` — the secret of the one-time key.
+- It MUST NOT be derived from the secret of the current set, and MUST be kept apart from it, preferably off the machine
+  where the participant runs. Whoever steals the working keys can then neither rotate them nor stop the owner from it.
+- After a rotation only the secret of the set is kept. The next-key secret MUST be destroyed: a one-time key that signs
+  twice lets others forge.
+- A participant whose next-key secret is lost cannot rotate its keys any more; a passport for a new did is the way out.
 
-## Key rotation (v1, ADR 0022)
-A **rotation record** is `{ v: 1, did, n, prev, keys, at, sig }`:
-- `n` — the number of the new set (the first set is 0), `prev` — the `hashId` of the previous set;
-- `keys` — the new set; `hashId({ sign, kem })` of the new set MUST match `next` of the previous one;
-- `at` — the time of the rotation; not earlier than the time of the previous rotation;
-- `sig` — signatures by all keys of the new set (u32be length ‖ signature, in `sign` order) over the input
-  `accord/sig/v1\n` ‖ did ‖ `\n` ‖ `accord/keys/v1\n` ‖ JCS(record without `sig`).
+## Key rotation (v2, ADR 0022, ADR 0115)
+A **rotation record** is `{ v: 1, did, n, prev, keys, next, at, leaked, sig }`:
+- `n` — the number of the new set (the first set is 0); `prev` — the hashId of the previous rotation record, for the first
+  one — of the head of the first set;
+- `keys` — hashId(`{ sign, kem }`) of the new set, `next` — its commitment to the one after it;
+- `at` — the time of the rotation in the owner's words, not earlier than that of the previous one;
+- `leaked` — the owner declares that the secrets of the previous set may be in someone else's hands;
+- `sig` — a one-time hash signature LM-OTS with SHA-256, n = 32, w = 8 (RFC 8554, NIST SP 800-208) over
+  `accord/keys/v1\n` ‖ JCS(record without `sig`): `I` (16 bytes) ‖ type ‖ `C` ‖ `y[0…33]`, 1140 bytes, base64url, `q` = 0.
 
-The former keys do not sign the record: they may be stolen. Only whoever holds the secret of the declared set can
-make the record.
+**The commitment** is `next` = hashId(`{ keys, ots }`), where `keys` is the hash of the keys of the next set and `ots` is the
+public value of the one-time key (32 bytes, base64url). The verifying party computes the public value from the signature and
+MUST make sure that together with `keys` it gives the `next` of the previous set. So only the holder of the next-key secret
+can make the record, its strength is that of the hash that makes the did, and the size does not depend on the kinds of
+keys. The former keys do not sign: they may be stolen.
 
-The **key history** is the first set (its hash is the did) and all rotation records in order. A signature after a
-rotation: `AXS2` ‖ u32be(length) ‖ JCS(`{ inception, rotations }`) ‖ signatures by the current set (as in `AXS1`).
-The verifying party MUST check that the first set gives the did, that each rotation is to the declared set and signed by
-it, that the numbers are consecutive, and that the signatures are made by the last set in the history. The signature
-itself proves that the current set belongs to this did: there is no need to ask anyone.
+**The history only grows.** A rotation that contradicts a known one is a fork of the key history. The verifying party MUST
+keep the one it knew first and MUST NOT accept a signature with the other, however many rotations it has: otherwise a
+thief would out-rotate the owner. On a network the one recorded there is right, for everyone (section 12 §Key rotation):
+its order and the time of the block that recorded it are used instead of `at`.
 
-**Signatures by a former set.** What was done before the rotation stays valid: history is not lost. Having learned of a
-rotation (from any signature with a history or from a record in the journal), the verifying party:
-- MUST NOT accept an envelope (spec 10) — a live message — signed by a former set;
-- MUST NOT accept an object that carries its own time (record — `created_at`, quote and passport — `issued_at`,
-  offer — `created_at`, acceptance — `accepted_at`, network transaction — `at`) signed by a set
-  that had already been rotated out by that time;
-- in a journal (spec 02), after the rotation record, MUST NOT accept records signed by a former set,
-  whatever time they carry. A thief cannot forge the past: a backdated record is a fork.
+### Signatures by a former set
+What was done before the rotation stays valid: history is not lost. The verifying party always says how it knows the time of
+a signature; there is no third way:
+- **Live** — it is happening now: an envelope (spec 10), a transaction, a vote, a one-time token. A former set MUST NOT be
+  accepted.
+- **At a time carried by the object** (record — `created_at`, quote and passport — `issued_at`, offer — `created_at`,
+  acceptance — `accepted_at`). A former set is accepted if it was replaced after that time. The time is the signer's word:
+  if a rotation declared a leak (`leaked`) of this set or a later one, a signature by it MUST be accepted only when the time
+  is **established by someone else** — the block of a network, a place in a journal before a record already known, the
+  verifying party's own mark of receipt.
+- In a journal (section 02), after the rotation record, records signed by a former set MUST NOT be accepted, whatever time
+  they carry. A backdated record is a fork.
 
 A rotation SHOULD be published as an `accord.keys.rotated` record in the participant's own journal: subscribers learn of
 it at once. The set used to encrypt to a recipient is the last known one; data sealed before the rotation is opened by
@@ -92,7 +108,8 @@ why a rotation is delivered by subscription rather than waiting until someone as
 - A participant connected to the network SHOULD immediately announce the rotation to the network with a `keys.rotate`
   transaction (section 12 §Key rotation): the network checks signatures against the rotations recorded in its state, not
   against a node's memory.
-- Implementations of every kind of participant MUST provide a key rotation command (`keys rotate` in the reference one).
+- Implementations of every kind of participant MUST provide a key rotation command (`keys rotate` in the reference one),
+  with a way to declare a leak.
 
 ## Decisions on lookup and delegation (ADR 0030)
 - **Journal by did.** There is deliberately no global "did → address" registry: it would become a center that could be

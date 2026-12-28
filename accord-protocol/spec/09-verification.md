@@ -19,8 +19,8 @@ leaving no traces by which it could be tracked.
 ```
 Accreditor ──(accord.accreditation record: "V is accredited for kinds ... from ... to ...")──► Verifier V
 Verifier V ──(passport, signed by V)──► Holder
-Verifying party: passport signature → V was accredited at the time of issue → the accreditor is on my trusted list
-                 → the accreditation was not revoked at that time → the passport is not revoked and not expired
+Verifying party: passport signature → V was accredited at the time of issue and is accredited now → the accreditor is on my
+                 trusted list → the passport is not revoked and not expired
 ```
 
 The accreditor does not issue the verifier a separate key. Accreditation binds the verifier's own did to the role of
@@ -132,12 +132,15 @@ different copies see nothing in common except the disclosed fields and the issue
 ## Reputation anchor (v0, ADR 0012, 0067)
 An anchor is a person's pseudonym in a sphere, based on a document that is issued once in a lifetime:
 `anchor:<sphere>:<hex>`. It is computed by the accreditor with its sphere key, but the accreditor does not see the
-document number: the input is blinded (OPRF, RFC 9497, suite `ristretto255-SHA512`, OPRF mode).
+document number: the input is blinded (VOPRF, RFC 9497, suite `ristretto255-SHA512`).
 - Input: `country ‖ "|" ‖ number` — the country as two ISO 3166 letters, the number without spaces, in capitals, no
   longer than 64.
 - Having checked the document, the verifier blinds the input and sends `accreditor.anchor { sphere, blinded }`.
-  The accreditor answers `accreditor.anchor_value { evaluated }`, and the verifier removes the blinding. The anchor is
-  the OPRF output in hex.
+  The accreditor answers `accreditor.anchor_value { evaluated, proof, key }`, and the verifier removes the blinding. The anchor
+  is the VOPRF output in hex.
+- The verifier MUST check `proof` — that `evaluated` was made with the key `key` — and remember the key of a sphere: a different
+  key later MUST be refused. With a separate key for one request the accreditor could mark a person or break the match of
+  anchors.
 - The accreditor MUST answer only a verifier that it currently accredits, and MUST NOT accept a number in
   the clear. The sphere key is `DeriveKeyPair(accreditor's seed, "accord/anchor/v1/" ‖ sphere)`; the seed never leaves
   the accreditor.
@@ -149,16 +152,21 @@ document number: the input is blinded (OPRF, RFC 9497, suite `ristretto255-SHA51
   - one document has one anchor across all verifiers of a sphere, and the anchors differ between spheres.
 - Limitation: the secrecy of the sphere key rests on the discrete logarithm problem. A quantum adversary that obtained
   the accreditor's answer to its own request (that is, an accredited verifier) could compute the key and, by trying
-  numbers, learn whose anchor it is. The public key is therefore not published (the verifiable OPRF mode is not used).
+  numbers, learn whose anchor it is. The public key gives nothing more than such an answer does, but it SHOULD NOT be
+  published: only accredited verifiers see it.
   Replacement with a post-quantum OPRF is an open question.
 
 ## Applications and decisions (v0)
 - Application: `verifier.apply` (for a passport), `accreditor.apply` (for accreditation).
 - **The decision comes by itself:** the applicant subscribes with the stream `verifier.watch` /
   `accreditor.watch` `{ id }`. First comes the current state, then the decision
-  (`verifier.application` with the passport and claims, or `accreditor.application`) at
+  (`verifier.application` with `sealed` — the passport and claims sealed for the applicant, or `accreditor.application`) at
   the moment the operator made it. The protocol has no request for the state of an application: after
   reconnecting, the subscription immediately sends the current state.
+
+- `claims` in an application MAY be sealed for the verifier (section 04 §Private terms) and SHOULD be: an envelope is signed, not
+  encrypted. The request for copies and its answer are sealed in the same way (`{ sealed }`).
+- A verifier MUST limit the size and number of applications and the number of copies on one passport (500 as a guideline).
 
 ## Records in public journals (v0)
 
@@ -169,9 +177,11 @@ document number: the input is blinded (OPRF, RFC 9497, suite `ristretto255-SHA51
 | `accord.credential.revoke` | verifier | `{ credential: <passport id>, reason }` |
 
 - In the concept `deposit` is only a description. Locking it in the Accord Network comes later.
-- `since` in an accreditation revocation: passports issued **before** this date stay
-  valid, those issued from it on do not. To cancel everything, the accreditor gives the start date
-  of the accreditation.
+- An accreditation MUST be in force both at the time of issue and now. `issued_at` is the word of the verifier: if the
+  accreditation is revoked because its key was stolen, the thief dates passports as it likes. So when an accreditation is
+  revoked or expires, all passports issued under it stop being accepted; the holders get new ones from another verifier.
+- `since` in an accreditation revocation is the moment from which the accreditation is not in force. The revocation counts only
+  in the journal of the accreditor that gave the accreditation, whichever of the two records was read first.
 
 ## Passport revocation — how it becomes known
 - A verifier's revocation log is a public chain (section 02). A revocation cannot be hidden from some
@@ -272,6 +282,11 @@ holder. The core does not know the kind of document: the kind and fields are set
   attorney, ADR 0096).
 - **Collection by the holder.** The message `accord.document.fetch` from the holder to the issuer. The response
   `accord.documents` is the holder's documents, sealed for the holder.
+- **Tags are not secret.** Anyone who has seen a document can compute its use, revocation and holding tags. So a revocation counts
+  only if made by one of the signers, a registration of the holder only if made by the issuing party, and a use is recorded with
+  who made it: a use by someone other than the party the document is shown to is a matter for the issuer, not a used document.
+- **A holder proof MUST name whom it is for** (`for`); one without it, or for another party, MUST be rejected. In person it is made
+  for a fresh challenge.
 
 ## Capture proof (v0)
 A device (camera, phone) with its own key and a passport of `kind: device` signs the digest of the picture,
@@ -294,6 +309,8 @@ longer trusted: proofs from it MUST NOT be accepted. Whether the place and time 
 decided by whoever is checking (the rules of the sphere).
 
 The string form for record fields: `"axc0."` ‖ base64url(JCS(proof)).
+- `taken_at` is the word of the device. Its passport MUST be valid both at that time and when the proof was received: a device
+  with an expired or revoked passport could otherwise date a shot back.
 
 ## One-time tokens (ADR 0114)
 A right to one action that does not show who is acting: the issuer gives a batch without seeing the tokens, later recognizes any of

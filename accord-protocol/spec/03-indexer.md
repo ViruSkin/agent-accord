@@ -61,15 +61,17 @@ a size — the agent sees models and patterns, and the size is chosen later.
 1. The participant obtains the schemas: `indexer.schemas` → `indexer.schema_list` `{ schemas: [records] }`.
 2. The participant publishes records in **its own** journal with `schema` = the id of the indexer's schema.
 3. Registration: `indexer.register`, body `{ url, credential?, disclosures? }`. `url` is
-   the node's address for `accord.log.get`. The passport and claims are as the indexer requires.
+   the node's address for `accord.log.get`; the indexer MUST refuse addresses of private networks, both here and before
+   each connection (it may listen to them only when set up for that). The passport and claims are as the indexer requires.
 4. The indexer checks the passport (section 09), fetches the node's journal itself, verifies the chain
    from the head it knows and takes the public records under its schemas. It skips records without a schema
    and private records.
 5. The response is `indexer.receipt` with a **receipt**.
 6. From then on the indexer is **subscribed to the participant's journal** (section 10). New records arrive
    immediately, and a receipt is issued for each batch. The participant gets receipts through the
-   `indexer.watch` subscription. If the history does not continue the known head, the subscription is closed,
-   the participant is excluded from search, and a repeated registration gives the error `chain_mismatch`.
+   `indexer.watch` subscription. If the history provably contradicts the known one, the subscription is closed, the participant
+   is excluded from search, and a repeated registration gives the error `chain_mismatch`. A failure of the connection or a
+   malformed answer is not such a proof: the indexer tries again.
 7. On restart the node introduces itself to the indexers again (`indexer.register`), and they
    resubscribe from the head they hold.
 8. **The author is offline.** If the subscription to a participant's journal broke off and the participant has mirrors
@@ -101,6 +103,7 @@ subscription before the repeated registration.
 An indexer SHOULD be subscribed to the journals of trusted accreditors and verifiers
 (section 10). When a participant's passport or its verifier's accreditation is revoked, the participant
 is immediately excluded from search and synchronization until it registers again.
+- A trust journal that has never been reached is the same as one whose subscription broke.
 - A broken subscription to a trust journal is an event, not silence: until it is restored, an indexer that requires a
   passport MUST answer searches with `unavailable` and close query subscriptions (`indexer.query.closed`).
   It restores the subscription from the known head and verifies continuity by `seq`; it re-checks the passports.
@@ -306,7 +309,8 @@ results are not for sale.
   many searches there are in the period (null — uncounted). The holder obtains the pass with the request `indexer.pass`
   → `indexer.pass.issued`, signed with the `holder` key.
 - **A search with a pass** is signed with the `holder` key. The indexer admits a search if the sender has a valid
-  pass with searches left or has not exhausted the free hourly quota (`free_per_hour`, per sender); otherwise it
+  pass with searches left or has not exhausted the free hourly quota (`free_per_hour`, per sender; the indexer SHOULD also have
+  one for all free searches together, since a new key costs nothing); otherwise it
   refuses with `payment_required`. Each page is one search.
 - Results MUST NOT depend on whether the requester pays: the completeness and order rules (§Indexer honesty) are the
   same, and the response is verified in the same way.

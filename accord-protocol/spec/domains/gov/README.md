@@ -32,7 +32,7 @@ The checker (a bank, a venue, an employer) does not take part in the deal: the h
    **only the required fields**. The agency MUST check: the holder is the applicant, it is signed by an agency of the
    right kind, the expiry, **not revoked** (in the network, at the moment of acceptance). If a document is missing or
    revoked, the application is not accepted.
-3. **State fee** is locked in escrow.
+3. **State fee** is locked in escrow. The agency keeps the case under the deal id (the hash of the signed offer).
 4. **Issuance** — a document (section 09) signed by the agency, whose holder is the applicant; the fact `issued`
    (`about` — the digest of the document). The agent collects the document itself (`accord.document.fetch`) and checks
    it against the digest in the network.
