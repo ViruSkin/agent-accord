@@ -381,7 +381,7 @@ export class Verifier {
         const b = env.body as { claims?: unknown } | null;
         return this.reply(env, await this.decideOnArrival(this.apply(env.from, { ...b, claims: await this.opened(b?.claims) })));
       },
-      [MT_VERIFIER_USER_CREDENTIAL]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_USER_CREDENTIAL_ISSUED, body: { user_credential: this.issueUserCredentialFor(env.from, env.body) } }),
+      [MT_VERIFIER_USER_CREDENTIAL]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_USER_CREDENTIAL_ISSUED, body: { sealed: await seal({ user_credential: this.issueUserCredentialFor(env.from, env.body) }, [env.from]) as unknown as Json } }),
       [MT_VERIFIER_COPIES]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_COPIES_ISSUED, 
         body: { sealed: await seal({ copies: this.issueCopies(env.from, await this.opened((env.body as { sealed?: unknown } | null)?.sealed ?? env.body)) } as unknown as Json, [env.from]) as unknown as Json } }),
     };
