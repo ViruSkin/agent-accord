@@ -103,8 +103,8 @@ randomness is the network beacon, which no one knows before the deadline.
   checking.
 - **Deadlines.** `storage.put` MAY carry `checks` — the dates of the proofs (up to 1000); the storage signs them in the
   receipt.
-- **Challenge.** For a deadline T the beacon is the id of the first network block with a time no earlier than T (section
-  12 §Beacon). Chunk numbers: for j = 0, 1, … take SHA-256(`"accord/possession/v1\n"` ‖ `network|beacon|root|T|j`), the
+- **Challenge.** For a deadline T the beacon is the random number of the first network block with a time no earlier than T
+  (section 12 §Beacon). Chunk numbers: for j = 0, 1, … take SHA-256(`"accord/possession/v1\n"` ‖ `network|beacon|root|T|j`), the
   first 4 bytes as u32 BE modulo the number of chunks, until k = 64 distinct ones (or all the chunks) are collected.
   There is one beacon per deadline — a convenient one cannot be picked.
 - **The proof** is `{ v: 1, storage, owner, blob, root, size, check, beacon, chunks: [{ i, data, path }], sig }`,
