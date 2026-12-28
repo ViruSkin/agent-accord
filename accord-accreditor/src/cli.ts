@@ -18,13 +18,13 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                     --slash — slash the arbiter's stake
   arbiters --chain <did of the network>=<node url> --chain-id <name> --min-stake <amount> [--currency THB]   accept applications from arbiters with a stake in the Accord Network
   log                               show the journal
-  keys rotate [--next <file>] [--after <file>]   rotate the keys (same did): the rotation record goes into the journal
+  keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation record goes into the journal
 `;
 
 const { values: o, positionals: [cmd, arg] } = parseArgs({
   allowPositionals: true,
   options: {
-    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, 
+    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, all: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
     days: { type: 'string' }, slash: { type: 'boolean' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, 'min-stake': { type: 'string' }, currency: { type: 'string' }, kinds: { type: 'string' }, reason: { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
 });
@@ -69,9 +69,9 @@ try {
       break;
     }
     case 'keys': {
-      if (arg !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>]');
+      if (arg !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>] [--leaked]  (--leaked: the current secret may be stolen)');
       const a = await Accreditor.open(dir);
-      const r = await rotateParticipantKeys(Accreditor.paths(dir).keys, a.keys, a.log, { ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      const r = await rotateParticipantKeys(Accreditor.paths(dir).keys, a.keys, a.log, { ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}), ...(o.leaked ? { leaked: true } : {}) });
       console.log(`keys rotated: set ${r.rotation.n}, same did (${a.did}). New next-key secret — move it off this machine.`);
       break;
     }
