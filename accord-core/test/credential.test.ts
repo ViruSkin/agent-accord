@@ -6,7 +6,7 @@ const DAY = 86_400_000;
 const t = (s: string) => new Date(s);
 
 async function world() {
-  const state = generateKeyPair();          // аккредитор
+  const state = generateKeyPair();          // accreditor
   const verifier = generateKeyPair();
   const holder = generateKeyPair();
   const shop = generateKeyPair();
@@ -18,10 +18,10 @@ async function world() {
   return { state, verifier, holder, shop, accLog, verLog, acc, view };
 }
 
-const claims = { human: true, age_over_18: true, name: 'Иван Петров', birth_date: '1990-05-01' };
+const claims = { human: true, age_over_18: true, name: 'John Smith', birth_date: '1990-05-01' };
 
-describe('паспорт', () => {
-  test('цепочка: паспорт → аккредитованный верификатор → доверенный аккредитор', async () => {
+describe('passport', () => {
+  test('chain: passport → accredited verifier → trusted accreditor', async () => {
     const w = await world();
     const { credential } = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 30 * DAY, now: t('2026-11-01T00:00:00Z') });
     const v = w.view(); v.ingest(await w.accLog.list());
@@ -30,7 +30,7 @@ describe('паспорт', () => {
     if (r.ok) expect(r.accreditation.accreditor).toBe(w.state.did);
   });
 
-  test('недоверенный аккредитор, просрочка, подделка', async () => {
+  test('untrusted accreditor, expiry, forgery', async () => {
     const w = await world();
     const { credential } = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 30 * DAY, now: t('2026-11-01T00:00:00Z') });
     const stranger = new TrustView([generateKeyPair().did]); stranger.ingest(await w.accLog.list());
@@ -40,17 +40,17 @@ describe('паспорт', () => {
     expect(verifyCredential({ ...credential, subject: w.shop.did }, v, { now: t('2026-11-10T00:00:00Z') }).ok).toBe(false);
   });
 
-  test('отзыв паспорта до срока', async () => {
+  test('revoking a passport before it expires', async () => {
     const w = await world();
     const { credential } = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 365 * DAY, now: t('2026-11-01T00:00:00Z') });
     await w.verLog.append({ type: RT.credentialRevoke, body: { credential: credential.id, reason: 'key_compromised' } });
     const v = w.view(); v.ingest([...(await w.accLog.list()), ...(await w.verLog.list())]);
     const r = verifyCredential(credential, v, { now: t('2026-11-10T00:00:00Z') });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.errors).toContain('паспорт отозван');
+    if (!r.ok) expect(r.errors).toContain('the passport is revoked');
   });
 
-  test('отзыв аккредитации с даты: старые паспорта живы, новые нет', async () => {
+  test('accreditation revoked from a date: old passports live, new ones do not', async () => {
     const w = await world();
     const old = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 90 * DAY, now: t('2026-10-01T00:00:00Z') }).credential;
     const fresh = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 90 * DAY, now: t('2026-11-05T00:00:00Z') }).credential;
@@ -61,7 +61,7 @@ describe('паспорт', () => {
     expect(verifyCredential(fresh, v, { now }).ok).toBe(false);
   });
 
-  test('аккредитация только на нужный вид паспортов', async () => {
+  test('accreditation only for the required kind of passports', async () => {
     const w = await world();
     const narrow = generateKeyPair();
     await w.accLog.append({ type: RT.accreditation, body: { verifier: narrow.did, kinds: ['organization'], valid_from: '2026-01-01T00:00:00Z', valid_until: '2027-01-01T00:00:00Z', deposit: null } });
@@ -71,21 +71,21 @@ describe('паспорт', () => {
   });
 });
 
-describe('предъявление и выборочное раскрытие', () => {
-  test('показываю только «старше 18», остальное скрыто', async () => {
+describe('presentation and selective disclosure', () => {
+  test('showing only "over 18", the rest is hidden', async () => {
     const w = await world();
     const { credential, disclosures } = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 30 * DAY, decoys: 3, now: t('2026-11-01T00:00:00Z') });
     expect(credential.digests.length).toBe(7);
     const now = t('2026-11-10T00:00:00Z');
     const env = createPresentation(w.holder, { to: w.shop.did, credential, disclosures: selectDisclosures(disclosures, ['age_over_18']), now });
-    expect(JSON.stringify(env)).not.toContain('Иван');
+    expect(JSON.stringify(env)).not.toContain('John');
     const v = w.view(); v.ingest(await w.accLog.list());
     const r = verifyPresentation(env, v, { self: w.shop.did, now });
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.claims).toEqual({ age_over_18: true });
   });
 
-  test('подменённое значение утверждения не проходит', async () => {
+  test('a substituted claim value does not pass', async () => {
     const w = await world();
     const { credential, disclosures } = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 30 * DAY, now: t('2026-11-01T00:00:00Z') });
     const now = t('2026-11-10T00:00:00Z');
@@ -95,7 +95,7 @@ describe('предъявление и выборочное раскрытие', 
     expect(verifyPresentation(env, v, { self: w.shop.did, now }).ok).toBe(false);
   });
 
-  test('чужой паспорт не предъявить, пересланное предъявление не подходит', async () => {
+  test('someone else cannot present the passport, a forwarded presentation does not fit', async () => {
     const w = await world();
     const { credential, disclosures } = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 30 * DAY, now: t('2026-11-01T00:00:00Z') });
     expect(() => createPresentation(w.shop, { to: w.holder.did, credential, disclosures })).toThrow();
@@ -105,11 +105,11 @@ describe('предъявление и выборочное раскрытие', 
     expect(verifyPresentation(env, v, { self: generateKeyPair().did, now }).ok).toBe(false);
   });
 
-  test('адресный временный паспорт годится только для своего получателя', async () => {
+  test('a temporary audience-bound passport is valid only for its recipient', async () => {
     const w = await world();
     const operator = generateKeyPair();
     const { credential, disclosures } = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', audience: operator.did,
-      claims: { name: 'Иван Петров', document: 'серия 0000 номер 000000' }, ttlMs: DAY, now: t('2026-11-10T00:00:00Z') });
+      claims: { name: 'John Smith', document: 'series 0000 number 000000' }, ttlMs: DAY, now: t('2026-11-10T00:00:00Z') });
     const now = t('2026-11-10T01:00:00Z');
     const v = w.view(); v.ingest(await w.accLog.list());
     expect(verifyPresentation(createPresentation(w.holder, { to: operator.did, credential, disclosures, now }), v, { self: operator.did, now }).ok).toBe(true);
@@ -118,7 +118,7 @@ describe('предъявление и выборочное раскрытие', 
 });
 
 describe('TrustView', () => {
-  test('аккредитации от недоверенных и битые записи пропускаются', async () => {
+  test('accreditations from untrusted ones and broken records are skipped', async () => {
     const w = await world();
     const other = await Log.open(generateKeyPair(), new MemoryLogStorage());
     await other.append({ type: RT.accreditation, body: { verifier: w.verifier.did, kinds: ['person'], valid_from: '2026-01-01T00:00:00Z', valid_until: '2027-01-01T00:00:00Z', deposit: null } });

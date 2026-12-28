@@ -1,5 +1,5 @@
-// Живая картина доверия: подписка на журналы доверенных аккредиторов, а по желанию — и аккредитованных
-// ими верификаторов. Аккредитации и отзывы (арбитров, верификаторов, паспортов) приходят сразу, без опроса. spec: 09, 06
+// Live trust view: a subscription to the journals of trusted accreditors and, optionally, of the verifiers accredited
+// by them. Accreditations and revocations (of arbiters, verifiers, passports) arrive at once, without polling. spec: 09, 06
 import { TrustView, RT, type Credential } from './credential.ts';
 import { subscribeLog, type LogSubscription } from './ws.ts';
 import type { Did, KeyPair } from './identity.ts';
@@ -9,12 +9,12 @@ export class TrustFeed {
   private subs = new Map<Did, LogSubscription>();
   private listeners = new Set<() => void>();
 
-  /** verifiers: следить и за журналами верификаторов — тогда отзыв паспорта виден в момент отзыва. */
+  /** verifiers: follow the verifiers' journals too — then a passport revocation is seen at the moment of revocation. */
   constructor(private readonly keys: KeyPair, readonly accreditors: Record<Did, string>, private readonly opts: { verifiers?: boolean } = {}) {
     this.view = new TrustView(Object.keys(accreditors) as Did[]);
   }
 
-  /** Каждое изменение картины доверия (новая аккредитация, отзыв). */
+  /** Every change of the trust view (a new accreditation, a revocation). */
   onChange(fn: () => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
 
   private async follow(did: Did, url: string): Promise<void> {
@@ -37,14 +37,14 @@ export class TrustFeed {
     await Promise.all((Object.entries(this.accreditors) as [Did, string][]).map(([did, url]) => this.follow(did, url)));
   }
 
-  /** Арбитры, аккредитованные сейчас, с адресами. */
+  /** Arbiters accredited now, with addresses. */
   arbiters() { return this.view.accreditedArbiters(new Date()); }
 
-  /** Почему паспорт сейчас недействителен (null — действителен): отзыв паспорта, аккредитации верификатора, срок. */
+  /** Why the passport is not valid now (null — valid): revocation of the passport or of the verifier's accreditation, expiry. */
   credentialProblem(c: Pick<Credential, 'id' | 'issuer' | 'kind' | 'issued_at' | 'expires_at'>, now = new Date()): string | null {
-    if (this.view.isCredentialRevoked(c.issuer, c.id)) return 'паспорт отозван';
-    if (!this.view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at))) return 'аккредитация верификатора отозвана';
-    if (Date.parse(c.expires_at) <= now.getTime()) return 'срок паспорта истёк';
+    if (this.view.isCredentialRevoked(c.issuer, c.id)) return 'the passport is revoked';
+    if (!this.view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at))) return 'the verifier accreditation is revoked';
+    if (Date.parse(c.expires_at) <= now.getTime()) return 'the passport has expired';
     return null;
   }
 

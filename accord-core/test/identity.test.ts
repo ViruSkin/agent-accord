@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { generateKeyPair, keyPairFromSeed, signBytes, verifyBytes, isDid, didOf, keySetErrors, isRootKeySet, kemEncap, kemDecap, toHex, utf8 } from '../src/index.ts';
 
 describe('identity', () => {
-  test('did — хеш набора ключей; в наборе классика и постквантовые', () => {
+  test('the did is the hash of the key set; the set has classical and post-quantum keys', () => {
     const k = generateKeyPair();
     expect(k.did.startsWith('did:accord:z')).toBe(true);
     expect(didOf(k.keyset)).toBe(k.did);
@@ -12,7 +12,7 @@ describe('identity', () => {
     expect(isRootKeySet(k.keyset)).toBe(false);
   });
 
-  test('одинаковый seed — одинаковый набор; следующий набор объявлен заранее', () => {
+  test('the same seed gives the same set; the next set is announced in advance', () => {
     const seed = new Uint8Array(32).fill(7);
     const a = keyPairFromSeed(seed), b = keyPairFromSeed(seed);
     expect(a.did).toBe(b.did);
@@ -20,43 +20,43 @@ describe('identity', () => {
     expect(keyPairFromSeed(seed, { root: true }).did).not.toBe(a.did);
   });
 
-  test('подпись проверяется и ломается при изменении', () => {
+  test('a signature is verified and breaks on a change', () => {
     const k = generateKeyPair();
-    const msg = utf8('привет');
+    const msg = utf8('größe');
     const sig = signBytes(k, msg);
     expect(verifyBytes(k.did, sig, msg)).toBe(true);
-    expect(verifyBytes(k.did, sig, utf8('привет!'))).toBe(false);
+    expect(verifyBytes(k.did, sig, utf8('größe!'))).toBe(false);
     expect(verifyBytes(generateKeyPair().did, sig, msg)).toBe(false);
   });
 
-  test('подпись держится, пока сходятся ВСЕ ключи: порча любой части ломает её', () => {
+  test('a signature holds while ALL keys match: damage to any part breaks it', () => {
     const k = generateKeyPair(), msg = utf8('x'), sig = signBytes(k, msg);
     for (const at of [10, sig.length - 3000, sig.length - 10]) { const s = sig.slice(); s[at] = s[at]! ^ 1; expect(verifyBytes(k.did, s, msg)).toBe(false); }
-    // подпись одной лишь классикой (как было бы, если обрезать постквантовую часть) не принимается
+    // a signature by the classical keys alone (as if the post-quantum part were cut off) is not accepted
     expect(verifyBytes(k.did, sig.slice(0, sig.length - 4627 - 4), msg)).toBe(false);
   });
 
-  test('набор без постквантовых ключей не принимается', () => {
+  test('a set without post-quantum keys is not accepted', () => {
     const k = generateKeyPair();
     expect(keySetErrors({ ...k.keyset, sign: k.keyset.sign.slice(0, 1) }).length).toBeGreaterThan(0);
     expect(keySetErrors({ ...k.keyset, kem: k.keyset.kem.slice(0, 1) }).length).toBeGreaterThan(0);
   });
 
-  test('корневой набор подписывает ещё и SLH-DSA', () => {
-    const r = generateKeyPair({ root: true }), msg = utf8('аккредитация');
+  test('a root set also signs with SLH-DSA', () => {
+    const r = generateKeyPair({ root: true }), msg = utf8('accreditation');
     expect(isRootKeySet(r.keyset)).toBe(true);
     expect(verifyBytes(r.did, signBytes(r, msg), msg)).toBe(true);
   });
 
-  test('гибридное согласование ключа: секрет один у отправителя и получателя', () => {
+  test('hybrid key agreement: the sender and the recipient share one secret', () => {
     const k = generateKeyPair();
     const { capsule, key } = kemEncap(k.did, 't');
     expect(toHex(kemDecap(k, capsule, 't'))).toBe(toHex(key));
     expect(toHex(kemDecap(generateKeyPair(), capsule, 't'))).not.toBe(toHex(key));
   });
 
-  test('некорректные did отклоняются', () => {
-    expect(isDid('did:accord:zабв')).toBe(false);
+  test('invalid dids are rejected', () => {
+    expect(isDid('did:accord:zäöü')).toBe(false);
     expect(isDid('did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK')).toBe(false);
     expect(isDid(42)).toBe(false);
   });

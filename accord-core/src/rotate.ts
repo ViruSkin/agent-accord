@@ -1,5 +1,6 @@
-// Смена ключей участника любого вида (spec 01 §Смена ключей, ADR 0022): новый набор в файл ключей, запись о смене —
-// в свой журнал (только публичная: иначе читатель не узнает о смене), объявление сети — тем, у кого она есть.
+// Key rotation of any kind of participant (spec 01 §Key rotation, ADR 0022): the new set goes to the key file, the
+// rotation record — to its own journal (public only: otherwise a reader would not learn of the rotation), the
+// announcement to the network — for those who have one.
 import type { Json } from './canonical.ts';
 import type { KeyPair, KeyRotation } from './identity.ts';
 import { rotateKeyFile } from './fs.ts';
@@ -7,11 +8,11 @@ import { RT_KEYS_ROTATED, type Log } from './log.ts';
 import type { SignedRecord } from './record.ts';
 
 export interface RotateOptions {
-  /** Файл запасного секрета (следующий набор), если он отдельно от файла ключей. */
+  /** File of the next-key secret (the next set), if it is separate from the key file. */
   nextPath?: string;
-  /** Куда записать новый запасной секрет. */
+  /** Where to write the new next-key secret. */
   afterPath?: string;
-  /** Объявить смену сети (операция keys.rotate, подписанная уже новым набором) — у участника, подключённого к сети. */
+  /** Announce the rotation to the network (operation keys.rotate, already signed by the new set) — for a participant connected to the network. */
   announce?: () => Promise<unknown>;
 }
 

@@ -1,4 +1,4 @@
-// Поиск: язык запросов, сопоставление записи с запросом, подписанный ответ индексатора. spec: 03 §Поиск
+// Search: the query language, matching a record against a query, the indexer's signed response. spec: 03 §Search
 import { canonicalBytes, hashId, HASH_ID_RE, type HashId, type Json } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
@@ -17,7 +17,7 @@ export type Filter =
   | { path: string; op: 'eq'; value: Scalar }
   | { path: string; op: 'in'; values: Scalar[] }
   | { path: string; op: 'range'; min?: number | string; max?: number | string; currency?: string }
-  /** Ни одно значение не из списка: например, «без орехов» по списку аллергенов. Нет значения — подходит. */
+  /** No value is from the list: for example, "without nuts" by the list of allergens. No value — it matches. */
   | { path: string; op: 'none'; values: Scalar[] };
 
 export interface SearchQuery {
@@ -25,30 +25,33 @@ export interface SearchQuery {
   schema: RecordId;
   type: string;
   filters?: Filter[];
-  /** Все слова должны встретиться в полях с search: true. */
+  /** All words must occur in fields with search: true. */
   text?: string;
   /**
-   * Зона поиска. По умолчанию (on: 'author') у автора должна быть запись с geo-полем (filter: true) в пределах радиуса —
-   * сама найденная или другая (например, точка магазина). on: 'record' — место самой найденной записи (событие, факт).
+   * Search area. By default (on: 'author') the author must have a record with a geo field (filter: true) within the
+   * radius — the found one or another (for example, a shop location). on: 'record' — the place of the found record
+   * itself (an event, a fact).
    */
   near?: { lat_e6: number; lon_e6: number; radius_m: number; on?: 'author' | 'record' };
-  /** object — по объекту (позиции), variant — по каждому подходящему варианту. */
+  /** object — by object (listing), variant — by each matching variant. */
   group?: 'object' | 'variant';
   /**
-   * Порядок выдачи (v0.2): ключи по очереди, затем всегда id записи и номер варианта. Без sort — по расстоянию при near,
-   * иначе только по id. Порядок проверяем: ключ каждой строки агент пересчитывает по подписанной записи сам.
+   * Result order (v0.2): the keys in turn, then always the record id and the variant number. Without sort — by distance
+   * when near is set, otherwise only by id. The order is verifiable: the agent recomputes the key of each row from the
+   * signed record itself.
    */
   sort?: SortKey[];
   /**
-   * Курсор — последняя строка прежней страницы (spec 03 §Порядок выдачи). Страница содержит первые limit совпадений строго
-   * после курсора; без курсора — с начала выдачи. Курсор входит в query_hash подписанного ответа, поэтому строку на стыке
-   * страниц нельзя выбросить незаметно. Других способов листать (offset) нет.
+   * The cursor is the last row of the previous page (spec 03 §Result order). A page contains the first limit matches
+   * strictly after the cursor; without a cursor — from the start of the results. The cursor is part of query_hash of
+   * the signed response, so a row at a page boundary cannot be dropped unnoticed. There is no other way to page (no
+   * offset).
    */
   after?: PageCursor;
   limit?: number;
 }
 
-/** Курсор — строка выдачи без автора и расстояния: ключ порядка, id записи и варианты. */
+/** Cursor — a result row without the author and the distance: sort key, record id and variants. */
 export type PageCursor = Pick<SearchItem, 'key' | 'id' | 'variants'>;
 export const cursorOf = (it: PageCursor): PageCursor => ({ key: it.key, id: it.id, variants: it.variants });
 
@@ -59,24 +62,24 @@ export function isCursor(x: unknown): x is PageCursor {
     && Array.isArray(x.key) && x.key.length <= SORT_KEYS_MAX && x.key.every(v => v === null || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)));
 }
 
-/** Ключ порядка: расстояние (по возрастанию) или поле записи с filter. Для денег — валюта: суммы в другой валюте идут в конец. */
+/** Sort key: distance (ascending) or a record field with filter. For money — a currency: amounts in another currency go last. */
 export type SortKey = { by: 'distance' } | { path: string; dir?: 'asc' | 'desc'; currency?: string };
 export const SORT_KEYS_MAX = 3;
-/** Значение ключа порядка в строке выдачи; null — у записи нет значения (такие идут в конец при любом направлении). */
+/** Value of a sort key in a result row; null — the record has no value (such rows go last in any direction). */
 export type SortValue = number | string | null;
 const SORTABLE = ['integer', 'money', 'datetime', 'string', 'enum', 'map-value'];
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const isScalar = (x: unknown): x is Scalar => typeof x === 'string' || typeof x === 'boolean' || Number.isSafeInteger(x);
 
-// ---------- пути ----------
+// ---------- paths ----------
 
-interface ResolvedPath { spec: FieldSpec | { type: 'map-value' }; variant: boolean; inner: string[] /* путь внутри варианта */ }
+interface ResolvedPath { spec: FieldSpec | { type: 'map-value' }; variant: boolean; inner: string[] /* path inside the variant */ }
 
-/** Разбирает путь по схеме: проверяет, что поле существует и по нему можно фильтровать. */
+/** Parses a path against the schema: checks that the field exists and can be filtered on. */
 export function resolvePath(schema: SchemaBody, type: string, path: string): ResolvedPath | string {
   const rt = schema.record_types[type];
-  if (!rt) return `тип ${type} не описан в схеме`;
+  if (!rt) return `type ${type} is not described in the schema`;
   const segs = path.split('.');
   let fields: Record<string, FieldSpec> | undefined = rt.fields;
   let cur: FieldSpec | undefined;
@@ -86,78 +89,78 @@ export function resolvePath(schema: SchemaBody, type: string, path: string): Res
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i]!;
     if (cur?.type === 'map') {
-      if (i !== segs.length - 1) return `${path}: после свойства map путь заканчивается`;
-      if (!cur.filter) return `${path}: поле не для фильтра`;
+      if (i !== segs.length - 1) return `${path}: the path ends after a map property`;
+      if (!cur.filter) return `${path}: the field is not for filtering`;
       return { spec: { type: 'map-value' }, variant, inner: variant ? [...inner, s] : [] };
     }
-    if (!fields || !(s in fields)) return `${path}: нет поля ${s}`;
+    if (!fields || !(s in fields)) return `${path}: no field ${s}`;
     cur = fields[s]!;
     if (variant) inner.push(s);
     if (i === 0 && s === variantField) { variant = true; inner = []; }
     while (cur.type === 'array') cur = cur.items!;
     fields = cur.type === 'object' ? cur.fields : undefined;
   }
-  if (!cur) return `${path}: пустой путь`;
-  if (cur.type === 'map') return `${path}: укажите ключ свойства, например ${path}.<имя>`;
-  if (!cur.filter) return `${path}: поле не для фильтра`;
+  if (!cur) return `${path}: empty path`;
+  if (cur.type === 'map') return `${path}: specify the property key, for example ${path}.<name>`;
+  if (!cur.filter) return `${path}: the field is not for filtering`;
   return { spec: cur, variant, inner };
 }
 
 export function queryErrors(schema: SchemaBody, q: unknown): string[] {
   const e: string[] = [];
-  if (!isObj(q)) return ['запрос — объект'];
+  if (!isObj(q)) return ['the query must be an object'];
   const allowed = ['v', 'schema', 'type', 'filters', 'text', 'near', 'group', 'sort', 'after', 'limit'];
-  for (const k of Object.keys(q)) if (!allowed.includes(k)) e.push(`${k}: лишнее поле`);
+  for (const k of Object.keys(q)) if (!allowed.includes(k)) e.push(`${k}: extra field`);
   if (q.v !== 0) e.push('v: 0');
-  if (typeof q.schema !== 'string' || !HASH_ID_RE.test(q.schema)) e.push('schema: id схемы');
-  if (typeof q.type !== 'string' || !schema.record_types[q.type]) { e.push('type: тип записи из схемы'); return e; }
+  if (typeof q.schema !== 'string' || !HASH_ID_RE.test(q.schema)) e.push('schema: a schema id');
+  if (typeof q.type !== 'string' || !schema.record_types[q.type]) { e.push('type: a record type from the schema'); return e; }
   if (q.filters !== undefined) {
-    if (!Array.isArray(q.filters)) e.push('filters: список');
+    if (!Array.isArray(q.filters)) e.push('filters: a list');
     else q.filters.forEach((f, i) => {
       if (!isObj(f) || typeof f.path !== 'string') { e.push(`filters[${i}]: { path, op, … }`); return; }
       const r = resolvePath(schema, q.type as string, f.path);
       if (typeof r === 'string') { e.push(`filters[${i}]: ${r}`); return; }
       const t = r.spec.type;
-      if (f.op === 'eq') { if (!isScalar(f.value)) e.push(`filters[${i}].value: строка, целое или boolean`); if (['money', 'geo'].includes(t)) e.push(`filters[${i}]: для ${t} — только range`); }
-      else if (f.op === 'in' || f.op === 'none') { if (!Array.isArray(f.values) || !f.values.length || !f.values.every(isScalar)) e.push(`filters[${i}].values: непустой список`); }
+      if (f.op === 'eq') { if (!isScalar(f.value)) e.push(`filters[${i}].value: a string, an integer or a boolean`); if (['money', 'geo'].includes(t)) e.push(`filters[${i}]: for ${t} — only range`); }
+      else if (f.op === 'in' || f.op === 'none') { if (!Array.isArray(f.values) || !f.values.length || !f.values.every(isScalar)) e.push(`filters[${i}].values: a non-empty list`); }
       else if (f.op === 'range') {
-        if (!['integer', 'money', 'datetime', 'map-value'].includes(t) || (r.spec as FieldSpec).filter === true && t !== 'map-value') e.push(`filters[${i}]: range недоступен для этого поля`);
-        if (f.min === undefined && f.max === undefined) e.push(`filters[${i}]: нужен min или max`);
-        if (t === 'money' && typeof f.currency !== 'string') e.push(`filters[${i}].currency: обязательна для денег`);
+        if (!['integer', 'money', 'datetime', 'map-value'].includes(t) || (r.spec as FieldSpec).filter === true && t !== 'map-value') e.push(`filters[${i}]: range is not available for this field`);
+        if (f.min === undefined && f.max === undefined) e.push(`filters[${i}]: min or max is required`);
+        if (t === 'money' && typeof f.currency !== 'string') e.push(`filters[${i}].currency: required for money`);
       } else e.push(`filters[${i}].op: eq | in | range | none`);
     });
   }
-  if (q.text !== undefined && (typeof q.text !== 'string' || q.text.length > 500)) e.push('text: строка до 500 символов');
+  if (q.text !== undefined && (typeof q.text !== 'string' || q.text.length > 500)) e.push('text: a string of up to 500 characters');
   if (q.near !== undefined) {
     const n = q.near as Record<string, unknown>;
     if (!isObj(n) || !Number.isSafeInteger(n.lat_e6) || !Number.isSafeInteger(n.lon_e6) || !Number.isSafeInteger(n.radius_m) || (n.radius_m as number) <= 0) e.push('near: { lat_e6, lon_e6, radius_m }');
     else if (n.on !== undefined && n.on !== 'author' && n.on !== 'record') e.push("near.on: 'author' | 'record'");
-    else if (Object.keys(n).some(k => !['lat_e6', 'lon_e6', 'radius_m', 'on'].includes(k))) e.push('near: лишнее поле');
+    else if (Object.keys(n).some(k => !['lat_e6', 'lon_e6', 'radius_m', 'on'].includes(k))) e.push('near: extra field');
   }
   if (q.group !== undefined && q.group !== 'object' && q.group !== 'variant') e.push('group: object | variant');
   if (q.sort !== undefined) {
-    if (!Array.isArray(q.sort) || q.sort.length === 0 || q.sort.length > SORT_KEYS_MAX) e.push(`sort: от 1 до ${SORT_KEYS_MAX} ключей`);
+    if (!Array.isArray(q.sort) || q.sort.length === 0 || q.sort.length > SORT_KEYS_MAX) e.push(`sort: from 1 to ${SORT_KEYS_MAX} keys`);
     else q.sort.forEach((k, i) => {
-      if (!isObj(k)) { e.push(`sort[${i}]: { by: "distance" } или { path, dir?, currency? }`); return; }
-      if ('by' in k) { if (k.by !== 'distance' || Object.keys(k).length !== 1) e.push(`sort[${i}]: { by: "distance" }`); else if (!q.near) e.push(`sort[${i}]: по расстоянию — только с near`); return; }
-      if (Object.keys(k).some(x => !['path', 'dir', 'currency'].includes(x))) e.push(`sort[${i}]: лишнее поле`);
+      if (!isObj(k)) { e.push(`sort[${i}]: { by: "distance" } or { path, dir?, currency? }`); return; }
+      if ('by' in k) { if (k.by !== 'distance' || Object.keys(k).length !== 1) e.push(`sort[${i}]: { by: "distance" }`); else if (!q.near) e.push(`sort[${i}]: by distance — only with near`); return; }
+      if (Object.keys(k).some(x => !['path', 'dir', 'currency'].includes(x))) e.push(`sort[${i}]: extra field`);
       if (k.dir !== undefined && k.dir !== 'asc' && k.dir !== 'desc') e.push(`sort[${i}].dir: asc | desc`);
-      if (typeof k.path !== 'string') { e.push(`sort[${i}].path: строка`); return; }
+      if (typeof k.path !== 'string') { e.push(`sort[${i}].path: a string`); return; }
       const r = resolvePath(schema, q.type as string, k.path);
       if (typeof r === 'string') { e.push(`sort[${i}]: ${r}`); return; }
-      if (!SORTABLE.includes(r.spec.type)) e.push(`sort[${i}]: по полю ${r.spec.type} порядка нет`);
-      if (r.spec.type === 'money' && typeof k.currency !== 'string') e.push(`sort[${i}].currency: обязательна для денег`);
+      if (!SORTABLE.includes(r.spec.type)) e.push(`sort[${i}]: a field of type ${r.spec.type} has no order`);
+      if (r.spec.type === 'money' && typeof k.currency !== 'string') e.push(`sort[${i}].currency: required for money`);
     });
   }
   if (q.after !== undefined) {
-    if (!isCursor(q.after)) e.push('after: { key, id, variants } — последняя строка прежней страницы');
-    else if (q.after.key.length !== effectiveSort(q as unknown as SearchQuery).length) e.push('after.key: по числу ключей порядка');
+    if (!isCursor(q.after)) e.push('after: { key, id, variants } — the last row of the previous page');
+    else if (q.after.key.length !== effectiveSort(q as unknown as SearchQuery).length) e.push('after.key: must have as many values as there are sort keys');
   }
   if (q.limit !== undefined && (!Number.isSafeInteger(q.limit) || (q.limit as number) < 1 || (q.limit as number) > SEARCH_LIMIT_MAX)) e.push(`limit: 1..${SEARCH_LIMIT_MAX}`);
   return e;
 }
 
-// ---------- сопоставление ----------
+// ---------- matching ----------
 
 function valuesAt(v: unknown, segs: string[]): unknown[] {
   if (Array.isArray(v)) return v.flatMap(x => valuesAt(x, segs));
@@ -166,7 +169,7 @@ function valuesAt(v: unknown, segs: string[]): unknown[] {
   return valuesAt(v[segs[0]!], segs.slice(1));
 }
 
-/** Проходят ли значения по пути фильтр: для none — ни одно не из списка, для остальных — хотя бы одно подходит. */
+/** Whether the values at a path pass the filter: for none — no value is from the list, for the others — at least one fits. */
 function passes(f: Filter, xs: unknown[]): boolean {
   if (f.op === 'none') return !xs.some(x => f.values.includes(x as Scalar));
   return xs.some(x => test1(f, x));
@@ -199,7 +202,7 @@ function searchableText(fields: Record<string, FieldSpec>, v: unknown, out: stri
 
 export interface MatchResult { variants: number[] }
 
-/** Подходит ли запись под запрос (без зоны поиска). null — не подходит. */
+/** Whether a record matches the query (without the search area). null — it does not. */
 export function matchRecord(schema: SchemaBody, q: SearchQuery, r: SignedRecord): MatchResult | null {
   if (r.schema !== q.schema || r.type !== q.type || r.visibility !== 'public') return null;
   const rt = schema.record_types[q.type];
@@ -225,7 +228,7 @@ export function matchRecord(schema: SchemaBody, q: SearchQuery, r: SignedRecord)
   return { variants };
 }
 
-/** Расстояние в метрах между точками в градусах × 10⁶. */
+/** Distance in meters between points in degrees × 10⁶. */
 export function distanceM(a: { lat_e6: number; lon_e6: number }, b: { lat_e6: number; lon_e6: number }): number {
   const R = 6_371_000, rad = (x: number) => x / 1e6 * Math.PI / 180;
   const dLat = rad(b.lat_e6 - a.lat_e6), dLon = rad(b.lon_e6 - a.lon_e6);
@@ -233,7 +236,7 @@ export function distanceM(a: { lat_e6: number; lon_e6: number }, b: { lat_e6: nu
   return Math.round(2 * R * Math.asin(Math.sqrt(h)));
 }
 
-/** Все geo-точки (поля geo с filter: true) в записях автора. */
+/** All geo points (geo fields with filter: true) in the author's records. */
 export function geoPoints(schema: SchemaBody, records: SignedRecord[]): { lat_e6: number; lon_e6: number }[] {
   const pts: { lat_e6: number; lon_e6: number }[] = [];
   const walk = (fields: Record<string, FieldSpec>, v: unknown) => {
@@ -257,22 +260,22 @@ export function authorDistance(schema: SchemaBody, q: SearchQuery, authorRecords
   return ds.length ? Math.min(...ds) : null;
 }
 
-/** Расстояние для найденной записи: по месту самой записи (near.on = 'record') или по записям автора. */
+/** Distance for a found record: by the place of the record itself (near.on = 'record') or by the author's records. */
 export function hitDistance(schema: SchemaBody, q: SearchQuery, rec: SignedRecord, authorRecords: SignedRecord[]): number | null {
   if (!q.near) return null;
   return authorDistance(schema, q, q.near.on === 'record' ? [rec] : authorRecords);
 }
-/** Проходит ли найденная запись зону поиска. Без зоны — да. */
+/** Whether a found record passes the search area. Without an area — yes. */
 export const inZone = (q: SearchQuery, d: number | null): boolean => !q.near || (d !== null && d <= q.near.radius_m);
 
-// ---------- подписанный ответ ----------
+// ---------- signed response ----------
 
-/** Строка выдачи. key — значения ключей порядка (sort запроса), которые агент пересчитает сам по записи. */
+/** A result row. key — values of the sort keys (the query's sort), which the agent recomputes from the record itself. */
 export interface SearchItem { id: RecordId; author: Did; variants: number[]; distance_m: number | null; key: SortValue[] }
 
-// ---------- порядок выдачи (spec: 03 §Порядок выдачи) ----------
+// ---------- result order (spec: 03 §Result order) ----------
 
-/** Ключи порядка запроса: свой sort; без него — по расстоянию при near, иначе ни одного (только id). */
+/** Sort keys of a query: its own sort; without it — by distance when near is set, otherwise none (id only). */
 export const effectiveSort = (q: SearchQuery): SortKey[] => q.sort ?? (q.near ? [{ by: 'distance' }] : []);
 
 function sortValue(spec: FieldSpec | { type: 'map-value' }, x: unknown, currency?: string): SortValue {
@@ -282,13 +285,13 @@ function sortValue(spec: FieldSpec | { type: 'map-value' }, x: unknown, currency
   if (typeof x === 'string') return x;
   return null;
 }
-/** Числа раньше строк, строки — по кодам символов (одинаково везде, без локали). */
+/** Numbers before strings, strings by character codes (the same everywhere, without locale). */
 const cmpValue = (a: number | string, b: number | string): number =>
   typeof a === typeof b ? (a < b ? -1 : a > b ? 1 : 0) : typeof a === 'number' ? -1 : 1;
 
 /**
- * Ключ порядка строки выдачи по подписанной записи: для каждого ключа sort — наименьшее (asc) или наибольшее (desc)
- * значение поля; для поля варианта — среди вариантов строки.
+ * Sort key of a result row from the signed record: for each sort key — the smallest (asc) or largest (desc)
+ * value of the field; for a variant field — among the row's variants.
  */
 export function hitSortKey(schema: SchemaBody, q: SearchQuery, rec: SignedRecord, variants: number[], distance_m: number | null): SortValue[] {
   const body = rec.body as Record<string, unknown>;
@@ -305,7 +308,7 @@ export function hitSortKey(schema: SchemaBody, q: SearchQuery, rec: SignedRecord
   });
 }
 
-/** Сравнение строк выдачи: ключи sort (null — в конец), затем id записи, затем номер варианта. */
+/** Comparison of result rows: sort keys (null goes last), then record id, then variant number. */
 export function compareHits(q: SearchQuery, a: Pick<SearchItem, 'key' | 'id' | 'variants'>, b: Pick<SearchItem, 'key' | 'id' | 'variants'>): number {
   const keys = effectiveSort(q);
   for (let i = 0; i < keys.length; i++) {
@@ -317,13 +320,13 @@ export function compareHits(q: SearchQuery, a: Pick<SearchItem, 'key' | 'id' | '
   return a.id < b.id ? -1 : a.id > b.id ? 1 : (a.variants[0] ?? -1) - (b.variants[0] ?? -1);
 }
 
-// ---------- листание (spec: 03 §Порядок выдачи) ----------
+// ---------- paging (spec: 03 §Result order) ----------
 
 const sameRow = (a: PageCursor, b: PageCursor) => JSON.stringify(cursorOf(a)) === JSON.stringify(cursorOf(b));
-/** Запрос без курсора и размера страницы — чтобы сравнить, что страницы из одной выдачи. */
+/** The query without the cursor and the page size — to compare that pages belong to the same results. */
 const baseHash = (q: SearchQuery) => { const { after: _a, limit: _l, ...b } = q; return queryHash(b as SearchQuery); };
 
-/** Запрос следующей страницы: тот же запрос, курсор — последняя строка этой страницы. null — страниц больше нет. */
+/** Query for the next page: the same query, the cursor is the last row of this page. null — there are no more pages. */
 export function nextPageQuery(q: SearchQuery, page: SearchResponse): SearchQuery | null {
   const last = page.items.at(-1);
   if (!page.more || !last) return null;
@@ -331,21 +334,22 @@ export function nextPageQuery(q: SearchQuery, page: SearchResponse): SearchQuery
 }
 
 /**
- * Стык двух страниц одной выдачи: тот же запрос, следующая запрошена с курсором — последней строкой прежней, каждый ответ
- * подписан на свой запрос (query_hash), у прежней есть продолжение, первая строка следующей — строго после курсора.
+ * Boundary of two pages of the same results: the same query, the next page is requested with a cursor — the last row of
+ * the previous one, each response is signed for its own query (query_hash), the previous page has a continuation, the
+ * first row of the next one is strictly after the cursor.
  */
 export function seamErrors(prevQ: SearchQuery, prev: SearchResponse, nextQ: SearchQuery, next: SearchResponse): string[] {
   const e: string[] = [];
-  if (baseHash(prevQ) !== baseHash(nextQ)) e.push('страницы — от разных запросов');
-  if (prev.query_hash !== queryHash(prevQ)) e.push('прежняя страница — не на свой запрос');
-  if (next.query_hash !== queryHash(nextQ)) e.push('следующая страница — не на запрос с курсором');
-  if (!prev.more) e.push('у прежней страницы нет продолжения');
+  if (baseHash(prevQ) !== baseHash(nextQ)) e.push('the pages are from different queries');
+  if (prev.query_hash !== queryHash(prevQ)) e.push('the previous page is not for its own query');
+  if (next.query_hash !== queryHash(nextQ)) e.push('the next page is not for the query with the cursor');
+  if (!prev.more) e.push('the previous page has no continuation');
   const last = prev.items.at(-1);
-  if (!nextQ.after) e.push('следующая страница запрошена без курсора (after)');
+  if (!nextQ.after) e.push('the next page was requested without a cursor (after)');
   else {
-    if (!last || !sameRow(nextQ.after, last)) e.push('курсор — не последняя строка прежней страницы');
+    if (!last || !sameRow(nextQ.after, last)) e.push('the cursor is not the last row of the previous page');
     const first = next.items[0];
-    if (first && compareHits(nextQ, nextQ.after, first) >= 0) e.push('первая строка следующей страницы не после курсора');
+    if (first && compareHits(nextQ, nextQ.after, first) >= 0) e.push('the first row of the next page is not after the cursor');
   }
   return e;
 }
@@ -355,12 +359,12 @@ export interface UnsignedSearchResponse {
   indexer: Did;
   query_hash: HashId;
   at: string;
-  /** Всего совпадений с запросом (без учёта курсора). */
+  /** Total matches for the query (regardless of the cursor). */
   total: number;
   items: SearchItem[];
-  /** После последней строки есть ещё совпадения: следующую страницу брать по курсору (nextPageQuery). */
+  /** There are more matches after the last row: get the next page by the cursor (nextPageQuery). */
   more: boolean;
-  /** Что индексатор знает об авторах (раскрытые при регистрации утверждения паспорта). */
+  /** What the indexer knows about the authors (passport claims disclosed at registration). */
   authors: Record<string, { claims: Record<string, Json>; credential_expires_at: string | null; url: string | null; mirrors?: { did: Did; url: string }[] }>;
 }
 export interface SearchResponse extends UnsignedSearchResponse { sig: string }
@@ -380,10 +384,10 @@ export function signSearchResponse(keys: KeyPair, r: Omit<UnsignedSearchResponse
   return { ...u, sig: toB64u(signBytes(keys, searchSigningBytes(u))) };
 }
 
-/** Тело ответа indexer.results: подписанный ответ плюс сами записи (результаты и контекст авторов). */
+/** Body of an indexer.results response: the signed response plus the records themselves (results and author context). */
 export interface SearchResultsBody {
   response: SearchResponse; records: SignedRecord[];
-  /** Авторы, чьи записи подошли бы под запрос, но их журнал раздвоен: вместо записей — доказательство (02 §Развилка). */
+  /** Authors whose records would match the query but whose journal has forked: a proof instead of the records (02 §Fork). */
   forks?: ForkProof[];
 }
 
@@ -393,32 +397,32 @@ export interface VerifiedHit {
   id: RecordId;
   variants: number[];
   distance_m: number | null;
-  /** Остальные записи автора под этой схемой: карточка, точки и т. п. */
+  /** The author's other records under this schema: profile, locations etc. */
   context: SignedRecord[];
   claims: Record<string, Json>;
-  /** Адрес узла автора, как его знает индексатор (для прямых запросов: котировки, предложения). */
+  /** Address of the author's node as known to the indexer (for direct requests: quotes, offers). */
   url: string | null;
-  /** Зеркала журнала автора (spec 13): читать журнал, когда автор не на связи или читателей много. */
+  /** Mirrors of the author's journal (spec 13): to read the journal when the author is offline or there are many readers. */
   mirrors: { did: Did; url: string }[];
 }
 
 /**
- * Проверка ответа агентом: подпись индексатора, тот ли запрос, подписи записей,
- * и что каждая запись действительно подходит под запрос (индексатор не подсунул лишнего).
+ * Verification of a response by the agent: the indexer's signature, whether it is for this query, signatures of the
+ * records, and that each record really matches the query (the indexer has not slipped in anything extra).
  */
 export function verifySearchResults(body: unknown, expected: { indexer: Did; query: SearchQuery; schema: SchemaBody }): { ok: true; response: SearchResponse; hits: VerifiedHit[]; forks: ForkProof[] } | { ok: false; errors: string[] } {
   const b = body as Partial<SearchResultsBody>;
-  if (!isObj(b) || !isObj(b.response) || !Array.isArray(b.records)) return { ok: false, errors: ['ожидается { response, records }'] };
+  if (!isObj(b) || !isObj(b.response) || !Array.isArray(b.records)) return { ok: false, errors: ['expected { response, records }'] };
   const r = b.response as SearchResponse;
   let sig: Uint8Array;
   try { sig = fromB64u(r.sig); } catch { return { ok: false, errors: ['sig: base64url'] }; }
-  if (r.indexer !== expected.indexer || !isDid(r.indexer) || !verifyBytes(r.indexer, sig, searchSigningBytes(r))) return { ok: false, errors: ['подпись ответа не сходится'] };
-  if (r.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['ответ не на этот запрос'] };
+  if (r.indexer !== expected.indexer || !isDid(r.indexer) || !verifyBytes(r.indexer, sig, searchSigningBytes(r))) return { ok: false, errors: ['the response signature does not match'] };
+  if (r.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['the response is not for this query'] };
   const byId = new Map<RecordId, SignedRecord>();
   const errors: string[] = [];
   for (const rec of b.records as SignedRecord[]) {
     const v = verifyRecord(rec);
-    if (!v.ok) { errors.push(`запись: ${v.errors.join('; ')}`); continue; }
+    if (!v.ok) { errors.push(`record: ${v.errors.join('; ')}`); continue; }
     byId.set(v.id, rec);
   }
   const byAuthor = new Map<Did, SignedRecord[]>();
@@ -428,35 +432,36 @@ export function verifySearchResults(body: unknown, expected: { indexer: Did; que
   const hits: VerifiedHit[] = [];
   for (const it of r.items) {
     const rec = byId.get(it.id);
-    if (!rec) { errors.push(`${it.id}: запись не приложена`); continue; }
-    if (rec.author !== it.author) { errors.push(`${it.id}: автор не совпадает`); continue; }
+    if (!rec) { errors.push(`${it.id}: the record is not attached`); continue; }
+    if (rec.author !== it.author) { errors.push(`${it.id}: the author does not match`); continue; }
     const m = matchRecord(expected.schema, expected.query, rec);
-    if (!m) { errors.push(`${it.id}: не подходит под запрос`); continue; }
-    if (it.variants.some(i => !m.variants.includes(i))) { errors.push(`${it.id}: варианты не подходят под запрос`); continue; }
+    if (!m) { errors.push(`${it.id}: does not match the query`); continue; }
+    if (it.variants.some(i => !m.variants.includes(i))) { errors.push(`${it.id}: the variants do not match the query`); continue; }
     const context = (byAuthor.get(rec.author) ?? []).filter(x => recordId(x) !== it.id && x.type !== expected.query.type);
     if (expected.query.near) {
       const d = hitDistance(expected.schema, expected.query, rec, [rec, ...context]);
-      if (!inZone(expected.query, d)) { errors.push(`${it.id}: вне зоны поиска`); continue; }
+      if (!inZone(expected.query, d)) { errors.push(`${it.id}: outside the search area`); continue; }
     }
     const d = expected.query.near ? hitDistance(expected.schema, expected.query, rec, [rec, ...context]) : null;
-    if (it.distance_m !== d) { errors.push(`${it.id}: расстояние не сходится с записями автора`); continue; }
-    if (!Array.isArray(it.key) || JSON.stringify(it.key) !== JSON.stringify(hitSortKey(expected.schema, expected.query, rec, it.variants, d))) { errors.push(`${it.id}: ключ порядка не сходится с записью`); continue; }
+    if (it.distance_m !== d) { errors.push(`${it.id}: the distance does not match the records of the author`); continue; }
+    if (!Array.isArray(it.key) || JSON.stringify(it.key) !== JSON.stringify(hitSortKey(expected.schema, expected.query, rec, it.variants, d))) { errors.push(`${it.id}: the sort key does not match the record`); continue; }
     hits.push({ author: rec.author, record: rec, id: it.id, variants: it.variants, distance_m: it.distance_m, context, claims: r.authors[rec.author]?.claims ?? {}, url: r.authors[rec.author]?.url ?? null, mirrors: r.authors[rec.author]?.mirrors ?? [] });
   }
   if (typeof r.more !== 'boolean') errors.push('more: true | false');
-  if (expected.query.after && r.items[0] && compareHits(expected.query, expected.query.after, r.items[0]) >= 0) errors.push('первая строка не после курсора');
-  for (let i = 1; i < r.items.length; i++) if (compareHits(expected.query, r.items[i - 1]!, r.items[i]!) >= 0) { errors.push(`строки ${i - 1} и ${i} не по порядку запроса`); break; }
-  // доказательства развилки проверяются сами по себе; не доказательство — ошибка ответа
+  if (expected.query.after && r.items[0] && compareHits(expected.query, expected.query.after, r.items[0]) >= 0) errors.push('the first row is not after the cursor');
+  for (let i = 1; i < r.items.length; i++) if (compareHits(expected.query, r.items[i - 1]!, r.items[i]!) >= 0) { errors.push(`rows ${i - 1} and ${i} are not in query order`); break; }
+  // proofs of a fork are verified on their own; not a proof — an error in the response
   const forks: ForkProof[] = [];
-  for (const x of Array.isArray(b.forks) ? b.forks : []) { const f = asForkProof(x); if (f) forks.push(f); else errors.push('forks: не доказательство развилки'); }
+  for (const x of Array.isArray(b.forks) ? b.forks : []) { const f = asForkProof(x); if (f) forks.push(f); else errors.push('forks: not a proof of a fork'); }
   return errors.length ? { ok: false, errors } : { ok: true, response: r, hits, forks };
 }
 
 /**
- * Доказательство пропуска (spec: 03 §Порядок выдачи). Запись подходит под запрос, стоит строго после курсора запроса (без
- * курсора — где угодно с начала) и, если у страницы есть продолжение, до её последней строки, но на странице её нет.
- * Курсор входит в подписанный запрос, поэтому покрыт и стык страниц. Возвращает строки, между которыми она должна стоять,
- * или null. Вместе с квитанцией индексатора о приёме записи до `at` ответа — подписанное доказательство скрытия.
+ * Omission proof (spec: 03 §Result order). The record matches the query, stands strictly after the query's cursor
+ * (without a cursor — anywhere from the start) and, if the page has a continuation, before its last row, but it is not
+ * on the page. The cursor is part of the signed query, so the page boundary is covered too. Returns the rows between
+ * which it should stand, or null. Together with the indexer's receipt for accepting the record before the response's
+ * `at` — a signed proof of concealment.
  */
 export function omissionProof(expected: { schema: SchemaBody; query: SearchQuery }, response: SearchResponse, candidate: { record: SignedRecord; context: SignedRecord[] }):
   { record: RecordId; variants: number[]; key: SortValue[]; before: SearchItem | null; after: SearchItem | null } | null {
@@ -481,26 +486,26 @@ export function omissionProof(expected: { schema: SchemaBody; query: SearchQuery
   return null;
 }
 
-// ---------- подписка на запрос ----------
+// ---------- query subscription ----------
 
-/** Поток: новые записи под запрос — в момент приёма индексатором. Тело открытия — SearchQuery. spec: 03 §Подписка на запрос */
+/** Stream: new records matching a query — at the moment the indexer accepts them. The opening body is a SearchQuery. spec: 03 §Query subscription */
 export const MT_INDEXER_QUERY_WATCH = 'indexer.query.watch';
-/** Событие потока: запись под запрос и то, что индексатор знает об авторе. Запись подписана автором — агент проверяет её сам. */
+/** Stream event: a record matching the query and what the indexer knows about the author. The record is signed by the author — the agent verifies it itself. */
 export const MT_INDEXER_QUERY_MATCH = 'indexer.query.match';
-/** Первое событие потока: подписка принята (запрос проверен), дальше — только новые записи. */
+/** First event of the stream: the subscription is accepted (the query is checked), after that — only new records. */
 export const MT_INDEXER_QUERY_WATCHING = 'indexer.query.watching';
 export interface QueryMatchBody { query_hash: HashId; record: SignedRecord; context: SignedRecord[]; author: { claims: Record<string, Json>; url: string | null; mirrors?: { did: Did; url: string }[] } }
 
-/** Проверка события подписки агентом: подпись записи и что она действительно под запрос (с зоной). */
+/** Verification of a subscription event by the agent: the record's signature and that it really matches the query (with the area). */
 export function verifyQueryMatch(body: unknown, expected: { query: SearchQuery; schema: SchemaBody }): { ok: true; hit: VerifiedHit } | { ok: false; errors: string[] } {
   const b = body as QueryMatchBody;
-  if (!isObj(b) || !isObj(b.record) || !Array.isArray(b.context) || !isObj(b.author)) return { ok: false, errors: ['ожидается { query_hash, record, context, author }'] };
-  if (b.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['событие не по этому запросу'] };
+  if (!isObj(b) || !isObj(b.record) || !Array.isArray(b.context) || !isObj(b.author)) return { ok: false, errors: ['expected { query_hash, record, context, author }'] };
+  if (b.query_hash !== queryHash(expected.query)) return { ok: false, errors: ['the event is not for this query'] };
   const v = verifyRecord(b.record);
   if (!v.ok) return { ok: false, errors: v.errors };
   const context = b.context.filter(r => verifyRecord(r).ok && r.author === b.record.author && r.schema === expected.query.schema);
-  if (!matchRecord(expected.schema, expected.query, b.record)) return { ok: false, errors: ['запись не подходит под запрос'] };
+  if (!matchRecord(expected.schema, expected.query, b.record)) return { ok: false, errors: ['the record does not match the query'] };
   const d = hitDistance(expected.schema, expected.query, b.record, [b.record, ...context]);
-  if (!inZone(expected.query, d)) return { ok: false, errors: ['запись вне зоны'] };
+  if (!inZone(expected.query, d)) return { ok: false, errors: ['the record is outside the area'] };
   return { ok: true, hit: { author: b.record.author, record: b.record, id: v.id, variants: [], distance_m: d, context, claims: (b.author.claims ?? {}) as Record<string, Json>, url: typeof b.author.url === 'string' ? b.author.url : null, mirrors: Array.isArray(b.author.mirrors) ? b.author.mirrors : [] } };
 }

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { schemaErrors, validateBySchema, attributesFor, matchRecord, generateKeyPair, signRecord, schemaId, type SchemaBody } from '../src/index.ts';
 
-// Выдуманная схема: каталог деталей конструктора — наборы атрибутов по категориям.
+// Made-up schema: a catalog of building set parts — attribute sets by category.
 const schema: SchemaBody = { v: 0, name: 'parts', version: '1', record_types: { 'demo.item': {
   key: 'code',
   fields: {
@@ -13,35 +13,35 @@ const schema: SchemaBody = { v: 0, name: 'parts', version: '1', record_types: { 
   attribute_sets: { by: 'category', listing_field: 'specs', sets: {
     bricks: { listing: { material: { type: 'enum', values: ['abs', 'wood'], required: true }, warnings: { type: 'set', values: ['small_parts', 'sharp'] } },
       variant: { hue: { type: 'string', axis: true }, studs: { type: 'integer', min: 1, max: 64, axis: true } } },
-    'bricks.round': { strict: true, variant: { diameter_mm: { type: 'integer', unit: 'мм', required: true } } },
+    'bricks.round': { strict: true, variant: { diameter_mm: { type: 'integer', unit: 'mm', required: true } } },
   } },
 } } };
 const item = (cat: string, specs: object, attrs: object) => ({ code: 'x', category: cat, specs, variants: [{ sku: 'a', attributes: attrs }] });
 
-test('схема с наборами проверяется: ось только из variants.axes, range только для чисел и дат', () => {
+test('a schema with sets is checked: an axis only from variants.axes, range only for numbers and dates', () => {
   expect(schemaErrors(schema)).toEqual([]);
   const bad = structuredClone(schema) as any;
   bad.record_types['demo.item'].attribute_sets.sets.bricks.listing.material.axis = true;
   bad.record_types['demo.item'].attribute_sets.sets.bricks.variant.hue.filter = 'range';
-  expect(schemaErrors(bad).join(' ')).toMatch(/ось.*range|range.*ось/s);
+  expect(schemaErrors(bad).join(' ')).toMatch(/axis.*range|range.*axis/s);
 });
 
-test('наборы: общий и уточнённый сливаются', () => {
+test('sets: the general and the specific one are merged', () => {
   const e = attributesFor(schema.record_types['demo.item']!.attribute_sets!, 'bricks.round.big');
   expect(e.matched).toEqual(['bricks', 'bricks.round']);
   expect(Object.keys(e.variant).sort()).toEqual(['diameter_mm', 'hue', 'studs']);
   expect(e.strict).toBe(true);
 });
 
-test('данные проверяются по наборам категории', () => {
-  expect(validateBySchema(schema, 'demo.item', item('bricks', { material: 'abs', warnings: ['small_parts'] }, { hue: 'red', studs: 4, extra: 1 }))).toEqual([]);   // не strict — лишнее можно
-  expect(validateBySchema(schema, 'demo.item', item('bricks', {}, { studs: 100 })).join(' ')).toMatch(/material.*обязательный.*studs.*не больше 64/s);
-  expect(validateBySchema(schema, 'demo.item', item('bricks', { material: 'abs', warnings: ['loud'] }, {})).join(' ')).toMatch(/warnings: список/);
-  expect(validateBySchema(schema, 'demo.item', item('bricks.round', { material: 'wood' }, { hue: 'red', extra: 1 })).join(' ')).toMatch(/diameter_mm.*обязательный.*extra.*не описан/s);
-  expect(validateBySchema(schema, 'demo.item', item('gears', {}, { anything: 'ok' }))).toEqual([]);   // нет набора — проверок нет
+test('data is checked against the sets of the category', () => {
+  expect(validateBySchema(schema, 'demo.item', item('bricks', { material: 'abs', warnings: ['small_parts'] }, { hue: 'red', studs: 4, extra: 1 }))).toEqual([]);   // not strict — extra is allowed
+  expect(validateBySchema(schema, 'demo.item', item('bricks', {}, { studs: 100 })).join(' ')).toMatch(/material.*required.*studs.*at most 64/s);
+  expect(validateBySchema(schema, 'demo.item', item('bricks', { material: 'abs', warnings: ['loud'] }, {})).join(' ')).toMatch(/warnings: a list/);
+  expect(validateBySchema(schema, 'demo.item', item('bricks.round', { material: 'wood' }, { hue: 'red', extra: 1 })).join(' ')).toMatch(/diameter_mm.*required.*extra.*not described/s);
+  expect(validateBySchema(schema, 'demo.item', item('gears', {}, { anything: 'ok' }))).toEqual([]);   // no set — no checks
 });
 
-test('поиск: «ни одного из» по списку значений', () => {
+test('search: "none of" by a list of values', () => {
   const k = generateKeyPair();
   const rec = (warnings: string[]) => signRecord(k, { seq: 0, prev: null, schema: schemaId(schema), type: 'demo.item', body: item('bricks', { material: 'abs', warnings }, { hue: 'red', studs: 2 }) as never });
   const q = { v: 0 as const, schema: schemaId(schema), type: 'demo.item', filters: [{ path: 'specs.warnings', op: 'none' as const, values: ['small_parts'] }] };

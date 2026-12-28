@@ -1,5 +1,6 @@
-// Отзывы и репутация. Отзыв — запись в журнале автора, привязанная к закрытой сделке справкой сети Accord:
-// закрытие подписано больше чем 2/3 валидаторов. Репутацию каждый считает сам. spec: 07
+// Reviews and reputation. A review is a record in the author's journal, tied to a closed deal by an Accord Network
+// certificate: the closing is signed by more than 2/3 of the validators. Everyone calculates reputation on their own.
+// spec: 07
 import { verifyRecord, signRecord, recordId, type SignedRecord } from './record.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { canonicalBytes, type HashId, type Json } from './canonical.ts';
@@ -11,92 +12,92 @@ export const RT_REVIEW = 'accord.review';
 export const MT_INDEXER_REVIEW = 'indexer.review';
 export const MT_INDEXER_REVIEWS = 'indexer.reviews';
 export const MT_INDEXER_REVIEW_LIST = 'indexer.review_list';
-/** Подписка на отзывы об участнике (spec 07): прошлые сразу, новые — в момент, когда индексатор их принял. */
+/** Subscription to reviews about a participant (spec 07): past ones at once, new ones at the moment the indexer accepts them. */
 export const MT_INDEXER_REVIEWS_WATCH = 'indexer.reviews.watch';
 export const MT_INDEXER_REVIEWS_PUSH = 'indexer.reviews.push';
-/** Отметка для круга доверия (spec 07 §Круг доверия): «этот анонимный отзыв — мой»; закрытая запись в журнале автора. */
+/** Trust circle mark (spec 07 §Trust circle): "this anonymous review is mine"; a private record in the author's journal. */
 export const RT_REVIEW_CLAIM = 'accord.review.claim';
 /**
- * Скрытый отзыв (spec 07 §Скрытый отзыв, ADR 0064): автор доказывает билет в дереве того, о ком отзыв, не называя
- * сделку. Подписан одноразовым ключом; проверка доказательства — в accord-chain (verifyHiddenReview).
+ * Hidden review (spec 07 §Hidden review, ADR 0064): the author proves a ticket in the tree of the one being reviewed
+ * without naming the deal. Signed with a one-time key; the proof is verified in accord-chain (verifyHiddenReview).
  */
 export const RT_REVIEW_HIDDEN = 'accord.review.hidden';
 export const REVIEW_CLAIM_DOMAIN = 'accord/review-claim/v1\n';
 
-// ---------- справка о закрытии сделки в сети Accord ----------
+// ---------- certificate of a deal closed in the Accord Network ----------
 
-/** Закрытие закрытого эскроу в сети: роли — одноразовые ключи сделки, сумм нет. */
+/** Closing of a private escrow in the network: roles are one-time deal keys, there are no amounts. */
 export interface ChainClosure {
   v: 1;
-  /** did сети (genesis.ledger). */
+  /** did of the network (genesis.ledger). */
   chain: Did;
   agreement: HashId;
-  /** Одноразовые ключи ролей сделки. */
+  /** One-time keys of the deal's roles. */
   keys: Record<string, Did>;
   refunded: boolean;
   disputed: boolean;
   ruled: boolean;
   settled_by_agreement: boolean;
-  /** Чьи залоги ушли на плату арбитру — проигравшие роли (из решения). */
+  /** Whose deposits went to pay the arbiter — the losing roles (from the ruling). */
   forfeit: string[];
   closed_at: number;
 }
-/** Справка: закрытие и подписи валидаторов сети. */
+/** Certificate: the closing and signatures of the network's validators. */
 export interface ClosureCert { closure: ChainClosure; sigs: { validator: Did; sig: string }[] }
-/** Сеть, которой доверяем, и её валидаторы. */
+/** A network we trust and its validators. */
 export interface TrustedChain { chain: Did; validators: Did[] }
 
 export const CHAIN_CLOSURE_DOMAIN = 'accord/closure/v1\n';
 export const closureCertBytes = (c: ChainClosure) => concat(utf8(CHAIN_CLOSURE_DOMAIN), canonicalBytes(c as unknown as Json));
 export const signChainClosure = (keys: KeyPair, c: ChainClosure) => ({ validator: keys.did, sig: toB64u(signBytes(keys, closureCertBytes(c))) });
 
-/** Проверка справки: больше 2/3 валидаторов доверенной сети подписали это закрытие. */
+/** Verification of a certificate: more than 2/3 of the validators of a trusted network signed this closing. */
 export function verifyClosureCert(raw: unknown, trusted: TrustedChain[]): { ok: true; closure: ChainClosure } | { ok: false; errors: string[] } {
   const x = raw as ClosureCert;
   const c = x?.closure;
-  if (!c || c.v !== 1 || !isDid(c.chain) || typeof c.agreement !== 'string' || !c.keys || typeof c.keys !== 'object' || !Array.isArray(x.sigs)) return { ok: false, errors: ['справка: неверный формат'] };
+  if (!c || c.v !== 1 || !isDid(c.chain) || typeof c.agreement !== 'string' || !c.keys || typeof c.keys !== 'object' || !Array.isArray(x.sigs)) return { ok: false, errors: ['certificate: invalid format'] };
   const t = trusted.find(z => z.chain === c.chain);
-  if (!t) return { ok: false, errors: ['справка: сеть не из доверенных'] };
+  if (!t) return { ok: false, errors: ['certificate: the network is not trusted'] };
   const bytes = closureCertBytes(c);
   const ok = new Set<Did>();
   for (const s of x.sigs) {
     if (!t.validators.includes(s.validator) || ok.has(s.validator)) continue;
     try { if (verifyBytes(s.validator, fromB64u(s.sig), bytes)) ok.add(s.validator); } catch { /* */ }
   }
-  if (ok.size < Math.floor(2 * t.validators.length / 3) + 1) return { ok: false, errors: ['справка: мало подписей валидаторов'] };
+  if (ok.size < Math.floor(2 * t.validators.length / 3) + 1) return { ok: false, errors: ['certificate: too few validator signatures'] };
   return { ok: true, closure: c };
 }
 
-// ---------- отзыв ----------
+// ---------- review ----------
 
 export interface ReviewBody {
   subject: Did;
-  /** Роль, в которой был тот, о ком отзыв (seller, carrier, arbiter…). */
+  /** The role held by the one being reviewed (seller, carrier, arbiter…). */
   role: string;
   agreement: HashId;
-  /** Оценка 1–5. */
+  /** Rating 1–5. */
   rating: number;
   text: string;
   closure: ClosureCert;
   /**
-   * Чем тот, о ком отзыв, сам связал себя с ключом своей роли: его котировка с ключом сделки
-   * (deal_key) или его предложение (payment.keys). Подписано им самим.
+   * How the one being reviewed linked itself to the key of its role: its quote with the deal key
+   * (deal_key) or its offer (payment.keys). Signed by itself.
    */
   link: Quote | Offer | DealKeyBinding;
-  /** Автор был стороной сделки: подпись ключом своей роли в этой сделке. */
+  /** The author was a party to the deal: a signature with the key of its role in this deal. */
   author_proof: { role: string; sig: string };
-  /** Метка человека (spec 07 §Голос человека): один человек — один голос о участнике. Проверяет сеть-ориентированный код (accord-chain). */
+  /** Person tag (spec 07 §Person's vote): one person — one vote about a participant. Verified by network-aware code (accord-chain). */
   person?: Json;
 }
 
 export const REVIEW_AUTHOR_DOMAIN = 'accord/review-author/v1\n';
 const authorBytes = (o: { agreement: string; author: Did; subject: Did; role: string }) => concat(utf8(REVIEW_AUTHOR_DOMAIN), canonicalBytes({ agreement: o.agreement, author: o.author, subject: o.subject, role: o.role }));
 
-/** Ключ роли из связи: котировка (deal_key) или предложение (payment.keys[роль]). null — связь не годится. */
+/** Role key from the link: a quote (deal_key) or an offer (payment.keys[role]). null — the link is not valid. */
 export function linkedRoleKey(link: unknown, subject: Did, role: string, agreement: string): Did | null {
   const l = link as Record<string, unknown> | null;
   if (!l || typeof l !== 'object') return null;
-  // привязка ключа сделки (анонимный отзыв): без адресата котировки
+  // deal key binding (anonymous review): without the quote's addressee
   if ('deal_key' in l) { const b = verifyDealKeyBinding(l); return b && b.issuer === subject ? b.deal_key : null; }
   if ('issuer' in l) {
     const v = verifyQuote(l);
@@ -111,67 +112,67 @@ export function linkedRoleKey(link: unknown, subject: Did, role: string, agreeme
 }
 
 /**
- * Проверка отзыва: подпись автора; справка подписана валидаторами доверенной сети и о той же сделке;
- * тот, о ком отзыв, сам связал себя с ключом этой роли; автор — сторона этой сделки (подпись ключом
- * своей роли) и не сам о себе.
+ * Verification of a review: the author's signature; the certificate is signed by validators of a trusted network and is
+ * about the same deal; the one being reviewed linked itself to the key of this role; the author is a party to this deal
+ * (signature with the key of its role) and not writing about itself.
  */
 export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: true; review: SignedRecord; body: ReviewBody; closure: ChainClosure; anonymous: boolean } | { ok: false; errors: string[] } {
   const v = verifyRecord(r);
   if (!v.ok) return v;
   const rec = r as SignedRecord;
-  if (rec.type !== RT_REVIEW) return { ok: false, errors: ['не отзыв'] };
+  if (rec.type !== RT_REVIEW) return { ok: false, errors: ['not a review'] };
   const b = rec.body as unknown as ReviewBody;
   if (!b || !isDid(b.subject) || typeof b.role !== 'string' || typeof b.agreement !== 'string' || !Number.isSafeInteger(b.rating) || b.rating < 1 || b.rating > 5 || typeof b.text !== 'string' || !b.author_proof)
-    return { ok: false, errors: ['отзыв: { subject, role, agreement, rating 1–5, text, closure, link, author_proof }'] };
+    return { ok: false, errors: ['review: { subject, role, agreement, rating 1–5, text, closure, link, author_proof }'] };
   const c = verifyClosureCert(b.closure, trusted);
   if (!c.ok) return c;
   const cl = c.closure;
-  if (cl.agreement !== b.agreement) return { ok: false, errors: ['справка о другой сделке'] };
+  if (cl.agreement !== b.agreement) return { ok: false, errors: ['the certificate is about another deal'] };
   const key = linkedRoleKey(b.link, b.subject, b.role, b.agreement);
-  if (!key || cl.keys[b.role] !== key) return { ok: false, errors: ['в этой сделке он был не в этой роли'] };
-  if (rec.author === b.subject) return { ok: false, errors: ['отзыв о себе'] };
+  if (!key || cl.keys[b.role] !== key) return { ok: false, errors: ['the subject did not hold this role in this deal'] };
+  if (rec.author === b.subject) return { ok: false, errors: ['a review about oneself'] };
   const ak = cl.keys[b.author_proof.role];
   let sig: Uint8Array;
-  try { sig = fromB64u(b.author_proof.sig); } catch { return { ok: false, errors: ['автор: подпись'] }; }
+  try { sig = fromB64u(b.author_proof.sig); } catch { return { ok: false, errors: ['author: signature'] }; }
   if (!ak || ak === key || !verifyBytes(ak, sig, authorBytes({ agreement: b.agreement, author: rec.author, subject: b.subject, role: b.role })))
-    return { ok: false, errors: ['автор отзыва не был стороной сделки'] };
-  // анонимный отзыв (spec 07 §Анонимный отзыв): автор записи — сам одноразовый ключ его роли в этой сделке
+    return { ok: false, errors: ['the review author was not a party to the deal'] };
+  // anonymous review (spec 07 §Anonymous review): the record's author is the one-time key of its role in this deal
   return { ok: true, review: rec, body: b, closure: cl, anonymous: rec.author === ak };
 }
 
 export interface Reputation {
   subject: Did;
-  /** Разных людей среди авторов (по меткам человека); null — метки не проверялись. */
+  /** Different people among the authors (by person tags); null — the tags were not checked. */
   people: number | null;
-  /** Средняя оценка: один человек — один голос (его последний отзыв о участнике). */
+  /** Average rating: one person — one vote (their latest review about the participant). */
   people_rating: number | null;
-  /** Сделки с отзывами (по одной на сделку и автора — действует последний отзыв). */
+  /** Deals with reviews (one per deal and author — the latest review counts). */
   reviewed_deals: number;
   rating: number | null;
-  /** Доли (0–1) среди сделок, по которым есть отзывы. */
+  /** Shares (0–1) among deals that have reviews. */
   disputed: number;
   refunded: number;
   ruled: number;
-  /** Для арбитра: доля дел с решением, где не проиграл ни один исполнитель (продавец/перевозчик). 1 — всегда за исполнителя, 0 — всегда против. */
+  /** For an arbiter: the share of ruled cases where no provider (seller/carrier) lost. 1 — always for the provider, 0 — always against. */
   arbiter_executor_share: number | null;
   by_role: Record<string, { deals: number; rating: number }>;
-  /** Круг доверия агента (если передан): отзывы его людей и оценка, где их голос весит weight. */
+  /** The agent's trust circle (if passed): reviews by its people and a rating where their vote weighs weight. */
   circle?: { reviews: number; rating: number | null; weighted_rating: number | null; weight: number };
-  /** Скрытые отзывы (если агент передал проверенные): один билет — один голос, действует последний. Сделка не названа. */
+  /** Hidden reviews (if the agent passed verified ones): one ticket — one vote, the latest counts. The deal is not named. */
   hidden?: { reviews: number; rating: number | null };
 }
 
 /**
- * Репутация по отзывам — расчёт по умолчанию. Агент вправе считать по-своему (своя формула,
- * свои веса, свои доверенные сети): протокол задаёт формат отзывов, а не формулу.
+ * Reputation by reviews — the default calculation. An agent may calculate it its own way (its own formula,
+ * weights and trusted networks): the protocol sets the format of reviews, not the formula.
  */
 /**
- * aliases — другие did того же участника, которые агент сам связал с ним по якорю репутации (ADR 0012):
- * их отзывы считаются отзывами о subject.
+ * aliases — other dids of the same participant that the agent itself linked to it by the reputation anchor (ADR 0012):
+ * their reviews count as reviews about subject.
  */
 /**
- * persons — проверенные метки человека: подпись записи отзыва → метка nf (accord-chain verifyReviewPerson). По ним — голос
- * человека: сколько бы сделок ни было между своими, у одного человека о участнике один голос.
+ * persons — verified person tags: signature of the review record → tag nf (accord-chain verifyReviewPerson). They give
+ * one vote per person: however many deals there were among insiders, one person has one vote about a participant.
  */
 export function computeReputation(subject: Did, reviews: unknown[], opts: { trustedChains?: TrustedChain[]; executorRoles?: string[]; aliases?: Did[]; persons?: Record<string, string>; circle?: CircleInput; hidden?: Record<string, string> } = {}): Reputation {
   const subjects = new Set<Did>([subject, ...(opts.aliases ?? [])]);
@@ -180,7 +181,8 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
   for (const r of reviews) {
     const v = verifyReview(r, opts.trustedChains ?? []);
     if (!v.ok || !subjects.has(v.body.subject)) continue;
-    // одна сторона сделки — один голос о данном участнике: именной и анонимный отзыв одной роли — один отзыв, действует последний
+    // one party to the deal — one vote about this participant: a named and an anonymous review from one role are one
+    // review, the latest counts
     const key = `${v.body.agreement} ${v.body.author_proof.role} ${v.body.subject}`;
     const prev = latest.get(key);
     if (!prev || later(v.review, prev.rec)) latest.set(key, { rec: v.review, body: v.body, closure: v.closure });
@@ -223,7 +225,7 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
   };
 }
 
-/** Скрытые отзывы: проверенные (подпись → метка билета nf), о данном участнике; по метке действует последний. */
+/** Hidden reviews: verified ones (signature → ticket tag nf) about this participant; the latest counts per tag. */
 function hiddenOf(reviews: unknown[], subjects: Set<Did>, nfs: Record<string, string>, later: (a: SignedRecord, b: SignedRecord) => boolean): { reviews: number; rating: number | null } {
   const byNf = new Map<string, SignedRecord>();
   for (const r of reviews) {
@@ -238,12 +240,13 @@ function hiddenOf(reviews: unknown[], subjects: Set<Did>, nfs: Record<string, st
   return { reviews: rs.length, rating: rs.length ? Math.round(rs.reduce((s, x) => s + x, 0) / rs.length * 100) / 100 : null };
 }
 
-// ---------- круг доверия (spec 07 §Круг доверия) ----------
+// ---------- trust circle (spec 07 §Trust circle) ----------
 
 /**
- * Круг доверия агента: люди, которых выбрал сам человек (members — их did). claims — отметки «анонимный отзыв мой» из
- * их журналов: подпись отзыва → did. Именной отзыв человека из круга узнаётся по автору записи. weight — во сколько раз
- * его голос весомее голоса незнакомого (по умолчанию 5). Протокол формулу не задаёт — это расчёт по умолчанию.
+ * The agent's trust circle: people chosen by the person (members — their dids). claims — marks "this anonymous review
+ * is mine" from their journals: review signature → did. A named review by someone in the circle is recognized by the
+ * record's author. weight — how many times their vote outweighs a stranger's (5 by default). The protocol does not set
+ * the formula — this is the default calculation.
  */
 export interface CircleInput { members: Did[]; claims?: Record<string, Did>; weight?: number }
 function circleOf(list: { rec: SignedRecord; rating: number }[], c: CircleInput): NonNullable<Reputation['circle']> {
@@ -257,16 +260,16 @@ function circleOf(list: { rec: SignedRecord; rating: number }[], c: CircleInput)
 }
 
 const claimBytes = (review: string, by: Did) => concat(utf8(REVIEW_CLAIM_DOMAIN), canonicalBytes({ review, by }));
-/** Тело отметки: подпись отзыва, о ком он и подпись одноразового ключа роли (автора отзыва), связывающая отзыв с by. */
+/** Body of a mark: the review's signature, whom it is about and a signature with the one-time role key (the review's author) linking the review to by. */
 export interface ReviewClaimBody { review: string; subject: Did; proof: string }
-/** Отметка «этот анонимный отзыв — мой» для круга: подписывает тот же одноразовый ключ роли, что подписал отзыв. */
+/** The mark "this anonymous review is mine" for the circle: signed with the same one-time role key that signed the review. */
 export function reviewClaim(review: SignedRecord, roleKey: KeyPair, by: Did): ReviewClaimBody {
-  if (review.author !== roleKey.did) throw new Error('отзыв подписан другим ключом');
+  if (review.author !== roleKey.did) throw new Error('the review is signed with another key');
   return { review: review.sig, subject: (review.body as { subject: Did }).subject, proof: toB64u(signBytes(roleKey, claimBytes(review.sig, by))) };
 }
 /**
- * Проверить отметку из журнала by против самого отзыва: тот же ключ роли подписал и отзыв, и связь с by. Чужой отзыв
- * своим не назовёшь — ключа его роли нет.
+ * Verify a mark from by's journal against the review itself: the same role key signed both the review and the link to
+ * by. Nobody can claim someone else's review — they do not have the key of its role.
  */
 export function verifyReviewClaim(claim: unknown, by: Did, review: SignedRecord): boolean {
   const c = claim as Partial<ReviewClaimBody> | null;
@@ -274,14 +277,14 @@ export function verifyReviewClaim(claim: unknown, by: Did, review: SignedRecord)
   try { return verifyBytes(review.author, fromB64u(c.proof), claimBytes(review.sig, by)); } catch { return false; }
 }
 
-// ---------- публикация и получение отзывов ----------
+// ---------- publishing and getting reviews ----------
 import { request } from './http.ts';
 import { createEnvelope, type Channel } from './envelope.ts';
 import type { Log } from './log.ts';
 
 /**
- * Написать отзыв в свой журнал. cert — справка сети о закрытии; link — то, чем тот, о ком отзыв,
- * связал себя с ключом роли (его котировка или предложение); authorKey — наш ключ нашей роли в сделке.
+ * Write a review to one's own journal. cert — the network's closure certificate; link — how the one being reviewed
+ * linked itself to the role key (its quote or offer); authorKey — our key of our role in the deal.
  */
 export async function writeReview(log: Log, input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer; author: { role: string; key: KeyPair }; person?: Json }): Promise<SignedRecord> {
   const agreement = input.cert.closure.agreement;
@@ -291,30 +294,30 @@ export async function writeReview(log: Log, input: { cert: ClosureCert; role: st
 }
 
 /**
- * Анонимный отзыв (spec 07 §Анонимный отзыв): запись подписана одноразовым ключом нашей роли в сделке, а не нашим did, и
- * в наш журнал не пишется. Отзывы о разных сделках подписаны разными ключами — их не связать между собой и с нами.
- * Пересмотр — следующая запись того же ключа (prev — прежняя).
+ * Anonymous review (spec 07 §Anonymous review): the record is signed with the one-time key of our role in the deal, not
+ * with our did, and is not written to our journal. Reviews about different deals are signed with different keys — they
+ * cannot be linked to each other or to us. A revision is the next record of the same key (prev — the previous one).
  */
 export function signAnonReview(input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer | DealKeyBinding; author: { role: string; key: KeyPair }; person?: Json }, prev?: SignedRecord): SignedRecord {
   const agreement = input.cert.closure.agreement, k = input.author.key;
-  // котировка и предложение называют автора: в анонимном отзыве — только привязка ключа сделки
+  // a quote and an offer name the author: an anonymous review carries only the deal key binding
   const link = 'deal_key' in input.link ? input.link : 'issuer' in input.link ? dealKeyBinding(input.link) : null;
-  if (!link) throw new Error('анонимный отзыв: нужна привязка ключа сделки той стороны (котировка с deal_key_proof)');
+  if (!link) throw new Error('anonymous review: the deal key binding of the other party is required (a quote with deal_key_proof)');
   const sig = toB64u(signBytes(k, authorBytes({ agreement, author: k.did, subject: input.subject, role: input.role })));
   const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link, author_proof: { role: input.author.role, sig }, ...(input.person ? { person: input.person } : {}) } as unknown as Json;
   return signRecord(k, { seq: prev ? prev.seq + 1 : 0, prev: prev ? recordId(prev) : null, type: RT_REVIEW, body });
 }
 
-/** Отправить копию отзыва индексатору (оригинал — в журнале автора). */
+/** Send a copy of a review to an indexer (the original is in the author's journal). */
 export const sendReview = async (ch: Channel, keys: KeyPair, indexer: Did, record: SignedRecord) =>
   (await request(ch, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_REVIEW, body: { record } as unknown as Json }), MT_INDEXER_REVIEW_LIST)).body;
 
-/** Отзывы о участнике, собранные индексатором. Проверять их — дело того, кто запросил. */
+/** Reviews about a participant collected by an indexer. Verifying them is up to whoever asked. */
 export const fetchReviews = async (ch: Channel, keys: KeyPair, indexer: Did, subject: Did): Promise<SignedRecord[]> =>
   ((await request(ch, keys, createEnvelope(keys, { to: indexer, type: MT_INDEXER_REVIEWS, body: { subject } }), MT_INDEXER_REVIEW_LIST)).body as unknown as { reviews: SignedRecord[] }).reviews ?? [];
 
 import { subscribeStream, type StreamSubscription } from './ws.ts';
-/** Подписаться на отзывы об участнике у индексатора: прошлые сразу, новые — по событию. Проверять — дело подписчика. */
+/** Subscribe to reviews about a participant at an indexer: past ones at once, new ones by event. Verifying is up to the subscriber. */
 export function watchReviews(url: string, keys: KeyPair, indexer: Did, subject: Did, onReviews: (r: SignedRecord[]) => void, o: { onClose?: () => void; onError?: (e: Error) => void } = {}): StreamSubscription {
   return subscribeStream(url, keys, indexer, MT_INDEXER_REVIEWS_WATCH, { subject }, {
     onEvent: env => { if (env.type === MT_INDEXER_REVIEWS_PUSH) onReviews(((env.body as { reviews?: SignedRecord[] } | null)?.reviews ?? [])); },

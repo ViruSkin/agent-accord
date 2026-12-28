@@ -5,14 +5,14 @@ import { FileLogStorage, createKeyFile, loadKeyFile, Log, verifyChain } from '..
 const dir = new URL('../.test-data/fs/', import.meta.url).pathname;
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-describe('файлы', () => {
-  test('ключи сохраняются с правами 0600 и читаются обратно', () => {
+describe('files', () => {
+  test('keys are saved with mode 0600 and read back', () => {
     const k = createKeyFile(dir + 'keys.json');
     expect(statSync(dir + 'keys.json').mode & 0o777).toBe(0o600);
     expect(loadKeyFile(dir + 'keys.json').did).toBe(k.did);
     expect(() => createKeyFile(dir + 'keys.json')).toThrow();
   });
-  test('журнал в JSONL переживает переоткрытие', async () => {
+  test('a JSONL journal survives reopening', async () => {
     const k = loadKeyFile(dir + 'keys.json');
     const a = await Log.open(k, new FileLogStorage(dir + 'log.jsonl'));
     await a.append({ type: 'example.note', body: 1 });

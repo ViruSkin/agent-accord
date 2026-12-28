@@ -1,6 +1,7 @@
-// Участник торгов (ADR 0084, профиль auction/v0) — общий для агента человека и узла организации: котировка лота,
-// ставка — отпечаток в сделке и задаток участия, раскрытие разовым триггером в момент закрытия (не раньше: до закрытия
-// организатор ставку не видит), проверка подписанного итога. Итог не сходится или «выиграл» не тот — хозяину и арбитру.
+// Auction bidder (ADR 0084, profile auction/v0) — shared by a person's agent and an organization's node: lot quote, bid
+// — a commitment in the deal plus a bid deposit, reveal by a one-shot trigger at the moment of closing (not earlier:
+// before closing the organizer does not see the bid), verification of the signed result. If the result does not match
+// or the wrong bid "won" — to the owner and the arbiter.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toB64u } from './bytes.ts';
@@ -14,25 +15,25 @@ import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, ruleOf, verif
 
 export interface LotTerms { lot: AuctionLot; arbiters: Did[]; deal_key: Did; pay_to: Json }
 export interface CheckedLot { organizer: Did; url: string; quote: Quote; terms: LotTerms }
-/** Что участник помнит о ставке: сумма и соль — только у него до раскрытия. */
+/** What the bidder remembers about a bid: the amount and the salt — held only by it until the reveal. */
 export interface MyBid { lot: string; organizer: Did; amount: number; salt: string; commit: string; closes_at: string; reveal: boolean; revealed?: boolean; outcome?: 'won' | 'lost' | 'reserve'; result?: AuctionResult; marks?: string[] }
 /**
- * Исход ставки: итог проверен (подпись, раскрытия, правило, наша ставка) — или ошибки, с которыми идти к арбитру.
- * reserve — мы в резерве (место в порядке): задаток ждёт; won с price — лот предложен нам по нашей ставке.
+ * Bid outcome: the result is verified (signature, reveals, rule, our bid) — or errors to take to the arbiter. reserve —
+ * we are in the reserve (place in the order): the deposit waits; won with price — the lot is offered to us at our bid.
  */
 export type BidOutcome = { deal: HashId; ok: true; won: boolean; price: number | null; result: AuctionResult; reserve?: number } | { deal: HashId; ok: false; errors: string[] };
 
-/** Хозяин участника: агент или узел. */
+/** The bidder's owner: an agent or a node. */
 export interface BidderHost {
   did: Did; dir: string; keys: KeyPair;
   client: DealClient;
   dealKey(ref: string): Did;
   payTo(): Json;
-  /** Связать сделку в сети с нашим ключом сделки. */
+  /** Link the deal in the network with our deal key. */
   bind(ref: string, escrow: string): void;
-  /** События наших сделок в сети. */
+  /** Events of our deals in the network. */
   on(fn: (e: { escrow: string; kind: string; change: Record<string, unknown> }) => void): () => unknown;
-  /** Факты нашей сделки в сети (снимок при подключении) — после перезапуска. */
+  /** Facts of our deal in the network (snapshot on connection) — after a restart. */
   facts(id: string): Record<string, unknown>[] | undefined;
 }
 
@@ -49,20 +50,20 @@ export class Bidder {
   async quoteLot(o: { organizer: Did; url: string; lot: string }): Promise<CheckedLot> {
     const quote = await this.host.client.requestQuote(o.organizer, o.url, { auction: o.lot });
     const t = quote.terms as unknown as LotTerms;
-    if (quote.profile !== AUCTION_PROFILE || t.lot?.lot !== o.lot) throw new Error('котировка — не на этот лот');
-    if (!(Date.parse(t.lot.closes_at) > Date.now())) throw new Error('приём ставок закрыт');
+    if (quote.profile !== AUCTION_PROFILE || t.lot?.lot !== o.lot) throw new Error('the quote is not for this lot');
+    if (!(Date.parse(t.lot.closes_at) > Date.now())) throw new Error('bidding is closed');
     return { organizer: o.organizer, url: o.url, quote, terms: t };
   }
 
   /**
-   * Ставка: сделка с организатором и арбитром (первый общий доверенный), в условиях — только отпечаток; задаток
-   * участия блокируется. reveal: false — не раскрывать (так проверяют, что нераскрытый задаток теряется).
+   * Bid: a deal with the organizer and an arbiter (the first common trusted one), with only the commitment in the
+   * terms; the bid deposit is locked. reveal: false — do not reveal (this checks that an unrevealed deposit is lost).
    */
   async place(c: CheckedLot, o: { amount: number; chain: { did: Did; url: string }; arbiters: { trusted: { did: Did; url: string }[] }; reveal?: boolean }): Promise<HashId> {
     const lot = c.terms.lot;
-    if (!bidFits(ruleOf(lot), o.amount)) throw new Error(lot.reverse ? `ставка — от ${lot.min_price} до ${lot.max_price}` : `ставка — не меньше ${lot.min_price}`);
+    if (!bidFits(ruleOf(lot), o.amount)) throw new Error(lot.reverse ? `the bid must be from ${lot.min_price} to ${lot.max_price}` : `the bid must be at least ${lot.min_price}`);
     const arb = commonArbiters(c.terms.arbiters, o.arbiters.trusted.map(a => a.did))[0];
-    if (!arb) throw new Error('нет общего арбитра с организатором');
+    if (!arb) throw new Error('no common arbiter with the organizer');
     const aUrl = o.arbiters.trusted.find(a => a.did === arb)!.url;
     const aq = await this.host.client.requestArbiterQuote(arb, aUrl, AUCTION_PROFILE, { amount: lot.deposit, currency: lot.currency });
     const at = aq.terms as unknown as { deal_key: Did; pay_to: Json };
@@ -75,25 +76,25 @@ export class Bidder {
         plan: bidPlan({ reveal_ms, pay_ms: lot.pay_ms, ...(lot.reserve ? { reserve: lot.reserve } : {}) }), keys: { bidder: this.host.dealKey(ref), organizer: c.terms.deal_key, arbiter: at.deal_key },
         pay_to: { bidder: this.host.payTo(), organizer: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json,
       quotes: [c.quote, aq], urls: { [c.organizer]: c.url, [arb]: aUrl } });
-    if (!res.ok) throw new Error(`ставка не принята: ${res.refusals.map(x => x.reason).join('; ')}`);
+    if (!res.ok) throw new Error(`bid not accepted: ${res.refusals.map(x => x.reason).join('; ')}`);
     this.host.bind(ref, res.id);
     const f = await this.host.client.fund(res.id, [{ cap: lot.deposit, to: c.terms.pay_to as never }]) as { ok: boolean; error?: string | null };
-    if (!f.ok) throw new Error(`задаток не заблокирован: ${f.error}`);
+    if (!f.ok) throw new Error(`deposit not locked: ${f.error}`);
     this.save({ ...this.bids(), [res.id]: { lot: lot.lot, organizer: c.organizer, amount: o.amount, salt, commit, closes_at: lot.closes_at, reveal: o.reveal !== false } });
     this.arm(res.id);
     return res.id;
   }
 
-  /** Раскрыть ставку фактом в сети: сумма и соль. Только после закрытия. */
+  /** Reveal the bid with a fact in the network: amount and salt. Only after closing. */
   async reveal(id: HashId) {
     const b = this.bid(id);
     if (!b || b.revealed) return;
-    if (Date.parse(b.closes_at) > Date.now()) throw new Error('до закрытия торгов ставку не раскрывают');
+    if (Date.parse(b.closes_at) > Date.now()) throw new Error('a bid is not revealed before the auction closes');
     const r = await this.host.client.fact(id, 'reveal', { amount: b.amount, salt: b.salt }, 'bidder') as { ok: boolean; error?: string | null };
-    if (!r.ok) throw new Error(r.error ?? 'сеть не приняла раскрытие');
+    if (!r.ok) throw new Error(r.error ?? 'the network did not accept the reveal');
     this.save({ ...this.bids(), [id]: { ...b, revealed: true } });
   }
-  /** Разовый триггер раскрытия — в момент закрытия. */
+  /** One-shot reveal trigger — at the moment of closing. */
   private arm(id: string) {
     const b = this.bid(id);
     if (!b || b.revealed || !b.reveal) return;
@@ -102,7 +103,7 @@ export class Bidder {
       Math.max(0, Date.parse(b.closes_at) - Date.now() + 200)));
   }
   stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); }
-  /** После перезапуска: триггеры по нераскрытым ставкам и отметки организатора, пришедшие, пока нас не было. */
+  /** After a restart: triggers for unrevealed bids, and the organizer's marks that arrived while we were away. */
   resume() {
     for (const id of Object.keys(this.bids())) {
       for (const fact of this.host.facts(id) ?? []) this.event({ escrow: id, kind: 'fact', change: { fact } });
@@ -116,42 +117,43 @@ export class Bidder {
     const f = e.change.fact as { event?: string; role?: string; sig?: string; data?: { result?: unknown; after?: unknown } } | undefined;
     if (e.kind !== 'fact' || f?.role !== 'organizer' || (f.event !== 'won' && f.event !== 'lost' && f.event !== 'reserve')) return;
     const b = this.bid(e.escrow);
-    if (!b || (f.sig && b.marks?.includes(f.sig))) return;              // уже разобрано (повтор после перезапуска)
+    if (!b || (f.sig && b.marks?.includes(f.sig))) return;              // already processed (repeat after a restart)
     const deal = e.escrow as HashId, event = f.event;
     const v = verifyAuctionResult(f.data?.result, { organizer: b.organizer, lot: b.lot, mine: { deal, commit: b.commit, amount: b.revealed ? b.amount : null } });
-    const word = { won: 'победа', reserve: 'резерв', lost: 'проигрыш' } as const;
+    const word = { won: 'a win', reserve: 'reserve', lost: 'a loss' } as const;
     let out: BidOutcome;
     if (!v.ok) out = { deal, ok: false, errors: v.errors };
     else if (b.outcome === 'reserve') {
-      // мы были в резерве: теперь лот предложен нам (по порядку итога) или резерв отпущен
-      const errs = v.result.sig !== b.result?.sig ? ['итог не тот, что при резерве'] : event === 'won' ? reserveOfferErrors(v.result, deal, f.data?.after) : event === 'lost' ? [] : ['резерв отмечен дважды'];
+      // we were in the reserve: now the lot is offered to us (by the order of the result) or the reserve is released
+      const errs = v.result.sig !== b.result?.sig ? ['the result differs from the one given with the reserve mark'] : event === 'won' ? reserveOfferErrors(v.result, deal, f.data?.after) : event === 'lost' ? [] : ['reserve marked twice'];
       out = errs.length ? { deal, ok: false, errors: errs } : { deal, ok: true, won: event === 'won', price: event === 'won' ? b.amount : null, result: v.result };
     } else {
       const exp = expectedMark(v.result, deal);
-      out = exp.event !== event ? { deal, ok: false, errors: [`организатор отметил «${event}», а по итогу — ${word[exp.event]}`] }
+      out = exp.event !== event ? { deal, ok: false, errors: [`the organizer marked "${event}", but by the result it is ${word[exp.event]}`] }
         : { deal, ok: true, won: event === 'won', price: v.result.price, result: v.result, ...(event === 'reserve' ? { reserve: exp.rank } : {}) };
     }
     this.save({ ...this.bids(), [deal]: { ...b, outcome: event, ...(out.ok ? { result: out.result } : {}), ...(f.sig ? { marks: [...(b.marks ?? []), f.sig] } : {}) } });
     this.emit(out);
   }
   /**
-   * Спор по итогу (организатор отметил не то, выкинул или исказил нашу ставку): факт «спор» останавливает выплату
-   * задатка, мы вносим плату арбитру (платит проигравший), арбитру — заявление; итог и наши факты он видит в сети сам.
+   * Dispute over the result (the organizer marked it wrongly, dropped or distorted our bid): a "dispute" fact stops the
+   * payout of the deposit, we pay in the arbiter fee (the loser pays), the arbiter gets a statement; it sees the result
+   * and our facts in the network itself.
    */
   async dispute(id: HashId, reason: string) {
     const a = this.host.client.agreement(id);
     const arb = a?.offer.roles.arbiter;
-    if (!a || a.offer.profile !== AUCTION_PROFILE || !arb) throw new Error('нет такой ставки');
+    if (!a || a.offer.profile !== AUCTION_PROFILE || !arb) throw new Error('no such bid');
     const t = a.offer.terms as { arbiter_url: string; payment: { pay_to: Record<string, Json> } };
     const fee = arbiterQuoteFee(a.offer.quotes.find(q => q.issuer === arb)!);
     const f = await this.host.client.fact(id, 'disputed', { reason }, 'bidder') as { ok: boolean; error?: string | null };
-    if (!f.ok) throw new Error(f.error ?? 'сеть не приняла спор');
+    if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
     const d = await this.host.client.deposit(id, [{ payout: BID_PAYOUT.arbiter, cap: fee, to: t.payment.pay_to.arbiter as never }], 'bidder') as { ok: boolean; error?: string | null };
-    if (!d.ok) throw new Error(`плата арбитру не внесена: ${d.error}`);
+    if (!d.ok) throw new Error(`arbiter fee not paid in: ${d.error}`);
     return openDispute(new HttpChannel(t.arbiter_url), this.host.keys, arb, id, reason);
   }
 
-  /** Выигранная проверенная ставка по лоту (для котировки исполнителя в обратных торгах). */
+  /** A won and verified bid for a lot (for the contractor's quote in reverse auctions). */
   won(lot: string): { deal: string; bid: MyBid } | null {
     const e = Object.entries(this.bids()).find(([, b]) => b.lot === lot && b.outcome === 'won' && b.result?.winner !== undefined);
     return e ? { deal: e[0], bid: e[1] } : null;

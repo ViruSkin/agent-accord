@@ -7,7 +7,7 @@ rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true 
 const stops: { stop(f?: boolean): void }[] = [];
 afterAll(() => { stops.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
 
-/** Сборщик записей подписки: ждать нужного числа записей — по событию, без проверок по кругу. */
+/** Collector of subscription records: waits for the required number of records — by event, without checking in a loop. */
 function collector() {
   const got: SignedRecord[] = [];
   const waiters: { n: number; res: () => void }[] = [];
@@ -16,8 +16,8 @@ function collector() {
   return { got, push, until };
 }
 
-describe('подписка на журнал по WebSocket', () => {
-  test('пустой журнал: подписка готова, первая запись приходит', async () => {
+describe('journal subscription over WebSocket', () => {
+  test('empty journal: the subscription is ready, the first record arrives', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const log = await Log.open(k, new MemoryLogStorage());
     const srv = serveParticipant({ keys: k, handlers: {}, log, port: 0 }); stops.push(srv);
@@ -30,7 +30,7 @@ describe('подписка на журнал по WebSocket', () => {
     sub.close();
   });
 
-  test('длинная история — несколькими порциями, каждая в пределе конверта, все на нашу подписку', async () => {
+  test('a long history comes in several portions, each within the envelope limit, all for our subscription', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const log = await Log.open(k, new MemoryLogStorage());
     for (let i = 0; i < 12; i++) await log.append({ type: 'demo.note', body: 'x'.repeat(200_000) + i });
@@ -43,7 +43,7 @@ describe('подписка на журнал по WebSocket', () => {
     sub.close();
   });
 
-  test('история и новые записи приходят сразу', async () => {
+  test('history and new records arrive at once', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const log = await Log.open(k, new MemoryLogStorage());
     await log.append({ type: 'demo.note', body: 1 });
@@ -58,7 +58,7 @@ describe('подписка на журнал по WebSocket', () => {
     sub.close();
   });
 
-  test('запись из другого процесса (файл журнала) тоже приходит', async () => {
+  test('a record from another process (the journal file) arrives too', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const path = dir + 'log.jsonl';
     const log = await Log.open(k, new FileLogStorage(path));
@@ -67,7 +67,7 @@ describe('подписка на журнал по WebSocket', () => {
     const col = collector(); const got = col.got;
     const sub = subscribeLog(`http://127.0.0.1:${srv.port}`, me, k.did, { onRecords: col.push });
     await sub.ready;
-    // «другой процесс»: свой объект Log на тот же файл
+    // "another process": its own Log object on the same file
     const other = await Log.open(k, new FileLogStorage(path));
     await other.append({ type: 'demo.note', body: 'b' });
     await col.until(2);
@@ -75,7 +75,7 @@ describe('подписка на журнал по WebSocket', () => {
     sub.close();
   });
 
-  test('подписка от известной головы — только продолжение', async () => {
+  test('subscription from a known head — only the continuation', async () => {
     const k = generateKeyPair(), me = generateKeyPair();
     const log = await Log.open(k, new MemoryLogStorage());
     await log.append({ type: 'demo.note', body: 1 });

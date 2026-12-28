@@ -1,5 +1,5 @@
-// Сделки исполнителя: котировки, предложения, соглашения — у любого участника, который что-то предлагает
-// (узел организации, шлюз человека-продавца). spec: 04
+// Provider deals: quotes, offers, agreements — for any participant that offers something
+// (an organization's node, the gateway of a person who sells). spec: 04
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { signQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
@@ -10,37 +10,38 @@ import type { Json, HashId } from './canonical.ts';
 import type { KeyPair, Did } from './identity.ts';
 import { verifyPower, type PowerCheck, type PowerFields } from './power.ts';
 
-/** Что нужно от стороны в сети: привязать выданный в котировке ключ сделки к заключённой сделке. */
+/** What is needed from the party in the network: bind the deal key issued in the quote to the concluded deal. */
 export interface DealKeys {
   bindKey(key: Did, escrow: string): boolean;
-  /** Условия оплаты из соглашения: сделку в сети, открытую с другим планом или ключами, сторона не признаёт (spec 05 §Сеть). */
+  /** Payment terms from the agreement: a deal opened in the network with another plan or keys is not recognized by the party (spec 05 §Network). */
   expectTerms?(escrow: string, payment: { plan: Json; keys: Record<string, Did> }): void;
 }
 
-/** Поведение конкретного исполнителя (магазина, продавца-человека…). Отказ — бросить AccordError. */
-/** E — событие сделки в сети, как его видит сторона (у каждой сети своё). */
+/** Behavior of a specific provider (a shop, a person who sells…). To refuse, throw an AccordError. */
+/** E — a deal event in the network as seen by the party (each network has its own). */
 export interface DealBehavior<E = unknown> {
-  /** Составить условия по запросу котировки. */
+  /** Compose terms for a quote request. */
   quote?(req: Envelope): Promise<{ profile: string; terms: Json; ttlMs: number }>;
-  /** Проверить предложение перед согласием: роли узла, его котировки в предложении, условия. */
+  /** Check an offer before accepting: the node's roles, its quotes in the offer, the terms. */
   accept?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[]; principals?: Record<string, PowerFields> }): Promise<void>;
   /**
-   * Сделки по доверенности (spec 04 §Сделка по доверенности): как проверять доверенности. Без него предложение, где
-   * автор действует за другого, не принимается.
+   * Deals by power of attorney (spec 04 §Deal by power of attorney): how to verify powers of attorney. Without it an
+   * offer where the author acts for someone else is not accepted.
    */
   powers?: PowerCheck;
   /**
-   * Мы соглашаемся как представитель (spec 04 §Сделка по доверенности): от чьего имени и доверенность — она войдёт в
-   * наше согласие, автор проверит её до заключения. null — за себя. Вызывается после accept.
+   * We accept as a representative (spec 04 §Deal by power of attorney): on whose behalf and the power of attorney — it
+   * goes into our acceptance, the author verifies it before the agreement is concluded. null — for ourselves. Called
+   * after accept.
    */
   actingFor?(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }): Promise<UnsignedAcceptance['principal'] | null> | UnsignedAcceptance['principal'] | null;
-  /** Соглашение заключено: все стороны подписали. */
+  /** The agreement is concluded: all parties have signed. */
   concluded?(agreement: Agreement): Promise<void>;
-  /** Событие сделки в сети (блокировка, наша строка, факт другой стороны, выплата) — в момент события. */
+  /** A deal event in the network (locking, our line, another party's fact, a payout) — at the moment of the event. */
   escrow?(event: E): void | Promise<void>;
   /**
-   * escrow переносит повтор события: после подключения к сети (перезапуска) ему приходит снимок открытых сделок —
-   * то, что произошло, пока исполнителя не было.
+   * escrow tolerates a repeated event: after connecting to the network (a restart) it gets a snapshot of open deals —
+   * what happened while the provider was away.
    */
   replay?: boolean;
 }
@@ -51,7 +52,7 @@ export interface StoredDeal { id: HashId; status: DealStatus; agreement: Agreeme
 const fname = (id: string) => id.replace(':', '-');
 
 export class ProviderDeals {
-  /** party — сторона в сети (может появиться позже, после подключения узла к сети). */
+  /** party — the party in the network (may appear later, after the node connects to the network). */
   constructor(readonly dir: string, readonly keys: KeyPair, readonly behavior: DealBehavior<any>, private readonly partyOf: () => DealKeys | null = () => null) {
     for (const d of [this.qDir, this.aDir]) mkdirSync(d, { recursive: true });
   }
@@ -70,8 +71,9 @@ export class ProviderDeals {
     return readdirSync(this.aDir).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.aDir, f), 'utf8')) as StoredDeal);
   }
   /**
-   * Сделки, принятые, пока стороны в сети не было (узел не был на связи): привязать ключи наших ролей и ждать их условий.
-   * Вызывать при подключении к сети, до снимка сделок (Party.open prepare); повтор безвреден.
+   * Deals accepted while there was no party in the network (the node was offline): bind the keys of our roles and
+   * expect their terms. Call on connecting to the network, before the snapshot of deals (Party.open prepare); a repeat
+   * is harmless.
    */
   bindAll(p: DealKeys | null = this.partyOf()) {
     if (!p) return;
@@ -82,9 +84,9 @@ export class ProviderDeals {
       if (pay.plan !== undefined) p.expectTerms?.(d.id, { plan: pay.plan, keys: pay.keys });
     }
   }
-  /** Соглашение, в которое уже вошла котировка, или null. */
+  /** The agreement a quote is already part of, or null. */
   private usedBy(quoteId: string): string | null { const p = join(this.qDir, `${quoteId}.used`); return existsSync(p) ? readFileSync(p, 'utf8').trim() : null; }
-  /** Котировки, которые сейчас принимаются (между проверкой и записью есть ожидание). */
+  /** Quotes being accepted right now (there is a wait between the check and the write). */
   private claiming = new Map<string, string>();
   private save(d: StoredDeal) { writeFileSync(join(this.aDir, `${fname(d.id)}.json`), JSON.stringify(d, null, 2) + '\n', { mode: 0o600 }); }
 
@@ -94,10 +96,11 @@ export class ProviderDeals {
         const v = verifyOffer((env.body as { offer?: unknown } | null)?.offer);
         if (!v.ok) throw new AccordError('bad_request', v.errors.join('; '));
         const offer = v.offer;
-        if (env.from !== offer.author) throw new AccordError('forbidden', 'предложение присылает его автор');
+        if (env.from !== offer.author) throw new AccordError('forbidden', 'an offer must be sent by its author');
         const roles = rolesOf(offer, this.keys.did);
-        if (!roles.length) throw new AccordError('forbidden', 'мы не сторона этого предложения');
-        // то же предложение ещё раз (обрыв связи) — прежнее согласие; заключённая сделка не сбрасывается (spec 04 §Обмен)
+        if (!roles.length) throw new AccordError('forbidden', 'we are not a party to this offer');
+        // the same offer once more (broken connection) — the previous acceptance; a concluded deal is not reset (spec
+        // 04 §Message exchange)
         const have = this.deal(v.id);
         if (have) {
           const acc = have.agreement.acceptances.find(a => a.party === this.keys.did);
@@ -107,16 +110,17 @@ export class ProviderDeals {
         const myQuotes = offer.quotes.filter(q => q.issuer === this.keys.did);
         for (const q of myQuotes) {
           const stored = this.quote(q.id);
-          if (!stored || stored.sig !== q.sig) throw new AccordError('forbidden', `котировка ${q.id} не выдавалась нами`);
-          if (Date.parse(q.expires_at) <= now) throw new AccordError('expired', `котировка ${q.id} истекла`);
-          // котировка входит в одно соглашение: под один резерв второй сделки нет (spec 04 §Котировка)
+          if (!stored || stored.sig !== q.sig) throw new AccordError('forbidden', `quote ${q.id} was not issued by us`);
+          if (Date.parse(q.expires_at) <= now) throw new AccordError('expired', `quote ${q.id} has expired`);
+          // a quote is part of one agreement: there is no second deal for the same reserve (spec 04 §Quote)
           const used = this.usedBy(q.id);
-          if ((used && used !== v.id) || (this.claiming.has(q.id) && this.claiming.get(q.id) !== v.id)) throw new AccordError('conflict', `котировка ${q.id} уже вошла в другое соглашение`);
+          if ((used && used !== v.id) || (this.claiming.has(q.id) && this.claiming.get(q.id) !== v.id)) throw new AccordError('conflict', `quote ${q.id} is already part of another agreement`);
         }
-        // автор действует за другого: доверенность проверяем до всего остального, отзыв — по сети в этот момент
+        // the author acts for someone else: the power of attorney is verified before everything else, revocation — by
+        // the network at this moment
         const principals: Record<string, PowerFields> = {};
         for (const [role, p] of Object.entries(offer.principals ?? {})) {
-          if (!this.behavior.powers) throw new AccordError('forbidden', 'сделки по доверенности не принимаем');
+          if (!this.behavior.powers) throw new AccordError('forbidden', 'deals by power of attorney are not accepted');
           const r = await verifyPower(p.power, { representative: offer.author, principal: p.principal, profile: offer.profile, role, check: this.behavior.powers });
           if (!r.ok) throw new AccordError('forbidden', r.errors.join('; '));
           principals[role] = r.fields;
@@ -126,7 +130,7 @@ export class ProviderDeals {
           if (this.behavior.accept) await this.behavior.accept(offer, { roles, myQuotes, principals });
         } finally { for (const q of myQuotes) if (this.claiming.get(q.id) === v.id) this.claiming.delete(q.id); }
         for (const q of myQuotes) writeFileSync(join(this.qDir, `${q.id}.used`), v.id + '\n');
-        // ключ сделки из нашей котировки теперь — ключ этой сделки в сети
+        // the deal key from our quote is now the key of this deal in the network
         const keys = ((offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
         for (const r of roles) if (keys[r]) this.partyOf()?.bindKey(keys[r]!, v.id);
         const pay = (offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did> } } | null)?.payment;
@@ -140,10 +144,10 @@ export class ProviderDeals {
         const a = (env.body as { agreement?: Agreement } | null)?.agreement;
         const v = verifyAgreement(a);
         if (!v.ok) throw new AccordError('bad_request', v.errors.join('; '));
-        if (!v.complete) throw new AccordError('bad_request', 'не все стороны подписали');
-        if (env.from !== v.offer.author) throw new AccordError('forbidden', 'о заключении сообщает автор предложения');
+        if (!v.complete) throw new AccordError('bad_request', 'not all parties have signed');
+        if (env.from !== v.offer.author) throw new AccordError('forbidden', 'the conclusion is reported by the offer author');
         const mine = this.deal(v.id);
-        if (!mine) throw new AccordError('not_found', 'мы не давали согласия на это предложение');
+        if (!mine) throw new AccordError('not_found', 'we did not accept this offer');
         if (mine.status !== 'concluded') {
           this.save({ id: v.id, status: 'concluded', agreement: a!, updated_at: new Date().toISOString() });
           if (this.behavior.concluded) await this.behavior.concluded(a!);

@@ -1,4 +1,4 @@
-// Вспомогательные функции для байтов и кодировок.
+// Helper functions for bytes and encodings.
 import { base64urlnopad, hex } from '@scure/base';
 
 const enc = new TextEncoder();

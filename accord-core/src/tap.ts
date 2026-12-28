@@ -1,9 +1,9 @@
-// Отвод для наблюдателя (только для демонстраций и отладки, вне протокола). Если отвод не включён,
-// ничего не делает. Включается в коде (onTap / tapTo — постоянное соединение с хабом, для мира в одном
-// процессе) или переменной окружения ACCORD_TAP_DIR=<папка> — тогда каждый процесс синхронно дописывает
-// копии в свой файл <папка>/<pid>.jsonl: ничего не теряется при выходе, и процесс ничто не держит.
-// Хаб узнаёт о новых строках по уведомлению файловой системы.
-// Точки отвода: отправка и приём конвертов (HTTP и WebSocket), новые записи журналов.
+// Tap for the observer (for demos and debugging only, outside the protocol). If the tap is not enabled,
+// it does nothing. Enabled in code (onTap / tapTo — a persistent connection to the hub, for a world in one
+// process) or by the environment variable ACCORD_TAP_DIR=<folder> — then each process synchronously appends
+// copies to its own file <folder>/<pid>.jsonl: nothing is lost on exit, and nothing keeps the process alive.
+// The hub learns of new lines from a file system notification.
+// Tap points: sending and receiving envelopes (HTTP and WebSocket), new journal records.
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Did } from './identity.ts';
@@ -12,7 +12,7 @@ import type { SignedRecord } from './record.ts';
 
 export interface TapEvent {
   at: string;
-  /** Чей код это видел: отправитель, получатель или автор записи. По этому полю строится «кто как видит». */
+  /** Whose code saw it: the sender, the recipient or the author of the record. The "who sees what" view is built on this field. */
   seen_by: Did;
   dir: 'out' | 'in' | 'record';
   channel: 'http' | 'ws' | 'log';
@@ -22,7 +22,7 @@ export interface TapEvent {
 
 const sinks = new Set<(e: TapEvent) => void>();
 
-/** Подключить приёмник копий. Возвращает отключение. */
+/** Connect a sink for copies. Returns a disconnect function. */
 export function onTap(fn: (e: TapEvent) => void): () => void { sinks.add(fn); return () => sinks.delete(fn); }
 
 export const tapActive = () => sinks.size > 0;
@@ -30,12 +30,12 @@ export const tapActive = () => sinks.size > 0;
 export function tap(e: Omit<TapEvent, 'at'>): void {
   if (!sinks.size) return;
   const ev = { at: new Date().toISOString(), ...e };
-  for (const fn of sinks) { try { fn(ev); } catch { /* наблюдатель не должен ломать участника */ } }
+  for (const fn of sinks) { try { fn(ev); } catch { /* the observer must not break a participant */ } }
 }
 
 /**
- * Слать копии наблюдателю по WebSocket. Пока соединение не открылось — копии копятся.
- * source — имя процесса для журнала наблюдателя.
+ * Send copies to the observer over WebSocket. Until the connection opens, copies accumulate.
+ * source — the process name for the observer's log.
  */
 export function tapTo(url: string, source: string): { close(): void; send(msg: unknown): void } {
   const queue: string[] = [];
@@ -46,7 +46,7 @@ export function tapTo(url: string, source: string): { close(): void; send(msg: u
   return { send, close: () => { off(); ws.close(); } };
 }
 
-/** Отвод в файл: строка JSON на событие, синхронно. */
+/** Tap into a file: a JSON line per event, synchronously. */
 export function tapToFile(dir: string, source: string): () => void {
   mkdirSync(dir, { recursive: true });
   const f = join(dir, `${process.pid}.jsonl`);

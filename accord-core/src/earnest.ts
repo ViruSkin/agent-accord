@@ -1,31 +1,32 @@
-// Задаток и предварительный договор — общее правило плана (spec 05 §Задаток, ADR 0079). Профиль сферы строит свой
-// обычный план, а этот помощник превращает его в предварительный договор: при открытии плательщик блокирует только
-// задаток, остаток вносит залогом к сроку; получатель задатка вносит встречный задаток. Кто отказался — тот теряет.
-// Ядро не знает сфер: что считать исполнением, отказом по вине получателя и «ни по чьей вине», называет профиль.
+// Earnest money and preliminary agreement — a common plan rule (spec 05 §Earnest money, ADR 0079). A sphere profile
+// builds its ordinary plan, and this helper turns it into a preliminary agreement: at opening the payer locks only the
+// earnest money and pays in the rest as a deposit by the deadline; the earnest recipient pays in a counter-earnest.
+// Whoever backs out loses it. The core does not know spheres: the profile names what counts as performance, refusal
+// through the recipient's fault and "nobody's fault".
 import type { Cond, AmountSource } from './fulfillment.ts';
 
 export interface EarnestPayout { to: string; release: Cond; cancel?: Cond; from_deposit?: string; from_deposits?: boolean; amount_from?: AmountSource | AmountSource[] }
 export interface EarnestPlanShape { payer: string; payouts: EarnestPayout[]; refund_all: Cond; dispute_event?: string; forfeit_from?: AmountSource }
 
 export interface EarnestTerms {
-  /** Роль, которой задаток (её выплата основного плана засчитывает его в цену). */
+  /** The role that gets the earnest money (its payout in the main plan credits it to the price). */
   to: string;
-  /** Срок оплаты остатка и срок встречного задатка — от блокировки задатка. */
+  /** Deadline for paying the rest and deadline for the counter-earnest — from locking the earnest money. */
   due_ms: number; counter_ms: number;
-  /** Остаток — сумма выплат плательщика основного плана без задатка; встречный задаток. */
+  /** The rest — the sum of the payer's payouts in the main plan minus the earnest money; the counter-earnest. */
   rest: number; counter: number;
-  /** Исполнено для получателя задатка — условие основного плана, по которому он получает свою выплату (без решения арбитра). */
+  /** Performed for the earnest recipient — the main plan condition by which it gets its payout (without an arbiter's ruling). */
   success: Cond;
-  /** Не состоялось ни по чьей вине (отказ ведомства и т. п.). */
+  /** Fell through with nobody at fault (an agency's refusal etc.). */
   void?: Cond;
-  /** Отказ по вине получателя, который назвал профиль (кроме его факта withdraw). */
+  /** Refusal through the recipient's fault as named by the profile (besides its withdraw fact). */
   fault?: Cond;
 }
-/** Факты правила: отказ стороны до оплаты остатка; согласие разойтись (agree обеих сторон). */
+/** Facts of the rule: a party backs out before the rest is paid; consent to part ways (agree of both parties). */
 export const EARNEST_WITHDRAW = 'withdraw';
 export const EARNEST_RELEASE = 'release';
 
-/** Сдвинуть все сроки условия: основной план начинается не позже срока оплаты остатка. */
+/** Shift all deadlines of a condition: the main plan starts no later than the deadline for paying the rest. */
 export function shiftDeadlines(c: Cond, ms: number): Cond {
   if ('deadline' in c) return { deadline: { ms: c.deadline.ms + ms } };
   if ('all' in c) return { all: c.all.map(x => shiftDeadlines(x, ms)) };
@@ -34,24 +35,25 @@ export function shiftDeadlines(c: Cond, ms: number): Cond {
   return c;
 }
 
-/** Номера выплат задатка в плане withEarnest: после выплат основного плана. */
+/** Numbers of the earnest payouts in the withEarnest plan: after the payouts of the main plan. */
 export const earnestPayouts = (mainPayouts: number) => ({ earnest: mainPayouts, counter: mainPayouts + 1 });
 
 export function earnestTermsErrors(t: EarnestTerms): string[] {
   const out: string[] = [];
-  for (const k of ['due_ms', 'counter_ms', 'rest', 'counter'] as const) if (!Number.isSafeInteger(t[k]) || t[k] <= 0) out.push(`${k}: целое > 0`);
-  if (t.counter_ms >= t.due_ms) out.push('встречный задаток — раньше срока оплаты остатка');
+  for (const k of ['due_ms', 'counter_ms', 'rest', 'counter'] as const) if (!Number.isSafeInteger(t[k]) || t[k] <= 0) out.push(`${k}: an integer > 0`);
+  if (t.counter_ms >= t.due_ms) out.push('the counter-earnest must come before the deadline for paying the rest');
   return out;
 }
 
 /**
- * Предварительный договор из плана сферы. Выплаты плательщика основного плана — из его залога (вносит остаток к
- * сроку), сроки сдвинуты на due_ms; добавлены задаток (блокируется при открытии) и встречный задаток (из залога
- * получателя). Обе стороны и сеть получают один и тот же план — сверяют его побайтно, как обычно.
+ * A preliminary agreement from the sphere's plan. The payer's payouts in the main plan come from its deposit (it pays
+ * in the rest by the deadline), deadlines are shifted by due_ms; added are the earnest money (locked at opening) and
+ * the counter-earnest (from the recipient's deposit). Both parties and the network get the same plan — they compare it
+ * byte by byte, as usual.
  */
 export function withEarnest<P extends EarnestPlanShape>(plan: P, t: EarnestTerms): P {
   const errs = earnestTermsErrors(t);
-  if (errs.length) throw new Error(`задаток: ${errs.join('; ')}`);
+  if (errs.length) throw new Error(`earnest money: ${errs.join('; ')}`);
   const X = plan.payer, R = t.to, sh = (c: Cond) => shiftDeadlines(c, t.due_ms);
   const paid: Cond = { deposited: { by: X, min: t.rest } };
   const counterIn: Cond = { deposited: { by: R, min: t.counter } };
@@ -74,13 +76,15 @@ export function withEarnest<P extends EarnestPlanShape>(plan: P, t: EarnestTerms
   const success = sh(t.success);
   return {
     ...plan,
-    // «всё назад» основного плана — только после оплаты остатка: до неё исход решают правила задатка
+    // the main plan's "everything back" applies only after the rest is paid: before that the earnest rules decide the
+    // outcome
     refund_all: or({ all: [sh(plan.refund_all), paid] }, voided),
     payouts: [
       ...main,
-      // задаток — получателю: плательщик отказался или исполнено (в счёт цены); назад — отказ получателя, ни по чьей вине
+      // earnest money goes to the recipient: the payer backed out or it is performed (credited to the price); back —
+      // the recipient backed out, nobody at fault
       { to: R, ...field('earnest'), release: or(xOut, success, ruling), cancel: or(rOut, voided) },
-      // встречный задаток — плательщику, если отказался получатель; иначе возвращается получателю
+      // counter-earnest goes to the payer if the recipient backed out; otherwise it returns to the recipient
       { to: X, from_deposit: R, ...field('counter'), release: or(rOut, ruling), cancel: or(xOut, success, voided) },
     ],
   } as P;

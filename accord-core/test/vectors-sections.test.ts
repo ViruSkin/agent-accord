@@ -1,5 +1,6 @@
-// Проверка ядра по эталонным примерам разделов (scripts/gen-vectors-sections.ts). Записи ближнего канала проверяются
-// по описанию в спецификации (ключ, подсказка, кадры), а не функциями ядра: так проверяется и сама спецификация.
+// Checking the core against the test vectors by section (scripts/gen-vectors-sections.ts). Near-channel recordings are
+// checked by the description in the specification (key, hint, frames), not by core functions: this way the
+// specification itself is checked too.
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -18,12 +19,12 @@ const load = (n: string) => { const p = dir + n; return existsSync(p) ? JSON.par
 const keys = (v: { keys: { seed_hex: string; did: string }[] }) => { for (const k of v.keys) expect(keyPairFromSeed(fromHex(k.seed_hex)).did).toBe(k.did as never); };
 const inf = (x: unknown) => x === 'Infinity' ? Infinity : x;
 
-describe('эталонные примеры по разделам', () => {
-  test('01: смена ключей', () => {
+describe('test vectors by section', () => {
+  test('01: key rotation', () => {
     const v = load('identity.json'); if (!v) return;
     const k = v.keys[0];
     expect(didOf(k.inception_keyset)).toBe(k.did);
-    rememberKeySet(k.inception_keyset);                 // проверяющий знает первый набор (из записи о did)
+    rememberKeySet(k.inception_keyset);                 // the checker knows the first set (from the record about the did)
     expect(verifyRotation(v.rotation).ok).toBe(true);
     for (const x of v.invalid) expect(verifyRotation(x.rotation).ok).toBe(false);
     forgetKeySet(k.did);
@@ -31,7 +32,7 @@ describe('эталонные примеры по разделам', () => {
     expect(verifyBytes(k.did, fromB64u(v.signature_before), fromHex(v.message_hex))).toBe(true);
   });
 
-  test('04: соглашения', () => {
+  test('04: agreements', () => {
     const v = load('agreements.json'); if (!v) return;
     keys(v);
     expect(toHex(offerSigningBytes(v.offer))).toBe(v.offer_signing_input_hex);
@@ -43,7 +44,7 @@ describe('эталонные примеры по разделам', () => {
     }
   });
 
-  test('05: факты, план, условия, встреча', () => {
+  test('05: facts, plan, conditions, meeting', () => {
     const v = load('fulfillment.json'); if (!v) return;
     keys(v);
     expect(planErrors(v.plan, v.offer)).toEqual(v.plan_errors_expected);
@@ -58,7 +59,7 @@ describe('эталонные примеры по разделам', () => {
     for (const c of v.meeting.cosigned) expect([c.name, evalCond(c.cond, [{ fact: c.fact, received_at: v.funded_at }], v.funded_at, v.funded_at)]).toEqual([c.name, c.expected]);
   });
 
-  test('05, 09: ближний канал — по описанию спецификации', async () => {
+  test('05, 09: near channel — by the description in the specification', async () => {
     const v = load('proximity.json'); if (!v) return;
     const kdf = (dom: string, x: string, c: string) => sha256(concat(utf8(dom), utf8(x), utf8('\n'), fromB64u(c)));
     const hint = (dom: string, x: string, c: string) => toB64u(kdf(dom, x, c).slice(0, 16));
@@ -74,7 +75,7 @@ describe('эталонные примеры по разделам', () => {
     expect(d.meeting.hint).toBe(hint('accord/meet-hint/v1\n', d.meeting.escrow, d.meeting.challenge));
     expect(toHex(kdf('accord/meet-key/v1\n', d.meeting.escrow, d.meeting.challenge))).toBe(d.meeting.link_key_hex);
     expect(d.entry.hint).toBe(hint('accord/entry-hint/v1\n', d.entry.tag, d.entry.challenge));
-    // встреча
+    // meeting
     const m = v.meeting_session, mk = fromHex(d.meeting.link_key_hex);
     const hello = m.frames[0].frame;
     expect(hello.hint).toBe(d.meeting.hint);
@@ -86,7 +87,7 @@ describe('эталонные примеры по разделам', () => {
     expect(await unbox(mk, tokFrame.box)).toEqual(m.token);
     const buyer = m.keys.find((x: { name: string }) => x.name === 'buyer').did;
     expect(meetingErrors(m.token, { key: buyer, escrow: m.escrow, now: m.verify_at, about: m.about, peer: carrier, challenge: hello.challenge })).toEqual([]);
-    // вход
+    // entry
     const e = v.entry_session, ek = fromHex(d.entry.link_key_hex);
     const ent = e.frames[0].frame;
     expect(verifyBytes(ent.venue, fromB64u(ent.sig), concat(utf8('accord/entry-hello/v1\n'), canonicalBytes({ venue: ent.venue, challenge: ent.challenge, at: ent.at })))).toBe(true);
@@ -97,7 +98,7 @@ describe('эталонные примеры по разделам', () => {
     expect(holderProofErrors(e.proof, { tag: d.entry.tag, holder: e.holder, requester: ent.venue, challenge: ent.challenge, now: new Date(e.verify_at) })).toEqual([]);
   });
 
-  test('09: документы и код владения', () => {
+  test('09: documents and holder proof', () => {
     const v = load('documents.json'); if (!v) return;
     keys(v);
     const r = verifyDocument(v.document, { now: new Date(v.verify_at) });
@@ -109,7 +110,7 @@ describe('эталонные примеры по разделам', () => {
     for (const h of v.holder_proofs) expect([h.name, holderProofErrors(h.proof, { ...h.check, now: new Date(h.check.now) }).length === 0]).toEqual([h.name, h.expected_ok]);
   });
 
-  test('03: схема', () => {
+  test('03: schema', () => {
     const v = load('schema.json'); if (!v) return;
     expect(schemaId(v.schema)).toBe(v.schema_id);
     expect(schemaErrors(v.schema)).toEqual(v.schema_errors_expected);
@@ -117,7 +118,7 @@ describe('эталонные примеры по разделам', () => {
     for (const d of v.data) expect([d.name, validateBySchema(v.schema, d.type, d.body).length === 0]).toEqual([d.name, d.expected_ok]);
   });
 
-  test('03: поиск', () => {
+  test('03: search', () => {
     const v = load('search.json'); if (!v) return;
     keys(v);
     for (const [n, c] of Object.entries(v.query_errors) as [string, { query: never; expected_ok: boolean }][]) expect([n, queryErrors(v.schema, c.query).length === 0]).toEqual([n, c.expected_ok]);
@@ -144,7 +145,7 @@ describe('эталонные примеры по разделам', () => {
     expect(pr ? { record: pr.record, before: pr.before?.id ?? null, after: pr.after?.id ?? null } : null).toEqual(v.omission.expected);
   });
 
-  test('06: тарифы и жребий', () => {
+  test('06: tariffs and drawing by lot', () => {
     const v = load('arbitration.json'); if (!v) return;
     const byName = Object.fromEntries(v.tariffs.map((t: { name: string; tariff: unknown }) => [t.name, t.tariff]));
     for (const t of v.tariffs) expect([t.name, tariffErrors(t.tariff).length === 0]).toEqual([t.name, t.expected_ok]);
@@ -155,7 +156,7 @@ describe('эталонные примеры по разделам', () => {
     for (const d of v.draws) { expect(pickArbiter(d.pool, d.seed)).toBe(d.expected); expect(pickArbiter([...d.pool].reverse(), d.seed)).toBe(d.expected); }
   });
 
-  test('11: аудит', async () => {
+  test('11: audit', async () => {
     const v = load('audit.json'); if (!v) return;
     keys(v);
     const sh = v.shamir.shares.map((s: { x: number; y_hex: string }) => ({ x: s.x, y: fromHex(s.y_hex) }));
@@ -173,7 +174,7 @@ describe('эталонные примеры по разделам', () => {
     expect(verifyWarrant(v.warrant.tampered, { now: new Date(v.warrant.verify_at) }).ok).toBe(false);
   });
 
-  test('02: закрытые записи в выдаче журнала', () => {
+  test('02: private records when the journal is served', () => {
     const v = load('logs-redacted.json'); if (!v) return;
     keys(v);
     for (const x of v.views) {
@@ -183,7 +184,7 @@ describe('эталонные примеры по разделам', () => {
     for (const x of v.invalid) expect([x.reason, verifyChain(x.records).ok]).toEqual([x.reason, false]);
   });
 
-  test('07: справка о закрытии и репутация', () => {
+  test('07: closure certificate and reputation', () => {
     const v = load('reputation.json'); if (!v) return;
     keys(v);
     for (const c of v.certs) expect([c.name, verifyClosureCert(c.cert, v.trusted_chains).ok]).toEqual([c.name, c.expected_ok]);

@@ -1,23 +1,23 @@
-# Архитектура accord-core
+# accord-core architecture
 
-## Стек
-TypeScript + Bun; библиотеки и форматы — ADR 0007 в `accord-project`.
+## Stack
+TypeScript + Bun; libraries and formats — ADR 0007 in `accord-project`.
 
-## Интерфейсы расширения
-Ядро определяет интерфейсы, а реализуют их участники и сферы:
+## Extension interfaces
+The core defines the interfaces; participants and spheres implement them:
 
-- **SettlementAdapter** — режим расчёта. Первый — эскроу в сети Accord (в концепте
-  симулятор, `accord-ledger`), потом банк.
-- **Channel** — канал связи: HTTP API, WebSocket.
-- **Storage** — хранение журнала участника.
-- **SchemaSource** — получение схем индексаторов.
-- **DomainProfile** — роли, обязательства и факты исполнения сферы.
-- **TrustRoots** — список доверенных аккредиторов (в концепте — один, в роли
-  государства).
-- **ReputationPolicy** — формула локальной репутации агента.
+- **SettlementAdapter** — settlement mode. The first is escrow in the Accord Network (in the concept,
+  the simulator `accord-ledger`), then a bank.
+- **Channel** — communication channel: HTTP API, WebSocket.
+- **Storage** — storage of a participant's journal.
+- **SchemaSource** — getting indexers' schemas.
+- **DomainProfile** — the roles, obligations and fulfillment facts of a sphere.
+- **TrustRoots** — the list of trusted accreditors (in the concept — one, in the role of
+  the state).
+- **ReputationPolicy** — the agent's local reputation formula.
 
-## Сквозной сценарий концепта
-Каждый участник — свой процесс из своего репозитория: аккредитор, верификатор,
-индексатор, узел магазина, узел службы доставки, агент, симулятор леджера.
-Сценарий: паспорта → регистрация магазина → поиск → соглашение на троих →
-эскроу → факты исполнения → выплата. Этот сценарий — главный интеграционный тест.
+## End-to-end scenario of the concept
+Each participant is a separate process from its own repository: accreditor, verifier,
+indexer, shop node, carrier node, agent, ledger simulator.
+Scenario: passports → shop registration → search → three-party agreement →
+escrow → fulfillment facts → payout. This scenario is the main integration test.

@@ -1,4 +1,4 @@
-// Знакомство по ссылке: участник отдаёт подписанную карточку /.well-known/accord.json. spec: 10 §Знакомство
+// Introduction by link: a participant serves a signed card at /.well-known/accord.json. spec: 10 §Introduction by link
 import { canonicalBytes } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
@@ -9,11 +9,11 @@ export const INFO_SIG_DOMAIN = 'accord/info/v0\n';
 export interface UnsignedInfo {
   v: 0;
   did: Did;
-  /** Роль участника: accreditor, verifier, indexer, node, ledger, gateway… */
+  /** Participant role: accreditor, verifier, indexer, node, ledger, gateway… */
   role: string;
   name: string;
   endpoints: { messages: string; ws: string };
-  /** Документация для людей и ИИ-агентов, если есть. */
+  /** Documentation for people and AI agents, if any. */
   docs: string | null;
 }
 export interface ParticipantInfo extends UnsignedInfo { sig: string }
@@ -27,17 +27,17 @@ export function signInfo(keys: KeyPair, i: { role: string; name: string; docs?: 
 
 export function verifyInfo(raw: unknown): ParticipantInfo {
   const i = raw as ParticipantInfo;
-  if (!i || i.v !== 0 || !isDid(i.did) || typeof i.role !== 'string' || typeof i.name !== 'string' || typeof i.sig !== 'string') throw new Error('карточка участника: неверный формат');
-  if (!verifyBytes(i.did, fromB64u(i.sig), infoBytes(i))) throw new Error('карточка участника: подпись не сходится');
+  if (!i || i.v !== 0 || !isDid(i.did) || typeof i.role !== 'string' || typeof i.name !== 'string' || typeof i.sig !== 'string') throw new Error('participant card: invalid format');
+  if (!verifyBytes(i.did, fromB64u(i.sig), infoBytes(i))) throw new Error('participant card: the signature does not match');
   return i;
 }
 
 /**
- * Узнать участника по ссылке: did, роль, название. Подпись карточки проверяется; дальше
- * всё общение идёт подписанными сообщениями от этого did, поэтому подменить его нельзя.
+ * Get to know a participant by link: did, role, name. The card's signature is checked; from then on
+ * all communication goes in signed messages from this did, so it cannot be impersonated.
  */
 export async function discover(url: string): Promise<ParticipantInfo> {
   const res = await fetch(new URL(INFO_PATH, url), { keepalive: false });
-  if (!res.ok) throw new Error(`${url}: нет карточки участника Accord (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(`${url}: no Accord participant card (HTTP ${res.status})`);
   return verifyInfo(await res.json());
 }
