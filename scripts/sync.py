@@ -94,6 +94,7 @@ def main() -> None:
     msg = 'Sync: ' + ', '.join(n for n, _ in fresh)
     commit = git('commit-tree', tree, *parents, '-m', msg)
     git('reset', '--hard', commit)
+    git('clean', '-fdq')   # files removed in the working repositories; the tree was clean at the start, so nothing else is lost
     print(msg)
 
 
