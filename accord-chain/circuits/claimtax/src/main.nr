@@ -26,8 +26,11 @@ global N: u32 = 256;
 global K: u32 = 4;
 global Q: Field = 3329;
 global HALF: Field = 1665;
-/// Rows in the rate table.
+/// Rows in the rate table: a currency each; kinds of tax in a row; parts of a payout with kinds of their own.
 global T: u32 = 8;
+global R: u32 = 8;
+global P: u32 = 4;
+global TAG_TAXTERMS: Field = 30;
 
 /// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
@@ -193,9 +196,13 @@ fn main(
     rho_pay: Field,
     rho_rest: Field,
     tax_assets: [Field; T],
-    tax_bps: [u64; T],
+    tax_kinds: [[Field; R]; T],
+    tax_bps: [[u64; R]; T],
     tax_owners: [Field; T],
     tax_keys: [Field; T],
+    part_kinds: [Field; P],
+    part_shares: [u64; P],
+    part_salt: Field,
     key: [Field; (K + K * K) * N],
     key_x: Field,
     key_y: Field,
@@ -214,6 +221,7 @@ fn main(
     cm_pay: pub Field,
     cm_rest: pub Field,
     tax_cm: pub Field,
+    tax_terms: pub Field,
     cm_tax: pub Field,
     tax_ct: pub Field,
     tax_seen: pub Field,
@@ -235,28 +243,62 @@ fn main(
         pay = 0;
     }
     let rest: u64 = cap - pay;
-    // the rate table is the one on the network: (currency, rate in basis points, treasury owner, treasury key) × T
-    let mut flat: [Field; 4 * T] = [0; 4 * T];
+    // the rate table is the one on the network: (currency, treasury owner, treasury key, (kind, rate in basis points) × R) × T
+    let mut flat: [Field; (3 + 2 * R) * T] = [0; (3 + 2 * R) * T];
     for j in 0..T {
-        flat[4 * j] = tax_assets[j];
-        flat[4 * j + 1] = tax_bps[j] as Field;
-        flat[4 * j + 2] = tax_owners[j];
-        flat[4 * j + 3] = tax_keys[j];
+        let at = j * (3 + 2 * R);
+        flat[at] = tax_assets[j];
+        flat[at + 1] = tax_owners[j];
+        flat[at + 2] = tax_keys[j];
+        for k in 0..R {
+            flat[at + 3 + 2 * k] = tax_kinds[j][k];
+            flat[at + 4 + 2 * k] = tax_bps[j][k] as Field;
+        }
     }
     assert(hash(flat, TAG_TAX) == tax_cm);
-    let mut bp: u64 = 0;
+    let mut kinds: [Field; R] = [0; R];
+    let mut bps: [u64; R] = [0; R];
     let mut treasury: Field = 0;
     // a currency without a rate: sealed for the first treasury, so that nobody sees the difference; it reads a zero
     let mut sealed_for: Field = tax_keys[0];
     for j in 0..T {
         if tax_assets[j] == asset {
-            bp = tax_bps[j];
+            kinds = tax_kinds[j];
+            bps = tax_bps[j];
             treasury = tax_owners[j];
             sealed_for = tax_keys[j];
         }
     }
-    assert(bp <= 10000);
-    let tax: u64 = ((pay as u128) * (bp as u128) / 10000) as u64;
+    // what the payout is for: up to P parts of different kinds, as the sides have agreed (tax_terms is in the plan). A refund needs none of it.
+    let mut terms: [Field; 2 * P + 1] = [0; 2 * P + 1];
+    for i in 0..P {
+        terms[2 * i] = part_kinds[i];
+        terms[2 * i + 1] = part_shares[i] as Field;
+    }
+    terms[2 * P] = part_salt;
+    assert((mode == 1) | (hash(terms, TAG_TAXTERMS) == tax_terms));
+    let mut total: u64 = 0;
+    for i in 0..P {
+        total += part_shares[i];
+    }
+    assert(total != 0);
+    // the payout is cut by the borders of the shares, so the parts together are exactly the payout. A kind that is not in the table is taxed at the first rate.
+    let mut tax: u64 = 0;
+    let mut sum: u64 = 0;
+    let mut from: u64 = 0;
+    for i in 0..P {
+        sum += part_shares[i];
+        let to = ((pay as u128) * (sum as u128) / (total as u128)) as u64;
+        let mut bp = bps[0];
+        for k in 0..R {
+            if (kinds[k] == part_kinds[i]) & (part_kinds[i] != 0) {
+                bp = bps[k];
+            }
+        }
+        assert(bp <= 10000);
+        tax += (((to - from) as u128) * (bp as u128) / 10000) as u64;
+        from = to;
+    }
     assert(note(pay - tax, asset, recipient, rho_pay) == cm_pay);
     let packed_key: [Field; 244] = pack::<_, 244, 21, 12>(key);
     let mut k = [0; 246];

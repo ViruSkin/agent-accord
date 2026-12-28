@@ -8,12 +8,12 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
-import { Wallet, newEstate, type EstateNotes, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress, type PurseCall } from './wallet.ts';
+import { Wallet, newEstate, type EstateNotes, commitAmount, type SumOpening, type LineOpening, type LineTo, type ShieldedAddress, type PurseCall } from './wallet.ts';
 import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseMotion, type PurseMove, type PurseVote } from './purse.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
-import { hex, proveGroupSum, randomField, EPOCH_MS } from './zk.ts';
+import { taxTermsFit, hex, proveGroupSum, randomField, EPOCH_MS } from './zk.ts';
 import { heirErrors, letterFits, sealFits, sealLetters, unsealLetters, willTermsCm, type Heir, type WillLetter, type WillState } from './will.ts';
 import type { LineState, PEscrow, PoolOutput, PlanPublic, TaxRate } from './state.ts';
 
@@ -555,6 +555,11 @@ export class Party {
     const want = this.saved.currency?.[escrow];
     return want !== undefined && op.currency !== want ? `the line is in ${op.currency}, and the deal is in ${want}` : undefined;
   }
+  /** A taxable payout can be claimed only with the terms of tax (ADR 0135): an opening without them is not a payment. */
+  private taxWrong(d: DealView, op: LineOpening): string | undefined {
+    const want = d.plan.payouts[op.index]?.tax;
+    return want !== undefined && !taxTermsFit(op.tax, want) ? 'the terms of tax in the opening are not those of the plan' : undefined;
+  }
   /** The role key of a deal for a staff member's device (spec 01 §Organization staff): without the secret that replaces it. */
   dealSecret(escrow: string): RoleKeySecret { return roleKeySecret(this.keyFor(escrow)); }
   keyFor(escrow: string): KeyPair {
@@ -566,7 +571,7 @@ export class Party {
   // ---------- money into the deal ----------
   /** The payer locks its payouts (lines to the recipients). The openings travel to the recipients in the operation itself. */
   /** cond — the hidden lock condition (the amount is at least, currency, salt): the deal's weight in a group by amount (spec 12 §Groups). */
-  async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult> {
+  async lock(escrow: string, o: { plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: LineTo[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult> {
     const from = await this.payingFrom(escrow, o.lines, o.currency);
     if (!from.purse) await this.ensure(from.amount, o.currency);
     const r = await from.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o, ...(from.purse ? { purse: from.purse } : {}) });
@@ -584,13 +589,13 @@ export class Party {
   learnOpening(escrow: string, op: LineOpening): boolean {
     const d = this.deals.get(escrow), l = d?.lines.find(x => x?.cm === op.cm);
     if (!d || !l || op.escrow !== escrow || !Wallet.checkOpening(op, l.cm)) return false;
-    if (op.index !== l.payout) return false;
+    if (op.index !== l.payout || (!this.owns(op.payer.owner) && this.taxWrong(d, op))) return false;
     if (!l.opening) { l.opening = op; (this.saved.openings[escrow] ??= []).push(op); this.persist(); if (l.state !== 'locked' && l.state !== 'claimed') void this.autoClaim(d, l); }
     return true;
   }
   /** A role's deposit: lines for the payouts it backs. */
   /** cond — the hidden deposit condition from the plan (ADR 0087): the amount is at least min, the deposit currency, the salt from the agreement. */
-  async deposit(escrow: string, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+  async deposit(escrow: string, role: string, currency: string, lines: (LineTo & { payout: number })[], cond?: { min: number; salt: string }): Promise<TxResult> {
     const from = await this.payingFrom(escrow, lines, currency);
     if (!from.purse) await this.ensure(from.amount, currency);
     const r = await from.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}), ...(from.purse ? { purse: from.purse } : {}) });
@@ -602,7 +607,7 @@ export class Party {
    * Move our line of the source deal into the destination deal (ADR 0094): open it (plan, keys) or make a role's deposit.
    * Signed with our role key in the destination deal (bind before the call).
    */
-  async move(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+  async move(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: (LineTo & { payout: number })[], cond?: { min: number; salt: string }): Promise<TxResult> {
     const d = this.deals.get(from.escrow), l = d?.lines[from.line];
     if (!l?.opening) throw new Error('we do not have the opening of this line');
     const r = await (this.walletOf(l.opening.payer.owner) ?? this.wallet).moveLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
@@ -615,7 +620,7 @@ export class Party {
    * the destination deal named by the fact. Signed with our key in the destination deal (bind before the call). The money stays
    * the payer's: a refund on the destination lines and the remainder comes to them.
    */
-  async spend(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
+  async spend(from: { escrow: string; line: number }, to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string }, lines: (LineTo & { payout: number })[], cond?: { min: number; salt: string }): Promise<TxResult> {
     const l = this.deals.get(from.escrow)?.lines[from.line];
     if (!l?.opening) throw new Error('we do not have the opening of this line');
     const r = await (this.walletOf(l.opening.recipient.owner) ?? this.wallet).spendLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
@@ -630,7 +635,7 @@ export class Party {
    * Signed with our key in the destination deal (bind before the call); back — with a one-time key.
    */
   async moveHidden(from: { escrow: string; line: number }, to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string } | null,
-    lines: { payout: number; cap: number; to: ShieldedAddress }[], o: { cond?: { min: number; salt: string }; back?: boolean } = {}): Promise<TxResult> {
+    lines: (LineTo & { payout: number })[], o: { cond?: { min: number; salt: string }; back?: boolean } = {}): Promise<TxResult> {
     const l = this.deals.get(from.escrow)?.lines[from.line];
     if (!l?.opening) throw new Error('we do not have the opening of this line');
     if (!l.hidden) throw new Error('the line was not taken out by a hidden move');
@@ -878,7 +883,7 @@ export class Party {
         d.lines[l.index] = { index: l.index, payout: l.payout, funder: l.funder, cm: l.cm, state: 'locked', src_cm: ZERO, opening: op };
         // a hidden condition named in the plan is proven to the network, currency included (ADR 0087); one that is not in the plan proves nothing
         // what we put in ourselves we know (a cover in securities); a remainder of a moved line is in the currency of that line: the circuit keeps it
-        const wrong = op && kind !== 'moved' && !this.owns(op.payer.owner) && !(typeof ch.cond === 'string' && canonicalString(d.plan as unknown as Json).includes(ch.cond)) ? this.lineWrong(escrow, op) : undefined;
+        const wrong = (op && !this.owns(op.payer.owner) && this.taxWrong(d, op)) || (op && kind !== 'moved' && !this.owns(op.payer.owner) && !(typeof ch.cond === 'string' && canonicalString(d.plan as unknown as Json).includes(ch.cond)) ? this.lineWrong(escrow, op) : undefined);
         if (wrong) { d.lines[l.index]!.wrong = wrong; this.emit({ escrow, kind: 'mismatch', change: ch, line: d.lines[l.index]! }); continue; }
         if (op) this.emit({ escrow, kind: 'line', change: ch, line: d.lines[l.index]! });
       }
@@ -951,7 +956,7 @@ export class Party {
     const taxed = !!d.plan.payouts[l.payout]?.tax;
     const run = async () => {
       const tax = taxed ? (await this.client.proven(['tax']) ?? []) as unknown as TaxRate[] : undefined;
-      return w().claimLine(key, { opening: op, line: l.index, mode: mode!, drawn: mode === 0 && d.plan.draw?.role === d.plan.payouts[l.payout]!.to, ...(src ? { src } : {}), ...(tax ? { tax } : {}) });
+      return w().claimLine(key, { opening: op, line: l.index, mode: mode!, drawn: mode === 0 && d.plan.draw?.role === d.plan.payouts[l.payout]!.to, ...(src ? { src } : {}), ...(tax ? { tax, tax_terms: d.plan.payouts[l.payout]!.tax! } : {}) });
     };
 
     this.inFlight++;
