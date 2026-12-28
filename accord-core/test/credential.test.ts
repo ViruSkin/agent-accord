@@ -50,15 +50,15 @@ describe('passport', () => {
     if (!r.ok) expect(r.errors).toContain('the passport is revoked');
   });
 
-  test('accreditation revoked from a date: old passports live, new ones do not', async () => {
+  test('accreditation revoked: neither new passports nor earlier ones are valid — the date of issue is only the word of the revoked verifier', async () => {
     const w = await world();
     const old = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 90 * DAY, now: t('2026-10-01T00:00:00Z') }).credential;
     const fresh = issueCredential(w.verifier, { subject: w.holder.did, kind: 'person', claims, ttlMs: 90 * DAY, now: t('2026-11-05T00:00:00Z') }).credential;
+    const now = t('2026-11-10T00:00:00Z'), before = w.view(); before.ingest(await w.accLog.list());
     await w.accLog.append({ type: RT.accreditationRevoke, body: { accreditation: recordId(w.acc), since: '2026-11-01T00:00:00Z', reason: 'compromised' } });
     const v = w.view(); v.ingest(await w.accLog.list());
-    const now = t('2026-11-10T00:00:00Z');
-    expect(verifyCredential(old, v, { now }).ok).toBe(true);
-    expect(verifyCredential(fresh, v, { now }).ok).toBe(false);
+    expect(verifyCredential(old, before, { now }).ok).toBe(true);
+    for (const c of [old, fresh]) expect(verifyCredential(c, v, { now }).ok).toBe(false);
   });
 
   test('accreditation only for the required kind of passports', async () => {

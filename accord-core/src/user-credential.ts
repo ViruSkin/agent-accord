@@ -47,7 +47,7 @@ export function verifyHybridJws(jws: string, signer?: Did, at?: string | ((paylo
   let sig: Uint8Array;
   try { sig = fromB64u(s); } catch { throw new Error('the signature is not base64url'); }
   const when = typeof at === 'function' ? at(payload) : at;
-  if (!verifyBytes(header.kid, sig, utf8(JOSE_DOMAIN + h + '.' + p), when !== undefined ? { at: when } : {})) throw new Error('the signature does not match');
+  if (!verifyBytes(header.kid, sig, utf8(JOSE_DOMAIN + h + '.' + p), when !== undefined ? { at: when } : { live: true })) throw new Error('the signature does not match');
   return { header, payload, signer: header.kid };
 }
 

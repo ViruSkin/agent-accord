@@ -61,6 +61,11 @@ async function unbox<T>(k: Uint8Array, s: string): Promise<T> {
 }
 const next = async (link: ProximityLink, ms = FRAME_MS) => dec(await link.receive(ms));
 
+/**
+ * This is a check that someone on this link answers at once, not a proof of distance: whoever knows the deal id can answer pings from
+ * nearby and relay the rest. The distance is up to the radio layer (NFC, Bluetooth LE); what protects the person is that they
+ * confirm the meeting on their own device (spec 05 §Meeting).
+ */
 /** Measure the round trip: MEET_PINGS pings, each with a reply known only to whoever has the channel key. Returns the longest round trip. */
 async function measure(link: ProximityLink, k: Uint8Array): Promise<number> {
   let worst = 0;
@@ -126,8 +131,9 @@ export async function answerMeeting(link: ProximityLink, input: { deals: Meeting
   if (!peer || !isDid(peer) || inner.role === deal.role) return refuse('there is no such role in the deal');
   if (!Number.isSafeInteger(inner.at) || Math.abs(now() - inner.at) > 60_000) return refuse('the challenge is out of date');
   const about = inner.about ?? undefined;
-  if (!verifyBytes(peer, fromB64u(inner.sig), helloBytes({ escrow: deal.escrow, role: inner.role, with: inner.with, challenge: f.challenge, at: inner.at, ...(about !== undefined ? { about } : {}) })))
-    return refuse('the challenge is not signed by a party to the deal');
+  let signed = false;
+  try { signed = verifyBytes(peer, fromB64u(inner.sig), helloBytes({ escrow: deal.escrow, role: inner.role, with: inner.with, challenge: f.challenge, at: inner.at, ...(about !== undefined ? { about } : {}) }), { live: true }); } catch { /* not base64url */ }
+  if (!signed) return refuse('the challenge is not signed by a party to the deal');
   const rttMs = await measure(link, k);
   if (rttMs > (input.maxRttMs ?? MEET_MAX_RTT_MS)) return refuse(`the other party is far away: round trip ${Math.round(rttMs)} ms`);
   if (!await input.confirm({ escrow: deal.escrow, role: deal.role, peerRole: inner.role, ...(about !== undefined ? { about } : {}), rttMs })) return refuse('the person did not confirm');
@@ -194,7 +200,7 @@ export async function answerEntry(link: ProximityLink, input: { tickets: EntryTi
   if (f.t !== 'entry' || f.v !== MEET_LINK_V || typeof f.challenge !== 'string' || !isDid(f.venue) || !Number.isSafeInteger(f.at)) return refuse('expected an entry challenge');
   if (Math.abs(now() - f.at) > 60_000) return refuse('the challenge is out of date');
   let ok = false;
-  try { ok = verifyBytes(f.venue, fromB64u(f.sig), entryHelloBytes({ venue: f.venue, challenge: f.challenge, at: f.at })); } catch { ok = false; }
+  try { ok = verifyBytes(f.venue, fromB64u(f.sig), entryHelloBytes({ venue: f.venue, challenge: f.challenge, at: f.at }), { live: true }); } catch { ok = false; }
   if (!ok) return refuse('the challenge is not signed by whoever is calling');
   const mine = input.tickets.filter(t => t.issuer === f.venue);
   if (!mine.length) return refuse('I have none of your tickets');

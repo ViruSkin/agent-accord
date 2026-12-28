@@ -95,7 +95,7 @@ const envelopes = {
     { name: 'body changed', receiver: shop.did, envelope: { ...e1, body: { q: 'another request', limit: 10 } } },
     { name: 'addressed to another recipient', receiver: alice.did, envelope: e1 },
     { name: 'signature with the record prefix', receiver: shop.did, envelope: { ...e1, sig: toB64u(signBytes(alice, concat(utf8(RECORD_SIG_DOMAIN), canonicalBytes(e1u)))) } },
-    { name: 'lifetime longer than a day', receiver: shop.did, envelope: createEnvelope(alice, { to: shop.did, type: 'example.request', id: 'ICEiIyQlJicoKSorLC0uLw', now: t0, ttlMs: 25 * 3600_000, body: null }) },
+    { name: 'lifetime longer than an hour', receiver: shop.did, envelope: createEnvelope(alice, { to: shop.did, type: 'example.request', id: 'ICEiIyQlJicoKSorLC0uLw', now: t0, ttlMs: 2 * 3600_000, body: null }) },
   ],
 };
 await Bun.write(new URL('envelopes.json', out), JSON.stringify(envelopes, null, 2) + '\n');

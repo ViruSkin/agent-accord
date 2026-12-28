@@ -131,7 +131,7 @@ export function verifyClosure(raw: unknown, trustedLedgers?: Did[]): { ok: true;
   for (const k of Object.keys(c)) if (![...CLOSURE_FIELDS, 'sig'].includes(k as never)) return { ok: false, errors: [`certificate: extra field ${k}`] };
   let sig: Uint8Array;
   try { sig = fromB64u(c.sig); } catch { return { ok: false, errors: ['certificate: sig'] }; }
-  if (!verifyBytes(c.ledger, sig, closureBytes(c))) return { ok: false, errors: ['certificate: the ledger signature does not match'] };
+  if (!verifyBytes(c.ledger, sig, closureBytes(c), { at: c.closed_at })) return { ok: false, errors: ['certificate: the ledger signature does not match'] };
   if (trustedLedgers && !trustedLedgers.includes(c.ledger)) return { ok: false, errors: ['certificate: the ledger is not trusted'] };
   return { ok: true, closure: c };
 }
@@ -157,7 +157,7 @@ export function verifyStake(raw: unknown, trustedLedgers?: Did[]): { ok: true; s
   if (typeof raw !== 'object' || raw === null || s.v !== 0 || !isDid(s.ledger) || !isDid(s.party) || !isDid(s.beneficiary)) return { ok: false, errors: ['stake receipt: format'] };
   let sig: Uint8Array;
   try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: ['stake receipt: sig'] }; }
-  if (!verifyBytes(s.ledger, sig, stakeBytes(s))) return { ok: false, errors: ['stake receipt: the ledger signature does not match'] };
+  if (!verifyBytes(s.ledger, sig, stakeBytes(s), { at: s.at })) return { ok: false, errors: ['stake receipt: the ledger signature does not match'] };
   if (trustedLedgers && !trustedLedgers.includes(s.ledger)) return { ok: false, errors: ['stake receipt: the ledger is not trusted'] };
   return { ok: true, stake: s };
 }

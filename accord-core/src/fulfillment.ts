@@ -1,7 +1,8 @@
 // Fulfillment facts and payout conditions (escrow). spec: 05
 import { canonicalBytes, assertAccordJson, hashId, type HashId, type Json } from './canonical.ts';
-import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
+import { isDid, signBytes, verifyBytes, type Did, type KeyPair, historyFor, type KeyHistories } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 import { rolesOf, type Offer } from './agreement.ts';
 import { isAssetCode } from './asset.ts';
 
@@ -38,7 +39,7 @@ export function signFact(keys: KeyPair, input: { agreement: HashId; role: string
 }
 
 /** Check a fact against the agreement: the signature and that the participant really holds this role. */
-export function verifyFact(raw: unknown, offer: Offer, agreementId: HashId): string[] {
+export function verifyFact(raw: unknown, offer: Offer, agreementId: HashId, o: KeyHistories = {}): string[] {
   const f = raw as Fact;
   if (typeof raw !== 'object' || raw === null) return ['the fact must be an object'];
   for (const k of Object.keys(f)) if (![...FACT_FIELDS, 'sig'].includes(k as never)) return [`${k}: extra field`];
@@ -47,7 +48,8 @@ export function verifyFact(raw: unknown, offer: Offer, agreementId: HashId): str
   if (!rolesOf(offer, f.party).includes(f.role)) return ['the participant does not hold this role'];
   let sig: Uint8Array;
   try { sig = fromB64u(f.sig); } catch { return ['sig']; }
-  if (!verifyBytes(f.party, sig, factSigningBytes(f))) return ['the fact signature does not match'];
+  if (!isTime(f.at)) return ['fact: at'];
+  if (!verifyBytes(f.party, sig, factSigningBytes(f), { at: f.at, ...historyFor(o, f.party) })) return ['the fact signature does not match'];
   return [];
 }
 

@@ -1,4 +1,4 @@
-// Identity and keys. spec: 01; ADR 0019
+// Identity and keys. spec: 01; ADR 0019, 0115
 // A participant is a key set: classical (Ed25519, X25519) and post-quantum (ML-DSA-87, ML-KEM-1024), and for root
 // participants also SLH-DSA. The did is the hash of the set; every signature carries the whole set and signatures by
 // ALL its keys. If one algorithm is broken, the others keep the signature safe. A new algorithm is a new name in the
@@ -11,9 +11,11 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base58 } from '@scure/base';
 import { concat, fromB64u, toB64u, toHex, utf8 } from './bytes.ts';
-import { canonicalBytes, hashId, type HashId, type Json } from './canonical.ts';
+import { canonicalBytes, hashId, HASH_ID_RE, type HashId, type Json } from './canonical.ts';
+import { otsPublic, otsRecover, otsSign } from './ots.ts';
+import { parseTime } from './time.ts';
 
-/** Participant identifier: did:accord:z + base58btc(SHA-256(canonical key set)). */
+/** Participant identifier: did:accord:z + base58btc(SHA-256(canonical head of the first key set)). */
 export type Did = `did:accord:z${string}`;
 const DID_PREFIX = 'did:accord:z';
 
@@ -25,15 +27,22 @@ export type SigAlg = typeof SIG_ALGS[number];
 export type KemAlg = typeof KEM_ALGS[number];
 
 export interface PublicKey<A extends string = string> { alg: A; pk: string } // pk — base64url
-/** Set of public keys. next — hash of the public keys of the next set (key rotation announced in advance). */
+/** Set of public keys. next — commitment to the next set (key rotation announced in advance), NO_NEXT — there will be none. */
 export interface KeySet { v: 1; sign: PublicKey<SigAlg>[]; kem: PublicKey<KemAlg>[]; next: HashId }
+/** Head of a key set: the keys by their hash. The did is the hash of the head of the first set. */
+export interface KeySetHead { v: 1; keys: HashId; next: HashId }
 
 /**
- * Key rotation (spec 01 §Key rotation): a new set whose public keys give the hash announced in next of the previous one.
- * Signed by the new set itself — only whoever has the secret announced in advance can make it. n — number of
- * the new set (the first is 0, after the first rotation — 1), prev — hashId of the previous set, at — when rotated.
+ * Key rotation (spec 01 §Key rotation): the new set (by the hash of its keys) that gives, together with the one-time key, the
+ * commitment announced in next of the previous one. sig — a one-time signature (ots.ts): only whoever has the next-key secret can
+ * make it, and the secret is destroyed after it. n — number of the new set (the first is 0), prev — hashId of the previous
+ * rotation (of the first set's head for the first one), at — when rotated in the owner's words. leaked — the owner says that the
+ * previous secrets may be in someone else's hands: what they signed counts only if its time is established by someone else.
  */
-export interface KeyRotation { v: 1; did: Did; n: number; prev: HashId; keys: KeySet; at: string; sig: string }
+export interface KeyRotation { v: 1; did: Did; n: number; prev: HashId; keys: HashId; next: HashId; at: string; leaked: boolean; sig: string }
+export const rotationId = (r: KeyRotation): HashId => hashId(r as unknown as Json);
+/** next of a set that cannot be rotated: one-time keys and participants created without a next-key secret. */
+export const NO_NEXT = `sha256:${'0'.repeat(64)}` as HashId;
 
 /**
  * A participant's key pair. secretKey — the secret of the current set (32 bytes), all its keys are derived from it.
@@ -48,8 +57,8 @@ export interface KeyPair {
   root: boolean;
   /** number of the current set: 0 — the first, grows with every rotation */
   gen: number;
-  /** the first set: its hash is the did */
-  inception: KeySet;
+  /** head of the first set: its hash is the did */
+  inception: KeySetHead;
   /** key rotations in order, from the first set to the current one */
   rotations: KeyRotation[];
   /** secrets of the previous sets — to open data sealed for them earlier */
@@ -83,29 +92,38 @@ function material(seed: Uint8Array, root: boolean) {
   return { pub, sec: { ed: edSk, dsa: dsa.secretKey, ...(slh ? { slh: slh.secretKey } : {}), x: xSk, kem: kem.secretKey } as Secrets };
 }
 
-/** did of a key set. */
-export const didOf = (ks: KeySet): Did => `${DID_PREFIX}${base58.encode(sha256(canonicalBytes(ks)))}`;
+/** Hash of the set's keys. */
+const keysHash = (ks: Pick<KeySet, 'sign' | 'kem'>): HashId => hashId({ sign: ks.sign, kem: ks.kem } as unknown as Json);
+export const headOf = (ks: KeySet): KeySetHead => ({ v: 1, keys: keysHash(ks), next: ks.next });
+const didOfHead = (h: KeySetHead): Did => `${DID_PREFIX}${base58.encode(sha256(canonicalBytes(h as unknown as Json)))}`;
+/** did of a (first) key set. */
+export const didOf = (ks: KeySet): Did => didOfHead(headOf(ks));
 
-/** Hash of the set's public keys from the secret — what is announced in next. */
-export const nextCommitment = (seed: Uint8Array, opts: { root?: boolean } = {}): HashId => hashId(material(seed, !!opts.root).pub);
-/** Secret of the next set if no separate one is given: derived from the current one (spec 01 §Master secret). */
-export const derivedNextSecret = (seed: Uint8Array) => derive(seed, 'next', 32);
+// The next-key secret gives two independent secrets: of the set itself and of the one-time key that signs the rotation to it.
+// After the rotation only the first is kept: whoever steals the working keys can neither rotate them nor redo the rotation.
+const setSecret = (next: Uint8Array) => derive(next, 'set', 32);
+const otsSecret = (next: Uint8Array) => derive(next, 'rotation', 32);
+const commitment = (keys: HashId, ots: Uint8Array): HashId => hashId({ keys, ots: toB64u(ots) });
+
+/** Commitment to the next set from the next-key secret — what is announced in next. */
+export const nextCommitment = (nextSecret: Uint8Array, opts: { root?: boolean } = {}): HashId =>
+  commitment(keysHash(material(setSecret(nextSecret), !!opts.root).pub), otsPublic(otsSecret(nextSecret)));
 
 /**
- * Key pair from a secret. next — a separate secret of the next set (or its hash if the secret itself is kept in another
- * place): then a stolen current secret does not allow rotating the keys in the owner's place. Without next the next one
- * is derived from the seed.
+ * Key pair from a secret. next — the next-key secret, created separately (or its commitment if the secret itself is kept in
+ * another place). Without next the keys cannot be rotated: it is never derived from the seed, otherwise whoever stole the seed
+ * would rotate the keys in the owner's place.
  */
 export function keyPairFromSeed(seed: Uint8Array, opts: { root?: boolean; next?: Uint8Array | HashId } = {}): KeyPair {
   if (seed.length !== 32) throw new TypeError('seed must be 32 bytes');
   const root = !!opts.root;
   const now = material(seed, root);
-  // the public keys of the next set are shown nowhere before the rotation — only their hash
-  const next = typeof opts.next === 'string' ? opts.next : hashId(material(opts.next ?? derivedNextSecret(seed), root).pub);
+  // the public keys of the next set are shown nowhere before the rotation — only the commitment
+  const next = opts.next === undefined ? NO_NEXT : typeof opts.next === 'string' ? opts.next : nextCommitment(opts.next, { root });
   const keyset: KeySet = { v: 1, sign: now.pub.sign, kem: now.pub.kem, next };
-  const k: KeyPair = { did: didOf(keyset), keyset, secretKey: seed.slice(), root, gen: 0, inception: keyset, rotations: [], previous: [], origin: seed.slice() };
+  const k: KeyPair = { did: didOf(keyset), keyset, secretKey: seed.slice(), root, gen: 0, inception: headOf(keyset), rotations: [], previous: [], origin: seed.slice() };
   secrets.set(k, now.sec);
-  book.set(k.did, { inception: keyset, rotations: [], keyset });
+  learn(k.did, [], keyset);
   return k;
 }
 
@@ -113,78 +131,83 @@ export function keyPairFromSeed(seed: Uint8Array, opts: { root?: boolean; next?:
  * Restore a pair after key rotations: secret of the current set, hash of the next one, the first set and the rotations,
  * secrets of the previous ones. The rotations are verified; the current set must be the last of them.
  */
-export function keyPairFromHistory(input: { seed: Uint8Array; root?: boolean; next: HashId; inception: KeySet; rotations: KeyRotation[]; previous: Uint8Array[] }): KeyPair {
-  const root = !!input.root, did = didOf(input.inception);
+export function keyPairFromHistory(input: { seed: Uint8Array; root?: boolean; next: HashId; inception: KeySetHead; rotations: KeyRotation[]; previous: Uint8Array[] }): KeyPair {
+  const root = !!input.root, did = didOfHead(input.inception);
   const h = historyErrors(did, input.inception, input.rotations);
-  if (h.errors.length) throw new Error(`key history: ${h.errors.join('; ')}`);
+  if (h.error) throw new Error(`key history: ${h.error}`);
   const now = material(input.seed, root);
   const keyset: KeySet = { v: 1, sign: now.pub.sign, kem: now.pub.kem, next: input.next };
-  if (canonicalBytes(keyset).join() !== canonicalBytes(h.keyset).join()) throw new Error('the secret is not from the last set in the history');
+  if (keysHash(keyset) !== h.head.keys || keyset.next !== h.head.next) throw new Error('the secret is not from the last set in the history');
   const k: KeyPair = { did, keyset, secretKey: input.seed.slice(), root, gen: input.rotations.length, inception: input.inception, rotations: input.rotations.slice(),
     previous: input.previous.map(p => p.slice()), origin: (input.previous[0] ?? input.seed).slice() };
   secrets.set(k, now.sec);
-  learn(did, input.inception, input.rotations);
+  learn(did, input.rotations, keyset);
   return k;
 }
 
 const ROT_DOMAIN = utf8('accord/keys/v1\n');
-const rotationBytes = (r: Omit<KeyRotation, 'sig'>) => concat(ROT_DOMAIN, canonicalBytes({ v: r.v, did: r.did, n: r.n, prev: r.prev, keys: r.keys, at: r.at }));
+const rotationBytes = (r: Omit<KeyRotation, 'sig'>) =>
+  concat(ROT_DOMAIN, canonicalBytes({ v: r.v, did: r.did, n: r.n, prev: r.prev, keys: r.keys, next: r.next, at: r.at, leaked: r.leaked }));
 
 /**
- * Rotate the keys to the announced set. nextSeed — the secret whose hash is announced in next of the current set; after
- * — the secret of the set after it (its hash goes into next of the new one). The pair changes in place; the rotation
- * record is returned — it is published in the journal so that everyone learns at once.
+ * Rotate the keys to the announced set. nextSecret — the next-key secret; after — the secret for the rotation after it (or its
+ * commitment); without it this set is the last. leaked — the current secrets may have been stolen. The pair changes in place; the
+ * rotation record is returned — it is published in the journal and announced to the network. nextSecret MUST be destroyed
+ * afterwards: a one-time key signs once.
  */
-export function rotateKeys(k: KeyPair, nextSeed: Uint8Array, o: { after?: Uint8Array | HashId; now?: Date } = {}): KeyRotation {
-  if (nextSeed.length !== 32) throw new TypeError('the secret of the next set must be 32 bytes');
-  const m = material(nextSeed, k.root);
-  if (hashId(m.pub) !== k.keyset.next) throw new Error('this is not the announced next set: the secret does not fit');
-  const next = typeof o.after === 'string' ? o.after : hashId(material(o.after ?? derivedNextSecret(nextSeed), k.root).pub);
+export function rotateKeys(k: KeyPair, nextSecret: Uint8Array, o: { after?: Uint8Array | HashId; now?: Date; leaked?: boolean } = {}): KeyRotation {
+  if (nextSecret.length !== 32) throw new TypeError('the next-key secret must be 32 bytes');
+  if (k.keyset.next !== nextCommitment(nextSecret, { root: k.root })) throw new Error('this is not the announced next set: the secret does not fit');
+  const seed = setSecret(nextSecret), m = material(seed, k.root);
+  const next = o.after === undefined ? NO_NEXT : typeof o.after === 'string' ? o.after : nextCommitment(o.after, { root: k.root });
   const keys: KeySet = { v: 1, sign: m.pub.sign, kem: m.pub.kem, next };
-  const u = { v: 1 as const, did: k.did, n: k.gen + 1, prev: hashId(k.keyset as unknown as Json), keys, at: (o.now ?? new Date()).toISOString() };
-  const rot: KeyRotation = { ...u, sig: toB64u(partsBytes(keys, m.sec, input(k.did, rotationBytes(u)))) };
+  const last = k.rotations.at(-1);
+  const u = { v: 1 as const, did: k.did, n: k.gen + 1, prev: last ? rotationId(last) : hashId(k.inception as unknown as Json), keys: keysHash(keys), next, at: (o.now ?? new Date()).toISOString(), leaked: !!o.leaked };
+  const rot: KeyRotation = { ...u, sig: toB64u(otsSign(otsSecret(nextSecret), rotationBytes(u))) };
   k.previous.push(k.secretKey);
-  k.secretKey = nextSeed.slice();
+  k.secretKey = seed;
   k.keyset = keys;
   k.gen = rot.n;
   k.rotations.push(rot);
   secrets.set(k, m.sec);
-  learn(k.did, k.inception, k.rotations);
+  learn(k.did, k.rotations, keys);
   return rot;
 }
 
-/** Verify a key history: the first set gives the did, each rotation leads to the announced set and is signed by it. */
-function historyErrors(did: Did, inception: KeySet, rotations: KeyRotation[]): { errors: string[]; keyset: KeySet } {
-  if (keySetErrors(inception).length) return { errors: ['the first set is invalid'], keyset: inception };
-  if (didOf(inception) !== did) return { errors: ['the first set does not give this did'], keyset: inception };
-  let cur = inception;
+/** Verify a key history: the first set gives the did, each rotation leads to the announced set. */
+function historyErrors(did: Did, inception: KeySetHead, rotations: KeyRotation[]): { error: string | null; head: { keys: HashId; next: HashId } } {
+  let head: { keys: HashId; next: HashId } = inception;
+  const bad = (error: string) => ({ error, head });
+  if (!inception || typeof inception !== 'object' || Object.keys(inception).length !== 3 || inception.v !== 1 || !HASH_ID_RE.test(inception.keys) || !HASH_ID_RE.test(inception.next)) return bad('the first set is invalid');
+  if (didOfHead(inception) !== did) return bad('the first set does not give this did');
+  let prev = hashId(inception as unknown as Json), at = -Infinity;
   for (const [i, r] of rotations.entries()) {
-    if (!r || r.v !== 1 || r.did !== did || r.n !== i + 1 || typeof r.at !== 'string' || Number.isNaN(Date.parse(r.at)) || typeof r.sig !== 'string') return { errors: [`rotation ${i + 1}: fields`], keyset: cur };
-    if (Object.keys(r).length !== 7) return { errors: [`rotation ${i + 1}: extra fields`], keyset: cur };
-    if (keySetErrors(r.keys).length) return { errors: [`rotation ${i + 1}: invalid set`], keyset: cur };
-    if (r.prev !== hashId(cur as unknown as Json)) return { errors: [`rotation ${i + 1}: wrong prev`], keyset: cur };
-    if (hashId({ sign: r.keys.sign, kem: r.keys.kem } as unknown as Json) !== cur.next) return { errors: [`rotation ${i + 1}: the set is not the announced one`], keyset: cur };
-    if (i > 0 && Date.parse(r.at) < Date.parse(rotations[i - 1]!.at)) return { errors: [`rotation ${i + 1}: earlier than the previous one`], keyset: cur };
-    let sig: Uint8Array;
-    try { sig = fromB64u(r.sig); } catch { return { errors: [`rotation ${i + 1}: signature`], keyset: cur }; }
-    if (!verifyParts(r.keys, input(did, rotationBytes(r)), sig, 0)) return { errors: [`rotation ${i + 1}: the signature does not match`], keyset: cur };
-    cur = r.keys;
+    const e = rotationErrors(did, r, { n: i + 1, prev, next: head.next, at });
+    if (e) return bad(`rotation ${i + 1}: ${e}`);
+    head = r; prev = rotationId(r); at = parseTime(r.at)!;
   }
-  return { errors: [], keyset: cur };
+  return { error: null, head };
+}
+function rotationErrors(did: Did, r: KeyRotation, want: { n: number; prev: HashId; next: HashId; at: number }): string | null {
+  if (!r || typeof r !== 'object' || Object.keys(r).length !== 9 || r.v !== 1 || r.did !== did || r.n !== want.n || typeof r.leaked !== 'boolean' || typeof r.sig !== 'string'
+    || typeof r.keys !== 'string' || !HASH_ID_RE.test(r.keys) || typeof r.next !== 'string' || !HASH_ID_RE.test(r.next)) return 'fields';
+  if (r.prev !== want.prev) return 'wrong prev';
+  const at = parseTime(r.at);
+  if (at === null || at < want.at) return 'time';
+  let pub: Uint8Array | null;
+  try { pub = otsRecover(fromB64u(r.sig), rotationBytes(r)); } catch { return 'signature'; }
+  return pub && commitment(r.keys, pub) === want.next ? null : 'the set is not the announced one or the signature does not match';
 }
 
-/** Verify a key rotation record on its own (for example, from a journal): it continues the known history of the did. */
+/** Verify a rotation record on its own (from a journal): it continues the known history of the did. */
 export function verifyRotation(r: unknown): { ok: true; rotation: KeyRotation } | { ok: false; errors: string[] } {
   const rot = r as KeyRotation;
-  if (!rot || !isDid(rot.did)) return { ok: false, errors: ['key rotation: did'] };
+  if (!rot || typeof rot !== 'object' || !isDid(rot.did) || !Number.isSafeInteger(rot.n)) return { ok: false, errors: ['key rotation: did'] };
   const known = book.get(rot.did);
-  if (!known) return { ok: false, errors: ['the first set of this did is unknown'] };
-  const prior = known.rotations.slice(0, rot.n - 1);
-  if (prior.length !== rot.n - 1) return { ok: false, errors: ['previous key rotations are unknown'] };
-  const h = historyErrors(rot.did, known.inception, [...prior, rot]);
-  if (h.errors.length) return { ok: false, errors: h.errors };
-  learn(rot.did, known.inception, [...prior, rot]);
-  return { ok: true, rotation: rot };
+  if (!known) return { ok: false, errors: ['the keys of this did are unknown'] };
+  const have = known.rotations[rot.n - 1];
+  if (have) return rotationId(have) === rotationId(rot) ? { ok: true, rotation: have } : { ok: false, errors: ['another rotation with this number is known: the key history has forked'] };
+  return { ok: false, errors: ['the rotation is not in the history shown by the signatures of this did'] };
 }
 
 export const generateKeyPair = (opts: { root?: boolean; next?: Uint8Array | HashId } = {}): KeyPair => keyPairFromSeed(crypto.getRandomValues(new Uint8Array(32)), opts);
@@ -227,41 +250,75 @@ export function keySetErrors(raw: unknown): string[] {
 
 export const isRootKeySet = (ks: KeySet) => ks.sign.some(k => k.alg === 'slh-dsa-sha2-256f');
 
-// Sets seen in verified signatures and created keys: the first set (its hash is the did), rotations and the current set.
-// Once a rotation is known, signatures by the previous set made after the rotation are not accepted.
-interface Known { inception: KeySet; rotations: KeyRotation[]; keyset: KeySet }
+/**
+ * What a checker knows about a participant's rotations: their ids in order, when each previous set stopped being valid, and
+ * whether the secrets of set n are said to be stolen. The network gives its own (from its state), a participant — from memory.
+ */
+export interface KeyTimeline { ids: readonly HashId[]; supersededAt(n: number): number | null; leaked(n: number): boolean }
+
+/** Rotations as the checker knows them for each participant, instead of the process memory (the network takes them from its state). */
+export interface KeyHistories { historyOf?: ((did: Did) => KeyTimeline) | undefined }
+export const historyFor = (o: KeyHistories, did: Did): { history?: KeyTimeline } => o.historyOf ? { history: o.historyOf(did) } : {};
+
+// Known key histories. A history only grows: a rotation that contradicts a known one is a fork of the key history and is never
+// accepted, however long the other branch is (a thief could otherwise out-rotate the owner). The network has the last word on
+// which branch is right and when each rotation happened (anchorRotations).
+interface Known { rotations: KeyRotation[]; keyset: KeySet | null;
+  /** From the network: rotation ids, the time of the block that recorded each, leaked. */ anchored: Anchored[] }
+export interface Anchored { id: HashId; time: number; leaked: boolean }
 const book = new Map<Did, Known>();
-function learn(did: Did, inception: KeySet, rotations: KeyRotation[]) {
+const BOOK_MAX = 20_000;
+function learn(did: Did, rotations: readonly KeyRotation[], keyset: KeySet) {
   const k = book.get(did);
-  if (k && k.rotations.length >= rotations.length) return;
-  book.set(did, { inception, rotations: rotations.slice(), keyset: rotations.at(-1)?.keys ?? inception });
+  // another branch than the known one: whoever came first stays, only the network can change that (anchorRotations)
+  if (k) { const ids = idsOf(k); if (rotations.some((r, i) => i < ids.length && rotationId(r) !== ids[i])) return; }
+  if (!k) {
+    // participants that never rotated are only a cache: the oldest gives way
+    if (book.size >= BOOK_MAX) for (const [d, x] of book) if (!x.rotations.length && !x.anchored.length) { book.delete(d); break; }
+    book.set(did, { rotations: rotations.slice(), keyset, anchored: [] });
+  } else if (rotations.length > k.rotations.length || (rotations.length === k.rotations.length && !k.keyset)) { k.rotations = rotations.slice(); k.keyset = keyset; }
+}
+/** Rotations recorded in the network state: the order and time of rotations are taken from here and not from the owner's words. */
+export function anchorRotations(did: Did, anchored: readonly Anchored[]) {
+  let k = book.get(did);
+  if (!k) book.set(did, k = { rotations: [], keyset: null, anchored: [] });
+  if (anchored.length < k.anchored.length) return;
+  k.anchored = anchored.map(a => ({ ...a }));
+  // the branch we knew is not the one in the network: forget it
+  if (k.rotations.some((r, i) => i < anchored.length && anchored[i]!.id !== rotationId(r))) { k.rotations = []; k.keyset = null; }
+}
+const idsOf = (k: Known): HashId[] => [...k.anchored.map(a => a.id), ...k.rotations.slice(k.anchored.length).map(rotationId)];
+/** What this process knows about a participant's rotations. */
+export function keyTimeline(did: Did): KeyTimeline {
+  const k = book.get(did);
+  return { ids: k ? idsOf(k) : [],
+    supersededAt: n => k?.anchored[n]?.time ?? (k?.rotations[n] ? parseTime(k.rotations[n]!.at) : null),
+    // rotation n + 1 says whether the secrets of set n are stolen
+    leaked: n => k?.anchored[n]?.leaked ?? k?.rotations[n]?.leaked ?? false };
 }
 /** The participant's current key set, if it has been seen (in any verified signature of it). */
-export const keySetOf = (did: Did): KeySet | undefined => book.get(did)?.keyset;
+export const keySetOf = (did: Did): KeySet | undefined => { const k = book.get(did); return k?.keyset && k.rotations.length >= k.anchored.length ? k.keyset : undefined; };
 /** Number of the participant's latest known set (0 — the keys have not changed or we do not know of a rotation). */
-export const knownGen = (did: Did): number => book.get(did)?.rotations.length ?? 0;
-/** Known key rotations of a participant — they can be passed on to others (participant card). */
+export const knownGen = (did: Did): number => { const k = book.get(did); return k ? Math.max(k.rotations.length, k.anchored.length) : 0; };
+/** Known key rotations of a participant. */
 export const rotationsOf = (did: Did): KeyRotation[] => book.get(did)?.rotations.slice() ?? [];
-/** When set gen was replaced by the next one (null — not replaced or we do not know of a rotation). */
-export const supersededAt = (did: Did, gen: number): string | null => book.get(did)?.rotations[gen]?.at ?? null;
-/** Forget what was known about a participant's keys (cache cleanup; in tests — "a checker that has not seen it"). */
-export function forgetKeySet(did: Did) { book.delete(did); for (const k of [...verified.keys()]) if (k.startsWith(did + '|')) verified.delete(k); canonOf.delete(did); }
-/** Remember a set obtained in another way (for example, from a participant card). Returns its did. */
+/** Forget what was known about a participant's keys (in tests — "a checker that has not seen it"). */
+export function forgetKeySet(did: Did) { book.delete(did); for (const k of [...verified.keys()]) if (k.startsWith(did + '|')) verified.delete(k); }
+/** Remember a first set obtained in another way (for example, from a participant card). Returns its did. */
 export function rememberKeySet(ks: KeySet): Did {
   const e = keySetErrors(ks);
   if (e.length) throw new TypeError(e.join('; '));
   const did = didOf(ks);
-  if (!book.has(did)) book.set(did, { inception: ks, rotations: [], keyset: ks });
+  learn(did, [], ks);
   return did;
 }
 
 // --- signature -----------------------------------------------------------------------------------
 
-// Signature bytes: 'AXS1' ‖ u32 length ‖ canonical key set ‖ (u32 length ‖ signature) for each key of the set. After
-// key rotation — 'AXS2' ‖ u32 length ‖ canonical { inception, rotations } ‖ signatures by the current set: the
-// signature itself proves that the current set belongs to this did, the checker does not need to ask anyone.
-const MAGIC = utf8('AXS1');
-const MAGIC2 = utf8('AXS2');
+// Signature bytes: 'AXS3' ‖ u32 length ‖ canonical { inception, rotations, sign, kem } ‖ (u32 length ‖ signature) for each key of
+// the current set. The signature itself proves that the current set belongs to this did, the checker does not need to ask anyone.
+// A rotation adds about 2 KB: the previous sets are named by hashes.
+const MAGIC = utf8('AXS3');
 const SIG_DOMAIN = utf8('accord/sig/v1\n');
 const MAX_SIG = 256 * 1024;
 const u32 = (n: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n); return b; };
@@ -297,119 +354,96 @@ function verifyParts(ks: KeySet, m: Uint8Array, sig: Uint8Array, off: number): b
 
 /** Sign bytes with all keys of the current set. The first argument is the whole key pair. */
 export function signBytes(keys: KeyPair, msg: Uint8Array): Uint8Array {
-  const parts = partsBytes(keys.keyset, secretsOf(keys), input(keys.did, msg));
-  if (keys.gen === 0) { const ks = canonicalBytes(keys.keyset); return concat(MAGIC, u32(ks.length), ks, parts); }
-  const h = canonicalBytes({ inception: keys.inception, rotations: keys.rotations } as unknown as Json);
-  return concat(MAGIC2, u32(h.length), h, parts);
+  const h = canonicalBytes({ inception: keys.inception, rotations: keys.rotations, sign: keys.keyset.sign, kem: keys.keyset.kem } as unknown as Json);
+  return concat(MAGIC, u32(h.length), h, partsBytes(keys.keyset, secretsOf(keys), input(keys.did, msg)));
 }
 
-/** Time of each rotation from the history in a signature (empty — the first set; null — not a signature). Does not verify the signature itself. */
-export function sigRotationTimes(sig: Uint8Array): string[] | null {
+const headBytes = (sig: Uint8Array): Uint8Array | null => {
+  if (sig.length < 8 || !MAGIC.every((x, i) => sig[i] === x)) return null;
+  const n = new DataView(sig.buffer, sig.byteOffset, sig.byteLength).getUint32(4);
+  return 8 + n <= sig.length ? sig.subarray(8, 8 + n) : null;
+};
+/** Rotations named in a signature (null — not a signature). Does not verify the signature itself. */
+export function sigRotations(sig: Uint8Array): KeyRotation[] | null {
   try {
-    if (sig.length < 8) return null;
-    const tag = new TextDecoder().decode(sig.subarray(0, 4));
-    if (tag === 'AXS1') return [];
-    if (tag !== 'AXS2') return null;
-    const n = new DataView(sig.buffer, sig.byteOffset, sig.byteLength).getUint32(4);
-    return (JSON.parse(new TextDecoder().decode(sig.subarray(8, 8 + n))) as { rotations: { at: string }[] }).rotations.map(r => r.at);
+    const h = headBytes(sig), r = h && (JSON.parse(new TextDecoder().decode(h)) as { rotations?: unknown }).rotations;
+    return Array.isArray(r) ? r as KeyRotation[] : null;
   } catch { return null; }
 }
-
 /** Number of the set that made the signature (0 — the first set; null — not a signature). Does not verify the signature itself. */
-export function sigGen(sig: Uint8Array): number | null {
-  try {
-    if (sig.length < 8) return null;
-    const tag = new TextDecoder().decode(sig.subarray(0, 4));
-    if (tag === 'AXS1') return 0;
-    if (tag !== 'AXS2') return null;
-    const n = new DataView(sig.buffer, sig.byteOffset, sig.byteLength).getUint32(4);
-    return (JSON.parse(new TextDecoder().decode(sig.subarray(8, 8 + n))) as { rotations: unknown[] }).rotations.length;
-  } catch { return null; }
-}
+export const sigGen = (sig: Uint8Array): number | null => sigRotations(sig)?.length ?? null;
 
-const canonOf = new Map<Did, Uint8Array>();
-const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
-
+interface Checked { rotations: KeyRotation[]; ids: HashId[]; keyset: KeySet }
 // Repeated verification of the same bytes (the network checks one transaction at every node and at every block) is
 // served from memory.
-const verified = new Map<string, number>();
+const verified = new Map<string, Checked>();
 const VERIFIED_MAX = 20_000;
-// Verified key histories (bytes → set and number) — so as not to verify the rotations again in every signature.
-const histories = new Map<string, { keyset: KeySet; gen: number }>();
-
-export interface VerifyBytesOptions {
-  /** The message is live (an envelope): a signature by the previous set after a known rotation is not accepted. */
-  live?: boolean;
-  /** The time the signer put on the object: a signature by a set replaced before that time is not accepted. */
-  at?: string;
-  /**
-   * Own record of rotations instead of the process memory (the network: rotations written in its state are the same at
-   * all nodes). gen — number of the last set the checker knows; supersededAt(n) — when set n was replaced.
-   */
-  history?: { gen: number; supersededAt(n: number): string | null };
-}
+// Verified key histories (bytes → sets) — so as not to verify the rotations again in every signature.
+const histories = new Map<string, Checked>();
+const HISTORIES_MAX = 5_000;
+function put<V>(m: Map<string, V>, k: string, v: V, max: number) { if (m.size >= max) m.delete(m.keys().next().value!); m.set(k, v); }
 
 /**
- * A signature from a did: the set in the signature belongs to this did (its hash itself or through the rotation
- * history), and the signatures by all its keys match. A signature by the previous set is valid for what was signed
- * before the rotation (history is not lost); after it — no.
+ * How the time of the signature is established. There is no mode "any set": a stolen previous set would sign forever.
+ * - live — the message is happening now (an envelope, a transaction, a one-time deal key): only the current set.
+ * - at — the time the signer put on the object: a previous set is accepted if it was replaced after that time. The thief of a
+ *   previous set can put any time, so a set declared stolen is accepted only when anchored: the time is established by someone
+ *   other than the signer (a block, the position in a journal, the checker's own record).
  */
-export function verifyBytes(signer: Did, sig: Uint8Array, msg: Uint8Array, opts: VerifyBytesOptions = {}): boolean {
-  const gen = sigCheck(signer, sig, msg);
-  if (gen === null) return false;
-  if (opts.live && gen < (opts.history ? opts.history.gen : knownGen(signer))) return false;
-  const until = opts.history ? opts.history.supersededAt(gen) : supersededAt(signer, gen);
-  if (until !== null && opts.at !== undefined && !(Date.parse(opts.at) < Date.parse(until))) return false;
+export type SignatureTime = { live: true } | { at: string | number; anchored?: boolean };
+export type VerifyBytesOptions = SignatureTime & {
+  /** Rotations as the checker knows them instead of the process memory (the network: only from its state, the same at all nodes). */
+  history?: KeyTimeline;
+};
+
+/**
+ * A signature from a did: the set in the signature belongs to this did (through its key history), the history does not contradict
+ * the known one, the signatures by all keys match, and the set was in force at the time of the signature.
+ */
+export function verifyBytes(signer: Did, sig: Uint8Array, msg: Uint8Array, opts: VerifyBytesOptions): boolean {
+  const c = sigCheck(signer, sig, msg);
+  if (!c) return false;
+  const known = opts.history ?? keyTimeline(signer), gen = c.ids.length;
+  for (let i = 0; i < Math.min(gen, known.ids.length); i++) if (c.ids[i] !== known.ids[i]) return false;
+  if (!opts.history) learn(signer, c.rotations, c.keyset);
+  if (gen >= known.ids.length) return true;
+  if (!('at' in opts)) return false;
+  const at = typeof opts.at === 'number' ? opts.at : parseTime(opts.at), until = known.supersededAt(gen);
+  if (at === null || until === null || !(at < until)) return false;
+  if (opts.anchored) return true;
+  // the owner keeps the secrets of previous sets too: whoever stole a later set has this one as well
+  for (let n = gen; n < known.ids.length; n++) if (known.leaked(n)) return false;
   return true;
 }
 
-function sigCheck(signer: Did, sig: Uint8Array, msg: Uint8Array): number | null {
+function sigCheck(signer: Did, sig: Uint8Array, msg: Uint8Array): Checked | null {
   try {
-    if (!isDid(signer) || sig.length > MAX_SIG || sig.length < 8) return null;
+    if (!isDid(signer) || sig.length > MAX_SIG) return null;
     const memo = signer + '|' + toHex(sha256(concat(utf8(signer), u32(sig.length), sig, msg)));
     const seen = verified.get(memo);
     if (seen !== undefined) return seen;
-    const v2 = sig.subarray(0, 4).every((x, i) => x === MAGIC2[i]);
-    if (!v2 && !sig.subarray(0, 4).every((x, i) => x === MAGIC[i])) return null;
-    const dv = new DataView(sig.buffer, sig.byteOffset, sig.byteLength);
-    const n = dv.getUint32(4);
-    if (8 + n > sig.length) return null;
-    const head = sig.subarray(8, 8 + n);
-    let ks: KeySet, gen = 0;
-    if (!v2) {
-      const known = canonOf.get(signer), k = book.get(signer);
-      if (known && k && sameBytes(known, head)) ks = k.inception;
-      else {
-        // the set is seen for the first time: parse, verify and compare with the did
-        ks = JSON.parse(new TextDecoder().decode(head)) as KeySet;
-        if (keySetErrors(ks).length) return null;
-        if (!sameBytes(canonicalBytes(ks), head) || !sameBytes(sha256(head), base58.decode(signer.slice(DID_PREFIX.length)))) return null;
-        canonOf.set(signer, head.slice());
-      }
-    } else {
-      const hk = signer + '|' + toHex(sha256(head));
-      let h = histories.get(hk);
-      if (!h) {
-        const raw = JSON.parse(new TextDecoder().decode(head)) as { inception: KeySet; rotations: KeyRotation[] };
-        if (!raw || typeof raw !== 'object' || Object.keys(raw).length !== 2 || !Array.isArray(raw.rotations) || raw.rotations.length === 0) return null;
-        if (!sameBytes(canonicalBytes(raw as unknown as Json), head)) return null;
-        const r = historyErrors(signer, raw.inception, raw.rotations);
-        if (r.errors.length) return null;
-        h = { keyset: r.keyset, gen: raw.rotations.length };
-        histories.set(hk, h);
-        learn(signer, raw.inception, raw.rotations);
-      }
-      ks = h.keyset; gen = h.gen;
+    const head = headBytes(sig);
+    if (!head) return null;
+    const hk = signer + '|' + toHex(sha256(head));
+    let h = histories.get(hk);
+    if (!h) {
+      const raw = JSON.parse(new TextDecoder().decode(head)) as { inception: KeySetHead; rotations: KeyRotation[]; sign: KeySet['sign']; kem: KeySet['kem'] };
+      if (!raw || typeof raw !== 'object' || Object.keys(raw).length !== 4 || !Array.isArray(raw.rotations) || !sameBytes(canonicalBytes(raw as unknown as Json), head)) return null;
+      const r = historyErrors(signer, raw.inception, raw.rotations);
+      if (r.error) return null;
+      const keyset: KeySet = { v: 1, sign: raw.sign, kem: raw.kem, next: r.head.next };
+      if (keySetErrors(keyset).length || keysHash(keyset) !== r.head.keys) return null;
+      h = { rotations: raw.rotations, ids: raw.rotations.map(rotationId), keyset };
+      put(histories, hk, h, HISTORIES_MAX);
     }
-    if (!verifyParts(ks, input(signer, msg), sig, 8 + n)) return null;
-    if (!book.has(signer)) book.set(signer, { inception: ks, rotations: [], keyset: ks });
-    if (verified.size >= VERIFIED_MAX) verified.delete(verified.keys().next().value!);
-    verified.set(memo, gen);
-    return gen;
+    if (!verifyParts(h.keyset, input(signer, msg), sig, 8 + head.length)) return null;
+    put(verified, memo, h, VERIFIED_MAX);
+    return h;
   } catch {
     return null;
   }
 }
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 // --- key agreement for encryption -----------------------------------------------------------
 

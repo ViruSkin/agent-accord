@@ -15,24 +15,27 @@ describe('audit by warrant', () => {
   test('a copy is opened only by 2 of 3 auditors together; one cannot', async () => {
     const [court, tax, bank] = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const members = [court.did, tax.did, bank.did];
-    const c = await sealForAudit({ from: 'Alice', amount: 150_000 }, members, 2);
+    const c = await sealForAudit({ from: 'Alice', amount: 150_000 }, members, 2, 'tx');
     expect(auditSealedErrors(c, members, 2)).toEqual([]);
     expect(auditSealedErrors(c, [tax.did, court.did, bank.did], 2).length).toBe(1);
-    const t = await openAuditShare(c, tax), b = await openAuditShare(c, bank);
-    expect(await openAudit(c, [t, b])).toEqual({ from: 'Alice', amount: 150_000 });
-    await expect(openAudit(c, [t])).rejects.toThrow(/shares required: 2/);
-    await expect(openAuditShare(c, generateKeyPair())).rejects.toThrow(/no share of ours/);
+    const t = await openAuditShare(c, tax, 'tx'), b = await openAuditShare(c, bank, 'tx');
+    expect(await openAudit(c, [t, b], 'tx')).toEqual({ from: 'Alice', amount: 150_000 });
+    await expect(openAudit(c, [t], 'tx')).rejects.toThrow(/shares required/);
+    await expect(openAuditShare(c, generateKeyPair(), 'tx')).rejects.toThrow(/no share of ours/);
+    // a copy moved to another transaction does not open, and a wrong share is set aside: the right ones are enough
+    await expect(openAuditShare(c, tax, 'another tx')).rejects.toThrow();
+    expect(await openAudit(c, [{ ...t, y: b.y }, t, b], 'tx')).toEqual({ from: 'Alice', amount: 150_000 });
     // shares of one copy do not open another
-    const other = await sealForAudit({ x: 1 }, members, 2);
-    await expect(openAudit(other, [t, b])).rejects.toThrow(/do not match/);
+    const other = await sealForAudit({ x: 1 }, members, 2, 'tx');
+    await expect(openAudit(other, [t, b], 'tx')).rejects.toThrow(/shares required/);
   });
 
   test('an auditor that rotated its keys opens its share in earlier copies', async () => {
     const next = crypto.getRandomValues(new Uint8Array(32));
     const tax = generateKeyPair({ next }), court = generateKeyPair();
-    const c = await sealForAudit({ a: 1 }, [court.did, tax.did], 2);
+    const c = await sealForAudit({ a: 1 }, [court.did, tax.did], 2, 'tx');
     rotateKeys(tax, next);
-    expect(await openAudit(c, [await openAuditShare(c, court), await openAuditShare(c, tax)])).toEqual({ a: 1 });
+    expect(await openAudit(c, [await openAuditShare(c, court, 'tx'), await openAuditShare(c, tax, 'tx')], 'tx')).toEqual({ a: 1 });
   });
 
   test('warrant: signature, expiry, reason', () => {

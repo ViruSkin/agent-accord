@@ -5,19 +5,23 @@
 import { canonicalBytes, hashId, type HashId, type Json } from './canonical.ts';
 import { isDid, kemEncap, kemDecapAll, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 export const AUDIT_ALG = 'shamir-gf256+x25519-mlkem1024+aes256gcm';
-const AAD = utf8('accord/audit/v1');
+const aad = (context: string) => utf8(`accord/audit/v2\n${context}`);
+const shareHash = (context: string, x: number, y: Uint8Array) => toB64u(sha256(concat(utf8(`accord/audit-share/v2\n${context}\n${x}\n`), y)));
 const rand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
 // ---------- Shamir over GF(256) (polynomial 0x11b), byte by byte ----------
-const EXP = new Uint8Array(510), LOG = new Uint8Array(256);
-// generator 3: x·3 = x ⊕ xtime(x), xtime is multiplication by 2 with reduction by 0x11b
-(() => { let x = 1; for (let i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x ^= ((x << 1) ^ (x & 0x80 ? 0x1b : 0)) & 0xff; } for (let i = 255; i < 510; i++) EXP[i] = EXP[i - 255]!; })();
-const mul = (a: number, b: number) => (a === 0 || b === 0 ? 0 : EXP[LOG[a]! + LOG[b]!]!);
-const div = (a: number, b: number) => { if (b === 0) throw new RangeError('division by 0'); return a === 0 ? 0 : EXP[LOG[a]! + 255 - LOG[b]!]!; };
+// The bytes of the secret do not choose memory addresses or branches: no tables.
+const mul = (a: number, b: number): number => {
+  let r = 0;
+  for (let i = 0; i < 8; i++) { r ^= a & -(b & 1); a = ((a << 1) ^ (0x11b & -(a >> 7))) & 0xff; b >>= 1; }
+  return r;
+};
+const inv = (a: number): number => { if (a === 0) throw new RangeError('division by 0'); let r = 1; for (let i = 0; i < 254; i++) r = mul(r, a); return r; };   // a^254; a is a public share number
 
 /** Split a secret into n shares; any k restore it, fewer than k say nothing. The x of the shares is 1..n. */
 export function splitSecret(secret: Uint8Array, n: number, k: number): { x: number; y: Uint8Array }[] {
@@ -34,39 +38,42 @@ export function splitSecret(secret: Uint8Array, n: number, k: number): { x: numb
 export function combineShares(shares: { x: number; y: Uint8Array }[]): Uint8Array {
   if (!shares.length || new Set(shares.map(s => s.x)).size !== shares.length) throw new Error('the shares must be different');
   const len = shares[0]!.y.length, out = new Uint8Array(len);
+  if (shares.some(s => s.y.length !== len || !Number.isInteger(s.x) || s.x < 1 || s.x > 255)) throw new Error('the shares do not match each other');
+  const weight = shares.map(a => shares.reduce((w, b) => b.x === a.x ? w : mul(w, mul(b.x, inv(a.x ^ b.x))), 1));
   for (let i = 0; i < len; i++) {
     let v = 0;
-    for (const a of shares) {
-      let num = 1, den = 1;
-      for (const b of shares) if (b.x !== a.x) { num = mul(num, b.x); den = mul(den, a.x ^ b.x); }
-      v ^= mul(a.y[i]!, div(num, den));
-    }
+    shares.forEach((a, j) => { v ^= mul(a.y[i]!, weight[j]!); });
     out[i] = v;
   }
   return out;
 }
 
 // ---------- threshold sealing ----------
-export interface AuditShare { to: Did; x: number; epk: string; kct: string; nonce: string; ct: string }
-/** Audit copy: data under key K, K split into shares of the auditors (k of n). */
+/** h — commitment to the share: a wrong share is recognized at once and whose it is, without spoiling the opening. */
+export interface AuditShare { to: Did; x: number; h: string; epk: string; kct: string; nonce: string; ct: string }
+/**
+ * Audit copy: data under key K, K split into shares of the auditors (k of n). It is sealed for a context — the transaction it belongs
+ * to (spec 11 §Audit copy): moved to another transaction, it does not open. Nobody can see before a warrant that the content is
+ * true: the wallet is answerable for that, and an opened copy MUST be compared with the transaction.
+ */
 export interface AuditSealed { v: 1; alg: typeof AUDIT_ALG; k: number; shares: AuditShare[]; nonce: string; ct: string }
 
 const buf = (u: Uint8Array): ArrayBuffer => u.slice().buffer as ArrayBuffer;
-async function aes(key: Uint8Array, nonce: Uint8Array, data: Uint8Array, decrypt = false): Promise<Uint8Array> {
+async function aes(key: Uint8Array, nonce: Uint8Array, data: Uint8Array, context: string, decrypt = false): Promise<Uint8Array> {
   const k = await crypto.subtle.importKey('raw', buf(key), 'AES-GCM', false, [decrypt ? 'decrypt' : 'encrypt']);
-  const p = { name: 'AES-GCM', iv: buf(nonce), additionalData: buf(AAD) };
+  const p = { name: 'AES-GCM', iv: buf(nonce), additionalData: buf(aad(context)) };
   return new Uint8Array(decrypt ? await crypto.subtle.decrypt(p, k, buf(data)) : await crypto.subtle.encrypt(p, k, buf(data)));
 }
 
 /** Seal a value for the auditors: only k of them together can open it. The auditors' keys must be known. */
-export async function sealForAudit(value: Json, members: Did[], k: number): Promise<AuditSealed> {
+export async function sealForAudit(value: Json, members: Did[], k: number, context: string): Promise<AuditSealed> {
   if (!members.length || !members.every(isDid) || new Set(members).size !== members.length) throw new TypeError('the auditors must be different dids');
   const key = rand(32), nonce = rand(12);
-  const ct = await aes(key, nonce, canonicalBytes(value));
+  const ct = await aes(key, nonce, canonicalBytes(value), context);
   const parts = splitSecret(key, members.length, k);
   const shares = await Promise.all(members.map(async (to, i) => {
     const { capsule, key: kk } = kemEncap(to, 'audit-share'), n = rand(12);
-    return { to, x: parts[i]!.x, ...capsule, nonce: toB64u(n), ct: toB64u(await aes(kk, n, parts[i]!.y)) };
+    return { to, x: parts[i]!.x, h: shareHash(context, parts[i]!.x, parts[i]!.y), ...capsule, nonce: toB64u(n), ct: toB64u(await aes(kk, n, parts[i]!.y, context)) };
   }));
   return { v: 1, alg: AUDIT_ALG, k, shares, nonce: toB64u(nonce), ct: toB64u(ct) };
 }
@@ -78,27 +85,36 @@ export function auditSealedErrors(raw: unknown, members: Did[], k: number): stri
   if (s.k !== k) return [`audit copy: the threshold must be ${k}`];
   if (!Array.isArray(s.shares) || s.shares.length !== members.length || s.shares.some((x, i) => x?.to !== members[i] || x.x !== i + 1)) return ['audit copy: one share per auditor, in order'];
   const b64 = (v: unknown, max: number) => typeof v === 'string' && v.length <= max && /^[A-Za-z0-9_-]+$/.test(v);
-  if (!s.shares.every(x => b64(x.epk, 64) && b64(x.kct, 4096) && b64(x.nonce, 32) && b64(x.ct, 128))) return ['audit copy: a share is corrupted'];
+  if (!s.shares.every(x => b64(x.h, 43) && b64(x.epk, 64) && b64(x.kct, 4096) && b64(x.nonce, 32) && b64(x.ct, 128))) return ['audit copy: a share is corrupted'];
   if (!b64(s.nonce, 32) || !b64(s.ct, 65_536)) return ['audit copy: data'];
   return [];
 }
 
 /** An auditor's share: the auditor decrypts its share of this copy's key (it does not learn the key itself). */
-export async function openAuditShare(s: AuditSealed, keys: KeyPair): Promise<{ x: number; y: string }> {
+export async function openAuditShare(s: AuditSealed, keys: KeyPair, context: string): Promise<{ x: number; y: string }> {
   const sh = s.shares.find(x => x.to === keys.did);
   if (!sh) throw new Error('this copy has no share of ours');
   for (const kk of kemDecapAll(keys, sh, 'audit-share')) {
-    try { return { x: sh.x, y: toB64u(await aes(kk, fromB64u(sh.nonce), fromB64u(sh.ct), true)) }; } catch { /* not this key set */ }
+    let y: Uint8Array;
+    try { y = await aes(kk, fromB64u(sh.nonce), fromB64u(sh.ct), context, true); } catch { continue; /* not this key set */ }
+    if (shareHash(context, sh.x, y) !== sh.h) throw new Error('our share is not the one committed to in the copy');
+    return { x: sh.x, y: toB64u(y) };
   }
   throw new Error('our share cannot be opened');
 }
 
-/** Open a copy with k shares. Fewer than k or someone else's shares — a decryption error. */
-export async function openAudit(s: AuditSealed, shares: { x: number; y: string }[]): Promise<Json> {
-  if (shares.length < s.k) throw new Error(`shares required: ${s.k} , available: ${shares.length}`);
-  const key = combineShares(shares.slice(0, s.k).map(x => ({ x: x.x, y: fromB64u(x.y) })));
-  try { return JSON.parse(new TextDecoder().decode(await aes(key, fromB64u(s.nonce), fromB64u(s.ct), true))) as Json; }
-  catch { throw new Error('the shares do not match: the copy cannot be opened'); }
+/** Whether a share is the one the copy commits to. */
+export function auditShareOk(s: AuditSealed, share: { x: number; y: string }, context: string): boolean {
+  const sh = s.shares.find(x => x.x === share?.x);
+  try { return !!sh && shareHash(context, share.x, fromB64u(share.y)) === sh.h; } catch { return false; }
+}
+/** Open a copy with k shares; wrong ones are set aside, so one bad auditor does not prevent the others from opening it. */
+export async function openAudit(s: AuditSealed, shares: { x: number; y: string }[], context: string): Promise<Json> {
+  const good = [...new Map(shares.filter(x => auditShareOk(s, x, context)).map(x => [x.x, x])).values()];
+  if (good.length < s.k) throw new Error(`right shares required: ${s.k}, available: ${good.length} of ${shares.length} given`);
+  const key = combineShares(good.slice(0, s.k).map(x => ({ x: x.x, y: fromB64u(x.y) })));
+  try { return JSON.parse(new TextDecoder().decode(await aes(key, fromB64u(s.nonce), fromB64u(s.ct), context, true))) as Json; }
+  catch { throw new Error('the copy cannot be opened: it is corrupted or belongs to another transaction'); }
 }
 
 // ---------- warrant ----------
@@ -154,7 +170,7 @@ function warrantErrors(w: UnsignedWarrant): string[] {
   if (!sc || typeof sc !== 'object' || kinds !== 1 || (sc.escrow !== undefined && typeof sc.escrow !== 'string') || (sc.person !== undefined && !isDid(sc.person))
     || (txs !== undefined && (!Array.isArray(txs) || !txs.length || txs.length > 100 || !txs.every(t => typeof t === 'string'))) || !rmOk || !orderOk) e.push('warrant: scope is one of escrow, txs (up to 100), person, remove { blobs, records + author } (up to 100), order { action, object, for? }');
   if (typeof w.reason !== 'string' || !w.reason.trim()) e.push('warrant: reason is required');
-  if (Number.isNaN(Date.parse(w.issued_at)) || Number.isNaN(Date.parse(w.expires_at)) || Date.parse(w.expires_at) <= Date.parse(w.issued_at)) e.push('warrant: dates');
+  if (!isTime(w.issued_at) || !isTime(w.expires_at) || Date.parse(w.expires_at) <= Date.parse(w.issued_at)) e.push('warrant: dates');
   return e;
 }
 

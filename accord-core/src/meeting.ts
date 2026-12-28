@@ -3,7 +3,7 @@
 // recipient took the parcel. ADR 0012. The accordmeet: string is only a transport for the concept and tests, it is
 // absent from the target architecture.
 import { canonicalBytes } from './canonical.ts';
-import { signBytes, verifyBytes, isDid, type Did, type KeyPair } from './identity.ts';
+import { historyFor, isDid, signBytes, verifyBytes, type Did, type KeyHistories, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 
 export const MEETING_SIG_DOMAIN = 'accord/meeting/v0\n';
@@ -39,7 +39,7 @@ export function signMeeting(key: KeyPair, input: { role: string; escrow: string;
  */
 /** about — what is confirmed by the fact (the about field of the fact): a token with about is valid only for a fact with the same about. */
 /** peer — the key of the role that carries the token in its fact: a token with peer is valid only for it. */
-export function meetingErrors(raw: unknown, input: { key: Did | undefined; escrow: string; now: number; since?: number; about?: unknown; peer?: Did; challenge?: string }): string[] {
+export function meetingErrors(raw: unknown, input: { key: Did | undefined; escrow: string; now: number; since?: number; about?: unknown; peer?: Did; challenge?: string } & KeyHistories): string[] {
   const t = raw as MeetingToken;
   if (!t || typeof t !== 'object' || typeof t.role !== 'string' || typeof t.escrow !== 'string' || typeof t.nonce !== 'string' || !Number.isSafeInteger(t.at) || typeof t.sig !== 'string') return ['meeting token: { role, escrow, nonce, at, sig }'];
   if (!input.key || !isDid(input.key)) return [`role ${t.role} has no key in the deal`];
@@ -54,7 +54,7 @@ export function meetingErrors(raw: unknown, input: { key: Did | undefined; escro
   if (input.challenge !== undefined && t.challenge !== input.challenge) return ['the meeting proof is not for our challenge'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['meeting token: sig']; }
-  return verifyBytes(input.key, sig, bytes(t)) ? [] : ['the meeting token signature does not match'];
+  return verifyBytes(input.key, sig, bytes(t), { live: true, ...historyFor(input, input.key) }) ? [] : ['the meeting token signature does not match'];
 }
 
 /** Text string of the token and back — a transport for the concept and tests (in the target architecture — the near channel, proximity.ts). */

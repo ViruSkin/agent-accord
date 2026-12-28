@@ -22,9 +22,9 @@ bun run gen-vectors:sections   # the same for the other sections: 01, 03–07, 0
 
 | Module | What it does | Specification |
 |---|---|---|
-| `identity` ✅ | Key set (Ed25519 + ML-DSA-87, SLH-DSA for roots; X25519 + ML-KEM-1024), did:accord, hybrid signature and verification, key agreement for encryption; key rotation to the announced set (`rotateKeys`, a signature with history, the previous set is not accepted after the rotation) | 01, ADR 0019, 0022 |
+| `identity` ✅ | Key set (Ed25519 + ML-DSA-87, SLH-DSA for roots; X25519 + ML-KEM-1024), did:accord, hybrid signature and verification, key agreement for encryption; key rotation to the announced set (`rotateKeys`: signed by a one-time hash key, `ots`; the history is in every signature; whoever checks says how the time of a signature is known) | 01, ADR 0019, 0022, 0115 |
 | `power` ✅ | Power of attorney: issue (`issuePower`, by consent or by law), present, verify (`verifyPower`: signatures, passports, scope, revocation); `ProviderDeals` verifies it before accepting (`behavior.powers`) and responds on behalf of a principal (`behavior.actingFor`); `DealClient.propose` verifies powers of attorney in acceptances (`powers`, `expectPrincipals`) | 04, ADR 0096 |
-| `record` ✅ | Canonical serialization (JCS), hash identifier, signing and verification of a record | 02 |
+| `record` ✅ | Canonical serialization (JCS), the signed header, hash identifier, signing and verification of a record | 02, ADR 0116 |
 | `log` ✅ | Journal: adding records, chain verification (including from a known head), proof of a fork. The `LogStorage` storage interface; the core has only in-memory storage, the rest is up to the participants | 02 |
 | `envelope` ✅ | Signed message envelope: creation, reply, verification (recipient, times), replay protection, the `Channel` interface | 10 |
 | `schema` ✅ | Meta-schema: field types, required fields, filters, variant axes; checking a schema and data against it | 03, ADR 0005 |

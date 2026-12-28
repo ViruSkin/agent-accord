@@ -3,7 +3,7 @@
 import { tap } from './tap.ts';
 import { watch, type FSWatcher } from 'node:fs';
 import { createEnvelope, verifyEnvelope, ReplayGuard, type Envelope } from './envelope.ts';
-import { createMessageServer, errorReply, MESSAGES_PATH, type MessageHandler } from './http.ts';
+import { createMessageServer, errorReply, publicError, MAX_ENVELOPE_BYTES, MESSAGES_PATH, type MessageHandler } from './http.ts';
 import { verifyChain, redactFor, isRedacted, type Log, type LogHead } from './log.ts';
 import type { SignedRecord } from './record.ts';
 import type { Did, KeyPair } from './identity.ts';
@@ -15,6 +15,8 @@ export const MT_LOG_SUBSCRIBE = 'accord.log.subscribe';
 export const MT_LOG_PUSH = 'accord.log.push';
 /** How many bytes of records to put into one accord.log.push portion: with a margin below the envelope limit. */
 const PUSH_BUDGET = 512 * 1024;
+/** Connections one server holds: beyond them a new one is refused. */
+const MAX_CONNECTIONS = 10_000;
 
 /** WebSocket address from a participant's base HTTP address. */
 export const wsUrl = (httpBase: string): string => { const u = new URL(WS_PATH, httpBase); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; return u.toString(); };
@@ -46,7 +48,7 @@ export interface KeepOptions { keep?: boolean | 'always'; onDown?: () => void; o
 const MAX_PAUSE_MS = 5000, MAX_PAUSE_OFFLINE_MS = 60_000;
 /** The pause before the next attempt: at once, then growing. */
 export const reconnectPause = (attempt: number, max = MAX_PAUSE_MS): number => attempt ? Math.min(max, 100 * 2 ** Math.min(attempt, 20)) : 0;
-function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; message(data: string): void; closed(): void }) {
+function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; message(data: string): void; broken(e: Error): void; closed(): void }) {
   let ws: WebSocket, done = false, up = false, ever = false, attempt = 0, timer: ReturnType<typeof setTimeout> | null = null;
   let ok!: () => void, bad!: (e: Error) => void;
   const ready = new Promise<void>((res, rej) => { ok = res; bad = rej; });
@@ -56,7 +58,8 @@ function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; messa
     const mine = ws = new WebSocket(wsUrl(url));
     closeOnSilence(mine);
     mine.onopen = () => { if (done) mine.close(); else h.open(mine); };
-    mine.onmessage = ev => { if (!done) h.message(String(ev.data)); };
+    // whatever the other side sends, an error in handling it ends this subscription and not the process
+    mine.onmessage = ev => { if (!done) try { h.message(String(ev.data)); } catch (e) { h.broken(e as Error); } };
     mine.onclose = () => {
       const was = up; up = false;
       bad(new Error('connection closed'));
@@ -98,8 +101,11 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
   const { keys, log } = opts;
   const guard = new ReplayGuard();
   const http = createMessageServer(keys, opts.handlers, guard);
-  const info = opts.info ? JSON.stringify(signInfo(keys, opts.info)) : null;
+  // the card is signed anew after a key rotation
+  let card = { gen: -1, text: '' };
+  const info = opts.info ? () => { if (card.gen !== keys.gen) card = { gen: keys.gen, text: JSON.stringify(signInfo(keys, opts.info!)) }; return card.text; } : null;
   const subs = new Set<Ws>();
+  let connections = 0;
   /** Send an envelope over WebSocket (with a copy to the observer). */
   const out = (ws: { send(s: string): unknown }, env: Envelope) => { tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: env }); ws.send(JSON.stringify(env)); };
   let pushing = Promise.resolve();
@@ -139,15 +145,17 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
     port: opts.port, hostname: opts.hostname ?? '127.0.0.1',
     fetch(req, srv) {
       const url = new URL(req.url);
+      if (url.pathname === WS_PATH && connections >= MAX_CONNECTIONS) return new Response('too many connections', { status: 503 });
       if (url.pathname === WS_PATH) return srv.upgrade(req, { data: {} }) ? undefined : new Response('upgrade failed', { status: 400 });
-      if (url.pathname === INFO_PATH && info) return new Response(info, { headers: { 'content-type': 'application/json' } });
+      if (url.pathname === INFO_PATH && info) return new Response(info(), { headers: { 'content-type': 'application/json' } });
       // route by exact path; a key "/path/*" — by the start of the path (for example, /blob/<digest>)
       const route = opts.routes?.[url.pathname] ?? Object.entries(opts.routes ?? {}).find(([k]) => k.endsWith('/*') && url.pathname.startsWith(k.slice(0, -1)))?.[1];
       if (route) return route(req);
       return http(req);
     },
     websocket: {
-      idleTimeout: WS_IDLE_S,
+      idleTimeout: WS_IDLE_S, maxPayloadLength: MAX_ENVELOPE_BYTES,
+      open() { connections++; },
       message(ws, msg) {
         let raw: unknown;
         try { raw = JSON.parse(String(msg)); } catch { ws.close(); return; }
@@ -161,7 +169,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
           try {
             const off = stream(env, send);
             if (off) (ws.data.offs ??= []).push(off);
-          } catch (e) { out(ws, errorReply(keys, env, 'bad_request', (e as Error).message)); }
+          } catch (e) { out(ws, errorReply(keys, env, 'bad_request', publicError(e))); }
           return;
         }
         if (env.type !== MT_LOG_SUBSCRIBE || !log) { out(ws, errorReply(keys, env, 'unknown_type', 'only a journal subscription is available over WebSocket')); return; }
@@ -170,7 +178,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
         subs.add(ws as unknown as Ws);
         push(ws as unknown as Ws, true);
       },
-      close(ws) { subs.delete(ws as unknown as Ws); for (const off of ws.data.offs ?? []) off(); },
+      close(ws) { connections--; subs.delete(ws as unknown as Ws); for (const off of ws.data.offs ?? []) off(); },
     },
   });
   return {
@@ -196,7 +204,7 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
   let subId = '';
   const fail = (e: Error) => { opts.onError?.(e); c.fail(e); };
   // after a break the journal continues from the known head
-  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), open: ws => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); }, message: data => {
+  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), broken: e => fail(e), open: ws => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); }, message: data => {
     let env: Envelope;
     try {
       const v = verifyEnvelope(JSON.parse(data), { self: keys.did });
@@ -207,7 +215,7 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
     if (env.from !== author) { fail(new Error('the message is not from the one we subscribed to')); return; }
     if (env.type !== MT_LOG_PUSH) { fail(new Error(`subscription rejected: ${JSON.stringify(env.body)}`)); return; }
     if (env.reply_to !== subId) { fail(new Error('the journal portion is not for our subscription')); return; }
-    const all = (env.body as { records?: unknown[] }).records ?? [];
+    const all = (env.body as { records?: unknown[] } | null)?.records ?? [];
     const chk = verifyChain(all, head ?? undefined);
     const recs = all.filter(r => !isRedacted(r)) as SignedRecord[];
     if (!chk.ok) { fail(new Error(`journal ${author} does not continue the known history: ${chk.errors.map(x => x.error).join('; ')}`)); return; }
@@ -235,7 +243,7 @@ export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type
 } & KeepOptions): StreamSubscription {
   let subId = '';
   const fail = (e: Error) => { opts.onError?.(e); c.fail(e); };
-  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), open: ws => {
+  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), broken: e => fail(e), open: ws => {
     const e = createEnvelope(keys, { to: peer, type, body: typeof body === 'function' ? body() : body }); subId = e.id;
     tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e));
   }, message: data => {

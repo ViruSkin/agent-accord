@@ -84,19 +84,20 @@ export function possessionErrors(raw: unknown, expect: { storage: Did; owner: Di
   if (JSON.stringify(p.beacon) !== JSON.stringify(expect.beacon)) e.push('the beacon is not the one the network gave for this due time');
   if (e.length) return e;
   let ok = false;
-  try { ok = verifyBytes(p.storage, fromB64u(p.sig), proofBytes(p)); } catch { /* */ }
+  try { ok = verifyBytes(p.storage, fromB64u(p.sig), proofBytes(p), { at: p.check }); } catch { /* */ }
   if (!ok) return ['the storage signature does not match'];
   const want = challengeIndices(expect.beacon, expect.root, expect.size, expect.check, expect.k);
-  if (JSON.stringify(p.chunks.map(c => c.i)) !== JSON.stringify(want)) return ['the chunks are not those chosen by the beacon'];
+  if (JSON.stringify(p.chunks.map(c => c?.i)) !== JSON.stringify(want)) return ['the chunks are not those chosen by the beacon'];
   const n = chunksOf(expect.size), rootHex = expect.root.slice('sha256:'.length);
   for (const c of p.chunks) {
     let data: Uint8Array, h: Uint8Array = new Uint8Array();
+    if (!Array.isArray(c.path) || c.path.length > 64 || !c.path.every(s => typeof s === 'string' && /^[A-Za-z0-9_-]*$/.test(s))) return [`chunk ${c.i}: path`];
     try { data = fromB64u(c.data); } catch { return [`chunk ${c.i}: data`]; }
     const len = c.i === n - 1 ? expect.size - c.i * POSSESSION_CHUNK : POSSESSION_CHUNK;
     if (data.length !== (expect.size === 0 ? 0 : len)) return [`chunk ${c.i}: size`];
     h = leaf(c.i, data);
     let j = c.i;
-    for (const s of c.path) { if (s) { const sib = fromB64u(s); h = j & 1 ? node(sib, h) : node(h, sib); } j >>= 1; }
+    for (const s of c.path) { if (s) { let sib: Uint8Array; try { sib = fromB64u(s); } catch { return [`chunk ${c.i}: path`]; } h = j & 1 ? node(sib, h) : node(h, sib); } j >>= 1; }
     if (hex(h) !== rootHex) return [`chunk ${c.i} does not match the root`];
   }
   return [];

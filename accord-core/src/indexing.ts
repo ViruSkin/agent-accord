@@ -2,6 +2,7 @@
 import { canonicalBytes, HASH_ID_RE } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
+import { isTime } from './time.ts';
 import type { RecordId } from './record.ts';
 
 export const MT_INDEXER_SCHEMAS = 'indexer.schemas';
@@ -58,11 +59,11 @@ export function verifyReceipt(raw: unknown): { ok: true; receipt: Receipt } | { 
   if (typeof r.head !== 'string' || !HASH_ID_RE.test(r.head)) e.push('head: a record id');
   if (!Array.isArray(r.accepted) || !r.accepted.every(x => typeof x === 'string' && HASH_ID_RE.test(x))) e.push('accepted: a list of ids');
   if (!Array.isArray(r.rejected)) e.push('rejected: a list');
-  if (typeof r.accepted_at !== 'string' || Number.isNaN(Date.parse(r.accepted_at))) e.push('accepted_at: a time');
+  if (!isTime(r.accepted_at)) e.push('accepted_at: a time');
   if (e.length) return { ok: false, errors: e };
   let sig: Uint8Array;
   try { sig = fromB64u(r.sig); } catch { return { ok: false, errors: ['sig: base64url'] }; }
-  if (!verifyBytes(r.indexer, sig, receiptSigningBytes(r))) return { ok: false, errors: ['sig: the signature does not match'] };
+  if (!verifyBytes(r.indexer, sig, receiptSigningBytes(r), { at: r.accepted_at })) return { ok: false, errors: ['sig: the signature does not match'] };
   return { ok: true, receipt: r };
 }
 
