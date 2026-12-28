@@ -37,6 +37,7 @@ export * from './staff.ts';
 export * from './device.ts';
 export * from './search-pass.ts';
 export * from './possession.ts';
+export * from './tokens.ts';
 export * from './user-credential.ts';
 export * from './rotate.ts';
 export * from './earnest.ts';
