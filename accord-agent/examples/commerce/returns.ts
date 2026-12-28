@@ -13,15 +13,19 @@ export interface ChainRef { did: Did; url: string; chain: string }
 /** Cancel an order before the shop has handed it over (or given it out). Later it has no effect: the order is on its way or with you. */
 export const cancelOrder = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel');
 
-/** tax — the purchase was taxed: which payout and what the sum consists of; we sign it, and the shop gets the tax back (ADR 0136). */
-export type Refund = Money & { tax?: { payout: number; parts: TaxParts } };
+export interface ReturnItem { sku: string; quantity: number }
+/** items — what we bring back; tax — the purchase was taxed: which payout and what the sum consists of; we sign it, and the shop gets the tax back (ADR 0136). */
+export type Refund = Money & { items: ReturnItem[]; tax?: { payout: number; parts: TaxParts } };
 export interface ReturnOffer { quote: Quote; refund: Refund; at: Json; bring_ms: number }
-/** Return quote: how much will be refunded (visible only to us and the shop), where to bring the goods and by when. */
-export async function askReturn(agent: Agent, shop: { did: Did; url: string }, purchase: HashId): Promise<ReturnOffer> {
-  const quote = await agent.deals.requestQuote(shop.did, shop.url, { return_of: purchase });
+/** Return quote (items — a part of the purchase, without it — everything that is left of it, ADR 0137): how much will be refunded (visible only to us and the shop), where to bring the goods and by when. */
+export async function askReturn(agent: Agent, shop: { did: Did; url: string }, purchase: HashId, items?: ReturnItem[]): Promise<ReturnOffer> {
+  const quote = await agent.deals.requestQuote(shop.did, shop.url, { return_of: purchase, ...(items ? { items } : {}) } as unknown as Json);
   const t = quote.terms as { refund: unknown; at: Json; bring_ms: number; return_of: string };
   if (t.return_of !== purchase) throw new Error('the quote is for a different purchase');
-  return { quote, refund: await unseal(t.refund as never, agent.keys) as unknown as Refund, at: t.at, bring_ms: t.bring_ms };
+  const refund = await unseal(t.refund as never, agent.keys) as unknown as Refund;
+  // the shop must not ask for other goods than the person has named
+  if (!Array.isArray(refund.items) || (items && (refund.items.length !== items.length || !items.every(i => refund.items.some(x => x.sku === i.sku && x.quantity === i.quantity))))) throw new Error('the quote is for other goods');
+  return { quote, refund, at: t.at, bring_ms: t.bring_ms };
 }
 
 /** Arrange a return: an agreement where the shop pays; the shop itself locks the money after it is concluded. */
