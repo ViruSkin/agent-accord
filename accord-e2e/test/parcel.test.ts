@@ -1,97 +1,119 @@
-// Schema v0.3: packaging of variants, attributes by category, delivery by parcel.
+// End-to-end "parcels" scenarios (parcel/v0, ADR 0113): a parcel goes sender → courier → parcel locker → recipient; every hand-over is a
+// meeting under an act, the declared value is on whoever holds the parcel; lost, damaged on the way, not collected.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
-// zero-knowledge proofs take seconds to build: all scenarios get a margin
 setDefaultTimeout(120_000);
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import type { HashId, Quote } from '../../accord-core/src/index.ts';
-import { buy, quotePurchase, executePurchase } from '../../accord-agent/examples/commerce/buy.ts';
-import type { QueryTemplate } from '../../accord-agent/src/index.ts';
-import { startWorld, REPO, type World } from '../src/world.ts';
+import { proximityPair, serveParticipant, type Did, type HashId } from '../../accord-core/src/index.ts';
+import type { Party } from '../../accord-chain/src/index.ts';
+import { Agent } from '../../accord-agent/src/index.ts';
+import { startWorld, CUR, type World } from '../src/world.ts';
+import { Holder } from '../../accord-node/examples/parcel/holder-service.ts';
+import type { Act } from '../../accord-node/examples/parcel/profile.ts';
+import { quoteWay, sendParcel, secured, handParcel, cancelParcel, takeBack, receiveParcel, acceptParcel, disputeParcel, actsOf, recipientBehavior, recipientHandlers, watchParcels, type ParcelNotice } from '../../accord-agent/examples/parcel/parcel.ts';
 
-const order = JSON.parse(readFileSync(join(REPO('accord-agent'), 'examples/commerce/order.json'), 'utf8'));
-type F = NonNullable<QueryTemplate['filters']>;
-const QS: Record<string, F> = {
-  paint: [{ path: 'category', op: 'eq', value: 'paint.interior' }, { path: 'variants.attributes.volume', op: 'range', min: 2000 }],
-  lamp: [{ path: 'category', op: 'eq', value: 'lighting.bulbs' }, { path: 'variants.attributes.color_temp_k', op: 'eq', value: 2700 }],
-  hose: [{ path: 'category', op: 'eq', value: 'garden.hoses' }, { path: 'variants.attributes.length', op: 'eq', value: 15 }],
-};
-const q = (name: string): QueryTemplate => ({ schema: 'goods', type: 'commerce.listing', filters: QS[name]! });
-let w: World;
+const VALUE = 400_000, FARE = 2 * 10_000 + 2 * 5_000, SEAL = { seal: 'S-481', weight_g: 1_600, defects: [] as string[] };
+let w: World, courier: Holder, locker: Holder, courierUrl: string, lockerUrl: string, kim: Agent, kimSrv: { stop(f?: boolean): void; port?: number }, off: () => void;
+/** What the scales and the scanner of each holder show now. */
+let real = { ...SEAL };
+const looks = (a: Act) => a.seal === real.seal && a.weight_g === real.weight_g && a.defects.length === real.defects.length ? [] : ['the parcel is not as in the act'];
+const notices: ParcelNotice[] = [], waiting = new Set<() => void>();
+const notice = (id: string, kind: ParcelNotice['kind']) => new Promise<ParcelNotice>(r => { const f = () => { const n = notices.find(x => x.id === id && x.kind === kind); if (n) { waiting.delete(f); r(n); } }; waiting.add(f); f(); });
+const bal = (p: Party) => p.wallet.balance(CUR), waitBal = (p: Party, v: number) => p.wallet.waitUntil(() => bal(p) === v).then(() => expect(bal(p)).toBe(v));
+const until = (p: Party, ok: () => boolean) => new Promise<void>(r => { if (ok()) return r(); const o = p.on(() => { setTimeout(() => { if (ok()) { o(); r(); } }, 50); }); });
+const me = () => w.agent.party!, c = () => courier.node.party!, l = () => locker.node.party!;
 
 beforeAll(async () => {
-  w = await startWorld({ dir: new URL('../.test-data/parcel/', import.meta.url).pathname, buyerFunds: 5_000_000 });
-}, 120_000);
-afterAll(() => w?.stop());
+  w = await startWorld({ dir: new URL('../.test-data/parcel/', import.meta.url).pathname, buyerFunds: 2_000_000 });
+  const make = async (name: string, routes: { from: string; to: string; per_kg: number; hold_ms: number }[], pickup: boolean) => {
+    let h!: Holder;
+    const o = await w.org(name, { legal_name: name }, n => { h = new Holder(n, { chains: [w.chain.did], arbiters: w.shopArbiterPolicy.arbiters, value_max: 500_000, storage_ms: 12_000, claim_ms: 4_000, pickup, inspect: looks, routes: routes.map(r => ({ ...r, currency: CUR })) }); return { behavior: h.behavior(), extra: h.handlers() }; });
+    await w.mint(h.node.payTo(), 2_000_000); await h.node.party!.wallet.waitBalance(CUR, 2_000_000);
+    return { h, url: o.url };
+  };
+  ({ h: courier, url: courierUrl } = await make('courier', [{ from: 'home', to: 'locker-7', per_kg: 10_000, hold_ms: 60_000 }, { from: 'home', to: 'locker-8', per_kg: 10_000, hold_ms: 4_000 }], false));
+  ({ h: locker, url: lockerUrl } = await make('locker', ['7', '8'].map(k => ({ from: `locker-${k}`, to: 'recipient', per_kg: 5_000, hold_ms: 60_000 })), true));
+  kim = await Agent.init(new URL('../.test-data/parcel/kim/', import.meta.url).pathname);
+  await kim.connectChain({ url: w.chain.url, chain: w.chain.chain });
+  kimSrv = serveParticipant({ keys: kim.keys, port: 0, handlers: { ...kim.handlers(recipientBehavior(kim, { chains: [w.chain.did], expects: from => from === w.agent.did })), ...recipientHandlers(kim) } });
+  await w.agent.connectChain({ url: w.chain.url, chain: w.chain.chain });
+  off = watchParcels(w.agent, n => { notices.push(n); for (const f of [...waiting]) f(); });
+}, 300_000);
+afterAll(() => { off?.(); kim?.close(); kimSrv?.stop(true); w?.stop(); });
 
-/** Quote for buying the first item found. */
-async function pq(name: string, quantity: number) {
-  const { hits } = await w.agent.searchEverywhere({ ...q(name), group: 'variant' });
-  const hit = hits.find(h => h.variants.length === 1)!;
-  return quotePurchase(w.agent, { hit, variant: hit.variants[0]!, quantity, zone: order.zone, schema: 'goods', arbiters: w.buyerArbiters });
+async function send(point = 'locker-7') {
+  await Promise.all([me().idle(), c().idle(), l().idle()]);
+  real = { ...SEAL };
+  const b = { me: bal(me()), c: bal(c()), l: bal(l()) };
+  const way = await quoteWay(w.agent, { legs: [{ did: courier.did as Did, url: courierUrl, from: 'home', to: point }, { did: locker.did as Did, url: lockerUrl, from: point, to: 'recipient' }], recipient: { did: kim.did, url: `http://127.0.0.1:${kimSrv.port}` },
+    weight_g: SEAL.weight_g, value: VALUE, max: 40_000, pickup_ms: 60_000, door: 'locker 7, cell for Kim' }, { arbiters: w.buyerArbiters });
+  expect(way.total).toBe(FARE);
+  const id = await sendParcel(w.agent, way, w.chain);
+  await until(me(), () => secured(w.agent, id));
+  await Promise.all([until(c(), () => courier.node.hasLine(id, 2, 'leg_1')), until(l(), () => locker.node.hasLine(id, 3, 'leg_2'))]);
+  return { id, b };
 }
-type Parcel = { weight_g: number; volume_cm3: number; max_side_mm: number; fragile: boolean; storage: string };
-const parcelOf = (x: Quote) => (x.terms as { parcel: Parcel }).parcel;
+const meet = async <T>(give: (x: ReturnType<typeof proximityPair>[0]) => Promise<{ ok: boolean; error?: string | null }>, take: (x: ReturnType<typeof proximityPair>[0]) => Promise<T>) => {
+  const [a, b] = proximityPair(); let sent!: () => void; const ready = new Promise<void>(r => { sent = r; });
+  // the taker looks at the act once the giver has sent it: here — a moment later
+  setTimeout(sent, 700);
+  const [g] = await Promise.all([give(a), ready.then(() => take(b))]);
+  expect(g.error ?? null).toBe(null);
+};
+const toCourier = (id: HashId) => meet(x => handParcel(w.agent, id, real, x), x => courier.take(id, x));
+const toLocker = async (id: HashId) => { await until(c(), () => courier.node.hasFact(id, 'passed', 'sender')); await meet(x => courier.give(id, real, x), x => locker.take(id, x)); };
 
-describe('parcel', () => {
-  test('the shop calculates the parcel in the quote: weight, volume, longest side, fragility', async () => {
-    const paint = await pq('paint', 2);
-    expect(parcelOf(paint.seller.quote)).toMatchObject({ weight_g: 6600, max_side_mm: 190, fragile: false, storage: 'ambient' });
-    expect(parcelOf(paint.seller.quote).volume_cm3).toBe(2 * 160 * 160 * 190 / 1000);
-    const lamps = await pq('lamp', 3);
-    expect(parcelOf(lamps.seller.quote)).toMatchObject({ weight_g: 180, fragile: true });
+describe('parcels', () => {
+  test('through a courier and a locker: nobody but the holder answers for it; each leg is paid', async () => {
+    const { id, b } = await send();
+    expect(await locker.door(id)).toEqual({ address: 'locker 7, cell for Kim' });
+    await expect(courier.door(id)).rejects.toThrow();                       // the address is only for the last leg
+    await toCourier(id); await toLocker(id);
+    await notice(id, 'ready');
+    await until(kim.party!, () => !!kim.party!.deal(id)?.facts.some(f => f.event === 'ready'));
+    await meet(x => locker.give(id, real, x), x => receiveParcel(kim, id, x, looks));
+    await notice(id, 'delivered');
+    expect((await acceptParcel(kim, id)).ok).toBe(true);
+    await Promise.all([waitBal(me(), b.me - FARE), waitBal(c(), b.c + 20_000), waitBal(l(), b.l + 10_000)]);
   });
 
-  test('the carrier takes the same parcel, the price grows with the weight', async () => {
-    const light = await pq('paint', 1), heavy = await pq('paint', 4);
-    expect(parcelOf(light.carrier!.quote)).toEqual(parcelOf(light.seller.quote));
-    // price = pickup 190 ₽ + 25 ₽ per km + 10 ₽ for each started kg (3.3 kg → 4, 13.2 kg → 14)
-    const check = (x: Awaited<ReturnType<typeof pq>>, kg: number) => {
-      const t = x.carrier!.quote.terms as { distance_m: number };
-      expect(x.carrier!.price.amount).toBe(19000 + 2500 * Math.ceil(t.distance_m / 1000) + 1000 * kg);
-    };
-    check(light, 4); check(heavy, 14);
+  test('a courier does not take a parcel that is not as in the act; changed their mind — everything back', async () => {
+    const { id, b } = await send();
+    const [a, p] = proximityPair();
+    void handParcel(w.agent, id, { ...real, seal: 'S-000' }, a).catch(() => {});
+    await new Promise(r => setTimeout(r, 700));
+    await expect(courier.take(id, p)).rejects.toThrow('not as in the act');
+    expect((await cancelParcel(w.agent, id)).ok).toBe(true);
+    await Promise.all([waitBal(me(), b.me), waitBal(c(), b.c), waitBal(l(), b.l)]);
   });
 
-  test('a parcel heavier than the carrier takes: search does not find it, and a direct request is refused with a reason', async () => {
-    const big = { weight_g: 40_000, volume_cm3: 90_000, max_side_mm: 600, fragile: false, storage: 'ambient', max_hours: null };
-    const near = { ...order.zone, radius_m: 50_000 };
-    const found = await w.agent.searchEverywhere({ schema: 'goods', type: 'commerce.carrier', near, filters: [{ path: 'max_weight_g', op: 'range', min: big.weight_g }] });
-    expect(found.hits).toEqual([]);
-    await expect(w.agent.deals.requestQuote(w.carrier.node.did, w.carrier.url, { from: order.zone, to: order.zone, parcel: big })).rejects.toThrow(/heavier than 30 kg/);
-    await expect(w.agent.deals.requestQuote(w.carrier.node.did, w.carrier.url, { from: order.zone, to: order.zone, parcel: { ...big, weight_g: 1000, storage: 'frozen' } })).rejects.toThrow(/no storage mode frozen/);
+  test('the courier lost it: the declared value comes to the sender by itself, the locker owes nothing', async () => {
+    const { id, b } = await send('locker-8');                               // this courier holds a parcel for at most 4 seconds
+    await toCourier(id);
+    expect((await notice(id, 'lost')).text).toContain('leg_1');
+    await Promise.all([waitBal(me(), b.me + VALUE), waitBal(c(), b.c - VALUE), waitBal(l(), b.l)]);
   });
 
-  test('the parcel cannot be swapped: with a carrier quote for a light parcel the shop refuses', async () => {
-    const real = await pq('paint', 4);
-    const light = await pq('paint', 1);
-    // the parcel in the carrier's quote is from another (light) purchase, cheaper
-    const forged = { ...real, carrier: light.carrier };
-    const r = await executePurchase(w.agent, forged, { address: order.address, zone: order.zone, chain: w.chain, fund: false });
-    expect(r.ok).toBe(false);
-    expect(JSON.stringify(r)).toContain('another parcel');
+  test('the seal broke at the courier: the locker takes it only with this in the act, the sender disputes, the courier pays', async () => {
+    const { id, b } = await send();
+    await toCourier(id);
+    real = { ...real, defects: ['the seal is broken'] };
+    await toLocker(id);
+    expect((await notice(id, 'damaged')).text).toContain('leg_1');
+    expect((await actsOf(w.agent, id, 1)).in!.defects).toEqual(['the seal is broken']);
+    const arb = w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter)!.a;
+    expect((await disputeParcel(w.agent, id, 'handed over sealed, the courier passed it on open')).status).toBe('open');
+    expect((await arb.rule(id, { amounts: { fare_1: 0, fare_2: 10_000, value_1: 150_000, value_2: 0 }, forfeit: ['leg_1'], reason: 'by the acts the seal broke in the hands of the courier' })).ok).toBe(true);
+    await Promise.all([waitBal(me(), b.me - 10_000 + 150_000), waitBal(l(), b.l + 10_000)]);
+    expect(bal(c())).toBeLessThan(b.c - 150_000);
   });
 
-  test('an ordinary purchase with the new schema goes through to the end', async () => {
-    const r = await buy(w.agent, { query: q('hose'), quantity: 1, zone: order.zone, address: order.address, chain: w.chain, arbiters: w.buyerArbiters });
-    expect(r.ok).toBe(true);
-    await w.agent.party!.idle();                                       // network events have been processed
-    expect(w.agent.party!.deal(r.agreementId as HashId)!.lines.length).toBeGreaterThanOrEqual(2);   // lines for the shop and delivery in the network
-  });
-});
-
-describe('attributes by category', () => {
-  test('an attribute outside the allowed values — the shop cannot publish; a described one is published and searchable', async () => {
-    const ix = w.indexers[0]!;
-    const base = { product_code: 'lamp-test', title: 'Test bulb', category: 'lighting.bulbs', sale_unit: 'piece', specs: { socket: 'e27', power_w: 7 },
-      variants: [{ sku: 'lt-1', attributes: { color_temp_k: 3000 }, price: { amount: 10000, currency: 'RUB' }, package: { weight_g: 50, length_mm: 60, width_mm: 60, height_mm: 100, fragile: true }, stock: [{ location: 'wh-1', quantity: 5 }] }] };
-    await expect(w.shop.node.publish(ix.ix.did, 'goods', 'commerce.listing', { ...base, specs: { socket: 'e40' } } as never)).rejects.toThrow(/socket: one of/);
-    await expect(w.shop.node.publish(ix.ix.did, 'goods', 'commerce.listing', { ...base, variants: [{ ...base.variants[0], attributes: { color_temp_k: 50 } }] } as never)).rejects.toThrow(/color_temp_k: at least 1500 K/);
-    await expect(w.shop.node.publish(ix.ix.did, 'goods', 'commerce.listing', { ...base, variants: [(({ package: _p, ...v }) => v)(base.variants[0]!)] } as never)).rejects.toThrow(/package: required/);
-    const indexed = new Promise<void>(res => { const off = w.shop.node.onReceipt(() => { off(); res(); }); });
-    await w.shop.node.publish(ix.ix.did, 'goods', 'commerce.listing', base as never);
-    await indexed;
-    const { hits } = await w.agent.searchEverywhere({ schema: 'goods', type: 'commerce.listing', filters: [{ path: 'specs.power_w', op: 'range', max: 8 }, { path: 'variants.attributes.color_temp_k', op: 'range', min: 2900, max: 3100 }] });
-    expect(hits.map(h => (h.record.body as { product_code: string }).product_code)).toContain('lamp-test');
+  test('not collected: the sender takes it back from the locker; or nobody comes — the locker is paid for storage and owes nothing', async () => {
+    const one = await send();
+    await toCourier(one.id); await toLocker(one.id); await notice(one.id, 'ready');
+    await meet(x => locker.give(one.id, real, x, { back: true }), x => takeBack(w.agent, one.id, x, looks));
+    await notice(one.id, 'returned');
+    await Promise.all([waitBal(me(), one.b.me - FARE), waitBal(l(), one.b.l + 10_000)]);
+    const two = await send();
+    await toCourier(two.id); await toLocker(two.id);
+    await Promise.all([waitBal(me(), two.b.me - FARE), waitBal(c(), two.b.c + 20_000), waitBal(l(), two.b.l + 10_000)]);
   });
 });
