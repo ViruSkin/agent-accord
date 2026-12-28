@@ -149,6 +149,9 @@ Older clients (2025) also work.
   buyer's dispute in a safe deal goes to the deal's arbiter), `board_evidence` (explanations to the arbiter; the seller gets the event
   `board.disputed`). It is not the AI that confirms the handover of the item: the seller's phone requests a meeting over the near channel
   (`handOver(agent, id, link)`), and the buyer's phone answers.
+- **Work** — [examples/hire](examples/hire/jobs.ts), enabled with `serve --jobs` (a job board in `--indexer`): `jobs_search`, `jobs_watch` (new vacancies as `jobs.vacancy` events),
+  `jobs_card` (an anonymous card employers can find), `jobs_mine`, `jobs_withdraw`, `jobs_block`, `jobs_apply` (a find or an invitation from a `jobs.invited` event), `jobs_offer`. The person confirms
+  the card, the application, revealing who they are and the contract.
 - **News** — [examples/news](examples/news/news.ts), enabled with `serve --news`: `news_sources` (a direct subscription to a
   newsroom's journal), `news_topics` (a subscription to a topic — a query to an indexer; new items arrive as `news.new` events),
   `news_feed` (events built from facts, with the number of independent sources), `news_read` (edit history, comments, reactions,

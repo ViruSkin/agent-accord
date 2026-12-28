@@ -126,6 +126,7 @@ Specification: `accord-protocol/spec/02`, `03`, `04`, `05`, `09`, profile `comme
 - [examples/travel](examples/travel/carrier-service.ts) — travel: a carrier with compensation deposited in advance and a [station](examples/travel/station.ts) that posts departures and arrivals for everybody (profile travel/v0, ADR 0112).
 - [examples/parcel](examples/parcel/holder-service.ts) — parcels: a holder on the way — a courier, a sorting line, a parcel locker (profile parcel/v0, ADR 0113).
 - [examples/transit](examples/transit/network-service.ts) — city transport: tokens of the day, bills, shares of the operators, and a [gate](examples/transit/gate.ts) (profile transit/v0, ADR 0114).
+- [examples/hire/recruiting.ts](examples/hire/recruiting.ts) — an employer at a job board: a search among anonymous cards, invitations (hire/v0, ADR 0126).
 - [examples/payroll](examples/payroll/employer-payroll.ts) — wages: contracts, the pay locked at the start of a period, shares, leave, notice (profile payroll/v0, ADR 0123).
 - [examples/benefits](examples/benefits/agency-service.ts) — state payments by a document, in money or in shares, and a public total (profile benefits/v0, ADR 0124).
 - [examples/appointment](examples/appointment/salon-service.ts) — a salon: free times, bookings, moves, a replaced master (profile appointment/v0, ADR 0125).

@@ -49,7 +49,7 @@ describe('1. catalog and documents', () => {
   test('nurse vacancies in the catalog: which documents and fields are needed', async () => {
     const { hits } = await ann.searchEverywhere({ schema: 'jobs', type: 'jobs.vacancy', filters: [{ path: 'field', op: 'eq', value: 'nursing' }] });
     expect(hits.map((h: Hit) => (h.record.body as { code: string }).code).sort()).toEqual(['bhp-rn', 'mhp-rn', 'vph-rn']);
-    expect((hits[0]!.record.body as { requires: string }).requires).toContain('hire.license(profession, status)');
+    expect((hits[0]!.record.body as unknown as Vacancy).requires[1]).toMatchObject({ type: DOC.license, fields: ['profession', 'status'] });
   });
   test('the candidate has two copies of each document, each for its own key, none for their did', () => {
     const d = ann.documents.list(DOC.diploma), l = ann.documents.list(DOC.license);

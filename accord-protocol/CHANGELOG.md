@@ -27,6 +27,8 @@
 - Profile `travel/v0` (spec/domains/travel, ADR 0112): flights, trains, coaches — station calls, compensation steps, connections.
 - Profile `parcel/v0` (spec/domains/parcel, ADR 0113): parcels through several hands — message `parcel.act`, facts `passed`, `returned`, `ready`.
 - One-time blind tokens (ADR 0114): spec 09 §One-time tokens.
+- hire/v0: a job board (ADR 0126) — anonymous candidate cards, invitations; record `jobs.rules`, messages `jobs.*`; the application field `card`. **Breaking:** schema `jobs` 0.2 —
+  `requires` of a vacancy is a list `{ type, fields, match }`, a required `status`, new `employment` and `text`.
 - Profile `payroll/v0` (spec/domains/payroll, ADR 0123): wages — messages `payroll.leave`, `payroll.notice`.
 - Profile `benefits/v0` (spec/domains/benefits, ADR 0124): state payments in a currency or an ISIN — record `benefits.report`.
 - Profile `appointment/v0` (spec/domains/appointment, ADR 0125): booking a master — message `appointment.slots`.

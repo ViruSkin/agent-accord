@@ -1,7 +1,7 @@
 {
   "v": 0,
   "name": "jobs",
-  "version": "0.1",
+  "version": "0.2",
   "description": "Example schema of a job indexer: employers and vacancies with document requirements",
   "record_types": {
     "jobs.employer": {
@@ -22,13 +22,14 @@
       }
     },
     "jobs.vacancy": {
-      "description": "Vacancy: occupation, salary from, where, which documents and fields are needed",
+      "description": "Vacancy: occupation, salary from, where, which documents, fields and values are needed; status closed — taken down",
       "key": "code",
       "fields": {
         "code": {
           "type": "string",
           "required": true,
-          "max": 64
+          "max": 64,
+          "filter": true
         },
         "title": {
           "type": "string",
@@ -57,8 +58,56 @@
           "filter": true
         },
         "requires": {
+          "type": "array",
+          "required": true,
+          "max": 10,
+          "items": {
+            "type": "object",
+            "fields": {
+              "type": {
+                "type": "string",
+                "required": true,
+                "max": 64
+              },
+              "fields": {
+                "type": "array",
+                "required": true,
+                "max": 20,
+                "items": {
+                  "type": "string",
+                  "max": 64
+                }
+              },
+              "match": {
+                "type": "map",
+                "required": true
+              }
+            }
+          }
+        },
+        "text": {
           "type": "text",
-          "max": 1000
+          "search": true,
+          "max": 5000
+        },
+        "employment": {
+          "type": "enum",
+          "values": [
+            "full",
+            "part",
+            "shift",
+            "project"
+          ],
+          "filter": true
+        },
+        "status": {
+          "type": "enum",
+          "values": [
+            "active",
+            "closed"
+          ],
+          "required": true,
+          "filter": true
         }
       }
     }

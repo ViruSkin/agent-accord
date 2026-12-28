@@ -111,6 +111,7 @@ Each example is a sphere participant on this framework (the second layer); the s
 - [examples/travel](examples/travel/travel.ts) — flights, trains, coaches at the passenger's agent (profile travel/v0, ADR 0112): a journey on several carriers, checking the stations, booking another trip after a missed connection.
 - [examples/parcel](examples/parcel/parcel.ts) — parcels at the sender's and the recipient's agents (profile parcel/v0, ADR 0113): a way of several legs, acts, tracking by hand-overs, a dispute.
 - [examples/transit](examples/transit/ride.ts) — city transport at the passenger's agent (profile transit/v0, ADR 0114): the day's tokens, a ride, closing the day and checking the bill by itself.
+- [examples/hire/jobs.ts](examples/hire/jobs.ts) — looking for work: vacancies as they appear, an anonymous card, invitations (hire/v0, ADR 0126).
 - [examples/payroll](examples/payroll/wages.ts) — wages at the worker's agent (profile payroll/v0, ADR 0123): comes for the pay of each period, recomputes it, sees it locked; a part in shares.
 - [examples/benefits](examples/benefits/benefits.ts) — state payments at the person's agent (profile benefits/v0, ADR 0124): checks the agency before showing a document.
 - [examples/appointment](examples/appointment/booking.ts) — booking a master (profile appointment/v0, ADR 0125): free times, a booking, a move, a dispute.

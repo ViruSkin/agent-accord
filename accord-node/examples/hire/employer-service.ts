@@ -4,16 +4,16 @@
 // A worker's license is revoked — we learn it from a network event the same second.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hashId, offerId, isDid, seal, AccordError, replyTo, verifyDocumentPresentation, verifyCredentialBundle, holderProofErrors, holderProofFromQr, documentDigest, statusTag, unseal,
+import { hashId, offerId, isDid, seal, AccordError, replyTo, verifyCredentialBundle, statusTag, unseal,
   type Did, type Json, type MessageHandler, type TrustFeed, type Document, writeJson } from 'accord-core';
 import { documentRevocation } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { Issuer } from './issuer-service.ts';
-import { PROFILE, ISSUER_CLAIM, DOC, MT_REFERENCE, referenceErrors, applyChallenge, linkOk, type Vacancy, type Application, type JobOfferTerms, type Money, type BundleT } from './profile.ts';
+import { PROFILE, ISSUER_CLAIM, DOC, MT_REFERENCE, referenceErrors, applyChallenge, linkOk, checkShown, cardLinkOk, type Vacancy, type Application, type JobOfferTerms, type Money, type BundleT } from './profile.ts';
 
 export const MT_APPLY = 'hire.apply';
-interface Received { vacancy: string; applicant: Did; fields: Record<string, Record<string, Json>>; documents: Document[]; status: 'shortlisted' | 'hired'; raw: Json }
+interface Received { vacancy: string; applicant: Did; fields: Record<string, Record<string, Json>>; documents: Document[]; status: 'shortlisted' | 'hired'; raw: Json; /** the card we invited */ card?: Did }
 
 export class Employer {
   /** Work references are issued like any document of this sphere: as a batch of copies to the worker's one-time keys. */
@@ -64,27 +64,22 @@ export class Employer {
     const app = env.body as unknown as Application;
     const v = this.o.vacancies.find(x => x.code === app?.vacancy);
     if (!v) throw new AccordError('not_found', 'no such vacancy');
+    if (v.status === 'closed') throw new AccordError('conflict', 'the vacancy is closed');
+    if (app.card && !cardLinkOk(app.card.did, env.from, this.did, app.card.sig)) throw new AccordError('forbidden', 'the application is not linked to this card');
     const view = this.o.trust.view, challenge = applyChallenge(v.code, env.from);
     const fields: Received['fields'] = {}, documents: Document[] = [];
     for (const r of v.requires) {
       let ok: { fields: Record<string, Json>; document: Document } | null = null, why = `document ${r.type} is required`;
-      for (const d of app.documents ?? []) {
-        const holder = (d.presentation?.document as { holder?: Did } | undefined)?.holder;
-        if (!holder) continue;
-        const p = verifyDocumentPresentation(d.presentation, holder, view);
-        if (!p.ok || p.document.type !== r.type) continue;
-        let proofErr: string[];
-        try { proofErr = holderProofErrors(holderProofFromQr(d.proof), { tag: documentDigest(p.document), holder, requester: this.did, challenge }); } catch { proofErr = ['no holder proof']; }
-        if (proofErr.length) { why = `${r.type}: ${proofErr[0]}`; continue; }
-        if (!p.signers.some(s => s.kind === 'organization' && s.claims[ISSUER_CLAIM[r.type]!] === true)) { why = `${r.type} was issued by someone not entitled to issue it`; continue; }
-        if (Object.entries(r.match).some(([k, x]) => p.fields[k] !== x)) { why = `${r.type}: does not fit`; continue; }
-        if (await documentRevocation(this.chain, p.document)) { why = `${r.type} is revoked`; continue; }
-        ok = { fields: p.fields, document: p.document }; break;
+      for (const d of (app.documents ?? []).filter(d => (d?.presentation?.document as { type?: string } | undefined)?.type === r.type)) {
+        const x = await checkShown(d, { requester: this.did, challenge, view, revoked: async doc => !!await documentRevocation(this.chain, doc) });
+        if (!x.ok) { why = x.why; continue; }
+        if (Object.entries(r.match).some(([k, y]) => x.fields[k] !== y)) { why = `${r.type}: does not fit`; continue; }
+        ok = x; break;
       }
       if (!ok) throw new AccordError('forbidden', why);
       fields[r.type] = ok.fields; documents.push(ok.document);
     }
-    return { vacancy: v.code, applicant: env.from, fields, documents, status: 'shortlisted', raw: env.body };
+    return { vacancy: v.code, applicant: env.from, fields, documents, status: 'shortlisted', raw: env.body, ...(app.card ? { card: app.card.did } : {}) };
   }
   handlers(): Record<string, MessageHandler> {
     return {
@@ -146,8 +141,11 @@ export class Employer {
 /** Vacancies in the catalog (schema jobs). */
 export async function publishVacancies(e: Employer, indexer: Did, card: { name: string; industry: string }) {
   await e.node.publish(indexer, 'jobs', 'jobs.employer', card as unknown as Json);
-  for (const v of e.o.vacancies) await e.node.publish(indexer, 'jobs', 'jobs.vacancy', {
-    code: v.code, title: v.title, field: v.field, salary_from: v.salary_from, location: v.location, remote: v.remote,
-    requires: v.requires.map(r => `${r.type}(${r.fields.join(', ')})`).join('; '),
-  } as unknown as Json);
+  for (const v of e.o.vacancies) await publishVacancy(e, indexer, v);
+}
+/** One vacancy: a new one, a changed one or a closed one (status: closed) — the catalog keeps the last record with this code. */
+export async function publishVacancy(e: Employer, indexer: Did, v: Vacancy) {
+  const i = e.o.vacancies.findIndex(x => x.code === v.code);
+  if (i < 0) e.o.vacancies.push(v); else e.o.vacancies[i] = v;
+  return e.node.publish(indexer, 'jobs', 'jobs.vacancy', { ...v, status: v.status ?? 'active' } as unknown as Json);
 }

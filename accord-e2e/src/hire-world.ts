@@ -11,6 +11,9 @@ import { Verifier } from '../../accord-verifier/src/verifier.ts';
 import { startServer as verServe } from '../../accord-verifier/src/server.ts';
 import { hireRegistryPolicy } from '../../accord-verifier/examples/hire-registry/policy.ts';
 import { Indexer, startServer as ixServe } from '../../accord-indexer/src/index.ts';
+import { JobBoard } from '../../accord-indexer/examples/jobs-indexer/job-board.ts';
+import { Gateway, startGateway } from '../../accord-gateway/src/index.ts';
+import { jobsSphere, stopJobs } from '../../accord-gateway/examples/hire/jobs.ts';
 import { Node, startServer as nodeServe } from '../../accord-node/src/index.ts';
 import { Issuer } from '../../accord-node/examples/hire/issuer-service.ts';
 import { Employer, publishVacancies } from '../../accord-node/examples/hire/employer-service.ts';
@@ -30,7 +33,11 @@ export interface HireWorld {
   /** A document issuer: claims — rights from the registry (education, licensing) or nothing (a "diploma mill"). */
   addIssuer(name: string, claims: ('education' | 'licensing')[]): Promise<Issuer & { url: string }>;
   addEmployer(name: string, o: { industry: string; vacancies: Vacancy[]; salary: (v: Vacancy) => Money }): Promise<Employer & { url: string }>;
-  addCandidate(name: string): Promise<Agent>;
+  /** number — the document number: the same one is the same person. */
+  addCandidate(name: string, number?: string): Promise<Agent>;
+  board: JobBoard; boardRef: { did: Did; url: string };
+  /** A person whose AI works through the gateway. */
+  addPerson(name: string): Promise<Gateway>;
   stop(): void;
 }
 
@@ -70,7 +77,16 @@ export async function startHireWorld(o: { dir: string }): Promise<HireWorld> {
 
   const schema = JSON.parse(readFileSync(join(REPO('accord-indexer'), 'examples/jobs-indexer/schema.json'), 'utf8')) as Json;
   const ix = await Indexer.init(d('indexer'), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], require_credential: ['organization', 'person'], chains: trustedChains });
-  const is = await ixServe(ix, 0); stops.push(is);
+  const boardParty = await Party.open({ dir: d('indexer/chain'), keys: ix.keys, url: chain.url, chain: chain.chain }); parties.push(boardParty);
+  const board = new JobBoard(ix, boardParty, { period_ms: 30 * 86_400_000, cards: 2, card_ms: 30 * 86_400_000, invites_per_day: 3, seed: crypto.getRandomValues(new Uint8Array(32)) });
+  const is = await ixServe(ix, 0, '127.0.0.1', { extra: board.handlers(), streams: board.streams() }); stops.push(is);
+  const gateways: Gateway[] = [];
+  const settle = async (a: Agent, name: string, number: string) => {
+    await a.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number } });
+    await a.awaitCredential();
+    a.addAccreditor(accreditor.did, url(as));
+    await a.addIndexer(ix.did, url(is));
+  };
 
   return {
     dir: o.dir, chain, trustedChains, registry, registryUrl: url(rs), accreditor, accreditorUrl: url(as), indexer: { ix, url: url(is) },
@@ -101,16 +117,21 @@ export async function startHireWorld(o: { dir: string }): Promise<HireWorld> {
       await node.register(ix.did, ['organization', 'legal_name']);
       return Object.assign(e, { url: url(s) });
     },
-    async addCandidate(name) {
+    board, boardRef: { did: ix.did, url: url(is) },
+    async addPerson(name) {
+      const gw = await Gateway.init(d(name));
+      await settle(gw.agent, name, `person-${name}`);
+      stops.push((await startGateway(gw, { port: 0, chain, spheres: [jobsSphere()] })) as unknown as Stoppable);
+      gateways.push(gw);
+      return gw;
+    },
+    async addCandidate(name, number = `person-${name}`) {
       const a = await Agent.init(d(name));
-      await a.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number: `person-${name}` } });
-      await a.awaitCredential();
-      a.addAccreditor(accreditor.did, url(as));
-      await a.addIndexer(ix.did, url(is));
+      await settle(a, name, number);
       await a.connectChain(chain);
       agents.push(a);
       return a;
     },
-    stop() { for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
+    stop() { for (const g of gateways) { stopJobs(g); g.agent.close(); } for (const f of feeds) f.stop(); for (const a of agents) a.close(); for (const s of stops) s.stop(true); for (const p of parties) p.close(); accreditor.disconnectChain(); chainNode.stop(); },
   };
 }

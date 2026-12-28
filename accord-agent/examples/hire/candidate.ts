@@ -4,9 +4,9 @@
 // shows the passport; until then the employer does not know who they are.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hashId, request, createEnvelope, HttpChannel, unseal, seal, isSealed, selectDisclosures, type Did, type Json, type HeldDocument, type HashId, type Quote, writeJson } from 'accord-core';
+import { hashId, request, createEnvelope, HttpChannel, unseal, seal, isSealed, selectDisclosures, type Did, type Json, type HeldDocument, type HashId, type KeyPair, type Quote, writeJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, DOC, MT_REFERENCE, referenceErrors, applyChallenge, signLink, type Vacancy, type Application, type JobOfferTerms, type Money } from './profile.ts';
+import { PROFILE, DOC, MT_REFERENCE, referenceErrors, applyChallenge, signLink, signCardLink, type Vacancy, type Application, type ShownDocument, type JobOfferTerms, type Money } from './profile.ts';
 
 const MT_COPIES = 'hire.copies', MT_APPLY = 'hire.apply';
 export interface Place { did: Did; url: string }
@@ -48,16 +48,19 @@ async function freshCopy(agent: Agent, type: string): Promise<HeldDocument> {
 /** One-time application key for a vacancy (separate for each employer and vacancy). */
 const appKeys = (agent: Agent, employer: Did, vacancy: string) => agent.party!.dealKey(`apply:${employer}:${vacancy}`);
 
-/** Apply: fresh copies, only the required fields, holder proofs for this employer and this application. */
-export async function applyTo(agent: Agent, employer: Place, v: Vacancy): Promise<{ status: string; application: Did }> {
+/** Show a document to one checker: a fresh copy, only these fields, a holder proof for them and this challenge. */
+export async function showDocument(agent: Agent, type: string, fields: string[], to: Did, challenge: string): Promise<ShownDocument> {
+  const h = await freshCopy(agent, type);
+  markUsed(agent, h.document.id, to);
+  return { presentation: agent.documents.present(h.document.id, fields), proof: agent.holderCode(h.document.id, to, challenge) };
+}
+/** Apply: fresh copies, only the required fields, holder proofs for this employer and this application. card — the card we were invited by. */
+export async function applyTo(agent: Agent, employer: Place, v: Vacancy, o: { card?: KeyPair } = {}): Promise<{ status: string; application: Did }> {
   const k = appKeys(agent, employer.did, v.code), challenge = applyChallenge(v.code, k.did);
   const documents: Application['documents'] = [];
-  for (const r of v.requires) {
-    const h = await freshCopy(agent, r.type);
-    documents.push({ presentation: agent.documents.present(h.document.id, r.fields), proof: agent.holderCode(h.document.id, employer.did, challenge) });
-    markUsed(agent, h.document.id, employer.did);
-  }
-  const res = await request(new HttpChannel(employer.url), k, createEnvelope(k, { to: employer.did, type: MT_APPLY, body: { vacancy: v.code, documents } as unknown as Json }), MT_APPLY);
+  for (const r of v.requires) documents.push(await showDocument(agent, r.type, r.fields, employer.did, challenge));
+  const card = o.card ? { card: { did: o.card.did, sig: signCardLink(o.card, k.did, employer.did) } } : {};
+  const res = await request(new HttpChannel(employer.url), k, createEnvelope(k, { to: employer.did, type: MT_APPLY, body: { vacancy: v.code, documents, ...card } as unknown as Json }), MT_APPLY);
   return { status: String((res.body as { status?: unknown }).status), application: k.did };
 }
 
