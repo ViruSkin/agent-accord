@@ -1,25 +1,27 @@
-# accord-auditor — орган аудита
+# accord-auditor — auditor
 
-Фреймворк органа юрисдикции, который может открыть закрытые операции сети, но только вместе с другими органами и только
-по ордеру (spec 11, ADR 0023). Пример — суд, налоговая и центральный банк, порог «два из трёх».
+A framework for a body of a jurisdiction that can open private transactions of the network, but only together with other
+auditors and only under a warrant (spec 11, ADR 0023). An example is a court, a tax authority and a central bank with a
+two-of-three threshold.
 
-- **У органа — доля, а не ключ.** Каждая закрытая операция в сети несёт копию для аудита: содержимое под своим ключом,
-  ключ разделён по Шамиру между органами. Одна доля ничего не открывает, мастер-ключа нет ни у кого.
-- **Только по ордеру.** Ордер подписывает суд, которому орган доверяет (`courts`). В ордере — что открыть (сделка или
-  операции), зачем, кому отдать доли и до какого срока. Доли запечатаны для того, кого назвал ордер.
-- **Каждое раскрытие — в журнале органа** (`audit.disclosed`): по чьему ордеру, кому, какие операции. Сколько раз
-  открывали, видно всем.
-- **Ложную копию видно.** Открыв копию, получатель пересчитывает обязательства операции из её чисел и сверяет с сетью.
+- **An auditor holds a share, not a key.** Every private transaction on the network carries an audit copy: the contents under
+  their own key, with the key split between the auditors by Shamir's scheme. One share opens nothing, and nobody has a master key.
+- **Only under a warrant.** The warrant is signed by a court the auditor trusts (`courts`). It states what to open (a deal or
+  transactions), why, whom to give the shares to and until when. The shares are sealed for whoever the warrant names.
+- **Every disclosure is in the auditor's journal** (`audit.disclosed`): under whose warrant, to whom, which transactions. Everyone
+  can see how many times copies were opened.
+- **A false copy shows.** After opening a copy, the recipient recomputes the transaction's commitments from its numbers and
+  checks them against the network.
 
 ```bash
 bun install
-bun run cli init --data data/tax --name "Налоговая" --court <did суда>
+bun run cli init --data data/tax --name "Tax authority" --court <court did>
 bun run cli serve --data data/tax --chain-url http://127.0.0.1:7600 --port 7901
 ```
 
-Сам орган строится на фреймворке узла (`accord-node`): журнал, паспорт, сервер. Собрать доли и открыть копии —
-`disclose()` из `src/disclose.ts`. Сквозной сценарий — `accord-e2e/test/audit.test.ts`.
+The auditor itself is built on the node framework (`accord-node`): journal, passport, server. To collect shares and open copies,
+use `disclose()` from `src/disclose.ts`. The end-to-end scenario is `accord-e2e/test/audit.test.ts`.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government systems; the license includes a
+patent grant from contributors.

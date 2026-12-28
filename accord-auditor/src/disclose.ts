@@ -1,12 +1,12 @@
-// Тот, кого назвал ордер (например, налоговая): собирает доли органов и открывает копии операций (spec 11).
+// Whoever the warrant names (a tax authority, for example): collects the auditors' shares and opens copies of transactions (spec 11).
 import { HttpChannel, request, createEnvelope, unseal, openAudit, isSealed, tagFinder, MT_AUDIT_DISCLOSE, MT_AUDIT_SHARES, type KeyPair, type Did, type Warrant, type HashId } from 'accord-core';
 import { auditCopies, auditTags, auditConfig, auditPayloadErrors, type AuditCopy, type AuditPayload } from '../../accord-chain/src/index.ts';
 
-export interface Disclosed { copy: AuditCopy; payload: AuditPayload; /** копия не сходится с операцией в сети — почему */ errors: string[] }
+export interface Disclosed { copy: AuditCopy; payload: AuditPayload; /** why the copy does not match the transaction on the network */ errors: string[] }
 
 /**
- * Открыть операции по ордеру: доли у органов (нужно k из них), копии — у сети. Каждая открытая копия сверяется с
- * операцией в сети по обязательствам: ложную копию видно. refused — какие органы отказали и почему.
+ * Open transactions under a warrant: shares come from the auditors (k of them are needed), copies from the network. Every opened copy
+ * is checked against the transaction on the network by its commitments: a false copy shows. refused — which auditors refused and why.
  */
 export async function disclose(keys: KeyPair, members: { did: Did; url: string }[], warrant: Warrant, o: { chainUrl: string }): Promise<{ items: Disclosed[]; refused: { did: Did; error: string }[] }> {
   const got = new Map<string, { did: Did; x: number; y: string }[]>(), refused: { did: Did; error: string }[] = [];
@@ -24,7 +24,7 @@ export async function disclose(keys: KeyPair, members: { did: Did; url: string }
   const items: Disclosed[] = [];
   for (const copy of copies) {
     const shares = got.get(copy.tx) ?? [];
-    // копия той юрисдикции, чьи органы дали доли
+    // the copy of the jurisdiction whose auditors gave the shares
     const sealed = Object.values(copy.sealed).find(s => shares.length && shares.every(sh => s.shares.some(x => x.to === sh.did)));
     if (!sealed || shares.length < sealed.k) continue;
     const payload = await openAudit(sealed, shares.map(({ x, y }) => ({ x, y }))) as unknown as AuditPayload;
@@ -34,15 +34,15 @@ export async function disclose(keys: KeyPair, members: { did: Did; url: string }
 }
 
 /**
- * Найти операции человека по ордеру на поиск (scope.person): у органов — ключи метки этого человека (нужно k), у сети —
- * метки копий за период. Ни одна копия не открывается: результат — id операций; открыть их — отдельный ордер (txs).
+ * Find a person's transactions under a search warrant (scope.person): the auditors give this person's tag keys (k are needed), the network
+ * gives the tags of copies for the period. No copy is opened: the result is transaction ids; opening them takes a separate warrant (txs).
  */
 export async function searchPerson(keys: KeyPair, members: { did: Did; url: string }[], warrant: Warrant, o: { chainUrl: string; from?: number; to?: number }): Promise<{ txs: HashId[]; scanned: number; refused: { did: Did; error: string }[] }> {
-  if (!warrant.scope.person) throw new Error('ордер не на поиск по человеку');
+  if (!warrant.scope.person) throw new Error('the warrant is not for a search by person');
   const cfg = await auditConfig(o.chainUrl);
-  // юрисдикция — та, чьи органы названы
+  // the jurisdiction whose auditors are named
   const j = cfg?.jurisdictions.find(x => members.length && members.every(m => x.members.some(y => y.did === m.did)));
-  if (!j) throw new Error('органы — не одной юрисдикции сети');
+  if (!j) throw new Error('the auditors do not belong to one jurisdiction of the network');
   const given: Record<number, string> = {}, refused: { did: Did; error: string }[] = [];
   await Promise.all(members.map(async m => {
     try {
