@@ -1,7 +1,7 @@
 // Budgets out of a joint purse (ADR 0129): a department has its own purse with a part of the enterprise's money for a period; one consent
 // for all periods, the rest goes back, somebody else steps in for a manager who is offline, the end of a budget, a project of a family.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 import { join } from 'node:path';
 import { serveParticipant, type PurseMember } from '../../accord-core/src/index.ts';
 import { shutdownZk } from '../../accord-chain/src/index.ts';

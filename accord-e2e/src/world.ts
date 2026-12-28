@@ -45,6 +45,8 @@ export interface WorldOptions {
   buyerFunds?: number;
   /** The verifier's decision when an application arrives. By default — the operator decides (approveLast). */
   verifierCheck?: typeof notaryPolicy.check;
+  /** The shop's kinds of tax by product (ADR 0135). */
+  tax?: (listing: { product_code: string }) => string;
   /** Auditors in the genesis (court, tax authority, central bank — two of three). Present by default; false — a network without them. */
   audit?: boolean;
 }
@@ -232,7 +234,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   // the first shop offers both delivery and pickup; the arbiter rules are shared with the prototype (tests switch require_arbiter)
   let view!: () => import('../../accord-core/src/index.ts').TrustView;
   const trust = () => view();
-  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 }, trust });
+  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { ...(o.tax ? { tax: o.tax } : {}), fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 }, trust });
   // it also sells abroad (ADR 0048): ships to Thailand and Kazakhstan only with a customs release
   const trustFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await trustFeed.start(); feeds.push(trustFeed);
   view = () => trustFeed.view;
