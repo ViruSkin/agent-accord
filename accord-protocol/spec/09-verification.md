@@ -295,6 +295,21 @@ decided by whoever is checking (the rules of the sphere).
 
 The string form for record fields: `"axc0."` ‖ base64url(JCS(proof)).
 
+## One-time tokens (ADR 0114)
+A right to one action that does not show who is acting: the issuer gives a batch without seeing the tokens, later recognizes any of
+them and cannot tell whom it gave it to. A VOPRF, RFC 9497, suite `ristretto255-SHA512`, VOPRF mode.
+
+- **The key** is for one purpose and period (`scope`): `DeriveKeyPair(seed, "accord/tokens/v0/" ‖ scope)`. The issuer MUST publish the public
+  key in a public record of its journal, the same for everybody. The holder MUST check it there before asking for a batch.
+- **A batch**: the holder draws random `t` of 32 bytes, sends the blinded elements `blinded [1…100]`; the issuer answers `{ evaluated, proof }` —
+  one proof for the batch. The holder MUST verify the proof and MUST NOT use the batch if it fails. A token is `{ t, w }`, where `w` is the
+  function's output. All values are base64url.
+- **Use**: the issuer recomputes `w` from `t` (in constant time), and MUST keep used `t` until the key's period ends: a second
+  use is refused. A token is a bearer one: it is not bound to a key, whoever shows it first uses it.
+- Blinding hides the link unconditionally, including from a quantum adversary and retroactively. Forgery rests on the discrete
+  logarithm: tokens MUST NOT stand for identity or for money directly, and a key's period SHOULD be short.
+- Which right a token gives and what happens to unused ones is defined by the profile.
+
 ## Test vectors
 [../test-vectors/v0/credentials.json](../test-vectors/v0/credentials.json)
 
