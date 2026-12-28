@@ -1,7 +1,7 @@
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, createOffer, unseal, type Offer, type Did, type Json } from 'accord-core';
-import { ChainNode, bindGenesis, DEFAULT_PARAMS, shutdownZk } from '../../accord-chain/src/index.ts';
+import { generateKeyPair, createOffer, signQuote, withSeat, unseal, type Offer, type Did, type Json, type KeyPair } from 'accord-core';
+import { ChainNode, arbiterSeat, bindGenesis, DEFAULT_PARAMS, shutdownZk } from '../../accord-chain/src/index.ts';
 import { Insurer, coverageState, type CoverLine } from '../src/index.ts';
 
 const dir = new URL('../.test-data/insurer/', import.meta.url).pathname;
@@ -30,16 +30,20 @@ test('premium under the tariff: a percentage of the coverage within min and max;
 
 const q = await quote(50_000);
 const qt = q.terms as { deal_key: Did; pay_to: unknown };
-const offer = (payouts: unknown[], o: { key?: Did; referee?: Did; mode?: string } = {}): Offer => createOffer(payer, { profile: 'demo/v0', ttlMs: 60_000,
-  roles: { payer: payer.did, maker: insured.did, referee: o.referee ?? referee.did, insurer: ins.did },
-  terms: { payment: { mode: o.mode ?? 'chain-escrow', chain: payer.did, currency: 'XTS', refund_all: { not: { fact: 'x', by: 'payer' } },
-    plan: { payer: 'payer', refund_all: { not: { fact: 'x', by: 'payer' } }, payouts }, keys: { insurer: o.key ?? qt.deal_key }, pay_to: { insurer: qt.pay_to } } as never } });
+const quoteOf = (k: KeyPair) => signQuote(k, { to: payer.did, profile: 'arbiter/v0', request: {}, ttlMs: 60_000, terms: { fee: { amount: 100, currency: 'XTS' }, tariff: { currency: 'XTS', brackets: [{ upto: null, fee: 100 }] }, deal_key: generateKeyPair().did } as never });
+const offer = (payouts: unknown[], o: { key?: Did; arbiters?: KeyPair[]; mode?: string } = {}): Offer => {
+  const quotes = (o.arbiters ?? [referee]).map(quoteOf), seat = arbiterSeat(quotes);
+  return createOffer(payer, { profile: 'demo/v0', ttlMs: 60_000,
+    roles: { payer: payer.did, maker: insured.did, insurer: ins.did },
+    terms: { arbiter_quotes: quotes, payment: { mode: o.mode ?? 'chain-escrow', chain: payer.did, currency: 'XTS',
+      plan: withSeat({ payer: 'payer', refund_all: { not: { fact: 'x', by: 'payer' } }, payouts }, seat), keys: { insurer: o.key ?? qt.deal_key, arbiter: seat.did }, pay_to: { insurer: qt.pay_to, arbiter: seat.pay_to } } } as never });
+};
 const acceptBy = (bh: typeof b) => (o: Offer) => bh.accept!(o, { roles: ['insurer'], myQuotes: [q as never] });
 const accept = acceptBy(b);
-const ruling = { fact: 'ruling', by: 'referee' };
+const ruling = { fact: 'ruling', by: 'arbiter' };
 const premium = { to: 'insurer', release: { any: [{ fact: 'done', by: 'payer' }, ruling] }, from_deposit: 'maker' };
-const fee = { to: 'referee', release: ruling, cancel: { fact: 'done', by: 'payer' }, from_deposits: true };
-const claim = { to: 'maker', amount_from: { fact: 'ruling', by: 'referee', field: 'indemnity' }, release: ruling, from_deposit: 'insurer' };
+const fee = { to: 'arbiter', release: ruling, cancel: { fact: 'done', by: 'payer' }, from_deposits: true };
+const claim = { to: 'maker', amount_from: { fact: 'ruling', by: 'arbiter', field: 'indemnity' }, release: ruling, from_deposit: 'insurer' };
 
 test('acceptance: the premium from the insured\'s deposit, the arbiter\'s fee from the parties\' deposits, the indemnity by a trusted arbiter\'s ruling', async () => {
   await accept(offer([premium, fee, claim]));
@@ -53,9 +57,11 @@ test('refusals: premium not from the insured\'s deposit, indemnity not to the in
 });
 
 test('refusal: the arbiter is not on the trusted list; a live trusted list (by subscription) also counts', async () => {
-  const stranger = generateKeyPair().did;
-  await expect(accept(offer([premium, fee, claim], { referee: stranger }))).rejects.toThrow(/trusted/);
-  await acceptBy(ins.behavior({}, { arbiters: [stranger] }))(offer([premium, fee, claim], { referee: stranger }));
+  const stranger = generateKeyPair();
+  await expect(accept(offer([premium, fee, claim], { arbiters: [stranger] }))).rejects.toThrow(/trusted/);
+  // one stranger in the lot is enough to refuse: the lot may fall on it
+  await expect(accept(offer([premium, fee, claim], { arbiters: [referee, stranger] }))).rejects.toThrow(/trusted/);
+  await acceptBy(ins.behavior({}, { arbiters: [stranger.did] }))(offer([premium, fee, claim], { arbiters: [referee, stranger] }));
 });
 
 test('refusal: the indemnity amount is set by someone other than the arbiter (a fact of the insured or the payer)', async () => {

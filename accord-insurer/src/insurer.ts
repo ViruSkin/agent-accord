@@ -7,7 +7,7 @@
 // fee is secured by another party's deposit — otherwise there may be no ruling on which the indemnity is paid.
 import { join } from 'node:path';
 import { AccordError, isDid, readJson, writeJson, percentFee, seal, unseal, isSealed, type PercentTariff, type Did, type Json, type Cond, type Offer, type HashId } from 'accord-core';
-import type { DealEvent, PlanPublic, ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
 const paymentOf = (offer: Offer) => (offer.terms as { payment?: ChainPayment } | null)?.payment;
@@ -57,10 +57,10 @@ export function coverageState(plan: PlanPublic, lines: readonly (CoverLine | nul
 }
 
 /** The indemnity is released only by a fact of another party (not ours and not the insured's) — for example, by an arbiter's ruling. */
-function independentRelease(c: Cond, roles: Record<string, Did>, me: Did, insured: Did): boolean {
+function independentRelease(c: Cond, who: (role: string) => Did[], me: Did, insured: Did): boolean {
   if (!('fact' in c && 'by' in c) || typeof c.by !== 'string') return false;
-  const d = roles[c.by];
-  return !!d && d !== me && d !== insured;
+  const ds = who(c.by);
+  return ds.length > 0 && !ds.includes(me) && !ds.includes(insured);
 }
 
 export class Insurer {
@@ -140,12 +140,14 @@ export class Insurer {
         if (p.mode !== 'chain-escrow') throw new AccordError('forbidden', 'payment only through shielded escrow of the Accord Network: there our deposit serves only the indemnity');
         const premium = p.plan.payouts.find(x => x.to === INSURER_ROLE);
         if (!premium || premium.from_deposit !== insuredRole || premium.amount_from !== undefined) throw new AccordError('forbidden', 'the plan does not contain our premium from the insured\'s deposit');
+        // who may act in a role: the arbiter is drawn later, so anyone in the lot (ADR 0122)
+        const seat = seatOf(offer), who = (r: string): Did[] => offer.roles[r] ? [offer.roles[r]!] : r === seat?.draw.role ? seat.candidates.map(c => c.did) : [];
         const claims = p.plan.payouts.filter(x => x.from_deposit === INSURER_ROLE);
         if (!claims.length || claims.some(x => x.to !== insuredRole)) throw new AccordError('forbidden', 'the indemnity may go only to the insured');
-        if (!claims.every(x => independentRelease(x.release, offer.roles, me, qt.insured))) throw new AccordError('forbidden', 'the indemnity may be released only by a fact of an independent party (an arbiter\'s ruling)');
+        if (!claims.every(x => independentRelease(x.release, who, me, qt.insured))) throw new AccordError('forbidden', 'the indemnity may be released only by a fact of an independent party (an arbiter\'s ruling)');
         // the decision is made by an arbiter we trust (spec 06 §Insurer): both the payout and its amount
         const deciders = new Set(claims.map(x => (x.release as { by: string }).by));
-        if ([...deciders].some(r => !trusted.has(offer.roles[r]!))) throw new AccordError('forbidden', 'the arbiter is not on our list of trusted ones');
+        if ([...deciders].some(r => who(r).some(d => !trusted.has(d)))) throw new AccordError('forbidden', 'the arbiter is not on our list of trusted ones');
         const sources = claims.flatMap(x => x.amount_from === undefined ? [] : Array.isArray(x.amount_from) ? x.amount_from : [x.amount_from]);
         if (sources.some(s => !deciders.has(s.by))) throw new AccordError('forbidden', 'only a trusted arbiter may set the indemnity amount');
         // the premium is ours whenever we pay the indemnity: no cancel, and a release no narrower than that of the indemnity
