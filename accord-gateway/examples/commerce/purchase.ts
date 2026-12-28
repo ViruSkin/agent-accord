@@ -26,6 +26,7 @@ export function commerceTools(o: CommerceOptions) {
       service: z.enum(['standard', 'express']).optional(),
       fulfillment: z.enum(['delivery', 'pickup']).optional().describe('delivery (default) or pickup — the person collects it themselves'),
       document: z.string().optional().describe('document number from docs_list (for example, a prescription), if the listing is sold on a document; the gateway shows the seller only the required fields'),
+      purse: z.string().optional().describe('pay from this joint purse (accord_purses): by its rules, other members may have to agree'),
     }),
     async run(x) {
       const owner = gw.owner();
@@ -47,12 +48,13 @@ export function commerceTools(o: CommerceOptions) {
       const details = { seller: gw.who(hit.author), item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
         arbiters: s.arbiters, arbiter_fee_if_dispute: s.arbiter_fee,
         // the shop insured the cargo: the buyer does not pay for that; if the cargo is lost, the insurer pays the shop
-        cargo_insured_by_seller: s.insured } as unknown as Json;
+        cargo_insured_by_seller: s.insured, ...(x.purse ? { from_purse: String(x.purse) } : {}) } as unknown as Json;
       const c = gw.requestConfirmation(`Pay: ${s.title} × ${s.quantity}, up to ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
-        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}) });
+        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}), ...(x.purse ? { onBehalf: { purse: String(x.purse), title: s.title } } : {}) });
         return r as unknown as Json;
       // AP2: the payee is the seller (the escrow itself splits the amount between the shop and the carrier)
-      }, undefined, { payee: payeeOf(hit), amount: s.total_max, items: [{ id: s.sku, title: s.title, quantity: s.quantity }] });
+      // (mandates are for the person's own money, a joint purse has its own rules)
+      }, undefined, x.purse ? undefined : { payee: payeeOf(hit), amount: s.total_max, items: [{ id: s.sku, title: s.title, quantity: s.quantity }] });
       return { confirmation: c.id, status: 'waiting for the person\'s confirmation', summary: details,
         next: 'Tell the person the amount and ask them to confirm in the gateway. Then call accord_next_event: confirmation.confirmed/declined will arrive, then action.done with the agreement id, then payment and delivery events. If the person has granted open AP2 mandates, it can be paid without them: ap2_checkout, then ap2_pay.' } as unknown as Json;
     },

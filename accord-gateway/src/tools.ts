@@ -5,6 +5,7 @@ import { describeHit, type Hit, type QueryTemplate } from '../../accord-agent/sr
 import type { Gateway } from './gateway.ts';
 import { ap2Tools } from './ap2/ap2.ts';
 import { deviceTools } from './devices.ts';
+import { purseTools } from './purses.ts';
 import type { PaymentRequest } from './ap2/mandates.ts';
 
 export interface Tool {
@@ -209,6 +210,7 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
     ...voteTools(gw),
     ...ap2Tools(gw),
     ...deviceTools(gw),
+    ...purseTools(gw),
     ...(spheres ? sphereTools(spheres) : []),
   ];
 }
