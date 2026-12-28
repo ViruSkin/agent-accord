@@ -90,18 +90,24 @@ is signed and the commitments are in the network, so a false copy is provable.
 
 ## Search by person
 Finding one person's transactions without opening other people's copies.
-- **Tag key.** Auditor `i` issues the person their tag key `h_i = HMAC(auditor's secret, "accord/audit-tag/v0\n" ‖ did)`
-  with the message `audit.tagkey` — only to that person (the did is that of the envelope signature), sealed for them.
-  The auditor's address is `url` in the genesis (`audit.members`). The auditor's secret comes from its first key set: a
-  key rotation does not change the tags.
-- **Audit tag.** Every transaction that carries an audit copy MUST carry `body.audit_tag = { r, t[] }`: `r` is
+- **Tag key.** Auditor `i` issues the person their tag key `h_i = HMAC(s, "accord/audit-tag/v0\n" ‖ did)`, where
+  `s = SHA-256("accord/audit-tag-secret/v0\n" ‖ secret of the auditor's key set)`: `audit.tagkey { set }` →
+  `audit.tagkey { sealed }` with `{ key }`, only to that person (the did is that of the envelope signature), sealed for them.
+  `set` is the number of the auditor's key set (section 01 §Key rotation): the number of its rotations the network has recorded.
+  The auditor's address is `url` in the genesis (`audit.members`).
+- **Audit tag.** Every transaction that carries an audit copy MUST carry `body.audit_tag = { r, t[], g[] }`: `r` is
   16 random bytes; for each set `S` of `k` auditors (in ascending order of their numbers in the genesis) the set key is
-  `T_S = SHA-256("accord/audit-tag-set/v0\n" ‖ h_i, i ∈ S)` and `t_S = HMAC(T_S, r)`, the first 16 bytes. The network
-  checks the structure and stores the tag with the copy.
+  `T_S = SHA-256("accord/audit-tag-set/v0\n" ‖ h_i, i ∈ S)` and `t_S = HMAC(T_S, r)`, the first 16 bytes; `g[i]` is the number
+  of auditor `i`'s key set that `h_i` belongs to. The network checks the structure and stores the tag with the copy.
+- **Rotation of an auditor's keys (ADR 0120).** An auditor MUST announce a rotation to the network (`keys.rotate`). From then on a
+  wallet MUST take a new tag key and seal copies for the auditor's present set, which comes in the signature of its answer. The
+  network MUST refuse with `stale_tag` a `g[i]` greater than the number of recorded rotations, and a smaller one if 10 minutes have
+  passed since the block with the rotation that replaced this set. The auditor MUST keep the secrets of its former sets: under a
+  warrant they open copies made earlier.
 - **Who sees what.** One person's tags are random — an outsider and the network cannot link them. One auditor knows only
   its own `h_i` — it cannot assemble a set. The person knows their own keys — that reveals nothing about others.
 - **A search warrant** is `scope: { person: did }`. The auditor gives the one named in the warrant this person's tag
-  key, sealed, and records the search in its journal: the warrant, to whom, `search: true` — **without the did of the
+  keys of all its key sets, `tagkey` = sealed `{ keys }` in order of set numbers, and records the search in its journal: the warrant, to whom, `search: true` — **without the did of the
   person searched for** (everyone can see the journal). Having received the keys of `k` auditors, that party assembles
   `T_S` and checks the tags of the copies for the period (`/audit/tags?from=&to=`). The result is transaction ids; not a
   single copy has been opened. Opening what was found takes a separate `txs` warrant.
