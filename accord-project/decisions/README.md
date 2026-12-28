@@ -129,3 +129,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0109. The "parking" sphere](0109-domain-parking.md) — accepted
 - [0110. Device agents: appliances, vehicles and bots that order by themselves](0110-device-agents.md) — accepted
 - [0111. A subscription comes back after a break](0111-connection-recovery.md) — accepted
+- [0112. Common facts and the "travel" sphere](0112-common-facts-and-travel.md) — accepted
