@@ -2,8 +2,8 @@
 // takes the parcel only under an act it has checked and hands it on under its own. A locker is the same service on the locker's own device.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, HttpChannel, arbiterQuoteFee, createEnvelope, replyTo, request, unseal, type ArbiterFeeCap, type Did, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, type Quote, writeJson } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { AccordError, HttpChannel, createEnvelope, replyTo, request, unseal, type ArbiterFeeCap, type Did, type HashId, type Json, type MessageHandler, type Offer, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Node } from '../../src/node.ts';
 import { PROFILE, MT, DEFAULT_FEE_CAP, MAX_LEGS, parcelPlan, payoutsOf, handsOf, legRole, samePlan, actHash, takeErrors, checkArbiter, type Act, type LegQuoteTerms, type ParcelTerms } from './profile.ts';
@@ -51,14 +51,14 @@ export class Holder {
       },
       accept: async (offer, ctx) => {
         const t = offer.terms as unknown as ParcelTerms, n = Object.keys(offer.roles).filter(r => r.startsWith('leg_')).length, role = ctx.roles[0]!, i = Number(role.slice(4)) - 1;
-        if (n < 1 || n > MAX_LEGS || Object.keys(offer.roles).sort().join() !== [...handsOf(n), 'arbiter'].sort().join() || new Set(Object.values(offer.roles)).size !== n + 3) throw new AccordError('forbidden', 'roles: sender, leg_1…, recipient, arbiter — all different');
+        if (n < 1 || n > MAX_LEGS || Object.keys(offer.roles).sort().join() !== [...handsOf(n)].sort().join() || new Set(Object.values(offer.roles)).size !== n + 2) throw new AccordError('forbidden', 'roles: sender, leg_1…, recipient — all different');
         if (ctx.roles.length !== 1 || !role.startsWith('leg_') || !ctx.myQuotes[0]) throw new AccordError('forbidden', 'we are only one leg here, by our quote');
         const qs = Array.from({ length: n }, (_, k) => offer.quotes.find(q => q.issuer === offer.roles[legRole(k)])?.terms as unknown as LegQuoteTerms | undefined);
         if (qs.some((q, k) => !q || q.weight_g !== t.parcel?.weight_g || q.value !== t.parcel.value || (k > 0 && q.from !== qs[k - 1]!.to))) throw new AccordError('forbidden', 'the legs do not make one way for this parcel');
         const own = qs[i]!, p = t.payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain) || p.currency !== own.currency) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
-        if (t.plan.legs[i] !== own.hold_ms || t.plan.claim_ms !== own.claim_ms || (i === n - 1 && t.plan.storage_ms !== own.storage_ms) || !samePlan(p.plan, parcelPlan(t.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.[role] !== own.deal_key || JSON.stringify(p.pay_to?.[role]) !== JSON.stringify(own.pay_to) || !p.pay_to?.arbiter || !p.pay_to.sender) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (t.plan.legs[i] !== own.hold_ms || t.plan.claim_ms !== own.claim_ms || (i === n - 1 && t.plan.storage_ms !== own.storage_ms) || !samePlan(withoutSeat(p.plan), parcelPlan(t.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.[role] !== own.deal_key || JSON.stringify(p.pay_to?.[role]) !== JSON.stringify(own.pay_to) || !p.pay_to.sender) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         try { checkArbiter(offer, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
       },
       replay: true,
@@ -69,8 +69,8 @@ export class Holder {
         const own = x.offer.quotes.find(q => q.issuer === this.did)!.terms as unknown as LegQuoteTerms;
         if (e.line.opening.cap !== own.fare) { this.opts.log?.(`the fare in ${e.escrow} is wrong — not taking the parcel`); return; }
         if (this.node.hasLine(e.escrow, n.value(x.leg), x.role)) return;
-        const aq = ((x.offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(q => q.issuer === x.offer.roles.arbiter)!;   // the one the fee was checked by
-        const r = await this.node.deposit(e.escrow as HashId, x.role, own.currency, [{ payout: n.value(x.leg), cap: own.value, to: x.t.payment.pay_to.sender! }, { payout: n.arbiter, cap: arbiterQuoteFee(aq), to: x.t.payment.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        const seat = seatOf(x.offer)!;   // the one the fee was checked by
+        const r = await this.node.deposit(e.escrow as HashId, x.role, own.currency, [{ payout: n.value(x.leg), cap: own.value, to: x.t.payment.pay_to.sender! }, { payout: n.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
         if (!r.ok) this.opts.log?.(`the value of ${e.escrow} was not put up: ${(r as { error?: string }).error}`);
       },
     };

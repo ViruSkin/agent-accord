@@ -1,11 +1,10 @@
 // Example: a carrier — profile, quotes by distance, acceptance with an address check, payment through the network.
 // The carrier seals the delivery price for the buyer; it does not see the contents and prices of the goods.
 import { AccordError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did, type HashId, type TrustView } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
 import { PROFILE, PAYOUT, money, same, checkArbiter, checkInsurance, checkParcel, checkPayment, openPart, sealFor, type Parcel, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type ChainPayment } from '../commerce.ts';
 import type { ArbiterFeeCap } from 'accord-core';
-import { feeOf } from '../shop/shop-service.ts';
 
 export interface CarrierOptions {
   /** Carry for representatives by power of attorney (ADR 0096): whose passports we trust. */
@@ -63,10 +62,10 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       const price = await openPart<{ price: Money }>((t.delivery as Body).price, node.keys);
       if (!price || e.line.opening.cap !== price.price.amount) { opts.log?.(`the payment line for ${e.escrow} is wrong — not picking up`); return; }
       opts.log?.(`the delivery payment for ${e.escrow} is locked for us — can pick up when the shop hands over`);
-      const fee = feeOf(offer);
-      if (fee !== null && p.pay_to.arbiter && !node.hasLine(e.escrow, PAYOUT.arbiter, 'carrier')) {
-        const r = await node.deposit(e.escrow as HashId, 'carrier', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter }]).catch(err => ({ ok: false, error: (err as Error).message }));
-        opts.log?.(r.ok ? `guarantee deposit made: ${fee}` : `failed to make the guarantee deposit: ${r.error}`);
+      const seat = seatOf(offer);
+      if (seat && !node.hasLine(e.escrow, PAYOUT.arbiter, 'carrier')) {
+        const r = await node.deposit(e.escrow as HashId, 'carrier', p.currency, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        opts.log?.(r.ok ? `guarantee deposit made: ${seat.fee.amount}` : `failed to make the guarantee deposit: ${r.error}`);
       }
     },
     async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
@@ -80,10 +79,10 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
       if (!mine || !theirs || !same(theirs.price, mine.price) || !same((del?.from as Body)?.geo, qt.from)) throw new AccordError('forbidden', 'the delivery terms do not match the quote');
       // the price was for this point and this service: the agreement promises the buyer no other
       if (!same(del.to_zone, qt.to) || del.service !== qt.service || del.eta_hours !== qt.eta_hours) throw new AccordError('forbidden', 'the destination, service or time are not the ones in our quote');
-      const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
+      const seat = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
       // the courier checks insurance only by its participants: its terms are not open to the courier and not needed
-      await checkInsurance(offer, fee, null, null);
-      const p = checkPayment(offer, { role: 'carrier', quote: q, chains: opts.chains, policy: opts.policy ?? DEFAULT_POLICY, arbiter: fee !== null, insurance: !!offer.roles.insurer });
+      await checkInsurance(offer, !!seat, null, null);
+      const p = checkPayment(offer, { role: 'carrier', quote: q, chains: opts.chains, policy: opts.policy ?? DEFAULT_POLICY, arbiter: !!seat, insurance: !!offer.roles.insurer });
       if (p.currency !== mine.price.currency) throw new AccordError('forbidden', 'wrong payment currency');
       if (!isSealed(t.address)) throw new AccordError('forbidden', 'the address must be sealed for the carrier');
       let addr: Body;

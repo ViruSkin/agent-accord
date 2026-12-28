@@ -1,4 +1,4 @@
-// Example of a telecom operator node (ADR 0075, profile telecom/v0): plans by speed, an agreement with an arbiter drawn by lot, a deposit
+// Example of a telecom operator node (ADR 0075, profile telecom/v0): plans by speed, an agreement with an arbiters' lot, a deposit
 // for compensation, connection — an eSIM profile as a document held by the subscriber, a speed probe, usage records for packages and
 // fair use, outages in the journal, a bill for each period (fee, overage, compensation), a final act and revocation of the
 // profile. The operator charges nothing by itself: the subscriber's agent pays. The operator's network is simulated in the example: setNetwork
@@ -6,9 +6,9 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyEnvelope, request, HttpChannel, type Envelope, verifyCredentialBundle, replyTo, createEnvelope, draftDocument, signDocument, selectDisclosures, documentDigest, hashId,
-  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler,
-  type StreamHandler, type HeldDocument, type ProximityLink, writeJson, atTime } from 'accord-core';
-import { documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
+  MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type MessageHandler,
+  type StreamHandler, type HeldDocument, type ProximityLink, writeJson, atTime, withoutSeat } from 'accord-core';
+import { seatOf, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, SIM_TYPE, DEFAULT_FEE_CAP, telecomPlan, periodPlan, samePlan, checkArbiter, hasAllowances, metered, periodStart, periodOf,
@@ -181,11 +181,11 @@ export class Operator {
           return;
         }
         const qt = q.terms as unknown as OperatorQuoteTerms;
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,operator,subscriber') throw new AccordError('forbidden', 'the roles in the agreement are subscriber, operator and arbiter');
+        if (Object.keys(offer.roles).sort().join(',') !== 'operator,subscriber') throw new AccordError('forbidden', 'the roles in the agreement are subscriber and operator');
         if (p.currency !== qt.plan.fee.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the plan');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, telecomPlan(qt.timing, { overage: hasAllowances(qt.plan), home: qt.plan.kind === 'home' }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.operator !== qt.deal_key || JSON.stringify(p.pay_to?.operator) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.subscriber) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), telecomPlan(qt.timing, { overage: hasAllowances(qt.plan), home: qt.plan.kind === 'home' }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.operator !== qt.deal_key || JSON.stringify(p.pay_to?.operator) !== JSON.stringify(qt.pay_to) || !p.pay_to?.subscriber) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         const cap = Number(t.cap ?? 0);
         if (!Number.isSafeInteger(cap) || cap < 0 || cap > (hasAllowances(qt.plan) ? qt.plan.max_cap ?? 0 : 0)) throw new AccordError('forbidden', 'the overage cap must be no more than the plan\'s max_cap');
         if (typeof t.device !== 'string') throw new AccordError('forbidden', 'device (the device key) is required');
@@ -224,11 +224,10 @@ export class Operator {
           cap: Number(t.cap ?? 0), currency: qt.plan.fee.currency, paid: [0], bills: {}, usage: [], acks: [], measurements: [], });
         // repeat after connecting: connected already — only the trigger for the end is set again
         if (this.node.hasFact(e.escrow, 'activated', 'operator')) return this.armEnd(e.escrow as HashId);
-        const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-        const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
+        const seat = seatOf(offer)!;
         const r = this.node.hasLine(e.escrow, PAYOUT.compensation, 'operator') ? { ok: true } : await this.node.deposit(e.escrow as HashId, 'operator', p.currency, [
           { payout: PAYOUT.compensation, cap: qt.operator_deposit.amount, to: p.pay_to.subscriber! },
-          { payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+          { payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
         if (!r.ok) { this.opts.log?.(`operator deposit not made: ${(r as { error?: string }).error}`); return; }
         // mobile — the eSIM profile at once; home internet — after the technician's act with a meeting of the subscriber
         if (qt.plan.kind === 'mobile') await this.activate(e.escrow as HashId);

@@ -1,6 +1,6 @@
 // Profile clinic/v0 (accord-protocol/spec/domains/clinic): a clinic visit. Payment plan, clinic rules, arbiter draw.
 // The same for all sides: copies in accord-node/examples/clinic and accord-agent/examples/clinic. ADR 0015
-import { commonArbiters, pickArbiter, canonicalBytes, toB64u, type Did, type Json, type ArbiterFeeCap, type Cond } from 'accord-core';
+import { canonicalBytes, toB64u, type Did, type Json, type ArbiterFeeCap, type Cond } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'clinic/v0';
@@ -76,9 +76,3 @@ export interface ClinicPayment { mode: 'chain-escrow'; chain: Did; chain_url: st
 
 // ---------- arbiter (required) ----------
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
-export const arbiterSeed = (clinicQuote: string) => `clinic|${clinicQuote}`;
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, pick: pickArbiter(eligible, input.seed) };
-}

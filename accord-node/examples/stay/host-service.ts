@@ -1,12 +1,12 @@
 // Example of a hotel host node (ADR 0077, profile stay/v0): room types, a quote for dates with the full price and
-// cancellation rules, a check of the guest's passport (only the fields required by law), acceptance only by the profile's plan with an arbiter drawn
-// by lot, the host bond and a guarantee of the arbiter's fee, check-in and check-out as on-site handovers (ADR 0076), a digital key as
+// cancellation rules, a check of the guest's passport (only the fields required by law), acceptance only by the profile's plan with an arbiters'
+// lot, the host bond and a guarantee of the arbiter's fee, check-in and check-out as on-site handovers (ADR 0076), a digital key as
 // a document held by the guest, a lock that checks it. The host charges nothing by itself: the plan in the network decides everything.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, verifyDocumentPresentation, replyTo, presentDocument, draftDocument, signDocument, selectDisclosures, MT_DOCUMENT_FETCH, MT_DOCUMENTS,
-  type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type HeldDocument, writeJson } from 'accord-core';
-import { documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
+  type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type MessageHandler, type ProximityLink, type HeldDocument, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, KEY_TYPE, MAX_NIGHTS, DEFAULT_FEE_CAP, stayPlan, stayLines, payoutsOf, samePlan, priceOk, tiersOk, checkStayArbiter, actHash,
@@ -103,7 +103,7 @@ export class Host {
       },
       accept: async (offer, ctx) => {
         if (!ctx.roles.includes('host') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the host in a booking');
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,guest,host') throw new AccordError('forbidden', 'roles: guest, host and arbiter');
+        if (Object.keys(offer.roles).sort().join(',') !== 'guest,host') throw new AccordError('forbidden', 'roles: guest and host');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as HostQuoteTerms, t = offer.terms as Record<string, Json>;
@@ -112,8 +112,8 @@ export class Host {
         try { checkStayArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
-        if (!samePlan(p.plan, stayPlan(qt.timing, qt.cancel, stayLines(price.total.amount, qt.cancel)))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.host !== qt.deal_key || JSON.stringify(p.pay_to?.host) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.guest) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), stayPlan(qt.timing, qt.cancel, stayLines(price.total.amount, qt.cancel)))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.host !== qt.deal_key || JSON.stringify(p.pay_to?.host) !== JSON.stringify(qt.pay_to) || !p.pay_to?.guest) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         // registration by law: the guest's passport — only the required fields, sealed for us; no passport is needed on site
         if (!this.opts.trust) throw new AccordError('forbidden', 'we have no way to check the guest\'s passport');
         const cred = await unseal(t.guest_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
@@ -148,9 +148,8 @@ export class Host {
         const from = Date.parse(qt.checkin);
         if (!this.deal(e.escrow)) this.save(e.escrow, { room_type: qt.room, guest: offer.roles.guest!, from, to: from + qt.nights * this.opts.night_ms });
         // host bond (no rooms — to the guest) and the guarantee of the arbiter's fee
-        const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-        const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const r = await this.node.deposit(e.escrow as HashId, 'host', p.currency, [{ payout: P.bond, cap: price.bond.amount, to: p.pay_to.guest! }, { payout: P.arbiter, cap: fee, to: p.pay_to.arbiter! }])
+        const seat = seatOf(offer)!;
+        const r = await this.node.deposit(e.escrow as HashId, 'host', p.currency, [{ payout: P.bond, cap: price.bond.amount, to: p.pay_to.guest! }, { payout: P.arbiter, cap: seat.fee.amount, to: seat.pay_to }])
           .catch(err => ({ ok: false, error: (err as Error).message }));
         this.opts.log?.(r.ok ? `booking ${e.escrow}: host bond and arbiter guarantee deposited` : `bond not deposited: ${(r as { error?: string }).error}`);
       },

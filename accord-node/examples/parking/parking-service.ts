@@ -2,8 +2,8 @@
 // the gate under a time mark, the bill follows the tariff from the quote. The parking does not know who the driver is: the deal is enough for it.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, offerId, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
-import { commitAmount, type DealEvent, type SumOpening, factBy } from '../../../accord-chain/src/index.ts';
+import { AccordError, replyTo, offerId, type Did, type Json, type HashId, type ArbiterFeeCap, type MessageHandler, type ProximityLink, type TrustView, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, commitAmount, type DealEvent, type SumOpening, factBy } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, parkingPlan, samePlan, checkArbiter, capOf, feeOf, markHash, markId, type Mark, type ParkingPayment, type PlanParams, type QuoteTerms, type Tariff } from './profile.ts';
@@ -46,15 +46,15 @@ export class Parking {
       },
       accept: async (offer, ctx) => {
         if (!ctx.roles.includes('parking') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the parking here');
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,driver,parking') throw new AccordError('forbidden', 'roles: arbiter,driver,parking');
+        if (Object.keys(offer.roles).sort().join(',') !== 'driver,parking') throw new AccordError('forbidden', 'roles: driver,parking');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as QuoteTerms, p = (offer.terms as unknown as { payment?: ParkingPayment }).payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if (p.currency !== qt.tariff.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the tariff');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, parkingPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.parking !== qt.deal_key || JSON.stringify(p.pay_to?.parking) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), parkingPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.parking !== qt.deal_key || JSON.stringify(p.pay_to?.parking) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (this.free < 1) throw new AccordError('conflict', 'no spaces');
         this.take(offerId(offer), acceptedUntil(offer));
       },
@@ -73,9 +73,8 @@ export class Parking {
           this.save(e.escrow, { ...s, paid: true });
           if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'parking')) return;
           const t = offer.terms as Record<string, Json>, p = t.payment as unknown as ParkingPayment;
-          const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-          const fee = ((aq.terms as Record<string, Json>).fee as unknown as { amount: number }).amount;
-          const r = await this.node.deposit(e.escrow as HashId, 'parking', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+          const seat = seatOf(offer)!;
+          const r = await this.node.deposit(e.escrow as HashId, 'parking', p.currency, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
           if (!r.ok) this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`);
         }
       },

@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
-import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { factBy, seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { Node, payBy, startServer, type DealBehavior } from '../../src/index.ts';
 import { RETURN_PROFILE, returnPlan, type ReturnPolicy, PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
 import type { Did, ArbiterFeeCap } from 'accord-core';
@@ -176,16 +176,16 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       if (how === 'pickup') {
         // pickup: the location comes from our quote; no delivery, no cargo insurer, no buyer's address
         if (!same((t.pickup as Body | undefined)?.at, qt.pickup_at)) throw new AccordError('forbidden', 'the pickup location is not the one in our quote');
-        const extra = Object.keys(offer.roles).filter(r => !['buyer', 'seller', 'arbiter'].includes(r));
+        const extra = Object.keys(offer.roles).filter(r => !['buyer', 'seller'].includes(r));
         if (extra.length) throw new AccordError('forbidden', `extra roles in a pickup deal: ${extra.join(', ')}`);
       } else {
         if (!same((t.delivery as Body | undefined)?.from, qt.ship_from)) throw new AccordError('forbidden', 'the terms do not match our quote');
         if (!offer.roles.carrier) throw new AccordError('forbidden', 'a carrier is required');
         checkParcel(offer);
       }
-      const fee = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
-      const ins = await checkInsurance(offer, fee, node.keys, mine.goods_max_total);
-      const p = checkPayment(offer, { role: 'seller', quote: q, chains: opts.chains, policy: opts.policy ?? DEFAULT_POLICY, arbiter: fee !== null, insurance: !!offer.roles.insurer });
+      const seat = checkArbiter(offer, { arbiters: opts.arbiters, require_arbiter: opts.require_arbiter ?? false });
+      const ins = await checkInsurance(offer, !!seat, node.keys, mine.goods_max_total);
+      const p = checkPayment(offer, { role: 'seller', quote: q, chains: opts.chains, policy: opts.policy ?? DEFAULT_POLICY, arbiter: !!seat, insurance: !!offer.roles.insurer });
       if (p.currency !== mine.goods_max_total.currency) throw new AccordError('forbidden', 'wrong payment currency');
       void ins;
     },
@@ -245,8 +245,8 @@ export async function depositSeller(node: Node, id: HashId, log?: (s: string) =>
   if (!d) return;
   const offer = d.agreement.offer, p = (offer.terms as Body).payment as unknown as ChainPayment;
   const lines: { payout: number; cap: number; to: ChainPayment['pay_to'][string] }[] = [];
-  const fee = feeOf(offer);
-  if (fee !== null && p.pay_to.arbiter) lines.push({ payout: arbiterPayout(fulfillmentOf(offer)), cap: fee, to: p.pay_to.arbiter });
+  const seat = seatOf(offer);
+  if (seat) lines.push({ payout: arbiterPayout(fulfillmentOf(offer)), cap: seat.fee.amount, to: seat.pay_to });
   if (offer.roles.insurer && p.pay_to.insurer) {
     const iq = offer.quotes.find(q => q.issuer === offer.roles.insurer);
     const part = iq ? await openPart<InsurancePart>((iq.terms as Body).sealed, node.keys) : null;
@@ -318,14 +318,6 @@ export async function handOut(node: Node, id: HashId, link: ProximityLink) {
   if (!u.ok) return { id: '' as HashId, ok: false, error: `document use not recorded: ${u.error}`, height: 0 };
   return node.fact(id, 'collected', { cosign });
 }
-
-/** The arbiter's fee from their quote in the offer; null — a deal without an arbiter. */
-export function feeOf(offer: Offer): number | null {
-  const arb = offer.roles.arbiter;
-  const q = arb ? offer.quotes.find(x => x.issuer === arb) : undefined;
-  return q ? ((q.terms as Body).fee as unknown as Money).amount : null;
-}
-
 
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');

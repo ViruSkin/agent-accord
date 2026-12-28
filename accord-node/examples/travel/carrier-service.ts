@@ -2,8 +2,8 @@
 // boards by a meeting at the door. Lateness and cancellation come from the stations — the carrier has nothing to report and nothing to hide.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, offerId, type ArbiterFeeCap, type Did, type HashId, type Json, type ProximityLink, type Quote, writeJson } from 'accord-core';
-import { hex, randomField, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { AccordError, offerId, type ArbiterFeeCap, type Did, type HashId, type Json, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, hex, randomField, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import { PROFILE, DEFAULT_FEE_CAP, travelPlan, tiersOk, compTotal, compCommit, payoutsOf, samePlan, checkArbiter, boardingHash,
@@ -68,14 +68,14 @@ export class Carrier {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if (ctx.roles.join(',') !== 'carrier' || Object.keys(offer.roles).sort().join(',') !== 'arbiter,carrier,passenger') throw new AccordError('forbidden', 'roles: arbiter,carrier,passenger; we are only the carrier here');
+        if (ctx.roles.join(',') !== 'carrier' || Object.keys(offer.roles).sort().join(',') !== 'carrier,passenger') throw new AccordError('forbidden', 'roles: carrier,passenger; we are only the carrier here');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as TravelQuoteTerms, p = (offer.terms as unknown as { payment?: TravelPayment }).payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain) || p.currency !== qt.currency) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, travelPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.carrier !== qt.deal_key || JSON.stringify(p.pay_to?.carrier) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), travelPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.carrier !== qt.deal_key || JSON.stringify(p.pay_to?.carrier) !== JSON.stringify(qt.pay_to) || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         this.trip(qt.trip);
         this.save({ ...this.sold(), [offerId(offer)]: { trip: qt.trip, until: acceptedUntil(offer) } });
       },
@@ -107,8 +107,8 @@ export class Carrier {
       if (!r.ok) this.opts.log?.(`deposit in ${id}: ${(r as { error?: string }).error}`);
     };
     await put(t.tiers.map((x, i) => ({ payout: n.comp(i), cap: x.amount, to: p.pay_to.passenger! })), { min: compTotal(t.tiers), salt: t.salt });
-    const offer = this.node.deals().deal(id)!.agreement.offer, aq = (o.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-    await put([{ payout: n.arbiter, cap: ((aq.terms as Record<string, Json>).fee as unknown as { amount: number }).amount, to: p.pay_to.arbiter! }]);
+    const seat = seatOf(this.node.deals().deal(id)!.agreement.offer)!;
+    await put([{ payout: n.arbiter, cap: seat.fee.amount, to: seat.pay_to }]);
   }
 
   /** The door: a meeting with the passenger's device under the trip. Whoever has not paid does not get in. */

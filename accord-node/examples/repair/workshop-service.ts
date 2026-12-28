@@ -3,8 +3,8 @@
 // consent it does not work. Return is a meeting under an act; not returned in time — the item's value goes to the client by itself.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
-import { commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { AccordError, replyTo, type Did, type Json, type HashId, type ArbiterFeeCap, type MessageHandler, type ProximityLink, type TrustView, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, repairPlan, samePlan, checkArbiter, actHash, estimateHash, type Act, type Estimate, type Money, type PlanParams, type QuoteTerms, type RepairPayment } from './profile.ts';
@@ -48,15 +48,15 @@ export class Workshop {
       },
       accept: async (offer, ctx) => {
         if (!ctx.roles.includes('workshop') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the workshop here');
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,customer,workshop') throw new AccordError('forbidden', 'roles: arbiter,customer,workshop');
+        if (Object.keys(offer.roles).sort().join(',') !== 'customer,workshop') throw new AccordError('forbidden', 'roles: customer,workshop');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as QuoteTerms, p = (offer.terms as unknown as { payment?: RepairPayment }).payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if (p.currency !== qt.limit.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, repairPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.workshop !== qt.deal_key || JSON.stringify(p.pay_to?.workshop) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), repairPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.workshop !== qt.deal_key || JSON.stringify(p.pay_to?.workshop) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (!p.pay_to?.customer) throw new AccordError('forbidden', 'no address to return the item\'s value to');
       },
       replay: true,
@@ -69,9 +69,8 @@ export class Workshop {
           if (!this.job(e.escrow)) this.save(e.escrow, { customer: offer.roles.customer!, terms: qt });
           if (this.node.hasLine(e.escrow, PAYOUT.value, 'workshop')) return;
           // we answer for the item with money and guarantee the arbiter's fee — before taking the item into our hands
-          const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-          const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-          const r = await this.node.deposit(e.escrow as HashId, 'workshop', p.currency, [{ payout: PAYOUT.value, cap: qt.value.amount, to: p.pay_to.customer! }, { payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+          const seat = seatOf(offer)!;
+          const r = await this.node.deposit(e.escrow as HashId, 'workshop', p.currency, [{ payout: PAYOUT.value, cap: qt.value.amount, to: p.pay_to.customer! }, { payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
           this.opts.log?.(r.ok ? `order ${e.escrow}: deposit for the item made` : `deposit not made: ${(r as { error?: string }).error}`);
         }
       },

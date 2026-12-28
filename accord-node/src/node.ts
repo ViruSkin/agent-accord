@@ -13,9 +13,10 @@ import { rotateParticipantKeys,
   MT_STAFF_WATCH, MT_STAFF_ASSIGN, MT_STAFF_RELEASE, staffAssignment, type StreamHandler,
   DealClient, HttpChannel as HttpChannelX, type PowerCheck, type TrustView,
   atTime, parseTime, writeJson, readJson, type Offer, type Agreement, offerId, CONCLUDE_GRACE_MS,
+  drawnQuote, type ArbiterCandidate, type ArbiterCase, dealRoles,
 } from 'accord-core';
 
-import { Party, documentUseState, documentUseBody, documentHolding, documentRevocation, type DealEvent, type TxResult, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, documentUseState, documentUseBody, documentHolding, documentRevocation, type DealEvent, type TxResult, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
 
 export interface NodeConfig {
@@ -276,11 +277,13 @@ export class Node {
     if (!d) throw new Error('no such deal');
     const offer = d.agreement.offer;
     const cert = await this.chain().closureCert(input.agreement);
-    const subject = offer.roles[input.role];
+    // the arbiter is known from the lot: the closure names its key
+    const lot = offer.roles[input.role] ? null : drawnQuote(offer, cert.closure.keys[input.role]);
+    const subject = offer.roles[input.role] ?? lot?.issuer;
     if (!subject) throw new Error(`the deal has no role ${input.role}`);
-    const link = offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (offer.author === subject ? offer : null);
+    const link = lot ?? offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (offer.author === subject ? offer : null);
     if (!link) throw new Error('nothing links the party to its role key');
-    const mine = rolesOf(offer, this.did).filter(r => r !== input.role);
+    const mine = dealRoles(d, this.did).filter(r => r !== input.role);
     if (!mine.length) throw new Error('we are not a party to this deal');
     const record = await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author: { role: mine[0]!, key: this.chain().keyFor(input.agreement) } });
     for (const ix of this.indexers()) { try { await sendReview(this.channel(ix.url), this.keys, ix.did, record); } catch { /* */ } }
@@ -432,6 +435,19 @@ export class Node {
     return answerMeetingCore(link, { deals, confirm });
   }
 
+  // ---------- dispute (spec 06 §Dispute, ADR 0122) ----------
+  private agreementOf(id: string): Agreement {
+    const a = this.deals().deal(id as HashId)?.agreement ?? this.client().agreement(id as HashId);
+    if (!a) throw new Error('no such deal');
+    return a;
+  }
+  /** The arbiter's seat in our deal: the fee for a deposit and where to; null — the deal has no arbiter. */
+  arbiterSeat(id: string): ArbiterSeat | null { return seatOf(this.agreementOf(id).offer); }
+  /** The arbiter the network has drawn (waits for the lot after the dispute). */
+  drawnArbiter(id: string): Promise<ArbiterCandidate> { return drawnArbiter(this.chain(), this.agreementOf(id).offer); }
+  /** Hand our dispute to the drawn arbiter; the fact of the dispute is already on the network. */
+  openDispute(id: string, reason: string, data: Json = null): Promise<ArbiterCase> { return disputeWithDrawn(this.chain(), this.keys, this.agreementOf(id), reason, data, this.channel); }
+
   /** Make a role's deposit: lines for the payouts it secures (arbiter's fee, premium, cover). */
   async deposit(agreementId: HashId, role: string, currency: string, lines: { payout: number; cap: number; to: ShieldedAddress }[], cond?: { min: number; salt: string }): Promise<TxResult> {
     return this.chain().deposit(agreementId, role, currency, lines, cond);
@@ -458,7 +474,7 @@ export class Node {
   async fact(agreementId: HashId, event: string, data: Record<string, Json> = {}, role?: string, amounts: Record<string, { value: number; to: Did[]; commit?: { cm: string; value: number; blind: string } }> = {}): Promise<TxResult> {
     const d = this.deals().deal(agreementId);
     if (!d || d.status !== 'concluded') throw new Error('no concluded agreement with this id');
-    const my = rolesOf(d.agreement.offer, this.did);
+    const my = dealRoles(d, this.did);
     const r = role ?? (my.length === 1 ? my[0]! : undefined);
     if (!r || !my.includes(r)) throw new Error(`specify the role: ${my.join(', ')}`);
     return this.chain().fact(agreementId, r, event, data, amounts);

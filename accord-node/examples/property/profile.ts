@@ -3,9 +3,9 @@
 // to the registry are paid on the registry's fact registered (the old title document is revoked, the new one is with the buyer);
 // a refusal or no registration in time — everything back. The item is passed by on-site handover (ADR 0076). The same for both sides: copies
 // in accord-node/examples/property and accord-agent/examples/property.
-import { arbiterQuoteFee, hashId, withEarnest, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation, documentDigest,
+import { hashId, withEarnest, canonicalBytes, toB64u, verifyDocumentPresentation, documentDigest,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure, type TrustView } from 'accord-core';
-import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { checkLot, type ArbiterRules, type ArbiterSeat, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'property/v0';
 /** The title document is the same for all spheres: it also shows the right to let and to host guests. */
@@ -39,7 +39,7 @@ export function extraLines(s: { payoff?: unknown }, credit = false) {
 }
 export const earnestLines = (s: { payoff?: unknown }, credit = false) => { const x = extraLines(s, credit); return { earnest: x.earnest, counter: x.counter }; };
 /** Deal roles: the seller's bank (lender) and the buyer's bank (creditor) — when needed. */
-export const saleRoles = (o: { lender?: boolean; creditor?: boolean }) => ['arbiter', 'buyer', ...(o.creditor ? ['creditor'] : []), ...(o.lender ? ['lender'] : []), 'registry', 'seller'].join(',');
+export const saleRoles = (o: { lender?: boolean; creditor?: boolean }) => ['buyer', ...(o.creditor ? ['creditor'] : []), ...(o.lender ? ['lender'] : []), 'registry', 'seller'].join(',');
 /** Preliminary agreement: earnest money (counts towards the price), term for paying the rest and term for the seller's counter-earnest. */
 export interface EarnestOffer { amount: number; due_ms: number; counter_ms: number }
 
@@ -222,24 +222,9 @@ export function salePlan(s: SellerQuoteTerms, r: RegistryQuoteTerms, credit = fa
 // ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 500, max: 200_000 };
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, pick: pickArbiter(eligible, input.seed) };
-}
-export function checkSaleArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number {
-  const t = offer.terms as Record<string, Json>, qt = myQuote.terms as unknown as SellerQuoteTerms;
-  const fees = new Map<Did, number>();
-  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-    const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
-    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
-    fees.set(q.issuer, arbiterQuoteFee(q));
-  }
-  const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
-  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
-  if (!pick) throw new Error('we do not sell without an arbiter, and there is no suitable common one');
-  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
-  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
-  return fees.get(pick)!;
+/** The other side checks the arbiter: the lot is among all the common ones with a suitable fee; the network draws one of them if there is a dispute. */
+export function checkSaleArbiter(offer: Offer, myQuote: Quote, mine: Did[]): ArbiterSeat {
+  const seat = checkLot(offer, [myQuote.terms as unknown as ArbiterRules], mine, DEFAULT_FEE_CAP);
+  if (!seat) throw new Error('we do not sell without an arbiter, and there is no suitable common one');
+  return seat;
 }

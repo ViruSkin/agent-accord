@@ -2,8 +2,8 @@
 // Each side sees only its own part (spec 04): contents and prices — the buyer and the shop, the delivery price —
 // the buyer and the courier, the address — the courier. Payment is a shielded escrow of the Accord network (ADR 0009 item 21): the plan has no amounts,
 // the amounts are in lines whose openings only their recipients get.
-import { arbiterQuoteFee, AccordError, pickArbiter, commonArbiters, verifyQuote, withinCap, seal, unseal, isSealed, type TrustFeed, type Json, type Did, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap, type KeyPair } from 'accord-core';
-import type { PlanPublic, ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { AccordError, withoutSeat, withinCap, seal, unseal, isSealed, type TrustFeed, type Json, type Did, type Cond, type AmountSource, type Offer, type Quote, type ArbiterFeeCap, type KeyPair } from 'accord-core';
+import { checkLot, seatOf, type ArbiterRules, type ArbiterSeat, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 export const PROFILE = 'commerce/v1';
 export interface Money { amount: number; currency: string }
@@ -123,8 +123,8 @@ export interface ChainQuoteTerms { deal_key: Did; pay_to: ShieldedAddress }
 export function checkPayment(offer: Offer, me: { role: string; quote: Quote | null; chains: Did[]; policy: PlanPolicy; arbiter: boolean; insurance: boolean; ownKey?: Did; ownPayTo?: ShieldedAddress }): ChainPayment {
   const p = (offer.terms as Body).payment as unknown as ChainPayment;
   if (!p || p.mode !== 'chain-escrow' || !me.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network (shielded escrow)');
-  if (!samePlan(p.plan, commercePlan({ arbiter: me.arbiter, insurance: me.insurance, policy: me.policy, pickup: fulfillmentOf(offer) === 'pickup' }))) throw new AccordError('forbidden', 'the payment plan does not follow profile commerce/v1');
-  const roles = Object.keys(offer.roles).sort();
+  if (!samePlan(withoutSeat(p.plan), commercePlan({ arbiter: me.arbiter, insurance: me.insurance, policy: me.policy, pickup: fulfillmentOf(offer) === 'pickup' }))) throw new AccordError('forbidden', 'the payment plan does not follow profile commerce/v1');
+  const roles = [...Object.keys(offer.roles), ...(me.arbiter ? ['arbiter'] : [])].sort();
   if (!same(Object.keys(p.keys ?? {}).sort(), roles)) throw new AccordError('forbidden', 'deal keys: one per role');
   const qt = me.quote?.terms as unknown as ChainQuoteTerms | undefined;
   const key = me.ownKey ?? qt?.deal_key, payTo = me.ownPayTo ?? qt?.pay_to;
@@ -150,48 +150,16 @@ export interface GoodsPart { items: Body[]; goods_total: Money; goods_max_total:
 /** Default cap on the arbiter's fee: no more than 1000 ฿ (absolute — each side can check it without knowing the deal amount). */
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 500, max: 100_000 };
 export interface ArbiterPolicy { arbiters: Did[]; require_arbiter: boolean; fee_cap?: ArbiterFeeCap }
-/** Seed of the draw: ids of the shop's and the delivery's quotes; with pickup there is no delivery — the word pickup stands in for it. */
-export const arbiterSeed = (sellerQuote: string, carrierQuote: string | null) => `${sellerQuote}|${carrierQuote ?? 'pickup'}`;
-
-/**
- * Filtering and the draw are the same for all sides: common arbiters → those whose fee is within the cap (max) of each
- * side → draw by lot by the quote ids. The deal amount is not needed.
- */
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; eligible: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, eligible, pick: pickArbiter(eligible, input.seed) };
-}
-
-/** Check the arbiter in the offer (quotes of all common arbiters are attached). Returns the fee or null. */
-export function checkArbiter(offer: Offer, me: ArbiterPolicy): number | null {
+/** Check the arbiter in the offer: the lot is among all the common ones whose fee suits every side. Returns the arbiter's seat or null. */
+export function checkArbiter(offer: Offer, me: ArbiterPolicy): ArbiterSeat | null {
   const t = offer.terms as Body;
   const pickup = fulfillmentOf(offer) === 'pickup';
   const sq = offer.quotes.find(q => q.id === t.seller_quote), cq = pickup ? null : offer.quotes.find(q => q.id === t.carrier_quote);
   if (!sq || (!pickup && !cq)) throw new AccordError('forbidden', pickup ? 'no shop quote' : 'no shop and carrier quotes');
-  const st = sq.terms as Body, ct = (cq?.terms ?? null) as Body | null;
-  const lists = [(st.arbiters ?? []) as Did[], ...(ct ? [(ct.arbiters ?? []) as Did[]] : []), (t.arbiter_pool ?? []) as Did[]];
-  const caps = [st.arbiter_fee_cap, ...(ct ? [ct.arbiter_fee_cap] : []), t.arbiter_fee_cap].map(c => (c ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap);
-  const fees = new Map<Did, number>();
-  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-    const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new AccordError('forbidden', `arbiter quote: ${v.errors.join('; ')}`);
-    if (fees.has(q.issuer)) throw new AccordError('forbidden', 'two quotes from one arbiter');
-    fees.set(q.issuer, arbiterQuoteFee(q));
-  }
-  const { pool, pick } = drawArbiter({ lists, caps, fees, seed: arbiterSeed(sq.id, cq?.id ?? null) });
-  if (pool.some(d => !fees.has(d))) throw new AccordError('forbidden', 'quotes from all common arbiters are required — otherwise the filtering cannot be checked');
-  const arb = offer.roles.arbiter ?? null;
-  if (arb !== pick) throw new AccordError('forbidden', pick ? 'the arbiter must be drawn by lot among the common ones with a suitable fee' : 'there is no suitable common arbiter — the deal goes without one');
-  if (!arb) {
-    if (me.require_arbiter || st.require_arbiter || ct?.require_arbiter) throw new AccordError('forbidden', 'we do not work without an arbiter, and there is no suitable common one');
-    return null;
-  }
-  if (!me.arbiters.includes(arb)) throw new AccordError('forbidden', 'the arbiter is not on our trusted list');
-  // the deposits follow the quote among the deal's quotes (feeOf): it must be the one the draw was made by
-  const own = offer.quotes.filter(q => q.issuer === arb), drawn = (t.arbiter_quotes as unknown as Quote[]).find(q => q.issuer === arb)!;
-  if (own.length !== 1 || own[0]!.sig !== drawn.sig) throw new AccordError('forbidden', 'the arbiter quote in the deal is not the one from the draw');
-  return fees.get(arb)!;
+  const sides = [sq, ...(cq ? [cq] : [])].map(q => q.terms as ArbiterRules & { require_arbiter?: boolean });
+  const seat = checkLot(offer, sides, me.arbiters, DEFAULT_FEE_CAP);
+  if (!seat && (me.require_arbiter || sides.some(s => s.require_arbiter))) throw new AccordError('forbidden', 'we do not work without an arbiter, and there is no suitable common one');
+  return seat;
 }
 
 export function followAccreditedArbiters(feed: TrustFeed, list: Did[]): () => void {
@@ -211,18 +179,18 @@ export interface InsurancePart { coverage: Money; premium: Money }
  * keys — if the party can open the insurer's quote (buyer, shop, insurer), the amounts are checked
  * too: cover = cargo value, the premium within the shop's cap. The courier checks only the participant.
  */
-export async function checkInsurance(offer: Offer, arbiterFee: number | null, keys: KeyPair | null, goods: Money | null): Promise<InsurancePart | null> {
+export async function checkInsurance(offer: Offer, arbiter: boolean, keys: KeyPair | null, goods: Money | null): Promise<InsurancePart | null> {
   const t = offer.terms as Body;
   const sq = offer.quotes.find(q => q.id === t.seller_quote);
   const choice = (sq?.terms as Body | undefined)?.insurance as unknown as InsuranceChoice | undefined;
   const ins = offer.roles.insurer;
   // cargo in delivery is insured: with pickup there is no insurance
-  if (!choice || arbiterFee === null || fulfillmentOf(offer) === 'pickup') {
+  if (!choice || !arbiter || fulfillmentOf(offer) === 'pickup') {
     if (ins) throw new AccordError('forbidden', 'this deal does not provide for an insurer');
     return null;
   }
   if (ins !== choice.insurer) throw new AccordError('forbidden', 'the insurer must be the one named by the shop');
-  if (['buyer', 'seller', 'carrier', 'arbiter'].some(r => offer.roles[r] === ins)) throw new AccordError('forbidden', 'the insurer cannot hold another role in the deal');
+  if (['buyer', 'seller', 'carrier'].some(r => offer.roles[r] === ins) || seatOf(offer)?.candidates.some(c => c.did === ins)) throw new AccordError('forbidden', 'the insurer cannot hold another role in the deal');
   const q = offer.quotes.find(x => x.issuer === ins);
   if (!q) throw new AccordError('forbidden', 'no insurer quote');
   if ((q.terms as Body).insured !== offer.roles.seller) throw new AccordError('forbidden', 'the insurer quote is not for this shop');

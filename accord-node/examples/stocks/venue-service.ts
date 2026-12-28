@@ -4,13 +4,13 @@
 // the side nor the size of an order. After the close the venue matches the orders at one price, signs the result and names in
 // each order's mark its settlement deals (with plan hashes): the cover moves there, bypassing the wallet (ADR 0094).
 // Whoever did not move it pays a penalty from the cover; the venue passes it on to the affected counterparties.
-import { AccordError, offerId, arbiterQuoteFee, selectDisclosures, signCallResult, orderCommit, isIsin, type Did, type Json, type HashId, type PresentationBody, type CallResult, type CallOrder, type RevealedOrder, writeJson, atTime } from 'accord-core';
-import { decryptFor, Wallet, type DealEvent, type LineOpening } from '../../../accord-chain/src/index.ts';
+import { AccordError, offerId, withoutSeat, selectDisclosures, signCallResult, orderCommit, isIsin, type Did, type Json, type HashId, type PresentationBody, type CallResult, type CallOrder, type RevealedOrder, writeJson, atTime } from 'accord-core';
+import { checkLot, seatOf, decryptFor, Wallet, type DealEvent, type LineOpening } from '../../../accord-chain/src/index.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
-import { PROFILE, VENUE_CLAIM, ORDER_PAYOUT, orderPlan, coverOf, penaltyOf, settleId, movesOf, samePlan, type PeriodTerms, type SettleTo, type Leg } from './profile.ts';
+import { PROFILE, VENUE_CLAIM, ORDER_PAYOUT, DEFAULT_FEE_CAP, orderPlan, coverOf, penaltyOf, settleId, movesOf, samePlan, type PeriodTerms, type SettleTo, type Leg } from './profile.ts';
 
 export interface VenueOptions {
   chains: Did[];
@@ -217,8 +217,7 @@ export class Venue {
       accept: async (offer, ctx) => {
         const q = ctx.myQuotes[0];
         if (!q || !ctx.roles.includes('venue')) throw new AccordError('forbidden', 'our quote is not in the order');
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,investor,venue') throw new AccordError('forbidden', 'the roles in an order are investor, venue, arbiter');
-        if (!this.opts.arbiters.includes(offer.roles.arbiter!)) throw new AccordError('forbidden', 'the arbiter is not on our list');
+        if (Object.keys(offer.roles).sort().join(',') !== 'investor,venue') throw new AccordError('forbidden', 'the roles in an order are investor and venue');
         const qt = q.terms as unknown as PeriodTerms, t = offer.terms as unknown as OrderTerms;
         const p = this.periods.get(qt.market);
         if (!p || t.market !== qt.market) throw new AccordError('forbidden', 'the order is not for this period');
@@ -228,7 +227,8 @@ export class Venue {
         if (Math.abs(t.reveal_ms - (left + this.opts.reveal_window_ms)) > this.tol) throw new AccordError('forbidden', 'the reveal deadline must be the close plus the window');
         const pay = t.payment;
         if (!pay || !this.opts.chains.includes(pay.chain) || pay.currency !== p.currency) throw new AccordError('forbidden', 'the arbiter\'s fee must be in the period\'s currency through a trusted network');
-        if (!samePlan(pay.plan, orderPlan({ reveal_ms: t.reveal_ms, settle_ms: this.opts.settle_ms }))) throw new AccordError('forbidden', `the order plan does not follow profile ${PROFILE}`);
+        if (!samePlan(withoutSeat(pay.plan as object), orderPlan({ reveal_ms: t.reveal_ms, settle_ms: this.opts.settle_ms }))) throw new AccordError('forbidden', `the order plan does not follow profile ${PROFILE}`);
+        if (!checkLot(offer, [qt], this.opts.arbiters, DEFAULT_FEE_CAP)) throw new AccordError('forbidden', 'we do not take orders without an arbiter in common');
         if (pay.keys?.venue !== qt.deal_key || !t.settle?.key || !t.settle.pay_to) throw new AccordError('forbidden', 'the venue key must be from the quote, and the order must say where to settle');
       },
       concluded: async a => {
@@ -272,8 +272,8 @@ export class Venue {
     if (e.kind === 'fact' && f?.event === 'disputed' && f.role === 'investor' && !p.disputes?.includes(e.escrow)
       && !(this.node.party!.deal(e.escrow)?.lines ?? []).some(l => l?.payout === ORDER_PAYOUT.arbiter && l.funder === 'venue')) {
       p.disputes = [...(p.disputes ?? []), e.escrow]; this.save(p);
-      const offer = d.agreement.offer, arb = offer.roles.arbiter!;
-      const r = await this.node.deposit(e.escrow as HashId, 'venue', p.currency, [{ payout: ORDER_PAYOUT.arbiter, cap: arbiterQuoteFee(offer.quotes.find(q => q.issuer === arb)!), to: t.payment.pay_to.arbiter as never }]);
+      const seat = seatOf(d.agreement.offer)!;
+      const r = await this.node.deposit(e.escrow as HashId, 'venue', p.currency, [{ payout: ORDER_PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]);
       this.opts.log?.(`dispute over order ${e.escrow}: arbiter guarantee ${r.ok ? 'deposited' : `not deposited: ${r.error}`}`);
     }
     // the penalty from the cover comes to us by the plan (or as much as the arbiter awarded): pass it on to those affected

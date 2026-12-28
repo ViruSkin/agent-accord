@@ -2,8 +2,8 @@
 // and shares the money by the number of tokens each operator collected. It knows how many times a passenger rode, but not where or when.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, answerTokens, arbiterQuoteFee, keySetOf, offerId, replyTo, tokenKey, tokenValid, type ArbiterFeeCap, type Did, type Envelope, type HashId, type Json, type KeySet, type MessageHandler, type Token, type TokenAnswer, writeJson, type Quote } from 'accord-core';
-import type { DealEvent, ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { AccordError, answerTokens, keySetOf, offerId, replyTo, tokenKey, tokenValid, type ArbiterFeeCap, type Did, type Envelope, type HashId, type Json, type KeySet, type MessageHandler, type Token, type TokenAnswer, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, type DealEvent, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Node } from '../../src/node.ts';
 import { PROFILE, PAYOUT, MT, RT, DEFAULT_FEE_CAP, billOf, dayOk, transitPlan, samePlan, checkArbiter, type Closing, type Day, type TransitPayment, type TransitQuoteTerms } from './profile.ts';
@@ -73,14 +73,14 @@ export class TransitNetwork {
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
-        if (ctx.roles.join() !== 'network' || Object.keys(offer.roles).sort().join() !== 'arbiter,network,passenger') throw new AccordError('forbidden', 'roles: arbiter,network,passenger; we are only the network here');
+        if (ctx.roles.join() !== 'network' || Object.keys(offer.roles).sort().join() !== 'network,passenger') throw new AccordError('forbidden', 'roles: network,passenger; we are only the network here');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as TransitQuoteTerms, p = (offer.terms as unknown as { payment?: TransitPayment }).payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain) || p.currency !== qt.day.currency) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, transitPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.network !== qt.deal_key || JSON.stringify(p.pay_to?.network) !== JSON.stringify(qt.pay_to) || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), transitPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.network !== qt.deal_key || JSON.stringify(p.pay_to?.network) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
       },
       concluded: async a => { const id = offerId(a.offer); if (!this.passes[id]) this.savePass(id, { day: this.termsOf(id)!.day.day }); },
       replay: true,
@@ -90,8 +90,8 @@ export class TransitNetwork {
         if (e.line.opening.cap !== t.day.day_max) { this.opts.log?.(`the amount for ${e.escrow} is wrong — no tokens`); return; }
         if (!p.paid) this.savePass(e.escrow, { ...p, paid: true });
         if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'network')) return;
-        const o = this.node.deals().deal(e.escrow as HashId)!.agreement.offer, pay = (o.terms as unknown as { payment: TransitPayment }).payment;
-        const r = await this.node.deposit(e.escrow as HashId, 'network', pay.currency, [{ payout: PAYOUT.arbiter, cap: arbiterQuoteFee(((o.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(q => q.issuer === o.roles.arbiter)!), to: pay.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        const o = this.node.deals().deal(e.escrow as HashId)!.agreement.offer, pay = (o.terms as unknown as { payment: TransitPayment }).payment, seat = seatOf(o)!;
+        const r = await this.node.deposit(e.escrow as HashId, 'network', pay.currency, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
         if (!r.ok) this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`);
       },
     };
