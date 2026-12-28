@@ -33,7 +33,7 @@ export interface AuditMember { did: Did; name: string; keyset: KeySet; url?: str
  */
 export interface Ballot { organizer: Did; title: string; options: string[]; opened_at: number; close_at: number; tally: number[]; nfs: Record<string, true>; closed: boolean }
 /** Rates of tax in a deal (ADR 0099, 0135): currency, the kinds and their basis points, treasury (shielded address), who set them and when. */
-export interface TaxRate extends TaxRow { treasury: Did; /** What taxes are sealed for (ADR 0134). */ key: string; by: Did; at: number }
+export interface TaxRate extends TaxRow { treasury: Did; /** What taxes are sealed for (ADR 0134). */ key: string; /** Where sellers ask for tax back (ADR 0136). */ url?: string; by: Did; at: number }
 /** A jurisdiction (spec 11 §Jurisdictions): its auditors, the threshold and the currencies whose issuers are under it. */
 export interface Jurisdiction { code: string; members: AuditMember[]; k: number; currencies: string[] }
 export interface AuditConfig { jurisdictions: Jurisdiction[] }
@@ -148,7 +148,8 @@ export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
  */
 export interface PoolOutput { index: number; cm: string; note: NoteCipher | null; seen?: { v: string; nf: [string, string] } | { v: string; line: string; side: 1 | 2; escrow: string; payout: number }
   /** Tax withheld in a deal: the sealing for the treasury (ADR 0134). */ | { v: string; line: string; tax: string } }
-export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null; payer_opening?: NoteCipher | null }
+export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null; payer_opening?: NoteCipher | null;
+  /** The rate table a taxable payout was claimed by (ADR 0136). */ tax_cm?: string }
 /** Shielded escrow: the network sees the conditions, the roles' one-time keys, line hashes and facts; it does not see amounts or people. */
 export interface PEscrow {
   id: string;
@@ -709,7 +710,7 @@ export class Machine {
       }
       // ----- tax in deal (ADR 0099) -----
       case 'tax.rate': {
-        const b = tx.body as { currency?: unknown; rates?: unknown; treasury?: { did?: unknown; owner?: unknown; key?: unknown } };
+        const b = tx.body as { currency?: unknown; rates?: unknown; treasury?: { did?: unknown; owner?: unknown; key?: unknown; url?: unknown } };
         const jur = this.s.audit?.jurisdictions.find(j => j.currencies.includes(b.currency as string));
         if (typeof b.currency !== 'string' || !jur) fail('bad_request', 'currency: a currency of a jurisdiction with auditors');
         if (!jur!.members.some(m => m.tax && m.did === tx.from)) fail('forbidden', `the rate is set by the tax authority of the jurisdiction ${jur!.code}`);
@@ -717,11 +718,13 @@ export class Machine {
         if (!Array.isArray(list) || !list.length || list.length > TAX_KINDS || !list.every(r => r && typeof r.kind === 'string' && TAX_KIND_RE.test(r.kind) && Number.isInteger(r.bp) && (r.bp as number) >= 0 && (r.bp as number) <= 10_000)
           || new Set(list.map(r => r.kind)).size !== list.length) fail('bad_request', `rates: 1–${TAX_KINDS} different { kind, bp }, bp: 0…10000 (basis points); the first one is the ordinary`);
         if (!b.treasury || !isDid(b.treasury.did) || !isFieldHex(b.treasury.owner)) fail('bad_request', 'treasury: { did, owner, key } — the treasury\'s shielded address and its key for taxes');
+        const url = b.treasury!.url;
+        if (url !== undefined && (typeof url !== 'string' || url.length > 256 || !/^https?:\/\//.test(url))) fail('bad_request', 'treasury.url: an address up to 256 characters');
         let key_cm = '';
         try { key_cm = taxKeyCm(b.treasury!.key as string); } catch { fail('bad_request', 'treasury.key: an ML-KEM-1024 key and a point of the curve'); }
         const rates = (this.s.tax ??= { rates: [] }).rates;
         const i = rates.findIndex(r => r.currency === b.currency);
-        const r: TaxRate = { currency: b.currency as string, rates: list.map(r => ({ kind: r.kind as string, bp: r.bp as number })), owner: b.treasury!.owner as string, key_cm, key: b.treasury!.key as string, treasury: b.treasury!.did as Did, by: tx.from, at: this.time };
+        const r: TaxRate = { currency: b.currency as string, rates: list.map(r => ({ kind: r.kind as string, bp: r.bp as number })), owner: b.treasury!.owner as string, key_cm, key: b.treasury!.key as string, treasury: b.treasury!.did as Did, ...(url !== undefined ? { url: url as string } : {}), by: tx.from, at: this.time };
         if (i >= 0) rates[i] = r; else if (rates.length >= TAX_ROWS) fail('conflict', `rates in the network: at most ${TAX_ROWS}`); else rates.push(r);
         return;
       }
@@ -1450,6 +1453,7 @@ export class Machine {
     this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], [...b.notes as NoteCipher[], ...(taxed ? [null] : [])], [drawn ? undefined : { v: p.pay_seen, line: line!.cm, side: 1, escrow: p.escrow, payout: p.index }, { v: p.rest_seen, line: line!.cm, side: 2, escrow: p.escrow, payout: p.index },
       ...(taxed ? [{ v: t.tax_seen as string, line: line!.cm, tax: b.sealed as string }] : [])]);
     line!.state = 'claimed'; line!.at = this.time; line!.pay = p.mode === 0 ? p.cm_pay : null;
+    if (taxed && p.mode === 0) line!.tax_cm = t.tax_cm as string;
     this.changeP(e!, { kind: 'claimed', index: b.line as number, cm: line!.cm, pay: line!.pay });
     this.closeIfDone(e!);
   }
