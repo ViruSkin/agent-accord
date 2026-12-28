@@ -79,6 +79,7 @@ All organizations get passports from the verifier and register with the indexers
     - `parking.test.ts` — the "parking" sphere (ADR 0109, profile parking/v0): a bill by tariff, no-show, cheating with the mark and the amount, exit without confirmation, overstaying
     - `travel.test.ts` — the "travel" sphere (ADR 0112, profile travel/v0): a connection between carriers, lateness and compensation, cancellation, no-show, denied boarding, silent stations
     - `parcel.test.ts` — the "parcels" sphere (ADR 0113, profile parcel/v0): a courier and a locker, a loss, a broken seal, a return, a parcel nobody collected
+    - `transit.test.ts` — the "city transport" sphere (ADR 0114, profile transit/v0): a daily maximum across two operators, a token used twice, a marked key, an inflated bill
     - `food.test.ts` — the "food delivery" sphere (ADR 0038, profile food/v0)
     - `fund.test.ts` — the "fundraising" sphere (ADR 0089, profile fund/v0)
     - `gov.test.ts` — the "government services" sphere (ADR 0039, profile gov/v0)
