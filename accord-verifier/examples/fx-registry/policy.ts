@@ -1,6 +1,6 @@
-// Пример: реестр для сферы «обмен валют» (ADR 0087). Клиенты — паспорт человека с якорем (сфера exchange);
-// обменники — организации с признаком fx_license (лицензия на обмен валют): только с ним агент клиента меняет.
-// Номера документов в паспорт не попадают.
+// Example: a registry for the currency exchange sphere (ADR 0087). Customers have a person passport with an anchor (sphere exchange);
+// exchangers are organizations with the fx_license mark (a currency exchange license): the customer's agent exchanges only with those.
+// Document numbers do not get into the passport.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
@@ -9,13 +9,13 @@ const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'st
 
 export function fxRegistryPolicy(): VerifierPolicy {
   return {
-    name: 'Реестр обменников и клиентов',
+    name: 'Registry of exchangers and customers',
     kinds: ['person', 'organization'],
     check(a) {
       const c = a.claims;
-      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'нужен документ: { country, number }' };
-      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'нужно legal_name' };
-      return { reject: 'реестр проверяет людей и организации' };
+      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'a document is required: { country, number }' };
+      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'required: legal_name' };
+      return { reject: 'the registry checks people and organizations' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.fx_license === true ? { fx_license: true } : {}) };

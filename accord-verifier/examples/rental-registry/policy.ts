@@ -1,6 +1,6 @@
-// Пример: реестр транспорта для аренды (ADR 0013). Арендаторы — паспорт человека с категориями прав и якорем
-// (сфера rental); единицы транспорта — паспорт vehicle на ключ самой единицы с её владельцем (keeper) и якорем по VIN.
-// Номера документов в паспорт не попадают: якорь вычисляет аккредитор.
+// Example: a registry of vehicles for rental (ADR 0013). Renters have a person passport with license categories and an anchor
+// (sphere rental); rental vehicles have a vehicle passport on the vehicle's own key with its owner (keeper) and an anchor by VIN.
+// Document numbers do not get into the passport: the accreditor computes the anchor.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
@@ -9,21 +9,21 @@ const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'st
 
 export function rentalRegistryPolicy(): VerifierPolicy {
   return {
-    name: 'Реестр транспорта и водителей',
+    name: 'Registry of vehicles and drivers',
     kinds: ['person', 'organization', 'vehicle'],
     check(a) {
       const c = a.claims;
-      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'нужен документ: { country, number }' };
-      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'нужно legal_name' };
+      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'a document is required: { country, number }' };
+      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'required: legal_name' };
       if (a.kind === 'vehicle') {
-        for (const k of ['vin', 'country', 'plate', 'model', 'category', 'inspection_until', 'keeper']) if (typeof c[k] !== 'string') return { reject: `нужно поле ${k}` };
-        if (c.category !== 'A' && c.category !== 'B') return { reject: 'категория: A или B' };
+        for (const k of ['vin', 'country', 'plate', 'model', 'category', 'inspection_until', 'keeper']) if (typeof c[k] !== 'string') return { reject: `required field: ${k}` };
+        if (c.category !== 'A' && c.category !== 'B') return { reject: 'category: A or B' };
         return { approve: true, days: 365 };
       }
-      return { reject: 'реестр проверяет людей, прокаты и транспорт' };
+      return { reject: 'the registry checks people, rental companies and vehicles' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
-      // орган, выписывающий штрафы (ADR 0043): только его подпись арендатор примет под штрафом
+      // the authority that issues fines (ADR 0043): the renter accepts only its signature under a fine
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.traffic_authority === true ? { traffic_authority: true } : {}) };
       if (kind === 'person') {
         const d = c.document as Doc;

@@ -1,5 +1,5 @@
-// Пример: реестр для еды с доставкой (ADR 0038). Кухни — организации с санитарным допуском (food_license) или без;
-// курьеры и покупатели — паспорт человека с якорем (сфера food). Номера документов в паспорт не попадают.
+// Example: a registry for meal delivery (ADR 0038). Kitchens are organizations with a food license (food_license) or without one;
+// couriers and buyers have a person passport with an anchor (sphere food). Document numbers do not get into the passport.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
@@ -8,13 +8,13 @@ const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'st
 
 export function foodRegistryPolicy(): VerifierPolicy {
   return {
-    name: 'Реестр кухонь и курьеров',
+    name: 'Registry of kitchens and couriers',
     kinds: ['person', 'organization'],
     check(a) {
       const c = a.claims;
-      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'нужен документ: { country, number }' };
-      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'нужно legal_name' };
-      return { reject: 'реестр проверяет людей и организации' };
+      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'a document is required: { country, number }' };
+      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'required: legal_name' };
+      return { reject: 'the registry checks people and organizations' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.food_license === true ? { food_license: true } : {}) };

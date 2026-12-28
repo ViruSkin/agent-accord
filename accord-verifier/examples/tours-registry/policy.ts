@@ -1,5 +1,5 @@
-// Пример: реестр для сферы «групповые туры» (ADR 0088). Туристы — паспорт человека с якорем (сфера tours); гиды и
-// турбюро — организации (legal_name). Номера документов в паспорт не попадают.
+// Example: a registry for the group tours sphere (ADR 0088). Tourists have a person passport with an anchor (sphere tours); guides and
+// travel agencies are organizations (legal_name). Document numbers do not get into the passport.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
@@ -8,13 +8,13 @@ const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'st
 
 export function toursRegistryPolicy(): VerifierPolicy {
   return {
-    name: 'Реестр гидов и туристов',
+    name: 'Registry of guides and tourists',
     kinds: ['person', 'organization'],
     check(a) {
       const c = a.claims;
-      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'нужен документ: { country, number }' };
-      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'нужно legal_name' };
-      return { reject: 'реестр проверяет людей и организации' };
+      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'a document is required: { country, number }' };
+      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'required: legal_name' };
+      return { reject: 'the registry checks people and organizations' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name! };

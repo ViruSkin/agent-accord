@@ -1,6 +1,6 @@
-// Пример: реестр для сферы «ценные бумаги» (ADR 0093). Инвесторы — паспорт человека с якорем (сфера stocks);
-// площадки — организации с признаком venue_license (лицензия организатора торгов): только с ним агент подаёт заявку.
-// Номера документов в паспорт не попадают.
+// Example: a registry for the securities sphere (ADR 0093). Investors have a person passport with an anchor (sphere stocks);
+// venues are organizations with the venue_license mark (a trading venue license): the agent places orders only with those.
+// Document numbers do not get into the passport.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
@@ -9,13 +9,13 @@ const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'st
 
 export function stocksRegistryPolicy(): VerifierPolicy {
   return {
-    name: 'Реестр площадок и инвесторов',
+    name: 'Registry of venues and investors',
     kinds: ['person', 'organization'],
     check(a) {
       const c = a.claims;
-      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'нужен документ: { country, number }' };
-      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'нужно legal_name' };
-      return { reject: 'реестр проверяет людей и организации' };
+      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'a document is required: { country, number }' };
+      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'required: legal_name' };
+      return { reject: 'the registry checks people and organizations' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.venue_license === true ? { venue_license: true } : {}) };

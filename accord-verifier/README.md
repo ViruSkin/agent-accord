@@ -1,91 +1,91 @@
-# accord-verifier — фреймворк верификатора Accord
+# accord-verifier — the Accord verifier framework
 
-Фреймворк, на котором строится любой верификатор: приём заявок, выдача паспортов с выборочным раскрытием, журнал отзывов, аккредитация у аккредитора. **Как проверять** и **какие утверждения выводить** — правила конкретного верификатора (`VerifierPolicy`): `kinds`, `check` (решение в момент заявки: выдать, отказать или оставить оператору), `derive` (производные утверждения).
+The framework on which any verifier is built: receiving applications, issuing passports with selective disclosure, a revocation log, accreditation with an accreditor. **How to check** and **which claims to derive** are the rules of a particular verifier (`VerifierPolicy`): `kinds`, `check` (the decision at the moment of application: issue, refuse or leave to the operator), `derive` (derived claims).
 
-Верификатор проверяет человека (за агентом) или организацию (за узлом) и выдаёт **паспорт**.
-Сам он должен быть аккредитован у аккредитора (`accord-accreditor`).
+A verifier checks a person (behind an agent) or an organization (behind a node) and issues a **passport**.
+It must itself be accredited by an accreditor (`accord-accreditor`).
 
-Спецификация: `accord-protocol/spec/09-verification.md`. Общий код — `accord-core`.
+Specification: `accord-protocol/spec/09-verification.md`. Shared code — `accord-core`.
 
-## Примеры
-- `examples/notary` — «нотариус»: решает оператор; по дате рождения выводит `age_over_18` / `age_over_21`.
-- `examples/registry` — организации по реестру: паспорт или отказ в момент заявки, без оператора.
+## Examples
+- `examples/notary` — a "notary": the operator decides; `age_over_18` / `age_over_21` are derived from the date of birth.
+- `examples/registry` — organizations checked against a registry: a passport or a refusal at the moment of application, without an operator.
 
-`src/cli.ts` — общая командная строка оператора (заявки, одобрение, отзыв) для любого верификатора; `serve` в ней — с правилами по умолчанию (решает оператор, утверждения как сообщены).
-- [examples/device-maker](examples/device-maker/policy.ts) — производитель устройств как верификатор (паспорт устройства, kind: device).
-- [examples/food-registry](examples/food-registry/policy.ts) — реестр для еды с доставкой (ADR 0038).
-- [examples/fund-registry](examples/fund-registry/policy.ts) — реестр для сферы «сбор средств» (ADR 0089).
-- [examples/fx-registry](examples/fx-registry/policy.ts) — реестр для сферы «обмен валют» (ADR 0087).
-- [examples/gov-registry](examples/gov-registry/policy.ts) — государственный реестр (ADR 0039).
-- [examples/health-registry](examples/health-registry/service.ts) — служба реестра медицинских лицензий: заявки решаются сразу по правилам примера.
-- [examples/hire-registry](examples/hire-registry/policy.ts) — реестр для найма (ADR 0040).
-- [examples/id-registry](examples/id-registry/policy.ts) — реестр удостоверений личности.
-- [examples/lease-registry](examples/lease-registry/policy.ts) — реестр для аренды жилья (ADR 0037).
-- [examples/property-registry](examples/property-registry/policy.ts) — реестр для сферы «переход права» (ADR 0078).
-- [examples/stay-registry](examples/stay-registry/policy.ts) — реестр для сферы «гостиницы» (ADR 0077).
-- [examples/stocks-registry](examples/stocks-registry/policy.ts) — реестр для сферы «ценные бумаги» (ADR 0093).
-- [examples/telecom-registry](examples/telecom-registry/policy.ts) — реестр для сферы «связь» (ADR 0075).
-- [examples/tours-registry](examples/tours-registry/policy.ts) — реестр для сферы «групповые туры» (ADR 0088).
-- [examples/works-registry](examples/works-registry/policy.ts) — реестр мастеров и исполнителей работ (ADR 0036).
+`src/cli.ts` is the common operator command line (applications, approval, revocation) for any verifier; its `serve` uses the default rules (the operator decides, claims are as reported).
+- [examples/device-maker](examples/device-maker/policy.ts) — a device maker as a verifier (device passport, kind: device).
+- [examples/food-registry](examples/food-registry/policy.ts) — a registry for meal delivery (ADR 0038).
+- [examples/fund-registry](examples/fund-registry/policy.ts) — a registry for the fundraising sphere (ADR 0089).
+- [examples/fx-registry](examples/fx-registry/policy.ts) — a registry for the currency exchange sphere (ADR 0087).
+- [examples/gov-registry](examples/gov-registry/policy.ts) — a state registry (ADR 0039).
+- [examples/health-registry](examples/health-registry/service.ts) — a medical license registry service: applications are decided at once by the example's rules.
+- [examples/hire-registry](examples/hire-registry/policy.ts) — a registry for hiring (ADR 0040).
+- [examples/id-registry](examples/id-registry/policy.ts) — a registry of identity documents.
+- [examples/lease-registry](examples/lease-registry/policy.ts) — a registry for home leasing (ADR 0037).
+- [examples/property-registry](examples/property-registry/policy.ts) — a registry for the title transfer sphere (ADR 0078).
+- [examples/stay-registry](examples/stay-registry/policy.ts) — a registry for the hotel sphere (ADR 0077).
+- [examples/stocks-registry](examples/stocks-registry/policy.ts) — a registry for the securities sphere (ADR 0093).
+- [examples/telecom-registry](examples/telecom-registry/policy.ts) — a registry for the telecom sphere (ADR 0075).
+- [examples/tours-registry](examples/tours-registry/policy.ts) — a registry for the group tours sphere (ADR 0088).
+- [examples/works-registry](examples/works-registry/policy.ts) — a registry of tradespeople and contractors (ADR 0036).
 
-## Приватность
+## Privacy
 
-- Паспорт выдаётся владельцу на руки. В публичный журнал он **не** попадает.
-- Публичен только **журнал отзывов**: номер паспорта и причина.
-- После выдачи верификатор не хранит значения утверждений: во внутреннем учёте
-  только имена утверждений, сроки и владелец.
-- Отметку вида (`human` / `organization`) ставит фреймворк. Другие производные утверждения
-  задают правила верификатора (`derive`): например, «нотариус» по дате рождения выводит
-  `age_over_18` и `age_over_21`, и тогда дату рождения можно не показывать.
-- В паспорт добавляются пустышки, чтобы по числу хешей не понять, сколько в нём
-  утверждений.
-- **Пачка копий** (`verifier.copies`, ADR 0065): владелец берёт копии паспорта на одноразовые ключи и показывает
-  каждому проверяющему свою, поэтому предъявления не связать. Утверждения приносит сам владелец, а верификатор
-  сверяет их с хешами. Отзыв паспорта отзывает и копии.
+- The passport is handed to its holder. It does **not** get into the public journal.
+- Only the **revocation log** is public: the passport number and the reason.
+- After issue the verifier does not keep the claim values: its internal records hold
+  only the claim names, the terms and the holder.
+- The kind mark (`human` / `organization`) is set by the framework. Other derived claims
+  are set by the verifier's rules (`derive`): for example, the "notary" derives
+  `age_over_18` and `age_over_21` from the date of birth, and then the date of birth need not be shown.
+- Decoys are added to the passport so that the number of hashes does not reveal how many
+  claims it contains.
+- **Copy batch** (`verifier.copies`, ADR 0065): the holder takes copies of the passport on one-time keys and shows
+  each checking party a different one, so presentations cannot be linked. The holder brings the claims, and the verifier
+  checks them against the hashes. Revoking the passport revokes the copies too.
 
-## Сообщения
+## Messages
 
-| Тип | От кого | Ответ |
+| Type | From | Response |
 |---|---|---|
-| `accord.log.get` | кто угодно | журнал отзывов |
-| `verifier.apply` | агент или узел | `verifier.application` — `{ id, status }`. Тело: `{ kind, claims, audience? }` |
-| `verifier.user_credential` | владелец паспорта | `verifier.user_credential.issued` — удостоверение человека на ключ его устройства для мандатов AP2 (ADR 0069). Тело: `{ credential, device }` |
-| `verifier.copies` | владелец паспорта | `verifier.copies.issued` — копии паспорта на одноразовые ключи (ADR 0065). Тело: `{ credential, disclosures, keys }` |
-| `verifier.watch` (WebSocket) | тот же заявитель | текущее состояние, затем решение — с `credential` и `disclosures` — в момент одобрения |
+| `accord.log.get` | anyone | the revocation log |
+| `verifier.apply` | an agent or a node | `verifier.application` — `{ id, status }`. Body: `{ kind, claims, audience? }` |
+| `verifier.user_credential` | the passport holder | `verifier.user_credential.issued` — a user credential on the key of the holder's device for AP2 mandates (ADR 0069). Body: `{ credential, device }` |
+| `verifier.copies` | the passport holder | `verifier.copies.issued` — copies of the passport on one-time keys (ADR 0065). Body: `{ credential, disclosures, keys }` |
+| `verifier.watch` (WebSocket) | the same applicant | the current state, then the decision — with `credential` and `disclosures` — at the moment of approval |
 
-Адресный паспорт: в заявке указывается `audience` (did получателя). Срок по умолчанию —
-1 день, максимум 7.
+Audience-bound passport: the application states `audience` (the recipient's did). The default term is
+1 day, the maximum is 7.
 
-## Запуск
+## Running
 
 ```bash
 bun install
 bun run cli init
-bun run cli apply-accreditation --accreditor <did> --url http://127.0.0.1:7100 --name "Центр №1"
-bun run cli accreditation-wait     # решение аккредитора придёт само
+bun run cli apply-accreditation --accreditor <did> --url http://127.0.0.1:7100 --name "Center No. 1"
+bun run cli accreditation-wait     # the accreditor's decision arrives by itself
 bun run cli serve --port 7200
 bun run cli applications
-bun run cli show <id>        # что заявитель сообщил о себе
+bun run cli show <id>        # what the applicant reported about themselves
 bun run cli approve <id>
-bun run cli revoke <id-паспорта> --reason key_compromised
+bun run cli revoke <passport-id> --reason key_compromised
 bun test
 ```
 
-## Ограничения концепта
-- «Проверка» — оператор смотрит, что заявитель сообщил о себе, и одобряет. Настоящих
-  документов нет.
-- Утверждения передаются по HTTP без шифрования. Шифрование — позже (раздел 10).
-- Пачки паспортов на несколько did пока нет. Агент может подать несколько заявок.
-- Плата за паспорт не предусмотрена.
+## Limits of the concept
+- "Checking" means that the operator looks at what the applicant reported about themselves and approves. There are no real
+  documents.
+- Claims are sent over HTTP without encryption. Encryption comes later (section 10).
+- There are no batches of passports for several dids yet. An agent can submit several applications.
+- No fee for a passport is provided for.
 
-## Такси
-[examples/taxi-registry](examples/taxi-registry/policy.ts) — реестр такси (водители и машины, вид паспорта `vehicle`) и медпункт
-(короткий паспорт на смену). Якорь репутации получает у аккредитора вслепую: номера документа не видит ни аккредитор, ни паспорт (ADR 0012, 0067).
+## Taxi
+[examples/taxi-registry](examples/taxi-registry/policy.ts) — a taxi registry (drivers and cars, passport kind `vehicle`) and a medical station
+(a short passport for a shift). It gets the reputation anchor from the accreditor blindly: neither the accreditor nor the passport sees the document number (ADR 0012, 0067).
 
-## Аренда
-[examples/rental-registry](examples/rental-registry/policy.ts) — реестр транспорта и водителей: категории прав (A, B), паспорт
-единицы транспорта с владельцем (`keeper`), прокаты (организации) и частники (люди). Якорь — у аккредитора (ADR 0013).
+## Rental
+[examples/rental-registry](examples/rental-registry/policy.ts) — a registry of vehicles and drivers: license categories (A, B), a passport of
+a rental vehicle with its owner (`keeper`), rental companies (organizations) and private owners (people). The anchor comes from the accreditor (ADR 0013).
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
+systems; the license includes a patent grant from the contributors.

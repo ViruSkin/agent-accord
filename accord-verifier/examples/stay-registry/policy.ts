@@ -1,7 +1,7 @@
-// Пример: реестр для сферы «гостиницы» (ADR 0077). Гости и хозяева-частники — паспорт человека с якорем (сфера
-// stay); гостиницы — организации, признак lodging_license (лицензия на размещение гостей) — по заявке; реестр
-// недвижимости — организация с признаком title_registry: только его подпись под документом о собственности агент
-// гостя принимает как право частника принимать гостей. Номера документов в паспорт не попадают.
+// Example: a registry for the hotel sphere (ADR 0077). Guests and private hosts have a person passport with an anchor (sphere
+// stay); hotels are organizations, the lodging_license mark (a license to accommodate guests) is given on application; a real estate
+// registry is an organization with the title_registry mark: only its signature under a title document is accepted by the guest's
+// agent as a private host's right to take guests. Document numbers do not get into the passport.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
@@ -10,13 +10,13 @@ const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'st
 
 export function stayRegistryPolicy(): VerifierPolicy {
   return {
-    name: 'Реестр гостей, гостиниц и реестров недвижимости',
+    name: 'Registry of guests, hotels and title registries',
     kinds: ['person', 'organization'],
     check(a) {
       const c = a.claims;
-      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'нужен документ: { country, number }' };
-      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'нужно legal_name' };
-      return { reject: 'реестр проверяет людей и организации' };
+      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'a document is required: { country, number }' };
+      if (a.kind === 'organization') return typeof c.legal_name === 'string' ? { approve: true, days: 365 } : { reject: 'required: legal_name' };
+      return { reject: 'the registry checks people and organizations' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(c.lodging_license === true ? { lodging_license: true } : {}), ...(c.title_registry === true ? { title_registry: true } : {}) };

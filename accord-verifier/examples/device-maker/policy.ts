@@ -1,17 +1,17 @@
-// Пример: производитель устройств как верификатор (паспорт устройства, kind: device). Ключ устройства создаётся в его
-// защищённом модуле при выпуске, наружу не выходит; производитель выдаёт на этот ключ паспорт: производитель, модель,
-// серийный номер. Устройство показывает из паспорта только то, что хочет (обычно производитель и модель). Украли или
-// взломали ключ — производитель отзывает паспорт, и свидетельствам съёмки с этого устройства больше не верят.
+// Example: a device maker as a verifier (device passport, kind: device). The device key is created in its
+// secure module at manufacture and never leaves it; the maker issues a passport to this key: maker, model,
+// serial number. From the passport the device shows only what it wants (usually maker and model). If the key is stolen or
+// compromised, the maker revokes the passport, and capture proofs from this device are no longer trusted.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
 export function deviceMakerPolicy(maker: string): VerifierPolicy {
   return {
-    name: `Производитель устройств «${maker}»`,
+    name: `Device maker "${maker}"`,
     kinds: ['device'],
     check(a) {
-      if (a.kind !== 'device') return { reject: 'производитель выдаёт паспорта только своим устройствам' };
-      for (const k of ['model', 'serial']) if (typeof a.claims[k] !== 'string') return { reject: `нужно поле ${k}` };
+      if (a.kind !== 'device') return { reject: 'the maker issues passports only to its own devices' };
+      for (const k of ['model', 'serial']) if (typeof a.claims[k] !== 'string') return { reject: `required field: ${k}` };
       return { approve: true, days: 3650 };
     },
     derive(_kind, c): Record<string, Json> { return { maker, model: c.model!, serial: c.serial! }; },

@@ -1,27 +1,27 @@
-// Пример: государственный реестр (ADR 0039). Граждане — паспорт человека с якорем (сфера gov); ведомства — организации
-// с утверждением agency (какое это ведомство): только его подпись под справкой или разрешением другие ведомства и
-// проверяющие принимают как подпись государства. Номера документов в паспорт не попадают.
+// Example: a state registry (ADR 0039). Citizens have a person passport with an anchor (sphere gov); agencies are organizations
+// with the claim agency (which agency it is): only its signature under a certificate or permit is accepted by other agencies and
+// checking parties as the signature of the state. Document numbers do not get into the passport.
 import type { VerifierPolicy } from '../../src/index.ts';
 import type { Json } from 'accord-core';
 
 type Doc = { country: string; number: string };
 const isDoc = (d: unknown): d is Doc => !!d && typeof (d as Doc).country === 'string' && typeof (d as Doc).number === 'string';
-/** Ведомства, которые реестр подтверждает (пример). */
+/** Agencies the registry confirms (example). */
 const AGENCIES = ['business', 'fire', 'health', 'land', 'police', 'tax', 'court'];
 
 export function govRegistryPolicy(): VerifierPolicy {
   return {
-    name: 'Государственный реестр граждан и ведомств',
+    name: 'State registry of citizens and agencies',
     kinds: ['person', 'organization'],
     check(a) {
       const c = a.claims;
-      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'нужен документ: { country, number }' };
+      if (a.kind === 'person') return isDoc(c.document) ? { approve: true, days: 365 } : { reject: 'a document is required: { country, number }' };
       if (a.kind === 'organization') {
-        if (typeof c.legal_name !== 'string') return { reject: 'нужно legal_name' };
-        if (c.agency !== undefined && !AGENCIES.includes(String(c.agency))) return { reject: `ведомство: ${AGENCIES.join(', ')}` };
+        if (typeof c.legal_name !== 'string') return { reject: 'required: legal_name' };
+        if (c.agency !== undefined && !AGENCIES.includes(String(c.agency))) return { reject: `agency: ${AGENCIES.join(', ')}` };
         return { approve: true, days: 365 };
       }
-      return { reject: 'реестр проверяет граждан и организации' };
+      return { reject: 'the registry checks citizens and organizations' };
     },
     async derive(kind, c, _now, ctx): Promise<Record<string, Json>> {
       if (kind === 'organization') return { legal_name: c.legal_name!, ...(typeof c.agency === 'string' ? { agency: c.agency } : {}) };

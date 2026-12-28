@@ -1,5 +1,5 @@
-// Пример: «нотариус». Оператор сам смотрит, что заявитель сообщил, и решает. По дате рождения
-// верификатор выводит «старше 18» и «старше 21», чтобы дату рождения можно было не показывать.
+// Example: a 'notary'. The operator looks at what the applicant reported and decides. From the date of birth
+// the verifier derives 'over 18' and 'over 21', so that the date of birth need not be shown.
 import type { CredentialKind, Json } from 'accord-core';
 import type { VerifierPolicy } from '../../src/index.ts';
 
@@ -16,7 +16,7 @@ export function ageClaims(kind: CredentialKind, claims: Record<string, Json>, no
 }
 
 export const notaryPolicy: VerifierPolicy = {
-  name: 'Удостоверяющий центр (оператор)',
+  name: 'Verification center (operator)',
   kinds: ['person', 'organization'],
   check: () => 'manual',
   derive: ageClaims,

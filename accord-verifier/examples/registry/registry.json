@@ -2,11 +2,11 @@
   "entries": [
     {
       "reg_number": "7701234567",
-      "legal_name": "ООО «Пример-Торг»"
+      "legal_name": "Example Trade LLC"
     },
     {
       "reg_number": "5409876543",
-      "legal_name": "ООО «Северная логистика»"
+      "legal_name": "Northern Logistics LLC"
     }
   ]
 }
