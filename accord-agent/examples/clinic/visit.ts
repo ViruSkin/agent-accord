@@ -1,13 +1,13 @@
-// Запись к врачу у агента пациента (профиль clinic/v0, ADR 0015): котировка клиники на время (правила клиники —
-// в ней), гарантия страховой по полису (если есть), арбитр по жребию, запись с оплатой в эскроу, отмена, встреча
-// на ресепшене по ближнему каналу, подтверждение приёма, спор. Записи о приёме приходят в медкарту (документы у владельца).
+// Booking a doctor at the patient's agent (profile clinic/v0, ADR 0015): the clinic's quote for a time (it contains the clinic's
+// rules), an insurer guarantee under the policy (if any), an arbiter drawn by lot, a booking paid through escrow, cancellation, a meeting
+// at the reception desk over the near channel, confirmation of the visit, a dispute. Visit records arrive in the health card (holder documents).
 import { arbiterQuoteFee, unseal, commonArbiters, openDispute, HttpChannel, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type DocumentPresentation, type ProximityLink } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, DEFAULT_FEE_CAP, clinicPlan, payoutIndex, drawArbiter, arbiterSeed, type ClinicQuoteTerms, type PricePart, type SharePart, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
-/** Страховка: страховая, её адрес и полис (документ у владельца) — показываем только нужные поля. */
+/** Insurance: the insurer, its address and the policy (a holder document); we show only the required fields. */
 export interface InsuranceChoice { insurer: Did; url: string; policy: string }
 export const POLICY_FIELDS = ['plan', 'covers', 'excludes', 'annual_limit', 'copay_pct'];
 
@@ -15,13 +15,13 @@ export interface CheckedVisit {
   clinic: Did; url: string; quote: Quote; terms: ClinicQuoteTerms; price: PricePart;
   insurance: { did: Did; url: string; quote: Quote; share: SharePart } | null;
   arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
-  /** Сколько платит сам пациент и сколько держится до приёма (доля + плата за неявку). */
+  /** How much the patient pays and how much is held until the visit (share + no-show fee). */
   pay: { share: Money; no_show_fee: Money; locked: Money };
 }
 
-/** Котировка на приём по находке (clinic.service) и, если есть полис, — гарантия страховой. */
+/** A quote for an appointment from a hit (clinic.service) and, if there is a policy, the insurer guarantee. */
 export async function quoteVisit(agent: Agent, hit: Hit, o: { at: Date; arbiters: ArbiterChoice; insurance?: InsuranceChoice | null; doctor?: string }): Promise<CheckedVisit> {
-  if (!hit.url) throw new Error('у клиники неизвестен адрес');
+  if (!hit.url) throw new Error("the clinic's address is unknown");
   const code = (hit.record.body as { code: string }).code;
   const ins = o.insurance ?? null;
   const quote = await agent.deals.requestQuote(hit.author, hit.url, { service: code, at: o.at.toISOString(), ...(o.doctor ? { doctor: o.doctor } : {}), ...(ins ? { insurer: ins.insurer } : {}) });
@@ -32,7 +32,7 @@ export async function quoteVisit(agent: Agent, hit: Hit, o: { at: Date; arbiters
     const policy: DocumentPresentation = agent.documents.present(ins.policy, POLICY_FIELDS);
     const iq = await agent.deals.requestQuote(ins.insurer, ins.url, { policy: policy as unknown as Json, clinic_quote: quote as unknown as Json });
     const share = await unseal((iq.terms as Record<string, Json>).share as never, agent.keys) as unknown as SharePart;
-    if (share.insured.amount + share.patient.amount !== price.price.amount) throw new Error('доли страховой и пациента не равны цене');
+    if (share.insured.amount + share.patient.amount !== price.price.amount) throw new Error("the insurer's and the patient's shares do not add up to the price");
     insurance = { did: ins.insurer, url: ins.url, quote: iq, share };
   }
   const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
@@ -43,7 +43,7 @@ export async function quoteVisit(agent: Agent, hit: Hit, o: { at: Date; arbiters
   }
   const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
   const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: arbiterSeed(quote.id) });
-  if (!pick) throw new Error('нет общего арбитра с подходящей платой — без арбитра запись невозможна');
+  if (!pick) throw new Error('no common arbiter has a suitable fee: booking is impossible without an arbiter');
   const share = insurance ? insurance.share.patient : price.price;
   return { clinic: hit.author, url: hit.url, quote, terms: t, price, insurance,
     arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
@@ -51,7 +51,7 @@ export async function quoteVisit(agent: Agent, hit: Hit, o: { at: Date; arbiters
     pay: { share, no_show_fee: price.no_show_fee, locked: { amount: share.amount + price.no_show_fee.amount, currency: share.currency } } };
 }
 
-/** Записаться: соглашение (пациент, клиника, арбитр, страховая) и блокировка: своя доля и плата за неявку. */
+/** Book: an agreement (patient, clinic, arbiter, insurer) and locking of the own share and the no-show fee. */
 export async function bookVisit(agent: Agent, v: CheckedVisit, o: { chain: ChainRef }): Promise<HashId> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `visit:${v.quote.id}`;
@@ -69,32 +69,32 @@ export async function bookVisit(agent: Agent, v: CheckedVisit, o: { chain: Chain
   const roles: Record<string, Did> = { patient: agent.did, clinic: v.clinic, arbiter: v.arbiter.did, ...(v.insurance ? { insurer: v.insurance.did } : {}) };
   const res = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [v.quote, v.arbiter.quote, ...(v.insurance ? [v.insurance.quote] : [])],
     urls: { [v.clinic]: v.url, [v.arbiter.did]: v.arbiter.url, ...(v.insurance ? { [v.insurance.did]: v.insurance.url } : {}) } });
-  if (!res.ok) throw new Error(`запись не принята: ${res.refusals.map(x => x.reason).join('; ')}`);
+  if (!res.ok) throw new Error(`the booking was not accepted: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  // строки плательщика — по порядку его выплат в плане: доля пациента, плата за неявку
+  // the payer's lines follow the order of their payouts in the plan: the patient's share, the no-show fee
   const f = await agent.deals.fund(res.id, [{ cap: v.pay.share.amount, to: v.terms.pay_to }, { cap: v.pay.no_show_fee.amount, to: v.terms.pay_to }]);
-  if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
+  if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   return res.id;
 }
 
-/** Отменить запись. До срока бесплатной отмены — всё назад; позже — клиника получит плату за неявку. */
+/** Cancel a booking. Before the free cancellation deadline everything comes back; later the clinic gets the no-show fee. */
 export const cancelVisit = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel', {}, 'patient');
-/** На ресепшене: ресепшен вызывает встречу по ближнему каналу (ADR 0026), устройство пациента подтверждает «пришёл». null — отказ. */
+/** At the reception desk: it calls a meeting over the near channel (ADR 0026), the patient's device confirms "arrived". null — refusal. */
 export const arrive = (agent: Agent, id: HashId, link: ProximityLink) => agent.answerMeeting(link, r => r.escrow === id && r.peerRole === 'clinic');
-/** Приём был — подтвердить (выплата клинике сразу). */
+/** The visit took place: confirm (the clinic is paid at once). */
 export const confirmVisit = (agent: Agent, id: HashId) => agent.deals.fact(id, 'received', {}, 'patient');
 
-/** Спор — к арбитру: о фактах (приняли ли, в срок ли), не о качестве лечения. Залог — плата арбитру. */
+/** A dispute goes to the arbiter: about facts (was the patient seen, was it on time), not about the quality of treatment. The deposit is the arbiter fee. */
 export async function disputeVisit(agent: Agent, id: HashId, reason: string) {
   const a = agent.deals.agreement(id);
-  if (!a) throw new Error('нет такой записи');
+  if (!a) throw new Error('no such booking');
   const t = a.offer.terms as Record<string, Json>, arb = a.offer.roles.arbiter!;
   const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
   const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
   const pay = (t.payment as unknown as { pay_to: Record<string, ClinicQuoteTerms['pay_to']> }).pay_to;
   const f = await agent.deals.fact(id, 'disputed', { reason }, 'patient');
-  if (!f.ok) throw new Error(f.error ?? 'сеть не приняла спор');
+  if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
   const d = await agent.deals.deposit(id, [{ payout: payoutIndex(!!a.offer.roles.insurer).arbiter, cap: fee, to: pay.arbiter! }], 'patient');
-  if (!d.ok) throw new Error(`залог не внесён: ${d.error}`);
+  if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
   return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
 }

@@ -1,52 +1,52 @@
-// Профиль property/v0 (accord-protocol/spec/domains/property, ADR 0078): переход права — продажа имущества, право на
-// которое записывает реестр (жильё, земля, машины, лодки). Деньги покупателя — в эскроу; цена продавцу, пошлина и сбор
-// реестру уходят по факту реестра registered (старый документ о собственности отозван, новый — у покупателя);
-// отказ или срок без регистрации — всё назад. Передача вещи — сдача на месте (ADR 0076). Одинаков у сторон: копии
-// в accord-node/examples/property и accord-agent/examples/property.
+// Profile property/v0 (accord-protocol/spec/domains/property, ADR 0078): transfer of title — a sale of property whose ownership is
+// recorded by a registry (homes, land, cars, boats). The buyer's money is in escrow; the price to the seller and the state fee and charge
+// to the registry are paid on the registry's fact registered (the old title document is revoked, the new one is with the buyer);
+// a refusal or no registration in time — everything back. The item is passed by on-site handover (ADR 0076). The same for both sides: copies
+// in accord-node/examples/property and accord-agent/examples/property.
 import { arbiterQuoteFee, hashId, withEarnest, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation, documentDigest,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure, type TrustView } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'property/v0';
-/** Документ о собственности — один на все сферы: им же показывают право сдавать и принимать гостей. */
+/** The title document is the same for all spheres: it also shows the right to let and to host guests. */
 export const TITLE_TYPE = 'property.title';
-/** Утверждение в паспорте организации-реестра. */
+/** Claim in the passport of a registry organization. */
 export const REGISTRY_CLAIM = 'title_registry';
-/** Поля документа о собственности, которые владелец показывает. */
+/** Title document fields that the owner shows. */
 export const TITLE_FIELDS = ['property', 'kind', 'description'];
 export type Kind = 'realty' | 'land' | 'vehicle' | 'vessel';
 export interface Money { amount: number; currency: string }
 export interface Geo { lat_e6: number; lon_e6: number }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 
-/** Обременение: залог (по заявлению залогодержателя) или арест (по ордеру суда). */
-/** Обременение: залог, арест, обращение взыскания (по ордеру суда залогодержатель вправе продать — ADR 0083). */
+/** Encumbrance: a pledge (on the lender's application) or an arrest (on a court warrant). */
+/** Encumbrance: a pledge, an arrest, a foreclosure (on a court warrant the lender may sell — ADR 0083). */
 export interface Encumbrance { kind: 'pledge' | 'arrest' | 'foreclosure'; by: Did; note: string; at: string }
-/** Выписка из реестра — в котировке реестра: действующий документ (отпечаток), ключ владельца, обременения. */
+/** Registry statement — in the registry's quote: the valid document (digest), the owner's key, encumbrances. */
 export interface Statement { property: string; kind: Kind; description: string; owner: Did; title: string; encumbrances: Encumbrance[]; at: string }
 
-/** Сроки от блокировки оплаты: регистрация (из котировки реестра) и передача вещи (из котировки продавца). */
+/** Terms from the payment lock: registration (from the registry's quote) and handover of the item (from the seller's quote). */
 export interface SaleTiming { register_ms: number; handover_ms: number }
-/** Номера выплат плана: погашение залога — только с банком (ADR 0080), задаток и встречный — в предварительном договоре. */
+/** Plan payout numbers: pledge payoff — only with a bank (ADR 0080), earnest money and counter-earnest — in a preliminary agreement. */
 export const LINE = { price: 0, fee: 1, duty: 2, arbiter: 3, payoff: 4 } as const;
-/** Факт банка: сумма погашения залога заблокирована на его строке — реестр может снять залог при регистрации. */
+/** The bank's fact: the pledge payoff amount is locked on its line — the registry may lift the pledge at registration. */
 export const PAYOFF_LOCKED = 'payoff_locked';
-/** Номера выплат после основных: погашение залога продавца, кредит банка покупателя (ADR 0081), задаток и встречный. */
+/** Payout numbers after the main ones: payoff of the seller's pledge, the buyer's bank credit (ADR 0081), earnest money and counter-earnest. */
 export function extraLines(s: { payoff?: unknown }, credit = false) {
   let n = 4;
   const payoff = s.payoff ? n++ : undefined, loan = credit ? n++ : undefined;
   return { payoff, loan, earnest: n, counter: n + 1 };
 }
 export const earnestLines = (s: { payoff?: unknown }, credit = false) => { const x = extraLines(s, credit); return { earnest: x.earnest, counter: x.counter }; };
-/** Роли сделки: банк продавца (lender) и банк покупателя (creditor) — по необходимости. */
+/** Deal roles: the seller's bank (lender) and the buyer's bank (creditor) — when needed. */
 export const saleRoles = (o: { lender?: boolean; creditor?: boolean }) => ['arbiter', 'buyer', ...(o.creditor ? ['creditor'] : []), ...(o.lender ? ['lender'] : []), 'registry', 'seller'].join(',');
-/** Предварительный договор: задаток (засчитывается в цену), срок оплаты остатка и срок встречного задатка продавца. */
+/** Preliminary agreement: earnest money (counts towards the price), term for paying the rest and term for the seller's counter-earnest. */
 export interface EarnestOffer { amount: number; due_ms: number; counter_ms: number }
 
 /**
- * План. Цена продавцу — когда есть регистрация и передача (или регистрация, а к сроку передачи покупатель не заявил
- * спора); сбор и пошлина реестру — по регистрации. Отказ реестра или срок без регистрации — всё назад (если вещь уже
- * передана — после срока передачи, чтобы продавец успел заявить спор). Спор решает арбитр: суммы price, fee, duty.
+ * Plan. The price goes to the seller when there are registration and handover (or registration, and by the handover deadline the buyer has not opened
+ * a dispute); the charge and the state fee go to the registry on registration. Registry refusal or no registration in time — everything back (if the item is already
+ * handed over — after the handover deadline, so that the seller has time to open a dispute). The arbiter settles a dispute: amounts price, fee, duty.
  */
 function saleConds(t: SaleTiming) {
   const registered = { fact: 'registered', by: 'registry' };
@@ -69,9 +69,9 @@ export function propertyPlan(t: SaleTiming, lender = false, credit = false): Pla
       { to: 'registry', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'fee' }], release: { any: [registered, ruling] }, cancel: off },
       { to: 'registry', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'duty' }], release: { any: [registered, ruling] }, cancel: off },
       { to: 'arbiter', from_deposits: true, release: ruling, cancel: { all: [{ not: disputed }, { any: [done, silent, back] }] } },
-      // погашение залога — банку, тем же фактом реестра, что снимает залог и записывает переход (ADR 0080)
+      // pledge payoff — to the bank, by the same registry fact that lifts the pledge and records the transfer (ADR 0080)
       ...(lender ? [{ to: 'lender', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'payoff' }], release: { any: [registered, ruling] }, cancel: off }] : []),
-      // кредит банка покупателя (ADR 0081): часть цены продавцу — залогом банка, на тех же условиях, что и цена
+      // the buyer's bank credit (ADR 0081): part of the price to the seller — as the bank's deposit, on the same conditions as the price
       ...(credit ? [{ to: 'seller', from_deposit: 'creditor', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'loan' }], release: { any: [done, silent, ruling] }, cancel: back }] : []),
     ],
     refund_all: { fact: 'refund', by: 'seller' },
@@ -82,54 +82,54 @@ export function propertyPlan(t: SaleTiming, lender = false, credit = false): Pla
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 export const timingOk = (t: SaleTiming) => Number.isSafeInteger(t?.register_ms) && Number.isSafeInteger(t?.handover_ms) && t.register_ms > 0 && t.handover_ms > t.register_ms;
 
-/** Акт передачи: объект, что передано (ключи, документы), фото; у машины — пробег. Встреча покупателя — под его хеш. */
+/** Handover act: the object, what is handed over (keys, documents), photos; for a car — mileage. The buyer's meeting is under its hash. */
 export interface Act { property: string; items: string[]; photos: string[]; mileage_km?: number; at: string }
 export const actHash = (a: Act): string => hashId(a as unknown as Json);
 
 /**
- * Документ о собственности, показанный продавцом: владелец — продавец, подписан реестром (title_registry), на этот
- * объект. Возвращает подписавший реестр и отпечаток документа (сверить с выпиской).
+ * The title document shown by the seller: the holder is the seller, signed by a registry (title_registry), for this
+ * object. Returns the signing registry and the document digest (to check against the statement).
  */
 export function checkTitle(title: unknown, o: { seller: Did; property: string; view: TrustView }): { ok: true; registry: Did; digest: string; fields: Record<string, Json> } | { ok: false; errors: string[] } {
   const t = verifyDocumentPresentation(title, o.seller, o.view);
   if (!t.ok) return { ok: false, errors: t.errors };
-  if (t.document.type !== TITLE_TYPE) return { ok: false, errors: ['это не документ о собственности'] };
+  if (t.document.type !== TITLE_TYPE) return { ok: false, errors: ['this is not a title document'] };
   const reg = t.signers.find(s => s.kind === 'organization' && s.claims[REGISTRY_CLAIM] === true);
-  if (!reg) return { ok: false, errors: ['документ подписан не реестром прав'] };
-  if (t.fields.property !== o.property) return { ok: false, errors: ['документ — на другой объект'] };
+  if (!reg) return { ok: false, errors: ['the document is not signed by a title registry'] };
+  if (t.fields.property !== o.property) return { ok: false, errors: ['the document is for another object'] };
   return { ok: true, registry: reg.did, digest: documentDigest(t.document), fields: t.fields };
 }
 
-// ---------- котировки ----------
+// ---------- quotes ----------
 
-/** Котировка реестра: выписка, пошлина (доля цены по закону) и сбор, срок регистрации, что открыть о покупателе. */
+/** Registry quote: statement, state fee (a share of the price by law) and charge, registration term, what to disclose about the buyer. */
 export interface RegistryQuoteTerms {
   statement: Statement; price: Money; fee: Money; duty: Money; term_ms: number; requires: { fields: string[] };
   credential: BundleT; deal_key: Did; pay_to: ShieldedAddress;
 }
-/** Котировка продавца: объект, цена, срок передачи, документ о собственности, реестр, арбитры. */
+/** Seller's quote: object, price, handover term, title document, registry, arbiters. */
 export interface SellerQuoteTerms {
   property: string; kind: Kind; description: string; price: Money; handover_ms: number;
   title: Json; registry: { did: Did; url: string };
-  /** Предварительный договор с задатком — если покупатель его просил и продавец согласен. */
+  /** Preliminary agreement with earnest money — if the buyer asked for it and the seller agreed. */
   earnest?: EarnestOffer;
-  /** Вещь в залоге: банк-залогодержатель, долг гасится из цены (ADR 0080). */
+  /** The item is pledged: the bank holding the pledge, the debt is paid off from the price (ADR 0080). */
   payoff?: { lender: Did; url: string };
-  /** Рассрочка от продавца (ADR 0085): часть цены — в долг под залог вещи у продавца, график погашения. */
+  /** Seller installments (ADR 0085): part of the price on credit, with the item pledged to the seller, repayment schedule. */
   installments?: { amount: Money; schedule: CreditSchedule };
   credential: BundleT; arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
 }
-/** Котировка банка: сумма погашения залога по этому объекту, заёмщик (продавец), паспорт банка. */
+/** Bank quote: the pledge payoff amount for this object, the borrower (seller), the bank's passport. */
 export interface LenderQuoteTerms { property: string; borrower: Did; payoff: Money; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
 /**
- * График погашения (ADR 0082): платёж k — в момент start + (k+1)·period_ms, где start — время факта регистрации.
- * principal[k] — часть долга в платеже, amounts[k] — весь платёж (с процентами).
+ * Repayment schedule (ADR 0082): payment k is due at start + (k+1)·period_ms, where start is the time of the registration fact.
+ * principal[k] — the part of the debt in the payment, amounts[k] — the whole payment (with interest).
  */
 export interface CreditSchedule { period_ms: number; principal: number[]; amounts: number[] }
-/** Котировка банка покупателя: кредит на часть цены под залог этой вещи, заёмщик — покупатель (ADR 0081), график. */
+/** Quote of the buyer's bank: credit for part of the price with this item pledged, the borrower is the buyer (ADR 0081), schedule. */
 export interface CreditQuoteTerms { property: string; borrower: Did; amount: Money; schedule: CreditSchedule; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress }
-/** График: долг равными частями, проценты rate_bp за период на остаток долга. */
+/** Schedule: the debt in equal parts, interest rate_bp per period on the remaining debt. */
 export function makeSchedule(amount: number, n: number, rate_bp: number, period_ms: number): CreditSchedule {
   const base = Math.floor(amount / n), principal = Array.from({ length: n }, (_, k) => k === n - 1 ? amount - base * (n - 1) : base);
   let left = amount;
@@ -140,35 +140,35 @@ export function scheduleOk(s: CreditSchedule | undefined, amount: number): boole
   return !!s && Number.isSafeInteger(s.period_ms) && s.period_ms > 0 && Array.isArray(s.principal) && s.principal.length >= 1 && s.principal.length === s.amounts?.length
     && s.principal.every((p, k) => Number.isSafeInteger(p) && p > 0 && Number.isSafeInteger(s.amounts[k]) && s.amounts[k]! >= p) && s.principal.reduce((a, b) => a + b, 0) === amount;
 }
-/** Когда платить k-й платёж. */
+/** When payment k is due. */
 export const installmentDue = (start: number, s: CreditSchedule, k: number) => start + (k + 1) * s.period_ms;
-/** Досрочное погашение — остаток долга без процентов. */
+/** Early repayment — the remaining debt without interest. */
 export const creditRest = (s: CreditSchedule, paid: number[]) => s.principal.reduce((a, p, k) => a + (paid.includes(k) ? 0 : p), 0);
-/** Платёж по кредиту — отдельное соглашение со ссылкой на сделку покупки (spec 05 §Регулярные платежи): деньги банку сразу. */
+/** A credit payment is a separate agreement that refers to the purchase deal (spec 05 §Recurring payments): the money goes to the bank at once. */
 export function installmentPlan(): PlanPublic {
   return { payer: 'borrower', payouts: [{ to: 'creditor', release: { deadline: { ms: 0 } } }], refund_all: { fact: 'refund', by: 'creditor' } } as PlanPublic;
 }
-// ---------- обращение взыскания (ADR 0083) ----------
+// ---------- foreclosure (ADR 0083) ----------
 
-/** Действие ордера суда реестру: залогодержатель вправе продать вещь сам. */
+/** Action of the court warrant to the registry: the lender may sell the item itself. */
 export const FORECLOSE = 'foreclose';
 /**
- * Котировка продажи по обращению взыскания: продаёт банк, владелец — заёмщик (по реестру). Из цены банку — долг,
- * остальное — бывшему владельцу на его адрес из сделки покупки (реестр сверяет). Ордер суда — в котировке.
+ * Quote for a foreclosure sale: the bank sells, the owner is the borrower (by the registry). From the price the debt goes to the bank,
+ * the rest — to the former owner at their address from the purchase deal (the registry checks it). The court warrant is in the quote.
  */
 export interface ForeclosureQuoteTerms {
   property: string; kind: Kind; description: string; price: Money; debt: Money; owner: Did; owner_pay_to: ShieldedAddress;
   warrant: Json; registry: { did: Did; url: string }; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress;
-  /** С торгов: задаток победителя зачтён в долг (ADR 0084) — строка долга и залог покупателя меньше на эту сумму. */
+  /** From an auction: the winner's bid deposit is credited to the debt (ADR 0084) — the debt line and the buyer's deposit are smaller by this amount. */
   credit?: Money;
 }
-/** Номера выплат продажи по взысканию. */
+/** Payout numbers of a foreclosure sale. */
 export const FLINE = { debt: 0, surplus: 1, fee: 2, duty: 3 } as const;
 /**
- * План продажи по взысканию: при открытии покупатель блокирует сбор реестра, остальное (долг банку, остаток владельцу,
- * пошлину) — одним залогом. «Оплачено» — сеть доказала залог покупателя не меньше цены и пошлины: так остаток владельца
- * защищён, хотя его строку не видит никто, кроме него. Деньги — по регистрации; отказ или срок — всё назад. Передача
- * вещи — исполнение ордера, вне сделки.
+ * Foreclosure sale plan: at opening the buyer locks the registry charge, the rest (debt to the bank, remainder to the owner,
+ * state fee) — as one deposit. "Paid" means the network has proved that the buyer's deposit is at least the price and the state fee: this protects the owner's
+ * remainder, although nobody but the owner sees its line. The money moves on registration; refusal or timeout — everything back. The handover
+ * of the item is enforcement of the warrant, outside the deal.
  */
 export function foreclosurePlan(t: { register_ms: number; price: number; duty: number; credit?: number }): PlanPublic {
   const registered = { fact: 'registered', by: 'registry' }, refused = { fact: 'refused', by: 'registry' };
@@ -179,7 +179,7 @@ export function foreclosurePlan(t: { register_ms: number; price: number; duty: n
     payer: 'buyer',
     payouts: [
       { to: 'seller', from_deposit: 'buyer', release: got, cancel: off },
-      // остаток — бывшему владельцу: адрес строки — его, ключ в keys.owner, чтобы он видел сделку
+      // the remainder — to the former owner: the line address is theirs, the key is in keys.owner so that they see the deal
       { to: 'seller', from_deposit: 'buyer', release: got, cancel: off },
       { to: 'registry', release: registered, cancel: off },
       { to: 'registry', from_deposit: 'buyer', release: got, cancel: off },
@@ -188,28 +188,28 @@ export function foreclosurePlan(t: { register_ms: number; price: number; duty: n
   } as PlanPublic;
 }
 export const foreclosureSalePlan = (f: ForeclosureQuoteTerms, r: RegistryQuoteTerms) => foreclosurePlan({ register_ms: r.term_ms, price: f.price.amount, duty: r.duty.amount, ...(f.credit ? { credit: f.credit.amount } : {}) });
-/** Долг, который покупатель вносит по продаже со взысканием: за вычетом зачтённого задатка. */
+/** The debt the buyer pays in a foreclosure sale: minus the credited bid deposit. */
 export const debtDue = (f: ForeclosureQuoteTerms) => f.debt.amount - (f.credit?.amount ?? 0);
 
-/** Котировка банка на платёж: k-й по графику или остаток целиком (rest). */
+/** Bank quote for a payment: number k by the schedule or the whole remaining debt (rest). */
 export interface InstallmentQuoteTerms { credit: string; k: number | 'rest'; amount: Money; deal_key: Did; pay_to: ShieldedAddress }
 export interface SalePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 export const timingOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms): SaleTiming => ({ register_ms: r.term_ms, handover_ms: s.handover_ms });
-/** Строка цены продавцу: цена без погашения залога и без задатка. */
+/** The price line to the seller: the price without the pledge payoff and without the earnest money. */
 export const sellerPart = (s: SellerQuoteTerms, payoff = 0, loan = 0) => s.price.amount - payoff - loan - (s.earnest?.amount ?? 0);
-/** Сколько плательщик блокирует сразу (без задатка — всё) и сколько вносит остатком (с задатком). */
+/** How much the payer locks at once (without earnest money — everything) and how much they pay as the rest (with earnest money). */
 export const restOf = (s: SellerQuoteTerms, r: RegistryQuoteTerms) => s.price.amount - (s.earnest?.amount ?? 0) + r.fee.amount + r.duty.amount;
 export function earnestOk(s: SellerQuoteTerms): boolean {
   const e = s.earnest;
   return !e || (Number.isSafeInteger(e.amount) && e.amount > 0 && e.amount < s.price.amount && Number.isSafeInteger(e.counter_ms) && Number.isSafeInteger(e.due_ms) && e.counter_ms > 0 && e.counter_ms < e.due_ms);
 }
 /**
- * План сделки. С задатком (ADR 0079) — предварительный договор: задаток продавцу в счёт цены, остаток к сроку, встречный
- * задаток продавца; исполнено для продавца — регистрация и передача (или срок передачи без спора); ни по чьей вине —
- * отказ или срок реестра.
+ * Deal plan. With earnest money (ADR 0079) it is a preliminary agreement: earnest money to the seller towards the price, the rest by a deadline, the seller's
+ * counter-earnest; fulfilled for the seller means registration and handover (or the handover deadline without a dispute); nobody's fault means
+ * the registry's refusal or timeout.
  */
 export function salePlan(s: SellerQuoteTerms, r: RegistryQuoteTerms, credit = false): PlanPublic {
-  if (credit && s.earnest) throw new Error('кредит и задаток в одной сделке — пока нет');
+  if (credit && s.earnest) throw new Error('credit and earnest money in one deal are not supported yet');
   const t = timingOf(s, r), base = propertyPlan(t, !!s.payoff, credit);
   if (!s.earnest) return base;
   const c = saleConds(t);
@@ -217,7 +217,7 @@ export function salePlan(s: SellerQuoteTerms, r: RegistryQuoteTerms, credit = fa
     success: { any: [c.done, c.silent] } as never, void: c.off as never }) as unknown as PlanPublic;
 }
 
-// ---------- арбитр (обязателен) ----------
+// ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 500, max: 200_000 };
 export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
@@ -230,13 +230,13 @@ export function checkSaleArbiter(offer: Offer, myQuote: Quote, mine: Did[]): num
   const fees = new Map<Did, number>();
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
+    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
-  if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
-  if (!pick) throw new Error('без арбитра не продаём, а подходящего общего нет');
-  if (offer.roles.arbiter !== pick) throw new Error('арбитр должен быть выбран жребием среди общих');
-  if (!mine.includes(pick)) throw new Error('арбитр не из нашего списка');
+  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
+  if (!pick) throw new Error('we do not sell without an arbiter, and there is no suitable common one');
+  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
+  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
   return fees.get(pick)!;
 }

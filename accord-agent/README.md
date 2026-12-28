@@ -1,133 +1,133 @@
-# accord-agent — фреймворк агента человека Accord
+# accord-agent — Accord framework for a person's agent
 
-Агент — ИИ, который представляет человека. Этот репозиторий — **фреймворк**: всё, что
-агенту нужно для работы с сетью Accord. «Мозг» (ИИ, который понимает просьбу человека,
-составляет запросы и выбирает) подключается поверх него. Примеры — в
+An agent is an AI that represents a person. This repository is a **framework**: everything the
+agent needs to work with the Accord Network. The "brain" (the AI that understands the person's request,
+builds queries and makes choices) is plugged in on top of it. Examples are in
 [examples/](examples/README.md).
 
-## Что умеет (шаг 2: поиск)
+## What it can do (step 2: search)
 
-- **Паспорт человека** у верификатора: заявка (`verifier.apply`), паспорт приходит сам по
-  подписке (`verifier.watch`).
-- **Индексаторы:** добавление, получение и проверка их схем.
-- **Шаблон запроса**: схема указывается по имени. Агент подставляет id схемы у каждого
-  индексатора и проверяет запрос по схеме до отправки.
-- **Поиск с проверкой ответа** (`indexer.search`). Агент не верит индексатору на слово:
-  - подпись индексатора и то, что ответ именно на этот запрос;
-  - подпись каждой записи магазина;
-  - каждая запись **действительно подходит** под запрос, включая варианты;
-  - автор действительно в зоне поиска, по его же подписанным точкам.
+- **The person's passport** from a verifier: an application (`verifier.apply`), and the passport arrives by itself
+  through a subscription (`verifier.watch`).
+- **Indexers:** adding them, fetching and verifying their schemas.
+- **Query template**: the schema is given by name. The agent substitutes each indexer's schema id
+  and checks the query against the schema before sending it.
+- **Search with response verification** (`indexer.search`). The agent does not take the indexer's word for it and checks:
+  - the indexer's signature, and that the response is to exactly this query;
+  - the signature of every shop record;
+  - that every record **really matches** the query, including variants;
+  - that the author is really within the search area, by the author's own signed locations.
 
-  Если индексатор подсунул лишнее, ответ отклоняется.
-- **Все страницы** выдачи и **поиск сразу у всех индексаторов** с объединением результатов.
-- **Сравнение индексаторов** с одной схемой: что один показал, а другой нет. Это сигнал о
-  неполноте или устаревших копиях.
-- **Доказательства:** подписанные ответы индексаторов сохраняются в `data/evidence/`.
+  If the indexer slipped in something extra, the response is rejected.
+- **All pages** of results and **search at all indexers at once** with merged results.
+- **Comparing indexers** with the same schema: what one showed and another did not. This signals
+  incompleteness or outdated copies.
+- **Evidence:** signed indexer responses are saved in `data/evidence/`.
 
-## Свой список узлов (без индексатора)
-Магазин или доставку, которых человек знает сам, агент держит в **своём списке узлов** (ADR 0011):
-- `agent.setBankAccount({ did, url })` — счёт человека у банка-эмитента (ADR 0102): чего не хватает в кошельке для
-  любой блокировки или залога, банк выпускает со счёта в момент операции; `agent.cashOut(amount, currency)` — вывести
-  на счёт (`accord-issuer`);
-- `agent.addAccreditor(did, url)` — доверенные аккредиторы человека: по ним агент проверяет паспорта;
-- `agent.nodes.add(url)` — паспорт организации по запросу (`accord.credential.request`), схемы
-  (`accord.schemas.get`), журнал целиком; дальше — подписка на журнал узла;
-- агент подписан и на журналы аккредиторов и их верификаторов: при отзыве паспорта узел выпадает
-  сразу (`nodes.onDropped`), новые записи узла приходят сами (`nodes.onChange`);
-- `searchEverywhere` ищет и по своему списку — тем же сопоставлением, которым проверяются ответы
-  индексаторов. Покупка с доставкой целиком возможна без единого индексатора.
+## Own node list (without an indexer)
+A shop or a carrier the person already knows is kept by the agent in its **own node list** (ADR 0011):
+- `agent.setBankAccount({ did, url })` — the person's account at an issuing bank (ADR 0102): whatever the wallet lacks for
+  any lock or deposit, the bank issues from the account at the moment of the operation; `agent.cashOut(amount, currency)` —
+  cash out to the account (`accord-issuer`);
+- `agent.addAccreditor(did, url)` — the person's trusted accreditors: the agent verifies passports against them;
+- `agent.nodes.add(url)` — the organization passport on request (`accord.credential.request`), schemas
+  (`accord.schemas.get`), the whole journal; after that, a subscription to the node's journal;
+- the agent is also subscribed to the journals of accreditors and their verifiers: when a passport is revoked, the node drops off
+  at once (`nodes.onDropped`), and new records of the node arrive by themselves (`nodes.onChange`);
+- `searchEverywhere` also searches the own list, with the same matching used to verify indexer
+  responses. A complete purchase with delivery is possible without a single indexer.
 
-## Аренда
-[examples/rental](examples/rental/rent.ts) — аренда байка или машины (профиль `rental/v0`, ADR 0013): котировка с проверкой паспорта
-транспорта, арбитр по жребию, бронь с залогом, подпись актов встречей по ближнему каналу под проверенный акт (агент сам пересчитывает плату и доплату), спор.
+## Rental
+[examples/rental](examples/rental/rent.ts) — renting a motorbike or a car (profile `rental/v0`, ADR 0013): a quote with a check of the
+vehicle's passport, an arbiter drawn by lot, a booking with a deposit, acts signed by a meeting over the near channel for a verified act (the agent recalculates the charge and the surcharge itself), a dispute.
 
-## Такси
-[examples/taxi](examples/taxi/ride.ts) — поездка (профиль `taxi/v0`, ADR 0012): заказ индексатору такси, ответы машин потоком,
-проверка паспорта машины и смены водителя, бронь с залогом неявки, посадка по ближнему каналу, репутация машины по якорю.
-[examples/taxi/driver.ts](examples/taxi/driver.ts) — водитель: допуск у реестра такси, медосмотр, подписанная смена на машину.
+## Taxi
+[examples/taxi](examples/taxi/ride.ts) — a ride (profile `taxi/v0`, ADR 0012): a ride request to a taxi indexer, car responses as a stream,
+a check of the car's passport and the driver's shift, a booking with a no-show deposit, boarding over the near channel, the car's reputation by its anchor.
+[examples/taxi/driver.ts](examples/taxi/driver.ts) — the driver: a permit from the taxi registry, a medical check, a signed shift for a car.
 
-## Сделки (шаг 3)
+## Deals (step 3)
 
-- **Котировки** напрямую у узлов (`node.quote.request`): проверяется, что котировка от
-  этого узла и выдана нам. Чувствительное в котировке запечатано для агента и узла.
-- **Соглашение** (`agent.deals.propose`): агент составляет предложение с ролями,
-  условиями и котировками, рассылает сторонам и собирает согласия. Если согласились все —
-  сообщает о заключении, если кто-то отказал — соглашения нет.
-- **Каждой стороне — её часть** (`seal` из `accord-core`): части условий шифруются только для
-  тех ролей, кому они нужны. Например, товары — для магазина, цена доставки и адрес — для
-  перевозчика, а сумму заказа перевозчик не видит.
-- **Сеть Accord** (`agent.connectChain`, `Party` из `accord-chain`): закрытый кошелёк человека и
-  одноразовый ключ на каждую сделку (`agent.dealKey`, `agent.payTo`). По операциям в сети
-  нельзя понять, кто покупатель, кому и сколько он заплатил.
-- **Оплата и исполнение:**
-  - `deals.fund(id, lines)` — заблокировать оплату в закрытом эскроу; открытия строк уходят
-    получателям в той же операции;
-  - `deals.fact(id, 'received')` — подтвердить получение (или `disputed`);
-  - `deals.deposit(id, lines, role)` — залог, например при споре.
-- **Изменения приходят сами** (`deals.watch`, в командной строке — `watch`): факты
-  магазина и курьера («передано», «доставлено»), строки «к выплате» и «к возврату» — в
-  момент блока. Возврат агент забирает в кошелёк сам. Покупатель сразу видит, что пошёл
-  срок на подтверждение.
-- Пример полной покупки с оплатой — [examples/commerce/buy.ts](examples/commerce/buy.ts).
+- **Quotes** directly from nodes (`node.quote.request`): the agent checks that the quote comes from
+  this node and was issued to us. Sensitive parts of the quote are sealed to the agent and the node.
+- **Agreement** (`agent.deals.propose`): the agent draws up an offer with roles,
+  terms and quotes, sends it to the parties and collects acceptances. If everyone accepted, it
+  announces the conclusion; if anyone refused, there is no agreement.
+- **To each party its own part** (`seal` from `accord-core`): parts of the terms are encrypted only for
+  the roles that need them. For example, the goods are for the shop, the delivery price and address for the
+  carrier, and the carrier does not see the order total.
+- **Accord Network** (`agent.connectChain`, `Party` from `accord-chain`): the person's shielded wallet and
+  a one-time key for each deal (`agent.dealKey`, `agent.payTo`). Operations in the network
+  do not reveal who the buyer is, or whom and how much they paid.
+- **Payment and fulfillment:**
+  - `deals.fund(id, lines)` — lock the payment in shielded escrow; the line openings go to
+    the recipients in the same operation;
+  - `deals.fact(id, 'received')` — confirm receipt (or `disputed`);
+  - `deals.deposit(id, lines, role)` — a deposit, for example in a dispute.
+- **Changes arrive by themselves** (`deals.watch`, on the command line `watch`): facts from the
+  shop and the courier ("handed over", "delivered"), lines "to be paid out" and "to be refunded", at the
+  moment of the block. The agent collects a refund into the wallet itself. The buyer sees at once that the
+  confirmation period has started.
+- An example of a complete purchase with payment: [examples/commerce/buy.ts](examples/commerce/buy.ts).
 
-## Доверенность (ADR 0096)
-Сделка за другого человека: родитель за ребёнка, сын за мать по её просьбе.
-- `agent.grantPower(представитель, { profiles, roles }, { ttlMs })` — доверитель выдаёт доверенность со своим паспортом;
-  `agent.revokePower(id)` — отзыв операцией сети, все стороны видят его при следующей проверке;
-- `agent.acceptPower(документ)` — представитель принимает её к своим документам; `agent.actingFor(доверитель, профиль,
-  роль)` — поле `principals` для предложения (`deals.propose({ …, principals })`);
-- **средства по доверенности** (ADR 0097): доверитель — `openAllowance(ключ представителя, { amount, currency })` и
-  `closeAllowance(id)` (остаток назад); с `{ power }` средства закрываются сами, как только доверенность отозвана (событие сети, после перезапуска — разовая проверка); представитель — `allowanceKey(ref)`, `acceptAllowance(id, ref)`,
-  `payFromAllowance(id, сделка, строки)` вместо блокировки своих денег, `allowanceLeft(id)`;
-- `grantPowerKit` — доверенность с адресом доверителя для выплат и одноразовыми ключами владельца для покупок за него;
-  у представителя — `acceptPower(набор)`, `principalPayTo`, `takeHolderFor`, `powersHeld`, `allowancesHeld`; у доверителя — `allowancesOpened`;
-- тайное голосование (ADR 0100): `enrollPassport`, `openBallot`, `vote`, `ballot`, `onBallotClosed`;
-- `powerCheck()` — проверка доверенностей других сторон (картина доверия агента, отзыв в сети); пример — продажа вещи
-  доверителя на доске объявлений (`postListing(…, { for })`, деньги на его адрес);
-- пример — покупка подписки за доверителя, в том числе из его средств (`purchaseFor` в [examples/media](examples/media/media.ts)).
+## Power of attorney (ADR 0096)
+A deal on another person's behalf: a parent for a child, a son for his mother at her request.
+- `agent.grantPower(representative, { profiles, roles }, { ttlMs })` — the principal issues a power of attorney with their passport;
+  `agent.revokePower(id)` — revocation by a network operation; all parties see it at the next check;
+- `agent.acceptPower(document)` — the representative accepts it into their documents; `agent.actingFor(principal, profile,
+  role)` — the `principals` field for the offer (`deals.propose({ …, principals })`);
+- **allowance** (ADR 0097): the principal — `openAllowance(representative's key, { amount, currency })` and
+  `closeAllowance(id)` (the remainder comes back); with `{ power }` the allowance closes by itself as soon as the power of attorney is revoked (a network event; after a restart, a one-time check); the representative — `allowanceKey(ref)`, `acceptAllowance(id, ref)`,
+  `payFromAllowance(id, deal, lines)` instead of locking their own money, `allowanceLeft(id)`;
+- `grantPowerKit` — a power of attorney with the principal's payout address and one-time holder keys for purchases on their behalf;
+  the representative has `acceptPower(kit)`, `principalPayTo`, `takeHolderFor`, `powersHeld`, `allowancesHeld`; the principal has `allowancesOpened`;
+- secret ballot (ADR 0100): `enrollPassport`, `openBallot`, `vote`, `ballot`, `onBallotClosed`;
+- `powerCheck()` — checking other parties' powers of attorney (the agent's trust view, revocation in the network); an example is selling the
+  principal's item on a classifieds board (`postListing(…, { for })`, the money goes to their address);
+- example: buying a subscription for the principal, including from their allowance (`purchaseFor` in [examples/media](examples/media/media.ts)).
 
-## Отзывы и репутация
-- **Журнал агента** (`log.jsonl`) — отзывы человека хранятся в нём.
-- **Справка о закрытии** — подписи больше 2/3 валидаторов сети; агент берёт её у узла сети.
-- `agent.review({ agreement, role, rating, text })` — отзыв в журнал и копии индексаторам.
-  В отзыве — справка, котировка того, о ком отзыв, и подпись ключом роли агента в этой сделке.
-- `agent.reputation(did, trustedChains)` — репутация, посчитанная агентом по отзывам со
-  всех индексаторов; принимаются только справки доверенных сетей (`{ chain, validators }`).
+## Reviews and reputation
+- **The agent's journal** (`log.jsonl`) holds the person's reviews.
+- **Closure certificate** — signatures of more than 2/3 of the network's validators; the agent gets it from a network node.
+- `agent.review({ agreement, role, rating, text })` — a review to the journal and copies to indexers.
+  The review contains the certificate, the quote of the review's subject and a signature by the agent's role key in this deal.
+- `agent.reputation(did, trustedChains)` — reputation calculated by the agent from the reviews of
+  all indexers; only certificates of trusted networks are accepted (`{ chain, validators }`).
 
-## Примеры
-Каждый пример — участник сферы на этом фреймворке (второй слой); сферы — `accord-project/docs/domains.md`.
+## Examples
+Each example is a sphere participant on this framework (the second layer); the spheres are in `accord-project/docs/domains.md`.
 
-- [examples/board](examples/board/board.ts) — доска объявлений у агента человека (board/v0, ADR 0018).
-- [examples/bond](examples/bond/bond.ts) — залог автора площадке (bond/v0).
-- [examples/cinema](examples/cinema/profile.ts) — профиль tickets/v0 (accord-protocol/spec/domains/tickets): билеты на сеансы и мероприятия.
-- [examples/clinic](examples/clinic/profile.ts) — профиль clinic/v0 (accord-protocol/spec/domains/clinic): приём в клинике.
-- [examples/commerce](examples/commerce/buy.ts) — покупка с доставкой или самовывозом (профиль commerce/v1).
-- [examples/customs](examples/customs/profile.ts) — профиль таможни при международной покупке (ADR 0048): счёт магазина — документ, пошлина по тарифу страны назначения.
-- [examples/exchange](examples/exchange/exchange.ts) — обмен валют у агента клиента (профиль exchange/v0, ADR 0087): пары — в каталоге, курс — в котировке обменника.
-- [examples/credit](examples/credit/credit.ts) — кредит под залог у агента заёмщика (профиль credit/v0, ADR 0101): взносы — разовым триггером перед сроком.
-- [examples/utility](examples/utility/utility.ts) — коммунальные услуги у агента абонента (профиль utility/v0, ADR 0103): показание с прибора, свой расчёт счёта по тарифу регулятора, оплата разовым триггером в конце периода, конец поверки — человеку сразу.
-- [examples/repair](examples/repair/repair.ts) — ремонт вещей у агента заказчика (профиль repair/v0, ADR 0108): вещь — только под залог мастерской, решение по смете, сверка суммы по событию «готово» и спор при завышении.
-- [examples/parking](examples/parking/park.ts) — парковка у агента водителя (профиль parking/v0, ADR 0109): свой расчёт счёта до подтверждения выезда, предупреждение о сроке, спор при неверном счёте.
-- [examples/food](examples/food/order.ts) — заказ еды у агента покупателя (профиль food/v0, ADR 0038): котировки кухонь (санитарный допуск — по паспорту).
-- [examples/fund](examples/fund/pledge.ts) — взнос в сбор средств у агента участника (профиль fund/v0, ADR 0089): взнос со скрытой суммой, подряд — скрытый перенос в общий договор.
-- [examples/gov](examples/gov/apply.ts) — госуслуги у агента заявителя (профиль gov/v0, ADR 0039).
-- [examples/hire](examples/hire/candidate.ts) — наём у агента человека (профиль hire/v0, ADR 0040): дипломы и лицензии — пачками копий на одноразовые ключи.
-- [examples/lease](examples/lease/lease.ts) — аренда жилья у агента жильца (профиль lease/v0, ADR 0037).
-- [examples/media](examples/media/media.ts) — подписки и покупки у агента человека (профиль media/v0, ADR 0017).
-- [examples/news](examples/news/news.ts) — новости для агента человека (ADR 0020).
-- [examples/property](examples/property/buy.ts) — переход права у агента покупателя (профиль property/v0, ADR 0078).
-- [examples/queries](examples/queries/paint-large.json) — готовые запросы поиска (JSON) для командной строки агента.
-- [examples/rental](examples/rental/profile.ts) — профиль rental/v0 (accord-protocol/spec/domains/rental).
-- [examples/search-pass](examples/search-pass/profile.ts) — профиль search-pass/v0: оплата подписки на поиск у индексатора через эскроу сети (spec 03 §Подписка на поиск).
-- [examples/stay](examples/stay/profile.ts) — профиль stay/v0 (accord-protocol/spec/domains/stay, ADR 0077): гостиницы — проживание по ночам.
-- [examples/stocks](examples/stocks/invest.ts) — инвестор у агента человека (профиль stocks/v0, ADR 0093).
-- [examples/storage](examples/storage/contract.ts) — договор хранения у агента владельца (storage/v0, ADR 0058).
-- [examples/taxi](examples/taxi/driver.ts) — водитель такси со своим агентом: паспорт с допуском у реестра такси, предсменный медосмотр, смена на машину.
-- [examples/telecom](examples/telecom/profile.ts) — профиль telecom/v0 (accord-protocol/spec/domains/telecom, ADR 0075): связь — мобильный оператор (только eSIM).
-- [examples/tours](examples/tours/profile.ts) — профиль tours/v0 (accord-protocol/spec/domains/tours): групповые экскурсии и туры с порогом участников.
-- [examples/works](examples/works/order.ts) — заказчик работ (ADR 0036, профиль works/v0).
+- [examples/board](examples/board/board.ts) — a classifieds board at a person's agent (board/v0, ADR 0018).
+- [examples/bond](examples/bond/bond.ts) — an author's bond to a venue (bond/v0).
+- [examples/cinema](examples/cinema/profile.ts) — profile tickets/v0 (accord-protocol/spec/domains/tickets): tickets for screenings and events.
+- [examples/clinic](examples/clinic/profile.ts) — profile clinic/v0 (accord-protocol/spec/domains/clinic): a clinic appointment.
+- [examples/commerce](examples/commerce/buy.ts) — a purchase with delivery or pickup (profile commerce/v1).
+- [examples/customs](examples/customs/profile.ts) — the customs profile for an international purchase (ADR 0048): the shop's invoice is a document, the duty follows the tariff of the destination country.
+- [examples/exchange](examples/exchange/exchange.ts) — currency exchange at the client's agent (profile exchange/v0, ADR 0087): pairs are in the catalog, the rate is in the exchanger's quote.
+- [examples/credit](examples/credit/credit.ts) — a secured loan at the borrower's agent (profile credit/v0, ADR 0101): installments by a one-shot trigger before the due date.
+- [examples/utility](examples/utility/utility.ts) — utilities at the subscriber's agent (profile utility/v0, ADR 0103): the reading from the meter, own calculation of the bill by the regulated tariff, payment by a one-shot trigger at the end of the period, the person is told at once when the meter verification expires.
+- [examples/repair](examples/repair/repair.ts) — repair of belongings at the client's agent (profile repair/v0, ADR 0108): the item is handed over only against the workshop's deposit, a decision on the estimate, a check of the sum on the "ready" event and a dispute if it is overcharged.
+- [examples/parking](examples/parking/park.ts) — parking at the driver's agent (profile parking/v0, ADR 0109): own calculation of the bill before confirming the exit, a warning about the deadline, a dispute if the bill is wrong.
+- [examples/food](examples/food/order.ts) — a food order at the buyer's agent (profile food/v0, ADR 0038): kitchen quotes (the food license is checked by passport).
+- [examples/fund](examples/fund/pledge.ts) — a pledge to a campaign at the backer's agent (profile fund/v0, ADR 0089): a pledge with a hidden amount, the award is a hidden move into a pooled deal.
+- [examples/gov](examples/gov/apply.ts) — government services at the applicant's agent (profile gov/v0, ADR 0039).
+- [examples/hire](examples/hire/candidate.ts) — hiring at a person's agent (profile hire/v0, ADR 0040): diplomas and licenses as copy batches to one-time keys.
+- [examples/lease](examples/lease/lease.ts) — renting a home at the tenant's agent (profile lease/v0, ADR 0037).
+- [examples/media](examples/media/media.ts) — subscriptions and purchases at a person's agent (profile media/v0, ADR 0017).
+- [examples/news](examples/news/news.ts) — news for a person's agent (ADR 0020).
+- [examples/property](examples/property/buy.ts) — transfer of title at the buyer's agent (profile property/v0, ADR 0078).
+- [examples/queries](examples/queries/paint-large.json) — ready-made search queries (JSON) for the agent's command line.
+- [examples/rental](examples/rental/profile.ts) — profile rental/v0 (accord-protocol/spec/domains/rental).
+- [examples/search-pass](examples/search-pass/profile.ts) — profile search-pass/v0: paying for a search subscription at an indexer through network escrow (spec 03 §Search subscription).
+- [examples/stay](examples/stay/profile.ts) — profile stay/v0 (accord-protocol/spec/domains/stay, ADR 0077): hotels, stays by the night.
+- [examples/stocks](examples/stocks/invest.ts) — an investor at a person's agent (profile stocks/v0, ADR 0093).
+- [examples/storage](examples/storage/contract.ts) — a storage contract at the owner's agent (storage/v0, ADR 0058).
+- [examples/taxi](examples/taxi/driver.ts) — a taxi driver with their own agent: a passport with a permit from the taxi registry, a pre-shift medical check, a shift for a car.
+- [examples/telecom](examples/telecom/profile.ts) — profile telecom/v0 (accord-protocol/spec/domains/telecom, ADR 0075): telecom, a mobile operator (eSIM only).
+- [examples/tours](examples/tours/profile.ts) — profile tours/v0 (accord-protocol/spec/domains/tours): group excursions and tours with a participant threshold.
+- [examples/works](examples/works/order.ts) — a client ordering works (ADR 0036, profile works/v0).
 
-## Запуск
+## Running
 
 ```bash
 bun install
@@ -135,18 +135,18 @@ bun run cli init --data data/me
 bun run cli indexer-add --data data/me <did>=http://127.0.0.1:7300
 bun run cli search --data data/me --query examples/queries/warm-bulbs-near.json
 bun run cli accreditor-add --data data/me <did>=http://127.0.0.1:7100
-bun run cli node-add --data data/me http://127.0.0.1:7400      # магазин в свой список
+bun run cli node-add --data data/me http://127.0.0.1:7400      # a shop into the own list
 bun run cli nodes --data data/me
 bun run cli watch --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local
 bun run cli fact <id> received --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local
-bun run cli bank-set --data data/me <did>=http://127.0.0.1:7800                 # свой банк: оплата со счёта (ADR 0102)
-bun run cli bank-fund 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local   # со счёта в кошелёк
-bun run cli cash-out 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local    # из кошелька на счёт
+bun run cli bank-set --data data/me <did>=http://127.0.0.1:7800                 # own bank: payment from the account (ADR 0102)
+bun run cli bank-fund 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local   # from the account to the wallet
+bun run cli cash-out 50000 --currency RUB --data data/me --chain http://127.0.0.1:7600 --chain-id accord-local    # from the wallet to the account
 bun test
 ```
 
-Спецификация: `accord-protocol/spec/03-indexer.md` §Поиск. Общий код — `accord-core`, сеть — `accord-chain`.
+Specification: `accord-protocol/spec/03-indexer.md` §Search. Shared code is in `accord-core`, the network in `accord-chain`.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
+systems; the license includes a patent grant from contributors.

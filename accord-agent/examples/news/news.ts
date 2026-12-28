@@ -1,9 +1,9 @@
-// Новости для агента человека (ADR 0020). Ленту собирает агент, а не платформа:
-//   — источники — свой список узлов (журналы редакций, подписка напрямую, паспорт проверяет сам агент);
-//   — темы — подписка на запрос у индексаторов: новая запись под запрос приходит в момент приёма;
-//   — одно событие от разных источников — одна карточка; независимые подтверждения считаются по якорям, пересказ
-//     (факт, основанный на чужом факте) — не независимый;
-//   — история правок — из журнала источника, отклики — из стандартной схемы откликов ядра.
+// News for a person's agent (ADR 0020). The feed is assembled by the agent, not by a platform:
+//   — sources: the own node list (newsroom journals, a direct subscription, the agent itself verifies the passport);
+//   — topics: a query subscription at indexers, so a new record matching the query arrives the moment it is accepted;
+//   — one event from different sources is one card; independent confirmations are counted by anchors, a retelling
+//     (a fact based on someone else's fact) is not independent;
+//   — edit history comes from the source's journal, responses from the core's standard response schema.
 import {
   subscribeStream, verifyQueryMatch, fetchLog, HttpChannel, distanceM, RESPONSES_SCHEMA_NAME, RT_COMMENT, RT_REACTION, RT_CHECK,
   MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, parseCaptureToken, verifyCapture, type Did, type Json, type RecordId, type SignedRecord, type CheckVerdict, type Filter,
@@ -17,7 +17,7 @@ import { ACCESS_TYPE } from '../media/profile.ts';
 import { postBond, complain, type Bond } from '../bond/bond.ts';
 import type { Complaint } from '../bond/profile.ts';
 
-/** Что интересно человеку. near — место самой записи (on: 'record'). */
+/** What the person is interested in. near — the location of the record itself (on: 'record'). */
 export interface Interest { topics?: string[]; tags?: string[]; kind?: string; text?: string; lang?: string; since?: string; near?: Geo & { radius_m: number } }
 
 export function template(i: Interest, type: typeof FACT | typeof STORY = FACT): QueryTemplate {
@@ -32,18 +32,18 @@ export function template(i: Interest, type: typeof FACT | typeof STORY = FACT): 
 
 const newsIndexers = (a: Agent) => a.indexers().filter(x => x.schemas.some(s => s.name === SCHEMA));
 
-/** Найти факты или материалы у всех индексаторов новостей и в своих источниках. */
+/** Find facts or stories at all news indexers and in own sources. */
 export async function searchNews(a: Agent, i: Interest, type: typeof FACT | typeof STORY = FACT): Promise<Hit[]> {
   return (await a.searchEverywhere(template(i, type))).hits;
 }
 
-/** Подписаться на источник по ссылке: паспорт организации, журнал целиком, дальше — по подписке. */
+/** Subscribe to a source by link: organization passport, the whole journal, after that by subscription. */
 export const followSource = (a: Agent, url: string) => a.nodes.add(url);
 
 export interface NewsWatch { close(): void; ready: Promise<void> }
 /**
- * Подписка на тему: у каждого индексатора новостей — подписка на запрос; у своих источников — по их журналам.
- * onHit получает каждую новую запись под интерес один раз. Записи проверяет сам агент: подпись и что подходит под запрос.
+ * Subscribe to a topic: a query subscription at every news indexer; for own sources, by their journals.
+ * onHit receives each new record matching the interest once. The agent verifies records itself: the signature and that they match the query.
  */
 export function watchNews(a: Agent, i: Interest, onHit: (h: Hit) => void, type: typeof FACT | typeof STORY = FACT): NewsWatch {
   const seen = new Set<RecordId>();
@@ -62,29 +62,29 @@ export function watchNews(a: Agent, i: Interest, onHit: (h: Hit) => void, type: 
     closers.push(() => sub.close());
     ready.push(sub.ready);
   }
-  // свои источники: на каждое изменение журнала — то же сопоставление, новое — дальше
+  // own sources: on every journal change, the same matching, and what is new goes on
   for (const h of a.nodes.search(t, a.did)?.hits ?? []) seen.add(h.id);
   closers.push(a.nodes.onChange(() => { for (const h of a.nodes.search(t, a.did)?.hits ?? []) emit(h); }));
   return { close: () => closers.forEach(c => c()), ready: Promise.all(ready).then(() => {}) };
 }
 
-// ---------- события ----------
+// ---------- events ----------
 
 export interface EventCard {
   kind: string; what: string; happened_at: string; place: string | null; zone: Geo | null;
   facts: Hit[];
-  /** Якоря источников с собственными сообщениями (не пересказ). */
+  /** Anchors of sources with reports of their own (not a retelling). */
   sources: string[];
   independent: number;
-  /** Сколько сообщений — пересказ чужого факта. */
+  /** How many reports retell someone else's fact. */
   retold: number;
-  /** Сколько фактов подкреплены проверенным свидетельством съёмки рядом с местом и временем факта (см. capturesOf). */
+  /** How many facts are backed by a verified capture proof near the place and time of the fact (see capturesOf). */
   captured: number;
 }
 
 /**
- * Склеить факты об одном событии: тот же вид, время в пределах окна, место рядом (или одно и то же название места, если
- * координат нет). Независимые — разные якоря (два аккаунта одной редакции — один источник), пересказ не считается.
+ * Merge facts about one event: the same kind, time within the window, a place nearby (or the same place name if there are
+ * no coordinates). Independent means different anchors (two accounts of one newsroom are one source); a retelling does not count.
  */
 export function groupEvents(hits: Hit[], o: { window_ms?: number; radius_m?: number; captured?: Set<RecordId> } = {}): EventCard[] {
   const win = o.window_ms ?? 3 * 3_600_000, rad = o.radius_m ?? 3_000;
@@ -112,31 +112,31 @@ export function groupEvents(hits: Hit[], o: { window_ms?: number; radius_m?: num
 }
 const fb = (h: Hit) => h.record.body as unknown as Fact;
 
-// ---------- история правок ----------
+// ---------- edit history ----------
 
 export interface Version { seq: number; at: string; status: string; text: string; note: string | null }
-/** Все версии записи (тот же code) — из журнала источника: правку не спрятать, старое остаётся. */
+/** All versions of a record (same code) from the source's journal: an edit cannot be hidden, the old version stays. */
 export async function history(a: Agent, h: Hit): Promise<Version[]> {
   const code = (h.record.body as { code: string }).code;
   let recs: SignedRecord[] = [h.record];
-  if (h.url) { try { recs = (await fetchLog(new HttpChannel(h.url), a.keys, h.author)).records; } catch { /* источник недоступен — только то, что есть */ } }
+  if (h.url) { try { recs = (await fetchLog(new HttpChannel(h.url), a.keys, h.author)).records; } catch { /* the source is unavailable — only what we have */ } }
   return recs.filter(r => r.type === h.record.type && r.schema === h.record.schema && (r.body as { code?: string }).code === code).map(r => {
     const b = r.body as unknown as Fact & Story;
     return { seq: r.seq, at: r.created_at, status: b.status, text: b.what ?? b.title, note: b.note ?? null };
   });
 }
 
-// ---------- отклики ----------
+// ---------- responses ----------
 
 export type ResponseInput =
   | { kind: 'comment'; text: string; parent?: RecordId }
   | { kind: 'reaction'; value: string }
   | { kind: 'check'; verdict: CheckVerdict; text: string; evidence: string[] };
 
-/** Откликнуться на запись: отклик ложится в журнал человека; индексатор новостей принимает его по своим правилам. */
+/** Respond to a record: the response goes into the person's journal; the news indexer accepts it by its own rules. */
 export async function respond(a: Agent, h: Hit, x: ResponseInput, o: { publicUrl: string; indexer?: Did }) {
   const ix = o.indexer ?? (newsIndexers(a).find(i => i.did === h.indexer) ?? newsIndexers(a)[0])?.did;
-  if (!ix) throw new Error('нет подключённого индексатора новостей');
+  if (!ix) throw new Error('no news indexer is connected');
   const about = { about: h.id, about_author: h.author };
   const [type, body] = x.kind === 'comment' ? [RT_COMMENT, { ...about, text: x.text, ...(x.parent ? { parent: x.parent } : {}) }]
     : x.kind === 'reaction' ? [RT_REACTION, { ...about, value: x.value }]
@@ -144,19 +144,19 @@ export async function respond(a: Agent, h: Hit, x: ResponseInput, o: { publicUrl
   return a.publishTo(ix, RESPONSES_SCHEMA_NAME, type, body as unknown as Json, { publicUrl: o.publicUrl, disclose: PERSON_DISCLOSE });
 }
 
-/** from_source — пишет сам автор записи (ответ редакции). */
+/** from_source — written by the author of the record (a reply from the newsroom). */
 export interface CommentNode { id: RecordId; text: string; by: string; anchor: string; at: string; from_source: boolean; replies: CommentNode[] }
 export interface Discussion {
   comments: CommentNode[];
-  /** Реакции: сколько разных людей (якорей). */
+  /** Reactions: how many different people (anchors). */
   reactions: Record<string, number>;
   checks: { verdict: CheckVerdict; text: string; evidence: string[]; by: string; anchor: string; at: string }[];
 }
 
-/** Кто: название организации, иначе «человек» (имени не видно — только якорь). */
-export const who = (h: Hit) => typeof h.claims.legal_name === 'string' ? h.claims.legal_name : h.claims.organization ? 'организация' : 'человек';
+/** Who: the organization name, otherwise "person" (the name is not visible, only the anchor). */
+export const who = (h: Hit) => typeof h.claims.legal_name === 'string' ? h.claims.legal_name : h.claims.organization ? 'organization' : 'person';
 
-/** Обсуждение записи у всех индексаторов, где есть схема откликов: дерево комментариев, реакции по людям, проверки. */
+/** Discussion of a record at all indexers that have the response schema: comment tree, reactions by person, checks. */
 export async function discussion(a: Agent, id: RecordId): Promise<Discussion> {
   const of = async (type: string) => (await a.searchEverywhere({ schema: RESPONSES_SCHEMA_NAME, type, filters: [{ path: 'about', op: 'eq', value: id }] })).hits;
   const [cs, rs, ks] = await Promise.all([of(RT_COMMENT), of(RT_REACTION), of(RT_CHECK)]);
@@ -168,7 +168,7 @@ export async function discussion(a: Agent, id: RecordId): Promise<Discussion> {
   const roots: CommentNode[] = [];
   for (const n of nodes.values()) { const p = n.parent && nodes.get(n.parent); (p ? p.replies : roots).push(n); }
   const strip = (n: CommentNode & { parent?: RecordId | null }): CommentNode => ({ id: n.id, text: n.text, by: n.by, anchor: n.anchor, at: n.at, from_source: n.from_source, replies: n.replies.map(strip) });
-  // по последнему отклику каждого человека
+  // by the latest response of each person
   const latest = (hs: Hit[]) => { const m = new Map<string, Hit>(); for (const h of hs.sort((x, y) => x.record.created_at.localeCompare(y.record.created_at))) m.set(anchorOf(h.claims, h.author), h); return [...m.entries()]; };
   const reactions: Record<string, number> = {};
   for (const [, h] of latest(rs)) { const v = (h.record.body as { value: string }).value; reactions[v] = (reactions[v] ?? 0) + 1; }
@@ -176,29 +176,29 @@ export async function discussion(a: Agent, id: RecordId): Promise<Discussion> {
   return { comments: roots.map(strip), reactions, checks };
 }
 
-// ---------- очевидец ----------
+// ---------- eyewitness ----------
 
-/** Сообщить факт с места как очевидец: место и хотя бы одно доказательство (хеш снимка). Запись — в журнале человека. */
+/** Report a fact from the scene as an eyewitness: a place and at least one piece of evidence (image hash). The record goes into the person's journal. */
 export async function reportFact(a: Agent, f: Omit<Fact, 'status' | 'happened_at'> & { happened_at?: string }, o: { publicUrl: string; indexer?: Did }) {
   const ix = o.indexer ?? newsIndexers(a)[0]?.did;
-  if (!ix) throw new Error('нет подключённого индексатора новостей');
+  if (!ix) throw new Error('no news indexer is connected');
   const body: Fact = { ...f, happened_at: f.happened_at ?? new Date().toISOString(), status: 'published' };
   return a.publishTo(ix, SCHEMA, FACT, body as unknown as Json, { publicUrl: o.publicUrl, disclose: PERSON_DISCLOSE });
 }
 
-// ---------- свидетельства съёмки ----------
+// ---------- capture proofs ----------
 
 export interface CaptureCheck {
   ok: boolean; errors: string[];
   device: Did | null; maker: string | null; model: string | null; taken_at: string | null;
-  /** Расстояние от места съёмки до места факта, м (null — у одного из них нет места). */
+  /** Distance from the place of capture to the place of the fact, m (null — one of them has no place). */
   distance_m: number | null;
-  /** Проверено, снято рядом (radius_m) и в пределах окна от времени факта. */
+  /** Verified, captured nearby (radius_m) and within the window around the time of the fact. */
   matches: boolean;
 }
 /**
- * Свидетельства съёмки факта — своей картиной доверия агента (производитель аккредитован у тех, кому верит человек;
- * паспорт устройства не отозван). Индексатор их тоже проверяет, но верить ему на слово агент не обязан.
+ * Capture proofs of a fact, checked against the agent's own trust view (the maker is accredited by those the person trusts;
+ * the device credential is not revoked). The indexer checks them too, but the agent does not have to take its word for it.
  */
 export async function capturesOf(a: Agent, h: Hit, o: { radius_m?: number; window_ms?: number } = {}): Promise<CaptureCheck[]> {
   const f = h.record.body as unknown as Fact;
@@ -207,7 +207,7 @@ export async function capturesOf(a: Agent, h: Hit, o: { radius_m?: number; windo
   const rad = o.radius_m ?? 1_000, win = o.window_ms ?? 3 * 3_600_000;
   return f.captures.map(t => {
     const c = parseCaptureToken(t);
-    if (!c) return { ok: false, errors: ['не свидетельство съёмки'], device: null, maker: null, model: null, taken_at: null, distance_m: null, matches: false };
+    if (!c) return { ok: false, errors: ['not a capture proof'], device: null, maker: null, model: null, taken_at: null, distance_m: null, matches: false };
     const v = verifyCapture(c, view);
     const distance_m = c.zone && f.zone ? Math.round(distanceM(c.zone, f.zone)) : null;
     const inTime = Math.abs(Date.parse(c.taken_at) - Date.parse(f.happened_at)) <= win;
@@ -218,43 +218,43 @@ export async function capturesOf(a: Agent, h: Hit, o: { radius_m?: number; windo
   });
 }
 
-// ---------- залог очевидца и жалобы ----------
+// ---------- witness bond and complaints ----------
 
 const bondFile = (a: Agent) => join(a.dir, 'news-bonds.json');
 const bonds = (a: Agent): (Bond & { indexer: Did })[] => existsSync(bondFile(a)) ? JSON.parse(readFileSync(bondFile(a), 'utf8')) : [];
-/** Действующий залог очевидца у индексатора (срок не кончился). */
+/** An active witness bond at the indexer (its term has not ended). */
 export const activeBond = (a: Agent, indexer?: Did) => bonds(a).filter(b => (!indexer || b.indexer === indexer) && Date.parse(b.until) > Date.now()).at(-1) ?? null;
 /**
- * Внести залог очевидца индексатору новостей: с ним лимит фактов выше. Залог вернётся сам в срок; потерять его можно,
- * только если на факт пожаловались, индексатор открыл спор и арбитр решил, что факт ложный.
+ * Put up a witness bond at a news indexer: with it the limit on facts is higher. The bond returns by itself on time; it can be lost
+ * only if someone complained about a fact, the indexer opened a dispute and the arbiter ruled that the fact is false.
  */
 export async function witnessBond(a: Agent, o: { chain: ChainRef; indexer?: Did; maxDeposit?: number }): Promise<Bond & { indexer: Did }> {
   const ix = newsIndexers(a).find(i => !o.indexer || i.did === o.indexer);
-  if (!ix) throw new Error('нет подключённого индексатора новостей');
+  if (!ix) throw new Error('no news indexer is connected');
   const b = await postBond(a, { did: ix.did, url: ix.url }, { witness: true }, { chain: o.chain, ...(o.maxDeposit !== undefined ? { maxDeposit: o.maxDeposit } : {}) });
   const x = { ...b, indexer: ix.did };
   writeFileSync(bondFile(a), JSON.stringify([...bonds(a), x], null, 2));
   return x;
 }
-/** Пожаловаться индексатору новостей на запись (например, ложный факт очевидца). Спор открывает индексатор. */
+/** Complain to the news indexer about a record (for example, an eyewitness's false fact). The indexer opens the dispute. */
 export async function complainNews(a: Agent, h: Hit, c: { text: string; evidence: string[] }): Promise<Complaint> {
   const ix = newsIndexers(a).find(i => i.did === h.indexer) ?? newsIndexers(a)[0];
-  if (!ix) throw new Error('нет подключённого индексатора новостей');
+  if (!ix) throw new Error('no news indexer is connected');
   return complain(a, { did: ix.did, url: ix.url }, { about: h.id, ...c });
 }
 
-// ---------- переводы ----------
+// ---------- translations ----------
 
-/** Переводы записи у индексаторов новостей: кто перевёл — тот и подписал. lang — только на этот язык. */
+/** Translations of a record at news indexers: whoever translated it signed it. lang — only into this language. */
 export async function translations(a: Agent, id: RecordId, lang?: string): Promise<{ hit: Hit; t: Translation }[]> {
   const f: Filter[] = [{ path: 'of', op: 'eq', value: id }, ...(lang ? [{ path: 'lang', op: 'eq' as const, value: lang }] : [])];
   return (await a.searchEverywhere({ schema: SCHEMA, type: TRANSLATION, filters: f })).hits.map(h => ({ hit: h, t: h.record.body as unknown as Translation }));
 }
 
-// ---------- платные материалы: агент платит сам в пределах правила человека ----------
+// ---------- paid stories: the agent pays by itself within the person's rule ----------
 
 export interface Money { amount: number; currency: string }
-/** Правило человека: сколько в месяц и сколько за один материал агент может тратить на новости без вопроса. */
+/** The person's rule: how much per month and per story the agent may spend on news without asking. */
 export interface NewsBudget { monthly: Money; per_item: Money }
 interface Spent { at: string; amount: number; currency: string; code: string; source: Did }
 const budgetFile = (a: Agent) => join(a.dir, 'news-budget.json');
@@ -264,29 +264,29 @@ export function budget(a: Agent): { rule: NewsBudget | null; spent_this_month: M
   const b = readBudget(a), m = new Date().toISOString().slice(0, 7);
   return { rule: b.rule, spent_this_month: b.rule ? { amount: b.spent.filter(s => s.at.startsWith(m) && s.currency === b.rule!.monthly.currency).reduce((n, s) => n + s.amount, 0), currency: b.rule.monthly.currency } : null };
 }
-/** Почему агент не может купить сам (null — может). */
+/** Why the agent cannot buy by itself (null — it can). */
 export function overBudget(a: Agent, price: Money): string | null {
   const { rule, spent_this_month } = budget(a);
-  if (!rule) return 'человек не задал бюджет на новости';
-  if (price.currency !== rule.per_item.currency || price.currency !== rule.monthly.currency) return `цена в ${price.currency}, бюджет — в ${rule.monthly.currency}`;
-  if (price.amount > rule.per_item.amount) return `дороже ${rule.per_item.amount / 100} ${rule.per_item.currency} за материал`;
-  if (spent_this_month!.amount + price.amount > rule.monthly.amount) return `бюджет месяца ${rule.monthly.amount / 100} ${rule.monthly.currency} кончится`;
+  if (!rule) return 'the person has not set a news budget';
+  if (price.currency !== rule.per_item.currency || price.currency !== rule.monthly.currency) return `the price is in ${price.currency}, the budget is in ${rule.monthly.currency}`;
+  if (price.amount > rule.per_item.amount) return `more than ${rule.per_item.amount / 100} ${rule.per_item.currency} per story`;
+  if (spent_this_month!.amount + price.amount > rule.monthly.amount) return `the monthly budget of ${rule.monthly.amount / 100} ${rule.monthly.currency} would run out`;
   return null;
 }
 
-export class NeedsConsent extends Error { constructor(readonly price: Money, readonly reason: string) { super(`нужно согласие человека: ${reason}`); } }
+export class NeedsConsent extends Error { constructor(readonly price: Money, readonly reason: string) { super(`the person's consent is required: ${reason}`); } }
 
 /**
- * Полный текст материала. Бесплатный — как есть. Платный: уже куплен — по коду владения; нет — агент покупает сам,
- * если цена в пределах бюджета (consent: true — человек согласился на эту покупку сверх правила), иначе NeedsConsent.
+ * Full text of a story. A free one as is. A paid one: already bought — with a holder proof; not bought — the agent buys it itself
+ * if the price is within the budget (consent: true — the person agreed to this purchase beyond the rule), otherwise NeedsConsent.
  */
 export async function readStory(a: Agent, h: Hit, o: { chain: ChainRef; consent?: boolean }): Promise<{ text: string; bought: Money | null }> {
   const s = h.record.body as unknown as Story;
   if (!s.price) return { text: s.text, bought: null };
-  if (!h.url) throw new Error('у источника неизвестен адрес');
+  if (!h.url) throw new Error("the source's address is unknown");
   const svc = { did: h.author, url: h.url };
   const owned = a.documents.list(ACCESS_TYPE).some(d => fieldsOf(d).item === s.code);
-  if (owned) { try { return { text: (await play(a, svc, s.code)).content, bought: null }; } catch { /* доступ не этого источника — купить */ } }
+  if (owned) { try { return { text: (await play(a, svc, s.code)).content, bought: null }; } catch { /* the access is not from this source — buy */ } }
   const why = overBudget(a, s.price);
   if (why && !o.consent) throw new NeedsConsent(s.price, why);
   const r = await purchase(a, svc, { item: s.code }, { chain: o.chain, maxPrice: s.price.amount });
@@ -296,9 +296,9 @@ export async function readStory(a: Agent, h: Hit, o: { chain: ChainRef; consent?
   return { text: (await play(a, svc, s.code)).content, bought: r.price };
 }
 
-// ---------- проверки по записям и доверенные проверяющие ----------
+// ---------- checks on records and trusted checkers ----------
 
-/** Проверки сразу по многим записям (один запрос на индексатор). trusted — якоря проверяющих, которым доверяет человек. */
+/** Checks for many records at once (one request per indexer). trusted — anchors of the checkers the person trusts. */
 export async function checksFor(a: Agent, ids: RecordId[], trusted: string[] = []) {
   const out = new Map<RecordId, { verdict: CheckVerdict; by: string; anchor: string; trusted: boolean }[]>();
   if (!ids.length) return out;

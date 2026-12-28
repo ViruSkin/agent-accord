@@ -1,29 +1,29 @@
-// Профиль lease/v0 (accord-protocol/spec/domains/lease): аренда жилья на месяцы. Договор на весь срок — плата за первый
-// месяц и залог в эскроу, акты заселения и выезда; каждый следующий месяц — отдельный платёж по договору: агент жильца
-// платит сам, разовым триггером в день оплаты (spec 05 §Регулярные платежи). Право сдавать — документ о собственности
-// от реестра. Одинаков у обеих сторон: копии в accord-node/examples/lease и accord-agent/examples/lease. ADR 0037
+// Profile lease/v0 (accord-protocol/spec/domains/lease): renting a home for months. An agreement for the whole term — payment for the first
+// month and a deposit in escrow, check-in and move-out acts; each following month is a separate payment under the agreement: the tenant's agent
+// pays by itself, by a one-shot trigger on the payment day (spec 05 §Recurring payments). The right to let is a title document
+// from the registry. The same for both sides: copies in accord-node/examples/lease and accord-agent/examples/lease. ADR 0037
 import { arbiterQuoteFee, hashId, sumsAbout, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, verifyDocumentPresentation,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure, type TrustView, type DocumentPresentation } from 'accord-core';
 import type { PlanPublic, ShieldedAddress, SumOpening } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'lease/v0';
 export const MAX_MONTHS = 24;
-/** Документ о собственности: выдаёт реестр недвижимости, владелец — хозяин жилья. */
-/** Документ о собственности — общий для сфер (ADR 0078). */
+/** Title document: issued by the property registry, the holder is the landlord. */
+/** The title document is shared by spheres (ADR 0078). */
 export const TITLE_TYPE = 'property.title';
-/** Выплаты договора: плата за первый месяц, из залога жильца хозяину (долг, ущерб, брошенное жильё), плата арбитру. */
+/** Agreement payouts: payment for the first month, from the tenant's deposit to the landlord (debt, damage, abandoned home), the arbiter's fee. */
 export const PAYOUT = { rent: 0, deposit: 1, arbiter: 2 } as const;
 export interface Money { amount: number; currency: string }
 export interface Geo { lat_e6: number; lon_e6: number }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 
 /**
- * Сроки (от блокировки оплаты): заселить не позже checkin_ms; месяц — period_ms; претензия — claim_ms после выезда;
- * жильё брошено — end_grace_ms после конца срока без акта выезда.
+ * Terms (from the payment lock): check in no later than checkin_ms; a month is period_ms; claim — claim_ms after move-out;
+ * the home is abandoned — end_grace_ms after the end of the term without a move-out act.
  */
 export interface LeaseTiming { checkin_ms: number; period_ms: number; claim_ms: number; end_grace_ms: number }
 
-/** План договора. Залог — хозяину только по акту выезда (долг и ущерб, подписанные жильцом), по решению арбитра или если жильё брошено. */
+/** Agreement plan. The deposit goes to the landlord only by the move-out act (debt and damage signed by the tenant), by the arbiter's ruling or if the home is abandoned. */
 export function leasePlan(months: number, t: LeaseTiming): PlanPublic {
   const checkedIn = { cosigned: { fact: 'checked_in', by: 'landlord', with: 'tenant', near: true } };
   const movedOut = { cosigned: { fact: 'moved_out', by: 'landlord', with: 'tenant', near: true } };
@@ -34,9 +34,9 @@ export function leasePlan(months: number, t: LeaseTiming): PlanPublic {
   return {
     payer: 'tenant',
     payouts: [
-      // первый месяц — хозяину, когда жилец заселился (встреча под акт заселения)
+      // the first month — to the landlord when the tenant has checked in (a meeting under the check-in act)
       { to: 'landlord', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'rent' }], release: { any: [checkedIn, ruling] } },
-      // из залога: долг и ущерб по акту выезда (обычно 0); брошенное жильё — весь; иначе — по решению арбитра
+      // from the deposit: debt and damage by the move-out act (usually 0); abandoned home — all of it; otherwise — by the arbiter's ruling
       { to: 'landlord', from_deposit: 'tenant', amount_from: [{ fact: 'ruling', by: 'arbiter', field: 'deposit' }, { fact: 'moved_out', by: 'landlord', field: 'deduction' }], release: { any: [calm, abandoned, ruling] } },
       { to: 'arbiter', from_deposits: true, release: ruling, cancel: { any: [calm, abandoned] } },
     ],
@@ -47,38 +47,38 @@ export function leasePlan(months: number, t: LeaseTiming): PlanPublic {
 }
 
 /**
- * План платежа за месяц: деньги хозяину сразу при блокировке, от хозяина ничего не зависит. Платёж — отдельная сделка
- * со ссылкой на договор (terms.lease, terms.month): подписанная хозяином квитанция за этот месяц.
+ * Monthly payment plan: the money goes to the landlord right at the lock, nothing depends on the landlord. The payment is a separate deal
+ * that refers to the agreement (terms.lease, terms.month): a receipt for that month signed by the landlord.
  */
 export function monthPlan(): PlanPublic {
   return { payer: 'tenant', payouts: [{ to: 'landlord', release: { deadline: { ms: 0 } } }], refund_all: { fact: 'refund', by: 'landlord' } } as PlanPublic;
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
-/** Когда платить месяц k (с нуля; 0-й оплачен при заключении). */
+/** When to pay month k (from zero; month 0 is paid at conclusion). */
 export const dueAt = (from: string, t: LeaseTiming, k: number) => Date.parse(from) + k * t.period_ms;
-/** Предупреждение о выезде — факт жильца `notice` в сети; время — из подписанного факта. */
+/** Move-out notice — the tenant's fact `notice` in the network; the time comes from the signed fact. */
 export const noticeAt = (facts: { event: string; role: string; at: string }[]) => facts.find(f => f.event === 'notice' && f.role === 'tenant')?.at ?? null;
 
-// ---------- акты ----------
+// ---------- acts ----------
 
-/** Акт заселения или выезда: хеши фото, счётчики, ключи; при выезде — сколько месяцев начато, оплачено, долг, ущерб. */
+/** Check-in or move-out act: photo hashes, meters, keys; at move-out — how many months were started and paid, debt, damage. */
 export interface Act {
   kind: 'checkin' | 'moveout'; unit: string; photos: string[]; meters: Record<string, number>; keys: number; at: string;
   months_due?: number; months_paid?: number; debt?: number; damage?: number; damage_note?: string;
-  /** Скрытое удержание из залога, которое уйдёт в сеть с фактом выезда: хеш и его открытие. */
+  /** The hidden amount kept from the deposit that goes to the network with the move-out fact: the hash and its opening. */
   sums?: { deduction: SumOpening };
 }
-/** Хеш акта; акт выезда — вместе с хешем удержания: подпись жильца покрывает и то, что уйдёт в сеть (ADR 0107). */
+/** Act hash; for a move-out act — together with the hash of the kept amount: the tenant's signature also covers what goes to the network (ADR 0107). */
 export const actHash = (a: Act): string => a.sums ? sumsAbout(actId(a), Object.fromEntries(Object.entries(a.sums).map(([k, s]) => [k, s.cm]))) : actId(a);
 export const actId = (a: Act): string => hashId(a as unknown as Json);
 /**
- * Досрочный выезд (ADR 0042) — правила хозяина в котировке: предупредить за notice_ms (факт жильца `notice` в сети);
- * без предупреждения — неустойка penalty_months месяцев. Нет правил — платятся только начатые месяцы.
+ * Early move-out (ADR 0042) — the landlord's rules in the quote: give notice notice_ms ahead (the tenant's fact `notice` in the network);
+ * without notice — a penalty of penalty_months months. No rules — only the started months are paid.
  */
 export interface EarlyExit { notice_ms: number; penalty_months: number }
 /**
- * Долг при выезде: каждый начатый месяц срока — по цене; при досрочном выезде по правилам хозяина — месяцы до конца
- * предупреждения или неустойка; не больше срока договора. Уже оплаченные вычитаются.
+ * Debt at move-out: each started month of the term — at the price; for an early move-out under the landlord's rules — the months until the end of
+ * the notice or the penalty; no more than the agreement term. Already paid months are subtracted.
  */
 export function moveoutDebt(o: { from: string; at: string; months: number; period_ms: number; paid: number; rent: number; early?: EarlyExit; notice_at?: string | null }) {
   const span = (t: number) => Math.ceil((t - Date.parse(o.from)) / o.period_ms);
@@ -89,41 +89,41 @@ export function moveoutDebt(o: { from: string; at: string; months: number; perio
   return { months_due: due, months_paid: o.paid, debt: Math.max(0, due - o.paid) * o.rent };
 }
 
-// ---------- право сдавать ----------
+// ---------- right to let ----------
 
-/** Документ о собственности: подписан реестром недвижимости (организация с title_registry), владелец — хозяин, на это жильё. */
+/** Title document: signed by the property registry (an organization with title_registry), the holder is the landlord, for this home. */
 export function checkTitle(title: unknown, o: { landlord: Did; unit: string; view: TrustView; now?: Date }): { ok: true; address: string } | { ok: false; errors: string[] } {
   const v = verifyDocumentPresentation(title, o.landlord, o.view, o.now ? { now: o.now } : {});
   if (!v.ok) return v;
-  if (v.document.type !== TITLE_TYPE) return { ok: false, errors: ['это не документ о собственности'] };
-  if (!v.signers.some(s => s.kind === 'organization' && s.claims.title_registry === true)) return { ok: false, errors: ['документ подписан не реестром недвижимости'] };
-  if (v.fields.property !== o.unit) return { ok: false, errors: ['документ — на другое жильё'] };
+  if (v.document.type !== TITLE_TYPE) return { ok: false, errors: ['this is not a title document'] };
+  if (!v.signers.some(s => s.kind === 'organization' && s.claims.title_registry === true)) return { ok: false, errors: ['the document is not signed by a property registry'] };
+  if (v.fields.property !== o.unit) return { ok: false, errors: ['the document is for another home'] };
   return { ok: true, address: String(v.fields.description) };
 }
 
-// ---------- котировки хозяина ----------
+// ---------- landlord quotes ----------
 
-/** Договор: цена месяца и залог запечатаны для жильца и хозяина (price); право сдавать — title. */
+/** Agreement: the monthly price and the deposit are sealed for the tenant and the landlord (price); the right to let — title. */
 export interface LandlordQuoteTerms {
   unit: string; from: string; months: number; price: Json; timing: LeaseTiming; title: DocumentPresentation;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true;
   deal_key: Did; pay_to: ShieldedAddress;
-  /** Правила досрочного выезда — подписаны в котировке. */
+  /** Early move-out rules — signed in the quote. */
   early_exit?: EarlyExit;
-  /** Продление (ADR 0042): новый договор того же жильца на то же жильё, начало — конец прежнего. */
+  /** Renewal (ADR 0042): a new agreement of the same tenant for the same home, it starts when the previous one ends. */
   renew_of?: string;
-  /** С торгов (ADR 0084): лот; цена месяца — ставка победителя, его задаток зачтён в первый месяц (price.credit). */
+  /** From an auction (ADR 0084): the lot; the monthly price is the winner's bid, their bid deposit is credited to the first month (price.credit). */
   auction?: string;
 }
-/** Платёж за месяц k по договору lease. */
+/** Payment for month k under a lease agreement. */
 export interface MonthQuoteTerms { lease: string; month: number; deal_key: Did; pay_to: ShieldedAddress }
-/** credit — задаток торгов, зачтённый в первый месяц: при заключении блокируется rent − credit. */
+/** credit — the auction bid deposit credited to the first month: rent − credit is locked at conclusion. */
 export interface PricePart { rent: Money; deposit: Money; credit?: Money }
-/** Сколько блокируется за первый месяц при заключении. */
+/** How much is locked for the first month at conclusion. */
 export const firstRent = (p: PricePart) => p.rent.amount - (p.credit?.amount ?? 0);
 export interface LeasePayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
-// ---------- арбитр (обязателен) ----------
+// ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
 export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
@@ -136,13 +136,13 @@ export function checkLeaseArbiter(offer: Offer, myQuote: Quote, mine: Did[]): nu
   const fees = new Map<Did, number>();
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
+    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
-  if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
-  if (!pick) throw new Error('без арбитра не сдаём, а подходящего общего нет');
-  if (offer.roles.arbiter !== pick) throw new Error('арбитр должен быть выбран жребием среди общих');
-  if (!mine.includes(pick)) throw new Error('арбитр не из нашего списка');
+  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
+  if (!pick) throw new Error('we do not let without an arbiter, and there is no suitable common one');
+  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
+  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
   return fees.get(pick)!;
 }

@@ -1,31 +1,31 @@
-// Профиль bond/v0: залог автора площадке с жалобой через арбитра. Общий для любой площадки, которой нужно, чтобы за
-// записью стоял риск автора: объявление на доске (ADR 0018), факт очевидца в новостях (ADR 0020). Не часть фреймворка:
-// так можно сделать, но каждая площадка вправе по-своему.
+// Profile bond/v0: an author's bond to a venue, with complaints through an arbiter. Shared by any venue that needs an author to have
+// something at stake behind a record: a listing on a board (ADR 0018), an eyewitness fact in the news (ADR 0020). Not part of the framework:
+// it can be done this way, but every venue is free to do it differently.
 //
-// Роли: author — платит залог, host — площадка (индексатор или узел), arbiter — выбран жребием из общих.
-//   — Жалоб нет: залог возвращается автору сам — снял запись, площадка отпустила, кончился срок.
-//   — Жалоба: площадка решает, стоит ли она дела, вносит плату арбитру своим залогом и сообщает о споре. С этой
-//     минуты сам залог не вернётся — до решения арбитра.
-//   — Арбитр решает: сколько из залога автора получает площадка (host), чей залог платит арбитру (forfeit).
-//     Прав автор — площадка ничего не получает и платит арбитру. Неправ — площадка получает залог автора.
-// Отнять залог в одиночку площадка не может: решения арбитра без спора не бывает, а спор стоит ей платы арбитру.
+// Roles: author — puts up the bond, host — the venue (an indexer or a node), arbiter — drawn by lot from the common ones.
+//   — No complaints: the bond returns to the author by itself, once the record is withdrawn, the venue releases it, or the term ends.
+//   — A complaint: the venue decides whether it is worth a case, puts up the arbiter fee as its own deposit and reports a dispute. From that
+//     moment the bond does not return by itself until the arbiter rules.
+//   — The arbiter rules: how much of the author's bond goes to the venue (host), whose deposit pays the arbiter (forfeit).
+//     If the author is right, the venue gets nothing and pays the arbiter. If the author is wrong, the venue gets the author's bond.
+// The venue cannot take the bond on its own: there is no ruling without a dispute, and a dispute costs the venue the arbiter fee.
 import type { Did, Json } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const BOND_PROFILE = 'bond/v0';
-/** Выплаты плана: из залога автора — площадке (по решению), плата арбитру — из залогов сторон. */
+/** Plan payouts: from the author's bond to the venue (by ruling), the arbiter fee from the parties' deposits. */
 export const BOND_PAYOUT = { host: 0, arbiter: 1 } as const;
-/** Жалоба площадке на запись, за которой стоит залог. */
+/** A complaint to the venue about a record backed by a bond. */
 export const MT_BOND_COMPLAINT = 'bond.complaint';
 export const MT_BOND_COMPLAINT_OK = 'bond.complaint.ok';
 
 export interface Money { amount: number; currency: string }
-/** Правила залога площадки: сколько, на какой срок, какой платы арбитру площадка готова рисковать. */
+/** The venue's bond rules: how much, for how long, what arbiter fee the venue is ready to risk. */
 export interface BondRules { deposit: Money; term_ms: number; arbiter_fee_max: number }
-/** Что площадка говорит в котировке залога. arbiters — кому из арбитров она доверяет (жребий — среди общих с автором). */
+/** What the venue states in a bond quote. arbiters — which arbiters it trusts (the draw is among those in common with the author). */
 export interface BondQuoteTerms { what: Json; deposit: Money; term_ms: number; arbiters: Did[]; arbiter_fee_max: number; deal_key: Did; pay_to: ShieldedAddress; rules?: Json }
 
-/** Жалоба: о какой записи, что не так, доказательства. Её видит площадка; к арбитру она идёт, если площадка откроет спор. */
+/** A complaint: about which record, what is wrong, evidence. The venue sees it; it goes to the arbiter if the venue opens a dispute. */
 export interface Complaint { id: string; from: Did; about: string; bond: string | null; text: string; evidence: string[]; at: string; status: 'new' | 'disputed' | 'upheld' | 'rejected' | 'dismissed' }
 
 export function bondPlan(term_ms: number): PlanPublic {
@@ -44,5 +44,5 @@ export function bondPlan(term_ms: number): PlanPublic {
     forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' },
   } as PlanPublic;
 }
-/** Жребий арбитра для залога: от котировки площадки — ни автор, ни площадка не выбирают сами. */
+/** The arbiter draw for a bond is seeded by the venue's quote: neither the author nor the venue makes the choice. */
 export const bondSeed = (hostQuote: string) => `bond|${hostQuote}`;

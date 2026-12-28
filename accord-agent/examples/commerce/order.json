@@ -4,10 +4,10 @@
     "lon_e6": 37640000
   },
   "address": {
-    "street": "ул. Тестовая",
+    "street": "Test street",
     "house": "5",
     "flat": "12",
-    "recipient": "Тест Тестов",
+    "recipient": "Test Testov",
     "phone": "+0 000 000-00-01"
   }
 }

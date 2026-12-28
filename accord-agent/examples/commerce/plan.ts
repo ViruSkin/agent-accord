@@ -1,23 +1,23 @@
 import type { Did, Cond, AmountSource } from 'accord-core';
 import type { PlanPublic } from '../../../accord-chain/src/index.ts';
-// План оплаты профиля commerce/v1 — без сумм. Одинаковый у покупателя, магазина, доставки и арбитра:
-// каждая сторона строит его сама и сверяет. Копия функции из accord-node/examples/commerce.ts:
-// стороны — независимые реализации одного профиля.
+// Payment plan of the commerce/v1 profile, without amounts. The same for the buyer, the shop, the carrier and the arbiter:
+// each party builds it itself and compares. A copy of the function from accord-node/examples/commerce.ts:
+// the parties are independent implementations of one profile.
 export interface PlanPolicy {
-  /** Сколько ждать подтверждения покупателя после «доставлено», прежде чем выплатить автоматически. */
+  /** How long to wait for the buyer's confirmation after "delivered" before paying out automatically. */
   confirm_ms: number;
-  /** За сколько магазин должен передать заказ в доставку (при самовывозе — подготовить к выдаче), иначе полный возврат. */
+  /** How soon the shop must hand the order over to the carrier (for pickup, have it ready for collection); otherwise a full refund. */
   handover_ms: number;
-  /** Самовывоз: сколько заказ ждёт покупателя с момента оплаты; не забрал — полный возврат. По умолчанию — 5 суток. */
+  /** Pickup: how long the order waits for the buyer from the moment of payment; not collected — a full refund. 5 days by default. */
   pickup_ms?: number;
 }
 export const DEFAULT_POLICY: PlanPolicy = { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
 export const DEFAULT_PICKUP_MS = 5 * 86_400_000;
 export type Fulfillment = 'delivery' | 'pickup';
 
-/** Номера выплат плана. */
+/** Payout numbers of the plan. */
 export const PAYOUT = { seller: 0, carrier: 1, arbiter: 2, premium: 3, indemnity: 4 } as const;
-/** Номера выплат плана самовывоза: перевозчика и страховки груза нет. */
+/** Payout numbers of the pickup plan: there is no carrier and no cargo insurance. */
 export const PAYOUT_PICKUP = { seller: 0, arbiter: 1 } as const;
 export const arbiterPayout = (f: Fulfillment) => f === 'pickup' ? PAYOUT_PICKUP.arbiter : PAYOUT.arbiter;
 
@@ -25,8 +25,8 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
   const pol = p.policy ?? DEFAULT_POLICY;
   if (p.pickup) return pickupPlan(p.arbiter, pol);
   const settled: Cond = { agree: { fact: 'settlement', by: ['buyer', 'seller', 'carrier'] } };
-  // выплата по сроку — только если «доставлено» с подтверждением встречи: подпись покупателя, полученная из рук в руки (ADR 0012);
-  // без неё курьер ничего не получит, пока покупатель сам не подтвердит или не решит арбитр
+  // payout by deadline only if "delivered" has a meeting proof: the buyer's signature received in person (ADR 0012);
+  // without it the courier gets nothing until the buyer confirms or the arbiter rules
   const quietly: Cond = { all: [{ cosigned: { fact: 'delivered', by: 'carrier', with: 'buyer', near: true } }, { after: { fact: 'delivered', by: 'carrier', ms: pol.confirm_ms } }, { not: { fact: 'disputed', by: 'buyer' } }] };
   const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
   const release: Cond = { any: [{ fact: 'received', by: 'buyer' }, quietly, settled, ...(p.arbiter ? [ruling] : [])] };
@@ -47,7 +47,7 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
   }
   return {
     payer: 'buyer', payouts, dispute_event: 'disputed', settlement_event: 'settlement',
-    // полный возврат: магазин не передал заказ к сроку или покупатель отменил заказ до передачи (кто первый в сети)
+    // full refund: the shop did not hand the order over in time, or the buyer cancelled the order before the handover (whichever is first in the network)
     refund_all: { any: [
       { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'handed_over', by: 'seller' } }] },
       { all: [{ fact: 'cancel', by: 'buyer' }, { not: { fact: 'handed_over', by: 'seller' } }] },
@@ -57,10 +57,10 @@ export function commercePlan(p: { arbiter: boolean; insurance: boolean; policy?:
 }
 
 /**
- * План самовывоза: 0 — магазину, при арбитре 1 — плата арбитру (из залогов сторон).
- * Выдача у прилавка — факт магазина `collected` с подтверждением встречи (ближний канал, ADR 0012, 0026);
- * по сроку без спора выплата идёт только при нём. Полный возврат — если магазин не подготовил заказ (`ready`)
- * к сроку или покупатель не забрал его к сроку самовывоза. «Выдано» без кода покупателя возврату не мешает.
+ * Pickup plan: 0 — to the shop, with an arbiter 1 — the arbiter fee (from the parties' deposits).
+ * Collection at the counter is the shop's `collected` fact with a meeting proof (near channel, ADR 0012, 0026);
+ * the payout by deadline without a dispute happens only with it. A full refund if the shop did not have the order ready (`ready`)
+ * in time or the buyer did not collect it by the pickup deadline. "Collected" without the buyer's code does not prevent the refund.
  */
 function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
   const handed: Cond = { cosigned: { fact: 'collected', by: 'seller', with: 'buyer', near: true } };
@@ -78,7 +78,7 @@ function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
     refund_all: { any: [
       { all: [{ deadline: { ms: pol.handover_ms } }, { not: { fact: 'ready', by: 'seller' } }, ...notTaken] },
       { all: [{ deadline: { ms: pol.pickup_ms ?? DEFAULT_PICKUP_MS } }, ...notTaken] },
-      // покупатель отменил заказ, пока его не выдали
+      // the buyer cancelled the order before it was given out
       { all: [{ fact: 'cancel', by: 'buyer' }, ...notTaken] },
     ] },
     ...(arbiter ? { forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' } } : {}),
@@ -86,17 +86,17 @@ function pickupPlan(arbiter: boolean, pol: PlanPolicy): PlanPublic {
 }
 export type { Did };
 
-// ---------- возврат купленного (commerce/return/v1) ----------
+// ---------- purchase return (commerce/return/v1) ----------
 export const RETURN_PROFILE = 'commerce/return/v1';
-/** Правила возврата магазина — открыто в его котировке и потому в соглашении покупки: сколько дней после закрытия
- * сделки можно вернуть и сколько ждать, пока покупатель принесёт товар. Весовой товар не возвращается. */
+/** The shop's return rules are open in its quote and therefore in the purchase agreement: how many days after the deal
+ * closes a return is possible and how long to wait for the buyer to bring the goods. Goods sold by weight cannot be returned. */
 export interface ReturnPolicy { days: number; bring_ms: number }
-/** Номер выплаты возврата покупателю. */
+/** Number of the payout refunding the buyer. */
 export const PAYOUT_RETURN = { buyer: 0 } as const;
 /**
- * План возврата: платит магазин. Деньги уходят покупателю, когда он отдал товар у прилавка: факт `handed_back`
- * покупателя с подтверждением встречи магазина (терминал подписал приём по ближнему каналу). Подпись магазина остаётся
- * у покупателя, поэтому магазин не может забрать товар и не вернуть деньги. Не принёс к сроку — деньги магазину назад.
+ * Return plan: the shop pays. The money goes to the buyer once they have handed the goods back at the counter: the buyer's `handed_back`
+ * fact with the shop's meeting proof (the terminal signed the acceptance over the near channel). The shop's signature stays
+ * with the buyer, so the shop cannot take the goods and keep the money. Not brought in time — the money goes back to the shop.
  */
 export function returnPlan(bring_ms: number): PlanPublic {
   const back: Cond = { cosigned: { fact: 'handed_back', by: 'buyer', with: 'seller', near: true } };

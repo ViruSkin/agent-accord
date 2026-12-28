@@ -1,32 +1,32 @@
-// Профиль таможни при международной покупке (ADR 0048): счёт магазина — документ, пошлина по тарифу страны назначения,
-// выпуск — документ таможни. Таможня — государственный орган (паспорт организации с утверждением customs = страна).
-// Одинаков у сторон: копии в accord-node/examples/customs и accord-agent/examples/customs.
+// Customs profile for an international purchase (ADR 0048): the shop's invoice is a document, the duty follows the tariff of the destination
+// country, the release is a customs document. Customs is a state body (an organization passport with the claim customs = country).
+// The same for both sides: copies in accord-node/examples/customs and accord-agent/examples/customs.
 import { canonicalBytes, toB64u, type Json } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 import type { Did, Credential, Disclosure } from 'accord-core';
 
 export const PROFILE = 'customs/v0';
-/** Утверждение в паспорте таможни: страна, где она взимает пошлину. */
+/** Claim in the customs passport: the country where it collects duty. */
 export const CUSTOMS_CLAIM = 'customs';
 export const INVOICE = 'commerce.invoice', RELEASE = 'customs.release';
 export interface Money { amount: number; currency: string }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 
-/** Строка счёта: позиция, код ТН ВЭД (HS), количество, стоимость строки. */
+/** Invoice line: item, HS code, quantity, line cost. */
 export interface InvoiceLine { code: string; hs: string; qty: number; value: number }
-/** Поля счёта магазина (документ, владелец — покупатель): продавец, страна происхождения, сделка, строки, итог. */
+/** Fields of the shop's invoice (a document, the holder is the buyer): seller, country of origin, deal, lines, total. */
 export interface InvoiceFields { seller: string; origin: string; order: string; items: InvoiceLine[]; total: Money }
 export const INVOICE_FIELDS = ['seller', 'origin', 'order', 'items', 'total'] as const;
-/** Поля выпуска: отпечаток счёта, сделка, страна, уплаченная пошлина. */
+/** Release fields: invoice digest, deal, country, duty paid. */
 export const RELEASE_FIELDS = ['invoice', 'order', 'country', 'duty'] as const;
 
 /**
- * Тариф — закон, открыт: беспошлинный порог на посылку, ставки по началу кода HS (базисные пункты), ставка по умолчанию.
- * Пошлина считается одинаково у таможни и у покупателя.
+ * The tariff is law and is open: duty-free threshold per parcel, rates by HS code prefix (basis points), default rate.
+ * Customs and the buyer calculate the duty in the same way.
  */
 export interface Tariff { currency: string; de_minimis: number; rates: Record<string, number>; default_bp: number }
 export function dutyOf(t: Tariff, f: InvoiceFields): number {
-  if (f.total.currency !== t.currency) throw new Error('счёт не в валюте тарифа');
+  if (f.total.currency !== t.currency) throw new Error('the invoice is not in the tariff currency');
   if (f.total.amount <= t.de_minimis) return 0;
   return f.items.reduce((s, l) => {
     const key = Object.keys(t.rates).filter(p => l.hs.startsWith(p)).sort((a, b) => b.length - a.length)[0];
@@ -34,7 +34,7 @@ export function dutyOf(t: Tariff, f: InvoiceFields): number {
   }, 0);
 }
 
-/** План: пошлина таможне при выпуске (cleared); не выпустила к сроку или отказала — назад. */
+/** Plan: the duty goes to customs on release (cleared); not released in time or refused — back. */
 export function customsPlan(term_ms: number): PlanPublic {
   const cleared = { fact: 'cleared', by: 'customs' };
   return {
@@ -45,5 +45,5 @@ export function customsPlan(term_ms: number): PlanPublic {
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
-/** Котировка таможни: отпечаток счёта, пошлина, тариф (открыт), срок; без пошлины — выпуск сразу, запечатан для покупателя. */
+/** Customs quote: invoice digest, duty, tariff (open), term; with no duty — the release at once, sealed for the buyer. */
 export interface CustomsQuoteTerms { invoice: string; duty: Money; tariff: Tariff; term_ms: number; credential: BundleT; deal_key: Did; pay_to: ShieldedAddress; release?: Json }

@@ -1,6 +1,6 @@
-// Подписки и покупки у агента человека (профиль media/v0, ADR 0017): подписка с согласием «продлевать до отмены, не
-// дороже X» — агент продлевает сам в конце периода (разовый триггер по сроку из договора, не опрос), подорожание —
-// вопрос человеку; отмена; покупка навсегда и прокат; просмотр по коду владения; закрытые посты канала.
+// Subscriptions and purchases at a person's agent (profile media/v0, ADR 0017): a subscription with consent "renew until cancelled, at no
+// more than X" — the agent renews it itself at the end of the period (a one-shot trigger at the contract deadline, not polling), a price rise is
+// a question for the person; cancellation; buying forever and renting; watching with a holder proof; private channel posts.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { unseal, request, createEnvelope, HttpChannel, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument } from 'accord-core';
@@ -15,26 +15,26 @@ const subsFile = (a: Agent) => join(a.dir, 'media-subscriptions.json');
 const subs = (a: Agent): Record<string, Sub> => existsSync(subsFile(a)) ? JSON.parse(readFileSync(subsFile(a), 'utf8')) as Record<string, Sub> : {};
 const saveSubs = (a: Agent, s: Record<string, Sub>) => writeFileSync(subsFile(a), JSON.stringify(s, null, 2));
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
-/** Что делать, когда продлить самим нельзя (подорожало, сервис отказал): спросить человека. */
+/** What to do when it cannot be renewed automatically (the price rose, the service refused): ask the person. */
 const listeners = new Set<(e: { service: Did; plan: string; reason: string; price?: Money }) => void>();
 export const onRenewalProblem = (fn: (e: { service: Did; plan: string; reason: string; price?: Money }) => void) => { listeners.add(fn); return () => listeners.delete(fn); };
 
-/** Купить доступ: подписку (plan) или вещь (item); after — продлить встык к прошлому периоду. Возвращает сделку и документ доступа. */
+/** Buy access: a subscription (plan) or an item; after — renew back to back with the previous period. Returns the deal and the access document. */
 export async function purchase(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; after?: string; maxPrice?: number }): Promise<{ id: HashId; access: HeldDocument; price: Money }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const holder = agent.holderKey(`media:${crypto.randomUUID()}`);
   const { id, price } = await buy(agent, svc, what, { ...o, holder });
   await agent.fetchDocuments(svc.did, svc.url);
   const access = agent.documents.list(ACCESS_TYPE).find(h => h.document.holder === holder);
-  if (!access) throw new Error('сервис не выдал доступ');
+  if (!access) throw new Error('the service did not issue access');
   return { id, access, price };
 }
 
 /**
- * Купить по доверенности (spec 04 §Сделка по доверенности): платит и ведёт сделку представитель, доступ выдаётся на
- * ключ владельца, который дал доверитель (holder); доверитель забирает документ у сервиса сам.
+ * Buy by power of attorney (spec 04 §Deal by power of attorney): the representative pays and runs the deal, access is issued to
+ * the holder key given by the principal (holder); the principal collects the document from the service themselves.
  */
-/** allowance — платить из средств доверителя (ADR 0097), а не своими деньгами. */
+/** allowance — pay from the principal's allowance (ADR 0097) instead of own money. */
 export async function purchaseFor(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; principal: Did; holder: Did; maxPrice?: number; allowance?: string }): Promise<{ id: HashId; price: Money }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   return buy(agent, svc, what, { ...o, principals: agent.actingFor(o.principal, PROFILE, 'buyer') });
@@ -44,25 +44,25 @@ async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: 
   const holder = o.holder;
   const quote = await agent.deals.requestQuote(svc.did, svc.url, { ...what, holder, ...(o.after ? { after: o.after } : {}) });
   const t = quote.terms as unknown as MediaQuoteTerms;
-  if (t.holder !== holder) throw new Error('ключ владельца в котировке не наш');
+  if (t.holder !== holder) throw new Error('the holder key in the quote is not ours');
   const { price } = await unseal(t.price as never, agent.keys) as unknown as { price: Money };
-  if (o.maxPrice !== undefined && price.amount > o.maxPrice) throw Object.assign(new Error(`цена ${price.amount / 100} выше согласия ${o.maxPrice / 100}`), { price });
+  if (o.maxPrice !== undefined && price.amount > o.maxPrice) throw Object.assign(new Error(`price ${price.amount / 100} is above the approved ${o.maxPrice / 100}`), { price });
   const ref = `media:${quote.id}`;
   const terms = { what: t.what as unknown as Json, service_url: svc.url, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: price.currency, plan: mediaPlan({ issue_ms: 10 * 60_000 }),
     keys: { buyer: agent.dealKey(ref), provider: t.deal_key }, pay_to: { buyer: agent.payTo(), provider: t.pay_to } } } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, provider: svc.did }, terms, quotes: [quote], urls: { [svc.did]: svc.url }, ...(o.principals ? { principals: o.principals } : {}) });
-  if (!res.ok) throw new Error(`сервис не согласился: ${res.refusals.map(x => x.reason).join('; ')}`);
+  if (!res.ok) throw new Error(`the service did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const issued = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'issued') { off(); r(); } }); });
   const f = o.allowance ? await agent.payFromAllowance(o.allowance, res.id, [{ payout: 0, cap: price.amount, to: t.pay_to }]) : await agent.deals.fund(res.id, [{ cap: price.amount, to: t.pay_to }]);
-  if (!f.ok) throw new Error(`оплата не заблокирована: ${f.error}`);
+  if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   await issued;
   return { id: res.id, price };
 }
 
 /**
- * Подписаться: первый период сейчас, дальше агент продлевает сам — ровно в конце периода, если цена не выше maxPrice.
- * Это согласие человека; отменить — cancelSubscription.
+ * Subscribe: the first period now, after that the agent renews by itself, exactly at the end of the period, if the price is not above maxPrice.
+ * This is the person's consent; to cancel it, use cancelSubscription.
  */
 export async function subscribe(agent: Agent, svc: Service, plan: string, o: { chain: ChainRef; maxPrice: number }) {
   const r = await purchase(agent, svc, { plan }, { chain: o.chain, maxPrice: o.maxPrice });
@@ -72,18 +72,18 @@ export async function subscribe(agent: Agent, svc: Service, plan: string, o: { c
   arm(agent, svc.did);
   return r;
 }
-/** Отменить подписку: следующего периода не будет; оплаченный период действует до конца. */
+/** Cancel a subscription: there will be no next period; the paid period remains valid until its end. */
 export function cancelSubscription(agent: Agent, service: Did) {
   const all = subs(agent); if (all[service]) { all[service]!.active = false; saveSubs(agent, all); }
   const t = timers.get(agent.did + service); if (t) { clearTimeout(t); timers.delete(agent.did + service); }
 }
-/** Поставить разовые триггеры продления по всем действующим подпискам (после запуска агента). */
+/** Set one-shot renewal triggers for all active subscriptions (after the agent starts). */
 export function resumeSubscriptions(agent: Agent) { for (const [d, s] of Object.entries(subs(agent))) if (s.active) arm(agent, d as Did); }
 export function stopRenewals(agent: Agent) { for (const [k, t] of timers) if (k.startsWith(agent.did)) { clearTimeout(t); timers.delete(k); } }
 
-/** Наибольшая задержка setTimeout (~24,8 суток): дольше — таймер сработает сразу, поэтому длинный срок ставим частями. */
+/** Maximum setTimeout delay (~24.8 days): with a longer one the timer fires at once, so a long period is set in parts. */
 const MAX_DELAY = 2 ** 31 - 1;
-/** Продлевать не раньше чем за минуту до конца периода — предохранитель от любых сбоев триггера. */
+/** Renew no earlier than a minute before the end of the period: a safeguard against any trigger failure. */
 const RENEW_EARLY_MS = 60_000;
 
 function arm(agent: Agent, service: Did) {
@@ -91,14 +91,14 @@ function arm(agent: Agent, service: Did) {
   if (!s?.active) return;
   const k = agent.did + service;
   const old = timers.get(k); if (old) clearTimeout(old);
-  // срок из договора: ровно в конце периода — один раз (длинный срок — частями, каждая часть — тоже разовый триггер)
+  // a deadline from the contract: exactly at the end of the period, once (a long period in parts, each part also a one-shot trigger)
   const left = Date.parse(s.until) - Date.now();
   timers.set(k, setTimeout(() => { timers.delete(k); if (left > MAX_DELAY) arm(agent, service); else void renew(agent, service); }, Math.max(0, Math.min(left, MAX_DELAY))));
 }
 async function renew(agent: Agent, service: Did) {
   const s = subs(agent)[service];
   if (!s?.active) return;
-  if (Date.parse(s.until) - Date.now() > RENEW_EARLY_MS) { arm(agent, service); return; }   // рано — период ещё идёт
+  if (Date.parse(s.until) - Date.now() > RENEW_EARLY_MS) { arm(agent, service); return; }   // too early — the period is still running
   try {
     const r = await purchase(agent, s.service, { plan: s.plan }, { chain: s.chain, after: s.until, maxPrice: s.max });
     const all = subs(agent); all[service]!.until = fieldsOf(r.access).until; saveSubs(agent, all);
@@ -111,12 +111,12 @@ async function renew(agent: Agent, service: Did) {
 export const subscription = (agent: Agent, service: Did): Sub | null => subs(agent)[service] ?? null;
 export const fieldsOf = (h: HeldDocument) => Object.fromEntries(h.disclosures.map(d => [d.name, d.value])) as unknown as AccessFields;
 
-/** Доступы человека к сервису, действующие сейчас. */
+/** The person's access documents for the service that are valid now. */
 const accessNow = (agent: Agent, name?: string) => agent.documents.list(ACCESS_TYPE).filter(h => { const f = fieldsOf(h); return (!name || f.service === name) && Date.parse(f.from) <= Date.now() && Date.now() < Date.parse(f.until); });
 
-/** Смотреть или слушать: перебрать свои доступы и показать сервису код владения. */
+/** Watch or listen: go through own access documents and show the service a holder proof. */
 export async function play(agent: Agent, svc: Service, item: string): Promise<{ title: string; content: string }> {
-  let last = 'нет действующего доступа';
+  let last = 'no valid access';
   for (const h of accessNow(agent)) {
     try {
       const res = await request(new HttpChannel(svc.url), agent.keys, createEnvelope(agent.keys, { to: svc.did, type: MT_PLAY, body: { item, proof: holderProofFromQr(agent.holderCode(h.document.id, agent.did)) as unknown as Json } }), MT_PLAY);
@@ -126,7 +126,7 @@ export async function play(agent: Agent, svc: Service, item: string): Promise<{ 
   throw new Error(last);
 }
 
-/** Посты канала: журнал канала открыт, посты зашифрованы ключом периода; ключи берём по своей подписке и храним у себя. */
+/** Channel posts: the channel's journal is open, posts are encrypted with the period key; we get the keys through our subscription and keep them. */
 export async function readPosts(agent: Agent, svc: Service): Promise<{ at: string; text: string | null }[]> {
   const kf = join(agent.dir, 'media-keys.json');
   const keys = existsSync(kf) ? JSON.parse(readFileSync(kf, 'utf8')) as Record<string, string> : {};
@@ -141,7 +141,7 @@ export async function readPosts(agent: Agent, svc: Service): Promise<{ at: strin
         keys[kid] = ((await agent.unsealForHolder((res.body as { key: unknown }).key, h.document.holder)) as { key: string }).key;
         writeFileSync(kf, JSON.stringify(keys), { mode: 0o600 });
         break;
-      } catch { /* эта подписка не покрывает период */ }
+      } catch { /* this subscription does not cover the period */ }
     }
     out.push({ at: b.at, text: keys[kid] && isKeyed(b.body) ? ((await decryptWithKey(b.body, keys[kid]!)) as { text: string }).text : null });
   }

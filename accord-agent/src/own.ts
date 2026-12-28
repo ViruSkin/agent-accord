@@ -1,6 +1,6 @@
-// Свой список узлов: магазины, службы доставки и другие узлы, которых человек добавил сам — без индексатора.
-// Агент сам проверяет паспорт узла, сам подписан на его журнал и на журналы доверия (отзыв паспорта — сразу),
-// и сам ищет по копиям записей тем же сопоставлением, которым проверяет ответы индексаторов. spec: 03, 09
+// Own node list: shops, carriers and other nodes that the person added directly, without an indexer.
+// The agent itself verifies the node's passport, subscribes to its journal and to the trust journals (passport revocation is seen at once),
+// and searches the record copies with the same matching it uses to verify indexer responses. spec: 03, 09
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -9,15 +9,15 @@ import {
 } from 'accord-core';
 import type { Hit, QueryTemplate, SearchOutcome } from './agent.ts';
 
-/** Что агент показывает о себе узлу по умолчанию — ничего; что спрашивает у узла: */
+/** What the agent shows a node about itself by default: nothing; what it asks the node for: */
 export const OWN_NODE_CLAIMS = ['organization', 'legal_name'];
 
 export interface OwnNode {
   did: Did; url: string; name: string; role: string;
-  /** Раскрытые узлом утверждения паспорта. */
+  /** Passport claims disclosed by the node. */
   claims: Record<string, Json>;
   credential: { id: string; issuer: Did; kind: string; issued_at: string; expires_at: string };
-  /** Почему узел выпал (паспорт отозван, история журнала разошлась). null — действует. */
+  /** Why the node was dropped (passport revoked, journal history diverged). null — active. */
   dropped: string | null;
   head: LogHead | null;
   added_at: string;
@@ -49,19 +49,19 @@ export class OwnNodes {
     for (const s of list) if (!all.some(x => x.id === s.id)) all.push(s);
     writeFileSync(this.p.schemas, JSON.stringify(all, null, 2) + '\n');
   }
-  /** Схема по id или по имени (последняя добавленная с этим именем). */
+  /** Schema by id or by name (the last one added with this name). */
   schema(ref: string): IndexerSchema | null { const l = this.schemas(); return l.find(s => s.id === ref) ?? l.filter(s => s.name === ref).at(-1) ?? null; }
 
-  /** Узел выпал из списка: паспорт отозван, аккредитация его верификатора отозвана, история журнала разошлась. */
+  /** The node dropped off the list: passport revoked, its verifier's accreditation revoked, journal history diverged. */
   onDropped(fn: (did: Did, reason: string) => void): () => void { this.droppedListeners.add(fn); return () => this.droppedListeners.delete(fn); }
-  /** У узла новые записи (каталог, карточка). */
+  /** The node has new records (catalog, card). */
   onChange(fn: (did: Did) => void): () => void { this.changeListeners.add(fn); return () => this.changeListeners.delete(fn); }
 
-  /** Картина доверия: журналы доверенных аккредиторов и их верификаторов, по подписке. */
+  /** Trust view: journals of trusted accreditors and their verifiers, by subscription. */
   async trustFeed(): Promise<TrustFeed> {
     if (this.trust) return this.trust;
     const acc = this.accreditors();
-    if (!Object.keys(acc).length) throw new Error('не задан ни один доверенный аккредитор: без него паспорт узла проверить нечем');
+    if (!Object.keys(acc).length) throw new Error('no trusted accreditor is set: without one the node passport cannot be verified');
     const f = new TrustFeed(this.keys, acc, { verifiers: true });
     await f.start();
     f.onChange(() => this.revalidate());
@@ -70,16 +70,16 @@ export class OwnNodes {
   }
 
   /**
-   * Добавить узел по ссылке: карточка участника, паспорт организации (проверка по своей картине доверия),
-   * схемы, журнал целиком; дальше — подписка на журнал. Узел без действующего паспорта не добавляется.
+   * Add a node by link: participant card, organization passport (verified against own trust view),
+   * schemas, the whole journal; after that, a journal subscription. A node without a valid passport is not added.
    */
   async add(url: string): Promise<OwnNode> {
     const info = await discover(url);
-    if (info.role === 'indexer') throw new Error('по ссылке индексатор — его добавляют как индексатор');
+    if (info.role === 'indexer') throw new Error('the link leads to an indexer: add it as an indexer');
     const view = (await this.trustFeed()).view;
     const pres = await requestPresentation(this.channel(url), this.keys, info.did, OWN_NODE_CLAIMS, view);
-    if (!pres.ok) throw new Error(`паспорт узла не принят: ${pres.errors.join('; ')}`);
-    if (pres.credential.kind !== 'organization') throw new Error('у узла не паспорт организации');
+    if (!pres.ok) throw new Error(`node passport not accepted: ${pres.errors.join('; ')}`);
+    if (pres.credential.kind !== 'organization') throw new Error('the node does not have an organization passport');
     this.addSchemas(await fetchParticipantSchemas(this.channel(url), this.keys, info.did));
     this.unfollow(info.did);
     rmSync(this.cPath(info.did), { force: true });
@@ -95,7 +95,7 @@ export class OwnNodes {
 
   remove(did: Did) { this.unfollow(did); rmSync(this.nPath(did), { force: true }); rmSync(this.cPath(did), { force: true }); }
 
-  /** Подписаться на всё: доверие и журналы действующих узлов (при запуске агента). */
+  /** Subscribe to everything: trust and the journals of active nodes (when the agent starts). */
   async start(): Promise<void> {
     if (!this.list().length) return;
     await this.trustFeed();
@@ -125,7 +125,7 @@ export class OwnNodes {
     const sub = subscribeLog(n.url, this.keys, did, {
       ...(n.head ? { anchor: n.head } : {}),
       onRecords: recs => { if (recs.length) this.ingest(did, recs, sub.head()); },
-      onError: e => this.drop(did, `история журнала разошлась: ${e.message}`),
+      onError: e => this.drop(did, `journal history diverged: ${e.message}`),
       onClose: () => this.subs.delete(did),
     });
     this.subs.set(did, sub);
@@ -141,7 +141,7 @@ export class OwnNodes {
     for (const fn of this.droppedListeners) { try { fn(did, reason); } catch { /* */ } }
   }
 
-  /** Сверить паспорта узлов с картиной доверия — на каждое событие доверия, без опроса. */
+  /** Check node passports against the trust view on every trust event, without polling. */
   private revalidate() {
     if (!this.trust) return;
     for (const n of this.list()) {
@@ -151,7 +151,7 @@ export class OwnNodes {
     }
   }
 
-  /** Действующие записи узла: для типов с ключом — последняя по ключу. */
+  /** Current records of the node: for types with a key, the latest per key. */
   current(did: Did): Copy[] {
     if (!existsSync(this.cPath(did))) return [];
     const byKey = new Map<string, Copy>(), out: Copy[] = [];
@@ -163,13 +163,13 @@ export class OwnNodes {
     return [...out, ...byKey.values()].sort((a, b) => a.record.seq - b.record.seq);
   }
 
-  /** Поиск по своему списку — тем же сопоставлением, что и проверка ответов индексаторов. source — did агента. */
+  /** Search the own list with the same matching used to verify indexer responses. source — the agent's did. */
   search(t: QueryTemplate, source: Did): SearchOutcome | null {
     const schema = this.schema(t.schema);
     if (!schema) return null;
     const query = { ...t, v: 0, schema: schema.id } as SearchQuery;
     const e = queryErrors(schema.body, query);
-    if (e.length) throw new Error(`запрос не подходит под схему ${schema.name}: ${e.join('; ')}`);
+    if (e.length) throw new Error(`the query does not fit schema ${schema.name}: ${e.join('; ')}`);
     const hits: Hit[] = [];
     for (const n of this.list()) {
       if (n.dropped || (this.trust && this.trust.credentialProblem(n.credential as never))) continue;

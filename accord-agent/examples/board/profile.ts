@@ -1,6 +1,6 @@
-// Профиль сферы «доска объявлений» (board/v0, ADR 0018): объявления людей и организаций на площадках, залог за
-// объявление, сделка между людьми — безопасная (оплата в эскроу, передача на встрече по коду) или напрямую (площадка
-// только сводит, расчёт вне сети). Не часть фреймворка: так можно сделать, но каждая площадка вправе по-своему.
+// Profile of the classifieds board sphere (board/v0, ADR 0018): listings by people and organizations on boards, a deposit for
+// a listing, a deal between people: safe (payment in escrow, handover at a meeting by code) or direct (the board
+// only brings them together, they settle outside the network). Not part of the framework: it can be done this way, but every board is free to do it differently.
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'board/v0';
@@ -8,46 +8,46 @@ export const SCHEMA = 'board';
 export const LISTING = 'board.listing';
 
 export interface Money { amount: number; currency: string }
-/** Как сделка проходит: safe — оплата в эскроу сети до встречи; direct — площадка свела, расчёт сами. */
+/** How the deal goes: safe — payment in network escrow until the meeting; direct — the board brought them together, they settle themselves. */
 export type DealMode = 'safe' | 'direct';
 
-/** Объявление — запись в журнале автора (не в сети). Площадка хранит копию и решает, показывать ли. */
+/** A listing is a record in the author's journal (not in the network). The board keeps a copy and decides whether to show it. */
 export interface Listing {
   code: string;
   title: string;
   text?: string;
   price: Money;
-  /** Где примерно встретиться (не точный адрес). */
+  /** Roughly where to meet (not an exact address). */
   zone?: { lat_e6: number; lon_e6: number };
-  /** Якорь объекта: номер, по которому вещь опознаётся независимо от фото и текста (схема:номер). */
+  /** Object anchor: a number that identifies the item regardless of photos and text (scheme:number). */
   object?: string;
   deals: DealMode[];
-  /** Торг уместен: ИИ продавца отвечает на предложенную цену сам, в рамках правила человека (порог покупатели не видят). */
+  /** Haggling welcome: the seller's AI answers a proposed price itself within the person's rule (buyers do not see the floor). */
   haggle?: boolean;
-  /** Продаётся с торгов (ADR 0084): лот, закрытие ставок, минимальная цена, задаток участия. Цена объявления — минимальная. */
+  /** Sold by auction (ADR 0084): lot, bid closing time, minimum price, bid deposit. The listing price is the minimum. */
   auction?: { lot: string; closes_at: string; min_price: number; deposit: number };
-  /** Сделка залога с площадкой (bond/v0): пока залог заблокирован, объявление показывают. */
+  /** The deposit deal with the board (bond/v0): the listing is shown while the deposit is locked. */
   deposit: string;
   status: 'active' | 'closed';
   until: string;
 }
 
-/** Правила площадки, которые автор видит до размещения. */
-/** arbiter_fee_max — какую плату арбитру площадка готова рисковать, открывая спор по жалобе. */
+/** Board rules that the author sees before posting. */
+/** arbiter_fee_max — what arbiter fee the board is ready to risk when opening a dispute over a complaint. */
 export interface BoardRules { max_active: number; max_per_hour: number; deposit: Money; listing_ms: number; arbiter_fee_max: number }
 
-/** Залог за объявление — общий профиль bond/v0 (accord-agent/examples/bond): вернётся сам, потерять — только по решению арбитра. */
+/** The listing deposit is the shared profile bond/v0 (accord-agent/examples/bond): it returns by itself and can be lost only by an arbiter's ruling. */
 
-/** Сроки безопасной сделки. */
+/** Deadlines of a safe deal. */
 export interface SaleTimes { meet_ms: number; confirm_ms: number }
 export const DEFAULT_SALE: SaleTimes = { meet_ms: 3 * 86_400_000, confirm_ms: 86_400_000 };
 
 /**
- * План безопасной сделки: покупатель блокирует цену; продавец получает её, когда покупатель подтвердил получение или
- * когда передача на встрече подтверждена телефоном покупателя по ближнему каналу (handed, cosigned near) и после неё прошло confirm_ms без спора.
- * Встречи не было к сроку — всё назад покупателю. Спор покупателя (вещь не та, сломана) — к арбитру, выбранному жребием:
- * он решает, сколько получает продавец (остаток — покупателю), а плату ему вносит каждая сторона залогом, платит
- * проигравший.
+ * Plan of a safe deal: the buyer locks the price; the seller receives it when the buyer has confirmed receipt or
+ * when the handover at the meeting is confirmed by the buyer's phone over the near channel (handed, cosigned near) and confirm_ms has passed since without a dispute.
+ * No meeting by the deadline — everything goes back to the buyer. A buyer's dispute (wrong item, broken) goes to an arbiter drawn by lot,
+ * who decides how much the seller gets (the rest goes to the buyer); each party puts up the arbiter fee as a deposit, and the
+ * loser pays it.
  */
 export function salePlan(t: SaleTimes = DEFAULT_SALE): PlanPublic {
   const handed = { cosigned: { fact: 'handed', by: 'seller', with: 'buyer', near: true } };
@@ -65,27 +65,27 @@ export function salePlan(t: SaleTimes = DEFAULT_SALE): PlanPublic {
     forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' },
   } as PlanPublic;
 }
-/** Выплаты безопасной сделки. */
+/** Payouts of a safe deal. */
 export const SALE_PAYOUT = { seller: 0, arbiter: 1 } as const;
-/** Жребий арбитра сделки: от котировки продавца — ни продавец, ни покупатель не выбирают сами. */
+/** The arbiter draw for the deal is seeded by the seller's quote: neither the seller nor the buyer makes the choice. */
 export const saleSeed = (sellerQuote: string) => `sale|${sellerQuote}`;
-/** Потолок платы арбитру по умолчанию — десятая часть цены. */
+/** Default cap on the arbiter fee: one tenth of the price. */
 export const saleFeeMax = (price: number) => Math.floor(price / 10);
 
 /**
- * Торг: правило человека для своего ИИ. Ниже floor не соглашаться; одному покупателю — не больше rounds встречных цен,
- * потом цена последняя. Правило хранит агент продавца, в объявление и котировки оно не попадает.
+ * Haggling: the person's rule for their AI. Do not agree below floor; at most rounds counter-prices per buyer,
+ * after that the price is final. The seller's agent keeps the rule; it does not appear in the listing or in quotes.
  */
 export interface HaggleRule { floor: number; rounds?: number }
 export const DEFAULT_ROUNDS = 3;
-/** Ответ продавца на предложенную цену: принял, встречная цена, последняя цена, без торга. */
+/** The seller's answer to a proposed price: accepted, counter-price, final price, no haggling. */
 export type BargainAnswer = 'accepted' | 'counter' | 'last' | 'no_haggle';
 export interface Bargain { asked: number; offered: number; answer: BargainAnswer }
 
 /**
- * Один ход торга. prev — прежняя цена продавца этому покупателю (сначала — цена объявления), round — сколько встречных
- * цен уже было. Не ниже порога соглашается сразу; ниже — встречная цена посередине между прежней и предложенной, но не
- * ниже порога; встречные кончились — прежняя цена последняя.
+ * One round of haggling. prev — the seller's previous price for this buyer (initially the listing price), round — how many counter-
+ * prices there have been. At or above the floor it agrees at once; below — a counter-price halfway between the previous and the proposed one, but not
+ * below the floor; when counter-prices run out, the previous price is final.
  */
 export function haggle(prev: number, offered: number, rule: HaggleRule | null, round: number): { price: number; answer: BargainAnswer } {
   if (!rule) return { price: prev, answer: 'no_haggle' };
@@ -95,17 +95,17 @@ export function haggle(prev: number, offered: number, rule: HaggleRule | null, r
   return { price: Math.max(rule.floor, Math.ceil((prev + offered) / 2)), answer: 'counter' };
 }
 
-/** Что продавец говорит в котировке сделки. */
+/** What the seller states in the deal quote. */
 export interface SaleQuoteTerms {
-  /** С торгов (ADR 0084): price — к оплате, задаток победителя (credit) уже зачтён в цену. */
+  /** By auction (ADR 0084): price — the amount to pay, with the winner's bid deposit (credit) already deducted. */
   what: { listing: string; title: string; price: Money; auction?: string; credit?: Money }; deal: DealMode; deal_key: string; pay_to: ShieldedAddress | null; times: SaleTimes;
-  /** Безопасная сделка: арбитры, которым доверяет продавец, и сколько он готов платить арбитру, если проиграет спор. */
+  /** Safe deal: the arbiters the seller trusts and how much they are ready to pay the arbiter if they lose a dispute. */
   arbiters?: string[]; arbiter_fee_max?: number;
-  /** Котировка в ответ на предложенную цену: what.price — цена после торга. */
+  /** A quote in answer to a proposed price: what.price — the price after haggling. */
   bargain?: Bargain;
   /**
-   * Продавец — представитель (spec 04 §Сделка по доверенности): вещь доверителя, его did; доверенность придёт в согласии
-   * продавца, деньги — на адрес доверителя (pay_to).
+   * The seller is a representative (spec 04 §Deal by power of attorney): the item belongs to the principal, their did; the power of attorney comes in the
+   * seller's acceptance, the money goes to the principal's address (pay_to).
    */
   for?: string;
 }

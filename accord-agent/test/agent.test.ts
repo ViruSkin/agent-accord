@@ -13,7 +13,7 @@ const stops: { stop(f?: boolean): void }[] = [];
 afterAll(() => { stops.forEach(s => s.stop(true)); rmSync(dir, { recursive: true, force: true }); });
 const url = (s: { port: number | undefined }) => `http://127.0.0.1:${s.port}`;
 
-// Выдуманная сфера: аренда велосипедов.
+// A made-up sphere: bicycle rental.
 const schema: SchemaBody = { v: 0, name: 'bikes-demo', version: '1', record_types: {
   'demo.spot': { key: 'code', fields: { code: { type: 'string', required: true }, geo: { type: 'geo', required: true, filter: true } } },
   'demo.bike': { key: 'code', fields: { code: { type: 'string', required: true }, title: { type: 'text', required: true, search: true },
@@ -22,7 +22,7 @@ const schema: SchemaBody = { v: 0, name: 'bikes-demo', version: '1', record_type
     variants: { field: 'sizes', attributes: 'props', axes: ['frame'] } },
 } };
 
-/** Мини-индексатор на accord-core. mode: honest — честно; hide — прячет записи автора hidden; junk — подсовывает неподходящее. */
+/** Mini indexer on accord-core. mode: honest — plays fair; hide — hides records of the author hidden; junk — slips in records that do not match. */
 async function fakeIndexer(records: SignedRecord[], mode: 'honest' | 'hide' | 'junk', hidden?: string) {
   const k = generateKeyPair();
   const log = await Log.open(k, new MemoryLogStorage());
@@ -64,12 +64,12 @@ function shopRecords(k: KeyPair, sid: `sha256:${string}`, geo: { lat_e6: number;
 
 const shopA = generateKeyPair(), shopB = generateKeyPair();
 const bikes = (prefix: string) => [
-  { code: prefix + '1', title: 'Городской велосипед', kind: 'city', sizes: [{ props: { frame: 'M' }, price: { amount: 30000, currency: 'XTS' } }, { props: { frame: 'L' }, price: { amount: 35000, currency: 'XTS' } }] },
-  { code: prefix + '2', title: 'Горный велосипед', kind: 'mtb', sizes: [{ props: { frame: 'L' }, price: { amount: 60000, currency: 'XTS' } }] },
+  { code: prefix + '1', title: 'City bicycle', kind: 'city', sizes: [{ props: { frame: 'M' }, price: { amount: 30000, currency: 'XTS' } }, { props: { frame: 'L' }, price: { amount: 35000, currency: 'XTS' } }] },
+  { code: prefix + '2', title: 'Mountain bicycle', kind: 'mtb', sizes: [{ props: { frame: 'L' }, price: { amount: 60000, currency: 'XTS' } }] },
 ];
 
 const SID = schemaId(schema);
-// одни и те же записи магазинов у всех индексаторов: схема одна — id один
+// all indexers have the same shop records: one schema — one id
 world.set(SID, [
   ...shopRecords(shopA, SID, { lat_e6: 50_000_000, lon_e6: 30_000_000 }, bikes('a')),
   ...shopRecords(shopB, SID, { lat_e6: 50_010_000, lon_e6: 30_010_000 }, bikes('b')),
@@ -82,16 +82,16 @@ const agent = await Agent.init(dir);
 const city: QueryTemplate = { schema: 'bikes-demo', type: 'demo.bike', filters: [{ path: 'kind', op: 'eq', value: 'city' }, { path: 'sizes.props.frame', op: 'eq', value: 'L' }],
   near: { lat_e6: 50_005_000, lon_e6: 30_005_000, radius_m: 5000 }, group: 'variant' };
 
-describe('агент', () => {
-  test('индексатор добавляется, шаблон привязывается к его схеме', async () => {
+describe('agent', () => {
+  test('an indexer is added, the template is bound to its schema', async () => {
     await agent.addIndexer(ix1.k.did, ix1.url);
     const b = agent.bind(ix1.k.did, city);
     expect(b?.query.schema).toBe(ix1.sid);
-    expect(() => agent.bind(ix1.k.did, { ...city, filters: [{ path: 'title', op: 'eq', value: 'x' }] })).toThrow(/не для фильтра/);
-    expect(agent.bind(ix1.k.did, { ...city, schema: 'нет-такой' })).toBeNull();
+    expect(() => agent.bind(ix1.k.did, { ...city, filters: [{ path: 'title', op: 'eq', value: 'x' }] })).toThrow(/not.*filter/);
+    expect(agent.bind(ix1.k.did, { ...city, schema: 'no-such' })).toBeNull();
   });
 
-  test('поиск у честного индексатора: оба магазина, только вариант L', async () => {
+  test('search at an honest indexer: both shops, only variant L', async () => {
     const b = agent.bind(ix1.k.did, city)!;
     const r = await agent.search(ix1.k.did, b.query, b.schema);
     expect(r.errors).toEqual([]);
@@ -100,23 +100,23 @@ describe('агент', () => {
     expect(r.hits[0]!.context.map(c => c.type)).toEqual(['demo.spot']);
   });
 
-  test('индексатор подсовывает неподходящее — ответ отклонён', async () => {
+  test('the indexer slips in records that do not match — the response is rejected', async () => {
     await agent.addIndexer(ix3.k.did, ix3.url);
     const b = agent.bind(ix3.k.did, city)!;
     const r = await agent.search(ix3.k.did, b.query, b.schema);
     expect(r.hits).toEqual([]);
-    expect(r.errors.join()).toMatch(/не подходит|вне зоны|варианты/);
+    expect(r.errors.join()).toMatch(/not (match|fit)|outside|variants/);
   });
 
-  test('поиск везде и сравнение: кто что скрыл', async () => {
+  test('search everywhere and comparison: who hid what', async () => {
     await agent.addIndexer(ix2.k.did, ix2.url);
     const { outcomes, hits } = await agent.searchEverywhere(city);
     expect(outcomes.length).toBe(3);
     const o1 = outcomes.find(o => o.indexer === ix1.k.did)!, o2 = outcomes.find(o => o.indexer === ix2.k.did)!;
     expect(o1.query.schema).toBe(o2.query.schema);
     expect(o1.hits.length).toBe(2);
-    expect(o2.hits.length).toBe(1);   // скрыл магазин B
-    expect(hits.length).toBe(2);      // объединённая выдача без повторов
+    expect(o2.hits.length).toBe(1);   // hid shop B
+    expect(hits.length).toBe(2);      // merged results without duplicates
     expect(Agent.compare(outcomes)).toEqual([{ indexer: ix2.k.did, missing: [o1.hits.find(h => h.author === shopB.did)!.id] }]);
   });
 });

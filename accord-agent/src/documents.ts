@@ -1,10 +1,10 @@
-// Документы у владельца (ADR 0014): то, что выдали агенту его человека (записи медкарты, рецепты, талоны…).
-// Хранятся у агента; показываются выборочно по полям; формат — схема выдавшего, агенту он не нужен.
+// Holder documents (ADR 0014): what the agent's person has been issued (health card records, prescriptions, referrals…).
+// Kept by the agent; shown selectively by field; the format is the issuer's schema, which the agent does not need.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { presentDocument, verifyDocument, type HeldDocument, type DocumentPresentation, type Json } from 'accord-core';
 
 export class DocumentWallet {
-  /** holders — кем мы можем быть владельцем: did агента и одноразовые ключи передаваемых документов. */
+  /** holders — who we can be as the holder: the agent's did and the one-time keys of transferable documents. */
   constructor(private readonly file: string, private readonly holders: () => Set<string>) {}
   list(type?: string): HeldDocument[] {
     const all = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) as HeldDocument[] : [];
@@ -12,11 +12,11 @@ export class DocumentWallet {
   }
   get(id: string): HeldDocument | null { return this.list().find(h => h.document.id === id) ?? null; }
   private goneFile() { return this.file.replace(/\.json$/, '') + '.gone.json'; }
-  /** Документы, которые мы отдали: заново их не принимаем. */
+  /** Documents we have given away: we do not accept them again. */
   private gone(): Set<string> { return new Set(existsSync(this.goneFile()) ? JSON.parse(readFileSync(this.goneFile(), 'utf8')) as string[] : []); }
   /**
-   * Принять документы: только свои (выданы нам) и с верными подписями; повторы и отданные пропускаются. transferred —
-   * переданный нам документ: владельца проверили по сети, выдан он был не нам. Возвращает, сколько новых.
+   * Accept documents: only our own (issued to us) and with valid signatures; duplicates and given-away ones are skipped. transferred —
+   * a document transferred to us: its holder was checked against the network, and it was not issued to us. Returns the number of new ones.
    */
   add(docs: HeldDocument[], o: { transferred?: boolean } = {}): number {
     const have = this.list(), ids = new Set(have.map(h => h.document.id)), gone = this.gone();
@@ -28,17 +28,17 @@ export class DocumentWallet {
     writeFileSync(this.file, JSON.stringify(have));
     return n;
   }
-  /** Что показать проверяющему: документ и только эти поля. */
+  /** What to show to a checker: the document and only these fields. */
   present(id: string, fields: string[]): DocumentPresentation {
     const h = this.get(id);
-    if (!h) throw new Error('нет такого документа');
+    if (!h) throw new Error('no such document');
     return presentDocument(h, fields);
   }
-  /** Убрать документ (передан другому). */
+  /** Remove a document (transferred to someone else). */
   remove(id: string) {
     writeFileSync(this.file, JSON.stringify(this.list().filter(h => h.document.id !== id)));
     writeFileSync(this.goneFile(), JSON.stringify([...this.gone(), id]));
   }
-  /** Поля документа целиком — для своего человека. */
+  /** All fields of the document, for the agent's own person. */
   fields(id: string): Record<string, Json> { return Object.fromEntries((this.get(id)?.disclosures ?? []).map(d => [d.name, d.value])); }
 }

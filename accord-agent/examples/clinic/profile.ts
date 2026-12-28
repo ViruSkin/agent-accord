@@ -1,5 +1,5 @@
-// Профиль clinic/v0 (accord-protocol/spec/domains/clinic): приём в клинике. План оплаты, правила клиники, жребий арбитра.
-// Одинаков у всех сторон: копии в accord-node/examples/clinic и accord-agent/examples/clinic. ADR 0015
+// Profile clinic/v0 (accord-protocol/spec/domains/clinic): a clinic visit. Payment plan, clinic rules, arbiter draw.
+// The same for all sides: copies in accord-node/examples/clinic and accord-agent/examples/clinic. ADR 0015
 import { commonArbiters, pickArbiter, canonicalBytes, toB64u, type Did, type Json, type ArbiterFeeCap, type Cond } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
@@ -7,17 +7,17 @@ export const PROFILE = 'clinic/v0';
 export interface Money { amount: number; currency: string }
 
 /**
- * Номера выплат. Со страховой: 0 — клинике доля пациента, 1 — клинике доля страховой (её залог), 2 — клинике за неявку,
- * 3 — пациенту неустойка (залог клиники), 4 — арбитру. Без страховой номера сдвигаются: доли страховой нет.
+ * Payout numbers. With an insurer: 0 — the patient's share to the clinic, 1 — the insurer's share to the clinic (its deposit), 2 — to the clinic for a no-show,
+ * 3 — penalty to the patient (the clinic's deposit), 4 — to the arbiter. Without an insurer the numbers shift: there is no insurer's share.
  */
 export const payoutIndex = (insured: boolean) => insured
   ? { patient: 0, insured: 1, no_show: 2, penalty: 3, arbiter: 4 } as const
   : { patient: 0, insured: -1, no_show: 1, penalty: 2, arbiter: 3 } as const;
 
-/** Правила клиники — в её котировке: плата за неявку, неустойка за срыв приёма, бесплатная отмена, опоздание. */
+/** Clinic rules — in its quote: no-show fee, penalty for a failed visit, free cancellation, lateness. */
 export interface ClinicRules { no_show_fee: Money; penalty: Money; free_cancel_before_ms: number; late_grace_ms: number; confirm_ms: number }
 
-/** Сроки плана (от блокировки оплаты): бесплатная отмена до, прийти до, принять до, подтверждение после приёма. */
+/** Plan terms (from the payment lock): free cancellation until, arrive by, see the patient by, confirmation after the visit. */
 export interface PlanParams { cancel_free_ms: number; arrive_ms: number; serve_ms: number; confirm_ms: number; insured: boolean }
 
 export function clinicPlan(p: PlanParams): PlanPublic {
@@ -26,10 +26,10 @@ export function clinicPlan(p: PlanParams): PlanPublic {
   const disputed: Cond = { fact: 'disputed', by: 'patient' };
   const ruling: Cond = { fact: 'ruling', by: 'arbiter' };
   const clinicCancel: Cond = { all: [{ fact: 'cancelled', by: 'clinic' }, { not: arrived }] };
-  // приём состоялся: пациент пришёл (встреча по ближнему каналу) и подтвердил сам — или клиника отметила приём и он молчал срок
+  // the visit took place: the patient came (meeting over the near channel) and confirmed it — or the clinic marked the visit and the patient stayed silent for the term
   const done: Cond = { any: [{ all: [arrived, { fact: 'received', by: 'patient' }] }, { all: [arrived, served, { after: { fact: 'served', by: 'clinic', ms: p.confirm_ms } }, { not: disputed }] }] };
   const noShow: Cond = { all: [{ deadline: { ms: p.arrive_ms } }, { not: arrived }, { not: { fact: 'cancelled', by: 'clinic' } }] };
-  // пациент пришёл, а приёма к сроку не было — вина клиники (если пациент не открыл спор — тогда решает арбитр)
+  // the patient came but there was no visit in time — the clinic's fault (unless the patient opened a dispute — then the arbiter decides)
   const notServed: Cond = { all: [{ deadline: { ms: p.serve_ms } }, arrived, { not: served }, { not: disputed }] };
   const clinicFault: Cond = { any: [clinicCancel, notServed] };
   const ix = payoutIndex(p.insured);
@@ -41,7 +41,7 @@ export function clinicPlan(p: PlanParams): PlanPublic {
   payouts[ix.arbiter] = { to: 'arbiter', from_deposits: true, release: ruling, cancel: { any: [done, noShow, clinicFault] } };
   return {
     payer: 'patient', payouts,
-    // бесплатная отмена пациентом — до срока из правил клиники: всё возвращается всем, кто вносил
+    // free cancellation by the patient — before the deadline in the clinic rules: everything goes back to everyone who paid in
     refund_all: { all: [{ fact: 'cancel', by: 'patient' }, { not: { deadline: { ms: p.cancel_free_ms } } }, { not: arrived }] },
     dispute_event: 'disputed',
     forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' },
@@ -49,16 +49,16 @@ export function clinicPlan(p: PlanParams): PlanPublic {
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
-/** Сроки плана из котировки клиники: время приёма, длительность, правила; отсчёт — от момента котировки. */
+/** Plan terms from the clinic's quote: visit time, duration, rules; counted from the moment of the quote. */
 export function planParams(o: { at: number; now: number; duration_ms: number; rules: ClinicRules; insured: boolean }): PlanParams {
   const start = Math.max(0, o.at - o.now);
   return { cancel_free_ms: Math.max(0, start - o.rules.free_cancel_before_ms), arrive_ms: start + o.rules.late_grace_ms,
     serve_ms: start + o.rules.late_grace_ms + o.duration_ms * 2, confirm_ms: o.rules.confirm_ms, insured: o.insured };
 }
 
-/** Что клиника запечатывает в котировке для пациента (и страховой, если пациент её назвал). */
+/** What the clinic seals in the quote for the patient (and for the insurer, if the patient named one). */
 export interface PricePart { price: Money; no_show_fee: Money; penalty: Money }
-/** Доли оплаты в гарантии страховой: запечатаны для пациента, клиники и страховой. */
+/** Payment shares in the insurer guarantee: sealed for the patient, the clinic and the insurer. */
 export interface SharePart { insured: Money; patient: Money }
 
 export interface ClinicQuoteTerms {
@@ -72,7 +72,7 @@ export interface ClinicQuoteTerms {
 }
 export interface ClinicPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
-// ---------- арбитр (обязателен) ----------
+// ---------- arbiter (required) ----------
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
 export const arbiterSeed = (clinicQuote: string) => `clinic|${clinicQuote}`;
 export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
