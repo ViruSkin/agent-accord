@@ -1,6 +1,6 @@
 // Proof of storage without a request (spec 13 §Proof of storage, ADR 0056). The file is split into chunks, the root of
 // the Merkle tree of chunks is in the storage receipt. At the times set in the contract the storage itself shows random
-// chunks with paths to the root; which chunks is decided by the network beacon (id of the first block not earlier than
+// chunks with paths to the root; which chunks is decided by the network beacon (the random number of the first block not earlier than
 // the due time), which nobody knows before that time. The owner does not need the file for the check — only the root
 // from the receipt.
 import { sha256 } from '@noble/hashes/sha2.js';
