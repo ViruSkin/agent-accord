@@ -145,7 +145,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | A review to the indexer; reviews about a participant |
 | `indexer.remove` → `indexer.removed` | 03 | A court warrant to remove records at an indexer (from anyone) |
 | `staff.watch` → `staff.assign`, `staff.release` (subscription) | 01 | A staff member's device: role keys of the assigned deals and their withdrawal |
-| `device.pair`, `device.grant`, `device.answer` (from the owner), `device.hello` (from the device); `device.watch` → `device.status` (subscription) | 01 | A device agent and its owner: permission, questions, orders |
+| `device.pair`, `device.grant`, `device.answer`, `device.problem` (from the owner), `device.hello` (from the device); `device.watch` → `device.status` (subscription) | 01 | A device agent and its owner: permission, questions, orders |
 | `node.quote.request` → `node.quote` | 04 | Quote |
 | `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Offer, acceptance, complete agreement |
 | `verifier.apply` → `verifier.application`; `verifier.watch` (subscription) | 09 | Application for a passport and the decision on it |
