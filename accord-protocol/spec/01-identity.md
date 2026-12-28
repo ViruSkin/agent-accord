@@ -194,6 +194,17 @@ them has accepted. Counterparties need nothing new.
   `agreement` is the signed agreement of the deal: an agent takes the parties and in whose name it was concluded from it, never from the sender's words.
 - **In someone's name.** If the money belongs to an organization, its people buy with a power of attorney from it (section 04 §Deal by power of attorney); the
   organization itself is not a member. The purse decides about the money, the power of attorney about the name.
+- **A budget (ADR 0129)** is a purse filled from another one. In its charter: `budget { parent, pay_to, amount, from, period, ends?, rule }` — the parent purse and its
+  address, `period` is `"month"` (the same day; in a shorter month its last day), milliseconds or `null` (once, until `ends`), `rule` — the rule, without a limit and a
+  pace, by which the rest goes back. Periods are numbered from 0, the first begins at `from`.
+  - `ask` of the kind `budget` in the parent purse carries `budget { ref, name, plan, round }`: `ref` is the reference of the invitation of the purse filled, it stays when that purse is
+    replaced. The first time it is a question to the person; a "yes" is for the whole plan. After that the agent votes by itself, but MUST first check that the amount
+    is the one of the plan, the round is the present one, the address is the one agreed to, and that it has not voted for another payment of this round.
+  - `rho` of the payment is `0x00` ‖ the first 31 bytes of SHA-256(JCS({ purse_budget: [secret of the parent purse, ref, round] })): whoever sends it, it is the same note, and the network
+    accepts it once. For the rest going back — `[secret of this purse, "back", spent]`.
+  - At the beginning of a round the rest goes back first, then the part comes. Members vote for the return by themselves when the round is over or the budget has ended.
+    The entry about the part has `round` and is nobody's contribution.
+  - Beginnings and ends are one-shot triggers. A member who may send steps in after a pause if those before them in the rule have not.
 - **Refusal.** An agent that cannot put a question to its person answers with an error; the one who asks MUST count this as "no".
 - **Leaving.** `leaving` asks the others. One of them leads: a new purse without the member, then one question with all the acts — the
   terms of the former purse for winding it up, the share, the rest to the new purse. `ready { replaces, winding }` gives those who stay the
