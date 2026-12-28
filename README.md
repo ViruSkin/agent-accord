@@ -26,6 +26,11 @@ indexers help to search, agents deal directly, and money is released only on sig
 | [agentaccord-site](agentaccord-site/) | Project website and WhitePaper |
 | [accord-ledger](accord-ledger/) | The former network simulator, kept as history |
 
+## Getting started
+
+**[Your first shop, agent and service](accord-project/docs/getting-started.md)** — about fifteen minutes, everything on your own
+computer.
+
 ## Running it
 
 You need [Bun](https://bun.sh).
