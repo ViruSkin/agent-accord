@@ -7,11 +7,15 @@ export interface PurseRule { of: Did[]; min: number; limit: string | null; per: 
 /** Who changes the members and the rules: named people by their votes, or the assembly of all members — by a motion that needs more than bp / 10 000 of all the weight (weights go in the order of members). */
 export type PurseChange = { of: Did[]; min: number } | { weights: number[]; bp: number };
 export interface PurseTerms { members: Did[]; rules: PurseRule[]; change: PurseChange }
+/** The purse that replaces another. base — the hash of its members' common secret, the network makes the owner of its notes out of it. */
+export interface PurseMove { purse: string; base: string }
 /** A proposal to the assembly. terms — new members and rules, in force in the very block the motion is adopted; note — the hash of its text. n — the terms it was proposed under. */
-export interface PurseMotion { purse: string; n: number; terms: PurseTerms | null; note: string; by: Did; opened_at: number; close_at: number; voted: Record<string, boolean>; yes: number; no: number; state: 'open' | 'adopted' | 'rejected' | 'void' }
+export interface PurseMotion { purse: string; n: number; terms: PurseTerms | null; note: string;
+  /** Instead of terms: the purse is replaced by this one, and its money moves there (ADR 0131). */ move?: PurseMove; by: Did; opened_at: number; close_at: number; voted: Record<string, boolean>; yes: number; no: number; state: 'open' | 'adopted' | 'rejected' | 'void' }
 /** n — how many times the terms have changed: a vote counts only under the terms it was given for. used — when a paced rule was used; paid — notes already paid by votes. */
 export interface PurseState extends PurseTerms { n: number; used: Record<string, number[]>; paid: Record<string, true>;
-  /** How many times money has left the purse: a member that knows fewer purchases than this sees that something is not told. */ spent: number }
+  /** How many times money has left the purse: a member that knows fewer purchases than this sees that something is not told. */ spent: number;
+  /** The purse has been replaced: its money goes only to this owner, by any one member. */ moved?: { purse: string; to: string } }
 export interface PurseVote { by: Did; sig: string }
 
 export const MAX_PURSE_MEMBERS = 256, /** Votes in one operation. */ MAX_PURSE_VOTES = 32, MAX_OPEN_MOTIONS = 32, MAX_WEIGHT = 1e9, MAX_PURSE_RULES = 16, MAX_PURSE_PACE = 100;
@@ -26,7 +30,7 @@ export function purseErrors(raw: unknown): string[] {
   if (!Array.isArray(b.rules) || b.rules.length < 1 || b.rules.length > MAX_PURSE_RULES) return [`rules: from 1 to ${MAX_PURSE_RULES}`];
   b.rules.forEach((r, i) => {
     who(r, `rules[${i}]`);
-    if (r?.limit !== null && !(typeof r?.limit === 'string' && /^0x[0-9a-f]{64}$/.test(r.limit) && BigInt(r.limit) > 1n)) out.push(`rules[${i}].limit: a hash or null`);
+    if (r?.limit !== null && !(typeof r?.limit === 'string' && /^0x[0-9a-f]{64}$/.test(r.limit) && BigInt(r.limit) > 2n)) out.push(`rules[${i}].limit: a hash or null`);
     if (r?.per !== null && !(Number.isSafeInteger(r?.per?.count) && r!.per!.count >= 1 && r!.per!.count <= MAX_PURSE_PACE && Number.isSafeInteger(r!.per!.ms) && r!.per!.ms >= 1)) out.push(`rules[${i}].per: { count, ms } or null`);
   });
   if (b.change && 'weights' in b.change) {
@@ -42,7 +46,8 @@ export const purseAct = {
   lock: (o: { escrow: string; plan?: unknown; keys?: unknown; role?: string; line_cm: string[]; line_index: number[] }): Json => ({ act: 'lock', escrow: o.escrow,
     ...(o.plan ? { terms: hashId({ plan: o.plan, keys: o.keys }) } : { role: o.role ?? null }), line_cm: o.line_cm, line_index: o.line_index }),
   pay: (cm: string, merge = false): Json => ({ act: merge ? 'merge' : 'pay', cm }),
-  motion: (m: { terms: PurseTerms | null; note: string; close_at: number }): Json => ({ act: 'motion', terms: m.terms as unknown as Json, note: m.note, close_at: m.close_at }),
+  move: (cm: string): Json => ({ act: 'move', cm }),
+  motion: (m: { terms: PurseTerms | null; note: string; close_at: number; move?: PurseMove }): Json => ({ act: 'motion', terms: m.terms as unknown as Json, ...(m.move ? { move: m.move as unknown as Json } : {}), note: m.note, close_at: m.close_at }),
   vote: (motion: string, yes: boolean): Json => ({ act: 'vote', motion, yes }),
   change: (t: PurseTerms): Json => ({ act: 'change', members: t.members, rules: t.rules, change: t.change } as unknown as Json),
 };

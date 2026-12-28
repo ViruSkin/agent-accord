@@ -63,4 +63,27 @@ describe('assembly', () => {
     expect(await done).toBe('rejected');                                     // nobody else voted: a one-shot trigger of the network
     expect((await A.voteMotion(m2.motion, true)).error).toContain('rejected');
   });
+  test('C goes, D comes: the money moves to a new purse and nowhere else, whatever the mover writes in the note; a right used stays used', async () => {
+    const st = (await A.purseState(id))!, secret = new Uint8Array(32).fill(9), base = Party.purseBase(secret), D = generateKeyPair().did;
+    const next: PurseTerms = { members: [k(A), k(B), D], change: { weights: [40, 35, 25], bp: 5000 }, rules: st.rules.map(r => ({ ...r, of: [k(A), k(B)] })) };
+    const heir = (await A.openPurse(next)).purse;
+    for (const p of [A, B]) await p.joinPurse(heir, secret, 'house');
+    const m = await A.openMotion(id, { terms: null, note, close_at: soon(), move: { purse: heir, base } }); expect(m.error ?? '').toBe('');
+    expect((await B.voteMotion(m.motion, true)).error ?? '').toBe('');
+    const old = (await A.purseState(id))!;
+    expect(old).toMatchObject({ members: [k(A), k(B)], rules: [], moved: { purse: heir, to: A.purseWallet(heir).address.owner } });
+    expect(Object.keys((await A.purseState(heir))!.used)).toEqual(['1']);     // the right for once came along with its use
+    expect((await C.purseWallet(id).send(C.address, 1_00, 'THB', { rule: 0, limit: null, ask: async act => [C.purseVote(id, old.n, act)] })).error).toContain('replaced');
+    // C still knows the common secret of the former purse, but has no vote there
+    await C.purseState(id); await C.purseWallet(id).inherit(A.purseWallet(heir));
+    await expect(C.purseWallet(id).moveAll()).rejects.toThrow('not from a member');
+    // A sends the money right, but writes an address of nobody into the encrypted part: B does not lose it
+    const W1 = A.purseWallet(id) as any, build = W1.build.bind(W1);
+    W1.build = (type: string, o: { outs: { to: { did: string } }[] }, ...x: unknown[]) => build(type, { ...o, outs: o.outs.map(y => ({ ...y, to: { ...y.to, did: generateKeyPair().did } })) }, ...x);
+    await B.replacePurse(id, heir, false);
+    await A.replacePurse(id, heir, true);
+    await Promise.all([A, B].map(p => p.purseWallet(heir).waitBalance('THB', 1_600_00)));
+    expect(A.purseWallet(id).balance('THB')).toBe(0);
+    id = heir;
+  });
 });
