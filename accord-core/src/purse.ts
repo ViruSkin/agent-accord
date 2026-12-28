@@ -20,6 +20,7 @@ export interface PurseCharter { name: string; members: PurseMember[]; rules: Pur
 
 /** One line of the common account book. cms — hashes of the notes or lines on the network behind it. */
 export interface PurseEntry { id: string; at: string; by: Did; kind: 'put' | 'spent' | 'paid'; title: string; amount: number; currency: string; cms: string[]; escrow?: string;
+  /** From the signed agreement of the deal, checked by each member's agent itself: the profile, the parties, in whose name it was concluded. */ deal?: Json;
   /** The deal is over: the money went to the seller or came back. */ outcome?: 'done' | 'returned' }
 
 export function charterErrors(c: PurseCharter): string[] {
@@ -46,14 +47,14 @@ export function charterErrors(c: PurseCharter): string[] {
 /** The charter as it was proposed: without what is filled in on joining. Two of them are the same agreement if this is the same. */
 export const charterDraft = (c: PurseCharter): PurseCharter => ({ ...c, members: c.members.map(({ name, did, url }) => ({ name, did, url })), rules: c.rules.map(({ salt: _s, ...r }) => r) });
 
-/** The rule to spend by: it allows the amount, its pace is not used up (left), and it needs the fewest other people. null — no rule allows it. */
+/** The rule to spend by: it allows the amount, its pace is not used up (left), and it needs the fewest other people; of equal ones — the one more people can vote by, not somebody's personal limit. null — no rule allows it. */
 export function chooseSpending(c: PurseCharter, me: Did, m: PurseMoney, left: (rule: number) => boolean = () => true): { rule: number; others: number } | null {
   let best: { rule: number; others: number } | null = null;
   c.rules.forEach((r, rule) => {
     if (r.max && (r.max.currency !== m.currency || m.amount > r.max.amount)) return;
     if (!left(rule)) return;
     const others = r.votes - (r.of.includes(me) ? 1 : 0);
-    if (!best || others < best.others) best = { rule, others };
+    if (!best || others < best.others || (others === best.others && r.of.length > c.rules[best.rule]!.of.length)) best = { rule, others };
   });
   return best;
 }
@@ -87,7 +88,7 @@ export type PurseMessage =
   /** votes — one per act of the question; null — no. */
   | { t: 'vote'; ask: string; votes: Json[] | null; reason?: string }
   | { t: 'withdrawn'; ask: string }
-  | { t: 'entry'; purse: string; entry: PurseEntry; openings?: Json }
+  | { t: 'entry'; purse: string; entry: PurseEntry; openings?: Json; agreement?: Json }
   | { t: 'leaving'; purse: string }
   | { t: 'removed'; purse: string }
   /** I am online at this address: send what has been waiting for me. */
