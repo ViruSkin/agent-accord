@@ -1,12 +1,10 @@
 ---
 import Base from '../layouts/Base.astro';
 import { text } from '../content/site';
-import type { Lang } from '../i18n';
-const { lang } = Astro.props as { lang: Lang };
-const e = text[lang].ex;
-const layers = text[lang].home.layers;
+const e = text.ex;
+const layers = text.home.layers;
 ---
-<Base lang={lang} title={e.title} page="examples">
+<Base title={e.title} page="examples">
   <section class="bg-gradient-to-b from-indigo-50/70 to-white py-20"><div class="wrap"><h1 class="mb-5 text-4xl font-bold tracking-tight md:text-5xl">{e.h1}</h1><p class="max-w-3xl text-xl text-slate-600">{e.lead}</p></div></section>
   <section class="block-sec"><div class="wrap">
     <div class="grid gap-4 md:grid-cols-3">{layers.cards.map((c, i) => (

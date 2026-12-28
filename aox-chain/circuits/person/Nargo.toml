@@ -1,6 +1,0 @@
-[package]
-name = "person"
-type = "bin"
-authors = ["AOX"]
-
-[dependencies]

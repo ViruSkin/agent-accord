@@ -1,6 +1,0 @@
-[package]
-name = "lock"
-type = "bin"
-authors = ["AOX"]
-
-[dependencies]

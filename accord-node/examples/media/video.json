@@ -1,0 +1,56 @@
+{
+  "organization_claims": {
+    "legal_name": "Example Online Cinema LLC",
+    "registration_number": "0000000000004",
+    "address": "Exampleville"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "card": {
+    "name": "Example Online Cinema",
+    "kind": "video",
+    "description": "Films by subscription; new releases — 48-hour rental"
+  },
+  "plans": [
+    {
+      "id": "base",
+      "title": "Catalog subscription",
+      "period_days": 30,
+      "price": {
+        "amount": 39900,
+        "currency": "RUB"
+      },
+      "includes": "all"
+    }
+  ],
+  "items": [
+    {
+      "code": "f-river",
+      "title": "Quiet River",
+      "kind": "film",
+      "in_subscription": true,
+      "content": "stream of the film \"Quiet River\""
+    },
+    {
+      "code": "f-north",
+      "title": "Northern Route",
+      "kind": "film",
+      "in_subscription": true,
+      "content": "stream of the film \"Northern Route\""
+    },
+    {
+      "code": "f-new",
+      "title": "New Release of the Week",
+      "kind": "film",
+      "price": {
+        "amount": 29900,
+        "currency": "RUB"
+      },
+      "rental_hours": 48,
+      "in_subscription": false,
+      "content": "stream of the film \"New Release of the Week\""
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+// Example: the "purchase with delivery or pickup" tool (profile commerce/v1) for AI agents through the gateway. Payment is a private escrow on the Accord network.
+import { z } from 'zod';
+import { openDispute, HttpChannel, type Json, type Did, type HashId, type DocumentPresentation } from 'accord-core';
+import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../accord-agent/examples/commerce/buy.ts';
+import type { PlanPolicy } from '../../../accord-agent/examples/commerce/plan.ts';
+import type { Gateway } from '../../src/gateway.ts';
+import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
+
+export interface CommerceOptions {
+  /** Accord network: the network's did, node, name. */
+  chain: ChainRef;
+  /** Arbiters the person trusts; the specific one is drawn by lot from those shared with the other parties. */
+  arbiters: ArbiterChoice;
+  schema?: string;
+  policy?: PlanPolicy;
+}
+
+export function commerceTools(o: CommerceOptions) {
+  return (gw: Gateway, book: HitBook): Tool[] => [{
+    name: 'commerce_prepare_purchase', title: 'Prepare a purchase with delivery or pickup',
+    description: 'For a commerce.listing find: the shop\'s quote (price, availability, a 10-minute reservation) and the best delivery to the person\'s area — or, with fulfillment=pickup, the nearest pickup location. After the person confirms, the gateway concludes the agreement and locks the payment. For pickup the shop reports with a ready fact that the order is ready. Once received — accord_report received.',
+    input: z.object({
+      hit: z.string().describe('number of the find from accord_search, for example h3'),
+      variant: z.number().int().min(0).optional().describe('index of the variant in the record; by default the first matching one from the find'),
+      quantity: z.number().int().positive().describe('quantity; for goods sold by weight — in grams'),
+      service: z.enum(['standard', 'express']).optional(),
+      fulfillment: z.enum(['delivery', 'pickup']).optional().describe('delivery (default) or pickup — the person collects it themselves'),
+      document: z.string().optional().describe('document number from docs_list (for example, a prescription), if the listing is sold on a document; the gateway shows the seller only the required fields'),
+    }),
+    async run(x) {
+      const owner = gw.owner();
+      const pickup = x.fulfillment === 'pickup';
+      if (!owner.zone || (!pickup && !owner.address)) throw new Error(pickup ? 'the person\'s area is not set — ask them to set up the gateway' : 'the person\'s area and delivery address are not set — ask them to set up the gateway');
+      const hit = book.get(String(x.hit));
+      const variant = x.variant !== undefined ? Number(x.variant) : hit.variants[0] ?? 0;
+      // a listing sold "on a document": the seller gets only the fields it requires (type, matching fields, quantity), not the diagnosis
+      const need = (hit.record.body as { requires_document?: { type: string; fields?: Record<string, Json>; quantity_field?: string } }).requires_document;
+      let documents: DocumentPresentation[] | undefined;
+      if (need) {
+        if (!x.document) throw new Error(`this listing is sold on a document of type ${need.type} — find it in docs_list and pass document`);
+        const h = gw.agent.documents.get(String(x.document));
+        if (!h || h.document.type !== need.type) throw new Error(`wrong type of document, expected ${need.type}`);
+        documents = [gw.agent.documents.present(h.document.id, [...Object.keys(need.fields ?? {}), ...(need.quantity_field ? [need.quantity_field] : [])])];
+      }
+      const pq = await quotePurchase(gw.agent, { hit, variant, ...(documents ? { documents } : {}), quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}), ...(pickup ? { fulfillment: 'pickup' as const } : {}) });
+      const s = pq.summary;
+      const details = { item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
+        arbiter: s.arbiter, arbiter_fee_if_dispute: s.arbiter_fee,
+        // the shop insured the cargo: the buyer does not pay for that; if the cargo is lost, the insurer pays the shop
+        cargo_insured_by_seller: s.insured } as unknown as Json;
+      const c = gw.requestConfirmation(`Pay: ${s.title} × ${s.quantity}, up to ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
+        const r = await executePurchase(gw.agent, pq, { address: gw.owner().address ?? {}, zone: owner.zone!, chain: o.chain, ...(o.policy ? { policy: o.policy } : {}) });
+        return r as unknown as Json;
+      // AP2: the payee is the seller (the escrow itself splits the amount between the shop and the carrier)
+      }, undefined, { payee: payeeOf(hit), amount: s.total_max, items: [{ id: s.sku, title: s.title, quantity: s.quantity }] });
+      return { confirmation: c.id, status: 'waiting for the person\'s confirmation', summary: details,
+        next: 'Tell the person the amount and ask them to confirm in the gateway. Then call accord_next_event: confirmation.confirmed/declined will arrive, then action.done with the agreement id, then payment and delivery events. If the person has granted open AP2 mandates, it can be paid without them: ap2_checkout, then ap2_pay.' } as unknown as Json;
+    },
+  }, {
+    name: 'commerce_dispute', title: 'Open a dispute about a deal',
+    description: 'Something is wrong with the order (wrong item, defect, not delivered) — a dispute: payouts to the shop and the carrier are stopped and a statement goes to the arbiter; the ruling arrives as an escrow.fact ruling event. Without an arbiter only a settlement is possible (commerce_settle).',
+    input: z.object({ agreement: z.string(), reason: z.string().describe('what is wrong, in the person\'s words') }),
+    async run(x) {
+      const id = String(x.agreement) as HashId;
+      const a = gw.agent.deals.agreement(id);
+      if (!a) throw new Error('no such deal');
+      const fee = a.offer.roles.arbiter ? (a.offer.quotes.find(q => q.issuer === a.offer.roles.arbiter)?.terms as { fee?: { amount: number; currency: string } } | undefined)?.fee : undefined, fee0 = fee?.amount ?? 0;
+      // a dispute stops the payout and places a deposit from the person's money — only with their confirmation
+      return askHuman(gw, `Open a dispute about deal ${id.slice(0, 18)}…${fee0 ? ` (deposit ${fee0 / 100} ${fee!.currency} — it returns if you are right)` : ''}`, { agreement: id, reason: String(x.reason), deposit: fee0 }, async () => {
+      const arb = a.offer.roles.arbiter;
+      const url = (a.offer.terms as { arbiter_url?: string }).arbiter_url;
+      const e = await gw.agent.deals.fact(id, 'disputed', { reason: String(x.reason) });
+      if (!e.ok) throw new Error(e.error ?? 'the network did not accept the dispute');
+      if (!arb || !url) return { payment: 'locked', arbiter: null, next: 'The deal has no arbiter: the automatic payout is stopped, agree with the shop and the carrier — commerce_settle.' } as unknown as Json;
+      const fee = ((a.offer.quotes.find(q => q.issuer === arb)?.terms as { fee?: { amount: number } } | undefined)?.fee?.amount) ?? 0;
+      if (fee > 0) { const d = await disputeDeposit(gw.agent, id); if (!d.ok) throw new Error(`the deposit was not placed: ${d.error}`); }   // deposit: the arbiter's fee, the losing party pays
+      const c = await openDispute(new HttpChannel(url), gw.agent.keys, arb, id, String(x.reason));
+      return { payment: 'locked', case: c.status, arbiter: arb, deposit: fee, next: 'The arbiter\'s ruling will arrive as an event. If the person is right, the deposit returns.' } as unknown as Json;
+      });
+    },
+  }, {
+    name: 'commerce_settle', title: 'Settlement',
+    description: 'Settlement: how much the shop and the carrier get, the rest returns to the person (for pickup, do not give carrier). It takes effect when the other parties sign the same; then the payout is immediate and the arbiter\'s fee is cancelled.',
+    input: z.object({ agreement: z.string(), seller: z.number().int().min(0), carrier: z.number().int().min(0).optional() }),
+    async run(x) {
+      const id = String(x.agreement) as HashId, seller = Number(x.seller), carrier = Number(x.carrier ?? 0);
+      const a = gw.agent.deals.agreement(id);
+      if (!a) throw new Error('no such deal');
+      // the amounts are hidden: the three parties to the settlement receive their openings
+      const withCarrier = !!a.offer.roles.carrier;
+      const all = [a.offer.roles.buyer!, a.offer.roles.seller!, ...(withCarrier ? [a.offer.roles.carrier!] : [])];
+      return askHuman(gw, `Settlement: to the shop ${seller / 100}${withCarrier ? `, to the carrier ${carrier / 100}` : ''}, the rest to you`, { agreement: id, seller, ...(withCarrier ? { carrier } : {}) }, async () => {
+        const e = await gw.agent.deals.fact(id, 'settlement', {}, undefined, { seller: { value: seller, to: all }, ...(withCarrier ? { carrier: { value: carrier, to: all } } : {}) });
+        if (!e.ok) throw new Error(e.error ?? 'the network did not accept the proposal');
+        return { payment: 'locked', next: withCarrier ? 'Waiting for the shop and the carrier to sign the same — an escrow.closed event will arrive.' : 'Waiting for the shop to sign the same — an escrow.closed event will arrive.' } as unknown as Json;
+      });
+    },
+  }];
+}
+
+export const commerceSphere = (o: CommerceOptions): Sphere => ({
+  name: 'commerce', title: 'Purchases', schemas: ['goods', 'food'], tools: commerceTools(o),
+  about: 'Goods and food: a purchase with delivery or pickup (including listings sold on a document, for example a prescription), a dispute, a settlement.',
+});

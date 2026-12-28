@@ -1,0 +1,305 @@
+{
+  "v": 0,
+  "name": "news",
+  "version": "0.4",
+  "description": "News as facts (ADR 0020): a fact is what, where, when and what it is based on; a story is an editorial presentation of facts (report, analysis, opinion). A correction is a new record with the same code; the history stays in the source's journal.",
+  "record_types": {
+    "news.fact": {
+      "description": "Fact: what happened, where, when, what it is based on",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 1,
+          "max": 120
+        },
+        "what": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "min": 1,
+          "max": 2000
+        },
+        "kind": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 1,
+          "max": 80,
+          "description": "event type, refined after a dot; the vocabulary is kept by the indexer"
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "filter": true,
+            "min": 1,
+            "max": 80
+          },
+          "max": 10,
+          "description": "topics"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "filter": true,
+            "min": 1,
+            "max": 80
+          },
+          "max": 20
+        },
+        "zone": {
+          "type": "geo",
+          "filter": true
+        },
+        "place": {
+          "type": "string",
+          "search": true,
+          "max": 200
+        },
+        "happened_at": {
+          "type": "datetime",
+          "required": true,
+          "filter": "range"
+        },
+        "lang": {
+          "type": "string",
+          "filter": true,
+          "min": 2,
+          "max": 10
+        },
+        "based_on": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "filter": true
+          },
+          "max": 20,
+          "description": "records the fact is based on (someone else's fact means this is a retelling)"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "min": 1,
+            "max": 500
+          },
+          "max": 20,
+          "description": "hashes of photos and documents, links"
+        },
+        "captures": {
+          "type": "array",
+          "items": {
+            "type": "text",
+            "min": 1,
+            "max": 200000
+          },
+          "max": 10,
+          "description": "capture proofs (spec 09 §Capture proof): the device signed the photo from evidence, the time and the place"
+        },
+        "bond": {
+          "type": "string",
+          "min": 1,
+          "max": 80,
+          "description": "witness bond held by the indexer (bond/v0): id of the bond deal"
+        },
+        "status": {
+          "type": "enum",
+          "values": [
+            "published",
+            "withdrawn"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "note": {
+          "type": "text",
+          "max": 1000,
+          "description": "what was corrected or why it was withdrawn"
+        }
+      }
+    },
+    "news.story": {
+      "description": "Story: a presentation of facts (report, analysis, opinion)",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 1,
+          "max": 120
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "min": 1,
+          "max": 300
+        },
+        "text": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "min": 1,
+          "max": 50000
+        },
+        "form": {
+          "type": "enum",
+          "values": [
+            "report",
+            "analysis",
+            "opinion"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "filter": true
+          },
+          "max": 100
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "filter": true,
+            "min": 1,
+            "max": 80
+          },
+          "max": 10
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "filter": true,
+            "min": 1,
+            "max": 80
+          },
+          "max": 20
+        },
+        "zone": {
+          "type": "geo",
+          "filter": true
+        },
+        "lang": {
+          "type": "string",
+          "filter": true,
+          "min": 2,
+          "max": 10
+        },
+        "status": {
+          "type": "enum",
+          "values": [
+            "published",
+            "withdrawn"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "note": {
+          "type": "text",
+          "max": 1000
+        },
+        "price": {
+          "type": "money",
+          "filter": "range",
+          "description": "paid story: text is the introduction, the full text is sold by the source (a permanent purchase, ADR 0017)"
+        }
+      }
+    },
+    "news.source": {
+      "description": "Source profile: who, about what, where",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 1,
+          "max": 120
+        },
+        "name": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "min": 1,
+          "max": 200
+        },
+        "about": {
+          "type": "text",
+          "search": true,
+          "max": 2000
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "filter": true,
+            "min": 1,
+            "max": 80
+          },
+          "max": 20
+        },
+        "zone": {
+          "type": "geo",
+          "filter": true
+        },
+        "lang": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "filter": true,
+            "min": 2,
+            "max": 10
+          },
+          "max": 10
+        }
+      }
+    },
+    "news.translation": {
+      "description": "Translation of one's own or someone else's record; the translator signs their own text",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 1,
+          "max": 120
+        },
+        "of": {
+          "type": "ref",
+          "required": true,
+          "filter": true
+        },
+        "lang": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "min": 2,
+          "max": 10
+        },
+        "title": {
+          "type": "text",
+          "search": true,
+          "max": 300
+        },
+        "text": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "min": 1,
+          "max": 50000
+        }
+      }
+    }
+  }
+}

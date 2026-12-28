@@ -1,0 +1,75 @@
+{
+  "v": 0,
+  "name": "gov",
+  "version": "0.1",
+  "description": "Example schema of a government services indexer: agencies and their services",
+  "record_types": {
+    "gov.agency": {
+      "description": "Agency: what it is and where",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "kind": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 32
+        },
+        "region": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 64
+        }
+      }
+    },
+    "gov.service": {
+      "description": "Agency service: state fee, statutory term, what to present",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 64
+        },
+        "title": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "agency": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 32
+        },
+        "fee": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "term_days": {
+          "type": "integer",
+          "required": true,
+          "min": 1,
+          "filter": "range"
+        },
+        "requires": {
+          "type": "text",
+          "max": 1000
+        },
+        "region": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 64
+        }
+      }
+    }
+  }
+}

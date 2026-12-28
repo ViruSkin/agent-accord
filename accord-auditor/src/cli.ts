@@ -1,0 +1,33 @@
+#!/usr/bin/env bun
+// Auditor: init — keys and journal; serve — accept requests under warrants. spec 11, ADR 0023
+import { parseArgs } from 'node:util';
+import { Auditor } from './auditor.ts';
+import { startServer } from '../../accord-node/src/index.ts';
+import type { Did } from 'accord-core';
+
+const HELP = `accord-auditor — auditor (court, tax authority, central bank)
+  init --name <name> [--court <did> …]    the auditor's keys and journal; whose warrants to trust
+  serve --chain-url <url> [--port 7900]   disclose shares under warrants; copies of transactions come from this network node
+  courts --court <did> …                  replace the list of courts
+  keys rotate [--next <file>] [--after <file>]   rotate the keys (same did): the rotation is recorded in the journal`;
+const { values: o, positionals: [cmd, sub] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' },  name: { type: 'string' }, court: { type: 'string', multiple: true }, 'chain-url': { type: 'string' }, port: { type: 'string' } } });
+const dir = o.data ?? 'data';
+switch (cmd) {
+  case 'init': console.log(`auditor: ${(await Auditor.init(dir, { name: o.name ?? 'Auditor', courts: (o.court ?? []) as Did[] })).did}`); break;
+  case 'keys': {
+    if (sub !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>]');
+    const n = (await Auditor.open(dir)).node;
+    const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+    console.log(`keys rotated: set ${r.rotation.n}, same did (${n.did}). Move the new next-key secret off this machine.`);
+    break;
+  }
+  case 'courts': (await Auditor.open(dir)).setCourts((o.court ?? []) as Did[]); console.log('saved'); break;
+  case 'serve': {
+    if (!o['chain-url']) throw new Error('--chain-url');
+    const a = await Auditor.open(dir, { chainUrl: o['chain-url'] });
+    const s = startServer(a.node, Number(o.port ?? 7900), '127.0.0.1', { extra: a.handlers() });
+    console.log(`auditor ${a.did} on :${s.port}`);
+    break;
+  }
+  default: console.log(HELP);
+}

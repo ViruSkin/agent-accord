@@ -1,0 +1,54 @@
+{
+  "organization_claims": {
+    "legal_name": "Example Music LLC",
+    "registration_number": "0000000000005",
+    "address": "Exampleville"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "card": {
+    "name": "Example Music",
+    "kind": "music",
+    "description": "Listen to everything by subscription or buy a track forever"
+  },
+  "plans": [
+    {
+      "id": "music",
+      "title": "Music subscription",
+      "period_days": 30,
+      "price": {
+        "amount": 19900,
+        "currency": "RUB"
+      },
+      "includes": "all"
+    }
+  ],
+  "items": [
+    {
+      "code": "t-morning",
+      "title": "Morning (by Example Band)",
+      "kind": "track",
+      "price": {
+        "amount": 9900,
+        "currency": "RUB"
+      },
+      "rental_hours": null,
+      "in_subscription": true,
+      "content": "track \"Morning\""
+    },
+    {
+      "code": "t-road",
+      "title": "Road (by Example Singer)",
+      "kind": "track",
+      "price": {
+        "amount": 9900,
+        "currency": "RUB"
+      },
+      "rental_hours": null,
+      "in_subscription": true,
+      "content": "track \"Road\""
+    }
+  ]
+}

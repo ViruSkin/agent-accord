@@ -1,0 +1,84 @@
+{
+  "organization_claims": {
+    "legal_name": "Example Cinema LLC",
+    "registration_number": "0000000000003",
+    "address": "20 Peace Ave, Exampleville"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "card": {
+    "name": "Example Cinema",
+    "address": "20 Peace Ave",
+    "geo": {
+      "lat_e6": 55765000,
+      "lon_e6": 37636000
+    },
+    "description": "Two halls"
+  },
+  "halls": [
+    {
+      "id": "h1",
+      "name": "Hall 1",
+      "rows": 10,
+      "seats": 14
+    },
+    {
+      "id": "h2",
+      "name": "Hall 2",
+      "rows": 6,
+      "seats": 10
+    }
+  ],
+  "films": [
+    {
+      "code": "f-comedy",
+      "title": "Weekend Comedy",
+      "duration_min": 110,
+      "age": "12+"
+    },
+    {
+      "code": "f-premiere",
+      "title": "Premiere: private screening",
+      "duration_min": 130,
+      "age": "16+"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "s-evening",
+      "film": "f-comedy",
+      "hall": "h1",
+      "starts_in_min": 180,
+      "price": {
+        "amount": 45000,
+        "currency": "RUB"
+      },
+      "rules": {
+        "transfers": 1,
+        "per_person": 10,
+        "settle": "after_start",
+        "return_before_min": 60,
+        "return_fee_pct": 10
+      }
+    },
+    {
+      "id": "s-premiere",
+      "film": "f-premiere",
+      "hall": "h2",
+      "starts_in_min": 240,
+      "price": {
+        "amount": 120000,
+        "currency": "RUB"
+      },
+      "rules": {
+        "transfers": 0,
+        "per_person": 1,
+        "settle": "on_issue",
+        "return_before_min": 0,
+        "return_fee_pct": 0
+      }
+    }
+  ]
+}

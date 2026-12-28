@@ -1,0 +1,96 @@
+{
+  "v": 0,
+  "name": "media",
+  "version": "0.1",
+  "description": "Example schema of an indexer of digital services: services with subscriptions and items (films, tracks) (ADR 0017).",
+  "record_types": {
+    "media.service": {
+      "description": "Service",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "video",
+            "music",
+            "channel"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true
+        },
+        "plans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "fields": {
+              "id": {
+                "type": "string",
+                "required": true
+              },
+              "title": {
+                "type": "string",
+                "required": true
+              },
+              "period_days": {
+                "type": "integer",
+                "required": true
+              },
+              "price": {
+                "type": "money",
+                "required": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "media.item": {
+      "description": "Film, track",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "filter": true
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "film",
+            "track"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "service": {
+          "type": "string",
+          "search": true
+        },
+        "in_subscription": {
+          "type": "boolean",
+          "filter": true
+        },
+        "price": {
+          "type": "money",
+          "filter": "range"
+        },
+        "rental_hours": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

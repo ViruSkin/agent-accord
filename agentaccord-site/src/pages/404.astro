@@ -1,13 +1,12 @@
 ---
-// Одна страница на оба языка: веб-сервер отдаёт её для любого неизвестного адреса.
+// The web server returns this page for any unknown address.
 import Base from '../layouts/Base.astro';
-import { LANGS, href, ui } from '../i18n';
+import { ui } from '../ui';
 ---
-<Base lang="en" title="404 — Agent Accord" page="" noindex>
+<Base title="404 — Agent Accord" page="" noindex>
   <section class="py-24"><div class="wrap">
-    <h1 class="mb-10 text-6xl font-bold tracking-tight">404</h1>
-    <div class="grid gap-5 sm:grid-cols-2">{LANGS.map(l => (
-      <div class="card" lang={l}><h3>{ui[l].notFound}</h3><p><a class="text-accent underline" href={href(l)}>{ui[l].toHome}</a></p></div>
-    ))}</div>
+    <h1 class="mb-6 text-6xl font-bold tracking-tight">404</h1>
+    <p class="mb-8 text-lg">{ui.notFound}</p>
+    <a class="btn btn-primary" href="/">{ui.toHome}</a>
   </div></section>
 </Base>

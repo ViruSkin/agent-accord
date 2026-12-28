@@ -1,0 +1,18 @@
+{
+  "name": "accord-node",
+  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Accord node framework: organization node — journal, passport, registration at indexers",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "cli": "bun src/cli.ts"
+  },
+  "dependencies": {
+    "accord-core": "file:../accord-core"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "organization_claims": {
+    "legal_name": "Example Author, sole proprietor",
+    "registration_number": "0000000000006",
+    "address": "Exampleville"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "card": {
+    "name": "Example Author's Channel",
+    "kind": "channel",
+    "description": "Private posts for subscribers"
+  },
+  "plans": [
+    {
+      "id": "channel",
+      "title": "Channel subscription",
+      "period_days": 30,
+      "price": {
+        "amount": 29900,
+        "currency": "RUB"
+      },
+      "includes": []
+    }
+  ],
+  "items": [],
+  "key_epoch_days": 30
+}

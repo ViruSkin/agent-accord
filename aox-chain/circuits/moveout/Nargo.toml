@@ -1,6 +1,0 @@
-[package]
-name = "moveout"
-type = "bin"
-authors = ["AOX"]
-
-[dependencies]

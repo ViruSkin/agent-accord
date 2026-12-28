@@ -1,0 +1,65 @@
+{
+  "v": 0,
+  "name": "fund",
+  "version": "0.1",
+  "description": "Example schema of an indexer of all-or-nothing fundraising campaigns",
+  "record_types": {
+    "fund.organizer": {
+      "description": "Campaign organizer profile",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        }
+      }
+    },
+    "fund.campaign": {
+      "description": "Campaign: goal, minimum pledge, withdrawal deadline, decision deadline; for a post-campaign award — the deadline for choosing the executor and the deadline for the works",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 128
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true,
+          "max": 500
+        },
+        "target": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "min_pledge": {
+          "type": "money",
+          "required": true
+        },
+        "withdraw_until": {
+          "type": "datetime",
+          "required": true
+        },
+        "decide_at": {
+          "type": "datetime",
+          "required": true,
+          "filter": "range"
+        },
+        "award_until": {
+          "type": "datetime"
+        },
+        "finish_by": {
+          "type": "datetime"
+        }
+      }
+    }
+  }
+}

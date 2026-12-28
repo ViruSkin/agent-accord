@@ -1,0 +1,25 @@
+{
+  "name": "accord-gateway",
+  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Accord gateway: lets any AI agent act in Accord on behalf of a person (MCP, A2A)",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "cli": "bun src/cli.ts"
+  },
+  "dependencies": {
+    "@a2a-js/sdk": "^1.3.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "accord-core": "file:../accord-core",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

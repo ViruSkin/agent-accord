@@ -1,0 +1,700 @@
+# 12. Accord Network
+
+Status: **v0**, draft. Implementation: `accord-chain`. Decisions: ADR 0009 (money, shielded wallets, escrow), ADR 0010
+(the network), ADR 0019 (signatures), ADR 0023 (audit).
+
+## Purpose
+The network where money lives: issuers' currencies, transfers, escrow under agreements (section 05), stakes,
+shielded wallets, document uses (section 09). It has no token of its own and no fees. Blocks are confirmed by
+accredited organizations; a block is final at the moment it is decided.
+
+## Terms
+- **Transaction** (tx) — a record signed by a participant, containing an action.
+- **Block** — an ordered set of transactions with the network time and the hash of the state after it.
+- **Network time** — the block time, ms. All deadlines and conditions are counted by it, not by a node's clock.
+- **State** — the result of executing all blocks from genesis. Any node MUST get the same state from the same blocks:
+  only integers and network time, no node clocks and no randomness.
+- **Validator** — an organization accredited on the network with the `validator` role.
+
+## Genesis
+`{ v: 0, chain, ledger, time, accreditors, accreditations, params, audit? }`
+- `chain` — the network's name, included in every signature of a transaction, vote and proposal.
+- `ledger` — the did by which agreements name the network in the payment plan (`plan.ledger`, section 05).
+- `accreditors` — the network's accreditors: only they change accreditations; their transactions are not limited.
+- `accreditations` — `[{ subject, roles, until }]`: the first validators, issuers, verifiers.
+- `params` — `{ tx_ttl_ms, max_drift_ms, limits: { none, person, organization } }`, where a limit is `{ burst, per_min }`.
+  Default v0 values: `tx_ttl_ms` 600 000, `max_drift_ms` 2 000, limits `none` 2/2, `person` 10/10,
+  `organization` 120/600.
+- `audit` — auditors by jurisdiction `{ jurisdictions: [{ code, members: [{ did, name, keyset, url? }], k, currencies }] }`
+  (section 11 §Jurisdictions). If absent, copies are not needed.
+
+## Transaction
+`{ v: 0, chain, from, type, body, at, sig }`, signed with the key of `from` over `"accord/tx/v0\n"` ‖ JCS({ v, chain, from, type,
+body, at }). The transaction id is the hash (JCS) of the whole transaction including the signature.
+
+A transaction is **accepted for execution** if, in this order:
+1. its form and signature are valid, `chain` is this network, and there are no extra fields; the signature is checked
+   against the sender's key rotations known to the **network** (§Key rotation), not to the node's memory: a signature by a
+   set that the network already knows to be rotated out is not accepted;
+2. no transaction with the same id is among the accepted ones (`duplicate`);
+3. `at ≤ block time + max_drift_ms` and `block time − at < tx_ttl_ms` (`expired`) — strictly: at the moment `at + tx_ttl_ms`
+   the acceptance entry has already been forgotten (§Block execution), so the transaction itself is no longer valid;
+4. the transaction limit allows it (§Transaction limit, `rate_limited`).
+
+An accepted transaction is remembered until `at + tx_ttl_ms` (a repeat is rejected) and is executed. A failed execution
+**changes nothing** except the limit spent and the "accepted" mark. The result of each transaction — success or a refusal
+code — is part of executing the block.
+
+**Refusal codes:** `bad_request`, `duplicate`, `expired`, `rate_limited`, `forbidden`, `not_found`, `conflict`,
+`too_early`, `insufficient_funds`, `no_reserve`, `over_reserve`, `double_spend`, `bad_proof`, `internal`.
+
+### Transaction types
+| Transaction | Who | What |
+|---|---|---|
+| `keys.rotate` `{}` | anyone | announce a rotation of one's keys to the network (signed with the new set, §Key rotation) |
+| `accredit` `{ subject, roles, until }`, `unaccredit` `{ subject }` | the network's accreditor | roles of organizations |
+| `passport.bind` `{ credential, disclosures }` | holder | bind a passport to an account (limit) |
+| `passport.enroll` `{ credential, disclosures, secret_hash }` | holder | enroll a passport in the anonymous limit list |
+| `passport.revoke` `{ id }` | verifier | revoke a passport it issued |
+| `reserve.attest` `{ issuer, currency, amount, until }` | verifier | attest an issuer's reserve |
+| `issue` `{ currency, amount, to }` | issuer | issuance to an open account |
+| `redeem` `{ currency, amount, issuer }` | anyone | redemption at any issuer of this currency |
+| `redeem.paid` `{ id }` | issuer | the payment for a redemption has been made |
+| `clearing.settle` `{ currency, amount, payer }` | receiving issuer | clearing between issuers is settled |
+| `issuer.succession` `{ issuer, successor, currency, amount }` | the network's accreditor | decision: an issuer's position passes to a successor |
+| `issuer.assume` `{ id }` | successor | the position is transferred, the reserve covers it |
+| `transfer` `{ currency, amount, to }` | anyone | transfer |
+| `stake.lock` `{ currency, amount, beneficiary, purpose }` (`purpose` — a string of up to 64 characters), `stake.resolve` `{ id, action }` | owner / beneficiary | stake |
+| `validator.equivocation` `{ votes: [vote, vote] }` | anyone | proof of a validator's equivocation (§Equivocation) |
+| `escrow.open` `{ agreement }`, `escrow.fact` `{ fact }`, `escrow.deposit` `{ agreement, amount, role? }` | parties | open escrow (section 05) |
+| `document.use` `{ tag, after? }`, `document.register` `{ tag, holder, transfers }`, `document.transfer` `{ tag, issuer, to }`, `document.revoke` `{ tag }` | holder / issuing party | documents (section 09) |
+| `shield.mint`, `shield.deposit`, `shield.transfer`, `shield.withdraw`, `shield.redeem` | issuer / anyone | shielded wallets |
+| `shield.escrow.open`, `shield.escrow.deposit`, `shield.escrow.fact`, `shield.escrow.claim` | role keys | shielded escrow |
+| `shield.escrow.move` | a role key in the destination deal | line move (§Line move) |
+| `shield.escrow.spend` | a role key in the destination deal | spending by power of attorney (§Spending by power of attorney) |
+| `tax.rate` `{ currency, bp, treasury }` | the tax authority of the currency's jurisdiction | the rate of tax in a deal (§Tax in deal) |
+| `vote.open` `{ ballot, title, options, close_at }` | anyone (the organizer) | open a ballot (§Secret ballot) |
+| `vote.cast` `{ ballot, choice, proof, inputs }` | a one-time key | a secret vote (§Secret ballot) |
+| `shield.move.out` | a one-time key (into a deal — a role key of the destination) | hidden move, back to oneself after the deadline (§Hidden move) |
+| `review.ticket` `{ escrow, role, subject_role, subject, link, secret_hash }` | a role key | a ticket for a hidden review (§Review tickets) |
+| `group.open` `{ group, min, max, decide_at, target?, currency? }` | organizer (passport) | open a threshold group (§Groups) |
+| `group.join` `{ group, escrow }` | the group's organizer | admit a shielded deal to the group (§Groups) |
+| `group.sum` `{ group, batch, members, proof, inputs }` | the group's organizer | a proof for a batch that "contributions are not below the threshold" (§Groups) |
+
+An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (three capital letters).
+
+## Block
+`{ v: 0, chain, height, time, prev, proposer, txs, state }`. The **block header** is the same object with `txs` replaced by
+the hash (JCS) of the list of transactions; the **block id** is the hash (JCS) of the header (ADR 0064). A state leaf proof
+carries the header, not the block: the block's transactions do not travel with it.
+- `height` — the previous one + 1; `prev` — the id of the previous block (`null` for the first).
+- `time` strictly increases and is not ahead of the checking node's clock by more than `max_drift_ms`.
+- A block does not contain two transactions with the same signature.
+- `state` — the state root after the block (§State root). A node MUST execute the block itself and compare the root.
+
+**Block execution** at block time `T`:
+1. Beginning: forget accepted transactions with an expiry ≤ T; forget anonymous limit tags older than the previous minute and
+   list roots that stopped being current before the previous minute; remove from the anonymous limit list passports with an
+   expiry ≤ T; recompute the conditions of all unsettled escrows (open and shielded) at time T, so that deadlines from
+   agreements trigger exactly by the block time.
+2. The transactions, in block order.
+3. The state's `height` and `time` become those of the block.
+
+**Blocks only when there is work:** a transaction has arrived, or the nearest deadline of some escrow has come (`after`,
+`deadline` in conditions). There are no empty blocks by the clock; waiting for a deadline is a single one-shot timer for
+the nearest deadline.
+
+
+## Node consensus
+The Tendermint algorithm ("The latest gossip on BFT consensus", 2018) with equal votes.
+- **The validator list** for a height is those accredited with the `validator` role in the state after the previous block,
+  sorted by did. If an accreditation is revoked, the node drops out from the next block.
+- **The proposer** at height h in round r is `validators[(h + r) mod n]`.
+- **A proposal** is `{ v: 0, chain, height, round, valid_round, block, proposer, sig }`, signed over
+  `"accord/proposal/v0\n"` ‖ JCS({ v, chain, height, round, valid_round, block: block id, proposer }).
+- **A vote** is `{ v: 0, chain, kind: prevote | precommit, height, round, block | null, validator, sig }`, signed over
+  `"accord/vote/v0\n"` ‖ JCS(without `sig`).
+- **A quorum** is `⌊2n/3⌋ + 1`; "at least one honest" is `⌊(n − 1)/3⌋ + 1`.
+- **A decision** `{ height, round, block, precommits }` is valid if precommits for this block in this round are signed by
+  different validators from the list, no fewer than a quorum. The network works as long as more than 2/3 are honest and live.
+- **Validator memory (ADR 0105).** A validator MUST write its vote or proposal, together with the locked block
+  (`locked`, `valid`), to disk before sending it. After a restart it continues the height from the same round, and at a step
+  where it has already voted it repeats the recorded vote. If a vote is recorded at a height ahead of its blocks, it
+  MUST NOT vote before that height.
+- Round timeouts (v0: proposal 1500 ms, vote 800 ms, increase per round 400 ms) are one-shot, not periodic.
+
+## Equivocation
+**Equivocation** is two signed votes by one validator with the same `chain`, `kind`, `height`, `round` and different
+`block` (`null` is also a value). This is the only way to get two decisions at one height, so it is punished.
+- **The validator's stake** is a `stake.lock` with `purpose: "validator"`; the beneficiary MUST be the network's accreditor
+  (otherwise seizure would return the money to the validator itself: `bad_request`). The network's accreditor SHOULD
+  accredit a validator only with such a stake; this is the accreditor's own rule, and the network does not enforce it.
+- **The proof** is submitted by anyone with the `validator.equivocation` transaction. The network checks both votes itself
+  (signatures, one network, one step, different blocks): `bad_request` if it is not a proof; `conflict` if this
+  equivocation has already been proven.
+- **The outcome**, in one block: the `validator` role is removed from the validator (from the next height it is not in the
+  list); all its validator stakes in the `locked` state are seized in favor of the beneficiaries (`slashed`). If there is
+  neither a role nor a stake — `not_found`. The proof is written to the state (`["equivocation", key]`).
+- **Who notices.** A node that receives from a validator a second vote at the same step for a different block MUST send
+  `validator.equivocation` at once (on the event, not on a timer); the first vote is the one counted.
+- There is no reward for the reporter in v0.
+
+## Transaction limit
+Each transaction spends one unit of the sender's allowance of transactions. The allowance is `burst` and refills evenly at
+`per_min` per minute; it is counted in thousandths of a transaction at the moment of the transaction:
+`allowance = min(burst·1000, previous + ⌊(T − previous time)·per_min·1000 / 60 000⌋)`; the transaction passes if the allowance ≥ 1000.
+- Whose limit: an accreditor has no limit; a bound valid passport sets the limit (the limit key is the passport
+  `issuer#id`, so two accounts with one passport share one allowance) as long as the verifier that issued it is accredited;
+  an accredited organization gets `organization`; everyone else gets `none`.
+- A `person` passport gives `person`, `organization` and `vehicle` give `organization`; the passport claim
+  `ops: { burst, per_min }` sets its own limit.
+- The limit does not concern amounts.
+- **Role keys of a shielded deal** (they have no passport) spend the allowance of the deal itself: 32 transactions for facts,
+  deposits and claims (`shield.escrow.fact`, `.deposit`, `.claim`).
+- **Anonymous limit** — §Anonymous sender.
+
+## Accreditation and passports
+- `accredit` replaces the subject's roles (unique, in order) and term; `unaccredit` deletes the accreditation.
+  Roles in v0: `validator`, `issuer`, `verifier`. A role is in force while `until` > network time.
+- **A passport** (section 09) is accepted if the signature is valid, `subject` is the sender, it was issued by a `verifier`
+  accredited on the network, it has not expired, it has not been revoked, and the disclosed claims are from the passport.
+- `passport.revoke` is available only to the verifier that issued it; the revocation key is `issuer#id`.
+- **If a verifier has lost its accreditation** (`unaccredit`, or `until` has passed), its passports stop giving a limit, and
+  those enrolled in the anonymous list leave it at the beginning of the next block (like expired ones): the previous list
+  roots are invalid.
+
+## Key rotation
+- The network keeps participants' key rotations in its state: the leaf `["key_rotation", did]` holds the time of each
+  rotation in order. It learns of a rotation from the signature of an accepted transaction: a signature by a new set carries
+  the rotation history (section 01). The history in the signature MUST continue the one known to the network (otherwise
+  `bad_request`).
+- The signature of a transaction, vote, block proposal and passport is checked against these rotations, not against the
+  node's memory: otherwise nodes that had seen different things would diverge in the root. A transaction, a vote and a
+  proposal are live: a set that the network knows to be rotated out is not accepted at all; a passport is checked as of the
+  time it was issued.
+- `keys.rotate {}` announces a rotation when there is nothing else to send: after rotating a key that may have leaked, a
+  participant SHOULD send it at once, and then nothing more can be done on the network with the previous set. A verifier
+  and a validator MUST do so.
+
+## Issuers' money
+- **Reserve.** `reserve.attest` from an accredited verifier: the issuer holds `amount` of the national currency until
+  `until`. A new attestation replaces the previous one.
+- **An issuer's position** in a currency is `{ position, issued, redeemed }`: issued minus redeemed at it, adjusted for
+  clearing.
+- **Issuance** (`issue`, `shield.mint`) — only an accredited issuer, with a valid reserve and
+  `position + amount ≤ reserve` (`no_reserve`, `over_reserve`).
+- **Redemption** (`redeem`, `shield.redeem`) — at **any** issuer of this currency (it has a reserve or a position in it;
+  otherwise `forbidden`). The money leaves circulation, that issuer's position decreases, and a claim appears:
+  `{ issuer, currency, amount, holder | claim, paid_at: null }`.
+  The issuer pays outside the network and confirms with `redeem.paid`.
+- **Clearing.** An issuer that has redeemed money issued by others goes negative. When another issuer has transferred the
+  national currency to it from its own reserve, the receiver confirms `clearing.settle { payer }`: its position grows and
+  the payer's position decreases; both must have such a claim and such a position.
+- **One currency for all issuers (ADR 0009, 0068).** `¤THB` from different issuers is indistinguishable: a note in a
+  shielded wallet holds only the currency code. An issuer tag in the note would link transfers and split money into grades.
+- **Issuer successor (ADR 0068).** An issuer leaves (by itself, through revocation of accreditation, in bankruptcy), but its
+  money stays in circulation. Its position is an obligation, and together with the reserve it passes to a successor:
+  - `issuer.succession { issuer, successor, currency, amount }` — a decision by the network's accreditor; `successor` is an
+    accredited issuer, and the position of `issuer` is at least `amount`;
+  - `issuer.assume { id }` — the successor confirms that it has received the reserve outside the network. The network moves
+    `amount` from the departed issuer's position to the successor's position if the successor's valid reserve covers the new
+    position (`no_reserve`, `over_reserve`). A repeat — `conflict`;
+  - the position can be handed over in parts and to several successors; the sum of positions does not change.
+- **Shortfall.** A departed issuer's position that nobody has taken over is visible to everyone on the network: that much
+  money is in circulation without a reserve. It can still be redeemed at any issuer, and the claim on the departed one stays
+  in clearing. Who covers a shortfall beyond the issuer's stake (section 06: seizure) is decided by law and the regulator
+  (insurance, a guarantee fund). An issuer SHOULD keep the reserve separate from its own funds, so that in bankruptcy it
+  passes to the successor in full.
+- **Invariant:** the sum of the issuers' positions in a currency MUST equal all the money of that currency on the network:
+  open accounts, locks and deposits of open escrows, stakes and money in shielded wallets.
+
+## Issuer account (ADR 0102)
+There is no separate "bank payment" mode: a bank takes part in settlement as an issuer. It keeps clients' accounts in the
+national currency itself, outside the network. The messages are envelopes to the issuer (section 10).
+- **Payment from an account** — `issuer.fund { amount, currency, to }` → `issuer.funded { tx }`. `to` is the client's
+  shielded address. The issuer MUST first debit `amount` from the account of the envelope's sender, then issue exactly that
+  amount to `to` (`shield.mint`). If the issuance did not go through, the issuer MUST return the amount to the account.
+  Errors: `insufficient_funds` (not enough in the account), `limit`, `bad_request` (it does not issue this currency).
+- A party that pays from an account asks to issue only the shortfall for the lock or deposit. It MUST wait for the issuance
+  in its wallet and only then lock.
+- **Withdrawal to an account** — first `shield.redeem` at this issuer, then `issuer.cashout { redemption, secret }` →
+  `issuer.cashed { amount, currency }`. The issuer MUST check that:
+  - it has the redemption `redemption`;
+  - it has not been paid yet (`conflict`);
+  - `sha256(secret) = claim` (`forbidden`).
+
+  It then credits the amount to the sender's account and marks `redeem.paid`. For a redemption the issuer has not
+  seen yet, it waits through the subscription to its own account until a one-shot deadline, without polling (`not_found` at
+  the deadline).
+- The view of the issuer's account (`redemptions`) includes `claim`.
+- What the issuer sees: the client, the amount and the time of issuance or withdrawal. It does not see where the money went.
+
+## Securities (ADR 0091)
+- **Asset code.** For money it is an ISO 4217 currency code, for a security an ISIN (ISO 6166) with a valid check digit.
+  Everything else is the same: transfers, shielded wallets, escrow, deposits with a hidden condition, groups by amount. The
+  unit of a security is one security (there are no fractions).
+- **Depository** — the accreditation role `depository`. Only a depository issues securities, and only an issuer issues money
+  (`forbidden`); a reserve attestation for a security is accepted only for a depository (`bad_request`).
+- **The reserve of a security** is the number of securities, confirmed by a verifier, on the depository's nominee holder
+  account in its register. The position, issuance beyond the reserve, redemption, clearing between depositories and the
+  successor work as for money (the section above). Redemption at a depository is a transfer of the security in the register
+  to the owner's name, outside the network.
+- **Buying and selling** is a deal with two assets (ADR 0087): the buyer locks money for the seller, the seller makes a
+  deposit in securities with a hidden condition; both payouts are released by one condition. The network does not see which
+  security, how many, or at what price.
+
+## Transfers and stakes
+- `transfer` moves money from the sender's open account (`insufficient_funds`).
+- `stake.lock` locks an amount in favor of `beneficiary` (for example, an arbiter's stake with an accreditor, section 06).
+  `stake.resolve { id, action: release | slash }` — only by the beneficiary and only once: `release` returns it to the
+  depositor, `slash` gives it to the beneficiary.
+
+## Open escrow
+Under a signed agreement with a payment plan (section 05); the network sees the amounts and the parties.
+- `escrow.open { agreement }` — the agreement is complete (section 04), the plan has no errors, `plan.ledger` is this
+  network, the sender is the payer; no escrow has been opened for the agreement yet. The plan's amount is locked; the time
+  of opening is `funded_at`.
+- `escrow.fact { fact }` — from a party to the agreement; the fact is checked (section 05); the time of receipt is the block
+  time. A repeat of the same fact changes nothing.
+- `escrow.deposit { agreement, amount, role? }` — a party's deposit in its role.
+- **Conditions** use the language of section 05 at network time. After every transaction on an escrow and at the beginning of
+  every block:
+  1. if nothing has been paid out yet and `refund_all` holds, everything is returned: deposits to those who made them, the
+     rest to the payer; the escrow is closed (`refunded`);
+  2. otherwise, for each unpaid payout: `release` holds — the amount `min(amount by the plan and facts, what is left)` is
+     paid out, for `from_deposit` — no more than what is left of that role's deposit; `cancel` holds — it is cancelled;
+  3. when every payout is paid or cancelled, the remainder is returned: deposits to those who made them (except the roles in
+     the ruling's `forfeit_from`), then to the payer; the escrow is closed (`settled`).
+- A payout is final.
+
+## Documents
+- `document.use { tag, after? }` — record a use by tag (section 09). A tag is used once (`conflict`); with
+  `after: { tag, ms }` — only after the use of `after.tag` and no earlier than `ms` after it (`too_early`).
+- `document.register { tag, holder, transfers ≥ 1 }` — the issuing party registers a transferable document. Registration is
+  kept by the pair (issuing party, tag): someone else's entry with the same tag does not take the issuing party's place; the
+  verifying party reads the registration of the document's signer. A repeat by the same issuing party — `conflict`.
+- `document.transfer { tag, issuer, to }` — only by the current holder, at most `transfers` times, not to oneself.
+- `document.use` can be sent by anyone who knows the tag: the tag can be computed only by someone the document was shown to.
+  The entry names the sender (`by`), and the verifying party sees who recorded the use.
+- `document.revoke { tag }` — revocation by status tag (section 09, ADR 0039). The network remembers who revoked it and
+  when; a repeat by the same one — `conflict`. The network does not check whether the revoking party signed the document:
+  the verifying party does that. The event `{ kind: "document", tag, state: "revoked", by }` goes to all subscribers.
+- The network knows neither the document nor the holder: only tags (computed by those who have seen the document) and
+  holder keys.
+
+## Shielded wallets
+Money in a shielded wallet is **notes**; the network stores only their hashes in a tree. The proofs are UltraHonk (circuits
+in Noir, `accord-chain/circuits/`) with zero knowledge.
+
+**Field and hash.** The field is BN254 Fr (modulus `0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001`).
+The hash `H(xs, tag)` is a sponge on the Poseidon2 permutation of width 4: the state is `[0, 0, 0, tag]`; the j-th element
+is added to `s[j mod 3]`, the permutation is applied after every third and after the last one; the result is `s[0]`.
+
+| Tag | Value | What |
+|---|---|---|
+| NOTE | 1 | note: `H([value, asset, owner, rho])` |
+| NF | 2 | nullifier: `H([sk, cm])` |
+| NODE | 3 | tree node: `H([left, right])` |
+| OWNER | 4 | note owner: `H([sk])` |
+| LINE | 5 | escrow line: `H([cap, asset, escrow, index, recipient, payer, blind])` |
+| AMOUNT | 6 | hidden amount of a fact: `H([value, blind])` |
+| SECRET | 7 | `H([secret])` of the anonymous limit |
+| MEMBER | 8 | list leaf: `H([H(secret), quota])` |
+| RATE | 9 | rate nullifier: `H([secret, epoch, k])` |
+
+Bytes to field: `fieldOf(b)` = SHA-256(b) as a big-endian integer modulo Fr. The currency `asset` is the bytes of the
+ISO 4217 code as a big-endian integer. The deal `escrow` is `fieldOf(UTF-8 id)`. A field element in
+JSON is `0x` and 64 hexadecimal digits, a number less than the modulus.
+
+**Proof binding (ADR 0105).** In every shielded transaction circuit (`transfer`, `lock`, `claim`, `claimtax`, `move`,
+`moveout`, `spend`) the last public input is `binding = fieldOf("accord/proof-binding/v1\n" ‖ JCS({ chain, from, type,
+body }))`, where `body` is the transaction body without `proof` and `rl`. A node MUST compute it itself from the received
+transaction; it is not in `inputs`. A proof therefore cannot be sent under another name, or with other encrypted notes,
+openings or audit copy.
+
+**Wallet key.** `sk = fieldOf(SHA-256(seed ‖ "accord/shielded/sk/v0"))`, where seed is the secret of the participant's first
+key set (section 01; it does not change on key rotation). The note owner is `H([sk], OWNER)`. A shielded address is a did
+(for encrypting the note) and an owner.
+
+**The note tree** has depth 20 (up to 2²⁰ notes). An empty leaf is 0, `Z₀ = 0`, `Zᵢ₊₁ = H([Zᵢ, Zᵢ], NODE)`. The network stores
+only the frontier of the tree and appends leaves in order. A proof MUST refer to a root that the tree has had at some
+point (the network remembers all roots).
+
+**A note for a recipient** is `{ epk, kct, nonce, ct }`: the core's hybrid key agreement (X25519 + ML-KEM-1024, section 01,
+`info` = "note"), AES-256-GCM over the JSON `{ value, currency, rho, owner }`. The recipient is not named: a wallet
+recognizes its notes by trying to decrypt each new one.
+
+**The transfer circuit** (`transfer`) has up to two notes in and two out. The public values, in order:
+`root, nf[2], cm[2], pub_in, pub_out, asset`, then `binding`. It proves: the input notes with a non-zero amount are in the
+tree with the root `root` and belong to the owner of `sk`; `nf` are their nullifiers; `cm` are the output notes;
+`input + pub_in = output + pub_out`; if `pub_in` or `pub_out` is not 0, the currency equals `asset`.
+
+The `shield.*` transactions have the body `{ proof, inputs, notes[2], … }`, where `inputs` are the circuit's public values.
+In common: the root is known; two different nullifiers, neither of them spent (`double_spend`); the proof verifies
+(`bad_proof`). The nullifiers are then remembered and both output notes are appended to the tree.
+| Transaction | pub_in | pub_out | Also |
+|---|---|---|---|
+| `shield.transfer` | 0 | 0 | — |
+| `shield.mint` `{ currency, amount }` | amount | 0 | issuer, reserve (§Issuers' money); the recipient is not visible |
+| `shield.deposit` `{ currency, amount }` | amount | 0 | debited from the sender's open account |
+| `shield.withdraw` `{ currency, amount, to }` | 0 | amount | credited to `to` |
+| `shield.redeem` `{ currency, amount, issuer, claim }` | 0 | amount | the holder is not named and presents the preimage of `claim` (SHA-256, hex) to the issuer |
+
+The network tracks the total money in shielded wallets by currency (entry and exit are open); it is part of the issuers'
+invariant.
+
+**One-time wallet (ADR 0066).** A shielded address contains the owner's did, and in the opening of an escrow line the payer
+is named by this address (§Shielded escrow). When a deal must not be linked to a person, a participant MAY pay from a
+one-time wallet:
+- the wallet key is a new one-time key, the address is its did and its own note owner;
+- money arrives in it by a shielded transfer from the main wallet, so the network does not show from whom;
+- the anonymous limit (§Anonymous sender) is under the owner's passport: the main wallet builds the proof, and the counter
+  of transactions per minute is shared;
+- the audit copy (section 11) is for the owner's transaction: `by` in it is the owner's did and their tag for search by person;
+- the remainder and refunds of the deal come to the one-time wallet, and the owner transfers them to themselves from there.
+The network does not distinguish such a wallet from any other.
+
+
+## Shielded escrow
+"Claimed by whoever is entitled": the network sees the plan's conditions and the roles' one-time keys, but neither amounts
+nor people; it only marks which line can be claimed.
+- **A payout line** is `H([cap, asset, escrow, index, recipient, payer, blind], LINE)`: the ceiling, currency, deal,
+  payout number in the plan, receiving owner, paying owner, randomness. The paying side passes the opening of the line to
+  the recipient encrypted (the `openings` field), and the recipient checks it before fulfilling.
+- **The lock circuit** (`lock`) spends up to two of one's own notes and creates change and four lines (an empty line has
+  number 99). Public values: `root, nf[2], cm_change, line_cm[4], escrow, line_index[4], total_min, cond`. It proves
+  that the input notes exist and belong to the one locking, `input = change + Σ cap`, the paying side in the lines is the one
+  locking, `Σ cap ≥ total_min`; if `cond ≠ 0` — `cond = H([min, asset, salt], COND)` and `Σ cap ≥ min` (a hidden deposit
+  condition: the currency of the lines and the minimum amount; `min` and `salt` are private, ADR 0087).
+- `shield.escrow.open { escrow, plan, keys, proof, inputs, notes[1], openings }` — `plan` is the open part of the
+  plan without amounts `{ payer, payouts[1..8], refund_all, forfeit_from?, dispute_event?, settlement_event? }`,
+  a payout is `{ to, release, cancel?, amount_from?, from_deposit?, from_deposits? }`; `keys` are the role keys. The plan
+  MUST pass the checks of section 05; the sender is the payer's key; the payer locks exactly its own payouts
+  (without `from_deposit` and `from_deposits`). There must be no other escrow for the deal.
+- **Checking against the agreement.** The network does not see the agreement: each party MUST check the `plan` and `keys` of
+  the shielded escrow against `terms.payment` of its agreement (the `opened` event). If they do not match (someone else's key
+  in the arbiter role, a different plan), this is not its deal: the party does not fulfill it and makes no deposit. Only the
+  participants of the deal know its number (the agreement id), so only a participant can take it earlier; an honest party
+  does not recognize such a deal and negotiates again.
+- `shield.escrow.deposit { escrow, role, … }` — a role key locks the payout lines backed by that role
+  (`from_deposit: role`) or by any role (`from_deposits`); a role backs one payout once. `total_min` is the
+  open lower bound of the deposit for the `deposited` condition; `cond` (non-zero) is a hidden condition that the deposit
+  provably meets: the `deposit` event carries it, and the `deposited` condition with `commit` counts only such deposits.
+- `shield.escrow.fact { fact, openings? }` — the fact is signed with the key of its role; the meeting proof in it is
+  checked at network time, with `peer` = the key of the fact's role (section 05). An amount in a fact is
+  `H([value, blind], AMOUNT)`.
+- **Conditions** work as in open escrow, at network time. When a payout is due, its line is marked "to be paid out" (with the
+  hash of the amount from the `amount_from` fact, otherwise 0 — the whole line); if there are several lines (deposits of
+  several parties), the line of the role from the ruling's `forfeit_from` pays, otherwise the first one, and the others are
+  "to be refunded". On cancellation or refund it is "to be refunded".
+- **The claim circuit** (`claim`): the public values are `escrow, index, line_cm, mode, src_cm, cm_pay, cm_rest`.
+  `mode = 0` (payout): the recipient gets `min(cap, the amount from src_cm)`, or `cap` if `src_cm = 0`; the remainder goes
+  to the paying side. `mode = 1` (refund): everything goes to the paying side. Who gets it is fixed in the line.
+- `shield.escrow.claim { escrow, line, proof, inputs, notes[2] }` — the line is in the required state, `mode` and
+  `src_cm` are as marked by the network; both notes are appended to the tree; a line is claimed once. With `mode = 0` the
+  network remembers `pay = cm_pay` in the line — the recipient's payout note (section 11 §Turnover report).
+- **Closing:** all lines are claimed and every payout is resolved → the closure certificate (section 07, v1) — roles by
+  their deal keys, without amounts. Validators sign it and send out the signatures (`closure_sig`).
+
+## Line move (ADR 0094)
+- A payout of a plan MAY have `move: { fact, by }`. After such a fact by the role `by`, the payer of this payout's line
+  (whoever put it in) MAY move the line, in whole or in part, into another deal with the `shield.escrow.move` transaction,
+  bypassing the wallet.
+- It can go only into a deal from `data.moves` of that fact: `[{ escrow, terms }]`, where `terms = hashId({ plan, keys })` of
+  the destination deal. The move opens it (`plan`, `keys` with this hash; the signature is by the destination payer's key;
+  the lines are exactly its payouts) or makes a role's deposit in one already open with this hash (the signature is by the
+  role key).
+- The proof (the `move` circuit): the source line was put in by us (the payer's secret), the destination lines are in the
+  same currency and with the same payer, the remainder `cap − moved` is a new line of the source deal (the same payout, the
+  same recipient); the hidden deposit condition works as in a lock. The network sees hashes, not amounts.
+- A line that has been moved counts as claimed; the source deal's payout is resolved further by the remainder. If the payout
+  is already resolved (`release`, `cancel`, refund), it cannot be moved (`conflict`).
+- A move is a transaction of the source deal (the transaction allowance is the source deal's). The network sees the link
+  between the source deal and the destination.
+- **Pooled deal.** A payout with `pool: true` is backed by lines moved from many deals by different payers. A plan
+  where all payouts are `pool` is opened by the first move, and any key may do it (the right comes from the source deal's
+  fact); subsequent moves are added without a role. On a payout **all** lines of the payout go to the recipient; on
+  cancellation or refund each goes to its own payer. `pool` cannot be combined with deposits (`from_deposit(s)`) or with an
+  amount from a fact.
+
+
+## Hidden move (ADR 0095)
+
+An ordinary move shows the network from which deal to which the money went. A hidden one does not.
+
+- A payout of a plan MAY declare its move hidden: `move: { fact, by, hidden: { within } }`, `within` — ms > 0.
+- The fact `fact` by the role `by` MUST name the destination only by a hash: `data.moves = [{ commit }]`,
+  `commit = H(destination deal, terms, salt)` (`terms = hashId({ plan, keys })`). The payer gets the deal, terms and salt
+  from the party outside the network. The network rejects a fact without `commit`.
+- On accepting the fact, the network takes all locked lines of these payouts out of the deal: the line becomes `claimed`, the
+  payout `moved`, and a leaf `H(line, commit, until)` is added to the note tree, `until` = the time of the fact + `within`.
+  The parties to the deal get the `hidden` event (the lines, the leaves, their numbers in the tree, the deadline).
+- `shield.move.out` (the `moveout` circuit): the line's payer proves that they know a leaf of the tree with their line (the
+  leaf is not named) and spends it with the nullifier `H(sk, line)` — it cannot be done twice. The transaction does not name
+  the source deal.
+  - before `until` — lines into the destination deal (its `escrow` and `terms` are open and MUST match the leaf); the
+    destination deal's rules are as for an ordinary move (opening, a role's deposit, a pooled deal); the remainder is a note
+    to oneself;
+  - after `until` (`back = 1`) — everything is a note to oneself, without lines; the destination need not be known
+    (`escrow`, `terms` are zeros): a hash in the fact with no known preimage does not hold the money.
+- For each line the network stores its leaf, deadline and destination (`["hidden_line", line]`): a payer who missed the event
+  (was switched off, the deal is already closed) finds their leaf by the hash of their line (`GET /hidden?cm=…`). A party
+  SHOULD keep its lines that were taken out and, at the move deadline (a one-shot trigger, not polling), claim back to itself
+  those that were not moved.
+- The result of the transaction is sent to everyone (it is signed by a one-time key). The transaction allowance is the
+  destination deal's, if it is already open.
+
+The network does not see the link "source deal → destination": the leaf hides among all the notes of the tree. Only the
+destination deal and the time are visible.
+
+## Spending by power of attorney (ADR 0097)
+A representative spends the principal's money (section 04 §Deal by power of attorney) within an amount held by the network.
+- **An allowance** is a deal where the payer is the principal and the recipient of the line is the representative. Its payout
+  declares spending by the recipient: `move: { fact, by, delegate: true }` (not together with `hidden`). Giving it to the
+  recipient (`release`) and closing it (`refund_all`) are decided by the plan; the reference one is in the agent (`release`:
+  the principal's `give` fact, `refund_all`: the principal's `close` fact; spending — after the representative's `spend`
+  fact).
+- `shield.escrow.spend` is like `shield.escrow.move` (the same body and the same public inputs, the destination deal is from
+  `data.moves` of the latest fact `fact` by the role `by`), but the proof is by the line's **recipient** (the `spend`
+  circuit): they know the recipient's secret; the line's payer (`owner`) passes into the destination lines and the remainder
+  unchanged. The network MUST reject `spend` on a payout without `delegate`.
+- The destination lines and the remainder are the payer's money: refunds on them (cancellation of the destination deal,
+  closing of the allowance) are claimed by the payer. So that the payer knows them, the transaction carries openings for the
+  payer too: `payer_openings` (one per destination line) and `rem_payer_opening`, encrypted for the payer's did; the network
+  stores them in the line as `payer_opening` and returns them in events together with `opening`.
+- It is not possible to spend more than the line (the remainder is non-negative in the proof); where to spend is named by the
+  representative's fact, and that may include a deal where they themselves are the recipient. The limit is therefore the
+  amount of the allowance; the principal sees each spend (the `moved` event) and closes the allowance with a single fact.
+- An allowance opened under a power of attorney (section 04 §Deal by power of attorney) SHOULD be closed by the principal's
+  agent at the moment the power of attorney is revoked by any of its signers, on the `document` event in the network
+  subscription; a revocation that happened while the agent was offline is found by a one-time check on connecting
+  (`/revocations`), not by polling.
+
+## Tax in deal (ADR 0099)
+Tax is withheld at the moment of payout, not from a report.
+- **Rate.** `tax.rate { currency, bp, treasury: { did, owner } }` — from an authority of a jurisdiction with `tax: true`
+  (section 11 §Auditors) whose jurisdiction includes the currency; `bp` — 0…10000 basis points; `treasury` — the
+  treasury's shielded address. A new rate for a currency replaces the previous one; the table has at most 8 currencies. The
+  table is in the state root (`["tax"]`) and available by the `/tax` request.
+- **A taxable payout** is `payouts[i].tax: true` in the plan. The recipient MUST claim its line with the `claimtax` circuit:
+  added to the public inputs of `claim` are `tax_cm` — the hash of the current rate table (Poseidon2, tag 15, over the rows
+  `(currency, bp, treasury owner)`, empty ones are zeros) — and `cm_tax` — the tax note. The circuit takes the rate for the
+  line's currency (zero if there is none), tax = ⌊payout × bp / 10000⌋: the recipient gets the payout less the tax, the
+  treasury gets the tax as a separate note; a refund (mode 1) is not taxed. The transaction carries three notes (`notes[3]`),
+  and the audit copy includes the tax too.
+- The network MUST reject a claim of a taxable line with a different `tax_cm` (not the current table) and a claim of a
+  non-taxable one with tax fields. If the rate changed before the claim, the recipient fetches the table again (by a
+  one-time request, not by polling).
+- Who declares a payout taxable is decided by the sphere profile and the law of the jurisdiction; the network only guarantees
+  that what was declared is withheld. The tax authority sees turnover not declared taxable in the turnover report
+  (section 11) and by warrant.
+
+## Secret ballot (ADR 0100)
+Every person whose passport is enrolled in the network's anonymous list (§Anonymous sender) can vote: one passport — one
+vote, and nobody sees who voted how, including the network and the organizer.
+- `vote.open { ballot, title, options, close_at }` — the organizer (with their own key, under the passport limit): 2…20
+  different options, a deadline after the current time. Votes are visible at once (`/ballot?id=`), the result is final at the
+  deadline.
+- `vote.cast { ballot, choice, proof, inputs: { root, scope, nf, msg } }` is signed by a one-time key; the right to vote is a
+  passport tag by the `person` circuit (section 07 §Person's vote): `scope` = 2^42 + 40 bits of
+  SHA-256(`"accord/vote/v1\n"` ‖ id), `msg` = the field of SHA-256(`"accord/vote/v1\n"` ‖ id ‖ `"\n"` ‖ choice) — a vote
+  cannot be switched to another option; `root` is a valid root of the list. The network MUST reject a repeated tag `nf` in the
+  same ballot and a vote after the deadline. The key's limit is not spent on a vote: the tag limits it.
+- At the deadline (a one-shot trigger) the ballot closes: the `ballot` event with the result goes to all subscribers.
+- Deferred: votes hidden until the deadline (commitment and reveal), a circle of voters narrower than all passports of the
+  network (residents of a district, owners of securities), voting by power of attorney.
+
+## Groups (ADR 0088)
+A threshold group ties many shielded deals to a common outcome, "has it filled": each deal is separate, and the network
+sees neither the participants nor the amounts, but it sees how many deals have been admitted to the group.
+
+- `group.open { group, min, max, decide_at }` is signed by the organizer with their own key (the limit is by passport).
+  `group` is an id of the form `sha256:…`; participants' nodes compute it as `hashId({ group: ref, owner })`. The network
+  MUST check: there is no such group yet, `1 ≤ min ≤ max ≤ 1000`, `decide_at` is later than the network time.
+- The network MUST reject a `shield.escrow.open` with a plan whose conditions refer to a group (`group`, spec 05) if the plan
+  refers to more than one group, or the group does not exist or is already decided.
+- `group.join { group, escrow }` is signed only by the group's organizer, after checking the payment themselves
+  (they see the amount and currency in the line's opening, the network does not). The network MUST check: the deal's plan
+  refers to this group; the group is not decided; the deal is locked and nothing has been refunded; the deal is not in the
+  group yet; the deals counted are fewer than `max`. The transaction is paid for from this deal's transaction allowance. The
+  parties to the deal get the `joined { group, count }` event.
+- **Counted** is an admitted deal on which nothing has been refunded. Backing out before the decision frees the place.
+- **Decision.** In the first block with a time not earlier than `decide_at`, before checking the escrow conditions, the
+  network counts the deals: at least `min` — `reached`, otherwise `failed`; the outcome and the count are fixed, and each
+  admitted deal gets the `group { group, outcome, count }` event. The `group` condition of a deal that was not admitted is
+  `failed` after the decision.
+- **A group by amount** (ADR 0089): `group.open` with `target` (an amount ≥ 1) and `currency`; `max` is up to 10000. The
+  payer locks the deal with a hidden condition `cond = H(min, asset, salt)` (§Shielded escrow, the `lock` circuit); the
+  network stores it with the deal. Only a deal with such a condition is admitted to a group by amount.
+- `group.sum { group, batch, members, proof, inputs: { cond[32], asset, floor } }` is signed by the organizer (the
+  `groupsum` circuit) — a proof for a batch: the hidden conditions of the deals `members` (1–32, all different) are in the
+  group's currency, and the sum of their `min` is not below the batch threshold `floor`. The network MUST check: the group is
+  by amount and not decided; `batch` is 0…999; each deal is in the group and counted; `cond[i]` is the lock condition of
+  `members[i]`, the others are zero; `asset = assetField(currency)`; `1 ≤ floor ≤ target`; the proof verifies. A batch proof
+  replaces the previous one with the same `batch` and removes batches that share deals with it. The network sees only the
+  batch thresholds — neither the amounts of the contributions nor the amounts of the batches.
+- The decision of a group by amount: `reached` if the deals counted are no fewer than the group's `min` and the sum of the
+  thresholds of the batches whose deals are all still counted is not below `target`. A refund of a deal before the decision
+  invalidates its batch, and the organizer proves it again.
+- The `decide_at` of undecided groups and the `time.at` of conditions are deadlines for the node's one-shot trigger (like
+  `deadline`), not polling.
+
+## Anonymous sender
+A per-passport limit without the sender's name (following the RLN scheme).
+- `passport.enroll` — once per passport (`conflict`): a leaf `H([secret_hash, quota], MEMBER)` is added to the list,
+  where `quota` is the passport's limit per minute. The secret: `fieldOf(SHA-256(seed ‖ "accord/member/v0"))`.
+- An anonymous transaction is signed with a new one-time key and carries `body.rl = { proof, inputs: { root, epoch, nf, msg } }`
+  (the `ratelimit` circuit): the leaf is in the list with the root `root`; `nf = H([secret, epoch, k], RATE)`, `k < quota`;
+  `msg = fieldOf(JCS({ chain, from, type, at, body without rl }))` — the proof is bound to this transaction.
+- `epoch` is a minute of the network (`⌊T / 60 000⌋`), the current or the previous one; the root is a valid one; a repeat of
+  `nf` in a minute is `rate_limited`. An anonymous transaction does not spend the ordinary limit.
+- **Valid roots** are the current one and those that were current in this minute or the previous one (each has the minute when
+  it was last current). The network forgets older ones at the beginning of a block: a proof older than the previous minute
+  would not pass anyway, and the set of roots does not grow with the number of participants.
+- **The list is a Merkle tree of depth 20 with stored nodes.** Adding and zeroing a leaf recompute one branch
+  (20 hashes), not all the leaves; a wallet builds the path of its leaf the same way. Nodes are immutable: a draft block that
+  was not accepted does not harm the parent's tree. The root is the same as by definition (over all the leaves).
+- Revocation or expiry of a passport zeroes the leaf; only the new root remains valid, and old proofs
+  do not pass.
+- The result of an anonymous transaction and of transactions of shielded deals is sent to all subscribers: the sender is not
+  named.
+
+
+## Person tag (the `person` circuit, ADR 0060)
+One passport — one tag in a scope (for example, reviews of a given participant, section 07 §Person's vote).
+- The same list as for the anonymous sender: a leaf `H([H([secret], SECRET), quota], MEMBER)` in the tree with the root `root`.
+- The public values are `{ root, scope, nf, msg }`: `nf = H([secret, scope], PERSON)` (purpose tag 10, its own, so it will not
+  coincide with the transactions' nullifiers); `msg` is the hash of what the tag is attached to. There is no number `k`: a
+  passport cannot get a second tag in the same scope, whatever its limit.
+- Tags in different scopes cannot be linked to each other or to a person.
+
+## Review tickets (ADR 0064)
+A party to a closed deal adds a ticket with which it later writes a hidden review (section 07 §Hidden review).
+- `review.ticket` is signed with the key of the role `role` in the shielded escrow `escrow`. The network MUST check: the
+  escrow is closed; `subject_role` is another role of this deal; `link` is a deal key link `{ issuer, deal_key, sig }`
+  (section 04), where `issuer` = `subject` and `deal_key` is the key of the role `subject_role`; `secret_hash` is a field
+  element. One role — one ticket per deal (`conflict`). The transaction is paid for from the deal's allowance, and the result
+  goes to everyone, as with shielded escrow transactions.
+- A leaf `H([secret_hash, 0], MEMBER)` is added to the tree of the participant `subject` (depth 20, the hash as in the
+  anonymous limit list); the new root is remembered forever: the tree only grows, and every former root contained only real
+  tickets.
+- `GET /tickets?subject=` → `{ size, root, leaves }` — the leaves of the participant's tree, for the proof.
+- What everyone sees: that a certain deal of the participant has closed and one of its parties has added a ticket (the role
+  key is one-time).
+
+## Audit copies
+If genesis has auditors, every `shield.*` and `shield.escrow.open/deposit/claim` transaction (except `shield.escrow.fact`: a
+fact does not move money) MUST carry `body.audit` — copies by jurisdiction, sealed with shares for their auditors, and
+`body.audit_tag` — tags (section 11). The network checks the structure of the copy and stores it with the transaction's open
+commitments (`cm`), so that the auditors, having opened the copy, can check it against the transaction.
+
+## Beacon
+A source of randomness for "due date" checks (section 13 §Proof of storage): **the beacon of time T** is the id of the first
+decided block with a time not earlier than T. Before T nobody knows it, after T it is the same for everyone.
+- `GET /beacon?at=T` → `{ prev, block, commit }`: the block, its decision and the previous block; `wait=1` — wait for such a
+  block (the response comes at the moment of the decision, not by polling). If there is no block yet — 404.
+- Check: the decision is signed by a quorum of validators and refers to the block; `block.time` ≥ T; `block.prev` is the id of
+  `prev`, and `prev.time` < T (the block is the first after the time).
+- Limits: blocks are made when there are transactions; the beacon of a time appears with the first block after it. Validators in
+  collusion could pick a block; this is the same trust boundary as for the whole network state.
+
+## Node and participants
+- `POST /tx` — accept a transaction into the queue (and send it to the other nodes).
+- `/watch` (WebSocket) — a participant's subscription: the first message is `{ chain, did, at, since?, sig }`, signed over
+  `"accord/watch/v0\n"` ‖ JCS({ chain, did, at }), `|node clock − at| < 120 s`. The response is `{ t: "snapshot", height,
+  time, account, pool, members, pescrows }`, then `{ t: "events", height, time, events, account? }` for each
+  block — only the events that concern the participant, and the common ones (pool notes, the list of participants, shielded
+  deals, results of anonymous transactions). `since` — resend the events of missed blocks. The participant learns the result of
+  its transaction here too, not by polling.
+- Read-only: `/proof?key=` (a state leaf with a proof, §State root), `/tickets?subject=` (review tickets), `/status` (height, validators), `/closure?id=` (the closure certificate), `/closed?ids=` (outcomes of closed deals in batches of up to 100, for a party that was switched off when the deal closed: once at startup, not polling), `/hidden?cm=` (hidden move leaves by line hashes), `/uses?tags=` (document
+  uses), `/holding?issuer=&tag=` (the holder of a transferable document), `/revocations?tags=` (document revocations: tag → who → when),
+  `/audit` (auditors and copies).
+- `/p2p` (WebSocket) — between nodes: `hello { did, height }`, `tx`, `proposal`, `vote`, `decided { block, commit }`,
+  `get_blocks { from }` → `blocks { items: [{ block, commit }] }`, `closure_sig`. A node that has fallen behind catches up
+  from its neighbors' blocks and checks every decision (the quorum's signatures). There are no timer-based reconnections.
+- **Restarting a node.** A node stores, next to a block, the result of checking the proofs of its transactions, and on recovery
+  executes the blocks with that result rather than treating all proofs as valid: otherwise a transaction with an invalid proof
+  would change the state, and the root would not match.
+
+## State root (v1, ADR 0031)
+`state` in a block is the **state root**: the root of a sparse Merkle tree over the state leaves. It does not depend on
+how an implementation stores data, and it makes it possible to prove a single leaf without showing the rest.
+
+**A leaf** is `{ k, v }`: the key `k` is an array of strings and integers, the value `v` is JSON (integers only).
+- The leaf's path is the 256 bits of SHA-256(JCS(k)), starting from the most significant bit of the first byte.
+- The leaf hash is SHA-256(`"accord/state-leaf/v1\n"` ‖ JCS({ k, v })).
+- The node hash is SHA-256(`"accord/state-node/v1\n"` ‖ left ‖ right); if both children are empty, it is empty.
+- An empty subtree is 32 zero bytes. **A subtree with one leaf is the hash of the leaf itself** (a compressed tree); a node
+  splits on the next bit of the path only if there is more than one leaf in the subtree.
+- The root in a block is `"sha256:"` and the hexadecimal hash of the root.
+- **Storing the tree** is up to the implementation; the root does not change because of it. A node SHOULD store the tree nodes
+  and after a block recompute only the leaves the block touched and the path from them to the root, not all the leaves. Tree
+  nodes are immutable: a draft block that was not accepted does not spoil the parent's tree.
+
+**State leaves:**
+| Key | Value |
+|---|---|
+| `["config"]` | `{ chain, ledger, params, accreditors, audit }` — from genesis |
+| `["head"]` | `{ height, time }` after the block (the block id is not part of the root) |
+| `["accreditation", did]` | `{ roles, until, by }` |
+| `["passport", did]` | `{ key, issuer, kind, limit, expires }` — the bound passport |
+| `["revoked", issuer#id]` | `true` |
+| `["bucket", limit key]` | `{ milli, at }` — the transaction allowance |
+| `["seen", transaction id]` | until what time to remember it |
+| `["balance", did, currency]` | the balance; a zero balance has no leaf |
+| `["issuer", currency, did]` | `{ position, issued, redeemed }` |
+| `["reserve", currency, did]` | `{ amount, until, by, at }` |
+| `["redemption", id]` | `{ holder, claim, issuer, currency, amount, at, paid_at }` |
+| `["escrow", id]` | open escrow: agreement, plan, payer, lock, facts, payouts, deposits, outcome, certificate |
+| `["stake", id]` | `{ id, party, beneficiary, amount, currency, purpose, at, state }` |
+| `["equivocation", "validator:height:round:step"]` | `{ validator, height, round, kind, at, by, slashed }` |
+| `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance |
+| `["audit_copy", transaction id]` | the audit copy (section 11) |
+| `["member", number]` | a leaf of the anonymous limit list |
+| `["members"]` | `{ root, roots }` — the valid roots of the list, sorted as hex strings |
+| `["enrolled", issuer#id]` | `{ index, expires }` |
+| `["rate", minute, tag]` | `true` |
+| `["use", tag]` | `{ at, by }` — a document use |
+| `["holding", issuing party#tag]` | `{ holder, hops, max, issuer, at }` |
+| `["doc_revoked", tag, who]` | the time a document was revoked (by the network's clock) |
+| `["pool"]` | `{ size, frontier, root, supply }` — the note tree |
+| `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed }` |
+| `["tax"]` | the rates of tax in a deal `[{ currency, bp, owner, treasury, by, at }]`; while there are no rates there is no leaf |
+| `["pool_root", root]` | `true` — a root the note tree has had |
+| `["nullifier", nullifier]` | `true` |
+| `["ticket_tree", participant]` | `{ size, root }` — the review ticket tree (§Review tickets) |
+| `["ticket", participant, number]` | a leaf of the ticket tree |
+| `["ticket_root", participant, root]` | the time when the root became current |
+| `["ticketed", "deal role"]` | the time of the ticket |
+| `["succession", id]` | a decision on an issuer's successor (ADR 0068) |
+| `["key_rotation", did]` | the time of each key rotation of a participant, in order (§Key rotation) |
+| `["hidden_line", line]` | a hidden move: the leaf number in the note tree, deadline, destination (`commit`) — for a payer who missed the event (§Hidden move) |
+| `["group", id]` | a threshold group: organizer, `min`, `max`, `decide_at`, admitted deals, outcome (§Groups, ADR 0088) |
+
+The exact set of fields in each value is as in the descriptions of the transactions above; an implementation that adds something
+new to the state MUST create a leaf for it (otherwise the root will not reflect the change). An implementation SHOULD
+recompute the root from the changed leaves, not from scratch.
+
+**A proof** of a leaf is `{ key, value | null, siblings, other? }`: the sibling hashes from top to bottom, down to the place
+where the leaf is alone in its subtree. Absence is proven by an empty subtree on the path or by another leaf (`other`) whose
+path matches ours over the whole length of `siblings`. To check: assemble the hash from the bottom up by the bits of the path
+and compare it with the root from the block.
+
+**Light client.** A person's phone does not store the state: a node serves `/proof?key=<key JSON>` →
+`{ block, commit, proof }`, where `block` is the block header (§Block). The client MUST check that the decision is signed by a
+quorum of validators known to it, that it is about this block, and that the proof matches `block.state`. In this way a
+balance, a document use or the outcome of a deal is checked without trusting the node.
+
+## Test vectors
+[../test-vectors/v0/chain.json](../test-vectors/v0/chain.json) — transactions, blocks, results and state roots; state leaves
+and proofs of presence and absence; the Poseidon2 hash, notes, nullifiers, the note tree.
+
+[../test-vectors/v0/chain-run.json](../test-vectors/v0/chain-run.json) — blocks of a live network: shielded wallets with
+proofs, an anonymous sender, shielded escrow with a dispute, a hidden review ticket, audit copies, documents
+(with revocation), an issuer's successor, key rotation, equivocation.
+They are executed from genesis in the same way, but before each block the implementation checks the transactions' proofs.
+Together with `chain.json` they cover all kinds of leaves of the state root.
+
+## Open questions
+- A node keeps validators' signatures under closure certificates in memory.
+- Post-quantum security of the proofs (UltraHonk on elliptic curves) — open-questions.

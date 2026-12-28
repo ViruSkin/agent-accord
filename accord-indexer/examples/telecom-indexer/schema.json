@@ -1,0 +1,113 @@
+{
+  "v": 0,
+  "name": "telecom",
+  "version": "0.1",
+  "description": "Example schema of a telecom indexer: operators and plans (by speed; data is unlimited by default)",
+  "record_types": {
+    "telecom.operator": {
+      "description": "Operator profile: mobile operator or home internet provider",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "country": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 2
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "mobile",
+            "home"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        }
+      }
+    },
+    "telecom.plan": {
+      "description": "Plan: fee per period, speed, guarantee; no data bundles — unlimited",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 128
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "mobile",
+            "home"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "zone": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 64
+        },
+        "period_days": {
+          "type": "integer",
+          "min": 1,
+          "max": 366,
+          "filter": "range"
+        },
+        "fee": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "down_mbps": {
+          "type": "integer",
+          "min": 1,
+          "required": true,
+          "filter": "range"
+        },
+        "up_mbps": {
+          "type": "integer",
+          "min": 1,
+          "required": true,
+          "filter": "range"
+        },
+        "priority": {
+          "type": "enum",
+          "values": [
+            "standard",
+            "high"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "min_down_mbps": {
+          "type": "integer",
+          "min": 0,
+          "required": true,
+          "filter": "range"
+        },
+        "unlimited": {
+          "type": "boolean",
+          "required": true,
+          "filter": true
+        },
+        "fair_use_gb": {
+          "type": "integer",
+          "min": 1,
+          "filter": "range"
+        }
+      }
+    }
+  }
+}

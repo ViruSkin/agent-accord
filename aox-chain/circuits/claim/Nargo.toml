@@ -1,6 +1,0 @@
-[package]
-name = "claim"
-type = "bin"
-authors = ["AOX"]
-
-[dependencies]

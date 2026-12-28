@@ -1,0 +1,79 @@
+{
+  "v": 0,
+  "name": "clinic",
+  "version": "0.1",
+  "description": "Example schema of a clinic indexer: the clinic's profile and services. Free time slots are not here but in the clinic's quote (ADR 0015).",
+  "record_types": {
+    "clinic.card": {
+      "description": "Clinic profile",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true
+        },
+        "description": {
+          "type": "text",
+          "search": true
+        },
+        "address": {
+          "type": "text",
+          "search": true
+        },
+        "geo": {
+          "type": "geo",
+          "required": true
+        },
+        "hours": {
+          "type": "string"
+        }
+      }
+    },
+    "clinic.service": {
+      "description": "Clinic service",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "title": {
+          "type": "text",
+          "required": true,
+          "search": true
+        },
+        "category": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "description": "for example therapy, dentistry, diagnostics — the category used by insurers"
+        },
+        "specialty": {
+          "type": "string",
+          "required": true,
+          "filter": true
+        },
+        "price": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "duration_min": {
+          "type": "integer",
+          "required": true,
+          "min": 5
+        },
+        "doctors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "geo": {
+          "type": "geo",
+          "required": true
+        }
+      }
+    }
+  }
+}

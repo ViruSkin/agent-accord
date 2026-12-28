@@ -1,0 +1,597 @@
+// Shielded wallet: notes, proofs, transfers without revealing amounts or parties. ADR 0009 item 18
+import { sha256 } from '@noble/hashes/sha2.js';
+import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
+import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
+import { MemberTree } from './members.ts';
+import { assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
+import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
+import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
+import type { PlanPublic } from './state.ts';
+import { decryptNote, encryptNote, encryptFor, type NoteCipher } from './notes.ts';
+import type { TxType } from './tx.ts';
+import { auditConfig, type ChainClient, type TxResult } from './client.ts';
+import type { AuditConfig, Jurisdiction } from './state.ts';
+import type { AuditPayload } from './audit.ts';
+
+/** Shielded address: a did (to encrypt the note) and the note owner (a field element). Passed to the payer directly. */
+export interface ShieldedAddress { did: Did; owner: string }
+
+/** The opening of a shielded escrow line: its payer passes it to the recipient (sealed in the agreement). */
+/** index — the plan's payout number; payer — who put the line in (the remainder and refund go to them); cm — the line's hash on the network. */
+export interface LineOpening { escrow: string; index: number; cap: number; currency: string; blind: string; recipient: ShieldedAddress; payer: ShieldedAddress; cm: string }
+
+/** A hidden amount for a fact (amount_from): cm goes into the fact, the opening goes to the deal's parties. */
+/** The opening of a hidden amount: the value and the random number for its hash. */
+export interface SumOpening { cm: string; value: number; blind: string }
+/** The hash opens to exactly this amount (checked before signing an act, ADR 0107). */
+export function sumOpens(o: unknown, value: number): o is SumOpening {
+  const x = o as SumOpening;
+  try { return !!x && x.value === value && x.cm === hex(amountCommitment(BigInt(value), unhex(x.blind))); } catch { return false; }
+}
+export function commitAmount(value: number): SumOpening {
+  const blind = fieldOf(crypto.getRandomValues(new Uint8Array(32)));
+  return { cm: hex(amountCommitment(BigInt(value), blind)), value, blind: hex(blind) };
+}
+
+export interface OwnNote { value: number; currency: string; rho: bigint; cm: bigint; index: number; nf: string; spent: boolean }
+
+const rand = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
+
+export class Wallet {
+  readonly sk: bigint;
+  readonly owner: bigint;
+  private leaves: bigint[] = [];
+  private notes = new Map<string, OwnNote>();
+  private spent = new Set<string>();
+  private client: ChainClient | null = null;
+  private queue: Promise<void> = Promise.resolve();
+  private waiters = new Set<() => void>();
+  /** Anonymous limit: the participant's secret, their limit per minute, the list's leaves and the operation counter by minute. */
+  readonly secret: bigint;
+  private quota = 0;
+  private memberLeaves: bigint[] = [];
+  /** The tree of the anonymous limit list: the path of one's own leaf without recomputing over all the leaves. */
+  private members = MemberTree.empty();
+  private used = new Map<number, number>();
+  /** The network's auditors: every shielded operation gets a copy for them (spec 11). */
+  private audit: AuditConfig | null = null;
+
+  /**
+   * of — the owner's wallet, if this wallet is a one-time one (spec 12 §Shielded wallets, ADR 0066): its key and address are its own, while the
+   * operation limit by passport and the audit copies are the owner's (by in the copy is their did).
+   */
+  constructor(readonly keys: KeyPair, private readonly of: Wallet | null = null) {
+    // the spending key is derived from the Accord key: one key per person for both signatures and the shielded wallet
+    this.sk = fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('accord/shielded/sk/v0'))));
+    this.owner = ownerOf(this.sk);
+    this.secret = of ? of.secret : fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('accord/member/v0'))));
+  }
+
+  /** Whether the passport is enrolled in the list: then shielded operations go out without the sender's name. */
+  get anonymous(): boolean { return this.of ? this.of.anonymous : this.quota > 0 && this.myLeaf() >= 0; }
+  private myLeaf(): number { const l = memberLeaf(secretHashOf(this.secret), this.quota); return this.memberLeaves.findIndex(x => x === l); }
+
+  /**
+   * Enroll a passport in the list for anonymous operations. Once: the operation is signed with the holder's did
+   * (the network checks the passport), after that shielded operations do not name this did.
+   */
+  async enroll(passport: { credential: Credential; disclosures: Disclosure[] }): Promise<TxResult> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    const ops = passport.disclosures.find(d => d.name === 'ops')?.value as { per_min?: number } | undefined;
+    const quota = ops?.per_min ?? (passport.credential.kind === 'organization' ? DEFAULT_PARAMS.limits.organization.per_min : DEFAULT_PARAMS.limits.person.per_min);
+    const r = await this.client.send('passport.enroll', { ...passport, secret_hash: hex(secretHashOf(this.secret)) } as unknown as Json);
+    if (r.ok) { this.quota = quota; await this.until(() => this.myLeaf() >= 0); }
+    return r;
+  }
+
+  /**
+   * Sign an operation with a one-time key (or signer) and attach a limit proof:
+   * "my passport is in the list, this is my k-th operation in this minute". k can be set (for checks).
+   */
+  async rateLimited(type: TxType, body: Record<string, unknown>, signer: KeyPair = generateKeyPair(), forceK?: number): Promise<Tx> {
+    if (this.of) return this.of.rateLimited(type, body, signer, forceK);     // one limit per person, a shared counter
+    if (!this.client) throw new Error('the wallet is not connected');
+    const at = Date.now(), epoch = Math.floor(at / EPOCH_MS);
+    const k = forceK ?? (this.used.get(epoch) ?? 0);
+    if (k >= this.quota) throw new Error('the operation limit for this minute is used up');
+    if (forceK === undefined) this.used.set(epoch, k + 1);
+    const index = this.myLeaf();
+    const { path, root } = this.members.path(index);
+    const msg = fieldOf(rateMessage({ v: 0, chain: this.client.chain, from: signer.did, type, body: body as Json, at }));
+    const inputs: RateInputs = { root: hex(root), epoch, nf: hex(rateNullifier(this.secret, epoch, k)), msg: hex(msg) };
+    const proof = await proveWith('ratelimit', { secret: hex(this.secret), quota: String(this.quota), k: String(k), index: String(index), path: path.map(hex),
+      root: inputs.root, epoch: String(epoch), nf: inputs.nf, msg: inputs.msg }, ratePublic(inputs));
+    return signTx(signer, { chain: this.client.chain, type, body: { ...body, rl: { proof, inputs } } as unknown as Json, at });
+  }
+  /**
+   * The person tag for a review (spec 07 §Person's vote, ADR 0060): the person circuit — "my passport is in the list", nf from
+   * the participant's scope, without a number: one tag per passport. The list root is confirmed by a state leaf proof.
+   */
+  async personProof(o: { subject: Did; agreement: string; role: string; by: string }): Promise<ReviewPerson> {
+    if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
+    const scope = reviewEpoch(o.subject), index = this.myLeaf();
+    const { path, root } = this.members.path(index);
+    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: reviewPersonMessage(o) };
+    const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
+      root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
+    const u = new URL('/proof', this.client.url); u.searchParams.set('key', JSON.stringify(['members']));
+    const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(`the node did not give a proof of the list: ${r.status}`);
+    return { proof, inputs, members: await r.json() as ReviewPerson['members'] };
+  }
+  /**
+   * A vote (ADR 0100): the passport's tag in the ballot's scope, attached to the choice. The vote is signed with a one-time key —
+   * neither the wallet nor the passport is named in the operation.
+   */
+  async voteTx(ballot: string, choice: number): Promise<Tx> {
+    if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
+    const scope = voteScope(ballot), index = this.myLeaf();
+    const { path, root } = this.members.path(index);
+    const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: voteMessage(ballot, choice) };
+    const proof = await proveWith('person', { secret: hex(this.secret), quota: String(this.quota), index: String(index), path: path.map(hex),
+      root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
+    return signTx(generateKeyPair(), { chain: this.client.chain, type: 'vote.cast', body: { ballot, choice, proof, inputs } as unknown as Json });
+  }
+  get address(): ShieldedAddress { return { did: this.keys.did, owner: hex(this.owner) }; }
+
+  /** Connect to a network client: a snapshot of the notes, then every new note by subscription. */
+  async attach(client: ChainClient) {
+    this.client = client;
+    this.audit = await auditConfig(client.url).catch(() => null);
+    for (const j of this.audit?.jurisdictions ?? []) for (const m of j.members) rememberKeySet(m.keyset);
+    const initial = client.pool;
+    for (const m of client.members) this.memberLeaves[m.index] = unhex(m.leaf);
+    this.members = MemberTree.of(Array.from(this.memberLeaves));
+    client.on(e => {
+      if (e.kind === 'pool') this.enqueue(e.outputs as never, e.nullifiers as string[]);
+      if (e.kind === 'member') { this.memberLeaves[e.index as number] = unhex(e.leaf as string); this.members = this.members.set(e.index as number, unhex(e.leaf as string)); for (const w of [...this.waiters]) w(); }
+    });
+    this.enqueue(initial.outputs as never, initial.nullifiers);
+    await this.queue;
+  }
+
+  private enqueue(outputs: { index: number; cm: string; note: NoteCipher | null }[], nullifiers: string[]) {
+    this.queue = this.queue.then(() => this.ingest(outputs, nullifiers)).catch(() => { /* a corrupted note does not break the wallet */ }).then(() => { for (const w of [...this.waiters]) w(); });
+  }
+
+  private async ingest(outputs: { index: number; cm: string; note: NoteCipher | null }[], nullifiers: string[]) {
+    for (const o of outputs) {
+      this.leaves[o.index] = unhex(o.cm);
+      if (!o.note) continue;                                // a hidden move leaf: not a note, only a place in the tree
+      const n = await decryptNote(o.note, this.keys);
+      if (!n || n.owner !== hex(this.owner)) continue;
+      const cm = noteCommitment(BigInt(n.value), assetField(n.currency), this.owner, unhex(n.rho));
+      if (cm !== unhex(o.cm)) continue;                     // the note does not match what is on the network
+      if (n.value === 0) continue;
+      this.notes.set(o.cm, { value: n.value, currency: n.currency, rho: unhex(n.rho), cm, index: o.index, nf: hex(nullifierOf(this.sk, cm)), spent: false });
+    }
+    // nullifiers come last: whoever waits for a spend will also see the new notes of the same block
+    for (const nf of nullifiers) this.spent.add(nf);
+    for (const n of this.notes.values()) n.spent = this.spent.has(n.nf);
+  }
+
+  /** Wait until the wallet sees a note (on the event). */
+  private until(cond: () => boolean): Promise<void> {
+    if (cond()) return Promise.resolve();
+    return new Promise(r => { const w = () => { if (cond()) { this.waiters.delete(w); r(); } }; this.waiters.add(w); });
+  }
+
+  /** Notes held by operations in progress: other operations do not take them until the network has answered. */
+  private reserved = new Set<string>();
+  /** The shielded balance in all currencies. */
+  balances(): Record<string, number> {
+    const b: Record<string, number> = {};
+    for (const n of this.notes.values()) if (!n.spent) b[n.currency] = (b[n.currency] ?? 0) + n.value;
+    return b;
+  }
+  /** One's own note by its commitment (hex): the amount and randomness — for the turnover report. */
+  noteOf(cm: string): OwnNote | null { return [...this.notes.values()].find(n => hex(n.cm) === cm) ?? null; }
+  unspent(currency: string): OwnNote[] { return [...this.notes.values()].filter(n => !n.spent && !this.reserved.has(n.nf) && n.currency === currency).sort((a, b) => b.value - a.value); }
+  /** Hold notes for the duration of an operation; release them after its result (spent ones leave by themselves). */
+  private async withReserved<T>(notes: OwnNote[], fn: () => Promise<T>): Promise<T> {
+    for (const n of notes) this.reserved.add(n.nf);
+    try { return await fn(); } finally { for (const n of notes) this.reserved.delete(n.nf); for (const w of [...this.waiters]) w(); }
+  }
+  balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
+
+  /** An operation's copy for the auditors (if the network has them): only k of them together can open it, by warrant. */
+  private tagKeys = new Map<string, string[]>();
+  /** Where to get the tag keys from a jurisdiction's auditors; by default, a request to each auditor at its url (spec 11 §Search by person). */
+  tagKeySource: ((j: Jurisdiction) => Promise<string[]>) | null = null;
+  /** The wallet owner's own jurisdiction (by passport): every operation is copied for it too (spec 11 §Jurisdictions). */
+  jurisdiction: string | null = null;
+  private async tagOf(j: Jurisdiction): Promise<AuditTag> {
+    if (!this.tagKeys.has(j.code)) this.tagKeys.set(j.code, await (this.tagKeySource ?? fetchTagKeys(this.keys))(j));
+    return makeAuditTag(this.tagKeys.get(j.code)!, j.k);
+  }
+  /** Audit copies: the jurisdictions of the operation's currency and one's own; each for its own auditors. */
+  private async auditOf(p: AuditPayload): Promise<{ audit?: Record<string, AuditSealed>; audit_tag?: Record<string, AuditTag> }> {
+    // one-time wallet: for the auditors this is the owner's operation — their did and their tag for search by person
+    if (this.of) return this.of.auditOf({ ...p, by: this.of.keys.did });
+    const a = this.audit;
+    if (!a) return {};
+    const js = a.jurisdictions.filter(j => j.currencies.includes(p.currency) || j.code === this.jurisdiction);
+    if (!js.length) throw new Error(`no jurisdiction for the currency ${p.currency}: there is nobody to make an audit copy for`);
+    const audit: Record<string, AuditSealed> = {}, audit_tag: Record<string, AuditTag> = {};
+    for (const j of js) { audit[j.code] = await sealForAudit(p as unknown as Json, j.members.map(m => m.did), j.k); audit_tag[j.code] = await this.tagOf(j); }
+    return { audit, audit_tag };
+  }
+
+  // ---------- building an operation ----------
+  /**
+   * Prove a ready operation: the body is fully assembled (encrypted notes, audit copy), the proof is bound
+   * to it and to the sender (proofBinding).
+   */
+  private async proven(n: CircuitName, type: TxType, signer: KeyPair, witness: Record<string, unknown>, publicOf: (binding: string) => string[], body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    const binding = proofBinding({ chain: this.client.chain, from: signer.did, type, body: body as Json });
+    return { ...body, proof: await proveWith(n, { ...witness, binding }, publicOf(binding)) };
+  }
+
+  /** A wallet operation: the body and the key to sign it with (for shielded spends, a one-time key if the passport is enrolled in the list). */
+  private async build(type: TxType, o: { inputs: OwnNote[]; outs: { to: ShieldedAddress; value: number }[]; currency: string; pubIn: number; pubOut: number; pubAsset: bigint }, extra: Record<string, unknown> = {}): Promise<{ body: Record<string, unknown>; signer: KeyPair; anon: boolean }> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    // shielded spends go without the sender's name if the passport is enrolled in the list (issuance and top-up are open by nature)
+    const anon = this.anonymous && (type === 'shield.transfer' || type === 'shield.withdraw' || type === 'shield.redeem');
+    const signer = anon ? generateKeyPair() : this.client.keys;
+    const asset = assetField(o.currency);
+    const ins = [...o.inputs];
+    while (ins.length < 2) ins.push({ value: 0, currency: o.currency, rho: rand(), cm: 0n, index: 0, nf: '', spent: false });
+    const outs = [...o.outs];
+    while (outs.length < 2) outs.push({ to: this.address, value: 0 });
+    // the root is over all the leaves the wallet has seen; the network remembers every root it has had
+    const size = this.leaves.length;
+    const root = size ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
+    const inData = ins.map(n => {
+      const cm = noteCommitment(BigInt(n.value), asset, this.owner, n.rho);
+      const path = n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH);
+      return { cm, nf: nullifierOf(this.sk, cm), path, index: n.value ? n.index : 0 };
+    });
+    const outData = outs.map(x => { const rho = rand(); return { ...x, rho, cm: noteCommitment(BigInt(x.value), asset, unhex(x.to.owner), rho) }; });
+    const pub: PublicInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm: [hex(outData[0]!.cm), hex(outData[1]!.cm)],
+      pub_in: o.pubIn, pub_out: o.pubOut, asset: hex(o.pubAsset) };
+    const witness = {
+      sk: hex(this.sk), asset: hex(asset),
+      in_value: ins.map(n => String(n.value)), in_rho: ins.map(n => hex(n.rho)), in_index: inData.map(d => String(d.index)), in_path: inData.map(d => d.path.map(hex)),
+      out_value: outs.map(x => String(x.value)), out_owner: outs.map(x => x.to.owner), out_rho: outData.map(x => hex(x.rho)),
+      root: pub.root, nf: pub.nf, cm: pub.cm, pub_in: String(o.pubIn), pub_out: String(o.pubOut), pub_asset: pub.asset,
+    };
+    const notes = await Promise.all(outData.map(x => encryptNote({ value: x.value, currency: o.currency, rho: hex(x.rho), owner: x.to.owner }, x.to.did)));
+    const audit = await this.auditOf({ v: 0, kind: 'pool', by: this.keys.did, currency: o.currency, pub_in: o.pubIn, pub_out: o.pubOut,
+      outs: outData.map(x => ({ to: x.to.did, owner: x.to.owner, value: x.value, rho: hex(x.rho) })) });
+    return { body: await this.proven('transfer', type, signer, witness, b => transferPublic(pub, b), { ...extra, inputs: pub, notes, ...audit }), signer, anon };
+  }
+
+  private async submit(type: TxType, tx: { body: Record<string, unknown>; signer: KeyPair; anon: boolean }, spentNfs: string[]): Promise<TxResult> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    const r = tx.anon ? await this.client.sendTx(await this.rateLimited(type, tx.body, tx.signer)) : await this.client.send(type, tx.body as unknown as Json);
+    if (r.ok) await this.until(() => spentNfs.every(nf => this.spent.has(nf)));
+    return r;
+  }
+
+  /** Pick up to two notes for an amount; if two are not enough, merge one's own notes first. */
+  private async pick(amount: number, currency: string): Promise<OwnNote[]> {
+    for (;;) {
+      // the change from the last spend may have come in the same block and still be being processed — wait until what has arrived is processed
+      await this.queue;
+      const u = this.unspent(currency);
+      if (u.reduce((s, n) => s + n.value, 0) < amount) {
+        // part of the money is in notes held by operations in progress: their result will bring change or release the notes — wait for it (on the event)
+        const all = [...this.notes.values()].filter(n => !n.spent && n.currency === currency).reduce((s, n) => s + n.value, 0);
+        if (all < amount) throw new Error(`insufficient funds in the shielded wallet: ${currency}`);
+        await new Promise<void>(r => { const w = () => { this.waiters.delete(w); r(); }; this.waiters.add(w); });
+        continue;
+      }
+      // hold them at once, in the same tick: a parallel operation will not take the same notes
+      if (u[0]!.value >= amount) { this.reserved.add(u[0]!.nf); return [u[0]!]; }
+      if (u[0]!.value + u[1]!.value >= amount) { this.reserved.add(u[0]!.nf); this.reserved.add(u[1]!.nf); return [u[0]!, u[1]!]; }
+      const [a, b] = [u[0]!, u[1]!];
+      this.reserved.add(a.nf); this.reserved.add(b.nf);
+      const r = await this.withReserved([a, b], async () => {
+        const tx = await this.build('shield.transfer', { inputs: [a, b], outs: [{ to: this.address, value: a.value + b.value }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n });
+        return this.submit('shield.transfer', tx, [a.nf, b.nf]);
+      });
+      if (!r.ok) throw new Error(`merging notes: ${r.error}`);
+    }
+  }
+
+  /** Shielded transfer: the amount, sender and recipient are visible to nobody but the parties. */
+  async send(to: ShieldedAddress, amount: number, currency: string): Promise<TxResult> {
+    const ins = await this.pick(amount, currency);
+    return this.withReserved(ins, async () => {
+      const change = ins.reduce((s, n) => s + n.value, 0) - amount;
+      const tx = await this.build('shield.transfer', { inputs: ins, outs: [{ to, value: amount }, { to: this.address, value: change }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n });
+      return this.submit('shield.transfer', tx, ins.map(n => n.nf));
+    });
+  }
+
+  /** From an open account to a shielded wallet. */
+  async deposit(amount: number, currency: string): Promise<TxResult> {
+    const tx = await this.build('shield.deposit', { inputs: [], outs: [{ to: this.address, value: amount }], currency, pubIn: amount, pubOut: 0, pubAsset: assetField(currency) }, { currency, amount });
+    return this.submit('shield.deposit', tx, []);
+  }
+
+  /** From a shielded wallet to an open account (one's own or someone else's). */
+  async withdraw(to: Did, amount: number, currency: string): Promise<TxResult> {
+    const ins = await this.pick(amount, currency);
+    return this.withReserved(ins, () => this.withdrawWith(ins, to, amount, currency));
+  }
+  private async withdrawWith(ins: OwnNote[], to: Did, amount: number, currency: string): Promise<TxResult> {
+    const change = ins.reduce((s, n) => s + n.value, 0) - amount;
+    const tx = await this.build('shield.withdraw', { inputs: ins, outs: [{ to: this.address, value: change }], currency, pubIn: 0, pubOut: amount, pubAsset: assetField(currency) }, { currency, amount, to });
+    return this.submit('shield.withdraw', tx, ins.map(n => n.nf));
+  }
+
+  /**
+   * Redeem at an issuer. The holder is not named on the network; they present secret to the issuer outside the network:
+   * sha256(secret) = claim from the operation.
+   */
+  async redeem(issuer: Did, amount: number, currency: string): Promise<TxResult & { secret: string; claim: string }> {
+    const ins = await this.pick(amount, currency);
+    return this.withReserved(ins, () => this.redeemWith(ins, issuer, amount, currency));
+  }
+  private async redeemWith(ins: OwnNote[], issuer: Did, amount: number, currency: string): Promise<TxResult & { secret: string; claim: string }> {
+    const change = ins.reduce((s, n) => s + n.value, 0) - amount;
+    const secretBytes = crypto.getRandomValues(new Uint8Array(32));
+    const secret = Buffer.from(secretBytes).toString('hex'), claim = Buffer.from(sha256(secretBytes)).toString('hex');
+    const tx = await this.build('shield.redeem', { inputs: ins, outs: [{ to: this.address, value: change }], currency, pubIn: 0, pubOut: amount, pubAsset: assetField(currency) }, { currency, amount, issuer, claim });
+    const r = await this.submit('shield.redeem', tx, ins.map(n => n.nf));
+    return { ...r, secret, claim };
+  }
+
+  /** The issuer issues money straight to the recipient's shielded wallet: the amount is open, the recipient is not. */
+  async mintTo(to: ShieldedAddress, amount: number, currency: string): Promise<TxResult> {
+    const tx = await this.build('shield.mint', { inputs: [], outs: [{ to, value: amount }], currency, pubIn: amount, pubOut: 0, pubAsset: assetField(currency) }, { currency, amount });
+    return this.submit('shield.mint', tx, []);
+  }
+
+  // ---------- shielded escrow ----------
+  /** Lock lines: the common part of the payer's lock and a party's deposit. */
+  private async lockLines(signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
+    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
+    if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
+    const total = o.lines.reduce((s, l) => s + l.cap, 0);
+    const picked = await this.pick(total, o.currency);
+    return this.withReserved(picked, () => this.lockWith(picked, signer, type, extra, o));
+  }
+  private async lockWith(picked: OwnNote[], signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
+    o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
+    const total = o.lines.reduce((s, l) => s + l.cap, 0);
+    const ins = [...picked];
+    const asset = assetField(o.currency), esc = escrowField(o.escrow);
+    while (ins.length < 2) ins.push({ value: 0, currency: o.currency, rho: rand(), cm: 0n, index: 0, nf: '', spent: false });
+    const root = this.leaves.length ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
+    const inData = ins.map(n => { const cm = noteCommitment(BigInt(n.value), asset, this.owner, n.rho); return { cm, nf: nullifierOf(this.sk, cm), path: n.value ? merklePath(this.leaves, n.index).path : ZEROS.slice(0, DEPTH), index: n.value ? n.index : 0 }; });
+    const change = ins.reduce((s, n) => s + n.value, 0) - total, changeRho = rand();
+    const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
+    const blinds = lines.map(() => rand());
+    const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
+    const pub: LockInputs = { root: hex(root), nf: [hex(inData[0]!.nf), hex(inData[1]!.nf)], cm_change: hex(noteCommitment(BigInt(change), asset, this.owner, changeRho)),
+      line_cm: lineCm.map(hex) as LockInputs['line_cm'], escrow: hex(esc), line_index: lines.map(l => l.payout) as LockInputs['line_index'], total_min: o.min ?? 0,
+      cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n) };
+    const witness = {
+      sk: hex(this.sk), asset: hex(asset), in_value: ins.map(n => String(n.value)), in_rho: ins.map(n => hex(n.rho)), in_index: inData.map(d => String(d.index)), in_path: inData.map(d => d.path.map(hex)),
+      change_value: String(change), change_rho: hex(changeRho), line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex),
+      cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n),
+      root: pub.root, nf: pub.nf, cm_change: pub.cm_change, line_cm: pub.line_cm, escrow: pub.escrow, line_index: pub.line_index.map(String), total_min: String(pub.total_min), cond: pub.cond,
+    };
+    const notes = [await encryptNote({ value: change, currency: o.currency, rho: hex(changeRho), owner: hex(this.owner) }, this.keys.did)];
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
+    // the opening of each line goes to the recipient, encrypted without their name
+    // seal: false — openings are not sent to the recipients now (they will be passed on later, for example, when a bid is revealed)
+    const sealedOpenings = o.seal === false ? openings.map(() => null) : await Promise.all(openings.map(op => encryptFor(op, op.recipient.did)));
+    const audit = await this.auditOf({ v: 0, kind: 'lock', by: this.keys.did, owner: hex(this.owner), currency: o.currency, escrow: o.escrow, change: { value: change, rho: hex(changeRho) },
+      lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
+    const txBody = await this.proven('lock', type, signer, witness, b => lockPublic(pub, b), { ...extra, escrow: o.escrow, inputs: pub, notes, openings: sealedOpenings, ...audit });
+    // signed with the deal's one-time key; the payer's lock also carries a limit proof by passport
+    if (!this.client) throw new Error('the wallet is not connected');
+    const r = type === 'shield.escrow.open' && this.anonymous ? await this.client.sendTx(await this.rateLimited(type, txBody, signer))
+      : await this.client.sendTx(signTx(signer, { chain: this.client.chain, type, body: txBody as unknown as Json }));
+    if (r.ok) await this.until(() => ins.filter(n => n.value).every(n => this.spent.has(n.nf)));
+    return { ...r, openings };
+  }
+
+  /**
+   * Lock money in shielded escrow. The operation is signed with the payer's one-time key
+   * (client is connected with it). The lines are for the payouts the payer backs (lines[i] is the i-th payout
+   * among them, in plan order). Returns the lines' openings — the recipients get them.
+   */
+  async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
+    const mine = o.plan.payouts.map((po, i) => ({ po, i })).filter(x => !x.po.from_deposit && !x.po.from_deposits).map(x => x.i);
+    if (mine.length !== o.lines.length) throw new Error('there must be as many lines as the payer has payouts');
+    return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })), ...(o.cond ? { cond: o.cond } : {}), ...(o.seal === false ? { seal: false } : {}) });
+  }
+
+  /** Make a role's deposit: lines for the payouts it backs (arbiter's fee, insurance premium, cover). */
+  /** cond — the hidden deposit condition from the plan (the amount is at least, currency, salt): the proof shows that the deposit meets it. */
+  depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }) {
+    return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0), ...(o.cond ? { cond: o.cond } : {}) });
+  }
+
+  /**
+   * Move a line we put in into another deal (ADR 0094): up to four destination lines (open the deal with
+   * a plan and keys, or make a role's deposit), the remainder is a line in the source deal. signer — the role key in the destination deal.
+   */
+  async moveLine(signer: KeyPair, o: { from: { escrow: string; line: number; opening: LineOpening }; to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
+    lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
+    const op = o.from.opening;
+    if (op.payer.owner !== hex(this.owner)) throw new Error('a line can be moved only by whoever put it in');
+    const moved = o.lines.reduce((s, l) => s + l.cap, 0);
+    if (moved > op.cap) throw new Error(`the line holds ${op.cap}, cannot move ${moved}`);
+    const asset = assetField(op.currency), esc = escrowField(o.to.escrow), srcEsc = escrowField(op.escrow);
+    const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
+    const blinds = lines.map(() => rand()), remBlind = rand(), rem = op.cap - moved;
+    const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
+    const remCm = lineCommitment(BigInt(rem), asset, srcEsc, op.index, unhex(op.recipient.owner), this.owner, remBlind);
+    const pub: MoveInputs = { src_escrow: hex(srcEsc), src_index: op.index, src_line_cm: op.cm, rem_cm: hex(remCm), escrow: hex(esc), line_cm: lineCm.map(hex) as MoveInputs['line_cm'],
+      line_index: lines.map(l => l.payout) as MoveInputs['line_index'], total_min: moved, cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n) };
+    const witness = {
+      sk: hex(this.sk), asset: hex(asset), cap: String(op.cap), recipient: op.recipient.owner, blind: op.blind, rem_blind: hex(remBlind),
+      line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex), cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n),
+      src_escrow: pub.src_escrow, src_index: String(pub.src_index), src_line_cm: pub.src_line_cm, rem_cm: pub.rem_cm, escrow: pub.escrow, line_cm: pub.line_cm,
+      line_index: pub.line_index.map(String), total_min: String(pub.total_min), cond: pub.cond,
+    };
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
+    const remOp: LineOpening = { escrow: op.escrow, index: op.index, cap: rem, currency: op.currency, blind: hex(remBlind), recipient: op.recipient, payer: this.address, cm: hex(remCm) };
+    const audit = await this.auditOf({ v: 0, kind: 'move', by: this.keys.did, owner: hex(this.owner), currency: op.currency, escrow: o.to.escrow, from: { escrow: op.escrow, cm: op.cm },
+      rem: { value: rem, blind: hex(remBlind) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) } as unknown as AuditPayload);
+    const body = await this.proven('move', 'shield.escrow.move', signer, witness, b => movePublic(pub, b), { from: { escrow: op.escrow, line: o.from.line }, escrow: o.to.escrow, ...(o.to.plan ? { plan: o.to.plan, keys: o.to.keys } : { role: o.to.role }), inputs: pub,
+      openings: await Promise.all(openings.map(x => encryptFor(x, x.recipient.did))), rem_opening: await encryptFor(remOp, remOp.recipient.did), ...audit });
+    const r = await this.client.sendTx(signTx(signer, { chain: this.client.chain, type: 'shield.escrow.move', body: body as unknown as Json }));
+    return { ...r, openings, rem: remOp };
+  }
+
+  /**
+   * Spending by power of attorney (ADR 0097): we are the recipient of a line whose payout allows spending by the recipient
+   * (`move.delegate`); we move it into the destination deal as a payer does in a line move. The money stays
+   * the payer's: the destination lines and the remainder are theirs (a refund comes to them); the openings go to the recipients and to them.
+   */
+  async spendLine(signer: KeyPair, o: { from: { escrow: string; line: number; opening: LineOpening }; to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
+    lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
+    const op = o.from.opening;
+    if (op.recipient.owner !== hex(this.owner)) throw new Error('a line can be spent only by its recipient');
+    const moved = o.lines.reduce((s, l) => s + l.cap, 0);
+    if (moved > op.cap) throw new Error(`the line holds ${op.cap}, cannot spend ${moved}`);
+    const owner = unhex(op.payer.owner);
+    const asset = assetField(op.currency), esc = escrowField(o.to.escrow), srcEsc = escrowField(op.escrow);
+    const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
+    const blinds = lines.map(() => rand()), remBlind = rand(), rem = op.cap - moved;
+    const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), owner, blinds[i]!));
+    const remCm = lineCommitment(BigInt(rem), asset, srcEsc, op.index, unhex(op.recipient.owner), owner, remBlind);
+    const pub: MoveInputs = { src_escrow: hex(srcEsc), src_index: op.index, src_line_cm: op.cm, rem_cm: hex(remCm), escrow: hex(esc), line_cm: lineCm.map(hex) as MoveInputs['line_cm'],
+      line_index: lines.map(l => l.payout) as MoveInputs['line_index'], total_min: moved, cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n) };
+    const witness = {
+      sk: hex(this.sk), owner: op.payer.owner, asset: hex(asset), cap: String(op.cap), recipient: op.recipient.owner, blind: op.blind, rem_blind: hex(remBlind),
+      line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex), cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n),
+      src_escrow: pub.src_escrow, src_index: String(pub.src_index), src_line_cm: pub.src_line_cm, rem_cm: pub.rem_cm, escrow: pub.escrow, line_cm: pub.line_cm,
+      line_index: pub.line_index.map(String), total_min: String(pub.total_min), cond: pub.cond,
+    };
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: l.to, payer: op.payer, cm: hex(lineCm[i]!) }));
+    const remOp: LineOpening = { escrow: op.escrow, index: op.index, cap: rem, currency: op.currency, blind: hex(remBlind), recipient: op.recipient, payer: op.payer, cm: hex(remCm) };
+    const audit = await this.auditOf({ v: 0, kind: 'spend', by: this.keys.did, owner: op.payer.owner, currency: op.currency, escrow: o.to.escrow, from: { escrow: op.escrow, cm: op.cm },
+      rem: { value: rem, blind: hex(remBlind) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) } as unknown as AuditPayload);
+    const body = await this.proven('spend', 'shield.escrow.spend', signer, witness, b => movePublic(pub, b), { from: { escrow: op.escrow, line: o.from.line }, escrow: o.to.escrow, ...(o.to.plan ? { plan: o.to.plan, keys: o.to.keys } : { role: o.to.role }), inputs: pub,
+      openings: await Promise.all(openings.map(x => encryptFor(x, x.recipient.did))), rem_opening: await encryptFor(remOp, remOp.recipient.did),
+      payer_openings: await Promise.all(openings.map(x => encryptFor(x, op.payer.did))), rem_payer_opening: await encryptFor(remOp, op.payer.did), ...audit });
+    const r = await this.client.sendTx(signTx(signer, { chain: this.client.chain, type: 'shield.escrow.spend', body: body as unknown as Json }));
+    return { ...r, openings, rem: remOp };
+  }
+
+  /**
+   * Hidden move (ADR 0095): a line that a fact of the source deal has turned into a leaf of the note tree is moved into
+   * the destination deal (to: the terms and salt from the fact; to open it — the plan and keys, or a role's deposit) without naming the source
+   * deal. back — after the deadline: everything as a note to oneself (the destination need not be known: to = null, the hash is from the leaf). The remainder is a note to oneself.
+   */
+  async moveHidden(signer: KeyPair, o: { opening: LineOpening; leaf: { index: number; until: number; commit: string }; to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string } | null;
+    lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; back?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    const op = o.opening;
+    if (op.payer.owner !== hex(this.owner)) throw new Error('a line can be moved only by whoever put it in');
+    if (o.back ? o.lines.length || o.to : (!o.lines.length || o.lines.length > 4 || !o.to)) throw new Error(o.back ? 'back: without lines and a destination' : 'from 1 to 4 lines and a destination');
+    const to = o.to ?? { escrow: '', terms: '', salt: hex(0n) };
+    const moved = o.lines.reduce((s, l) => s + l.cap, 0);
+    if (moved > op.cap) throw new Error(`the line holds ${op.cap}, cannot move ${moved}`);
+    await this.until(() => this.leaves[o.leaf.index] !== undefined);
+    const asset = assetField(op.currency), esc = o.back ? 0n : escrowField(to.escrow);
+    const commit = unhex(o.leaf.commit);
+    if (!o.back && moveCommit(to.escrow, to.terms, unhex(to.salt)) !== commit) throw new Error('the destination is not the one behind the fact\'s hash');
+    if (this.leaves[o.leaf.index] !== moveLeaf(unhex(op.cm), commit, o.leaf.until)) throw new Error('the leaf in the tree is not this line and this destination');
+    const { path, root } = merklePath(this.leaves, o.leaf.index);
+    const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
+    const blinds = lines.map(() => rand()), remRho = rand(), rem = op.cap - moved;
+    const lineCm = lines.map((l, i) => lineCommitment(BigInt(l.cap), asset, esc, l.payout, unhex(l.to.owner), this.owner, blinds[i]!));
+    const remCm = noteCommitment(BigInt(rem), asset, this.owner, remRho);
+    const pub: MoveOutInputs = { root: hex(root), nf: hex(moveNullifier(this.sk, unhex(op.cm))), escrow: hex(esc), terms: hex(o.back ? 0n : escrowField(to.terms)), until: o.leaf.until, back: o.back ? 1 : 0,
+      line_cm: lineCm.map(hex) as MoveOutInputs['line_cm'], line_index: lines.map(l => l.payout) as MoveOutInputs['line_index'], total_min: moved,
+      cond: hex(o.cond ? condCommitment(BigInt(o.cond.min), asset, unhex(o.cond.salt)) : 0n), rem_cm: hex(remCm) };
+    const witness = {
+      sk: hex(this.sk), asset: hex(asset), cap: String(op.cap), src_escrow: hex(escrowField(op.escrow)), src_index: String(op.index), recipient: op.recipient.owner, blind: op.blind,
+      index: String(o.leaf.index), path: path.map(hex), line_cap: lines.map(l => String(l.cap)), line_owner: lines.map(l => l.to.owner), line_blind: blinds.map(hex),
+      cond_min: String(o.cond?.min ?? 0), cond_salt: o.cond?.salt ?? hex(0n), rem_rho: hex(remRho), salt: to.salt, commit: hex(commit),
+      root: pub.root, nf: pub.nf, escrow: pub.escrow, terms: pub.terms, until: String(pub.until), back: String(pub.back), line_cm: pub.line_cm, line_index: pub.line_index.map(String),
+      total_min: String(pub.total_min), cond: pub.cond, rem_cm: pub.rem_cm,
+    };
+    const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: to.escrow, index: l.payout, cap: l.cap, currency: op.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
+    const audit = await this.auditOf({ v: 0, kind: 'move', by: this.keys.did, owner: hex(this.owner), currency: op.currency, escrow: o.back ? null : to.escrow, from: { escrow: op.escrow, cm: op.cm },
+      change: { value: rem, rho: hex(remRho) }, lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) } as unknown as AuditPayload);
+    const body = await this.proven('moveout', 'shield.move.out', signer, witness, b => moveOutPublic(pub, b), { ...(o.back ? {} : { escrow: to.escrow }), ...(o.back ? {} : to.plan ? { plan: to.plan, keys: to.keys } : to.role !== undefined ? { role: to.role } : {}), inputs: pub,
+      openings: await Promise.all(openings.map(x => encryptFor(x, x.recipient.did))), rem_note: await encryptNote({ value: rem, currency: op.currency, rho: hex(remRho), owner: hex(this.owner) }, this.keys.did), ...audit });
+    const r = await this.client.sendTx(signTx(signer, { chain: this.client.chain, type: 'shield.move.out', body: body as unknown as Json }));
+    if (r.ok && rem > 0) await this.until(() => [...this.notes.values()].some(n => n.cm === remCm));
+    return { ...r, openings };
+  }
+
+  /** The recipient checks before shipping: the opening matches the line on the network — the money really is locked for them. */
+  static checkOpening(op: LineOpening, lineCm: string): boolean {
+    return hex(lineCommitment(BigInt(op.cap), assetField(op.currency), escrowField(op.escrow), op.index, unhex(op.recipient.owner), unhex(op.payer.owner), unhex(op.blind))) === lineCm;
+  }
+
+  /**
+   * Claim a line: a payout (mode 0) goes to the recipient, the remainder to the payer; a refund (mode 1) goes entirely to the payer.
+   * Whoever has the line's opening can claim it; who gets the money is fixed in the line.
+   */
+  /** tax — the payout is subject to tax in the deal (ADR 0099): the network's current rate table (/tax); the tax goes to the treasury. */
+  async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; src?: { value: number; blind: string }; tax?: TaxRate[] }): Promise<TxResult> {
+    if (!this.client) throw new Error('the wallet is not connected');
+    const client = this.client;
+    const op = o.opening, asset = assetField(op.currency);
+    let pay = op.cap;
+    if (o.mode === 0 && o.src) pay = Math.min(op.cap, o.src.value);
+    if (o.mode === 1) pay = 0;
+    const rest = op.cap - pay, rhoPay = rand(), rhoRest = rand(), rhoTax = rand();
+    const rate = o.tax?.find(r => r.currency === op.currency);
+    const tax = o.tax && rate ? taxOf(pay, rate.bp) : 0;
+    const net = pay - tax;
+    const srcCm = o.mode === 0 && o.src ? hex(amountCommitment(BigInt(o.src.value), unhex(o.src.blind))) : hex(0n);
+    const pub: ClaimInputs = { escrow: hex(escrowField(op.escrow)), index: op.index, line_cm: op.cm, mode: o.mode, src_cm: srcCm,
+      cm_pay: hex(noteCommitment(BigInt(net), asset, unhex(op.recipient.owner), rhoPay)), cm_rest: hex(noteCommitment(BigInt(rest), asset, unhex(op.payer.owner), rhoRest)) };
+    const priv = {
+      cap: String(op.cap), asset: hex(asset), recipient: op.recipient.owner, payer: op.payer.owner, blind: op.blind,
+      src_value: String(o.mode === 0 && o.src ? o.src.value : 0), src_blind: o.mode === 0 && o.src ? o.src.blind : hex(0n), rho_pay: hex(rhoPay), rho_rest: hex(rhoRest),
+      escrow: pub.escrow, index: String(op.index), line_cm: pub.line_cm, mode: String(o.mode), src_cm: pub.src_cm, cm_pay: pub.cm_pay, cm_rest: pub.cm_rest,
+    };
+    const treasury = rate ? { did: rate.treasury, owner: rate.owner } : null;
+    let circuit: CircuitName = 'claim', witness: Record<string, unknown> = priv, publicOf = (b: string) => claimPublic(pub, b), inputs: ClaimInputs | ClaimTaxInputs = pub;
+    if (o.tax) {
+      const t = taxTable(o.tax);
+      const tp: ClaimTaxInputs = { ...pub, tax_cm: hex(taxCommitment(o.tax)), cm_tax: hex(noteCommitment(BigInt(tax), asset, treasury ? unhex(treasury.owner) : 0n, rhoTax)) };
+      circuit = 'claimtax'; witness = { ...priv, tax_assets: t.assets.map(hex), tax_bps: t.bps.map(String), tax_owners: t.owners.map(hex), rho_tax: hex(rhoTax), tax_cm: tp.tax_cm, cm_tax: tp.cm_tax }; publicOf = b => claimTaxPublic(tp, b);
+      inputs = tp;
+    }
+    const notes = [await encryptNote({ value: net, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
+      await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
+    // the tax note goes to the treasury (its wallet will open it); with no tax (a refund, the currency is not in the table) it is a zero note to oneself
+    if (o.tax) notes.push(await encryptNote({ value: tax, currency: op.currency, rho: hex(rhoTax), owner: treasury?.owner ?? hex(0n) }, treasury?.did ?? this.keys.did));
+    const audit = await this.auditOf({ v: 0, kind: 'claim', by: this.keys.did, currency: op.currency, escrow: op.escrow,
+      pay: { to: op.recipient.did, owner: op.recipient.owner, value: net, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) },
+      ...(o.tax ? { tax: { to: treasury?.did ?? this.keys.did, owner: treasury?.owner ?? hex(0n), value: tax, rho: hex(rhoTax) } } : {}) });
+    const body = await this.proven(circuit, 'shield.escrow.claim', signer, witness, publicOf, { escrow: op.escrow, line: o.line, inputs, notes, ...audit });
+    return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: body as unknown as Json }));
+  }
+
+  /** Wait until the wallet has processed all the notes already received. */
+  flush(): Promise<void> { return this.queue; }
+
+  /** Wait for a condition on the wallet (checked after every new note from the network). */
+  waitUntil(cond: () => boolean): Promise<void> { return this.until(cond); }
+
+  /** Wait until the shielded account has at least the amount (on network events). */
+  waitBalance(currency: string, min: number) { return this.until(() => this.balance(currency) >= min); }
+}
+
+export type { HashId };
+
+/** The auditors' tag keys: each auditor gives the key only to the person themselves (did — the envelope's signature), sealed for them. */
+export function fetchTagKeys(keys: KeyPair) {
+  return (j: Jurisdiction) => Promise.all(j.members.map(async m => {
+    if (!m.url) throw new Error(`the auditor ${m.name} has no address: cannot get the tag key`);
+    const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_TAGKEY, body: {} }), MT_AUDIT_TAGKEY);
+    const s = (res.body as { sealed?: unknown } | null)?.sealed;
+    if (!isSealed(s)) throw new Error('the tag key must be sealed');
+    return ((await unseal(s, keys)) as { key: string }).key;
+  }));
+}

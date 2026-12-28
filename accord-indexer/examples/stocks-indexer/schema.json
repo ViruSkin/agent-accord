@@ -1,0 +1,43 @@
+{
+  "v": 0,
+  "name": "stocks",
+  "version": "0.1",
+  "description": "Example schema of a securities indexer: venues and the securities traded on them (the price is only the period result)",
+  "record_types": {
+    "stocks.venue": {
+      "description": "Venue profile",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        }
+      }
+    },
+    "stocks.listing": {
+      "description": "Security on the venue: ISIN, issuer name, settlement currency",
+      "key": "asset",
+      "fields": {
+        "asset": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 12
+        },
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "currency": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 3
+        }
+      }
+    }
+  }
+}

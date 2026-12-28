@@ -1,0 +1,154 @@
+{
+  "organization_claims": {
+    "legal_name": "Example Pharmacy LLC",
+    "registration_number": "0000000000001",
+    "address": "3 Linden St, Exampleville"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "shop": {
+    "name": "Example Pharmacy",
+    "description": "Medicines without a prescription — delivery and pickup, with a prescription — pickup only.",
+    "contacts": {
+      "phone": "+0 000 000-00-02"
+    },
+    "delivery": {
+      "own": true,
+      "partners": []
+    }
+  },
+  "locations": [
+    {
+      "code": "ph-1",
+      "name": "Pharmacy on Linden Street",
+      "kind": "store",
+      "address": "3 Linden St",
+      "geo": {
+        "lat_e6": 55758000,
+        "lon_e6": 37632000
+      },
+      "hours": "Mo-Su 08:00-22:00"
+    }
+  ],
+  "listings": [
+    {
+      "product_code": "paracetamol-500-20",
+      "title": "Paracetamol 500 mg, 20 tablets",
+      "brand": "Example Pharma",
+      "category": "pharmacy.otc",
+      "sale_unit": "piece",
+      "variants": [
+        {
+          "sku": "paracetamol-500-20",
+          "attributes": {
+            "inn": "paracetamol"
+          },
+          "price": {
+            "amount": 9500,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "ph-1",
+              "quantity": 200
+            }
+          ],
+          "package": {
+            "weight_g": 30,
+            "length_mm": 100,
+            "width_mm": 50,
+            "height_mm": 20
+          }
+        }
+      ]
+    },
+    {
+      "product_code": "amoxicillin-500-16",
+      "title": "Amoxicillin 500 mg, 16 capsules",
+      "brand": "Example Pharma",
+      "category": "pharmacy.rx",
+      "sale_unit": "piece",
+      "fulfillment": [
+        "pickup"
+      ],
+      "requires_document": {
+        "type": "health.rx",
+        "fields": {
+          "inn": "amoxicillin",
+          "form": "capsules",
+          "dose": "500 mg"
+        },
+        "quantity_field": "quantity"
+      },
+      "variants": [
+        {
+          "sku": "amoxicillin-500-16",
+          "attributes": {
+            "inn": "amoxicillin"
+          },
+          "price": {
+            "amount": 21000,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "ph-1",
+              "quantity": 50
+            }
+          ],
+          "package": {
+            "weight_g": 40,
+            "length_mm": 110,
+            "width_mm": 60,
+            "height_mm": 25
+          }
+        }
+      ]
+    },
+    {
+      "product_code": "metformin-850-60",
+      "title": "Metformin 850 mg, 60 tablets",
+      "brand": "Example Pharma",
+      "category": "pharmacy.rx",
+      "sale_unit": "piece",
+      "fulfillment": [
+        "pickup"
+      ],
+      "requires_document": {
+        "type": "health.rx",
+        "fields": {
+          "inn": "metformin",
+          "form": "tablets",
+          "dose": "850 mg"
+        },
+        "quantity_field": "quantity"
+      },
+      "variants": [
+        {
+          "sku": "metformin-850-60",
+          "attributes": {
+            "inn": "metformin"
+          },
+          "price": {
+            "amount": 18000,
+            "currency": "RUB"
+          },
+          "stock": [
+            {
+              "location": "ph-1",
+              "quantity": 100
+            }
+          ],
+          "package": {
+            "weight_g": 60,
+            "length_mm": 120,
+            "width_mm": 60,
+            "height_mm": 40
+          }
+        }
+      ]
+    }
+  ]
+}

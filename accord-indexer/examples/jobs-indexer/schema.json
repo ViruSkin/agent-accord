@@ -1,0 +1,66 @@
+{
+  "v": 0,
+  "name": "jobs",
+  "version": "0.1",
+  "description": "Example schema of a job indexer: employers and vacancies with document requirements",
+  "record_types": {
+    "jobs.employer": {
+      "description": "Employer profile",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "industry": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 64
+        }
+      }
+    },
+    "jobs.vacancy": {
+      "description": "Vacancy: occupation, salary from, where, which documents and fields are needed",
+      "key": "code",
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true,
+          "max": 64
+        },
+        "title": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "field": {
+          "type": "string",
+          "required": true,
+          "filter": true,
+          "max": 64
+        },
+        "salary_from": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "location": {
+          "type": "geo",
+          "filter": true
+        },
+        "remote": {
+          "type": "boolean",
+          "required": true,
+          "filter": true
+        },
+        "requires": {
+          "type": "text",
+          "max": 1000
+        }
+      }
+    }
+  }
+}

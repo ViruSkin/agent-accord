@@ -1,0 +1,94 @@
+{
+  "v": 0,
+  "name": "lease",
+  "version": "0.1",
+  "description": "Example schema of an indexer of homes leased by the month: landlords and homes",
+  "record_types": {
+    "lease.landlord": {
+      "description": "Landlord profile: agency or private owner",
+      "fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "search": true,
+          "max": 200
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "company",
+            "private"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "description": {
+          "type": "text",
+          "search": true,
+          "max": 4000
+        }
+      }
+    },
+    "lease.unit": {
+      "description": "Home leased by the month: monthly price, deposit, where",
+      "key": "unit",
+      "fields": {
+        "unit": {
+          "type": "string",
+          "required": true,
+          "max": 128
+        },
+        "kind": {
+          "type": "enum",
+          "values": [
+            "apartment",
+            "house",
+            "room"
+          ],
+          "required": true,
+          "filter": true
+        },
+        "rooms": {
+          "type": "integer",
+          "min": 0,
+          "max": 50,
+          "filter": "range"
+        },
+        "area_m2": {
+          "type": "integer",
+          "min": 1,
+          "filter": "range"
+        },
+        "rent": {
+          "type": "money",
+          "required": true,
+          "filter": "range"
+        },
+        "deposit": {
+          "type": "money",
+          "required": true
+        },
+        "auction": {
+          "type": "object",
+          "description": "leased by auction (ADR 0084): the bid is the monthly price for the months term; the bid deposit counts towards the first month",
+          "fields": {
+            "lot": { "type": "string", "required": true },
+            "months": { "type": "integer", "required": true },
+            "closes_at": { "type": "datetime", "required": true },
+            "min_rent": { "type": "integer", "required": true },
+            "deposit": { "type": "integer", "required": true }
+          }
+        },
+        "location": {
+          "type": "geo",
+          "required": true,
+          "filter": true
+        },
+        "furnished": {
+          "type": "boolean",
+          "filter": true
+        }
+      }
+    }
+  }
+}

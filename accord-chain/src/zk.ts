@@ -1,0 +1,237 @@
+// Zero-knowledge proofs for shielded wallets (Noir + Barretenberg, UltraHonk). ADR 0009 item 18
+import { readFileSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { Barretenberg, BarretenbergSync, UltraHonkBackend, BackendType } from '@aztec/bb.js';
+import { Noir, type CompiledCircuit } from '@noir-lang/noir_js';
+import { toB64u, fromB64u } from 'accord-core';
+
+/**
+ * The common parameters for the proofs are in the project, not in the home folder. Copies of the package in
+ * the node_modules of neighboring repositories take them from the working folder accord-chain/crs, so as not to download
+ * 50 MB into every repository. ACCORD_CRS_PATH sets it explicitly.
+ */
+export const CRS_PATH = ((): string => {
+  if (process.env.ACCORD_CRS_PATH) return process.env.ACCORD_CRS_PATH;
+  let dir = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+  for (let i = 0; i < 6 && dir.length > 1; i++) {
+    if (existsSync(join(dir, 'accord-chain', 'crs'))) return join(dir, 'accord-chain', 'crs');
+    dir = dirname(dir);
+  }
+  return new URL('../crs', import.meta.url).pathname;
+})();
+export const DEPTH = 20;
+// the BN254 field modulus (Fr)
+export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n } as const;
+
+const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
+
+const fr = (x: bigint): Uint8Array => { const b = new Uint8Array(32); let v = x; for (let i = 31; i >= 0; i--) { b[i] = Number(v & 255n); v >>= 8n; } return b; };
+const big = (b: Uint8Array): bigint => { let v = 0n; for (const x of b) v = (v << 8n) | BigInt(x); return v; };
+export const hex = (x: bigint): string => '0x' + x.toString(16).padStart(64, '0');
+export const unhex = (s: string): bigint => BigInt(s);
+export const isFieldHex = (s: unknown): s is string => typeof s === 'string' && /^0x[0-9a-f]{64}$/.test(s) && BigInt(s) < FR;
+
+function perm(s: bigint[]): bigint[] {
+  const r = sync.poseidon2Permutation({ inputs: s.map(fr) }) as unknown as { outputs: Uint8Array[] };
+  return r.outputs.map(big);
+}
+
+/** The same hash as in the circuit: a sponge on the Poseidon2 permutation, 3 data fields + a tag. */
+export function hash(xs: bigint[], tag: bigint): bigint {
+  let s = [0n, 0n, 0n, tag];
+  xs.forEach((x, j) => {
+    s[j % 3] = (s[j % 3]! + x) % FR;
+    if (j % 3 === 2 || j === xs.length - 1) s = perm(s);
+  });
+  return s[0]!;
+}
+
+/** A field element from arbitrary bytes (by SHA-256). */
+export const fieldOf = (bytes: Uint8Array): bigint => big(sha256(bytes)) % FR;
+const enc = new TextEncoder();
+/** An asset as a field element: the code (ISO 4217 or ISIN) in bytes. */
+export const assetField = (code: string): bigint => big(enc.encode(code));
+/** String → field element. */
+export const bindField = (s: string): bigint => fieldOf(enc.encode(s));
+
+export const noteCommitment = (value: bigint, asset: bigint, owner: bigint, rho: bigint) => hash([value, asset, owner, rho], TAG.NOTE);
+export const nullifierOf = (sk: bigint, cm: bigint) => hash([sk, cm], TAG.NF);
+export const ownerOf = (sk: bigint) => hash([sk], TAG.OWNER);
+
+// ---------- note tree ----------
+export const ZEROS: bigint[] = (() => { const z = [0n]; for (let i = 0; i < DEPTH; i++) z.push(hash([z[i]!, z[i]!], TAG.NODE)); return z; })();
+
+/** Append a leaf to the tree by its frontier. Returns the new root. The network stores only the frontier. */
+export function appendLeaf(frontier: bigint[], size: number, leaf: bigint): bigint {
+  let cur = leaf, idx = size;
+  for (let i = 0; i < DEPTH; i++) {
+    if ((idx & 1) === 0) { frontier[i] = cur; cur = hash([cur, ZEROS[i]!], TAG.NODE); }
+    else cur = hash([frontier[i]!, cur], TAG.NODE);
+    idx >>= 1;
+  }
+  return cur;
+}
+
+/** A leaf's path in the tree over all the leaves (in the wallet). */
+export function merklePath(leaves: bigint[], index: number): { path: bigint[]; root: bigint } {
+  let level = leaves.slice();
+  const path: bigint[] = [];
+  let idx = index;
+  for (let i = 0; i < DEPTH; i++) {
+    const sib = idx ^ 1;
+    path.push(sib < level.length ? level[sib]! : ZEROS[i]!);
+    const next: bigint[] = [];
+    for (let k = 0; k < level.length; k += 2) next.push(hash([level[k]!, k + 1 < level.length ? level[k + 1]! : ZEROS[i]!], TAG.NODE));
+    level = next; idx >>= 1;
+  }
+  return { path, root: level[0] ?? ZEROS[DEPTH]! };
+}
+
+/** A shielded escrow line: amount, currency, deal, number, recipient, payer, randomness. */
+export const lineCommitment = (cap: bigint, asset: bigint, escrow: bigint, index: number, recipient: bigint, payer: bigint, blind: bigint) =>
+  hash([cap, asset, escrow, BigInt(index), recipient, payer, blind], TAG.LINE);
+/**
+ * The hidden deposit condition (ADR 0087): the minimum amount, currency and salt. A deposit proof with this hash shows
+ * that the lines are in this currency and their sum is not less; the network sees only the hash.
+ */
+export const condCommitment = (min: bigint, asset: bigint, salt: bigint) => hash([min, asset, salt], TAG.COND);
+/** A hidden amount in a fact (for example, the actual amount after picking an order, or the share in an arbiter's ruling). */
+export const amountCommitment = (value: bigint, blind: bigint) => hash([value, blind], TAG.AMOUNT);
+/** A deal as a field element. */
+export const escrowField = (id: string) => fieldOf(enc.encode(id));
+/** A leaf of the list of participants with a passport: H(H(secret), quota). */
+export const memberLeaf = (secretHash: bigint, quota: number) => hash([secretHash, BigInt(quota)], TAG.MEMBER);
+export const secretHashOf = (secret: bigint) => hash([secret], TAG.SECRET);
+export const rateNullifier = (secret: bigint, epoch: number, k: number) => hash([secret, BigInt(epoch), BigInt(k)], TAG.RATE);
+/** The person tag in a given scope (the person circuit): one per passport, there is no number k. */
+export const personNullifier = (secret: bigint, scope: number) => hash([secret, BigInt(scope)], TAG.PERSON);
+/** The scope of a ballot tag (ADR 0100): 2^42 + 40 bits of the id's hash — does not overlap with review scopes (2^40…2^41). */
+export function voteScope(ballot: string): number {
+  const h = sha256(enc.encode(`accord/vote/v1\n${ballot}`));
+  return 2 ** 42 + (h[0]! * 2 ** 32 + h[1]! * 2 ** 24 + h[2]! * 2 ** 16 + h[3]! * 2 ** 8 + h[4]!) % 2 ** 40;
+}
+/** What the tag is attached to: the ballot and the choice — a vote cannot be switched to another option. */
+export const voteMessage = (ballot: string, choice: number) => hex(fieldOf(enc.encode(`accord/vote/v1\n${ballot}\n${choice}`)));
+/** A minute of the network: the limit window. */
+export const EPOCH_MS = 60_000;
+export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
+
+// ---------- proofs ----------
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax';
+/** Rows in the network's tax rate table (the claimtax circuit, ADR 0099). */
+export const TAX_ROWS = 8;
+/** A row of the rate table: currency, rate in basis points, the owner of the treasury's shielded wallet (a field element). */
+export interface TaxRow { currency: string; bp: number; owner: string }
+/** The rate table as circuit inputs: empty rows are zeros. The order is as on the network. */
+export function taxTable(rows: TaxRow[]): { assets: bigint[]; bps: bigint[]; owners: bigint[] } {
+  if (rows.length > TAX_ROWS) throw new Error(`rates: at most ${TAX_ROWS}`);
+  const pad = <T>(xs: T[], z: T) => [...xs, ...Array(TAX_ROWS - xs.length).fill(z)] as T[];
+  return { assets: pad(rows.map(r => assetField(r.currency)), 0n), bps: pad(rows.map(r => BigInt(r.bp)), 0n), owners: pad(rows.map(r => unhex(r.owner)), 0n) };
+}
+/** The hash of the rate table is the public input tax_cm. */
+export function taxCommitment(rows: TaxRow[]): bigint {
+  const t = taxTable(rows), flat: bigint[] = [];
+  for (let j = 0; j < TAX_ROWS; j++) flat.push(t.assets[j]!, t.bps[j]!, t.owners[j]!);
+  return hash(flat, TAG.TAX);
+}
+/** The tax on a payout: the integer part of pay × bp / 10000 — the same as in the circuit. */
+export const taxOf = (pay: number, bp: number) => Number((BigInt(pay) * BigInt(bp)) / 10000n);
+/** Contributions in one proof of a group's amount (the groupsum circuit). */
+export const GROUP_N = 32;
+/** The public values of a group batch's sum: the hashes of the hidden conditions (zero — empty), currency, batch threshold. */
+export interface GroupSumInputs { cond: string[]; asset: string; floor: number }
+export interface RateInputs { root: string; epoch: number; nf: string; msg: string }
+export interface PersonInputs { root: string; scope: number; nf: string; msg: string }
+export interface PublicInputs { root: string; nf: [string, string]; cm: [string, string]; pub_in: number; pub_out: number; asset: string }
+export interface LockInputs { root: string; nf: [string, string]; cm_change: string; line_cm: [string, string, string, string]; escrow: string;
+  /** The plan's payout number for each line (99 — an empty line). */
+  line_index: [number, number, number, number];
+  /** The open lower bound of the sum of the lines. */
+  total_min: number;
+  /** The hidden deposit condition (condCommitment) or zero. */
+  cond: string }
+/** Line move (the move circuit): the source line, the remainder in the source deal, the lines in the destination deal. */
+export interface MoveInputs { src_escrow: string; src_index: number; src_line_cm: string; rem_cm: string; escrow: string; line_cm: [string, string, string, string];
+  line_index: [number, number, number, number]; total_min: number; cond: string }
+/**
+ * Hidden move (the moveout circuit, ADR 0095): the tree root, the leaf's nullifier, the destination deal and the hash of its terms,
+ * the deadline, back (0 — into the deal, 1 — back to oneself), the destination lines, the remainder — a note to oneself.
+ */
+export interface MoveOutInputs { root: string; nf: string; escrow: string; terms: string; until: number; back: 0 | 1; line_cm: [string, string, string, string];
+  line_index: [number, number, number, number]; total_min: number; cond: string; rem_cm: string }
+export interface ClaimInputs { escrow: string; index: number; line_cm: string; mode: 0 | 1; src_cm: string; cm_pay: string; cm_rest: string }
+
+const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend'), claimtax: load('claimtax') };
+let api: Promise<Barretenberg> | null = null;
+const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
+const OPTS = { verifierTarget: 'noir-recursive' as const };      // with zero knowledge
+
+function getBackend(n: CircuitName): Promise<UltraHonkBackend> {
+  api ??= Barretenberg.new({ backend: BackendType.Wasm, crsPath: CRS_PATH, threads: 4 });
+  let b = backends.get(n);
+  if (!b) { b = api.then(a => new UltraHonkBackend(circuits[n].bytecode, a)); backends.set(n, b); }
+  return b;
+}
+
+export const transferPublic = (p: PublicInputs, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm[0], p.cm[1], hex(BigInt(p.pub_in)), hex(BigInt(p.pub_out)), p.asset, binding];
+export const lockPublic = (p: LockInputs, binding: string): string[] => [p.root, p.nf[0], p.nf[1], p.cm_change, ...p.line_cm, p.escrow, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond, binding];
+export const ratePublic = (p: RateInputs): string[] => [p.root, hex(BigInt(p.epoch)), p.nf, p.msg];
+export const personPublic = (p: PersonInputs): string[] => [p.root, hex(BigInt(p.scope)), p.nf, p.msg];
+export const groupSumPublic = (p: GroupSumInputs): string[] => {
+  if (!Array.isArray(p.cond) || p.cond.length !== GROUP_N) throw new Error(`cond: ${GROUP_N} values`);
+  return [...p.cond, p.asset, hex(BigInt(p.floor))];
+};
+/** Prove the sum of a group's batch: the contributions (the minimum amount and salt of each one's hidden condition) are not below the threshold floor. */
+export async function proveGroupSum(items: { min: number; salt: string }[], currency: string, floor: number): Promise<{ proof: string; inputs: GroupSumInputs }> {
+  if (!items.length || items.length > GROUP_N) throw new Error(`from 1 to ${GROUP_N} contributions`);
+  const asset = assetField(currency);
+  const pad = <T>(xs: T[], z: T) => [...xs, ...Array(GROUP_N - xs.length).fill(z)] as T[];
+  const inputs: GroupSumInputs = { cond: pad(items.map(i => hex(condCommitment(BigInt(i.min), asset, unhex(i.salt)))), hex(0n)), asset: hex(asset), floor };
+  const proof = await proveWith('groupsum', { min: pad(items.map(i => String(i.min)), '0'), salt: pad(items.map(i => i.salt), hex(0n)), cond: inputs.cond, asset: inputs.asset, target: String(floor) }, groupSumPublic(inputs));
+  return { proof, inputs };
+}
+export const movePublic = (p: MoveInputs, binding: string): string[] => [p.src_escrow, hex(BigInt(p.src_index)), p.src_line_cm, p.rem_cm, p.escrow, ...p.line_cm, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond, binding];
+export const moveOutPublic = (p: MoveOutInputs, binding: string): string[] => [p.root, p.nf, p.escrow, p.terms, hex(BigInt(p.until)), hex(BigInt(p.back)), ...p.line_cm, ...p.line_index.map(i => hex(BigInt(i))), hex(BigInt(p.total_min)), p.cond, p.rem_cm, binding];
+/** The destination of a hidden move as the fact names it: the destination deal, the hash of its terms (hashId → field), salt. */
+export const moveCommit = (escrow: string, terms: string, salt: bigint) => hash([escrowField(escrow), escrowField(terms), salt], TAG.MCOMMIT);
+/** A hidden move leaf in the note tree: line, destination (commit), deadline. */
+export const moveLeaf = (lineCm: bigint, commit: bigint, until: number) => hash([lineCm, commit, BigInt(until)], TAG.MLEAF);
+/** The nullifier of a hidden move leaf: from the payer's secret and the line — the same for all leaves of one line. */
+export const moveNullifier = (sk: bigint, lineCm: bigint) => hash([sk, lineCm], TAG.MNF);
+const claimFields = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
+export const claimPublic = (p: ClaimInputs, binding: string): string[] => [...claimFields(p), binding];
+/** Claiming a taxable line (the claimtax circuit): the claim inputs, the hash of the rate table and the tax note to the treasury. */
+export interface ClaimTaxInputs extends ClaimInputs { tax_cm: string; cm_tax: string }
+export const claimTaxPublic = (p: ClaimTaxInputs, binding: string): string[] => [...claimFields(p), p.tax_cm, p.cm_tax, binding];
+
+/**
+ * One proof engine per process: calls to it go one at a time (simultaneous calls
+ * to the WASM engine from different parties in one process are unsafe).
+ */
+let engine: Promise<unknown> = Promise.resolve();
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = engine.then(fn, fn);
+  engine = run.catch(() => {});
+  return run;
+}
+
+/** Build a proof (in the wallet). */
+export async function proveWith(n: CircuitName, witnessInputs: Record<string, unknown>, publicList: string[]): Promise<string> {
+  const noir = new Noir(circuits[n]);
+  const { witness } = await noir.execute(witnessInputs as never);
+  const backend = await getBackend(n);
+  const p = await serial(() => backend.generateProof(witness, OPTS));
+  if (p.publicInputs.length !== publicList.length || p.publicInputs.some((x, i) => BigInt(x) !== BigInt(publicList[i]!))) throw new Error('the proof\'s public values do not match');
+  return toB64u(p.proof);
+}
+
+/** Check a proof (at a network node). */
+export async function verifyWith(n: CircuitName, proof: string, publicList: string[]): Promise<boolean> {
+  try { const backend = await getBackend(n); return await serial(() => backend.verifyProof({ proof: fromB64u(proof), publicInputs: publicList }, OPTS)); }
+  catch { return false; }
+}
+
+export async function shutdownZk() { if (api) { const a = await api; await a.destroy(); api = null; backends.clear(); } }

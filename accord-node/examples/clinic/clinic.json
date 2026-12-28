@@ -1,0 +1,73 @@
+{
+  "organization_claims": {
+    "legal_name": "Example Clinic, State Health Institution",
+    "license_number": "LO-00-0001",
+    "license_kind": "clinic"
+  },
+  "disclose": [
+    "organization",
+    "legal_name"
+  ],
+  "card": {
+    "name": "Example Clinic",
+    "description": "Therapy, diagnostics, dentistry",
+    "address": "12 Garden St",
+    "geo": {
+      "lat_e6": 55762000,
+      "lon_e6": 37645000
+    },
+    "hours": "Mo-Sa 08:00-20:00"
+  },
+  "doctors": [
+    {
+      "id": "d-ivanova",
+      "name": "Ivanova A. A.",
+      "specialty": "general practitioner"
+    },
+    {
+      "id": "d-orlov",
+      "name": "Orlov O. O.",
+      "specialty": "dentist"
+    }
+  ],
+  "services": [
+    {
+      "code": "therapy-visit",
+      "title": "General practitioner visit",
+      "category": "therapy",
+      "specialty": "general practitioner",
+      "price": {
+        "amount": 300000,
+        "currency": "RUB"
+      },
+      "duration_min": 30,
+      "doctors": [
+        "d-ivanova"
+      ]
+    },
+    {
+      "code": "dental-filling",
+      "title": "Caries treatment, filling",
+      "category": "dentistry",
+      "specialty": "dentist",
+      "price": {
+        "amount": 800000,
+        "currency": "RUB"
+      },
+      "duration_min": 60,
+      "doctors": [
+        "d-orlov"
+      ]
+    }
+  ],
+  "rules": {
+    "no_show_pct": 30,
+    "penalty": {
+      "amount": 50000,
+      "currency": "RUB"
+    },
+    "free_cancel_before_min": 120,
+    "late_grace_min": 15,
+    "confirm_hours": 24
+  }
+}

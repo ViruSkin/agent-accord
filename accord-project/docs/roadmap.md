@@ -1,0 +1,70 @@
+# Roadmap
+
+> **The current stage is a concept.** We are building a working model, not a product: our own network, `accord-chain`, runs
+> locally and in tests, and there is no real money. There are no releases: formats and the specification change without
+> compatibility layers.
+
+Statuses: ⬜ not started · 🟨 in progress · ✅ done · ⏸ waiting on something external (a standard, a technology)
+
+## Stage 0 — Preparation ✅
+- ✅ Structure of the repositories and documentation (ADR 0001), licenses (ADR 0028)
+- ✅ Terms — [glossary.md](glossary.md); a new term goes there first
+- ✅ Channel: HTTP API and WebSocket (ADR 0003)
+- ✅ Stack: TypeScript + Bun; post-quantum hybrid keys Ed25519 + ML-DSA-87, X25519 + ML-KEM-1024 (ADR 0007, 0019)
+
+## Stage 1 — Protocol core ✅
+- ✅ Passports, accreditations, reviews, selective disclosure, unlinkable passport copies (ADR 0006, 0065)
+- ✅ Identity: key rotation to a pre-announced set (ADR 0022), employee keys for a single deal (ADR 0063)
+- ✅ Power of attorney: a deal on someone else's behalf — by consent or by law, within spheres and roles, revocation on the network (ADR 0096); the principal's allowance — spending within an amount held by the network (ADR 0097); a representative on any side, including in the acceptance (ADR 0098); in the gateway for AI — with confirmation by the person
+- ✅ Records and the journal, private records in responses, journal mirrors (ADR 0029, 0073)
+- ✅ Quote, offer, agreement; the deal client in the core (ADR 0086); moving a deal to a new profile version (ADR 0050)
+- ✅ Fulfillment facts and the payment plan: stages, recurring payments, earnest money, meeting (including offline) (ADR 0036, 0037, 0079, 0090)
+- ✅ Indexer: participants' schemas, verifiable result order, admission rules, search subscription (ADR 0005, 0025, 0054, 0055)
+- ✅ Storage: files by digest, storage contract and proof of storage, deletion by warrant (ADR 0032, 0056, 0058, 0061, 0072)
+
+## Stage 2 — Network and money ✅
+- ✅ Our own network, `accord-chain`: node consensus by Tendermint, no fees, a per-passport transaction limit (ADR 0009, 0010)
+- ✅ Issuers' currencies, reserves, an issuer's successor (ADR 0068)
+- ✅ State root — a sparse Merkle tree; validator equivocation (ADR 0031, 0034)
+- ✅ Shielded wallets and shielded escrow on zero-knowledge proofs
+- ✅ Audit by warrant, several jurisdictions, audit tags, turnover report (ADR 0023, 0049, 0051, 0052)
+- ✅ Payment from an account with an issuer: issuing the shortfall at the moment of locking, withdrawing a payout to the account (ADR 0102)
+- ✅ Tax in the deal: jurisdiction rates on the network, withholding at payout by proof, the tax goes to the treasury (ADR 0099)
+- ✅ Secret ballot: one passport — one vote, a vote cannot be linked to a person, the result comes at the deadline (ADR 0100)
+- ✅ Groups with a threshold: by count and by amount, amounts are hidden (ADR 0088, 0089)
+- ✅ Securities: a depository, call auction (ADR 0091, 0092)
+- ✅ Line move between deals, pooled deal, hidden move (ADR 0094, 0095)
+- ✅ A party to a deal survives a restart: open deals, outcomes of deals closed without it, refund at the deadline
+
+## Stage 3 — Trust ✅
+- ✅ Arbiter: a role in the agreement, a case, a decision by fact, a tariff by buckets (ADR 0024)
+- ✅ Insurer: coverage as a deposit in the deal (ADR 0008)
+- ✅ A bond to a board, with complaints through an arbiter (ADR 0021)
+- ✅ Reputation: reviews based on a network certificate, one person's vote, trust circle, anonymous and hidden reviews (ADR 0053, 0057, 0059, 0064)
+- ✅ Blind reputation anchor (OPRF, ADR 0067)
+
+## Stage 4 — Any AI agent ✅
+- ✅ Introduction by link (`/.well-known/accord.json`), the `/accord.md` instructions
+- ✅ The `accord-gateway` gateway: MCP, A2A, money and words confirmed by the person
+- ✅ AP2: payment by mandates, mandates from a user credential, binding to A2A (ADR 0033, 0069, 0074)
+
+## Stage 5 — Example spheres ✅
+All spheres are examples on top of the core: the profile is in `accord-protocol/spec/domains/`, the participants in the
+repositories' `examples/`, the end-to-end scenarios in `accord-e2e`. The list is in [domains.md](domains.md).
+
+## Stage 6 — Open source and demonstration 🟨
+- ✅ The code, specification and documentation are open: [github.com/ViruSkin/agent-accord](https://github.com/ViruSkin/agent-accord)
+- ✅ A demonstration world on the Accord Network: commerce and delivery, payment from a bank account; an observer
+- ✅ The [agentaccord.org](https://agentaccord.org) website
+- ✅ The code has been renamed from the working name AOX to Accord (ADR 0104)
+- ⬜ Other spheres in the demonstration world
+- 🟨 Independent security review of the cryptography and the network: the [package for reviewers](security-review.md) is ready
+- ✅ Proofs are bound to the transaction, a validator remembers its votes after a restart (ADR 0105); a role names an amount only once (ADR 0106), the signature at a meeting covers the amounts too (ADR 0107)
+
+## Waiting on something external ⏸
+- ⏸ A post-quantum OPRF for the reputation anchor — there is no standard (`accord-protocol/spec/open-questions.md`)
+- ⏸ A post-quantum proof system for the network — there is no hash-based backend for Noir
+- ⏸ Radio-level distance measurement (UWB) for meetings and entry
+
+## Deferred
+- Nothing: everything deferred has been done or rejected with reasons in an ADR.
