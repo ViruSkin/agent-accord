@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '#/components/ui/card'
 import { useWorld } from '#/hooks/use-world'
 import { clock, Empty, isOpen, Money } from '#/components/app/bits'
 import { NotFound, Shell } from '#/components/app/shell'
+import { ThingsCard } from '#/components/app/things'
 
 export const Route = createFileRoute('/buyer/$id/')({ component: BuyerHome })
 
@@ -13,7 +14,7 @@ function BuyerHome() {
   const { store } = useWorld()
   const me = store.byId.get(id)
   if (!me) return <NotFound what="Person" />
-  const orders = store.ordersOf(me.did).filter(o => o.roles.buyer === me.did)
+  const orders = store.boughtFor(me.did)
   const active = orders.filter(o => isOpen(o.status)), past = orders.filter(o => !isOpen(o.status))
   const trails = store.trails.get(me.did) ?? []
   const now = trails[trails.length - 1]
@@ -39,6 +40,7 @@ function BuyerHome() {
           </section>
         </div>
         <aside className="space-y-4">
+          <ThingsCard owner={me.did} />
           <Card>
             <CardHeader className="pb-1"><CardTitle className="text-sm">Bank account</CardTitle></CardHeader>
             <CardContent>

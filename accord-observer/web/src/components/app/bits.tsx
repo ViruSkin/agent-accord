@@ -1,8 +1,10 @@
 // Small building blocks for the participant screens: money, statuses, progress, stars.
 import { Badge } from '#/components/ui/badge'
 import { fmt, type Order, type Status } from '#/lib/store'
+import type { ParticipantInfo } from '#/lib/types'
 import { cn } from '#/lib/utils'
 
+export const thingIcon = (p: ParticipantInfo) => p.profile?.kind === 'refrigerator' ? '🧊' : p.profile?.kind === 'car' ? '🚗' : '🤖'
 export type Side = 'buyer' | 'shop' | 'carrier'
 
 export const Money = ({ v, cur = 'THB', className }: { v: number | null | undefined; cur?: string; className?: string }) =>

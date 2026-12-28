@@ -45,6 +45,10 @@ export interface Order {
 }
 export interface Step { at: string; kind: 'search' | 'results' | 'ask' | 'quote' | 'declined' | 'propose' | 'signed' | 'paid'; text: string; who: Did | null; msg: string }
 export interface Trail { key: string; buyer: Did; startedAt: string; need: string; steps: Step[]; order: string | null }
+/** What a device agent (a refrigerator, a car) told its owner's agent. */
+export interface DeviceNeed { id: string; state: 'working' | 'asked' | 'done' | 'refused' | 'failed'; title?: string; reason?: string; amount?: { amount: number; currency: string }; agreement?: string; at: string; problem?: string }
+export interface DeviceQuestion { id: string; need?: string; title: string; why: string; says?: string; amount?: { amount: number; currency: string }; at: string; answer?: { ok: boolean; at: string } }
+export interface DeviceState { needs: Map<string, DeviceNeed>; questions: Map<string, DeviceQuestion>; notices: { at: string; title: string }[] }
 export interface Listing { author: Did; seq: number; at: string; body: Body }
 
 const STATUS_ORDER: Status[] = ['agreed', 'paid', 'shipped', 'delivered', 'disputed', 'completed', 'resolved', 'settled', 'refunded']
@@ -63,6 +67,7 @@ export class WorldStore {
   /** The participant's account at the issuing bank (outside the network, ADR 0102): they pay from it at the moment of a deal and cash out to it. */
   bank = new Map<Did, Record<string, number>>()
   listings = new Map<Did, Map<string, Listing>>()
+  devices = new Map<Did, DeviceState>()
   records: (SignedRecord & { at: string })[] = []
   private recSeen = new Set<string>()
   version = 0
@@ -81,7 +86,7 @@ export class WorldStore {
   }
   reset() {
     this.msgs.clear(); this.msgList = []; this.orders.clear(); this.orderAlias.clear(); this.orderList = []
-    this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.records = []; this.recSeen.clear()
+    this.trails.clear(); this.balances.clear(); this.bank.clear(); this.listings.clear(); this.devices.clear(); this.records = []; this.recSeen.clear()
   }
   name(did: Did | null | undefined) { return did ? this.byDid.get(did)?.name ?? did.slice(did.lastIndexOf(':') + 1).slice(0, 8) + '…' : '—' }
   role(did: Did | null | undefined) { return did ? this.byDid.get(did)?.role ?? '' : '' }
@@ -92,6 +97,15 @@ export class WorldStore {
     return this.orders.get(k)
   }
   ordersOf(did: Did): Order[] { return this.orderList.filter(o => Object.values(o.roles).includes(did)) }
+  /** Things that order by themselves for this person. */
+  thingsOf(owner: Did): ParticipantInfo[] { return this.registry.participants.filter(p => p.role === 'device' && p.profile?.owner === owner) }
+  /** The person's orders: their own and those their things made for them. */
+  boughtFor(did: Did): Order[] { const mine = new Set([did, ...this.thingsOf(did).map(p => p.did)]); return this.orderList.filter(o => mine.has(o.roles.buyer ?? '')) }
+  device(did: Did): DeviceState {
+    let d = this.devices.get(did)
+    if (!d) { d = { needs: new Map(), questions: new Map(), notices: [] }; this.devices.set(did, d) }
+    return d
+  }
   /** Variant attributes from the shop's published listing (size, colour, storage…). */
   variant(seller: Did | undefined, productCode: string, sku: string): Record<string, unknown> | undefined {
     const l = seller ? this.listings.get(seller)?.get(productCode) : undefined
@@ -157,6 +171,14 @@ export class WorldStore {
     switch (env.type) {
       case 'ledger.account': case 'chain.balance': if (typeof b.did === 'string') this.balances.set(b.did, obj(b.balances) as Record<string, number>); return
       case 'chain.bank': if (typeof b.did === 'string') this.bank.set(b.did, obj(b.balances) as Record<string, number>); return
+      case 'device.status': {
+        const d = this.device(env.from)
+        for (const n of (b.needs as DeviceNeed[] | undefined) ?? []) d.needs.set(n.id, n)
+        for (const q of (b.questions as DeviceQuestion[] | undefined) ?? []) if (!d.questions.has(q.id)) d.questions.set(q.id, { ...q, at: m.at })
+        for (const n of (b.notices as { at: string; title: string }[] | undefined) ?? []) d.notices.unshift({ at: n.at, title: n.title })
+        return
+      }
+      case 'device.answer': { const q = this.device(env.to).questions.get(String(b.question ?? '')); if (q && !q.answer) q.answer = { ok: b.ok === true, at: m.at }; return }
       case 'chain.deal': return this.chainDeal(m, b)
       case 'indexer.search': case 'indexer.results': case 'node.quote.request': case 'node.quote': case 'accord.error': this.trailStep(m); return
       case 'agreement.propose': return this.propose(m, e)
@@ -271,7 +293,7 @@ export class WorldStore {
   // ---------- the buyer's shopping trail: search → quotes → order ----------
   private trailStep(m: Msg) {
     const env = m.env, b = obj(env.body)
-    const buyerOf = (did: Did) => this.role(did) === 'buyer'
+    const buyerOf = (did: Did) => this.role(did) === 'buyer' || this.role(did) === 'device'
     if (env.type === 'indexer.search' && buyerOf(env.from)) {
       const list = this.trails.get(env.from) ?? []
       this.trails.set(env.from, list)

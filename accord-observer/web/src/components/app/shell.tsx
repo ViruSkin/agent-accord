@@ -5,9 +5,9 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { useWorld } from '#/hooks/use-world'
 import type { ParticipantInfo } from '#/lib/types'
 
-export const pathOf = (p: ParticipantInfo) => p.role === 'buyer' ? '/buyer/' + p.id : p.role === 'shop' ? '/shop/' + p.id : p.role === 'carrier' ? '/courier/' + p.id : '/network'
+export const pathOf = (p: ParticipantInfo) => p.role === 'buyer' ? '/buyer/' + p.id : p.role === 'shop' ? '/shop/' + p.id : p.role === 'carrier' ? '/courier/' + p.id : p.role === 'device' ? '/device/' + p.id : '/network'
 
-const GROUPS: [string, string][] = [['buyer', 'People'], ['shop', 'Shops'], ['carrier', 'Delivery']]
+const GROUPS: [string, string][] = [['buyer', 'People'], ['device', 'Things'], ['shop', 'Shops'], ['carrier', 'Delivery']]
 
 export function Shell({ me, title, subtitle, children, wide }: { me?: ParticipantInfo; title: React.ReactNode; subtitle?: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
   const { store, status, replay } = useWorld()
