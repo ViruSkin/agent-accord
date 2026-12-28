@@ -262,6 +262,7 @@ export class Storage {
     this.subs.get(author)?.close();
     const st = this.state()[author];
     const sub = subscribeLog(url, this.keys, author, {
+      keep: true,
       ...(st?.head ? { anchor: st.head } : {}),
       onRecords: () => {},
       onRaw: (entries, head) => {
@@ -273,7 +274,7 @@ export class Storage {
         const s = this.state(); if (s[author]) { s[author]!.head = head; this.saveState(s); }
         for (const fn of this.readers.get(author) ?? []) fn(entries, head);
       },
-      // the author went offline — the mirror serves what it has; when they come back, they will ask again (storage.mirror)
+      // the author went offline — the mirror serves what it has and picks the journal up when they are back
       onClose: () => { if (this.subs.get(author) === sub) this.subs.delete(author); },
       onError: () => { if (this.subs.get(author) === sub) this.subs.delete(author); },
     });
