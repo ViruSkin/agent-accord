@@ -142,6 +142,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Nullifier | A value revealed when a note is spent. It does not show which note was spent, but a repeated nullifier means a double spend. | ✅ |
 | Escrow line | One payout of a shielded escrow: a hash of the amount, currency, recipient and payer. The network marks when it can be claimed; the recipient claims it with a proof. | ✅ |
 | Threshold group | A group of deals on the network: the organizer opens it with a threshold `min`, a limit `max` and a decision time, and admits deals whose plan refers to it. At the decision time the network counts the deals admitted and not refunded: at least `min` — the group has filled (`reached`), otherwise it has not (`failed`); the plans' conditions trigger by themselves (ADR 0088). For a group by amount the threshold is an amount in a currency: the organizer proves "contributions are not below the goal" from the hidden conditions of the locks, and the network does not see the amounts (ADR 0089). | ✅ |
+| Common fact | A record a participant posts on the network once: a topic and whole numbers. Every deal whose plan refers to it is settled in the same block. Whom to believe is chosen by the parties in the plan; a posted fact is not corrected (ADR 0112). | ✅ |
 | Hidden deposit condition | A hash of the minimum amount, the currency and a salt in the plan (`deposited.commit`): the deposit proof shows that the deposit meets it, while the network sees neither the amount nor the currency (ADR 0087). | ✅ |
 | Deal key | The key with which a party signs the transactions of one shielded deal on the network instead of its did. | ✅ |
 | One-time wallet | A shielded wallet on a new one-time key: it pays in a deal without naming the owner's did or address; the transaction limit and the audit copy are the owner's (spec 12, ADR 0066). | ✅ |
@@ -399,6 +400,15 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 |---|---|
 | Gate mark | The time of entry or exit, and at exit also the bill; signed by both parties through a meeting. |
 | Stay cap | The fee for the whole permitted term under the tariff: this is how much the driver locks, and the excess is returned at exit. |
+
+## Sphere "Travel" (travel)
+
+| Term | Definition |
+|---|---|
+| Station | An airport, a railway or a coach station: posts when a trip left and arrived. Not a party to the deals. |
+| Station call | A trip at a station by the timetable: its departure or its arrival. |
+| Compensation step | An amount the carrier deposits in advance for arriving this many minutes late; a cancelled trip pays all the steps. |
+| Connection | The next leg depends on the arrival of the previous one: too late — the fare of the next leg comes back. |
 
 ## Sphere "Utilities" (utility)
 

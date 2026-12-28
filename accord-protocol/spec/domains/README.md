@@ -29,4 +29,5 @@ Each sphere is a folder `<name>/` with a description of the profile according to
 | [utility](utility/README.md) | Utilities: the reading is signed by the utility meter, meter verification and the regulator's tariff are documents, payment by period | draft v0, implemented |
 | [repair](repair/README.md) | Repair of belongings and dry cleaning: the workshop's deposit for the declared value of the item, the price after inspection within the price limit | draft v0, implemented |
 | [parking](parking/README.md) | Parking: entry and exit are meetings, the bill at the tariff from the quote | draft v0, implemented |
+| [travel](travel/README.md) | Flights, trains, coaches: lateness by the stations' common facts, compensation from the carrier's deposit, connections between carriers | draft v0, implemented |
 | [search-pass](search-pass/README.md) | A search subscription at an indexer: payment for a period, unlinkable (a common core profile) | draft v0, implemented |

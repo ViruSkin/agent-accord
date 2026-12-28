@@ -80,6 +80,7 @@ code — is part of executing the block.
 | `group.open` `{ group, min, max, decide_at, target?, currency? }` | organizer (passport) | open a threshold group (§Groups) |
 | `group.join` `{ group, escrow }` | the group's organizer | admit a shielded deal to the group (§Groups) |
 | `group.sum` `{ group, batch, members, proof, inputs }` | the group's organizer | a proof for a batch that "contributions are not below the threshold" (§Groups) |
+| `fact.post` `{ topic, values }` | anyone | a common fact (§Common facts) |
 
 An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (three capital letters).
 
@@ -504,6 +505,21 @@ vote, and nobody sees who voted how, including the network and the organizer.
 - Deferred: votes hidden until the deadline (commitment and reveal), a circle of voters narrower than all passports of the
   network (residents of a district, owners of securities), voting by power of attorney.
 
+## Common facts (ADR 0112)
+One event may matter to many deals while the one who knows it is a party to none of them. Such a participant posts it on
+the network once, and the plans refer to it with the `posted` condition (section 05).
+
+- `fact.post { topic, values }` is signed with the participant's own key; the limit is by passport. `topic` is an id of the form
+  `sha256:…`; participants' nodes compute it as `hashId({ posted: about })`, where `about` is defined by the profile. `values` —
+  up to 8 whole numbers ≥ 0, the names `[a-z][a-z0-9_]{0,31}`.
+- The network MUST reject a second fact with the same sender and topic (`conflict`): facts are neither corrected nor deleted.
+- In the same block the network checks the conditions of every open escrow whose plan refers to this fact; before that, a
+  shielded deal gets the `posted { by, topic, values }` event. All subscribers get the network event `posted`.
+- A plan MAY refer to a fact that has not been posted yet: until then the condition is false. `ms` is a deadline known in
+  advance from the moment of posting: a one-shot trigger, as for the other deadlines of a plan.
+- The network does not judge the content. The parties choose whom to believe: the did in the plan is part of the agreement.
+- Everybody sees the facts and that some deal refers to a topic. A profile MUST NOT put personal data into `about` or `values`.
+
 ## Groups (ADR 0088)
 A threshold group ties many shielded deals to a common outcome, "has it filled": each deal is separate, and the network
 sees neither the participants nor the amounts, but it sees how many deals have been admitted to the group.
@@ -670,6 +686,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["key_rotation", did]` | the time of each key rotation of a participant, in order (§Key rotation) |
 | `["hidden_line", line]` | a hidden move: the leaf number in the note tree, deadline, destination (`commit`) — for a payer who missed the event (§Hidden move) |
 | `["group", id]` | a threshold group: organizer, `min`, `max`, `decide_at`, admitted deals, outcome (§Groups, ADR 0088) |
+| `["posted", did, topic]` | a common fact: `{ values, at }` (§Common facts, ADR 0112) |
 
 The exact set of fields in each value is as in the descriptions of the transactions above; an implementation that adds something
 new to the state MUST create a leaf for it (otherwise the root will not reflect the change). An implementation SHOULD

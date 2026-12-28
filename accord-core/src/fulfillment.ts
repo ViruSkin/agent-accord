@@ -71,7 +71,19 @@ export type Cond =
    */
   | { group: { id: string; outcome: 'reached' | 'failed' } }
   /** Time at has come by the network clock (ms since the epoch): a deadline common to all deals, for example the end of a tour. */
-  | { time: { at: number } };
+  | { time: { at: number } }
+  /**
+   * A common fact is posted in the network by the participant named in the plan (spec 12 §Common facts, ADR 0112): one record
+   * settles every deal that refers to it. field with min and max — the value is within these bounds; ms — this much time has
+   * passed since it was posted.
+   */
+  | { posted: { by: Did; topic: string; field?: string; min?: number; max?: number; ms?: number } };
+
+/** A common fact as the network keeps it: whole numbers by name and the moment of posting. */
+export interface PostedFact { values: Record<string, number>; at: number }
+export type PostedLookup = (by: Did, topic: string) => PostedFact | null | undefined;
+/** What a common fact is about: computed the same way by whoever posts it and by whoever refers to it. */
+export const postedTopic = (about: Json): HashId => hashId({ posted: about });
 
 /** Outcomes for this deal of the groups the plan refers to: id → reached, failed or null (not decided yet). */
 export type GroupOutcomes = Record<string, 'reached' | 'failed' | null>;
@@ -168,6 +180,13 @@ function condErrors(c: unknown, path: string, roles: Set<string>, out: string[])
     if (typeof v?.id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(v.id) || (v.outcome !== 'reached' && v.outcome !== 'failed')) out.push(`${path}.group: { id, outcome: reached | failed }`);
     return;
   }
+  if (keys === 'posted') {
+    const v = o.posted as Record<string, unknown> | null, int = (x: unknown) => x === undefined || (Number.isSafeInteger(x) && (x as number) >= 0);
+    const known = v && Object.keys(v).every(k => ['by', 'topic', 'field', 'min', 'max', 'ms'].includes(k));
+    if (!known || !isDid(v.by) || typeof v.topic !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(v.topic) || (v.field !== undefined && (typeof v.field !== 'string' || !EVENT_RE.test(v.field)))
+      || !int(v.min) || !int(v.max) || !int(v.ms) || ((v.min !== undefined || v.max !== undefined) && v.field === undefined)) out.push(`${path}.posted: { by: did, topic, field?, min?, max?, ms? }`);
+    return;
+  }
   if (keys === 'time') {
     const v = o.time as Record<string, unknown> | null;
     if (!Number.isSafeInteger(v?.at) || (v!.at as number) <= 0) out.push(`${path}.time: { at }`);
@@ -230,19 +249,36 @@ export function groupRefs(c: Cond | undefined, out = new Set<string>()): Set<str
   return out;
 }
 
+/** Common facts the conditions refer to (spec 12 §Common facts). */
+export function postedRefs(c: Cond | undefined, out: { by: Did; topic: string }[] = []): { by: Did; topic: string }[] {
+  if (!c) return out;
+  if ('all' in c) c.all.forEach(x => postedRefs(x, out));
+  else if ('any' in c) c.any.forEach(x => postedRefs(x, out));
+  else if ('not' in c) postedRefs(c.not, out);
+  else if ('posted' in c) out.push({ by: c.posted.by, topic: c.posted.topic });
+  return out;
+}
+
 /** A party's deposit in the deal (for the deposited condition). */
 export interface DepositInfo { role: string; amount: number; /** Hidden condition the deposit is proven to satisfy. */ cond?: string }
 
-export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = [], groups: GroupOutcomes = {}): boolean {
+export function evalCond(c: Cond, facts: ReceivedFact[], fundedAt: number, now: number, deposits: DepositInfo[] = [], groups: GroupOutcomes = {}, posted: PostedLookup = () => null): boolean {
   if ('fact' in c && 'by' in c) return !!firstFact(facts, c.fact, c.by);
-  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits, groups));
-  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits, groups));
-  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits, groups);
+  if ('all' in c) return c.all.every(x => evalCond(x, facts, fundedAt, now, deposits, groups, posted));
+  if ('any' in c) return c.any.some(x => evalCond(x, facts, fundedAt, now, deposits, groups, posted));
+  if ('not' in c) return !evalCond(c.not, facts, fundedAt, now, deposits, groups, posted);
   if ('deposited' in c) return deposits.filter(d => d.role === c.deposited.by && (c.deposited.commit === undefined || d.cond === c.deposited.commit)).reduce((s, d) => s + d.amount, 0) >= c.deposited.min;
   if ('after' in c) { const f = firstFact(facts, c.after.fact, c.after.by); return !!f && now - f.received_at >= c.after.ms; }
   if ('deadline' in c) return now - fundedAt >= c.deadline.ms;
   if ('group' in c) return groups[c.group.id] === c.group.outcome;
   if ('time' in c) return now >= c.time.at;
+  if ('posted' in c) {
+    const p = c.posted, f = posted(p.by, p.topic);
+    if (!f || now - f.at < (p.ms ?? 0)) return false;
+    if (p.field === undefined) return true;
+    const v = f.values[p.field];
+    return v !== undefined && v >= (p.min ?? 0) && v <= (p.max ?? Number.MAX_SAFE_INTEGER);
+  }
   if ('cosigned' in c) return facts.some(f => f.fact.event === c.cosigned.fact && f.fact.role === c.cosigned.by
     && ((f.fact.data as { cosign?: { role?: unknown } } | null)?.cosign?.role === c.cosigned.with)
     && (!c.cosigned.near || typeof (f.fact.data as { cosign?: { challenge?: unknown } }).cosign?.challenge === 'string'));

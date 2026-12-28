@@ -318,6 +318,12 @@ export class Party {
     return this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'shield.escrow.fact', body: { fact, openings } as unknown as Json }));
   }
 
+  // ---------- common facts (spec 12 §Common facts, ADR 0112) ----------
+  /** Post a common fact under our own did: every deal whose plan refers to it is settled at once. Once per topic. */
+  post(topic: string, values: Record<string, number>): Promise<TxResult> {
+    return this.client.send('fact.post', { topic, values });
+  }
+
   // ---------- threshold groups (spec 12 §Groups, ADR 0088) ----------
 
   /**
