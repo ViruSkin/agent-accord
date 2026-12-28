@@ -2,11 +2,13 @@
 // only once the workshop has locked its value, the person decides on the price after inspection, and on "ready" the agent checks the sum
 // at once on the event and disputes it if it is wrong. Collected and satisfied — the workshop is paid at once; silent — after the deadline.
 import { arbiterQuoteFee, commonArbiters, request, createEnvelope, HttpChannel, openDispute, type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type Fact, type MeetingToken, type ProximityLink } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import type { DealEvent, LineOpening } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, repairPlan, drawArbiter, actHash, estimateHash, type Act, type Estimate, type QuoteTerms } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
+/** Order for a principal under their power of attorney and from their allowance (ADR 0096, 0097). */
+export interface OnBehalf { principal: Did; allowance: string }
 export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
 export interface Checked {
   workshop: Did; url: string; quote: Quote; terms: QuoteTerms;
@@ -26,16 +28,19 @@ async function withArbiter(agent: Agent, workshop: { did: Did; url: string }, qu
   return { workshop: workshop.did, url: workshop.url, quote, terms: t,
     arbiter: { did: pick, url: choice.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! }, arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
 }
-async function conclude(agent: Agent, c: Checked, chain: ChainRef, cap: number, currency: string, extra: Record<string, Json>): Promise<HashId> {
+async function conclude(agent: Agent, c: Checked, chain: ChainRef, cap: number, currency: string, extra: Record<string, Json>, onBehalf?: OnBehalf): Promise<HashId> {
+  // the value of a lost item goes to whoever owns it
+  const mine = onBehalf ? agent.principalPayTo(onBehalf.principal) : agent.payTo();
+  if (!mine) throw new Error('the principal\'s address is not known: a power of attorney kit is needed');
   await agent.connectChain({ url: chain.url, chain: chain.chain });
   const ref = `repair:${c.quote.id}`, at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: QuoteTerms['pay_to'] };
   const terms = { ...extra, workshop_url: c.url, arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
     payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency, plan: repairPlan(c.terms.plan),
-      keys: { customer: agent.dealKey(ref), workshop: c.terms.deal_key, arbiter: at.deal_key }, pay_to: { customer: agent.payTo(), workshop: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { customer: agent.did, workshop: c.workshop, arbiter: c.arbiter.did }, terms, quotes: [c.quote, c.arbiter.quote], urls: { [c.workshop]: c.url, [c.arbiter.did]: c.arbiter.url } });
+      keys: { customer: agent.dealKey(ref), workshop: c.terms.deal_key, arbiter: at.deal_key }, pay_to: { customer: mine, workshop: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json;
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { customer: agent.did, workshop: c.workshop, arbiter: c.arbiter.did }, terms, quotes: [c.quote, c.arbiter.quote], urls: { [c.workshop]: c.url, [c.arbiter.did]: c.arbiter.url }, ...(onBehalf ? { principals: agent.actingFor(onBehalf.principal, PROFILE, 'customer') } : {}) });
   if (!res.ok) throw new Error(`the workshop did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  const f = await agent.deals.fund(res.id, [{ cap, to: c.terms.pay_to }]);
+  const f = onBehalf ? await agent.payFromAllowance(onBehalf.allowance, res.id, [{ payout: 0, cap, to: c.terms.pay_to }]) : await agent.deals.fund(res.id, [{ cap, to: c.terms.pay_to }]);
   if (!f.ok) throw new Error(`the money was not locked: ${f.error}`);
   return res.id;
 }
@@ -60,22 +65,27 @@ export async function quoteRepair(agent: Agent, workshop: { did: Did; url: strin
   return withArbiter(agent, workshop, quote, o.arbiters);
 }
 /** Contract: the price limit goes into network escrow. It is too early to hand the item over: first the workshop puts up its deposit. */
-export const orderRepair = (agent: Agent, c: Checked, o: { chain: ChainRef }) => conclude(agent, c, o.chain, c.terms.limit.amount, c.terms.limit.currency, { item: c.terms.item, work: c.terms.work });
+export const orderRepair = (agent: Agent, c: Checked, o: { chain: ChainRef; onBehalf?: OnBehalf }) => conclude(agent, c, o.chain, c.terms.limit.amount, c.terms.limit.currency, { item: c.terms.item, work: c.terms.work }, o.onBehalf);
 
 /** The act the workshop proposes to sign now, and the act of the handover, if it has taken place. */
-export const fetchActs = (agent: Agent, id: HashId) => ask<{ pending: Act | null; handover: Act | null }>(agent, id, MT.act);
+export async function fetchActs(agent: Agent, id: HashId) {
+  const r = await ask<{ pending: Act | null; handover: Act | null; deposit?: LineOpening | null }>(agent, id, MT.act);
+  // the deposit is opened to the item's owner; a representative gets the opening from the workshop and checks it against the network
+  if (r.deposit) agent.party?.learnOpening(id, r.deposit);
+  return r;
+}
 /** The workshop has locked the value of the item, to us, in full. */
 export const isCovered = (agent: Agent, id: HashId) => {
-  const { terms } = termsOf(agent, id);
-  return (agent.party?.deal(id)?.lines ?? []).some(l => l?.payout === PAYOUT.value && l.funder === 'workshop' && l.opening?.recipient.owner === agent.payTo().owner && l.opening.cap >= terms.value.amount && l.opening.currency === terms.value.currency);
+  const { terms, offer } = termsOf(agent, id), to = (offer.terms as unknown as { payment: { pay_to: Record<string, QuoteTerms['pay_to']> } }).payment.pay_to.customer!;
+  return (agent.party?.deal(id)?.lines ?? []).some(l => l?.payout === PAYOUT.value && l.funder === 'workshop' && l.opening?.recipient.owner === to.owner && l.opening.cap >= terms.value.amount && l.opening.currency === terms.value.currency);
 };
 /**
  * A meeting for an act: hand the item over (handover) or collect it (return). The person looks at the act — photos and defects — and decides (look);
  * the device confirms only that act. We do not hand over the item without the workshop's deposit.
  */
 export async function meetWorkshop(agent: Agent, id: HashId, kind: Act['kind'], look: (act: Act, handover: Act | null) => boolean | Promise<boolean>, link: ProximityLink): Promise<MeetingToken | null> {
-  if (kind === 'handover' && !isCovered(agent, id)) throw new Error('the workshop has not put up a deposit for the item yet: we do not hand it over');
   const { pending: act, handover } = await fetchActs(agent, id);
+  if (kind === 'handover' && !isCovered(agent, id)) throw new Error('the workshop has not put up a deposit for the item yet: we do not hand it over');
   if (!act || act.kind !== kind || act.item !== termsOf(agent, id).terms.item) throw new Error('wrong act');
   if (!await look(act, handover)) throw new Error('the person does not agree with the act');
   const h = actHash(act);

@@ -183,12 +183,16 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
 
 /** The Accord Network for payment: network did (genesis.ledger), node and network name. */
 export interface ChainRef { did: Did; url: string; chain: string }
+/** Buy for a principal under their power of attorney and from their allowance (ADR 0096, 0097). */
+export interface OnBehalf { principal: Did; allowance: string }
+/** Whose address the money comes back to. */
+const backTo = (agent: Agent, b?: OnBehalf) => { if (!b) return agent.payTo(); const to = agent.principalPayTo(b.principal); if (!to) throw new Error('the principal\'s address is not known: a power of attorney kit is needed'); return to; };
 
 /**
  * Agreement and locking the payment. Each part is sealed to those who need it; the payment plan contains no amounts.
  * Two lines are locked: to the shop (up to the cost of the goods) and to the carrier (the delivery price).
  */
-export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { address: Body; zone: Geo; chain: ChainRef; policy?: PlanPolicy; fund?: boolean; log?: (s: string) => void }) {
+export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { address: Body; zone: Geo; chain: ChainRef; policy?: PlanPolicy; fund?: boolean; onBehalf?: OnBehalf; log?: (s: string) => void }) {
   const log = input.log ?? (() => {});
   await agent.connectChain({ url: input.chain.url, chain: input.chain.chain });
   if (!pq.carrier) return executePickup(agent, pq, input);
@@ -214,24 +218,24 @@ export async function executePurchase(agent: Agent, pq: PurchaseQuote, input: { 
       mode: 'chain-escrow', chain: input.chain.did, chain_url: input.chain.url, currency,
       plan: commercePlan({ arbiter: !!pq.arbiter, insurance: !!pq.insurance, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
       keys: { buyer: me, seller: sc.deal_key, carrier: cc.deal_key, ...(ac ? { arbiter: ac.deal_key } : {}), ...(ic ? { insurer: ic.deal_key } : {}) },
-      pay_to: { buyer: agent.payTo(), seller: sc.pay_to, carrier: cc.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}), ...(ic ? { insurer: ic.pay_to } : {}) } as unknown as Json,
+      pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, carrier: cc.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}), ...(ic ? { insurer: ic.pay_to } : {}) } as unknown as Json,
     },
   };
   const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, carrier: pq.carrier.did, ...(pq.arbiter ? { arbiter: pq.arbiter.did } : {}), ...(pq.insurance ? { insurer: pq.insurance.did } : {}) };
-  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.arbiter ? [pq.arbiter.quote] : []), ...(pq.insurance ? [pq.insurance.quote] : [])],
+  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote, pq.carrier.quote, ...(pq.arbiter ? [pq.arbiter.quote] : []), ...(pq.insurance ? [pq.insurance.quote] : [])],
     urls: { [pq.seller.did]: pq.seller.url, [pq.carrier.did]: pq.carrier.url, ...(pq.arbiter ? { [pq.arbiter.did]: pq.arbiter.url } : {}), ...(pq.insurance ? { [pq.insurance.did]: pq.insurance.url } : {}) } });
   if (!r.ok) return { ok: false as const, refusals: r.refusals };
   agent.party!.bind(ref, r.id);
   log(`agreement concluded: ${r.id}`);
   if (input.fund === false) return { ok: true as const, agreementId: r.id };
-  const f = await fundPurchase(agent, r.id);
+  const f = await fundPurchase(agent, r.id, input.onBehalf);
   if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   log(`payment locked: ${pq.summary.total_max.amount / 100} ${currency}`);
   return { ok: true as const, agreementId: r.id, escrow: { height: f.height } };
 }
 
 /** Pickup: an agreement between the buyer and the shop (and the arbiter) without an address or delivery; the payment is a single line to the shop. */
-async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: ChainRef; policy?: PlanPolicy; fund?: boolean; log?: (s: string) => void }) {
+async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: ChainRef; policy?: PlanPolicy; fund?: boolean; onBehalf?: OnBehalf; log?: (s: string) => void }) {
   const log = input.log ?? (() => {});
   const st = pq.seller.quote.terms as Body, sc = st as unknown as ChainQuote;
   const ac = pq.arbiter ? pq.arbiter.quote.terms as unknown as ChainQuote : null;
@@ -248,32 +252,33 @@ async function executePickup(agent: Agent, pq: PurchaseQuote, input: { chain: Ch
       mode: 'chain-escrow', chain: input.chain.did, chain_url: input.chain.url, currency: pq.summary.goods_max.currency,
       plan: commercePlan({ arbiter: !!pq.arbiter, insurance: false, pickup: true, ...(input.policy ? { policy: input.policy } : {}) }) as unknown as Json,
       keys: { buyer: me, seller: sc.deal_key, ...(ac ? { arbiter: ac.deal_key } : {}) },
-      pay_to: { buyer: agent.payTo(), seller: sc.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}) } as unknown as Json,
+      pay_to: { buyer: backTo(agent, input.onBehalf), seller: sc.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}) } as unknown as Json,
     },
   };
   const roles: Record<string, Did> = { buyer: agent.did, seller: pq.seller.did, ...(pq.arbiter ? { arbiter: pq.arbiter.did } : {}) };
-  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [pq.seller.quote, ...(pq.arbiter ? [pq.arbiter.quote] : [])],
+  const r = await agent.deals.propose({ profile: PROFILE, roles, terms, ...(input.onBehalf ? { principals: agent.actingFor(input.onBehalf.principal, PROFILE, 'buyer') } : {}), quotes: [pq.seller.quote, ...(pq.arbiter ? [pq.arbiter.quote] : [])],
     urls: { [pq.seller.did]: pq.seller.url, ...(pq.arbiter ? { [pq.arbiter.did]: pq.arbiter.url } : {}) } });
   if (!r.ok) return { ok: false as const, refusals: r.refusals };
   agent.party!.bind(ref, r.id);
   log(`pickup agreement concluded: ${r.id}`);
   if (input.fund === false) return { ok: true as const, agreementId: r.id };
-  const f = await fundPurchase(agent, r.id);
+  const f = await fundPurchase(agent, r.id, input.onBehalf);
   if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   log(`payment locked: ${pq.summary.total_max.amount / 100} ${pq.summary.total_max.currency}; collect at "${pq.summary.ship_from}"`);
   return { ok: true as const, agreementId: r.id, escrow: { height: f.height } };
 }
 
 /** Lock the payment under our agreement: lines to the shop and the carrier (amounts come from the parts sealed to us); for pickup, only to the shop. */
-export async function fundPurchase(agent: Agent, id: HashId) {
+export async function fundPurchase(agent: Agent, id: HashId, onBehalf?: OnBehalf) {
+  const lock = (lines: { cap: number; to: ShieldedAddress }[]) => onBehalf ? agent.payFromAllowance(onBehalf.allowance, id, lines.map((l, payout) => ({ ...l, payout }))) : agent.deals.fund(id, lines);
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such agreement');
   const t = a.offer.terms as Body;
   const goods = await open<GoodsPart>(t.goods, agent.keys);
-  if (t.fulfillment === 'pickup') return agent.deals.fund(id, [{ cap: goods.goods_max_total.amount, to: ((t.payment as Body).pay_to as unknown as Record<string, ShieldedAddress>).seller! }]);
+  if (t.fulfillment === 'pickup') return lock([{ cap: goods.goods_max_total.amount, to: ((t.payment as Body).pay_to as unknown as Record<string, ShieldedAddress>).seller! }]);
   const price = (await open<{ price: Money }>((t.delivery as Body).price, agent.keys)).price;
   const pay = (t.payment as Body).pay_to as unknown as Record<string, ShieldedAddress>;
-  return agent.deals.fund(id, [{ cap: goods.goods_max_total.amount, to: pay.seller! }, { cap: price.amount, to: pay.carrier! }]);
+  return lock([{ cap: goods.goods_max_total.amount, to: pay.seller! }, { cap: price.amount, to: pay.carrier! }]);
 }
 
 /** The arbiter fee under our agreement and the buyer's dispute deposit: a line to the arbiter (the loser pays). */
