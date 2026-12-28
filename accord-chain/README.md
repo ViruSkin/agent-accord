@@ -219,3 +219,4 @@ includes a patent grant from the contributors.
 ## Joint purse (ADR 0127)
 [src/purse.ts](src/purse.ts), circuits `purselock` and `pursepay`: common money spent only by votes under the rules the network keeps (spec 12 §Joint purse).
 `Party`: `openPurse`, `joinPurse`, `purseVote`, `changePurse`, `purseWallet`. Tests — `test/purse.test.ts`.
+The assembly (ADR 0130): `openMotion`, `voteMotion`, `motion`. Tests — `test/assembly.test.ts`.
