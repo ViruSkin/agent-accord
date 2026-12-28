@@ -127,3 +127,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0107. The signature at a meeting also covers hidden amounts](0107-sums-in-meeting.md) — accepted
 - [0108. The "item repair and dry cleaning" sphere](0108-domain-repair.md) — accepted
 - [0109. The "parking" sphere](0109-domain-parking.md) — accepted
+- [0110. Delegates: devices and bots that order by themselves](0110-delegates.md) — accepted

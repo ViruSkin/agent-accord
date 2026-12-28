@@ -162,7 +162,7 @@ export function queryErrors(schema: SchemaBody, q: unknown): string[] {
 
 // ---------- matching ----------
 
-function valuesAt(v: unknown, segs: string[]): unknown[] {
+export function valuesAt(v: unknown, segs: string[]): unknown[] {
   if (Array.isArray(v)) return v.flatMap(x => valuesAt(x, segs));
   if (segs.length === 0) return [v];
   if (!isObj(v)) return [];
@@ -170,7 +170,7 @@ function valuesAt(v: unknown, segs: string[]): unknown[] {
 }
 
 /** Whether the values at a path pass the filter: for none — no value is from the list, for the others — at least one fits. */
-function passes(f: Filter, xs: unknown[]): boolean {
+export function passes(f: Filter, xs: unknown[]): boolean {
   if (f.op === 'none') return !xs.some(x => f.values.includes(x as Scalar));
   return xs.some(x => test1(f, x));
 }

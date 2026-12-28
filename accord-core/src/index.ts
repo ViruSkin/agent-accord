@@ -34,6 +34,7 @@ export * from './capture.ts';
 export * from './audit.ts';
 export * from './storage.ts';
 export * from './staff.ts';
+export * from './delegate.ts';
 export * from './search-pass.ts';
 export * from './possession.ts';
 export * from './user-credential.ts';

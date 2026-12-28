@@ -127,5 +127,26 @@ everything. The protocol does not transfer the right to sign to another did (§D
   on it, and only within the role. The node receives every fact of its deals from the network at the moment it is
   recorded (section 12) and can open a dispute. Which staff member handled the deal is known only to the organization.
 
+## Delegates (v0, ADR 0110)
+A person's device, vehicle or bot (a **delegate**) states needs to the person's agent. It is not a party to deals and has
+neither money nor the person's keys. All messages are signed by the delegate's own key; the agent MUST refuse a did that
+the person has not allowed or whose permission has been taken back.
+- `delegate.need { id, service, want, reason? }` → `delegate.status`. `id` is chosen by the delegate; a repeated `id` MUST
+  NOT lead to a second deal: the agent answers with the status of the first. `want` is defined by the service.
+- **Rules** are approved by the person and kept by the agent: an ordered list `{ name, service, filters?, sellers?, mode,
+  max?, limits?, meets? }`, where `mode` is `auto`, `ask` or `refuse`; the first rule that fits applies. There are also
+  overall `limits`, `otherwise` (`ask` or `refuse`) and the term `until`. `filters` are conditions of section 03.
+- The agent MUST check the conditions against the offer it found (a signed record or a quote), not against `want` or
+  `reason`. A rule with `auto` MUST have `max` per order and a limit per period (its own or the overall one).
+- Above `max` or a limit, or in another currency, the agent asks the person. It MUST count an automatic order against the
+  limits before concluding the deal.
+- `delegate.watch` (subscription) → `delegate.status { needs, acts }`: current statuses at once, then every change at
+  the moment it happens. States: `working`, `asked`, `done` (with `agreement`), `refused`, `failed`.
+- **Meetings.** If the rule has `meets`, the delegate gets the role key of that deal through `staff.watch` (§Organization
+  staff). Before confirming a meeting for an act it MUST ask `delegate.act { agreement, act }`, where `act` is the act's
+  hash; the reply is `approved`, `asked` (the decision comes over the subscription) or `refused`.
+- When the permission is taken back, the agent MUST stop accepting needs at once, void the questions already asked and
+  withdraw the role keys. An issued key still works until its deal closes (§Organization staff, Risk).
+
 ## Open questions
 None.
