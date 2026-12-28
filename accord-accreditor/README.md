@@ -1,64 +1,64 @@
-# accord-accreditor — фреймворк аккредитора Accord
+# accord-accreditor — the Accord accreditor framework
 
-Фреймворк, на котором строится любой аккредитор: заявки верификаторов и арбитров, журнал аккредитаций и отзывов, проверка депозита арбитра в сети Accord, изъятие депозита при отзыве. **Кого принимать и как решать** — правила конкретного аккредитора (`AccreditorPolicy`): `roles`, `check` (решение в момент заявки).
+The framework on which any accreditor is built: applications from verifiers and arbiters, a journal of accreditations and revocations, checking an arbiter's stake in the Accord Network, slashing the stake on revocation. **Whom to accept and how to decide** are the rules of a particular accreditor (`AccreditorPolicy`): `roles`, `check` (the decision at the moment of application).
 
-Корень доверия: ведёт публичный журнал аккредитаций верификаторов. В концепте
-аккредитор один, в роли государства (ADR 0006). Протокол допускает нескольких.
+The root of trust: it keeps a public journal of verifiers' accreditations. In the concept
+there is a single accreditor, in the role of the state (ADR 0006). The protocol allows several.
 
-Спецификация: `accord-protocol/spec/09-verification.md`. Общий код — `accord-core`.
+Specification: `accord-protocol/spec/09-verification.md`. Shared code — `accord-core`.
 
-## Примеры
-- `examples/state` — в роли государства: верификаторы и арбитры, решает оператор; верификатор без контакта для претензий — отказ сразу.
-- `examples/stake-only` — арбитры по депозиту: проверенный депозит — аккредитация сразу на 90 дней, ответственность — сам депозит.
+## Examples
+- `examples/state` — in the role of the state: verifiers and arbiters, the operator decides; a verifier without a contact for complaints is refused at once.
+- `examples/stake-only` — arbiters by stake: a verified stake means accreditation at once for 90 days, the liability is the stake itself.
 
-`src/cli.ts` — общая командная строка оператора для любого аккредитора.
+`src/cli.ts` is the common operator command line for any accreditor.
 
-## Арбитры
-`cli arbiters --chain <did сети>=<url узла> --chain-id <имя> --min-stake <сумма> [--currency RUB]` —
-принимать заявки арбитров с депозитом. Депозит — открытая операция сети `stake.lock` в пользу
-аккредитора. Аккредитор подписан на сеть и видит депозит в момент блока: сумму, валюту, чей
-он. Аккредитация арбитра — запись `accord.accreditation.arbiter` с его адресом;
-`revoke <did> --reason … --slash` — отозвать и изъять депозит (`stake.resolve`).
+## Arbiters
+`cli arbiters --chain <network did>=<node url> --chain-id <name> --min-stake <amount> [--currency RUB]` —
+accept applications from arbiters with a stake. The stake is an open network transaction `stake.lock` in favor of
+the accreditor. The accreditor is subscribed to the network and sees the stake at the moment of the block: the amount, the currency, whose
+it is. An arbiter's accreditation is a record `accord.accreditation.arbiter` with its address;
+`revoke <did> --reason … --slash` revokes it and slashes the stake (`stake.resolve`).
 
-## Как работает
+## How it works
 
-1. Верификатор отправляет заявку `accreditor.apply` (имя, виды паспортов, контакт).
-2. Оператор аккредитора смотрит заявки и одобряет или отклоняет.
-3. При одобрении в публичный журнал пишется запись `accord.accreditation`: какой
-   верификатор, на какие виды паспортов, с какого и по какое число и его адрес (`url`),
-   если он его указал. По этому адресу проверяющие забирают журнал отзывов верификатора.
-4. Любой читает журнал через `accord.log.get` и проверяет по нему паспорта.
-5. При нарушении оператор отзывает аккредитацию **с даты** (`accord.accreditation.revoke`):
-   паспорта, выданные с этой даты, недействительны.
+1. A verifier sends an application `accreditor.apply` (name, passport kinds, contact).
+2. The accreditor's operator reviews the applications and approves or rejects them.
+3. On approval a record `accord.accreditation` is written to the public journal: which
+   verifier, for which passport kinds, from and until which date, and its address (`url`),
+   if it gave one. Checking parties fetch the verifier's revocation log at that address.
+4. Anyone reads the journal through `accord.log.get` and checks passports against it.
+5. On a violation the operator revokes the accreditation **from a date** (`accord.accreditation.revoke`):
+   passports issued from that date on are invalid.
 
-У верификатора депозит пока только поле в записи (`deposit: null`). Депозит арбитра — в
-сети Accord (см. «Арбитры»).
+For now a verifier's stake is only a field in the record (`deposit: null`). An arbiter's stake is in
+the Accord Network (see "Arbiters").
 
-## Сообщения
+## Messages
 
-| Тип | От кого | Ответ |
+| Type | From | Response |
 |---|---|---|
-| `accord.log.get` | кто угодно | `accord.log.records` — публичный журнал |
-| `accreditor.apply` | верификатор | `accreditor.application` — `{ id, status }` |
-| `accreditor.anchor` | аккредитованный верификатор | `accreditor.anchor_value` — `{ evaluated }`. Тело: `{ sphere, blinded }` — номер документа ослеплён (OPRF, ADR 0067), аккредитор его не видит |
-| `accreditor.watch` (WebSocket) | тот же верификатор | текущее состояние, затем решение в момент решения |
+| `accord.log.get` | anyone | `accord.log.records` — the public journal |
+| `accreditor.apply` | a verifier | `accreditor.application` — `{ id, status }` |
+| `accreditor.anchor` | an accredited verifier | `accreditor.anchor_value` — `{ evaluated }`. Body: `{ sphere, blinded }` — the document number is blinded (OPRF, ADR 0067), the accreditor does not see it |
+| `accreditor.watch` (WebSocket) | the same verifier | the current state, then the decision at the moment it is made |
 
-## Запуск
+## Running
 
 ```bash
 bun install
-bun run cli init                     # ключи и журнал в ./data (секрет, не коммитить)
-bun run cli serve --port 7100        # служба на http://127.0.0.1:7100
-bun run cli applications             # ожидающие заявки
+bun run cli init                     # keys and journal in ./data (secret, do not commit)
+bun run cli serve --port 7100        # service at http://127.0.0.1:7100
+bun run cli applications             # pending applications
 bun run cli approve <id> --days 365
 bun run cli revoke <did> --reason "…" --since 2026-11-01T00:00:00Z
 bun run cli log
 bun test
 ```
 
-Служба только принимает заявки и раздаёт журнал. Пишет в журнал только оператор через
-командную строку.
+The service only accepts applications and serves the journal. Only the operator writes to the journal, through the
+command line.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
+systems; the license includes a patent grant from the contributors.

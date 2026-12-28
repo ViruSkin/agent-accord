@@ -1,13 +1,13 @@
-# Пример: аккредитация арбитров по депозиту
+# Example: accreditation of arbiters by stake
 
-Оператора нет. Арбитр блокирует депозит в нашу пользу. Фреймворк видит депозит в сети Accord (`stake.lock`) и проверяет
-минимальную сумму, и если всё в порядке, арбитр аккредитуется сразу на 90 дней.
+There is no operator. An arbiter locks a stake in our favor. The framework sees the stake in the Accord Network (`stake.lock`) and checks
+the minimum amount, and if everything is in order, the arbiter is accredited at once for 90 days.
 
-Ответственность арбитра — сам депозит: за предвзятость аккредитация отзывается, а депозит
-изымается (`cli revoke <did> --reason … --slash`). Верификаторов этот аккредитор не принимает.
+The arbiter's liability is the stake itself: for bias the accreditation is revoked and the stake
+is slashed (`cli revoke <did> --reason … --slash`). This accreditor does not accept verifiers.
 
 ```
 bun run cli init --data data/stake-only
-bun run cli arbiters --data data/stake-only --chain <did сети>=<url узла> --chain-id accord-local --min-stake 500000
+bun run cli arbiters --data data/stake-only --chain <network did>=<node url> --chain-id accord-local --min-stake 500000
 bun examples/stake-only/service.ts --data data/stake-only --port 7101
 ```

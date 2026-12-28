@@ -1,11 +1,11 @@
-// Пример: аккредитор арбитров «по депозиту». Оператора нет: если депозит в нашу пользу проверен
-// (это делает фреймворк — расписка леджера, сумма не ниже минимума), арбитр аккредитуется сразу на
-// 90 дней. Ответственность — сам депозит: за предвзятость он изымается (cli revoke … --slash).
-// Верификаторов этот аккредитор не принимает.
+// Example: an accreditor of arbiters 'by stake'. There is no operator: if a stake in our favor is verified
+// (the framework does this — a ledger receipt, an amount not below the minimum), the arbiter is accredited at once for
+// 90 days. The liability is the stake itself: it is slashed for bias (cli revoke … --slash).
+// This accreditor does not accept verifiers.
 import type { AccreditorPolicy } from '../../src/index.ts';
 
 export const stakeOnlyPolicy: AccreditorPolicy = {
-  name: 'Аккредитация арбитров по депозиту',
+  name: 'Accreditation of arbiters by stake',
   roles: ['arbiter'],
-  check: a => (a.stake ? { approve: true, days: 90 } : { reject: 'нет депозита' }),
+  check: a => (a.stake ? { approve: true, days: 90 } : { reject: 'no stake' }),
 };

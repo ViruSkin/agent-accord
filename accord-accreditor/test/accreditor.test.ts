@@ -12,32 +12,32 @@ const srv = startServer(acc, 0);
 afterAll(() => { srv.stop(true); rmSync(dir, { recursive: true, force: true }); });
 const ch = new HttpChannel(`http://127.0.0.1:${srv.port}`);
 const verifier = generateKeyPair();
-const apply = (k = verifier, body: object = { name: 'Пример-Удостоверение', kinds: ['person', 'organization'], contact: 'ops@example.org' }) =>
+const apply = (k = verifier, body: object = { name: 'Example Certification', kinds: ['person', 'organization'], contact: 'ops@example.org' }) =>
   request(ch, k, createEnvelope(k, { to: acc.did, type: MT_APPLY, body: body as never }), MT_APPLICATION);
 
-describe('аккредитор', () => {
+describe('accreditor', () => {
   let appId = '';
 
-  test('верификатор подаёт заявку, повторная возвращает ту же', async () => {
+  test('a verifier applies; a repeated application returns the same one', async () => {
     const r = await apply();
     appId = (r.body as { id: string }).id;
     expect((r.body as { status: string }).status).toBe('pending');
     expect(((await apply()).body as { id: string }).id).toBe(appId);
   });
 
-  test('некорректная заявка отклоняется подписанной ошибкой', async () => {
+  test('a malformed application is rejected with a signed error', async () => {
     await expect(apply(generateKeyPair(), { name: '', kinds: ['person'] })).rejects.toThrow(/bad_request/);
     await expect(apply(generateKeyPair(), { name: 'X', kinds: ['robot'] })).rejects.toThrow(/bad_request/);
   });
 
-  test('чужую заявку не посмотреть', async () => {
+  test('someone else\'s application cannot be viewed', async () => {
     const k = generateKeyPair();
     const sub = subscribeStream(`http://127.0.0.1:${srv.port}`, k, acc.did, MT_WATCH, { id: appId }, { onEvent: () => {} });
-    await expect(sub.ready).rejects.toThrow(/не ваша/);
+    await expect(sub.ready).rejects.toThrow(/not your/);
   });
 
-  test('одобрение → аккредитация в журнале → паспорта этого верификатора проходят проверку', async () => {
-    // решение приходит верификатору по подписке
+  test('approval → accreditation in the journal → this verifier\'s passports pass the check', async () => {
+    // the decision reaches the verifier over the subscription
     const events: string[] = [];
     let pending!: () => void; const subscribed = new Promise<void>(r => { pending = r; });
     const decided = new Promise<void>(res => {
@@ -59,21 +59,21 @@ describe('аккредитор', () => {
     expect(verifyCredential(credential, view).ok).toBe(true);
   });
 
-  test('отзыв аккредитации: новые паспорта после отзыва не проходят', async () => {
-    await acc.revoke(verifier.did, 'нарушение правил', new Date(Date.now() - 1000));
+  test('revocation of an accreditation: new passports issued after it do not pass', async () => {
+    await acc.revoke(verifier.did, 'violation of the rules', new Date(Date.now() - 1000));
     const { records } = await fetchLog(ch, generateKeyPair(), acc.did);
     const view = new TrustView([acc.did]); view.ingest(records);
     const { credential } = issueCredential(verifier, { subject: generateKeyPair().did, kind: 'person', claims: { human: true }, ttlMs: 86_400_000 });
     expect(verifyCredential(credential, view).ok).toBe(false);
-    await expect(acc.revoke(verifier.did, 'ещё раз')).rejects.toThrow(/нет действующих/);
+    await expect(acc.revoke(verifier.did, 'once more')).rejects.toThrow(/no active/);
   });
 
-  test('отклонение заявки', async () => {
+  test('rejection of an application', async () => {
     const k = generateKeyPair();
     const id = ((await apply(k)).body as { id: string }).id;
-    await acc.reject(id, 'нет документов');
+    await acc.reject(id, 'no documents');
     expect(acc.applications().find(a => a.id === id)).toBeUndefined();
-    await expect(acc.reject(id, 'снова')).rejects.toThrow();
-    expect(() => acc.application('нет-такой')).toThrow(AccordError);
+    await expect(acc.reject(id, 'again')).rejects.toThrow();
+    expect(() => acc.application('no-such')).toThrow(AccordError);
   });
 });

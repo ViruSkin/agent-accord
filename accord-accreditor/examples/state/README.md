@@ -1,10 +1,10 @@
-# Пример: аккредитор в роли государства
+# Example: an accreditor in the role of the state
 
-Аккредитует и верификаторов, и арбитров. Каждую заявку рассматривает оператор:
+It accredits both verifiers and arbiters. An operator reviews every application:
 `bun run cli applications`, `approve <id>`, `reject <id> --reason …`.
 
-Правило в момент заявки: если верификатор не указал контакт для претензий (`contact`), заявка
-отклоняется сразу. Депозит арбитра проверяет фреймворк: `cli arbiters --chain … --chain-id … --min-stake …`.
+The rule at the moment of application: if a verifier gave no contact for complaints (`contact`), the application
+is rejected at once. The framework checks an arbiter's stake: `cli arbiters --chain … --chain-id … --min-stake …`.
 
 ```
 bun examples/state/service.ts --data data/state --port 7100
