@@ -122,7 +122,7 @@ export function boardTools(o: { chain: ChainRef }) {
       },
     }, {
       name: 'board_buy', title: 'Buy from a listing',
-      description: 'For a find from board_search (after board_offer — at the seller\'s last haggling answer, if it is still valid): the seller\'s quote (their agent answers by itself) and a deal. safe — the price is locked in escrow; the seller gets it after the meeting (the person\'s phone confirms the handover over the near channel) or when the person confirms receipt (accord_report received); if there is no meeting by the deadline, the money returns; if the item is wrong or broken, open a dispute (board_dispute), which is decided by an arbiter drawn by lot (each party deposits the fee arbiter_fee_if_dispute, the losing party pays). direct — only an arrangement, the parties settle it themselves. The person confirms it.',
+      description: 'For a find from board_search (after board_offer — at the seller\'s last haggling answer, if it is still valid): the seller\'s quote (their agent answers by itself) and a deal. safe — the price is locked in escrow; the seller gets it after the meeting (the person\'s phone confirms the handover over the near channel) or when the person confirms receipt (accord_report received); if there is no meeting by the deadline, the money returns; if the item is wrong or broken, open a dispute (board_dispute), which is decided by an arbiter the network draws (each party deposits the fee arbiter_fee_if_dispute, the losing party pays). direct — only an arrangement, the parties settle it themselves. The person confirms it.',
       input: z.object({ hit: z.string(), deal: z.enum(['safe', 'direct']).optional() }),
       async run(x) {
         const h = book.get(String(x.hit));
@@ -133,8 +133,8 @@ export function boardTools(o: { chain: ChainRef }) {
         const q = fresh ? kept! : await quoteListing(a, seller, (h.record.body as unknown as Listing).code, x.deal as DealMode | undefined);
         bargains.delete(String(x.hit));
         return askHuman(gw, `Buy "${q.terms.what.title}" for ${money(q.terms.what.price)} — ${q.terms.deal === 'safe' ? 'safe deal (payment in escrow until the meeting)' : 'directly (you settle it yourselves)'}`,
-          { what: q.terms.what, deal: q.terms.deal, meet_within_hours: q.terms.times.meet_ms / 3_600_000, ...(q.terms.deal === 'safe' ? { arbiter_fee_cap_if_dispute: q.terms.arbiter_fee_max ?? null } : {}) } as unknown as Json,
-          async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal, arbiter: r.arbiter, arbiter_fee_if_dispute: r.arbiter_fee } as unknown as Json; },
+          { what: q.terms.what, deal: q.terms.deal, meet_within_hours: q.terms.times.meet_ms / 3_600_000, ...(q.terms.deal === 'safe' ? { arbiter_fee_cap_if_dispute: q.terms.arbiter_fee_cap?.max ?? null } : {}) } as unknown as Json,
+          async () => { const r = await buyListing(a, seller, q, { chain: o.chain }); return { agreement: r.id, deal: r.deal, arbiters: r.arbiters, arbiter_fee_if_dispute: r.arbiter_fee } as unknown as Json; },
           // only a safe deal is paid through AP2: in a direct one the money bypasses the gateway
           q.terms.deal === 'safe' ? { payee: payeeOf(h), amount: q.terms.what.price, items: [{ id: recordId(h.record), title: q.terms.what.title, quantity: 1 }] } : undefined);
       },

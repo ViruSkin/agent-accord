@@ -29,7 +29,7 @@ Usage: bun run cli <command> [options]    data: --data <directory> or ACCORD_DAT
                                 in the gateway directory — it SHOULD be kept off this machine); same did, passport and wallet
   serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news]
                                 arbiters: everyone accredited by the accreditors you trust; the one for a deal is
-                                drawn by lot from those shared with the other parties
+                                drawn by the network from those shared with the other parties
                                 start the gateway: MCP on /mcp, confirmations for the person on /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {

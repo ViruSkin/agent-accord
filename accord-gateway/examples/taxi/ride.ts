@@ -8,7 +8,7 @@ import { fareCap, type TaxiPolicy, type Geo } from '../../../accord-agent/exampl
 import type { Gateway } from '../../src/gateway.ts';
 import { askHuman, type HitBook, type Tool, type Sphere } from '../../src/tools.ts';
 
-export interface TaxiOptions { chain: ChainRef; indexer: { did: Did; url: string }; policy?: TaxiPolicy; /** The person's arbiters — the "court" for disputes; drawn by lot from those shared with the car. */ arbiters?: ArbiterChoice }
+export interface TaxiOptions { chain: ChainRef; indexer: { did: Did; url: string }; policy?: TaxiPolicy; /** The person's arbiters — the "court" for disputes; the network draws one of those shared with the car if there is a dispute. */ arbiters?: ArbiterChoice }
 
 const geo = z.object({ lat_e6: z.number().int(), lon_e6: z.number().int() }).describe('point: degrees × 10⁶, integers');
 
@@ -46,7 +46,7 @@ export function taxiTools(o: TaxiOptions) {
         const details = { price: b.bid.price, eta_min: Math.ceil(b.bid.eta_s / 60), plate: checked.vehicle.plate!, model: checked.vehicle.model ?? null, color: checked.vehicle.color ?? null,
           autonomous: checked.vehicle.autonomous === true, car_reviews: rep ? { deals: rep.reviewed_deals, rating: rep.rating } : null,
           driver_reviews: drv ? { deals: drv.reviewed_deals, rating: drv.rating } : null,
-          arbiter: checked.arbiter?.did ?? null, arbiter_fee_if_dispute: checked.arbiter?.fee ?? null,
+          arbiters: checked.arbiter?.candidates.map(c => c.did) ?? null, arbiter_fee_if_dispute: checked.arbiter?.fee.amount ?? null,
           // with a meter and with paid waiting the cap is locked, the remainder returns (ADR 0044)
           locked: fareCap(checked.fare), meter: checked.terms.meter === true, paid_wait: checked.fare.wait ?? null, preorder_at: checked.terms.at ?? null } as unknown as Json;
         return askHuman(gw, `Ride: ${String(checked.vehicle.plate)} for ${b.bid.price.amount / 100} ${b.bid.price.currency}, pickup in ~${Math.ceil(b.bid.eta_s / 60)} min`, details, async () => {
@@ -67,7 +67,7 @@ export function taxiTools(o: TaxiOptions) {
         if (!gw.agent.deals.agreement(id)) throw new Error('no such ride');
         const titles: Record<string, string> = { ok: 'Arrived — pay the driver', not_here: 'The car is not there — return the money', cancel: 'Cancel the ride', disputed: 'Open a dispute about the ride' };
         return askHuman(gw, titles[ev]!, { agreement: id, event: ev }, async () => {
-          if (ev === 'disputed' && gw.agent.deals.agreement(id)!.offer.roles.arbiter) {
+          if (ev === 'disputed' && gw.agent.arbiterSeat(id)) {
             const c = await disputeRide(gw.agent, id, String(x.reason ?? 'dispute about the ride'));
             return { case: c.status, next: 'The arbiter\'s ruling will arrive as an event (escrow.fact ruling, then payouts).' } as unknown as Json;
           }
