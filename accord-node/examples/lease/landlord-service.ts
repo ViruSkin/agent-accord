@@ -2,12 +2,12 @@
 // document, a check of the tenant's passport, acceptance only by the profile's plan with an arbiter drawn by lot, a guarantee of the arbiter's
 // fee, check-in and move-out acts with a meeting of the tenant, monthly payments — each a separate deal under the agreement.
 // The landlord charges nothing by itself: the tenant's agent pays, and the debt at move-out comes from the deposit by the act signed by the tenant.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, AUCTION_PROFILE, type Auctioneer, verifyCredentialBundle, replyTo, presentDocument, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap,
-  type Quote, type MessageHandler, type ProximityLink, type HeldDocument } from 'accord-core';
-import { commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+  type Quote, type MessageHandler, type ProximityLink, type HeldDocument, writeJson } from 'accord-core';
+import { commitAmount, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
 import { noticeAt, firstRent, type EarlyExit, PROFILE, PAYOUT, MAX_MONTHS, DEFAULT_FEE_CAP, leasePlan, monthPlan, samePlan, checkLeaseArbiter, actHash, actId, moveoutDebt,
@@ -29,6 +29,8 @@ export interface LandlordOptions {
 
 /** What the landlord keeps about an agreement: home, term, price, paid months, acts. */
 interface DealFile { unit: string; tenant: Did; from: string; months: number; rent: number; paid: number[]; checkin?: Act; moveout?: Act; pending?: Act }
+
+interface Busy { unit: string; quote: string; until?: number }
 
 export class Landlord {
   readonly units = new Map<string, Unit>();
@@ -52,7 +54,7 @@ export class Landlord {
     if (!Number.isSafeInteger(o.months) || o.months < 1 || o.months > MAX_MONTHS || o.deposit > o.min_rent) throw new Error(`term 1..${MAX_MONTHS}, the bid deposit no more than the minimum monthly price`);
     const lot = `lease:${unit}:${Date.now()}`, closes_at = new Date(Date.now() + o.close_ms).toISOString();
     this.auction.open({ lot, currency: u.rent.currency, min_price: o.min_rent, deposit: o.deposit, closes_at, reveal_ms: o.reveal_ms, pay_ms: o.pay_ms, ...(o.reserve ? { reserve: o.reserve } : {}) });
-    writeFileSync(this.lotsFile(), JSON.stringify({ ...this.lots(), [unit]: { lot, months: o.months } }, null, 2) + '\n');
+    writeJson(this.lotsFile(), { ...this.lots(), [unit]: { lot, months: o.months } });
     if (o.indexer) await this.node.publish(o.indexer, 'lease', 'lease.unit', { ...unitCard(u), auction: { lot, months: o.months, closes_at, min_rent: o.min_rent, deposit: o.deposit } } as unknown as Json);
     this.opts.log?.(`${unit}: auction ${lot} from ${o.min_rent} per month for ${o.months} months`);
     return lot;
@@ -62,11 +64,13 @@ export class Landlord {
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'lease'); }
   private dealFile(id: string): DealFile | null { const p = join(this.dDir, `${id.replace(':', '-')}.json`); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as DealFile : null; }
-  private saveDeal(id: string, d: DealFile) { writeFileSync(join(this.dDir, `${id.replace(':', '-')}.json`), JSON.stringify(d, null, 2) + '\n'); }
+  private saveDeal(id: string, d: DealFile) { writeJson(join(this.dDir, `${id.replace(':', '-')}.json`), d); }
   private busyFile() { return join(this.dDir, 'busy.json'); }
-  private busy(): { unit: string; quote: string }[] { return existsSync(this.busyFile()) ? JSON.parse(readFileSync(this.busyFile(), 'utf8')) : []; }
+  /** until — accepted but not concluded yet: held till then. */
+  private busy(): Busy[] { return existsSync(this.busyFile()) ? (JSON.parse(readFileSync(this.busyFile(), 'utf8')) as Busy[]).filter(b => b.until === undefined || b.until > Date.now()) : []; }
+  private take(b: Busy) { writeJson(this.busyFile(), [...this.busy().filter(x => x.quote !== b.quote), b]); }
   private free(unit: string) { return !this.busy().some(b => b.unit === unit); }
-  private release(quote: string) { writeFileSync(this.busyFile(), JSON.stringify(this.busy().filter(b => b.quote !== quote), null, 2) + '\n'); }
+  private release(quote: string) { writeJson(this.busyFile(), this.busy().filter(b => b.quote !== quote)); }
   addUnit(u: Unit) { this.units.set(u.id, u); }
   /** Which months of the agreement are paid (0 — at conclusion). */
   paid(id: HashId): number[] { return this.dealFile(id)?.paid ?? []; }
@@ -112,7 +116,7 @@ export class Landlord {
         const terms: LandlordQuoteTerms = { unit: u.id, from: from.toISOString(), months, price: await seal(price as unknown as Json, [req.from, this.did]) as unknown as Json,
           timing, ...(this.opts.early_exit ? { early_exit: this.opts.early_exit } : {}), ...(old ? { renew_of: b.renew_of as string } : {}), ...(onLot ? { auction: onLot.lot } : {}), title: presentDocument(u.title, ['property', 'kind', 'description']),
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -129,12 +133,15 @@ export class Landlord {
           if (t.lease !== mq.lease || t.month !== mq.month) throw new AccordError('forbidden', 'the payment does not follow our quote');
           const d = this.dealFile(mq.lease);
           if (!d || d.tenant !== offer.roles.tenant || d.moveout || d.paid.includes(mq.month)) throw new AccordError('conflict', 'this month does not need to be paid');
+          if (p.currency !== (this.node.deals().deal(mq.lease as HashId)?.agreement.offer.terms as unknown as { payment: LeasePayment } | undefined)?.payment.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the agreement');
           if (!samePlan(p.plan, monthPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
           if (p.keys?.landlord !== mq.deal_key || JSON.stringify(p.pay_to?.landlord) !== JSON.stringify(mq.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
           return;
         }
         const qt = q.terms as unknown as LandlordQuoteTerms;
         if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,landlord,tenant') throw new AccordError('forbidden', 'the roles in a lease are tenant, landlord and arbiter');
+        const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
+        if (p.currency !== price.rent.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkLeaseArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(p.plan, leasePlan(qt.months, qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.landlord !== qt.deal_key || JSON.stringify(p.pay_to?.landlord) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
@@ -147,11 +154,12 @@ export class Landlord {
         if (qt.renew_of) { const old = this.dealFile(qt.renew_of); if (!old || old.tenant !== offer.roles.tenant || old.moveout) throw new AccordError('forbidden', 'renewal is only for the tenant of an active agreement'); }
         else if (!this.free(qt.unit)) throw new AccordError('conflict', 'the home is already let');
         if (qt.auction && this.lots()[qt.unit]?.lot !== qt.auction) throw new AccordError('conflict', 'this auction is already closed');
+        this.take({ unit: qt.unit, quote: q.id, until: acceptedUntil(offer) });
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!;
         if ((q.terms as Record<string, Json>).lease !== undefined) return;
-        writeFileSync(this.busyFile(), JSON.stringify([...this.busy(), { unit: (q.terms as unknown as LandlordQuoteTerms).unit, quote: q.id }], null, 2) + '\n');
+        this.take({ unit: (q.terms as unknown as LandlordQuoteTerms).unit, quote: q.id });
       },
       replay: true,
       escrow: async (e: DealEvent) => {
@@ -171,7 +179,7 @@ export class Landlord {
           this.opts.log?.(`agreement ${t.lease}: month ${Number(t.month) + 1} paid`);
           return;
         }
-        if (e.kind === 'closed' || (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'moved_out')) this.release(q.id);
+        if (e.kind === 'closed' || e.kind === 'unpaid' || factBy(e, 'moved_out', 'landlord')) this.release(q.id);
         // by auction: the first month goes to the landlord (checked in) — the bid deposit is credited; the agreement fell through — the bid deposit goes back
         const lot = this.lotOf(q);
         if (lot && e.line?.payout === PAYOUT.rent && e.kind === 'released') { await this.auction.credit(lot); this.dropLot(lot); }
@@ -193,7 +201,7 @@ export class Landlord {
   }
 
   /** The auction ended with an agreement or its failure: the home is no longer at auction. */
-  private dropLot(lot: string) { const all = this.lots(); for (const [u, l] of Object.entries(all)) if (l.lot === lot) delete all[u]; writeFileSync(this.lotsFile(), JSON.stringify(all, null, 2) + '\n'); }
+  private dropLot(lot: string) { const all = this.lots(); for (const [u, l] of Object.entries(all)) if (l.lot === lot) delete all[u]; writeJson(this.lotsFile(), all); }
 
   /** Early move-out rules from our quote and the tenant's notice (from the network). */
   private earlyOf(id: HashId): { early?: EarlyExit; notice_at?: string | null } {

@@ -2,12 +2,12 @@
 // is recorded to them in a title registry. Quote: price, handover term, title document, registry, arbiters.
 // Acceptance only by the profile's plan with the price from the listing and the registry that issued the document. Having seen the price in the network on
 // its line, it deposits the guarantee of the arbiter's fee and applies to the registry. The item is passed by on-site handover (ADR 0076).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, AUCTION_PROFILE, verifyQuote, presentDocument, selectDisclosures, request, createEnvelope, HttpChannel,
-  type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type ProximityLink, type HeldDocument } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+  type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type ProximityLink, type HeldDocument, writeJson, offerId } from 'accord-core';
+import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { Lender } from './lender-service.ts';
 import { PROFILE, TITLE_FIELDS, LINE, DEFAULT_FEE_CAP, salePlan, earnestLines, extraLines, sellerPart, saleRoles, makeSchedule, samePlan, checkSaleArbiter, actHash,
@@ -56,11 +56,13 @@ export class Seller {
   private get dDir() { return join(this.node.dir, 'property'); }
   private file(id: string) { return join(this.dDir, `${id.replace(':', '-')}.json`); }
   deal(id: string): DealFile | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as DealFile : null; }
-  private save(id: string, d: DealFile) { writeFileSync(this.file(id), JSON.stringify(d, null, 2) + '\n'); }
+  private save(id: string, d: DealFile) { writeJson(this.file(id), d); }
   private get resFile() { return join(this.dDir, 'reserved.json'); }
   /** Objects with a deal in progress: we do not sell them a second time. */
-  private reserved(): Record<string, string> { return existsSync(this.resFile) ? JSON.parse(readFileSync(this.resFile, 'utf8')) : {}; }
-  private setReserved(r: Record<string, string>) { writeFileSync(this.resFile, JSON.stringify(r, null, 2)); }
+  /** By which deal; until — accepted but not concluded yet: held till then. */
+  private reserved(): Record<string, { deal: string; until?: number }> { return existsSync(this.resFile) ? Object.fromEntries(Object.entries(JSON.parse(readFileSync(this.resFile, 'utf8')) as Record<string, { deal: string; until?: number }>).filter(([, x]) => x.until === undefined || x.until > Date.now())) : {}; }
+  private reserve(property: string, x: { deal: string; until?: number }) { writeJson(this.resFile, { ...this.reserved(), [property]: x }); }
+  private release(property: string, deal: string) { const r = this.reserved(); if (r[property]?.deal === deal) { delete r[property]; writeJson(this.resFile, r); } }
   list(l: Listing) { this.listings.set(l.property, l); }
 
   private passport(): BundleT {
@@ -94,7 +96,7 @@ export class Seller {
           ...(l.payoff ? { payoff: l.payoff } : {}), ...(inst ? { installments: inst } : {}),
           ...(b.preliminary === true && e ? { earnest: { amount: Math.floor(l.price.amount * e.bp / 10_000), due_ms: e.due_ms, counter_ms: e.counter_ms } } : {}),
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -115,26 +117,30 @@ export class Seller {
         if (this.reserved()[qt.property]) throw new AccordError('conflict', 'a deal for this object is already in progress');
         const t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+        if (p.currency !== qt.price.currency || rt.price.currency !== p.currency || rt.price.amount !== qt.price.amount) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkSaleArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (qt.payoff) {
           const lq = offer.quotes.find(x => x.issuer === qt.payoff!.lender);
           const lt = lq?.terms as unknown as LenderQuoteTerms | undefined;
-          if (!lq || !verifyQuote(lq, { to: offer.author }).ok || lt?.property !== qt.property || lt.borrower !== this.did) throw new AccordError('forbidden', 'no quote from our bank');
+          if (!lq || !verifyQuote(lq, { to: offer.author }).ok || lt?.property !== qt.property || lt.payoff.currency !== p.currency || lt.borrower !== this.did) throw new AccordError('forbidden', 'no quote from our bank');
           if (sellerPart(qt, lt.payoff.amount) <= 0) throw new AccordError('forbidden', 'the debt is larger than the price');
         }
         if (offer.roles.creditor) {
           const cq = offer.quotes.find(x => x.issuer === offer.roles.creditor);
           const ct = cq?.terms as unknown as CreditQuoteTerms | undefined;
-          if (!cq || !verifyQuote(cq, { to: offer.author }).ok || ct?.property !== qt.property || ct.borrower !== offer.roles.buyer) throw new AccordError('forbidden', 'no quote from the buyer\'s bank');
+          if (!cq || !verifyQuote(cq, { to: offer.author }).ok || ct?.property !== qt.property || ct.amount.currency !== p.currency || ct.borrower !== offer.roles.buyer) throw new AccordError('forbidden', 'no quote from the buyer\'s bank');
         }
         let plan;
         try { plan = salePlan(qt, rt, !!offer.roles.creditor); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(p.plan, plan)) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.seller !== qt.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.buyer) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (this.reserved()[qt.property]) throw new AccordError('conflict', 'a deal for this object is already in progress');
+        this.reserve(qt.property, { deal: offerId(offer), until: acceptedUntil(offer) });
       },
       concluded: async a => {
+        if (this.deskDeal(a.offer, a.offer.profile)) return;
         const qt = a.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as SellerQuoteTerms;
-        this.setReserved({ ...this.reserved(), [qt.property]: a.offer.id });
+        if (qt?.property) this.reserve(qt.property, { deal: offerId(a.offer) });
       },
       replay: true,
       escrow: async (e: DealEvent) => {
@@ -144,13 +150,15 @@ export class Seller {
         const offer = dl.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as SalePayment;
         const qt = offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as SellerQuoteTerms | undefined;
         if (!qt) return;
-        if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
+        const reg = factBy(e, 'registered', 'registry');
+        if (reg) {
           this.listings.delete(qt.property); this.opts.log?.(`sale ${e.escrow}: ${qt.property} recorded to the buyer`);
           // installments: our pledge was recorded at the same registration — service the credit by the schedule from the time of the fact
-          if (qt.installments && this.desk.loan(qt.property)?.credit?.deal !== e.escrow) this.desk.startCredit({ property: qt.property, borrower: offer.roles.buyer!, payoff: qt.installments.amount, note: `installments, deal ${e.escrow}`,
-            credit: { deal: e.escrow, start: Date.parse(String((e.change.fact as { at?: unknown }).at)), schedule: qt.installments.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } });
+          const start = Date.parse(reg.at), was = this.desk.loan(qt.property)?.credit;
+          if (qt.installments && !(was && was.start >= start)) this.desk.startCredit({ property: qt.property, borrower: offer.roles.buyer!, payoff: qt.installments.amount, note: `installments, deal ${e.escrow}`,
+            credit: { deal: e.escrow, start, schedule: qt.installments.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } });
         }
-        if (e.kind === 'closed') { const r = this.reserved(); delete r[qt.property]; this.setReserved(r); }
+        if (e.kind === 'closed' || e.kind === 'unpaid') this.release(qt.property, e.escrow);
         if (e.kind !== 'line' || !e.line || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
         const credit = !!offer.roles.creditor, E = qt.earnest?.amount ?? 0, EL = earnestLines(qt, credit), XL = extraLines(qt, credit);
         const cq = credit ? offer.quotes.find(x => x.issuer === offer.roles.creditor) : undefined;
@@ -162,9 +170,9 @@ export class Seller {
         const guarantee = { payout: LINE.arbiter, cap: fee, to: p.pay_to.arbiter! };
         // preliminary agreement: the earnest money arrived — deposit the counter-earnest and the guarantee of the arbiter's fee
         if (qt.earnest && e.line.payout === EL.earnest) {
-          if (this.deal(e.escrow)) return;
+          if (this.node.hasLine(e.escrow, LINE.arbiter, 'seller')) return;
           if (e.line.opening.cap !== E) { this.opts.log?.(`sale ${e.escrow}: wrong earnest money`); return; }
-          this.save(e.escrow, { property: qt.property, buyer: offer.roles.buyer!, earnest: E });
+          if (!this.deal(e.escrow)) this.save(e.escrow, { property: qt.property, buyer: offer.roles.buyer!, earnest: E });
           const r = await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [{ payout: EL.counter, cap: E, to: p.pay_to.buyer! }, guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
           this.opts.log?.(r.ok ? `sale ${e.escrow}: earnest money received, counter-earnest deposited` : `counter-earnest not deposited: ${(r as { error?: string }).error}`);
           return;
@@ -180,10 +188,9 @@ export class Seller {
         if (e.line.payout !== LINE.price) return;
         if (e.line.opening.cap !== sellerPart(qt, payoff, loan + (qt.installments?.amount.amount ?? 0))) { this.opts.log?.(`sale ${e.escrow}: wrong price locked — not applying`); return; }
         if (!qt.earnest) {
-          if (this.deal(e.escrow)?.price) return;
-          this.save(e.escrow, { ...(this.deal(e.escrow) ?? { property: qt.property, buyer: offer.roles.buyer! }), price: true });
+          if (!this.deal(e.escrow)?.price) this.save(e.escrow, { ...(this.deal(e.escrow) ?? { property: qt.property, buyer: offer.roles.buyer! }), price: true });
           // the guarantee of the arbiter's fee — before the application
-          const r = await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
+          const r = this.node.hasLine(e.escrow, LINE.arbiter, 'seller') ? { ok: true } : await this.node.deposit(e.escrow as HashId, 'seller', p.currency, [guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
           if (!r.ok) { this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`); return; }
         } else if (!this.deal(e.escrow) || this.deal(e.escrow)!.requested) return;
         if (credit && !this.deal(e.escrow)!.credit) return;

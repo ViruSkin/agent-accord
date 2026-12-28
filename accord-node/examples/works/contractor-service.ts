@@ -3,9 +3,9 @@
 // fee, an act for each stage with photos or files, stage delivery, stopping the work. Long works (more than 4 stages):
 // the first deal holds a continuation line, the client moves it into the continuation deal, which we name with the fact
 // continue (ADR 0094) — the whole amount is locked from the start.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, offerId, AccordError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'accord-core';
+import { seal, unseal, offerId, AccordError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -50,7 +50,7 @@ export class Contractor {
   private get dDir() { return join(this.node.dir, 'works'); }
   private get day() { return this.opts.day_ms ?? 86_400_000; }
   private dealFile(id: string): DealFile | null { const p = join(this.dDir, `${id.replace(':', '-')}.json`); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as DealFile : null; }
-  private saveDeal(id: string, d: DealFile) { writeFileSync(join(this.dDir, `${id.replace(':', '-')}.json`), JSON.stringify(d, null, 2) + '\n'); }
+  private saveDeal(id: string, d: DealFile) { writeJson(join(this.dDir, `${id.replace(':', '-')}.json`), d); }
 
   private bidderX: Bidder | null = null;
   /** Tender participant (ADR 0084): the node bids the price of its work. */
@@ -67,7 +67,7 @@ export class Contractor {
     if (!est?.length) throw new Error('no estimate can be made from this description');
     const amount = o.amount ?? est.reduce((s, x) => s + x.price.amount, 0);
     const id = await this.bidder.place(c, { amount, chain: o.chain, arbiters: o.arbiters });
-    writeFileSync(this.tendersFile, JSON.stringify({ ...this.tenders(), [o.lot]: a }, null, 2) + '\n');
+    writeJson(this.tendersFile, { ...this.tenders(), [o.lot]: a });
     return id;
   }
   private get tendersFile() { return join(this.dDir, 'tenders.json'); }
@@ -151,6 +151,7 @@ export class Contractor {
         const parentArb = parentId ? this.node.deals().deal(parentId)?.agreement.offer.roles.arbiter : undefined;
         try { checkWorksArbiter(offer, q, this.opts.arbiters, parentArb); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
+        if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!earnestOk(qt, price) || !samePlan(p.plan, contractPlan(qt, price.total.amount))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
       },
@@ -177,9 +178,9 @@ export class Contractor {
         const guarantee = { payout: A, cap: ((aq.terms as Record<string, Json>).fee as unknown as Money).amount, to: p.pay_to.arbiter! };
         // preliminary agreement: the earnest money arrived — the counter-earnest and the guarantee of the arbiter's fee
         if (qt.earnest && k === A + 1) {
-          if (this.dealFile(e.escrow)) return;
+          if (this.node.hasLine(e.escrow, A, 'contractor')) return;
           if (e.line.opening.cap !== E) { this.opts.log?.(`the earnest money for ${e.escrow} is wrong`); return; }
-          this.saveDeal(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {}, earnest: E });
+          if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {}, earnest: E });
           const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [{ payout: A + 2, cap: E, to: p.pay_to.client! }, guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
           this.opts.log?.(r.ok ? `work for ${e.escrow}: earnest money received, counter-earnest deposited` : `counter-earnest not deposited: ${(r as { error?: string }).error}`);
           return;
@@ -189,8 +190,9 @@ export class Contractor {
         if (e.line.opening.cap !== want[k]) { this.opts.log?.(`the payment of line ${k + 1} for ${e.escrow} is wrong — not working`); return; }
         if (k !== 0) return;
         if (qt.earnest) { const d = this.dealFile(e.escrow); if (d && !d.paid) this.markPaid(e.escrow, d); return; }
-        if (this.dealFile(e.escrow)?.paid) return;                         // repeat after connecting: already paid and the guarantee is deposited
-        this.markPaid(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {} });
+        // repeat after connecting: already paid — the acts stay; the guarantee is deposited once
+        if (!this.dealFile(e.escrow)?.paid) this.markPaid(e.escrow, { trade: qt.trade, stages: qt.stages, acts: qt.stages.map(() => null), files: {} });
+        if (this.node.hasLine(e.escrow, A, 'contractor')) return;
         // guarantee of the arbiter's fee: if we turn out to be wrong, we pay
         const r = await this.node.deposit(e.escrow as HashId, 'contractor', p.currency, [guarantee]).catch(err => ({ ok: false, error: (err as Error).message }));
         this.opts.log?.(r.ok ? `work for ${e.escrow} paid, arbiter guarantee deposited` : `guarantee not deposited: ${(r as { error?: string }).error}`);

@@ -1,10 +1,10 @@
 // Example of a parking node (ADR 0109, profile parking/v0): a space is held by a paid offer, entry and exit are meetings at
 // the gate under a time mark, the bill follows the tariff from the quote. The parking does not know who the driver is: the deal is enough for it.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, offerId, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView } from 'accord-core';
-import { commitAmount, type DealEvent, type SumOpening } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+import { AccordError, replyTo, offerId, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
+import { commitAmount, type DealEvent, type SumOpening, factBy } from '../../../accord-chain/src/index.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, parkingPlan, samePlan, checkArbiter, capOf, feeOf, markHash, markId, type Mark, type ParkingPayment, type PlanParams, type QuoteTerms, type Tariff } from './profile.ts';
 
@@ -25,13 +25,14 @@ export class Parking {
   private get dir() { return join(this.node.dir, 'parking'); }
   private file(id: string) { return join(this.dir, `${id.replace(':', '-')}.json`); }
   stay(id: string): Stay | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as Stay : null; }
-  private save(id: string, s: Stay) { writeFileSync(this.file(id), JSON.stringify(s, null, 2) + '\n'); }
+  private save(id: string, s: Stay) { writeJson(this.file(id), s); }
   private must(id: string): Stay { const s = this.stay(id); if (!s?.paid) throw new Error('the stay is not paid'); return s; }
   private takenFile() { return join(this.dir, 'taken.json'); }
-  private taken(): string[] { return existsSync(this.takenFile()) ? JSON.parse(readFileSync(this.takenFile(), 'utf8')) : []; }
-  private setTaken(x: string[]) { writeFileSync(this.takenFile(), JSON.stringify(x) + '\n'); }
-  get free() { return this.opts.places - this.taken().length; }
-  private release(id: string) { this.setTaken(this.taken().filter(x => x !== id)); }
+  /** Spaces by deal: null — taken; a time — accepted but not concluded yet, held till then. */
+  private taken(): Record<string, number | null> { return existsSync(this.takenFile()) ? Object.fromEntries(Object.entries(JSON.parse(readFileSync(this.takenFile(), 'utf8')) as Record<string, number | null>).filter(([, until]) => until === null || until > Date.now())) : {}; }
+  private take(id: string, until: number | null) { writeJson(this.takenFile(), { ...this.taken(), [id]: until }); }
+  get free() { return this.opts.places - Object.keys(this.taken()).length; }
+  private release(id: string) { const { [id]: _, ...rest } = this.taken(); writeJson(this.takenFile(), rest); }
 
   behavior(): DealBehavior {
     return {
@@ -40,7 +41,7 @@ export class Parking {
         if ((req.body as { lot?: unknown } | null)?.lot !== this.opts.lot) throw new AccordError('not_found', 'we have no such parking');
         if (this.free < 1) throw new AccordError('conflict', 'no spaces');
         const terms: QuoteTerms = { lot: this.opts.lot, tariff: this.tariff, plan: this.opts.timing, cap: capOf(this.tariff, this.opts.timing.max_ms),
-          arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true, deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -50,21 +51,23 @@ export class Parking {
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as QuoteTerms, p = (offer.terms as unknown as { payment?: ParkingPayment }).payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+        if (p.currency !== qt.tariff.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the tariff');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(p.plan, parkingPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.parking !== qt.deal_key || JSON.stringify(p.pay_to?.parking) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (this.free < 1) throw new AccordError('conflict', 'no spaces');
+        this.take(offerId(offer), acceptedUntil(offer));
       },
       concluded: async a => {
         const id = offerId(a.offer);
-        this.setTaken([...this.taken(), id]);
+        this.take(id, null);
         this.save(id, { driver: a.offer.roles.driver!, terms: a.offer.quotes.find(x => x.issuer === this.did)!.terms as unknown as QuoteTerms });
       },
       replay: true,
       escrow: async (e: DealEvent) => {
         const offer = this.node.deals().deal(e.escrow as HashId)?.agreement.offer, s = this.stay(e.escrow);
         if (!offer || !s) return;
-        if (e.kind === 'closed' || (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'left')) this.release(e.escrow);
+        if (e.kind === 'closed' || e.kind === 'unpaid' || factBy(e, 'left', 'parking')) this.release(e.escrow);
         if (e.kind === 'line' && e.line?.payout === PAYOUT.fee && e.line.opening?.recipient.owner === this.node.payTo().owner) {
           if (e.line.opening.cap !== s.terms.cap) { this.opts.log?.(`the cap for ${e.escrow} is wrong — not letting in`); return; }
           this.save(e.escrow, { ...s, paid: true });

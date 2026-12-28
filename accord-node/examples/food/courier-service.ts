@@ -1,9 +1,9 @@
 // Example of a courier node (ADR 0038, profile food/v0): takes a composite order from several kitchens. Confirms the order
 // with the fact accepted, picks up the bags (the fact picked_k with the bag hash) and hands over each bag by a meeting with the buyer over
 // the near channel under this bag (delivered_k). Only the courier sees the address.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AccordError, replyTo, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type MessageHandler, type ProximityLink, type TrustView } from 'accord-core';
+import { seal, unseal, AccordError, replyTo, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -32,7 +32,7 @@ export class Courier {
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'courier'); }
   private dealFile(id: string): DealFile | null { const p = join(this.dDir, `${id.replace(':', '-')}.json`); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as DealFile : null; }
-  private saveDeal(id: string, d: DealFile) { writeFileSync(join(this.dDir, `${id.replace(':', '-')}.json`), JSON.stringify(d, null, 2) + '\n'); }
+  private saveDeal(id: string, d: DealFile) { writeJson(join(this.dDir, `${id.replace(':', '-')}.json`), d); }
   price(pickups: number): Money { return { amount: this.opts.base.amount + pickups * this.opts.per_pickup.amount, currency: this.opts.base.currency }; }
 
   behavior(): DealBehavior {
@@ -59,12 +59,15 @@ export class Courier {
         if (k !== qt.pickups) throw new AccordError('forbidden', 'the number of kitchens differs from the quote');
         if (!timing || timing.deliver_ms - timing.ready_ms < this.opts.ride_ms) throw new AccordError('forbidden', 'we cannot deliver in time');
         if (timing.promise_ms !== undefined && (!this.opts.late_fee || timing.promise_ms - timing.ready_ms < this.opts.ride_ms || timing.promise_ms > timing.deliver_ms)) throw new AccordError('forbidden', 'we do not promise this time');
+        const price = await unseal(qt.price as never, this.node.keys) as unknown as Money;
+        if (p.currency !== price.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(p.plan, foodPlan(k, timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.courier !== qt.deal_key || JSON.stringify(p.pay_to?.courier) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
         const urls = t.kitchen_urls as Record<string, string> | undefined;
         if (!urls || Array.from({ length: k }, (_, i) => kitchenRole(i)).some(r => typeof urls[r] !== 'string')) throw new AccordError('forbidden', 'addresses of all kitchens are required');
         if (!await unseal(t.drop as never, this.node.keys).catch(() => null)) throw new AccordError('forbidden', 'no delivery address');
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d || d.agreement.offer.roles.courier !== this.did) return;
@@ -73,13 +76,14 @@ export class Courier {
           const q = offer.quotes.find(x => x.issuer === this.did)!;
           const price = await unseal((q.terms as unknown as CourierQuoteTerms).price as never, this.node.keys) as unknown as Money;
           if (e.line.opening.cap !== price.amount) { this.opts.log?.(`order ${e.escrow}: wrong amount — not taking it`); return; }
-          this.saveDeal(e.escrow, { kitchens: k, bags: Array(k).fill(null) });
+          if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { kitchens: k, bags: Array(k).fill(null) });
           // a time was promised — first the discount deposit for the buyer, then the confirmation
-          if ((offer.terms as unknown as { timing: FoodTiming }).timing.promise_ms && this.opts.late_fee) {
+          if ((offer.terms as unknown as { timing: FoodTiming }).timing.promise_ms && this.opts.late_fee && !this.node.hasLine(e.escrow, latePayout(k), 'courier')) {
             const p = (offer.terms as unknown as { payment: FoodPayment }).payment;
             const r = await this.node.deposit(e.escrow as HashId, 'courier', p.currency, [{ payout: latePayout(k), cap: this.opts.late_fee.amount, to: p.pay_to.buyer! }]).catch(err => ({ ok: false, error: (err as Error).message }));
             if (!r.ok) { this.opts.log?.(`order ${e.escrow}: discount deposit not made — not confirming`); return; }
           }
+          if (this.node.hasFact(e.escrow, 'accepted', 'courier')) return;
           if (!this.online) { this.opts.log?.(`order ${e.escrow}: off duty — not confirming`); return; }
           const r = await this.node.fact(e.escrow as HashId, 'accepted', {}, 'courier');
           this.opts.log?.(r.ok ? `order ${e.escrow}: taken` : `not taken: ${r.error}`);

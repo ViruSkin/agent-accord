@@ -1,10 +1,10 @@
 // Example of an issuer node (ADR 0040, profile hire/v0): a university, a licensing board, an employer with a work reference. Issues
 // a document as a batch of copies to the holder's one-time keys, sends more copies at the holder's own request, revokes all copies
 // at once (the license was suspended — everyone holding any copy learns it).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { draftDocumentBatch, signDocument, selectDisclosures, seal, replyTo, hashId, isDid, AccordError, MT_DOCUMENT_FETCH, MT_DOCUMENTS,
-  type Did, type Json, type HeldDocument, type MessageHandler } from 'accord-core';
+  type Did, type Json, type HeldDocument, type MessageHandler, writeJson } from 'accord-core';
 import { documentRevokeBody } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 
@@ -18,7 +18,7 @@ export class Issuer {
   private get dir() { return join(this.node.dir, 'issued'); }
   private file(holder: Did) { return join(this.dir, `${hashId({ holder }).slice(-24)}.json`); }
   records(holder: Did): Record_[] { return existsSync(this.file(holder)) ? JSON.parse(readFileSync(this.file(holder), 'utf8')) as Record_[] : []; }
-  private save(holder: Did, r: Record_[]) { writeFileSync(this.file(holder), JSON.stringify(r)); }
+  private save(holder: Did, r: Record_[]) { writeJson(this.file(holder), r); }
   private passport() {
     const c = this.node.credentialState();
     if (!c?.credential || !c.disclosures) throw new AccordError('internal', 'the issuer has no passport');

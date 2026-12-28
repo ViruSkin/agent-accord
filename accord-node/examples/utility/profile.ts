@@ -66,7 +66,7 @@ const readingBytes = (r: Omit<Reading, 'sig'>) => concat(utf8(DOMAIN), canonical
 export const signReading = (keys: KeyPair, r: Omit<Reading, 'sig' | 'meter'>): Reading => ({ meter: keys.did, ...r, sig: toB64u(signBytes(keys, readingBytes({ meter: keys.did, ...r }))) });
 export function readingOk(r: unknown): r is Reading {
   const x = r as Reading;
-  try { return !!x && typeof x.sig === 'string' && Number.isSafeInteger(x.seq) && Number.isSafeInteger(x.value) && x.value >= 0 && !Number.isNaN(Date.parse(x.at)) && verifyBytes(x.meter, fromB64u(x.sig), readingBytes(x)); } catch { return false; }
+  try { return !!x && typeof x.sig === 'string' && Number.isSafeInteger(x.seq) && Number.isSafeInteger(x.value) && x.value >= 0 && !Number.isNaN(Date.parse(x.at)) && verifyBytes(x.meter, fromB64u(x.sig), readingBytes(x), { at: x.at }); } catch { return false; }
 }
 /** A meter is a device with its own key: it counts usage and signs a reading on request. */
 export class Meter {
@@ -139,6 +139,8 @@ export interface SupplierQuoteTerms {
   resource: Resource; zone: string; point: string; from: string; timing: UtilityTiming;
   tariff: Json; meter: Did; until: string; base: Reading; deposit: Money;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true; deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the payment must be in the network: later the reserve is given up. */
+  pay_by?: string;
 }
 /** Payment for period k: the reading at the end of the period, the tariff (the regulator's document valid now), the bill. */
 export interface PeriodQuoteTerms { utility: string; period: number; reading: Reading; tariff: Json; bill: Bill; deal_key: Did; pay_to: ShieldedAddress }
@@ -158,6 +160,7 @@ export function checkArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number 
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });

@@ -26,7 +26,7 @@ export interface Application { vacancy: string; documents: { presentation: Docum
 const LINK_DOMAIN = 'accord/hire-link/v0\n';
 const linkBytes = (application: Did, person: Did, employer: Did) => concat(utf8(LINK_DOMAIN), canonicalBytes({ application, person, employer } as Json));
 export const signLink = (appKeys: KeyPair, person: Did, employer: Did) => toB64u(signBytes(appKeys, linkBytes(appKeys.did, person, employer)));
-export const linkOk = (application: Did, person: Did, employer: Did, sig: string) => { try { return verifyBytes(application, fromB64u(sig), linkBytes(application, person, employer)); } catch { return false; } };
+export const linkOk = (application: Did, person: Did, employer: Did, sig: string) => { try { return verifyBytes(application, fromB64u(sig), linkBytes(application, person, employer), { live: true }); } catch { return false; } };
 
 /**
  * Work reference (ADR 0047): only these fields. No reason for leaving, no grades, no health, no salary — they

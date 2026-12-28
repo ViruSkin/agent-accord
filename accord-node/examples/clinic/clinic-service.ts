@@ -2,10 +2,10 @@
 // what a health card is: the clinic sets the format with its schema (card-schema.json), the core provides signatures, disclosure
 // by field and document use (ADR 0014). The doctor signs a document with their key, the clinic signs over the doctor.
 // The patient collects their documents themselves: an envelope from the patient, the reply is sealed for them.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, draftDocument, signDocument, schemaId, validateBySchema, seal, replyTo, selectDisclosures, hashId, MT_DOCUMENT_FETCH, MT_DOCUMENTS,
-  type Did, type Json, type KeyPair, type SchemaBody, type HeldDocument, type PresentationBody, type DocumentUses, type MessageHandler } from 'accord-core';
+  type Did, type Json, type KeyPair, type SchemaBody, type HeldDocument, type PresentationBody, type DocumentUses, type MessageHandler, writeJson } from 'accord-core';
 import type { Node } from '../../src/index.ts';
 
 /** A clinic doctor: own key and a passport from the license registry with the right to prescribe disclosed. */
@@ -44,7 +44,7 @@ export class Clinic {
     const { document, disclosures } = draftDocument({ type: o.type, schema: this.schemaId as never, holder: o.holder, fields: o.fields, ttlMs: o.ttlMs, uses: o.uses ?? null, decoys: 2 });
     const signed = signDocument(this.node.keys, signDocument(o.doctor.keys, document));
     const held: HeldDocument = { document: signed, disclosures, signers: [o.doctor.passport, this.clinicPassport()] };
-    writeFileSync(this.file(o.holder), JSON.stringify([...this.issued(o.holder), held]));
+    writeJson(this.file(o.holder), [...this.issued(o.holder), held]);
     return held;
   }
 

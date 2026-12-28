@@ -69,6 +69,8 @@ export interface ClinicQuoteTerms {
   insurer: Did | null;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; insurers: Did[];
   deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the payment must be in the network: later the reserve is given up. */
+  pay_by?: string;
 }
 export interface ClinicPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 

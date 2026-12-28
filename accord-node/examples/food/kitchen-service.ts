@@ -2,9 +2,9 @@
 // a food license in the passport; acceptance only by the profile's plan; the order is confirmed with the fact accepted, and the kitchen starts
 // cooking only when ALL sides of the composite order have confirmed (a network event, not polling). The sealed bag
 // is given only to this deal's courier.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AccordError, replyTo, selectDisclosures, toB64u, type Did, type Json, type HashId, type MessageHandler, type TrustView } from 'accord-core';
+import { seal, unseal, AccordError, replyTo, selectDisclosures, toB64u, type Did, type Json, type HashId, type MessageHandler, type TrustView, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -33,7 +33,7 @@ export class Kitchen {
   get did(): Did { return this.node.did; }
   private get dDir() { return join(this.node.dir, 'food'); }
   private dealFile(id: string): DealFile | null { const p = join(this.dDir, `${id.replace(':', '-')}.json`); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as DealFile : null; }
-  private saveDeal(id: string, d: DealFile) { writeFileSync(join(this.dDir, `${id.replace(':', '-')}.json`), JSON.stringify(d, null, 2) + '\n'); }
+  private saveDeal(id: string, d: DealFile) { writeJson(join(this.dDir, `${id.replace(':', '-')}.json`), d); }
   /** Cooking has started (everyone confirmed). */
   cooking(id: HashId): boolean { return this.dealFile(id)?.started ?? false; }
   onStart(fn: (id: HashId) => void) { this.startListeners.push(fn); }
@@ -73,9 +73,12 @@ export class Kitchen {
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         const timing = t.timing as unknown as FoodTiming;
         if (!timing || timing.ready_ms - timing.accept_ms < qt.cook_ms) throw new AccordError('forbidden', 'we cannot cook in time');
+        const price = await unseal(qt.price as never, this.node.keys) as unknown as KitchenPrice;
+        if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(p.plan, foodPlan(kitchensIn(offer.roles), timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.[roles[0]!] !== qt.deal_key || JSON.stringify(p.pay_to?.[roles[0]!]) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d) return;
@@ -86,7 +89,8 @@ export class Kitchen {
         if (e.kind === 'line' && e.line?.payout === part && e.line.opening?.recipient.owner === this.node.payTo().owner) {
           const price = await unseal((q.terms as unknown as KitchenQuoteTerms).price as never, this.node.keys) as unknown as KitchenPrice;
           if (e.line.opening.cap !== price.total.amount) { this.opts.log?.(`order ${e.escrow}: wrong amount — not confirming`); return; }
-          this.saveDeal(e.escrow, { role, part, items: (q.terms as unknown as KitchenQuoteTerms).items, total: price.total.amount, started: false });
+          if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { role, part, items: (q.terms as unknown as KitchenQuoteTerms).items, total: price.total.amount, started: false });
+          if (this.node.hasFact(e.escrow, 'accepted', role)) return;
           if (!this.open) { this.opts.log?.(`order ${e.escrow}: the kitchen is closed — not confirming`); return; }
           const r = await this.node.fact(e.escrow as HashId, 'accepted', {}, role);
           this.opts.log?.(r.ok ? `order ${e.escrow}: confirmed, waiting for the others` : `not confirmed: ${r.error}`);

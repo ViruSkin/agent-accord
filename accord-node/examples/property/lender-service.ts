@@ -5,10 +5,10 @@
 // records the transfer. The bank gets the money on the registry's fact registered; if the registry refuses, the bank gets nothing and the pledge stays.
 // The same bank also gives credit to a buyer (ADR 0081): the role creditor, part of the price is the bank's deposit on the seller's line, the registry
 // records the bank's pledge at the same registration; after it the credit is on the buyer — the item can be resold with a payoff.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { AccordError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote, writeJson, atTime } from 'accord-core';
+import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
 import type { Auctioneer } from 'accord-core';
@@ -39,20 +39,22 @@ export class Lender {
   onOverdue(fn: (o: { property: string; k: number }) => void) { this.overdueFns.push(fn); }
   /** The loan is repaid and the pledge is lifted. */
   onRepaid(fn: (property: string) => void) { this.repaidFns.push(fn); }
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  stop() { for (const t of this.timers.values()) clearTimeout(t); this.timers.clear(); this.auction.stop(); }
+  private readonly timers = new Map<string, () => void>();
+  private disarm(property: string) { this.timers.get(property)?.(); this.timers.delete(property); }
+  stop() { for (const cancel of this.timers.values()) cancel(); this.timers.clear(); this.auction.stop(); }
   /** Auction (ADR 0084): a foreclosure sale to whoever bids more. */
   readonly auction: Auctioneer;
   constructor(readonly node: Node, readonly opts: LenderOptions) {
     mkdirSync(this.dir, { recursive: true });
     this.auction = nodeAuctioneer(node, { chains: opts.chains, arbiters: opts.arbiters ?? [], ...(opts.log ? { log: opts.log } : {}) });
+    for (const property of Object.keys(this.all())) this.armOverdue(property);
   }
   get did(): Did { return this.node.did; }
   private get dir() { return join(this.node.dir, 'loans'); }
   private get file() { return join(this.dir, 'loans.json'); }
   private all(): Record<string, Loan> { return existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : {}; }
   loan(property: string): Loan | null { return this.all()[property] ?? null; }
-  private save(l: Loan) { writeFileSync(this.file, JSON.stringify({ ...this.all(), [l.property]: l }, null, 2)); }
+  private save(l: Loan) { writeJson(this.file, { ...this.all(), [l.property]: l }); }
   /** Grant a loan secured by a pledge (the bank records the pledge in the registry by its own application — see Registry.encumber). */
   lend(l: Omit<Loan, 'repaid'>) { this.save(l); }
 
@@ -103,6 +105,7 @@ export class Lender {
         if (!rt.statement.encumbrances.some(e => e.kind === 'pledge' && e.by === this.did)) throw new AccordError('forbidden', 'our pledge is not in the statement');
         const p = (offer.terms as Record<string, Json>).payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+        if (p.currency !== lt.payoff.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the debt');
         if (!samePlan(p.plan, salePlan(st, rt, !!offer.roles.creditor))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.lender !== lt.deal_key || JSON.stringify(p.pay_to?.lender) !== JSON.stringify(lt.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
       },
@@ -117,9 +120,11 @@ export class Lender {
         }
         const lt = d?.agreement.offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as LenderQuoteTerms | undefined;
         if (!lt) return;
-        if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
+        if (factBy(e, 'registered', 'registry')) {
           const l = this.loan(lt.property);
-          if (l) this.save({ ...l, repaid: e.escrow });
+          if (!l || l.repaid || l.borrower !== lt.borrower) return;          // repeat: closed already, or a newer loan for the object
+          this.disarm(lt.property);
+          this.save({ ...l, repaid: e.escrow });
           this.opts.log?.(`loan for ${lt.property}: paid off from the sale price ${e.escrow}`);
           return;
         }
@@ -168,6 +173,7 @@ export class Lender {
     if (sellerPart(st!, lt?.payoff.amount ?? 0, ct.amount.amount) <= 0) throw new AccordError('forbidden', 'the buyer must pay their own part');
     const p = (offer.terms as Record<string, Json>).payment as unknown as SalePayment | undefined;
     if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+    if (p.currency !== ct.amount.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the quotes');
     if (!samePlan(p.plan, salePlan(st!, rt!, true))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
     if (p.keys?.creditor !== ct.deal_key || JSON.stringify(p.pay_to?.creditor) !== JSON.stringify(ct.pay_to) || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(st!.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
   }
@@ -181,10 +187,10 @@ export class Lender {
       if (this.node.hasLine(e.escrow, extraLines(st, true).loan!, 'creditor')) return;   // the credit is already deposited (repeat)
       const r = await this.node.deposit(e.escrow as HashId, 'creditor', p.currency, [{ payout: extraLines(st, true).loan!, cap: ct.amount.amount, to: p.pay_to.seller! }]).catch(err => ({ ok: false, error: (err as Error).message }));
       this.opts.log?.(r.ok ? `purchase ${e.escrow}: credit deposited` : `credit not deposited: ${(r as { error?: string }).error}`);
-    } else if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
-      if (this.loanByDeal(e.escrow)) return;                             // the credit is already being serviced (repeat)
+    } else if (factBy(e, 'registered', 'registry')) {
       // the schedule counts from the time of the registration fact: the borrower's agent sees the same time
-      const start = Date.parse(String((e.change.fact as { at?: unknown }).at));
+      const start = Date.parse(factBy(e, 'registered', 'registry')!.at), was = this.loan(ct.property)?.credit;
+      if (was && was.start >= start) return;                             // the credit is already being serviced (repeat), or a newer one
       const t = offer.terms as Record<string, Json>;
       this.lend({ property: ct.property, borrower: ct.borrower, payoff: ct.amount, note: `purchase credit, deal ${e.escrow}`,
         credit: { deal: e.escrow, start, schedule: ct.schedule, paid: [], overdue: [], registry: offer.roles.registry!, registry_url: String(t.registry_url) } } as Loan);
@@ -208,7 +214,7 @@ export class Lender {
     const res = await request(new HttpChannel(l.credit.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: l.credit.registry, type: 'property.foreclose', body: { warrant } }), 'property.foreclose');
     const body = res.body as { accepted?: boolean; statement?: Statement };
     if (!body.accepted || !body.statement) throw new Error('the registry did not accept the warrant');
-    clearTimeout(this.timers.get(property)); this.timers.delete(property);
+    this.disarm(property);
     let auction: string | undefined;
     if ('auction' in how) {
       auction = `foreclosure:${property}:${Date.now()}`;
@@ -246,7 +252,7 @@ export class Lender {
     const rq = offer.quotes.find(x => x.issuer === offer.roles.registry);
     if (!rq) throw new AccordError('forbidden', 'no registry quote');
     const p = (offer.terms as Record<string, Json>).payment as unknown as SalePayment | undefined;
-    if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, foreclosureSalePlan(ft, rq.terms as unknown as RegistryQuoteTerms))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+    if (!p || !this.opts.chains.includes(p.chain) || p.currency !== ft.price.currency || !samePlan(p.plan, foreclosureSalePlan(ft, rq.terms as unknown as RegistryQuoteTerms))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
     if (p.keys?.seller !== ft.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(ft.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
   }
   /** The debt is locked on our line — an application to the registry; the transfer is recorded — the credit is closed by foreclosure. */
@@ -256,7 +262,7 @@ export class Lender {
     if (!ft || !l?.credit) return;
     // the purchase fell through (the registry refused or ran out of time) — the winner's bid deposit goes back
     if (e.kind === 'refundable' && e.line?.payout === FLINE.debt && l.sale?.auction) { await this.auction.settle(l.sale.auction); return; }
-    if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'registered') {
+    if (factBy(e, 'registered', 'registry')) {
       if (l.foreclosed === e.escrow) return;                             // repeat after connecting
       this.save({ ...l, repaid: e.escrow, foreclosed: e.escrow });
       if (l.sale?.auction) await this.auction.credit(l.sale.auction);
@@ -300,7 +306,7 @@ export class Lender {
     const l = this.loanByDeal(it.credit);
     if (!l?.credit || l.repaid || l.borrower !== offer.roles.borrower || (it.k !== 'rest' && l.credit.paid.includes(it.k))) throw new AccordError('conflict', 'this payment is not needed');
     const p = t.payment as unknown as SalePayment | undefined;
-    if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, installmentPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+    if (!p || !this.opts.chains.includes(p.chain) || p.currency !== it.amount.currency || !samePlan(p.plan, installmentPlan())) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
     if (p.keys?.creditor !== it.deal_key || JSON.stringify(p.pay_to?.creditor) !== JSON.stringify(it.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
   }
   private async installmentEvent(e: DealEvent, offer: { quotes: Quote[]; terms: Json }) {
@@ -316,7 +322,7 @@ export class Lender {
     this.save({ ...l, payoff: { ...l.payoff, amount: creditRest(c.schedule, paid) }, credit: { ...c, paid }, ...(done ? { repaid: e.escrow } : {}) });
     this.opts.log?.(`credit for ${l.property}: ${it.k === 'rest' ? 'repaid early' : `payment ${it.k + 1} of ${n}`}`);
     if (!done) return this.armOverdue(l.property);
-    clearTimeout(this.timers.get(l.property)); this.timers.delete(l.property);
+    this.disarm(l.property);
     // the credit is repaid — lift our pledge in the registry
     const r = await request(new HttpChannel(c.registry_url), this.node.keys, createEnvelope(this.node.keys, { to: c.registry, type: 'property.lift', body: { property: l.property, kind: 'pledge' } }), 'property.lift').catch(err => ({ body: { error: (err as Error).message } }));
     this.opts.log?.(`credit for ${l.property}: pledge lifted — ${JSON.stringify(r.body)}`);
@@ -324,17 +330,17 @@ export class Lender {
   }
   /** A one-shot trigger for the next payment's due time plus grace: not paid — overdue. */
   private armOverdue(property: string) {
-    clearTimeout(this.timers.get(property)); this.timers.delete(property);
+    this.disarm(property);
     const l = this.loan(property), k = l?.credit && !l.repaid ? this.next(l) : null;
-    if (!l?.credit || k === null) return;
+    if (!l?.credit || k === null || l.credit.overdue.includes(k)) return;
     const at = installmentDue(l.credit.start, l.credit.schedule, k) + (this.opts.credit?.grace_ms ?? 0);
-    this.timers.set(property, setTimeout(() => {
+    this.timers.set(property, atTime(at, () => {
       this.timers.delete(property);
       const x = this.loan(property);
       if (!x?.credit || x.repaid || x.credit.paid.includes(k)) return;
       this.save({ ...x, credit: { ...x.credit, overdue: [...new Set([...x.credit.overdue, k])] } });
       this.opts.log?.(`credit for ${property}: payment ${k + 1} is overdue`);
       for (const fn of [...this.overdueFns]) fn({ property, k });
-    }, Math.max(0, Math.min(at - Date.now(), 2 ** 31 - 1))));
+    }));
   }
 }

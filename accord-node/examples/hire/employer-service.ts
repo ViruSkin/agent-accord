@@ -2,10 +2,10 @@
 // copies: signatures, an issuer with the needed right, possession of the copy (a proof for us and this application), fields, revocation by the network.
 // Shortlist; a job offer is a quote, the contract is an agreement where the person links the application key to themselves.
 // A worker's license is revoked — we learn it from a network event the same second.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hashId, offerId, isDid, seal, AccordError, replyTo, verifyDocumentPresentation, verifyCredentialBundle, holderProofErrors, holderProofFromQr, documentDigest, statusTag, unseal,
-  type Did, type Json, type MessageHandler, type TrustFeed, type Document } from 'accord-core';
+  type Did, type Json, type MessageHandler, type TrustFeed, type Document, writeJson } from 'accord-core';
 import { documentRevocation } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -38,16 +38,16 @@ export class Employer {
     const fields: Record<string, Json> = { employer: name, position: o.position ?? qt.title, field: v?.field ?? '', from: qt.start, to: o.to, ...(o.extra ?? {}) };
     const errs = referenceErrors(fields);
     if (errs.length) throw new Error(errs.join('; '));
-    writeFileSync(this.refsFile(), JSON.stringify({ ...this.drafts(), [employee]: fields }, null, 2));
+    writeJson(this.refsFile(), { ...this.drafts(), [employee]: fields });
     this.o.log?.(`work reference for ${offerId(d.agreement.offer)}: draft ready`);
     return fields;
   }
   get did(): Did { return this.node.did; }
   private get dir() { return join(this.node.dir, 'hire'); }
-  private get chainUrl() { return (this.node.config().chain as { url: string } | undefined)?.url ?? ''; }
+  private get chain() { if (!this.node.party) throw new AccordError('unavailable', 'the node is not connected to the Accord network'); return this.node.party.client; }
   private file() { return join(this.dir, 'applications.json'); }
   applications(): Received[] { return existsSync(this.file()) ? JSON.parse(readFileSync(this.file(), 'utf8')) as Received[] : []; }
-  private save(a: Received[]) { writeFileSync(this.file(), JSON.stringify(a, null, 2)); }
+  private save(a: Received[]) { writeJson(this.file(), a); }
   private readonly revokedListeners: ((a: Received, d: Document) => void)[] = [];
   /** A worker's document is revoked (the license was suspended): a network event, no rechecks. */
   onRevoked(fn: (a: Received, d: Document) => void) { this.revokedListeners.push(fn); }
@@ -78,7 +78,7 @@ export class Employer {
         if (proofErr.length) { why = `${r.type}: ${proofErr[0]}`; continue; }
         if (!p.signers.some(s => s.kind === 'organization' && s.claims[ISSUER_CLAIM[r.type]!] === true)) { why = `${r.type} was issued by someone not entitled to issue it`; continue; }
         if (Object.entries(r.match).some(([k, x]) => p.fields[k] !== x)) { why = `${r.type}: does not fit`; continue; }
-        if (await documentRevocation(this.chainUrl, p.document)) { why = `${r.type} is revoked`; continue; }
+        if (await documentRevocation(this.chain, p.document)) { why = `${r.type} is revoked`; continue; }
         ok = { fields: p.fields, document: p.document }; break;
       }
       if (!ok) throw new AccordError('forbidden', why);
@@ -99,7 +99,7 @@ export class Employer {
         if (!Array.isArray(b.keys) || !b.keys.length || b.keys.length > 10 || !b.keys.every(isDid)) throw new AccordError('bad_request', '{ confirm, keys: did[] ≤ 10 }');
         const copies = this.issuer.issue(env.from, DOC.reference, fields, 50 * 365 * 86_400_000, b.keys as Did[]);
         const { [env.from]: _done, ...rest } = this.drafts();
-        writeFileSync(this.refsFile(), JSON.stringify(rest, null, 2));
+        writeJson(this.refsFile(), rest);
         return replyTo(this.node.keys, env, { type: MT_REFERENCE, body: { sealed: await seal({ documents: copies as unknown as Json }, [env.from]) } as unknown as Json });
       },
       [MT_APPLY]: async env => {

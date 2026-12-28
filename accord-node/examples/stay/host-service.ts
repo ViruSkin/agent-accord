@@ -2,12 +2,12 @@
 // cancellation rules, a check of the guest's passport (only the fields required by law), acceptance only by the profile's plan with an arbiter drawn
 // by lot, the host bond and a guarantee of the arbiter's fee, check-in and check-out as on-site handovers (ADR 0076), a digital key as
 // a document held by the guest, a lock that checks it. The host charges nothing by itself: the plan in the network decides everything.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, verifyCredentialBundle, verifyDocumentPresentation, replyTo, presentDocument, draftDocument, signDocument, selectDisclosures, MT_DOCUMENT_FETCH, MT_DOCUMENTS,
-  type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type HeldDocument } from 'accord-core';
-import { documentRevokeBody, type DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+  type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type HeldDocument, writeJson } from 'accord-core';
+import { documentRevokeBody, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
+import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, KEY_TYPE, MAX_NIGHTS, DEFAULT_FEE_CAP, stayPlan, stayLines, payoutsOf, samePlan, priceOk, tiersOk, checkStayArbiter, actHash,
   type Act, type BundleT, type Money, type Geo, type Tier, type StayTiming, type PricePart, type HostQuoteTerms, type StayPayment } from './profile.ts';
@@ -39,6 +39,8 @@ export interface HostOptions {
 
 interface DealFile { room_type: string; guest: Did; from: number; to: number; room?: string; pending?: Act; checkin?: Act; checkout?: Act; key?: string }
 
+interface Busy { room_type: string; from: number; to: number; quote: string; until?: number }
+
 export class Host {
   readonly rooms = new Map<string, RoomType>();
   private readonly revoked = new Set<string>();
@@ -47,11 +49,13 @@ export class Host {
   private get dDir() { return join(this.node.dir, 'stay'); }
   private file(id: string) { return join(this.dDir, `${id.replace(':', '-')}.json`); }
   deal(id: string): DealFile | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as DealFile : null; }
-  private save(id: string, d: DealFile) { writeFileSync(this.file(id), JSON.stringify(d, null, 2) + '\n'); }
+  private save(id: string, d: DealFile) { writeJson(this.file(id), d); }
   private update(id: string, f: (d: DealFile) => DealFile) { const d = this.deal(id); if (d) this.save(id, f(d)); }
   private get busyFile() { return join(this.dDir, 'busy.json'); }
-  private busy(): { room_type: string; from: number; to: number; quote: string }[] { return existsSync(this.busyFile) ? JSON.parse(readFileSync(this.busyFile, 'utf8')) : []; }
-  private setBusy(b: ReturnType<Host['busy']>) { writeFileSync(this.busyFile, JSON.stringify(b, null, 2) + '\n'); }
+  /** until — accepted but not concluded yet: held till then. */
+  private busy(): Busy[] { return existsSync(this.busyFile) ? (JSON.parse(readFileSync(this.busyFile, 'utf8')) as Busy[]).filter(b => b.until === undefined || b.until > Date.now()) : []; }
+  private take(b: Busy) { writeJson(this.busyFile, [...this.busy().filter(x => x.quote !== b.quote), b]); }
+  private release(quote: string) { writeJson(this.busyFile, this.busy().filter(b => b.quote !== quote)); }
   private freeCount(code: string, from: number, to: number) {
     const rt = this.rooms.get(code)!;
     return rt.count - this.busy().filter(b => b.room_type === code && b.from < to && from < b.to).length;
@@ -94,7 +98,7 @@ export class Host {
           credential: this.passport(), ...(title ? { title: presentDocument(title, ['property', 'kind', 'description']) as unknown as Json } : {}),
           requires: { fields: this.opts.requires ?? ['human'] },
           arbiters: [...this.opts.arbiters], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: true,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo() };
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy() };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, ctx) => {
@@ -107,6 +111,7 @@ export class Host {
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         try { checkStayArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
+        if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         if (!samePlan(p.plan, stayPlan(qt.timing, qt.cancel, stayLines(price.total.amount, qt.cancel)))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.host !== qt.deal_key || JSON.stringify(p.pay_to?.host) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.guest) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         // registration by law: the guest's passport — only the required fields, sealed for us; no passport is needed on site
@@ -117,12 +122,14 @@ export class Host {
         for (const f of qt.requires.fields) if (v.claims[f] === undefined) throw new AccordError('forbidden', `passport: the law requires the field ${f}`);
         const from = Date.parse(qt.checkin), to = from + qt.nights * this.opts.night_ms;
         if (!this.opts.overbook && this.freeCount(qt.room, from, to) <= 0) throw new AccordError('conflict', 'no rooms left on these dates');
+        this.take({ room_type: qt.room, from, to, quote: q.id, until: acceptedUntil(offer) });
       },
       concluded: async a => {
         const q = a.offer.quotes.find(x => x.issuer === this.did)!, qt = q.terms as unknown as HostQuoteTerms;
         const from = Date.parse(qt.checkin);
-        this.setBusy([...this.busy(), { room_type: qt.room, from, to: from + qt.nights * this.opts.night_ms, quote: q.id }]);
+        this.take({ room_type: qt.room, from, to: from + qt.nights * this.opts.night_ms, quote: q.id });
       },
+      replay: true,
       escrow: async (e: DealEvent) => {
         const dl = this.node.deals().deal(e.escrow as HashId);
         if (!dl) return;
@@ -130,16 +137,17 @@ export class Host {
         const q = offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
         const qt = q.terms as unknown as HostQuoteTerms;
-        if (e.kind === 'closed' || (e.kind === 'fact' && ['cancel', 'walked', 'checked_out'].includes(String((e.change.fact as { event?: string } | null)?.event)))) this.setBusy(this.busy().filter(b => b.quote !== q.id));
+        // a guest who has checked in no longer frees the room by a cancellation
+        if (e.kind === 'closed' || e.kind === 'unpaid' || factBy(e, 'walked', 'host') || factBy(e, 'checked_out', 'host') || (factBy(e, 'cancel', 'guest') && !this.node.hasFact(e.escrow, 'checked_in', 'host'))) this.release(q.id);
         if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
-        if (this.deal(e.escrow)) return;
+        const P = payoutsOf(stayLines(1, qt.cancel).length);
+        if (this.node.hasLine(e.escrow, P.bond, 'host')) return;
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         const lines = stayLines(price.total.amount, qt.cancel);
         if (e.line.opening.cap !== lines[0]!.amount) { this.opts.log?.(`booking ${e.escrow}: the line has a wrong amount — not accepting`); return; }
         const from = Date.parse(qt.checkin);
-        this.save(e.escrow, { room_type: qt.room, guest: offer.roles.guest!, from, to: from + qt.nights * this.opts.night_ms });
+        if (!this.deal(e.escrow)) this.save(e.escrow, { room_type: qt.room, guest: offer.roles.guest!, from, to: from + qt.nights * this.opts.night_ms });
         // host bond (no rooms — to the guest) and the guarantee of the arbiter's fee
-        const P = payoutsOf(lines.length);
         const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
         const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
         const r = await this.node.deposit(e.escrow as HashId, 'host', p.currency, [{ payout: P.bond, cap: price.bond.amount, to: p.pay_to.guest! }, { payout: P.arbiter, cap: fee, to: p.pay_to.arbiter! }])
@@ -169,7 +177,7 @@ export class Host {
     const access = await seal({ room: act.room, code: crypto.randomUUID() } as unknown as Json, [d.guest]);
     const { document, disclosures } = draftDocument({ type: KEY_TYPE, holder: d.guest, fields: { booking: id, room: act.room, from: new Date(d.from).toISOString(), until: new Date(d.to + this.opts.grace_ms).toISOString(), access: access as unknown as Json }, ttlMs: d.to + this.opts.grace_ms - Date.now() + 60_000, decoys: 2 });
     const held: HeldDocument = { document: signDocument(this.node.keys, document), disclosures, signers: [this.passport()] };
-    writeFileSync(join(this.dDir, `key-${id.replace(':', '-')}.json`), JSON.stringify(held));
+    writeJson(join(this.dDir, `key-${id.replace(':', '-')}.json`), held);
     const { pending: _p, ...rest } = d;
     this.save(id, { ...rest, room: act.room, checkin: act, key: held.document.id });
     return r;

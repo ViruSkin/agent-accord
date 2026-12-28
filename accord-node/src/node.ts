@@ -1,10 +1,10 @@
 // Organization node framework: journal, organization passport, indexer schemas, registration. spec: 02, 03, 09
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rotateParticipantKeys,
   requestMeeting, answerMeeting as answerMeetingCore, type MeetingRequest, type MeetingDeal, type MeetingToken, type ProximityLink, askMirror, keepMirror, mirrorsOf, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester,
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, HttpChannel, request, createEnvelope, verifyReceipt,
-  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
+  validateBySchema, selectDisclosures, fetchIndexerSchemas, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_WATCH, subscribeStream, applyForCredential, awaitCredential as awaitVerifierDecision, type Envelope, rolesOf,
   writeReview, sendReview, type Closure,
   type HashId, type StreamSubscription, MT_INDEXER_RECEIPT, recordId,
   type KeyPair, type MessageHandler, type Did, type RecordId, type Json, type SchemaBody, type SignedRecord, type Receipt,
@@ -12,14 +12,11 @@ import { rotateParticipantKeys,
   MT_PRESENT, MT_PRESENT_REQUEST, MT_SCHEMAS_GET, MT_SCHEMAS, replyTo, AccordError,
   MT_STAFF_WATCH, MT_STAFF_ASSIGN, MT_STAFF_RELEASE, staffAssignment, type StreamHandler,
   DealClient, HttpChannel as HttpChannelX, type PowerCheck, type TrustView,
+  atTime, parseTime, writeJson, readJson, type Offer, type Agreement, offerId, CONCLUDE_GRACE_MS,
 } from 'accord-core';
 
 import { Party, documentUseState, documentUseBody, documentHolding, documentRevocation, type DealEvent, type TxResult, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { Deals, type DealBehavior } from './deals.ts';
-
-// verifier messages (accord-verifier)
-export const MT_VERIFIER_APPLY = 'verifier.apply';
-export const MT_VERIFIER_APPLICATION = 'verifier.application';
 
 export interface NodeConfig {
   public_url: string | null; name?: string;
@@ -52,6 +49,12 @@ export interface IndexerState {
 }
 
 export type ChannelFactory = (url: string) => Channel;
+/** pay_by for a quote that reserves something: until when the payment must be in the network (by default half an hour). */
+export const payBy = (ms = 30 * 60_000): string => new Date(Date.now() + ms).toISOString();
+/** Until when an accepted offer may still be concluded: a reserve made at acceptance holds till then (afterwards the conclusion is refused). */
+export const acceptedUntil = (o: Offer): number => Date.parse(o.expires_at) + CONCLUDE_GRACE_MS;
+/** The network's block may carry a payment made just before the deadline. */
+const PAY_GRACE_MS = 10_000;
 const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
 
 export class Node {
@@ -68,7 +71,7 @@ export class Node {
   static async init(dir: string, config: Partial<NodeConfig> = {}): Promise<Node> {
     const p = Node.paths(dir);
     createKeyFile(p.keys);
-    writeFileSync(p.config, JSON.stringify({ public_url: null, ...config }, null, 2) + '\n');
+    writeJson(p.config, { public_url: null, ...config });
     return Node.open(dir);
   }
 
@@ -85,7 +88,7 @@ export class Node {
     const p = Node.paths(this.dir).config;
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as NodeConfig : { public_url: null };
   }
-  setConfig(c: Partial<NodeConfig>) { writeFileSync(Node.paths(this.dir).config, JSON.stringify({ ...this.config(), ...c }, null, 2) + '\n'); }
+  setConfig(c: Partial<NodeConfig>) { writeJson(Node.paths(this.dir).config, { ...this.config(), ...c }); }
 
   // ---------- organization passport ----------
 
@@ -93,13 +96,11 @@ export class Node {
     const p = Node.paths(this.dir).credential;
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as CredentialState : null;
   }
-  private saveCredential(s: CredentialState) { writeFileSync(Node.paths(this.dir).credential, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 }); }
+  private saveCredential(s: CredentialState) { writeJson(Node.paths(this.dir).credential, s); }
 
   /** Apply to a verifier for an organization (or car — the taxi sphere) passport. claims — what the participant states about itself. */
   async applyCredential(verifier: Did, verifierUrl: string, claims: Record<string, Json>, kind: 'organization' | 'vehicle' | 'person' = 'organization'): Promise<CredentialState> {
-    const res = await request(this.channel(verifierUrl), this.keys,
-      createEnvelope(this.keys, { to: verifier, type: MT_VERIFIER_APPLY, body: { kind, claims } }), MT_VERIFIER_APPLICATION);
-    const b = res.body as { id: string; status: string };
+    const b = await applyForCredential(this.channel(verifierUrl), this.keys, verifier, { kind, claims });
     const s: CredentialState = { verifier, verifier_url: verifierUrl, application_id: b.id, status: b.status, credential: null, disclosures: null };
     this.saveCredential(s);
     return s;
@@ -126,7 +127,7 @@ export class Node {
     const d = Node.paths(this.dir).indexers;
     return readdirSync(d).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(d, f), 'utf8')) as IndexerState);
   }
-  private saveIndexer(s: IndexerState) { writeFileSync(this.iPath(s.did), JSON.stringify(s, null, 2) + '\n'); }
+  private saveIndexer(s: IndexerState) { writeJson(this.iPath(s.did), s); }
 
   /** Get the indexer's schemas and remember them. */
   async fetchSchemas(indexer: Did, url: string): Promise<IndexerState> {
@@ -260,7 +261,7 @@ export class Node {
 
   // ---------- messages ----------
 
-  saveClosure(c: Closure) { mkdirSync(join(this.dir, 'closures'), { recursive: true }); writeFileSync(join(this.dir, 'closures', `${c.agreement.replace(':', '-')}.json`), JSON.stringify(c, null, 2) + '\n'); }
+  saveClosure(c: Closure) { mkdirSync(join(this.dir, 'closures'), { recursive: true }); writeJson(join(this.dir, 'closures', `${c.agreement.replace(':', '-')}.json`), c); }
   closure(agreement: string): Closure | null {
     const p = join(this.dir, 'closures', `${agreement.replace(':', '-')}.json`);
     return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Closure : null;
@@ -295,18 +296,77 @@ export class Node {
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
       if (e.kind === 'closed') this.release(e.escrow);
-      for (const fn of this.escrowListeners.keys()) { try { fn(e); } catch { /* */ } }
+      for (const fn of this.escrowListeners.keys()) this.deliver(fn, e);
     });
+    for (const d of this.deals().deals()) {
+      // the outcome of a deal that closed while the node was offline
+      const c = p.missedClosure(d.id);
+      if (c) this.saveClosure(c as unknown as Closure);
+      // the agreement was reported to the network but not to us, or the payment deadline passed without us
+      if (d.status === 'accepted') { if (p.deal(d.id)) this.concludeOpened(d.id); } else this.awaitPayment(d.id, d.agreement.offer);
+    }
     // what was missed while the node was offline — to those who tolerate repeats
-    for (const [fn, o] of this.escrowListeners) if (o.replay) p.replay(fn);
+    for (const [fn, o] of this.escrowListeners) if (o.replay) this.replayTo(fn);
     return p;
+  }
+  private replayTo(fn: (e: DealEvent) => void) {
+    this.party?.replay(e => this.deliver(fn, e));
+    for (const id of Object.keys(this.unpaid())) fn({ escrow: id, kind: 'unpaid', change: {} });
+  }
+
+  // ---------- conclusion and payment as the network shows them ----------
+
+  private served: Deals | null = null;
+  /** Deals whose events wait until the conclusion is handled: deal → the tail of its queue. */
+  private readonly waiting = new Map<string, Promise<void>>();
+  /** A deal opened in the network on the terms we accepted is concluded, even if its author never told us so (spec 04 §Message exchange). */
+  private concludeOpened(id: string) {
+    const served = this.served;
+    if (!served || this.waiting.has(id) || served.deal(id as HashId)?.status !== 'accepted') return;
+    this.enqueue(id, async () => { await served.concludeByNetwork(id as HashId, this.party?.deal(id)?.funded_at ?? 0); });
+  }
+  private enqueue(id: string, fn: () => void | Promise<void>) {
+    const tail = (this.waiting.get(id) ?? Promise.resolve()).then(fn).catch(err => console.error(`deal ${id}: ${(err as Error).message}`))
+      .then(() => { if (this.waiting.get(id) === tail) this.waiting.delete(id); });
+    this.waiting.set(id, tail);
+  }
+  private deliver(fn: (e: DealEvent) => void, e: DealEvent) {
+    if (this.unpaid()[e.escrow]) return;                               // paid after the deadline: the goods are already given up, the money returns by the plan
+    if (e.kind === 'opened') { this.paymentTimers.get(e.escrow)?.(); this.paymentTimers.delete(e.escrow); this.concludeOpened(e.escrow); }
+    if (this.waiting.has(e.escrow)) this.enqueue(e.escrow, () => fn(e));
+    else { try { fn(e); } catch { /* */ } }
+  }
+
+  private readonly paymentTimers = new Map<string, () => void>();
+  private unpaidFile() { return join(this.dir, 'unpaid-deals.json'); }
+  /** Concluded deals that were not paid by pay_by: deal → when we gave up on it. */
+  private unpaid(): Record<string, string> { return this.unpaidDeals ??= readJson(this.unpaidFile(), {}); }
+  private unpaidDeals: Record<string, string> | null = null;
+  /**
+   * Our quote may say pay_by — until when the payment must be locked. A concluded deal that is not in the network by then gives the
+   * event 'unpaid' once (release what is reserved), and a later opening is not handled. A one-shot trigger; without a connection it is decided on connecting.
+   */
+  private awaitPayment(id: string, offer: Offer) {
+    const by = offer.quotes.filter(q => q.issuer === this.did).map(q => parseTime((q.terms as { pay_by?: unknown } | null)?.pay_by)).find(t => t !== null);
+    if (by === undefined || by === null || this.unpaid()[id] || this.paymentTimers.has(id) || this.closure(id) || this.party?.deal(id)) return;
+    this.paymentTimers.set(id, atTime(by + PAY_GRACE_MS, () => {
+      this.paymentTimers.delete(id);
+      if (!this.party || this.party.deal(id) || this.closure(id)) return;
+      this.unpaidDeals = { ...this.unpaid(), [id]: new Date().toISOString() };
+      writeJson(this.unpaidFile(), this.unpaidDeals);
+      for (const fn of this.escrowListeners.keys()) { try { fn({ escrow: id, kind: 'unpaid', change: {} }); } catch { /* */ } }
+    }, { unref: true }));
   }
   private chain(): Party { if (!this.party) throw new Error('the node is not connected to the Accord network'); return this.party; }
 
   /** Change keys (spec 01 §Key rotation): same did; the rotation record goes to the journal, and when connected to the network — an announcement to the network. */
-  rotateKeys(o: { nextPath?: string; afterPath?: string } = {}) {
+  rotateKeys(o: { nextPath?: string; afterPath?: string; leaked?: boolean } = {}) {
     const party = this.party;
-    return rotateParticipantKeys(Node.paths(this.dir).keys, this.keys, this.log, { ...o, ...(party ? { announce: () => party.client.send('keys.rotate', {}) } : {}) });
+    return rotateParticipantKeys(Node.paths(this.dir).keys, this.keys, this.log, { ...o, ...(party ? { announce: async () => {
+      await party.client.must('keys.rotate', {});
+      // the former secret opens the former wallet too; with open deals the money is moved by hand once they are closed
+      if (o.leaked) await party.moveWallet().catch(e => console.error(`the wallet has not been moved to the new keys: ${(e as Error).message}`));
+    } } : {}) });
   }
   /** The node's shielded payout address (stated in quotes). */
   payTo(): ShieldedAddress { return this.chain().address; }
@@ -323,10 +383,10 @@ export class Node {
     return this.chain().client.send('document.register', { tag: holdingTag(doc), holder: doc.holder, transfers: doc.transfers });
   }
   /** Who holds a transferable document now. */
-  documentHolding(doc: UnsignedDocument) { const c = this.chain().client; return documentHolding(c.url, doc, c.keys.did); }
+  documentHolding(doc: UnsignedDocument) { const c = this.chain().client; return documentHolding(c, doc, c.keys.did); }
 
   /** How many times a holder document has been used in the network and when the next use is possible (ADR 0014). */
-  documentUseState(doc: UnsignedDocument) { return documentUseState(this.chain().client.url, doc); }
+  documentUseState(doc: UnsignedDocument) { return documentUseState(this.chain().client, doc); }
 
   /** Use the document once more: the next free number; the network refuses a repeat and a use before the interval. */
   async useDocument(doc: UnsignedDocument): Promise<TxResult & { n: number | null }> {
@@ -377,15 +437,16 @@ export class Node {
 
   /**
    * Changes in our deals in the network — at the moment they happen. replay — right away and on each connection to the network
-   * get a snapshot of open deals (what happened while the node was offline); the handler must tolerate repeats.
+   * get a snapshot of open deals (what happened while the node was offline); the handler must tolerate repeats. Besides the network's
+   * events there is 'unpaid': the payment did not come by pay_by of our quote.
    */
   onEscrow(fn: (e: DealEvent) => void, o: { replay?: boolean } = {}): () => void {
     this.escrowListeners.set(fn, { replay: !!o.replay });
-    if (o.replay) this.party?.replay(fn);
+    if (o.replay && this.party) this.replayTo(fn);
     return () => this.escrowListeners.delete(fn);
   }
 
-  stopWatching(): void { this.party?.close(); this.party = null; }
+  stopWatching(): void { this.party?.close(); this.party = null; for (const off of this.paymentTimers.values()) off(); this.paymentTimers.clear(); }
   /** Whether the deal has a line of payout deposited by the role (for repeated events: do not deposit twice). */
   hasLine(escrow: string, payout: number, role: string): boolean { return (this.party?.deal(escrow)?.lines ?? []).some(l => l?.payout === payout && l.funder === role); }
   /** Whether the deal has the role's fact event (for repeated events: do not submit twice). */
@@ -418,7 +479,7 @@ export class Node {
   }
   /** Assignments: deal id → to whom. */
   duties(): Record<string, StaffDuty> { const f = Node.paths(this.dir).duties; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
-  private saveDuties(d: Record<string, StaffDuty>) { writeFileSync(Node.paths(this.dir).duties, JSON.stringify(d, null, 2) + '\n', { mode: 0o600 }); }
+  private saveDuties(d: Record<string, StaffDuty>) { writeJson(Node.paths(this.dir).duties, d); }
   private staffSinks = new Map<Did, Set<(type: string, body: Json) => void>>();
 
   private async assignmentOf(escrow: string, d: StaffDuty) {
@@ -486,7 +547,7 @@ export class Node {
   powerCheck(view: () => TrustView, authority?: PowerCheck['authority']): PowerCheck {
     return { view, ...(authority ? { authority } : {}), revoked: async doc => {
       if (!this.party) throw new Error('the node is not connected to the network: cannot check revocation of the power of attorney');
-      return !!(await documentRevocation(this.party.client.url, doc));
+      return !!(await documentRevocation(this.party.client, doc));
     } };
   }
 
@@ -495,6 +556,10 @@ export class Node {
   }
 
   handlers(behavior?: DealBehavior): Record<string, MessageHandler> {
+    if (behavior) {
+      this.served = this.deals(Object.create(behavior, { concluded: { value: async (a: Agreement) => { await behavior.concluded?.(a); this.awaitPayment(offerId(a.offer), a.offer); } } }) as DealBehavior);
+      for (const d of this.party ? this.served.deals() : []) if (d.status === 'accepted' && this.party!.deal(d.id)) this.concludeOpened(d.id);
+    }
     // In v0 the node serves the whole journal; private deal data is kept not in the journal but in data/agreements (spec 02, 04).
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
@@ -513,7 +578,7 @@ export class Node {
         for (const ix of this.indexers()) for (const s of ix.schemas) bodies.set(s.id, s.body);
         return replyTo(this.keys, env, { type: MT_SCHEMAS, body: { schemas: [...bodies.values()] } as unknown as Json });
       },
-      ...(behavior ? this.deals(behavior).handlers() : {}),
+      ...(this.served && behavior ? this.served.handlers() : {}),
     };
   }
 }

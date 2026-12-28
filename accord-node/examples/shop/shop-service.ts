@@ -1,10 +1,10 @@
 // Example: the shop's behavior in deals (quotes, reserve, acceptance, payment through the network). Profile commerce/v1.
 // The shop seals the contents and prices for the buyer; it does not see the buyer's address, nor the delivery payment.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
-import { Node, startServer, type DealBehavior } from '../../src/index.ts';
+import { AccordError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
+import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { Node, payBy, startServer, type DealBehavior } from '../../src/index.ts';
 import { RETURN_PROFILE, returnPlan, type ReturnPolicy, PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
 import type { Did, ArbiterFeeCap } from 'accord-core';
 
@@ -53,29 +53,43 @@ const servesPickup = (l: Location) => l.kind === 'store' || l.kind === 'pickup';
 
 /** The shop's active items and locations — from its own journal (the latest record by key). */
 async function catalog(node: Node) {
-  const listings = new Map<string, Listing>(), locations = new Map<string, Location>();
+  const listings = new Map<string, Listing>(), locations = new Map<string, Location>(), counted = new Map<string, number>();
   for (const r of await node.log.list()) {
-    if (r.type === 'commerce.listing') listings.set((r.body as unknown as Listing).product_code, r.body as unknown as Listing);
+    if (r.type === 'commerce.listing') {
+      const l = r.body as unknown as Listing;
+      listings.set(l.product_code, l);
+      for (const v of l.variants) counted.set(v.sku, Date.parse(r.created_at));
+    }
     if (r.type === 'commerce.location') locations.set((r.body as unknown as Location).code, r.body as unknown as Location);
   }
-  return { listings, locations };
+  return { listings, locations, counted };
+}
+
+/** What is not for sale any more: quoted (until the quote expires) and ordered. items — sku@location → quantity. */
+interface Reserve {
+  holds: Record<string, { until: number; items: Record<string, number>; docs?: Document[] }>;
+  /** gone — when the goods left the shop: a stock record published later no longer has them in it. */
+  orders: Record<string, { items: Record<string, number>; gone?: number }>;
 }
 
 export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { reserved(): Map<string, number> } {
-  // reserve: quote id → { sku@location → quantity, until }
-  const holds = new Map<string, { until: number; items: Map<string, number> }>();
-  const sold = new Map<string, number>();
-  // documents presented for a quote: request id → documents; at conclusion — moved to the deal (a node file)
-  const quoteDocs = new Map<string, Document[]>();
-  const reservedNow = () => {
+  // the reserve survives a restart: a file of the node. A quote's key is the buyer and the request id (the id alone is chosen by the sender)
+  const file = join(node.dir, 'reserve.json'), r = readJson<Reserve>(file, { holds: {}, orders: {} });
+  const save = () => writeJson(file, r);
+  const holdKey = (buyer: Did, request: string) => `${buyer} ${request}`;
+  const reservedNow = (counted?: Map<string, number>) => {
     const m = new Map<string, number>();
-    for (const [, h] of holds) if (h.until > Date.now()) for (const [k, n] of h.items) m.set(k, (m.get(k) ?? 0) + n);
-    for (const [k, n] of sold) m.set(k, (m.get(k) ?? 0) + n);
+    const add = (items: Record<string, number>, since?: number) => { for (const [k, n] of Object.entries(items)) if (since === undefined || !((counted?.get(k.slice(0, k.lastIndexOf('@'))) ?? 0) > since)) m.set(k, (m.get(k) ?? 0) + n); };
+    for (const h of Object.values(r.holds)) if (h.until > Date.now()) add(h.items);
+    for (const o of Object.values(r.orders)) add(o.items, o.gone);
     return m;
   };
+  const left = (id: string) => { const o = r.orders[id]; if (o && !o.gone) { o.gone = Date.now(); save(); } };
+  /** The order is off and the goods are still here: they are for sale again. false — nothing to give back (a repeat). */
+  const release = (id: string) => { if (!r.orders[id] || r.orders[id]!.gone) return false; delete r.orders[id]; save(); return true; };
 
   return {
-    reserved: reservedNow,
+    reserved: () => reservedNow(),
     ...(opts.trust ? { powers: node.powerCheck(opts.trust) } : {}),
 
     async quote(req) {
@@ -87,11 +101,11 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const ways = opts.fulfillment ?? ['delivery'];
       if (!ways.includes(how)) throw new AccordError('not_offered', how === 'pickup' ? 'we have no pickup' : 'we have no delivery — pickup only');
       const pickup = how === 'pickup';
-      const { listings, locations } = await catalog(node);
-      const busy = reservedNow();
+      const { listings, locations, counted } = await catalog(node);
+      const busy = reservedNow(counted);
       const lines: Body[] = [];
       let currency: string | null = null, total = 0, max = 0;
-      const want = new Map<string, number>();
+      const want = new Map<string, { quantity: number; stock: Variant['stock'] }>();
       const parcelLines: Parameters<typeof parcelOf>[0] = [];
       const docs: Document[] = [];
       for (const it of b.items) {
@@ -110,7 +124,8 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         total += line; max += lineMax;
         lines.push({ product_code: l.product_code, sku: v.sku, title: l.title, sale_unit: l.sale_unit, quantity: it.quantity,
           unit_price: v.price as unknown as Json, total: money(line, currency) as unknown as Json, max_total: money(lineMax, currency) as unknown as Json });
-        want.set(v.sku, it.quantity);
+        if (want.has(v.sku)) throw new AccordError('bad_request', `${v.sku} is listed twice: state one quantity`);
+        want.set(v.sku, { quantity: it.quantity, stock: v.stock });
         // parcel: for goods by weight the package is per 1000 measure units (kg), with the tolerance. With pickup there is no parcel
         if (pickup) continue;
         if (!v.package) throw new AccordError('bad_request', `${v.sku} has no package specified — delivery cannot be calculated`);
@@ -123,11 +138,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         const near = b.near;
         if (near) candidates.sort((x, y) => distanceM(locations.get(x)!.geo, near) - distanceM(locations.get(y)!.geo, near));
       }
-      const from = candidates.find(code => [...want].every(([sku, q]) => {
-        const v = [...listings.values()].flatMap(l => l.variants).find(x => x.sku === sku)!;
-        const have = v.stock?.find(s => s.location === code)?.quantity ?? 0;
-        return have - (busy.get(`${sku}@${code}`) ?? 0) >= q;
-      }));
+      const from = candidates.find(code => [...want].every(([sku, { quantity, stock }]) => (stock?.find(s => s.location === code)?.quantity ?? 0) - (busy.get(`${sku}@${code}`) ?? 0) >= quantity));
       if (!from || !locations.has(from)) throw new AccordError('out_of_stock', pickup ? 'no pickup location has the needed quantity' : 'no location has the needed quantity');
       const loc = locations.get(from)!;
       const ttl = QUOTE_TTL_MS;
@@ -135,15 +146,19 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       const goods: GoodsPart = { items: lines, goods_total: money(total, currency!), goods_max_total: money(max, currency!) };
       const place: Body = { code: loc.code, name: loc.name, geo: loc.geo, ...(loc.address ? { address: loc.address } : {}), ...(loc.hours ? { hours: loc.hours } : {}) };
       const terms: Body = { goods: await sealFor(goods as unknown as Json, [req.from, node.did]), fulfillment: how,
-        ...(pickup ? { pickup_at: place } : { ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, parcel: parcelOf(parcelLines) as unknown as Json }), reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id,
+        ...(pickup ? { pickup_at: place } : { ship_from: { code: loc.code, name: loc.name, geo: loc.geo }, parcel: parcelOf(parcelLines) as unknown as Json }), reserved_until: new Date(Date.now() + ttl).toISOString(), hold: req.id, pay_by: payBy(),
         deal_key: node.dealKey(`quote:${req.id}`), pay_to: node.payTo() as unknown as Json,
         ...(opts.returns ? { returns: opts.returns as unknown as Json } : {}),
         arbiters: opts.arbiters as unknown as Json, require_arbiter: opts.require_arbiter ?? false, arbiter_fee_cap: (opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as Json,
         ...(!pickup && opts.insurance && max >= (opts.insurance.min_goods ?? 0) ? { insurance: opts.insurance as unknown as Json } : {}) };
-      // the reserve is held until the quote expires, the key is the request id (it also goes into the terms as hold)
-      const hold = { until: Date.now() + ttl, items: new Map([...want].map(([sku, q]) => [`${sku}@${from}`, q])) };
-      holds.set(req.id, hold);
-      if (docs.length) quoteDocs.set(req.id, docs);
+      // while the contents were being sealed, another quote could have taken the same goods
+      const now = reservedNow(counted);
+      for (const [sku, { quantity, stock }] of want) if ((stock?.find(s => s.location === from)?.quantity ?? 0) - (now.get(`${sku}@${from}`) ?? 0) < quantity) throw new AccordError('out_of_stock', 'the last ones have just been taken');
+      // the reserve is held until the quote expires; the request id also goes into the terms as hold
+      for (const [k, h] of Object.entries(r.holds)) if (h.until <= Date.now()) delete r.holds[k];
+      for (const [k, o] of Object.entries(r.orders)) if (o.gone && Object.keys(o.items).every(i => (counted.get(i.slice(0, i.lastIndexOf('@'))) ?? 0) > o.gone!)) delete r.orders[k];
+      r.holds[holdKey(req.from, req.id)] = { until: Date.now() + ttl, items: Object.fromEntries([...want].map(([sku, w]) => [`${sku}@${from}`, w.quantity])), ...(docs.length ? { docs } : {}) };
+      save();
       return { profile: PROFILE, terms, ttlMs: ttl };
     },
 
@@ -175,25 +190,28 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       void ins;
     },
 
+    replay: true,
     async escrow(e: DealEvent) {
       const d0 = node.deals().deal(e.escrow as HashId);
       // closing of the purchase — the days for a return are counted from it
-      if (e.kind === 'closed' && d0 && d0.agreement.offer.profile === PROFILE) markClosed(node, e.escrow as HashId);
+      if (!d0 || d0.agreement.offer.profile !== PROFILE) return;
+      if (e.kind === 'closed') {
+        const refunded = !!(e.change.closure as { refunded?: boolean } | null)?.refunded;
+        markClosed(node, e.escrow as HashId, refunded);
+        if (refunded) release(e.escrow); else left(e.escrow);
+        return;
+      }
+      if (e.kind === 'unpaid') { if (release(e.escrow)) opts.log?.(`order ${e.escrow} was not paid in time — the goods are for sale again`); return; }
+      if (factBy(e, 'handed_over', 'seller') || factBy(e, 'collected', 'seller')) { left(e.escrow); return; }
       // the buyer cancelled the order before the handover: the network returns their money, the goods are in stock again; the order is not packed
-      if (e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'cancel' && d0 && d0.agreement.offer.profile === PROFILE) {
-        const t = d0.agreement.offer.terms as Body;
-        const from = (fulfillmentOf(d0.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body : (t.delivery as Body).from as Body).code as string;
-        const goods = await openPart<GoodsPart>(t.goods, node.keys);
-        for (const it of (goods?.items ?? []) as unknown as { sku: string; quantity: number }[]) sold.set(`${it.sku}@${from}`, Math.max(0, (sold.get(`${it.sku}@${from}`) ?? 0) - it.quantity));
-        opts.log?.(`order ${e.escrow} cancelled by the buyer — not packing it`);
+      if (factBy(e, 'cancel', 'buyer')) {
+        if (release(e.escrow)) opts.log?.(`order ${e.escrow} cancelled by the buyer — not packing it`);
         return;
       }
       // a line opening arrived: the shop checks that the amount locked for it is the one in the quote,
       // and only then makes the deposits (arbiter's fee, insurance premium) — by itself, without requests
       if (e.kind !== 'line' || !e.line?.opening || e.line.opening.recipient.owner !== node.payTo().owner) return;
-      const d = node.deals().deal(e.escrow as HashId);
-      if (!d) return;
-      const t = d.agreement.offer.terms as Body, p = t.payment as unknown as ChainPayment;
+      const d = d0, t = d.agreement.offer.terms as Body, p = t.payment as unknown as ChainPayment;
       const goods = await openPart<GoodsPart>(t.goods, node.keys);
       const pickup = fulfillmentOf(d.agreement.offer) === 'pickup';
       if (e.line.payout === PAYOUT.seller) {
@@ -207,15 +225,16 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
     async concluded(a) {
       if (a.offer.profile === RETURN_PROFILE) return lockReturn(node, a, opts.log);
       const t = a.offer.terms as Body;
-      for (const q of a.offer.quotes) if (q.issuer === node.did) {
-        const hold = (q.terms as Body).hold as string;
-        holds.delete(hold);
-        const ds = quoteDocs.get(hold);
-        if (ds) { quoteDocs.delete(hold); saveDealDocuments(node, offerId(a.offer), ds); }
-      }
+      const id = offerId(a.offer);
       const from = (fulfillmentOf(a.offer) === 'pickup' ? (t.pickup as Body).at as Body : (t.delivery as Body).from as Body).code as string;
       const goods = await openPart<GoodsPart>(t.goods, node.keys);
-      for (const it of (goods?.items ?? []) as unknown as { sku: string; quantity: number }[]) sold.set(`${it.sku}@${from}`, (sold.get(`${it.sku}@${from}`) ?? 0) + it.quantity);
+      r.orders[id] ??= { items: Object.fromEntries(((goods?.items ?? []) as unknown as { sku: string; quantity: number }[]).map(it => [`${it.sku}@${from}`, it.quantity])) };
+      for (const q of a.offer.quotes) if (q.issuer === node.did) {
+        const k = holdKey(q.to, (q.terms as Body).hold as string), docs = r.holds[k]?.docs;
+        if (docs) saveDealDocuments(node, id, docs);
+        delete r.holds[k];
+      }
+      save();
     },
   };
 }
@@ -233,9 +252,10 @@ export async function depositSeller(node: Node, id: HashId, log?: (s: string) =>
     const part = iq ? await openPart<InsurancePart>((iq.terms as Body).sealed, node.keys) : null;
     if (part) lines.push({ payout: PAYOUT.premium, cap: part.premium.amount, to: p.pay_to.insurer });
   }
-  if (!lines.length) return;
-  const r = await node.deposit(id, 'seller', p.currency, lines).catch(e => ({ ok: false, error: (e as Error).message }));
-  log?.(r.ok ? `deposits made: ${lines.map(l => l.cap).join(' + ')}` : `failed to make the deposits: ${r.error}`);
+  const missing = lines.filter(l => !node.hasLine(id, l.payout, 'seller'));   // a repeated event: do not deposit twice
+  if (!missing.length) return;
+  const r = await node.deposit(id, 'seller', p.currency, missing).catch(e => ({ ok: false, error: (e as Error).message }));
+  log?.(r.ok ? `deposits made: ${missing.map(l => l.cap).join(' + ')}` : `failed to make the deposits: ${r.error}`);
 }
 
 // ---------- "by document" items (ADR 0014) ----------
@@ -268,7 +288,7 @@ const docsFile = (node: Node) => join(node.dir, 'deal-documents.json');
 function saveDealDocuments(node: Node, id: HashId, docs: Document[]) {
   const all = existsSync(docsFile(node)) ? JSON.parse(readFileSync(docsFile(node), 'utf8')) as Record<string, Document[]> : {};
   all[id] = docs;
-  writeFileSync(docsFile(node), JSON.stringify(all));
+  writeJson(docsFile(node), all);
 }
 /** Documents by which an item was sold in this deal. */
 export function dealDocuments(node: Node, id: HashId): Document[] {
@@ -334,10 +354,24 @@ if (import.meta.main) {
 // ---------- purchase return (commerce/return/v1) ----------
 interface ReturnQuoteTerms { return_of: HashId; refund: Json; at: Body; bring_ms: number; deal_key: Did }
 const closedFile = (node: Node) => join(node.dir, 'closed-deals.json');
-const closedAt = (node: Node): Record<string, number> => existsSync(closedFile(node)) ? JSON.parse(readFileSync(closedFile(node), 'utf8')) as Record<string, number> : {};
-function markClosed(node: Node, id: HashId) { const all = closedAt(node); if (!all[id]) { all[id] = Date.now(); writeFileSync(closedFile(node), JSON.stringify(all)); } }
+/** Purchases that are over: when, and how much of the payment came to us (null — it closed while we were off, the amount is hidden). */
+const closedDeals = (node: Node) => readJson<Record<string, { at: number; got: number | null }>>(closedFile(node), {});
+function markClosed(node: Node, id: HashId, refunded: boolean) {
+  const all = closedDeals(node);
+  if (all[id]) return;
+  const l = node.party?.deal(id)?.lines.find(x => x?.payout === PAYOUT.seller && x.opening);
+  // a dispute or a settlement leaves us a part: it is in the amount the payout went by (zero — the whole line)
+  const got = refunded ? 0 : !l ? null : BigInt(l.src_cm) === 0n ? l.opening!.cap : node.party!.amount(l.src_cm)?.value ?? null;
+  all[id] = { at: Date.now(), got };
+  writeJson(closedFile(node), all);
+}
 const returnedFile = (node: Node) => join(node.dir, 'returns.json');
-const returned = (node: Node): Record<string, HashId> => existsSync(returnedFile(node)) ? JSON.parse(readFileSync(returnedFile(node), 'utf8')) as Record<string, HashId> : {};
+/** Purchase → its return deal; written before the money is locked, so that one purchase never has two. */
+const returned = (node: Node) => readJson<Record<string, HashId>>(returnedFile(node), {});
+/** Returns whose money is being locked right now. */
+const locking = new Set<HashId>();
+/** The return of this purchase: in progress or done. One that never got into the network (we were cut off before the lock) does not count. */
+const returnOf = (node: Node, purchase: HashId): HashId | null => { const id = returned(node)[purchase]; return id && (locking.has(id) || node.party?.deal(id) || node.closure(id)) ? id : null; };
 
 /**
  * Return quote: only to the buyer of this purchase, by the rules from our quote, within the term after the deal closed,
@@ -349,10 +383,11 @@ async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: stri
   const mine = d.agreement.offer.quotes.find(q => q.issuer === node.did);
   const rules = (mine?.terms as Body | undefined)?.returns as unknown as ReturnPolicy | undefined;
   if (!rules) throw new AccordError('not_offered', 'this purchase cannot be returned');
-  const closed = closedAt(node)[d.id], released = node.party?.deal(d.id)?.lines.some(l => l?.payout === PAYOUT.seller && (l.state === 'released' || l.state === 'claimed'));
-  if (!closed || !released) throw new AccordError('forbidden', 'the purchase is not completed yet — cancel the order or open a dispute');
-  if (Date.now() - closed > rules.days * 86_400_000) throw new AccordError('expired', `the return term — ${rules.days} days after the purchase — has passed`);
-  if (returned(node)[d.id]) throw new AccordError('conflict', 'a return for this purchase has already been arranged');
+  const closed = closedDeals(node)[d.id];
+  if (!closed || closed.got === 0) throw new AccordError('forbidden', 'the purchase is not completed yet — cancel the order or open a dispute');
+  if (closed.got === null) throw new AccordError('not_offered', 'the amount we received for this purchase is not known here: ask the shop');
+  if (Date.now() - closed.at > rules.days * 86_400_000) throw new AccordError('expired', `the return term — ${rules.days} days after the purchase — has passed`);
+  if (returnOf(node, d.id)) throw new AccordError('conflict', 'a return for this purchase has already been arranged');
   const goods = await openPart<GoodsPart>((d.agreement.offer.terms as Body).goods, node.keys);
   if (!goods) throw new AccordError('internal', 'cannot open the purchase contents');
   if ((goods.items as unknown as { sale_unit: string }[]).some(i => i.sale_unit === 'weight')) throw new AccordError('not_offered', 'goods sold by weight cannot be returned');
@@ -360,7 +395,7 @@ async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: stri
   const t = d.agreement.offer.terms as Body;
   const at = fulfillmentOf(d.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body
     : (() => { const l = [...locations.values()].find(servesPickup); if (!l) throw new AccordError('not_offered', 'no location to bring the goods to'); return { code: l.code, name: l.name, geo: l.geo, ...(l.address ? { address: l.address } : {}) } as Body; })();
-  const terms: ReturnQuoteTerms = { return_of: d.id, refund: await sealFor(goods.goods_total as unknown as Json, [from, node.did]), at, bring_ms: rules.bring_ms, deal_key: node.dealKey(`return:${reqId}`) };
+  const terms: ReturnQuoteTerms = { return_of: d.id, refund: await sealFor(money(Math.min(goods.goods_total.amount, closed.got), goods.goods_total.currency) as unknown as Json, [from, node.did]), at, bring_ms: rules.bring_ms, deal_key: node.dealKey(`return:${reqId}`) };
   return { profile: RETURN_PROFILE, terms: terms as unknown as Json, ttlMs: QUOTE_TTL_MS };
 }
 
@@ -370,8 +405,10 @@ async function acceptReturn(node: Node, opts: ShopOptions, offer: Offer, myQuote
   if (!q || q.profile !== RETURN_PROFILE) throw new AccordError('forbidden', 'our return quote is missing');
   const qt = q.terms as unknown as ReturnQuoteTerms, t = offer.terms as Body, p = t.payment as unknown as ChainPayment;
   if (offer.roles.seller !== node.did || Object.keys(offer.roles).sort().join() !== 'buyer,seller') throw new AccordError('forbidden', 'roles: buyer and seller');
-  if (t.return_of !== qt.return_of || returned(node)[qt.return_of]) throw new AccordError('forbidden', 'the return is for another purchase or has already been arranged');
+  if (t.return_of !== qt.return_of || returnOf(node, qt.return_of)) throw new AccordError('forbidden', 'the return is for another purchase or has already been arranged');
   if ((p as unknown as Body)?.mode !== 'chain-escrow' || !opts.chains.includes((p as unknown as Body).chain as Did)) throw new AccordError('forbidden', 'payment must be an escrow of a trusted network');
+  const refund = await openPart<Money>(qt.refund, node.keys);
+  if (!refund || p.currency !== refund.currency) throw new AccordError('forbidden', 'the refund must be in the currency of the purchase');
   if (!same(p.plan, returnPlan(qt.bring_ms)) || p.keys.seller !== qt.deal_key || !p.pay_to.buyer) throw new AccordError('forbidden', 'the return plan does not follow our rules');
 }
 
@@ -381,8 +418,12 @@ async function lockReturn(node: Node, a: { offer: Offer }, log?: (s: string) => 
   const q = a.offer.quotes.find(x => x.issuer === node.did)!, qt = q.terms as unknown as ReturnQuoteTerms;
   const refund = await openPart<Money>(qt.refund, node.keys);
   if (!refund || !node.party) { log?.(`return ${id}: cannot lock`); return; }
-  const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer! }] });
-  if (r.ok) { const all = returned(node); all[qt.return_of] = id; writeFileSync(returnedFile(node), JSON.stringify(all)); }
+  // no wait between the check and the mark: two returns concluded at once cannot both get the money
+  if (returnOf(node, qt.return_of)) { log?.(`return ${id}: this purchase already has a return`); return; }
+  locking.add(id); writeJson(returnedFile(node), { ...returned(node), [qt.return_of]: id });
+  const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer! }] }).catch(err => ({ ok: false, error: (err as Error).message }));
+  // locked — the mark stays: the deal itself appears in the network a moment later
+  if (!r.ok) { locking.delete(id); const { [qt.return_of]: _, ...rest } = returned(node); writeJson(returnedFile(node), rest); }
   log?.(r.ok ? `return for ${qt.return_of}: ${refund.amount} locked for the buyer` : `the refund is not locked: ${r.error}`);
 }
 

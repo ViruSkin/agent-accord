@@ -7,9 +7,9 @@
 //   bun examples/clinic/clinic-cli.ts rx      <id> --doctor d-ivanova --inn amoxicillin --form capsules --dose "500 mg" --quantity 1 [--fills 1 --interval-days 0] --data <folder>
 //   bun examples/clinic/clinic-cli.ts cancel  <id> --reason "…" --data <folder>
 import { parseArgs } from 'node:util';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HttpChannel, applyForCredential, awaitCredential, selectDisclosures, generateKeyPair, toHex, type Did, type HashId, type Json } from 'accord-core';
+import { HttpChannel, applyForCredential, awaitCredential, selectDisclosures, generateKeyPair, toHex, type Did, type HashId, type Json, writeJson } from 'accord-core';
 import { Node } from '../../src/index.ts';
 import { Clinic } from './clinic-service.ts';
 import { ClinicDesk, loadDoctor, type ClinicFile } from './visit-service.ts';
@@ -37,7 +37,7 @@ try {
       const r = app.credential ? app : await awaitCredential(ru, keys, rd, app.id);
       if (!r.credential || !r.disclosures) throw new Error(`license not issued: ${r.reason ?? r.status}`);
       mkdirSync(join(dir, 'doctors'), { recursive: true });
-      writeFileSync(join(dir, 'doctors', `${doc.id}.json`), JSON.stringify({ seed_hex: toHex(keys.secretKey), passport: { credential: r.credential, disclosures: selectDisclosures(r.disclosures, ['full_name', 'specialty', 'may_prescribe']) } }), { mode: 0o600 });
+      writeJson(join(dir, 'doctors', `${doc.id}.json`), { seed_hex: toHex(keys.secretKey), passport: { credential: r.credential, disclosures: selectDisclosures(r.disclosures, ['full_name', 'specialty', 'may_prescribe']) } });
       console.log(`doctor ${doc.name}: license until ${r.credential.expires_at}`);
       break;
     }

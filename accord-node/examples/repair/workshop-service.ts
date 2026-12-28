@@ -1,9 +1,9 @@
 // Example of a workshop node (ADR 0108, profile repair/v0): repair of items or dry cleaning. It takes an item in by a meeting under an act with
 // photos and answers for it with a deposit for the declared value. After inspection it names a price; above the limit or without the client's
 // consent it does not work. Return is a meeting under an act; not returned in time — the item's value goes to the client by itself.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView } from 'accord-core';
+import { AccordError, replyTo, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView, writeJson } from 'accord-core';
 import { commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -29,7 +29,7 @@ export class Workshop {
   private get dir() { return join(this.node.dir, 'repair'); }
   private file(id: string) { return join(this.dir, `${id.replace(':', '-')}.json`); }
   job(id: string): Job | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as Job : null; }
-  private save(id: string, j: Job) { writeFileSync(this.file(id), JSON.stringify(j, null, 2) + '\n'); }
+  private save(id: string, j: Job) { writeJson(this.file(id), j); }
   private must(id: string): Job { const j = this.job(id); if (!j) throw new Error('the order is not paid'); return j; }
 
   behavior(): DealBehavior {
@@ -53,6 +53,7 @@ export class Workshop {
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as QuoteTerms, p = (offer.terms as unknown as { payment?: RepairPayment }).payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
+        if (p.currency !== qt.limit.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         if (!samePlan(p.plan, repairPlan(qt.plan))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.workshop !== qt.deal_key || JSON.stringify(p.pay_to?.workshop) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');

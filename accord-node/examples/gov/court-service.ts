@@ -2,9 +2,9 @@
 // by law it is known in advance, as are the terms (appeal, decision, compliance). The court neither holds nor receives the state fee.
 // A human judge decides: uphold the refusal (upheld — the fee goes back) or overturn it (annulled — the agency must issue
 // in time, otherwise the fee goes back and the failure to comply stays in the network). The case materials are the application in the agreement and the network facts.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, selectDisclosures, type Did, type Json, type HashId, type MessageHandler } from 'accord-core';
+import { AccordError, replyTo, selectDisclosures, type Did, type Json, type HashId, type MessageHandler, writeJson } from 'accord-core';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, AGENCY_CLAIM, COURT, govPlan, samePlan, type AppealRules, type CourtQuoteTerms, type AgencyQuoteTerms, type GovPayment } from './profile.ts';
@@ -20,7 +20,7 @@ export class Court {
   private file(id: string) { return join(this.dir, `${id.replace(':', '-')}.json`); }
   case(id: string): AppealCase | null { return existsSync(this.file(id)) ? JSON.parse(readFileSync(this.file(id), 'utf8')) as AppealCase : null; }
   cases(): AppealCase[] { return readdirSync(this.dir).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.dir, f), 'utf8')) as AppealCase); }
-  private save(c: AppealCase) { writeFileSync(this.file(c.agreement), JSON.stringify(c, null, 2) + '\n'); }
+  private save(c: AppealCase) { writeJson(this.file(c.agreement), c); }
 
   behavior(): DealBehavior {
     return {

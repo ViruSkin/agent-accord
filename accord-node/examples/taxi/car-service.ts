@@ -4,10 +4,10 @@
 import {
   offerId, seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AccordError, selectDisclosures, distanceM,
   type Did, type Json, type Offer, type StreamSubscription, type HashId, type StreamHandler, type ArbiterFeeCap, type Quote,
-type MeetingToken, type ProximityLink,
+type MeetingToken, type ProximityLink, atTime
 } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
-import type { Node } from '../../src/node.ts';
+import { payBy, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PAYOUT, DEFAULT_POLICY, DEFAULT_FEE_CAP, PROFILE, feesOf, cellOf, taxiPlan, samePlan, checkRideArbiter, tariffPrice, waitCap, waitCharge, fareCap, METER_CAP_BP,
   type Tariff, type PaidWait, type FareT, type TaxiPolicy, type Shift, type Geo, type Money, type BundleT, type CarQuoteTerms, type TaxiPayment } from './profile.ts';
@@ -70,7 +70,7 @@ export class Car {
   priceFor(distance_m: number): number { return tariffPrice(this.opts.tariff, distance_m); }
   /** Pre-orders: pickup time for each deal; one-shot triggers "time to go". */
   private preorders = new Map<HashId, number>();
-  private timers = new Map<HashId, ReturnType<typeof setTimeout>>();
+  private timers = new Map<HashId, () => void>();
   private rides = new Map<HashId, Ride>();
   private get lead() { return this.opts.preorder_lead_ms ?? 30 * 60_000; }
   /** Whether the car can make a ride between the points from and to and not be late for its pre-orders. */
@@ -176,7 +176,7 @@ export class Car {
           ...(bid.fare.wait ? { paid_wait_ms: bid.fare.wait.max_ms } : {}), ...(bid.meter ? { meter: true } : {}), ...(bid.at ? { at: bid.at } : {}),
           vehicle: this.vehicle(), shift: this.shift,
           arbiters: [...(this.opts.arbiters ?? [])], arbiter_fee_cap: this.opts.arbiter_fee_cap ?? DEFAULT_FEE_CAP, require_arbiter: !!this.opts.require_arbiter,
-          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(),
+          deal_key: this.node.dealKey(`quote:${req.id}`), pay_to: this.node.payTo(), pay_by: payBy(5 * 60_000),
         };
         return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 5 * 60_000 };
       },
@@ -207,7 +207,7 @@ export class Car {
           // pre-order: the car is free until "time to go" — a one-shot trigger exactly at that moment, not polling
           const at = Date.parse(bid.at);
           this.preorders.set(aid, at);
-          this.timers.set(aid, setTimeout(() => { this.timers.delete(aid); void this.setStatus('busy').catch(() => {}); this.log(`pre-order ${aid}: time to go`); }, Math.max(0, at - this.lead - Date.now())));
+          this.timers.set(aid, atTime(at - this.lead, () => { this.timers.delete(aid); void this.setStatus('busy').catch(() => {}); this.log(`pre-order ${aid}: time to go`); }));
           this.log(`pre-order accepted for ${bid.at}`);
           return;
         }
@@ -229,11 +229,13 @@ export class Car {
           const r = await this.node.deposit(e.escrow as HashId, 'car', p.currency, lines).catch(err => ({ ok: false, error: (err as Error).message }));
           this.log(r.ok ? `payment for ${e.escrow} locked, penalty deposit made — driving` : `penalty deposit not made: ${(r as { error?: string }).error}`);
         }
-        if (e.kind === 'closed') {
-          const t = this.timers.get(e.escrow as HashId);
-          if (t) clearTimeout(t);
+        if (e.kind === 'closed' || e.kind === 'unpaid') {
+          // a pre-order whose time has not come does not occupy the car
+          const waiting = this.timers.get(e.escrow as HashId);
+          waiting?.();
           this.timers.delete(e.escrow as HashId); this.preorders.delete(e.escrow as HashId); this.rides.delete(e.escrow as HashId);
-          await this.setStatus('free').catch(() => {}); this.log(`ride ${e.escrow} closed`); }
+          if (!waiting) await this.setStatus('free').catch(() => {});
+          this.log(`ride ${e.escrow} ${e.kind === 'closed' ? 'closed' : 'was not paid'}`); }
       },
     };
   }
@@ -265,7 +267,7 @@ export class Car {
     const ride = this.rides.get(id) ?? { meter: false, boarded: true, dist: 0 };
     await this.node.party?.idle();
     const facts = this.node.party?.deal(id)?.facts ?? [];
-    const arrived = facts.find(f => f.event === 'arrived'), met = facts.find(f => f.event === 'met');
+    const arrived = facts.find(f => f.event === 'arrived' && f.role === 'car'), met = facts.find(f => f.event === 'met' && f.role === 'car');
     const base = qt.meter ? Math.round(tariffPrice(fare.tariff!, ride.dist) * (this.opts.meter_bias_bp ?? 10_000) / 10_000) : fare.price.amount;
     const wait = fare.wait && arrived && met ? waitCharge(fare.wait, (this.opts.policy ?? DEFAULT_POLICY).free_wait_ms, arrived.at, met.at) : 0;
     const total = Math.min(fareCap(fare), base + wait);

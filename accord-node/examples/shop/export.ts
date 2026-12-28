@@ -1,10 +1,10 @@
 // Example: selling abroad (ADR 0048). The shop issues the buyer an invoice — a document with lines, HS codes and
 // values; the buyer clears it through customs in the destination country and shows the shop the customs release. Without a release
 // the shop does not send goods across the border (the duty is paid in advance — the parcel is not held at the border).
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { draftDocument, signDocument, selectDisclosures, seal, replyTo, AccordError, verifyDocumentPresentation, documentDigest,
-  type Did, type Json, type HashId, type TrustView, type MessageHandler, type HeldDocument } from 'accord-core';
+  type Did, type Json, type HashId, type TrustView, type MessageHandler, type HeldDocument, writeJson } from 'accord-core';
 import type { Node } from '../../src/node.ts';
 import { INVOICE, RELEASE, CUSTOMS_CLAIM, type InvoiceLine, type InvoiceFields } from '../customs/profile.ts';
 
@@ -12,7 +12,7 @@ export interface ExportOptions { origin: string; ship_to: string[]; view: () => 
 interface ExportFile { invoices: Record<string, HeldDocument>; releases: Record<string, string> }
 const fileOf = (node: Node) => join(node.dir, 'export.json');
 const load = (node: Node): ExportFile => existsSync(fileOf(node)) ? JSON.parse(readFileSync(fileOf(node), 'utf8')) : { invoices: {}, releases: {} };
-const save = (node: Node, f: ExportFile) => writeFileSync(fileOf(node), JSON.stringify(f));
+const save = (node: Node, f: ExportFile) => writeJson(fileOf(node), f);
 
 /** Invoice for a deal: lines with HS codes and values (from the shop's own records), the holder is the buyer. */
 export function issueInvoice(node: Node, id: HashId, o: { origin: string; items: InvoiceLine[]; currency: string }): HeldDocument {

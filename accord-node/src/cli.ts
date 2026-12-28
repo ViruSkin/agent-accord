@@ -21,7 +21,7 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
   register --indexer <did> [--disclose organization,legal_name]   register with an indexer
                                                (after that the indexer gets new records itself by subscription)
   log                                          the journal
-  keys rotate [--next <file>] [--after <file>]   change keys (same did): the rotation record goes to the journal;
+  keys rotate [--next <file>] [--after <file>] [--leaked]   change keys (same did): the rotation record goes to the journal;
                                                when connected to the network — an announcement to the network (keys.rotate)
 
   deals                                        the node's agreements
@@ -36,7 +36,7 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({
   allowPositionals: true,
   options: {
-    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, 
+    data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
     verifier: { type: 'string' }, claims: { type: 'string' }, kind: { type: 'string' }, indexer: { type: 'string' }, schema: { type: 'string' },
     type: { type: 'string' }, file: { type: 'string' }, url: { type: 'string' }, id: { type: 'string' }, disclose: { type: 'string' }, role: { type: 'string' }, payload: { type: 'string' }, meeting: { type: 'string' }, rating: { type: 'string' }, text: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   },
@@ -49,10 +49,10 @@ const json = (f: string) => JSON.parse(readFileSync(f, 'utf8')) as Json;
 try {
   switch (cmd) {
     case 'keys': {
-      if (a1 !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>]');
+      if (a1 !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>] [--leaked]  (--leaked: the current secret may be stolen)');
       const n = await Node.open(dir), ch = n.config().chain;
       if (ch) await n.connectChain(ch);
-      const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}), ...(o.leaked ? { leaked: true } : {}) });
       console.log(`keys rotated: key set ${r.rotation.n}, same did (${n.did}). Move the new next-key secret off this machine.`);
       process.exit(0);
     }
