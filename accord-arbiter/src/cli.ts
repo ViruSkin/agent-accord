@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util';
 import { Arbiter } from './arbiter.ts';
 import { startServer } from './server.ts';
-import type { HashId } from 'accord-core';
+import type { Did, HashId } from 'accord-core';
 
 const HELP = `accord-arbiter — Accord arbiter
 
@@ -15,7 +15,9 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
   apply-accreditation --accreditor <did>=<url> --stake <amount> [--currency THB] --name <name>   (the stake is in the Accord Network from the node settings)
                                            a stake in the ledger in favor of the accreditor and an application for accreditation
   accreditation-wait                       wait for the accreditor's decision (it arrives by itself)
-  serve [--port 7800] [--host 127.0.0.1]   agreeing to be the arbiter, receiving statements and evidence
+  serve [--port 7800] [--host 127.0.0.1] [--trust <accreditor did>=<url> …]
+                                           agreeing to be the arbiter, receiving statements and evidence;
+                                           --trust — whose passports to trust in deals by power of attorney
   cases                                    cases
   keys rotate [--next <file>] [--after <file>]   rotate the keys (same did): the rotation record goes into the journal
   show <deal-id>                         the whole case and deal: terms, facts, statements, evidence
@@ -25,6 +27,7 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                            the rest is returned. The ledger pays out at once.
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
+  trust: { type: 'string', multiple: true },
   data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, 
   pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
 /** --bracket 100000:2000 → { upto: 100000, fee: 2000 }; --bracket :80000 → { upto: null, fee: 80000 }. */
@@ -50,6 +53,12 @@ try {
       const a = await Arbiter.open(dir);
       const c = a.node.config().chain;
       if (c) await a.node.connectChain(c);
+      if (o.trust?.length) {
+        const { TrustFeed } = await import('accord-core');
+        const feed = new TrustFeed(a.node.keys, Object.fromEntries(o.trust.map(x => [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)])) as Record<Did, string>, { verifiers: true });
+        await feed.start();
+        a.trust = () => feed.view;
+      }
       const s = startServer(a, Number(o.port ?? 7800), o.host ?? '127.0.0.1');
       a.onCase(c => console.log(`${new Date().toISOString()}  case ${c.agreement}: ${c.status}${c.statement ? ' — ' + c.statement : ''}`));
       console.log(`arbiter ${a.did} is listening on http://${s.hostname}:${s.port}`);
