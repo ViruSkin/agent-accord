@@ -280,7 +280,7 @@ describe('on-site handover (ADR 0076)', () => {
     expect(token).not.toBeNull();
     expect(r.ok).toBe(true);
     await c;
-    await balanceIs(somsak.node.party!, s0 + 2_500_00);
+    await balanceIs(somsak.node.party!, s0 + 2_500_00 + q.arbiter.fee.amount);     // the guarantee for the arbiter came back
     await balanceIs(me.party!, m0);
   });
 });

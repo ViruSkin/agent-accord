@@ -95,7 +95,7 @@ describe('2. ride', () => {
     const p0 = bal(me.party!), c0 = bal(cheap.node.party!);
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
     // the car sees the exact pickup address; the taxi indexer saw only the cell
-    await when(cheap.node.party!, e => e.escrow === id && e.kind === 'deposit');   // the car's penalty deposit
+    await deposited(cheap.node.party!, id, 'car');   // the car's penalty deposit
     await cheap.arrived(id);
     expect((await boardNear(cheap, me, id)).ok).toBe(true);
     await cheap.dropped(id);
@@ -120,7 +120,7 @@ describe('2. ride', () => {
     r.close();
     const checked = await quoteRide(me, byCar(r.list, cheap));
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
-    await when(cheap.node.party!, e => e.escrow === id && e.kind === 'deposit');
+    await deposited(cheap.node.party!, id, 'car');
     await cheap.arrived(id);
     const forged = signMeeting(cheap.node.party!.keyFor(id), { role: 'passenger', escrow: id });
     const res = await cheap.met(id, forged);
@@ -217,7 +217,7 @@ describe('5. reputation by anchor', () => {
     r.close();
     const checked = await quoteRide(me, byCar(r.list, cheap));
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
-    await when(cheap.node.party!, e => e.escrow === id && e.kind === 'deposit');
+    await deposited(cheap.node.party!, id, 'car');
     await cheap.arrived(id);
     await boardNear(cheap, me, id);
     await cheap.dropped(id);
@@ -272,7 +272,7 @@ describe('6. AI through the gateway', () => {
       const done = await next(e => e.kind === 'action.done' || e.kind === 'action.failed');
       if (done.kind !== 'action.done') throw new Error(`the action was not performed: ${JSON.stringify(done.data)}`);
       const id = done.data.result.agreement as HashId;
-      await when(comfort.node.party!, e => e.escrow === id && e.kind === 'deposit');
+      await deposited(comfort.node.party!, id, 'car');
       await comfort.arrived(id);
       await next(e => e.kind === 'escrow.fact' && e.data.agreement === id && e.data.change.event === 'arrived');
       // boarding over the near channel: the person confirms on their page, the AI sees only the request

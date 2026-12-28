@@ -36,11 +36,12 @@ async function meetAct(host: (l: ProximityLink) => Promise<{ ok: boolean }>, ten
   return r;
 }
 /** Contract and check-in: the landlord put up the guarantee of the arbiter's fee, the tenant signed the check-in act. */
-async function leaseAndMoveIn(l: Landlord, unit: string, months: number, autopay = true) {
+async function leaseAndMoveIn(l: Landlord, unit: string, months: number, autopay = true, signed?: (id: HashId) => void) {
   await quiet();
   const q = await quoteLease(me, await find(unit), { months, arbiters: w.arbiters });
   const g = when(l.node.party!, e => e.kind === 'deposit' && e.change.role === 'landlord');
   const id = await signLease(me, q, { chain: w.chain, autopay });
+  signed?.(id);
   await g;
   const act = l.checkinAct(id, { photos: photos('in' + unit), meters, keys: 2 });
   expect((await meetAct(x => l.checkIn(id, act, x), x => signCheckin(me, id, act, unit, x))).ok).toBe(true);
@@ -97,9 +98,8 @@ describe('2. regular payment', () => {
   test('the person turned autopay off and moved out in the second month: the debt for the month — from the deposit by the act', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(homes.node.party!);
-    const { id } = await leaseAndMoveIn(homes, 'PKT-RAWAI-H7', 3);
-    stopAutopay(me, id);
-    await new Promise(r => setTimeout(r, timing.period_ms + 1_500));   // the second month has started, nobody has paid
+    const { id } = await leaseAndMoveIn(homes, 'PKT-RAWAI-H7', 3, true, x => stopAutopay(me, x));   // at once: the check-in itself takes time
+    await new Promise(r => setTimeout(r, Math.max(0, Date.parse(lease(me, id)!.from) + timing.period_ms + 1_500 - Date.now())));   // the second month has started, nobody has paid
     expect(homes.paid(id)).toEqual([0]);
     const act = homes.moveoutAct(id, { photos: photos('outH7'), meters, keys: 3 });
     expect([act.months_due, act.months_paid, act.debt]).toEqual([2, 1, RENT]);
