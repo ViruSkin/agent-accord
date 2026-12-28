@@ -6,6 +6,7 @@ The protocol specification lives in a separate repository, `accord-protocol`.
 ## Contents
 
 - [Vision](docs/vision.md) — the problem, the idea, the principles
+- [Getting started](docs/getting-started.md) — your first shop, agent and service on your own computer
 - [Glossary](docs/glossary.md) — shared terms for all repositories
 - [Roadmap](docs/roadmap.md) — stages
 - [Security review package](docs/security-review.md) — what to review, whom we defend against, what has already been found
