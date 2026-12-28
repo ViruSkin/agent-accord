@@ -15,6 +15,8 @@ export const MT_DEVICE_WATCH = 'device.watch';
 export const MT_DEVICE_STATUS = 'device.status';
 /** Owner → device: the answer to a question. */
 export const MT_DEVICE_ANSWER = 'device.answer';
+/** Owner → device: something is wrong with an order (or, without confirm, what a dispute would cost). */
+export const MT_DEVICE_PROBLEM = 'device.problem';
 /** Device → owner: I am online at this address (the owner's agent subscribes again). */
 export const MT_DEVICE_HELLO = 'device.hello';
 
@@ -45,10 +47,12 @@ export interface DevicePolicy {
 
 export interface DeviceNeed { id: string; service: string; want: Record<string, Json>; reason?: string }
 export type NeedState = 'working' | 'asked' | 'done' | 'refused' | 'failed';
-export interface NeedStatus { id: string; state: NeedState; reason?: string; title?: string; amount?: DeviceMoney; agreement?: string; at: string }
+export interface NeedStatus { id: string; state: NeedState; reason?: string; title?: string; amount?: DeviceMoney; agreement?: string; at: string;
+  /** Something is wrong with the order: what, or what became of the dispute. */
+  problem?: string }
 
 /**
- * A question to the owner. It stays with the device until answered: an owner who is offline gets it on connecting.
+ * A question to the owner: an order, a dispute (the amount is the arbiter's fee), an act at a meeting. It stays with the device until answered: an owner who is offline gets it on connecting.
  * pay — where to open an allowance for exactly this order: a "yes" is not a permission in words but the money for it.
  */
 export interface DeviceQuestion { id: string; need?: string; title: string; why: string; says?: string; details: Json; amount?: DeviceMoney; pay?: { key: Did; pay_to: Json } }
