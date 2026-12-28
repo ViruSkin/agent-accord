@@ -133,7 +133,7 @@ export class DealClient<P extends DealParty = DealParty> {
   }
 
   /** Факт исполнения (например, «получил» или «спор»); amounts — скрытые суммы и кому их открыть. */
-  async fact(id: HashId, event: string, data: Record<string, Json> = {}, role?: string, amounts: Record<string, { value: number; to: Did[] }> = {}): Promise<R<P, 'fact'>> {
+  async fact(id: HashId, event: string, data: Record<string, Json> = {}, role?: string, amounts: Record<string, { value: number; to: Did[]; commit?: { cm: string; value: number; blind: string } }> = {}): Promise<R<P, 'fact'>> {
     const { a, party } = this.payment(id);
     const my = rolesOf(a.offer, this.keys.did);
     const r = role ?? (my.length === 1 ? my[0]! : undefined);

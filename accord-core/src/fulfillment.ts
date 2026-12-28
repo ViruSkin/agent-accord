@@ -1,5 +1,5 @@
 // Факты исполнения и условия выплат (эскроу). spec: 05
-import { canonicalBytes, assertAccordJson, type HashId, type Json } from './canonical.ts';
+import { canonicalBytes, assertAccordJson, hashId, type HashId, type Json } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import { rolesOf, type Offer } from './agreement.ts';
@@ -284,6 +284,21 @@ export function payoutAmount(po: Payout, facts: ReceivedFact[]): number {
  */
 export const namesAmount = (plan: Pick<EscrowPlan, 'payouts'>, fact: { event: string; role: string }): boolean =>
   plan.payouts.some(po => (po.amount_from ? (Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from]) : []).some(s => s.fact === fact.event && s.by === fact.role));
+
+/**
+ * Что подтверждает человек при встрече, когда вместе с актом называют суммы (spec 05, ADR 0107): акт и хеши сумм одной
+ * подписью. sums — значения полей факта, из которых план берёт суммы. Сеть считает это сама и сверяет с about.
+ */
+export const sumsAbout = (act: string, sums: Record<string, Json>): HashId => hashId({ act, sums });
+/** Ошибки факта с подтверждением встречи, который называет суммы: about ДОЛЖЕН покрывать и акт, и суммы. */
+export function cosignedSumsErrors(plan: Pick<EscrowPlan, 'payouts'>, fact: { event: string; role: string; data: unknown }): string[] {
+  if (!namesAmount(plan, fact)) return [];
+  const data = (fact.data ?? {}) as Record<string, Json>, sums: Record<string, Json> = {};
+  for (const po of plan.payouts) for (const s of po.amount_from ? (Array.isArray(po.amount_from) ? po.amount_from : [po.amount_from]) : [])
+    if (s.fact === fact.event && s.by === fact.role) sums[s.field] = data[s.field] ?? null;
+  if (typeof data.act !== 'string' || data.about !== sumsAbout(data.act, sums)) return ['подтверждение встречи не покрывает суммы факта'];
+  return [];
+}
 
 /**
  * Факт, из которого план берёт сумму выплаты (amount_from), ДОЛЖЕН нести каждое такое поле: без него нельзя понять,

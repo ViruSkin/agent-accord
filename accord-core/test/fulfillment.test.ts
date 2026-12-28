@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { generateKeyPair, createOffer, offerId, signFact, verifyFact, planErrors, evalCond, payoutAmount, planTotal,
+import { namesAmount, cosignedSumsErrors, sumsAbout, generateKeyPair, createOffer, offerId, signFact, verifyFact, planErrors, evalCond, payoutAmount, planTotal,
   type EscrowPlan, type ReceivedFact, type Cond } from '../src/index.ts';
 
 const a = generateKeyPair(), b = generateKeyPair(), c = generateKeyPair();
@@ -106,4 +106,13 @@ describe('план эскроу', () => {
     expect(payoutAmount(po, [rf(b, 'maker', 'made', 0, { amount: 5000 })])).toBe(1000);
     expect(payoutAmount(po, [rf(b, 'maker', 'made', 0, { amount: 100 }), rf(b, 'maker', 'made', 1, { amount: 900 })])).toBe(100);   // названное один раз не меняется (ADR 0106)
   });
+});
+
+test('подтверждение встречи покрывает акт вместе с суммами (ADR 0107)', () => {
+  const plan = { payouts: [{ to: 'maker', cap: 10, amount_from: { fact: 'made', by: 'maker', field: 'amount' }, release: { fact: 'got', by: 'client' } }] };
+  const f = (amount: number, about: string) => ({ event: 'made', role: 'maker', data: { act: 'sha256:a', amount, about } });
+  expect(namesAmount(plan, { event: 'made', role: 'client' })).toBe(false);
+  expect(cosignedSumsErrors(plan, f(5, sumsAbout('sha256:a', { amount: 5 })))).toEqual([]);
+  expect(cosignedSumsErrors(plan, f(9, sumsAbout('sha256:a', { amount: 5 })))).toHaveLength(1);   // акт на 5, в факте 9
+  expect(cosignedSumsErrors(plan, f(5, 'sha256:a'))).toHaveLength(1);                             // подписан один акт, без суммы
 });
