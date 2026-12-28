@@ -62,6 +62,8 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   seats?: Record<string, string>;
   /** Joint purses we are a member of: id → the members' common secret and the reference of our voting key. */
   purses?: Record<string, { secret: string; ref: string }>;
+  /** We are a treasury for these currencies: taxes withheld in deals are sealed for our wallet (ADR 0134). */
+  taxes?: string[];
   /** Our will (ADR 0133): what it says, for changing it later. */
   will?: SavedWill;
   /** Wills we inherit under: the letters given to us. */
@@ -141,6 +143,7 @@ export class Party {
     for (const [escrow, secret] of Object.entries(p.saved.seats ?? {})) await p.sit(escrow, fromB64u(secret));
     for (const [id, x] of Object.entries(p.saved.purses ?? {})) await p.attachPurse(id, fromB64u(x.secret));
     for (const s of client.pescrows as PEscrow[]) p.load(s);
+    for (const w of [p.current, ...p.former]) if (saved?.taxes) await w.collectTaxes(saved.taxes);
     await p.queue;
     p.claimed(client.pool.outputs as PoolOutput[]);
     await p.recoverHidden();
@@ -159,7 +162,7 @@ export class Party {
 
   /** Lines of our deals that somebody has claimed: our part is computed from the opening, whatever the claimant has written in the notes. */
   private claimed(outputs: PoolOutput[], ops = Object.values(this.saved.openings).flat()) {
-    const taken = outputs.filter(o => o.seen && 'line' in o.seen);
+    const taken = outputs.filter(o => o.seen && 'side' in o.seen);
     if (!taken.length || !ops.length) return;
     const by = new Map(ops.map(x => [x.cm, x]));
     for (const o of taken) {
@@ -333,11 +336,21 @@ export class Party {
     await this.useWallet(gen, old.will, async next => { if (this.saved.will && !this.saved.will.withdrawn) await this.sendWill('will.change', this.saved.will, next); });
     return this.address;
   }
+  /**
+   * We are the treasury for these currencies (spec 12 §Tax in deal, ADR 0134): the address and the key for the network's rate table. The wallet opens
+   * what is withheld by itself. After moveWallet a new address is given to the tax authority; what is sealed for the former one still comes.
+   */
+  async treasury(currencies: string[]): Promise<{ did: Did; owner: string; key: string }> {
+    this.saved.taxes = [...new Set([...this.saved.taxes ?? [], ...currencies])]; this.persist();
+    for (const w of [this.current, ...this.former]) await w.collectTaxes(this.saved.taxes);
+    return { did: this.did, owner: this.address.owner, key: this.current.taxKey };
+  }
   /** Go over to another address of ours. before — what must be on the network before the first money comes there. */
   private async useWallet(gen: number, will: string | null, before: (next: Wallet) => Promise<void>): Promise<void> {
     const old = this.current, next = new Wallet(this.keys, null, gen, null, null, will);
     await next.attach(this.client);
     next.enrolledAs(old);
+    if (this.saved.taxes) await next.collectTaxes(this.saved.taxes);
     await before(next);
     this.former.push(old); this.current = next;
     this.saved.wallets = [...this.former, next].map(w => ({ gen: w.gen, will: w.will }));

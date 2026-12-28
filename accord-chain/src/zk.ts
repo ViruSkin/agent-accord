@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // the BN254 field modulus (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n, SEEN: 19n, VIEW: 20n, AUTH: 21n, ADDRESS: 22n, WILL: 23n, BLIND: 24n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n, SEEN: 19n, VIEW: 20n, AUTH: 21n, ADDRESS: 22n, WILL: 23n, BLIND: 24n, TAXKEY: 25n, TAXCT: 26n, TAXARG: 27n, TAXSEAL: 28n, TAXNOTE: 29n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -154,18 +154,18 @@ export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(3
 export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax' | 'purselock' | 'pursepay' | 'inherit';
 /** Rows in the network's tax rate table (the claimtax circuit, ADR 0099). */
 export const TAX_ROWS = 8;
-/** A row of the rate table: currency, rate in basis points, the owner of the treasury's shielded wallet (a field element). */
-export interface TaxRow { currency: string; bp: number; owner: string }
+/** A row of the rate table: currency, rate in basis points, the owner of the treasury's shielded wallet, the hash of its key for sealings (field elements). */
+export interface TaxRow { currency: string; bp: number; owner: string; key_cm: string }
 /** The rate table as circuit inputs: empty rows are zeros. The order is as on the network. */
-export function taxTable(rows: TaxRow[]): { assets: bigint[]; bps: bigint[]; owners: bigint[] } {
+export function taxTable(rows: TaxRow[]): { assets: bigint[]; bps: bigint[]; owners: bigint[]; keys: bigint[] } {
   if (rows.length > TAX_ROWS) throw new Error(`rates: at most ${TAX_ROWS}`);
   const pad = <T>(xs: T[], z: T) => [...xs, ...Array(TAX_ROWS - xs.length).fill(z)] as T[];
-  return { assets: pad(rows.map(r => assetField(r.currency)), 0n), bps: pad(rows.map(r => BigInt(r.bp)), 0n), owners: pad(rows.map(r => unhex(r.owner)), 0n) };
+  return { assets: pad(rows.map(r => assetField(r.currency)), 0n), bps: pad(rows.map(r => BigInt(r.bp)), 0n), owners: pad(rows.map(r => unhex(r.owner)), 0n), keys: pad(rows.map(r => unhex(r.key_cm)), 0n) };
 }
 /** The hash of the rate table is the public input tax_cm. */
 export function taxCommitment(rows: TaxRow[]): bigint {
   const t = taxTable(rows), flat: bigint[] = [];
-  for (let j = 0; j < TAX_ROWS; j++) flat.push(t.assets[j]!, t.bps[j]!, t.owners[j]!);
+  for (let j = 0; j < TAX_ROWS; j++) flat.push(t.assets[j]!, t.bps[j]!, t.owners[j]!, t.keys[j]!);
   return hash(flat, TAG.TAX);
 }
 /** The tax on a payout: the integer part of pay × bp / 10000 — the same as in the circuit. */
@@ -240,9 +240,9 @@ export const moveLeaf = (lineCm: bigint, commit: bigint, until: number) => hash(
 export const moveNullifier = (sk: bigint, lineCm: bigint) => hash([sk, lineCm], TAG.MNF);
 const claimFields = (p: ClaimInputs): string[] => [p.escrow, hex(BigInt(p.index)), p.line_cm, hex(BigInt(p.mode)), p.src_cm, p.cm_pay, p.cm_rest];
 export const claimPublic = (p: ClaimInputs, binding: string): string[] => [...claimFields(p), hex(BigInt(p.drawn)), p.pay_seen, p.rest_seen, binding];
-/** Claiming a taxable line (the claimtax circuit): the claim inputs, the hash of the rate table and the tax note to the treasury. */
-export interface ClaimTaxInputs extends ClaimInputs { tax_cm: string; cm_tax: string }
-export const claimTaxPublic = (p: ClaimTaxInputs, binding: string): string[] => [...claimFields(p), p.tax_cm, p.cm_tax, hex(BigInt(p.drawn)), p.pay_seen, p.rest_seen, binding];
+/** Claiming a taxable line (the claimtax circuit): the claim inputs, the hash of the rate table, the tax note to the treasury, the hash of its sealing and the masked amount. */
+export interface ClaimTaxInputs extends ClaimInputs { tax_cm: string; cm_tax: string; tax_ct: string; tax_seen: string }
+export const claimTaxPublic = (p: ClaimTaxInputs, binding: string): string[] => [...claimFields(p), p.tax_cm, p.cm_tax, p.tax_ct, p.tax_seen, hex(BigInt(p.drawn)), p.pay_seen, p.rest_seen, binding];
 
 /**
  * One proof engine per process: calls to it go one at a time (simultaneous calls
