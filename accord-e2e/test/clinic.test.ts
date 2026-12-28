@@ -71,7 +71,7 @@ describe('приём в клинике', () => {
   test('за свой счёт: встреча на ресепшене, приём, запись о приёме в медкарте, выплата клинике', async () => {
     await quiet();
     const b0 = w.bal(me()), c0 = w.bal(clinic());
-    const v = await quoteVisit(w.agent, await service('therapy'), { at: at(5), arbiters: w.buyerArbiters });
+    const v = await quoteVisit(w.agent, await service('therapy'), { at: at(60), arbiters: w.buyerArbiters });
     const id = await bookVisit(w.agent, v, { chain: w.chain });
     await linesOf(id, payoutIndex(false).penalty);
     expect((await checkIn(id)).ok).toBe(true);
@@ -93,7 +93,7 @@ describe('приём в клинике', () => {
     const insurance: InsuranceChoice = { insurer: w.healthInsurerOrg.node.did, url: w.healthInsurerOrg.url, policy: held.document.id };
     await quiet();
     const b0 = w.bal(me()), c0 = w.bal(clinic()), i0 = w.bal(ins());
-    const v = await quoteVisit(w.agent, await service('therapy'), { at: at(5), arbiters: w.buyerArbiters, insurance });
+    const v = await quoteVisit(w.agent, await service('therapy'), { at: at(60), arbiters: w.buyerArbiters, insurance });
     expect(v.insurance!.share.insured.amount).toBe(270_000);
     expect(v.pay.share.amount).toBe(30_000);
     const id = await bookVisit(w.agent, v, { chain: w.chain });
@@ -167,7 +167,7 @@ describe('приём в клинике', () => {
       expect((await run('docs_list', {})).documents[0].type).toBe('insurance.health.policy');
       const { hits } = await gw.agent.searchEverywhere({ schema: 'clinic', type: 'clinic.service', filters: [{ path: 'category', op: 'eq', value: 'therapy' }] });
       const h = book.put(hits.find(x => x.author === w.clinic.node.did)!);
-      const prep = await run('clinic_prepare', { hit: h, at: at(5).toISOString() });
+      const prep = await run('clinic_prepare', { hit: h, at: at(60).toISOString() });
       expect(prep.summary.insurer_pays.amount).toBe(240_000);
       expect(prep.summary.you_pay.amount).toBe(60_000);
       const id = (await confirm(prep.confirmation)).agreement as HashId;

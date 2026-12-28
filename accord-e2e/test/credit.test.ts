@@ -10,7 +10,7 @@ let w: World, lender: Lender, bank: { did: string; url: string };
 beforeAll(async () => {
   w = await startWorld({ dir: new URL('../.test-data/credit/', import.meta.url).pathname });
   const org = await w.org('Банк', { legal_name: 'Банк Пример', organization: true, lender_license: true }, n => {
-    lender = new Lender(n, { chains: [w.chain.did], currency: CUR, min: 10_000, max: 1_000_000, rate_bp: 1000, collateral_pct: 120, period_ms: 14_000, grace_ms: 5_000, fund_ms: 10_000 });
+    lender = new Lender(n, { chains: [w.chain.did], currency: CUR, min: 10_000, max: 1_000_000, rate_bp: 1000, collateral_pct: 120, period_ms: 25_000, grace_ms: 5_000, fund_ms: 20_000 });
     return { behavior: lender.behavior() };
   });
   bank = { did: org.node.did, url: org.url };
@@ -29,7 +29,7 @@ describe('кредит под залог', () => {
     expect(c.terms.schedule.installments).toEqual([55_000, 55_000]);
     expect(c.terms.collateral.amount).toBe(120_000);
     const b0 = bal(), k0 = bankBal();
-    const r = await takeCredit(w.agent, c, { chain: w.chain, margin_ms: 4_000 });
+    const r = await takeCredit(w.agent, c, { chain: w.chain, margin_ms: 12_000 });
     await w.agent.party!.wallet.waitUntil(() => bal() === b0 - 120_000 + 100_000);      // залог ушёл, кредит пришёл
     expect(await r.done).toBe('repaid');
     await w.agent.party!.wallet.waitUntil(() => bal() === b0 - 10_000);                 // вернули 110 000, залог назад

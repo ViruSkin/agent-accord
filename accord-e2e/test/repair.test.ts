@@ -51,7 +51,7 @@ async function agree(id: HashId, price: number, ok: boolean) {
   const e = await fetchEstimate(w.agent, id);
   expect(e.price).toBe(price);
   await decide(w.agent, id, e, ok);
-  await until(them(), () => shop.job(id)?.decided === ok);
+  await until(them(), () => shop.decided(id) === ok);
 }
 async function takeHome(id: HashId) {
   shop.returnAct(id, { photos: photos('b'), defects: ['scratch on the heel'], done: 'sole replaced' });
