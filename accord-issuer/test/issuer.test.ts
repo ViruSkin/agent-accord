@@ -21,11 +21,11 @@ const srv = issuerServe(issuer, 0);
 const bank = { did: issuer.did, url: `http://127.0.0.1:${srv.port}` };
 afterAll(async () => { srv.stop(true); parties.forEach(p => p.close()); node.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
 
-test('оплата со счёта: недостающее выпускается в момент блокировки; получатель выводит выплату на свой счёт', async () => {
+test('payment from the account: the missing amount is minted at the moment of the lock; the recipient cashes the payout out to their account', async () => {
   const B = await open(generateKeyPair(), 'buyer'), S = await open(generateKeyPair(), 'shop');
   accounts.open(B.did, 'THB', 3_000_00); accounts.open(S.did, 'THB');
   payFromAccount(B, bank);
-  expect(B.wallet.balance('THB')).toBe(0);                    // в кошельке ничего: платим прямо со счёта
+  expect(B.wallet.balance('THB')).toBe(0);                    // the wallet is empty: we pay straight from the account
   const kb = B.dealKey('offer'), ks = S.dealKey('quote'), id = hashId({ deal: crypto.randomUUID() });
   B.bind('offer', id); S.bind('quote', id);
   const plan: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'received', by: 'buyer' } }],
@@ -33,13 +33,13 @@ test('оплата со счёта: недостающее выпускаетс�
   const line = when(S, e => e.escrow === id && e.kind === 'line');
   expect((await B.lock(id, { plan, keys: { buyer: kb.did, seller: ks.did }, currency: 'THB', lines: [{ cap: 1_200_00, to: S.address }] })).ok).toBe(true);
   expect((await line).line!.opening!.cap).toBe(1_200_00);
-  expect(accounts.balance(B.did, 'THB')).toBe(1_800_00);       // списано ровно столько, сколько заблокировано
+  expect(accounts.balance(B.did, 'THB')).toBe(1_800_00);       // exactly the locked amount was debited
   expect(B.wallet.balance('THB')).toBe(0);
   const closed = when(S, e => e.escrow === id && e.kind === 'closed');
   expect((await B.fact(id, 'buyer', 'received')).ok).toBe(true);
   await closed;
   await S.wallet.waitBalance('THB', 1_200_00);
-  // магазин выводит выплату на счёт: в сети гашение без имени держателя, банку — секрет
+  // the shop cashes the payout out to its account: the network sees a redemption without the holder's name, the bank gets the secret
   expect(await cashOut(S, bank, 1_200_00, 'THB')).toEqual({ amount: 1_200_00, currency: 'THB' });
   expect(accounts.balance(S.did, 'THB')).toBe(1_200_00);
   expect(S.wallet.balance('THB')).toBe(0);
@@ -47,24 +47,24 @@ test('оплата со счёта: недостающее выпускаетс�
   expect(red.paid_at).not.toBeNull();
 }, 120_000);
 
-test('отказы: на счёте не хватает — блокировка не проходит, счёт не тронут; чужой секрет гашения; повтор вывода', async () => {
+test('refusals: not enough in the account — the lock fails, the account is untouched; someone else\'s redemption secret; a repeated cash-out', async () => {
   const B = await open(generateKeyPair(), 'poor'), S = await open(generateKeyPair(), 'shop2');
   accounts.open(B.did, 'THB', 100_00);
   payFromAccount(B, bank);
   const kb = B.dealKey('o'), ks = S.dealKey('q'), id = hashId({ deal: crypto.randomUUID() });
   B.bind('o', id); S.bind('q', id);
   const plan: PlanPublic = { payer: 'buyer', payouts: [{ to: 'seller', release: { fact: 'received', by: 'buyer' } }], refund_all: { deadline: { ms: 3600_000 } } };
-  await expect(B.lock(id, { plan, keys: { buyer: kb.did, seller: ks.did }, currency: 'THB', lines: [{ cap: 500_00, to: S.address }] })).rejects.toThrow(/не хватает/);
+  await expect(B.lock(id, { plan, keys: { buyer: kb.did, seller: ks.did }, currency: 'THB', lines: [{ cap: 500_00, to: S.address }] })).rejects.toThrow(/insufficient/);
   expect(accounts.balance(B.did, 'THB')).toBe(100_00);
-  await expect(fundFromAccount(B, bank, 50_00, 'USD')).rejects.toThrow(/не выпускаем/);
+  await expect(fundFromAccount(B, bank, 50_00, 'USD')).rejects.toThrow(/we do not issue/);
   await expect(fundFromAccount(generateKeyPair() as never, bank, 1, 'THB')).rejects.toThrow();
-  // вывод: гашение есть, но секрет чужой — не зачислять
+  // cash-out: the redemption exists, but the secret is someone else's — do not credit
   await fundFromAccount(B, bank, 60_00, 'THB');
   await B.wallet.waitBalance('THB', 60_00);
   const r = await B.wallet.redeem(issuer.did, 60_00, 'THB');
   expect(r.ok).toBe(true);
-  await expect(issuer.cashOut(B.did, { redemption: r.id, secret: '0'.repeat(64) })).rejects.toThrow(/секрет/);
+  await expect(issuer.cashOut(B.did, { redemption: r.id, secret: '0'.repeat(64) })).rejects.toThrow(/secret/);
   expect((await issuer.cashOut(B.did, { redemption: r.id, secret: r.secret })).amount).toBe(60_00);
-  await expect(issuer.cashOut(B.did, { redemption: r.id, secret: r.secret })).rejects.toThrow(/уже выплачено/);
-  expect(accounts.balance(B.did, 'THB')).toBe(100_00);         // 100 − 60 выпущено + 60 выведено
+  await expect(issuer.cashOut(B.did, { redemption: r.id, secret: r.secret })).rejects.toThrow(/already paid out/);
+  expect(accounts.balance(B.did, 'THB')).toBe(100_00);         // 100 − 60 minted + 60 cashed out
 }, 120_000);

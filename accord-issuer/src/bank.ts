@@ -1,9 +1,9 @@
-// Фреймворк эмитента: счета клиентов и путь денег между счётом и сетью Accord (spec 12 §Счёт у эмитента, ADR 0102).
-// - Оплата со счёта: клиент в момент блокировки или залога просит выпустить недостающее; банк списывает со счёта
-//   и выпускает ровно эту сумму в закрытый кошелёк клиента (shield.mint). Сумма открыта, кому — сеть не видит.
-// - Вывод на счёт: клиент гасит у банка закрыто (shield.redeem: в сети держатель не назван) и предъявляет банку
-//   секрет гашения; банк сверяет его с claim из сети, зачисляет на счёт и отмечает выплату в сети (redeem.paid).
-// Опроса нет: гашение, которое банк ещё не видел, он ждёт по подписке на свой счёт в сети.
+// Issuer framework: client accounts and the path of money between an account and the Accord network (spec 12 §Issuer account, ADR 0102).
+// - Payment from the account: at the moment of a lock or a deposit the client asks to mint the missing amount; the bank debits the account
+//   and mints exactly that amount into the client's shielded wallet (shield.mint). The amount is open; the network does not see to whom.
+// - Cash-out to the account: the client redeems at the bank privately (shield.redeem: the network does not name the holder) and presents
+//   the redemption secret to the bank; the bank checks it against the claim on the network, credits the account and marks the payout on the network (redeem.paid).
+// There is no polling: if the bank has not seen a redemption yet, it waits for it through the subscription to its own account on the network.
 import { createHash } from 'node:crypto';
 import { AccordError, errorReply, replyTo, serveParticipant, type Did, type Envelope, type MessageHandler } from 'accord-core';
 import type { Party, ShieldedAddress } from '../../accord-chain/src/index.ts';
@@ -15,11 +15,11 @@ export const MT_ISSUER_CASHOUT = 'issuer.cashout';
 export const MT_ISSUER_CASHED = 'issuer.cashed';
 
 export interface IssuerOptions {
-  /** Валюты, которые банк выпускает (коды ISO 4217). */
+  /** Currencies the bank issues (ISO 4217 codes). */
   currencies: string[];
-  /** Наибольшая сумма одного выпуска со счёта. */
+  /** The largest amount of a single mint from an account. */
   max_fund?: number;
-  /** Сколько ждать, пока гашение, предъявленное клиентом, дойдёт до нас по подписке (разовый срок). */
+  /** How long to wait for a redemption presented by the client to reach us through the subscription (a one-off time limit). */
   redemption_wait_ms?: number;
   log?: (s: string) => void;
 }
@@ -32,37 +32,37 @@ export class Issuer {
   constructor(readonly party: Party, readonly accounts: Accounts, readonly opts: IssuerOptions) {}
   get did(): Did { return this.party.keys.did; }
 
-  /** Оплата со счёта: списать и выпустить в кошелёк клиента. Не вышло выпустить — вернуть на счёт. */
+  /** Payment from the account: debit and mint into the client's wallet. If the mint fails, return the money to the account. */
   async fund(holder: Did, o: { amount: number; currency: string; to: ShieldedAddress }, ref: string): Promise<{ tx: string }> {
-    if (!posInt(o.amount)) throw new AccordError('bad_request', 'amount: целое > 0');
-    if (!this.opts.currencies.includes(o.currency)) throw new AccordError('bad_request', `не выпускаем ${o.currency}`);
-    if (this.opts.max_fund !== undefined && o.amount > this.opts.max_fund) throw new AccordError('limit', `выпуск больше ${this.opts.max_fund}`);
-    if (!isAddress(o.to)) throw new AccordError('bad_request', 'to: закрытый адрес');
-    if (!(await this.accounts.debit(holder, o.amount, o.currency, ref))) throw new AccordError('insufficient_funds', 'на счёте не хватает');
+    if (!posInt(o.amount)) throw new AccordError('bad_request', 'amount: an integer > 0');
+    if (!this.opts.currencies.includes(o.currency)) throw new AccordError('bad_request', `we do not issue ${o.currency}`);
+    if (this.opts.max_fund !== undefined && o.amount > this.opts.max_fund) throw new AccordError('limit', `the mint exceeds ${this.opts.max_fund}`);
+    if (!isAddress(o.to)) throw new AccordError('bad_request', 'to: a shielded address');
+    if (!(await this.accounts.debit(holder, o.amount, o.currency, ref))) throw new AccordError('insufficient_funds', 'insufficient funds in the account');
     const r = await this.party.wallet.mintTo(o.to, o.amount, o.currency);
-    if (!r.ok) { await this.accounts.credit(holder, o.amount, o.currency, ref + ':back'); throw new AccordError('chain', `выпуск не прошёл: ${r.error}`); }
-    this.opts.log?.(`выпуск со счёта: ${o.amount} ${o.currency}`);
+    if (!r.ok) { await this.accounts.credit(holder, o.amount, o.currency, ref + ':back'); throw new AccordError('chain', `the mint failed: ${r.error}`); }
+    this.opts.log?.(`mint from account: ${o.amount} ${o.currency}`);
     return { tx: r.id };
   }
 
-  /** Вывод на счёт: гашение в сети + секрет → зачислить на счёт и отметить выплату. */
+  /** Cash-out to the account: a redemption on the network + the secret → credit the account and mark the payout. */
   async cashOut(holder: Did, o: { redemption: string; secret: string }): Promise<{ amount: number; currency: string }> {
     if (typeof o.redemption !== 'string' || typeof o.secret !== 'string' || !/^[0-9a-f]{64}$/.test(o.secret)) throw new AccordError('bad_request', '{ redemption, secret }');
-    if (this.cashing.has(o.redemption)) throw new AccordError('conflict', 'это гашение уже выводится');
+    if (this.cashing.has(o.redemption)) throw new AccordError('conflict', 'this redemption is already being cashed out');
     this.cashing.add(o.redemption);
     try {
       const r = await this.redemption(o.redemption);
-      if (!r) throw new AccordError('not_found', 'нет такого гашения у нас');
-      if (r.paid_at !== null) throw new AccordError('conflict', 'уже выплачено');
-      if (createHash('sha256').update(Buffer.from(o.secret, 'hex')).digest('hex') !== r.claim) throw new AccordError('forbidden', 'секрет не от этого гашения');
+      if (!r) throw new AccordError('not_found', 'we have no such redemption');
+      if (r.paid_at !== null) throw new AccordError('conflict', 'already paid out');
+      if (createHash('sha256').update(Buffer.from(o.secret, 'hex')).digest('hex') !== r.claim) throw new AccordError('forbidden', 'the secret does not belong to this redemption');
       await this.accounts.credit(holder, r.amount, r.currency, o.redemption);
       await this.party.client.must('redeem.paid', { id: o.redemption });
-      this.opts.log?.(`вывод на счёт: ${r.amount} ${r.currency}`);
+      this.opts.log?.(`cash-out to account: ${r.amount} ${r.currency}`);
       return { amount: r.amount, currency: r.currency };
     } finally { this.cashing.delete(o.redemption); }
   }
 
-  /** Гашение из нашего счёта в сети; ещё не дошло — дождаться события (не дольше разового срока). */
+  /** A redemption from our account on the network; if it has not arrived yet, wait for the event (no longer than the one-off time limit). */
   private redemption(id: string) {
     const find = () => this.party.client.account?.redemptions.find(x => x.id === id && x.issuer === this.did);
     const hit = find();
@@ -84,7 +84,7 @@ export class Issuer {
   }
 }
 
-/** Служба эмитента: оплата со счёта и вывод на счёт по конвертам клиентов. */
-export function issuerServe(issuer: Issuer, port: number, hostname = '127.0.0.1', name = 'Эмитент Accord') {
+/** The issuer service: payment from the account and cash-out to the account by client envelopes. */
+export function issuerServe(issuer: Issuer, port: number, hostname = '127.0.0.1', name = 'Accord issuer') {
   return serveParticipant({ keys: issuer.party.keys, handlers: issuer.handlers(), info: { role: 'issuer', name }, port, hostname });
 }

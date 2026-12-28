@@ -1,22 +1,22 @@
-// Счета клиентов в национальной валюте — учёт самого банка, вне сети Accord (spec 12 §Счёт у эмитента, ADR 0102).
-// Фреймворк не знает, как банк ведёт счета: он вызывает списание и зачисление через этот интерфейс.
+// Client accounts in national currency — the bank's own books, outside the Accord network (spec 12 §Issuer account, ADR 0102).
+// The framework does not know how the bank keeps accounts: it calls debit and credit through this interface.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { Did } from 'accord-core';
 
 export interface Accounts {
-  /** Списать с счёта клиента; false — счёта нет или на нём не хватает. ref — операция банка (для выписки). */
+  /** Debit the client's account; false — no such account or not enough money in it. ref — the bank's operation (for the statement). */
   debit(holder: Did, amount: number, currency: string, ref: string): Promise<boolean> | boolean;
-  /** Зачислить на счёт клиента (вывод из сети или возврат неудавшегося выпуска). */
+  /** Credit the client's account (a cash-out from the network or the return of a failed mint). */
   credit(holder: Did, amount: number, currency: string, ref: string): Promise<void> | void;
 }
 
-/** Счета в памяти: для примеров и тестов. Настоящий банк подключает свой учёт. */
+/** Accounts in memory: for examples and tests. A real bank plugs in its own books. */
 export class MemoryAccounts implements Accounts {
   protected m = new Map<string, number>();
   readonly statement: { holder: Did; amount: number; currency: string; ref: string }[] = [];
   private k = (holder: Did, currency: string) => holder + ' ' + currency;
   private listeners = new Set<(holder: Did, currency: string, balance: number) => void>();
-  /** Изменения остатков — в момент изменения (для выписки клиенту, экрана демонстрации). */
+  /** Balance changes, at the moment of change (for the client's statement and the demo screen). */
   listen(fn: (holder: Did, currency: string, balance: number) => void): () => void { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   protected changed(holder: Did, currency: string) { const b = this.m.get(this.k(holder, currency))!; for (const fn of this.listeners) { try { fn(holder, currency, b); } catch { /* */ } } }
   open(holder: Did, currency: string, amount = 0) { this.m.set(this.k(holder, currency), (this.m.get(this.k(holder, currency)) ?? 0) + amount); this.changed(holder, currency); }
@@ -31,14 +31,14 @@ export class MemoryAccounts implements Accounts {
   }
   credit(holder: Did, amount: number, currency: string, ref: string) {
     const k = this.k(holder, currency);
-    if (!this.m.has(k)) throw new Error('у клиента нет счёта в этой валюте');
+    if (!this.m.has(k)) throw new Error('the client has no account in this currency');
     this.m.set(k, this.m.get(k)! + amount);
     this.statement.push({ holder, amount, currency, ref });
     this.changed(holder, currency);
   }
 }
 
-/** Счета в файле: для службы банка в локальной сети. Запись — целиком, через временный файл, после каждого изменения. */
+/** Accounts in a file: for a bank service on a local network. Written whole, through a temporary file, after every change. */
 export class FileAccounts extends MemoryAccounts {
   constructor(private readonly file: string) {
     super();
@@ -47,7 +47,7 @@ export class FileAccounts extends MemoryAccounts {
     for (const [k, v] of Object.entries(j.balances)) this.m.set(k, v);
     this.statement.push(...j.statement);
   }
-  /** Счета с остатками: holder, валюта, остаток. */
+  /** Accounts with balances: holder, currency, balance. */
   list(): { holder: Did; currency: string; balance: number }[] {
     return [...this.m].map(([k, balance]) => { const [holder, currency] = k.split(' ') as [Did, string]; return { holder, currency, balance }; });
   }
