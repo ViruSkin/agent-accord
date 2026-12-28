@@ -1,8 +1,8 @@
 // Профиль rental/v0 (accord-protocol/spec/domains/rental): план оплаты, акты выдачи и возврата, паспорт единицы транспорта,
 // жребий арбитра. Одинаков у обеих сторон: копии в accord-node/examples/rental и accord-agent/examples/rental. ADR 0013
-import { arbiterQuoteFee, hashId, verifyCredentialBundle, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u,
+import { arbiterQuoteFee, hashId, sumsAbout, verifyCredentialBundle, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u,
   type Did, type Json, type TrustView, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure } from 'accord-core';
-import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import type { PlanPublic, ShieldedAddress, SumOpening } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'rental/v0';
 /** Выплаты плана: плата за дни арендодателю, из залога арендатора арендодателю (доплата, невозврат, ущерб), плата арбитру. */
@@ -53,8 +53,12 @@ export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as J
 export interface Act {
   kind: 'handover' | 'return'; plate: string; photos: string[]; odometer_km: number; fuel_pct: number; at: string;
   days_used?: number; rent?: number; overtime?: number;
+  /** Скрытые суммы, которые уйдут в сеть с фактом возврата: хеш и его открытие. */
+  sums?: { rent: SumOpening; overtime: SumOpening };
 }
-export const actHash = (a: Act): string => hashId(a as unknown as Json);
+/** Хеш акта; акт с суммами — вместе с их хешами: подпись арендатора покрывает и то, что уйдёт в сеть (ADR 0107). */
+export const actHash = (a: Act): string => a.sums ? sumsAbout(actId(a), Object.fromEntries(Object.entries(a.sums).map(([k, s]) => [k, s.cm]))) : actId(a);
+export const actId = (a: Act): string => hashId(a as unknown as Json);
 
 /** Сумма по акту возврата: каждый начатый день — по цене; сверх заявленных — доплата из залога. */
 export function returnAmounts(o: { handed_at: string; returned_at: string; days: number; per_day: number; day_ms: number }) {

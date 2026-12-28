@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { arbiterQuoteFee, unseal, seal, commonArbiters, openDispute, HttpChannel, selectDisclosures, type Did, type Json, type Quote, type HashId } from 'accord-core';
 import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'accord-core';
 import type { Agent, Hit } from '../../src/agent.ts';
+import { sumOpens } from '../../../accord-chain/src/index.ts';
 import { noticeAt, firstRent, PROFILE, PAYOUT, DEFAULT_FEE_CAP, leasePlan, monthPlan, drawArbiter, checkTitle, actHash, moveoutDebt, dueAt,
   type Act, type LandlordQuoteTerms, type MonthQuoteTerms, type PricePart, type Money } from './profile.ts';
 
@@ -190,6 +191,7 @@ export function checkMoveout(agent: Agent, id: HashId, act: Act, unit: string, a
   if (act.months_due !== want.months_due || act.months_paid !== want.months_paid || act.debt !== want.debt)
     throw new Error(`в акте неверный долг: месяцев ${act.months_due}, оплачено ${act.months_paid}, долг ${act.debt}; должно быть ${want.months_due}, ${want.months_paid}, ${want.debt}`);
   if ((act.damage ?? 0) > acceptDamage) throw new Error(`ущерб ${act.damage} в акте — человек с ним не согласен`);
+  if (!sumOpens(act.sums?.deduction, want.debt + (act.damage ?? 0))) throw new Error('в сеть уйдёт не то удержание, что в акте');
 }
 /** Встреча при выезде: долг пересчитан, ущерб принят человеком; после подписи агент больше не платит. */
 export async function signMoveout(agent: Agent, id: HashId, act: Act, unit: string, link: ProximityLink, acceptDamage = 0): Promise<MeetingToken | null> {

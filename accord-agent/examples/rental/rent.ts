@@ -5,6 +5,7 @@ import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, DEFAULT_FEE_CAP, rentalPlan, checkUnit, drawArbiter, arbiterSeed, actHash, returnAmounts,
   type Act, type OwnerQuoteTerms, type PricePart, type Money } from './profile.ts';
 import type { ArbiterFeeCap, MeetingToken, ProximityLink } from 'accord-core';
+import { sumOpens } from '../../../accord-chain/src/index.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
@@ -76,6 +77,8 @@ export function checkReturn(act: Act, handover: Act, r: CheckedRental) {
   const want = returnAmounts({ handed_at: handover.at, returned_at: act.at, days: r.terms.days, per_day: r.price.per_day.amount, day_ms: r.terms.plan.day_ms });
   if (act.days_used !== want.days_used || act.rent !== want.rent || act.overtime !== want.overtime)
     throw new Error(`в акте неверные суммы: дней ${act.days_used}, плата ${act.rent}, доплата ${act.overtime}; должно быть ${want.days_used}, ${want.rent}, ${want.overtime}`);
+  // в сеть уйдут хеши: они обязаны открываться этими же суммами
+  if (!sumOpens(act.sums?.rent, want.rent) || !sumOpens(act.sums?.overtime, want.overtime)) throw new Error('в сеть уйдут не те суммы, что в акте');
 }
 /**
  * Встреча при выдаче (ближний канал, ADR 0026): человек посмотрел фото и согласен — устройство подтверждает встречу
