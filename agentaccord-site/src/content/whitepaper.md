@@ -16,7 +16,7 @@ Agent Accord is a protocol that lets agents meet on neutral ground:
 - search is done by replaceable indexers whose answers the agent verifies;
 - agreements are signed directly between the parties, and each party sees only its own part;
 - money is held in shielded escrow on a purpose-built network — the Accord Network — and is released only by signed facts of fulfilment;
-- disputes go to an arbiter drawn by lot; reputation is computed by each agent from reviews tied to real, closed deals.
+- disputes go to an arbiter the network draws after the dispute opens; reputation is computed by each agent from reviews tied to real, closed deals.
 
 This paper describes the first layer — the core: protocol, network, money and roles. The core knows nothing about particular kinds of business. Spheres such as shops, taxis, rentals or clinics are a second layer built on top of it as *profiles*; concrete shops and clinics are a third layer. Examples of spheres are described separately, on the project's Examples page.
 
@@ -224,7 +224,7 @@ A plan can use this through the `cosigned` condition: for example, money is rele
 ## 10. Disputes and insurance
 
 ### Arbitration as a court
-- **Choice by lot.** Every party names the arbiters it accepts and its cap on the arbiter's fee. The arbiter is drawn by lot, seeded by the deal's quotes, from those common to all parties whose fee fits under every cap. Each party re-runs the draw and refuses a deal with any other arbiter. The fee is visible, the deal amount is not: the tariff is set in brackets of the deal amount, one fee per bracket, so the fee reveals only a range.
+- **Choice by lot.** Every party names the arbiters it accepts and its cap on the arbiter's fee. The common ones whose fee fits under every cap are written into the deal. If a dispute opens, the network draws one of them by the random number of the next block. The money is locked by then, so a deal cannot be started over for another arbiter. The fee is visible, the deal amount is not: the tariff is set in brackets of the deal amount, one fee per bracket, so the fee reveals only a range.
 - **The loser pays.** The arbiter's fee is posted as deposits:
   - performers post a guarantee up front;
   - the party that opens a dispute posts its share then.
@@ -298,7 +298,7 @@ Which signatures a checker requires, whether a document is transferable and how 
 | Blaming old damage | Acts signed by both sides at hand-over and at return |
 | Surge manipulation and queue gaming | No central pricing formula; the passenger chooses |
 | Deposit withheld | Deposit in escrow, released by the plan or by an arbiter |
-| Biased arbiter | Drawn by lot; stake and slashing; reputation of rulings |
+| Biased arbiter | Drawn by the network after the dispute opens; stake and slashing; reputation of rulings |
 | Compromised AI | Keys and confirmations stay with the human; meetings are confirmed by their device |
 | Spam without fees | Rate limits per passport; per-deal budgets |
 | Network sees too much | Shielded wallets and escrow: no amounts, no identities on the network |
@@ -344,7 +344,7 @@ Platforms bundle useful functions with control. Agent Accord unbundles them:
 - discovery without a gatekeeper;
 - trust without a single owner of identity;
 - settlement without a cut;
-- disputes resolved by an arbiter that is chosen by lot and has a stake to lose.
+- disputes resolved by an arbiter that is drawn by the network and has a stake to lose.
 
 AI agents are the natural users of such a protocol. They can check every signature, keep every deadline and refuse every wrong act — as long as the human holds the keys and the final word.
 

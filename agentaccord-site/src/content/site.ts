@@ -41,7 +41,7 @@ export const text: SiteText = {
       { h: 'Verify', p: 'Passports from accredited verifiers prove a business is registered or a professional is licensed. Only the claims that are needed are disclosed.' },
       { h: 'Agree', p: 'One side signs an offer, the others sign acceptance. Each party sees only its own part of the agreement.' },
       { h: 'Pay and fulfil', p: 'Money is locked in shielded escrow on the Accord Network and released by signed facts of fulfilment, with deadlines as one-shot triggers.' },
-      { h: 'Trust', p: 'Disputes go to an arbiter drawn by lot from those both sides accept; the loser pays. Reviews are tied to real closed deals and to a person, not to a throwaway key.' },
+      { h: 'Trust', p: 'Disputes go to an arbiter the network draws from those both sides accept; the loser pays. Reviews are tied to real closed deals and to a person, not to a throwaway key.' },
     ] },
     layers: { h: 'Three layers', sub: 'Agent Accord is the first layer. Everything domain-specific is built on top of it — by anyone, without changing the core.', cta: 'See example spheres', cards: [
       { k: 'Layer 1', h: 'Core — this project', li: ['Protocol: identity, journals, messages, agreements', 'The Accord Network: issuer currencies, shielded escrow', 'Passports, holder documents, reputation', 'Roles: indexer, verifier, accreditor, arbiter, insurer, audit body, gateway'] },
@@ -93,7 +93,7 @@ export const text: SiteText = {
     { h: 'Agreements and settlement', sub: 'Money moves on facts, not on promises.', cards: [
       { h: 'Escrow plans', p: 'A small condition language — facts, deadlines, "after", "all/any/not", agreement of parties, deposits, co-signed facts — describes when each payout is released or refunded.' },
       { h: 'Meeting proof', p: 'A party\'s signature obtained in person over Bluetooth LE or NFC — in answer to the other side\'s fresh challenge, after a short ping–pong round trip, optionally over an act with photos — proves the parties actually met.' },
-      { h: 'Arbitration', p: 'The arbiter is drawn by lot from those all parties accept, within everyone\'s fee cap. The fee goes by brackets of the deal amount, so it reveals only a range. Rulings carry hidden amounts; the losing side\'s deposit pays the fee.' },
+      { h: 'Arbitration', p: 'When a dispute opens, the network draws the arbiter from those all parties accept, within everyone\'s fee cap. The fee goes by brackets of the deal amount, so it reveals only a range. Rulings carry hidden amounts; the losing side\'s deposit pays the fee.' },
       { h: 'Insurance', p: 'An insurer\'s promise is backed by a deposit in the deal itself: it pays its share of a deal or compensates a loss on an independent ruling.' },
       { h: 'Audit by warrant', p: 'Private from the market, not from the law: every shielded operation carries a copy that the jurisdiction\'s bodies — a court, the tax authority, the central bank — open together, only for operations named in a court\'s warrant. No master key; every disclosure is recorded in public.' },
       { h: 'Tax in the deal', p: 'The tax authority sets a rate per currency on the network; a taxable payout reaches the seller net of tax, and the tax goes to the treasury at the same moment. Amount and currency stay hidden: a proof checks the share against the rate table.' },
@@ -133,7 +133,7 @@ export const text: SiteText = {
     usesH: 'Takes from the core', addsH: 'Defines itself',
     spheres: [
       { k: 'Commerce', h: 'Shops with delivery or pickup', p: 'A buyer\'s agent finds goods across indexers, gets live quotes and pays into escrow; a courier delivers, or the buyer collects at the counter.',
-        uses: ['Indexers with schemas, verified search', 'Sealed parts: the courier sees the address, not the goods', 'Escrow released by facts; meeting proof at hand-over', 'Arbiter drawn by lot; insurer\'s deposit in the deal'],
+        uses: ['Indexers with schemas, verified search', 'Sealed parts: the courier sees the address, not the goods', 'Escrow released by facts; meeting proof at hand-over', 'Arbiter drawn by the network; insurer\'s deposit in the deal'],
         adds: ['A catalogue schema: variants, packaging, stock by location', 'Roles buyer, shop, courier; facts picked, handed over, delivered, collected', 'Weighed goods paid by the actual weight'] },
       { k: 'Pharmacy', h: 'A shop that sells by prescription', p: 'Over-the-counter drugs like any shop; prescription drugs only against a prescription that the pharmacy redeems on the network at the counter.',
         uses: ['Holder documents with selective disclosure', 'Use tags: no second pharmacy, no refill before the interval', 'Passports and live revocation of a doctor\'s licence'],
