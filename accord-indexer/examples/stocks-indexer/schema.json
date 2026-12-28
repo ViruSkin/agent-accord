@@ -2,10 +2,10 @@
   "v": 0,
   "name": "stocks",
   "version": "0.1",
-  "description": "Пример схемы индексатора ценных бумаг: площадки и бумаги, которые на них торгуются (цена — только итог периода)",
+  "description": "Example schema of a securities indexer: venues and the securities traded on them (the price is only the period result)",
   "record_types": {
     "stocks.venue": {
-      "description": "Карточка площадки",
+      "description": "Venue profile",
       "fields": {
         "name": {
           "type": "string",
@@ -16,7 +16,7 @@
       }
     },
     "stocks.listing": {
-      "description": "Бумага на площадке: ISIN, название эмитента, валюта расчёта",
+      "description": "Security on the venue: ISIN, issuer name, settlement currency",
       "key": "asset",
       "fields": {
         "asset": {

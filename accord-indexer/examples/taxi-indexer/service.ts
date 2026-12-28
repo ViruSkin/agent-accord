@@ -1,10 +1,10 @@
-// Служба индексатора такси: bun examples/taxi-indexer/service.ts --data data/taxi --port 7310 --accreditor <did>=<url> [--chain <did сети>=<did валидатора>,…]
+// Taxi indexer service: bun examples/taxi-indexer/service.ts --data data/taxi --port 7310 --accreditor <did>=<url> [--chain <network did>=<validator did>,…]
 import { parseArgs } from 'node:util';
 import { serveParticipant, type Did } from 'accord-core';
 import { TaxiIndexer, type TaxiIndexerConfig } from './taxi-indexer.ts';
 
 export function serveTaxiIndexer(t: TaxiIndexer, port: number, hostname = '127.0.0.1') {
-  return serveParticipant({ keys: t.keys, handlers: t.handlers(), streams: t.streams(), port, hostname, info: { role: 'indexer', name: t.config.name ?? 'Индексатор такси' } });
+  return serveParticipant({ keys: t.keys, handlers: t.handlers(), streams: t.streams(), port, hostname, info: { role: 'indexer', name: t.config.name ?? 'Taxi indexer' } });
 }
 
 if (import.meta.main) {
@@ -19,5 +19,5 @@ if (import.meta.main) {
   const { existsSync } = await import('node:fs');
   const t = existsSync(`${dir}/keys.json`) ? await TaxiIndexer.open(dir, cfg) : await TaxiIndexer.init(dir, cfg);
   serveTaxiIndexer(t, Number(o.port ?? 7310), o.host ?? '127.0.0.1');
-  console.log(`индексатор такси ${t.did} слушает http://${o.host ?? '127.0.0.1'}:${o.port ?? 7310}`);
+  console.log(`taxi indexer ${t.did} is listening on http://${o.host ?? '127.0.0.1'}:${o.port ?? 7310}`);
 }

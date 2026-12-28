@@ -2,10 +2,10 @@
   "v": 0,
   "name": "fund",
   "version": "0.1",
-  "description": "Пример схемы индексатора сборов средств «всё или ничего»",
+  "description": "Example schema of an indexer of all-or-nothing fundraising campaigns",
   "record_types": {
     "fund.organizer": {
-      "description": "Карточка организатора сборов",
+      "description": "Campaign organizer profile",
       "fields": {
         "name": {
           "type": "string",
@@ -21,7 +21,7 @@
       }
     },
     "fund.campaign": {
-      "description": "Сбор: цель, наименьший взнос, срок отзыва, срок решения; подряд после сбора — срок выбора исполнителя и срок работ",
+      "description": "Campaign: goal, minimum pledge, withdrawal deadline, decision deadline; for a post-campaign award — the deadline for choosing the executor and the deadline for the works",
       "key": "code",
       "fields": {
         "code": {

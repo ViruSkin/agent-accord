@@ -1,5 +1,5 @@
 {
-  "name": "Площадка объявлений «Пример»",
+  "name": "Example classifieds board",
   "rules": {
     "max_active": 5,
     "max_per_hour": 10,

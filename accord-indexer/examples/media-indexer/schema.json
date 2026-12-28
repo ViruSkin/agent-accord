@@ -2,10 +2,10 @@
   "v": 0,
   "name": "media",
   "version": "0.1",
-  "description": "Пример схемы индексатора цифровых сервисов: сервисы с подписками и вещи (фильмы, треки) (ADR 0017).",
+  "description": "Example schema of an indexer of digital services: services with subscriptions and items (films, tracks) (ADR 0017).",
   "record_types": {
     "media.service": {
-      "description": "Сервис",
+      "description": "Service",
       "fields": {
         "name": {
           "type": "string",
@@ -53,7 +53,7 @@
       }
     },
     "media.item": {
-      "description": "Фильм, трек",
+      "description": "Film, track",
       "key": "code",
       "fields": {
         "code": {

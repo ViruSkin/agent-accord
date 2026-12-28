@@ -2,10 +2,10 @@
   "v": 0,
   "name": "news",
   "version": "0.4",
-  "description": "Новости как факты (ADR 0020): факт — что, где, когда, на чём основано; материал — подача фактов редакцией (репортаж, разбор, мнение). Правки — новая запись с тем же code, история остаётся в журнале источника.",
+  "description": "News as facts (ADR 0020): a fact is what, where, when and what it is based on; a story is an editorial presentation of facts (report, analysis, opinion). A correction is a new record with the same code; the history stays in the source's journal.",
   "record_types": {
     "news.fact": {
-      "description": "Факт: что произошло, где, когда, на чём основано",
+      "description": "Fact: what happened, where, when, what it is based on",
       "key": "code",
       "fields": {
         "code": {
@@ -28,7 +28,7 @@
           "filter": true,
           "min": 1,
           "max": 80,
-          "description": "вид события, уточнение через точку; словарь — у индексатора"
+          "description": "event type, refined after a dot; the vocabulary is kept by the indexer"
         },
         "topics": {
           "type": "array",
@@ -39,7 +39,7 @@
             "max": 80
           },
           "max": 10,
-          "description": "рубрики"
+          "description": "topics"
         },
         "tags": {
           "type": "array",
@@ -78,7 +78,7 @@
             "filter": true
           },
           "max": 20,
-          "description": "записи, на которых основан факт (чужой факт — значит, это пересказ)"
+          "description": "records the fact is based on (someone else's fact means this is a retelling)"
         },
         "evidence": {
           "type": "array",
@@ -88,7 +88,7 @@
             "max": 500
           },
           "max": 20,
-          "description": "хеши снимков, документов, ссылки"
+          "description": "hashes of photos and documents, links"
         },
         "captures": {
           "type": "array",
@@ -98,13 +98,13 @@
             "max": 200000
           },
           "max": 10,
-          "description": "свидетельства съёмки (spec 09 §Свидетельство съёмки): устройство подписало снимок из evidence, время и место"
+          "description": "capture proofs (spec 09 §Capture proof): the device signed the photo from evidence, the time and the place"
         },
         "bond": {
           "type": "string",
           "min": 1,
           "max": 80,
-          "description": "залог очевидца у индексатора (bond/v0): id сделки залога"
+          "description": "witness bond held by the indexer (bond/v0): id of the bond deal"
         },
         "status": {
           "type": "enum",
@@ -118,12 +118,12 @@
         "note": {
           "type": "text",
           "max": 1000,
-          "description": "что исправлено или почему отозвано"
+          "description": "what was corrected or why it was withdrawn"
         }
       }
     },
     "news.story": {
-      "description": "Материал: подача фактов (репортаж, разбор, мнение)",
+      "description": "Story: a presentation of facts (report, analysis, opinion)",
       "key": "code",
       "fields": {
         "code": {
@@ -211,12 +211,12 @@
         "price": {
           "type": "money",
           "filter": "range",
-          "description": "платный материал: text — вступление, полный текст продаёт источник (покупка навсегда, ADR 0017)"
+          "description": "paid story: text is the introduction, the full text is sold by the source (a permanent purchase, ADR 0017)"
         }
       }
     },
     "news.source": {
-      "description": "Карточка источника: кто, о чём, где",
+      "description": "Source profile: who, about what, where",
       "key": "code",
       "fields": {
         "code": {
@@ -265,7 +265,7 @@
       }
     },
     "news.translation": {
-      "description": "Перевод чужой или своей записи; переводчик подписывает свой текст",
+      "description": "Translation of one's own or someone else's record; the translator signs their own text",
       "key": "code",
       "fields": {
         "code": {

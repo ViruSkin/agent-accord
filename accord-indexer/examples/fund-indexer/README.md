@@ -1,8 +1,8 @@
-# Пример: индексатор сборов средств (схема `fund`)
+# Example: a fundraising indexer (schema `fund`)
 
-Профиль `fund/v0` (`accord-protocol/spec/domains/fund`, ADR 0089).
+Profile `fund/v0` (`accord-protocol/spec/domains/fund`, ADR 0089).
 
-- `fund.organizer` — карточка организатора.
-- `fund.campaign` (ключ — `code`): название, цель, наименьший взнос, срок отзыва, срок решения.
+- `fund.organizer` — the organizer's profile.
+- `fund.campaign` (key — `code`): title, goal, minimum pledge, withdrawal deadline, decision deadline.
 
-Сколько уже собрано, в каталоге нет: это знает сеть (группа по сумме).
+The catalog does not say how much has been raised: the network knows that (a group by amount).

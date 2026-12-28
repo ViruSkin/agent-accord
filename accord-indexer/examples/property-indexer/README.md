@@ -1,8 +1,8 @@
-# Пример: индексатор объявлений о продаже имущества (схема `property`)
+# Example: an indexer of property sale listings (schema `property`)
 
-Сфера «переход права» (ADR 0078, профиль `property/v0`). Одна запись — `property.listing`: объект в реестре прав
-(`property` — его номер, ключ записи), вид (`realty`, `land`, `vehicle`, `vessel`), описание, цена, место; у машины —
-марка, модель, год, пробег, у жилья — площадь.
+The title transfer sphere (ADR 0078, profile `property/v0`). There is one record, `property.listing`: an object in the title registry
+(`property` is its number, the record key), kind (`realty`, `land`, `vehicle`, `vessel`), description, price, place; for a car —
+make, model, year, mileage, for a home — area.
 
-Право продавца индексатор не проверяет и не хранит: агент покупателя сверяет документ о собственности продавца со
-свежей выпиской реестра. Объявление после продажи продавец снимает сам.
+The indexer neither checks nor stores the seller's right: the buyer's agent compares the seller's title document with a
+fresh registry statement. After the sale the seller takes the listing down.

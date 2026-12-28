@@ -2,10 +2,10 @@
   "v": 0,
   "name": "property",
   "version": "0.1",
-  "description": "Пример схемы индексатора объявлений о продаже имущества с регистрацией права: жильё, земля, машины, лодки",
+  "description": "Example schema of an indexer of listings for the sale of property with title registration: homes, land, cars, boats",
   "record_types": {
     "property.listing": {
-      "description": "Объявление о продаже: объект в реестре прав, цена, место; у машины — марка, год, пробег",
+      "description": "Sale listing: the object in the title registry, price, place; for a car — make, year, mileage",
       "key": "property",
       "fields": {
         "property": {

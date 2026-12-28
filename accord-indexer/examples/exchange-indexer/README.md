@@ -1,10 +1,10 @@
-# Пример: индексатор обмена валют (схема `exchange`)
+# Example: a currency exchange indexer (schema `exchange`)
 
-Профиль `exchange/v0` (`accord-protocol/spec/domains/exchange`, ADR 0087).
+Profile `exchange/v0` (`accord-protocol/spec/domains/exchange`, ADR 0087).
 
-- `exchange.desk` — карточка обменника: название, описание.
-- `exchange.pair` (ключ — `pair`, например `EUR-THB`): что обменник принимает (`give`), что выдаёт (`get`), пределы
-  суммы клиента `min`, `max` в минимальных единицах его валюты.
+- `exchange.desk` — the exchanger's profile: name, description.
+- `exchange.pair` (key — `pair`, for example `EUR-THB`): what the exchanger takes (`give`), what it gives (`get`), the limits
+  on the client's amount `min`, `max` in minor units of the client's currency.
 
-Курса в каталоге нет: он меняется чаще, чем имеет смысл писать в журнал, и есть только в котировке, со сроком.
-Лицензию на обмен индексатор не проверяет: её проверяет агент клиента по паспорту в котировке.
+The catalog has no rate: it changes more often than is worth writing to the journal, and is found only in the quote, with an expiry.
+The indexer does not check the exchange license: the client's agent checks it by the passport in the quote.

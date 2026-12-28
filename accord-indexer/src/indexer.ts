@@ -1,4 +1,4 @@
-// Фреймворк индексатора: схемы, регистрация участников, проверка паспортов, копии публичных записей. spec: 03
+// Indexer framework: schemas, participant registration, passport checks, copies of public records. spec: 03
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -16,26 +16,26 @@ import {
 } from 'accord-core';
 import { verifyHiddenReview } from '../../accord-chain/src/review-hidden.ts';
 
-/** Поток подписки на запрос закрыт индексатором: последнее событие потока (spec 03 §Подписка на запрос). */
+/** The query subscription stream was closed by the indexer: the last event of the stream (spec 03 §Query subscription). */
 export const MT_INDEXER_QUERY_CLOSED = 'indexer.query.closed';
 /**
- * Решение о доступе к поиску (spec 03 §Подписка на поиск): строка — отказ с причиной; null — можно без срока;
- * { until } — можно, а подписка на запрос живёт до until (мс), дальше закрывается.
+ * Decision on access to search (spec 03 §Search subscription): a string is a refusal with a reason; null — allowed with no time limit;
+ * { until } — allowed, and a query subscription lives until until (ms), then it is closed.
  */
 export type SearchGrant = string | null | { until: number };
 
 export interface IndexerConfig {
-  /** Доверенные аккредиторы и их адреса. */
+  /** Trusted accreditors and their addresses. */
   accreditors: Record<Did, string>;
-  /** Какой паспорт требовать при регистрации; null — не требовать. */
-  /** Какой паспорт нужен участнику: один вид или любой из списка (например, прокат — организация или частник). */
+  /** Which passport to require at registration; null — require none. */
+  /** Which passport a participant needs: one kind or any from a list (for example, a rental owner is an organization or a private person). */
   require_credential: CredentialKind | CredentialKind[] | null;
-  /** Утверждения, которые участник обязан раскрыть при регистрации. */
+  /** Claims that a participant must disclose at registration. */
   required_claims: string[];
-  /** Леджеры, чьим справкам о закрытии индексатор доверяет при приёме отзывов. */
-  /** Сети Accord, чьим справкам о закрытии доверяем (для отзывов): did сети и её валидаторы. */
+  /** Ledgers whose closure certificates the indexer trusts when accepting reviews. */
+  /** Accord networks whose closure certificates we trust (for reviews): the network's did and its validators. */
   chains?: TrustedChain[];
-  /** Суды, чьи ордеры на удаление индексатор исполняет (spec 03 §Удаление по решению суда, ADR 0062). */
+  /** Courts whose removal warrants the indexer executes (spec 03 §Removal by court decision, ADR 0062). */
   courts?: Did[];
 }
 
@@ -49,35 +49,35 @@ export interface Participant {
   head: LogHead | null;
   registered_at: string;
   synced_at: string | null;
-  /** Последняя выданная квитанция. */
+  /** The last receipt issued. */
   last_receipt?: Receipt | null;
-  /** Зеркала журнала участника из его записи accord.storage (spec 13). */
+  /** Mirrors of the participant's journal from their accord.storage record (spec 13). */
   mirrors?: StorageRef[];
-  /** История участника разошлась с известной индексатору — он исключён до разбирательства. */
+  /** The participant's history diverged from the one the indexer knows — they are excluded until it is resolved. */
   diverged?: string;
-  /** Последняя полная подписанная запись участника — чтобы при расхождении было с чем сравнить (развилка). */
+  /** The participant's last complete signed record — so that there is something to compare with on divergence (fork). */
   last_record?: SignedRecord;
 }
 
 export interface StoredCopy { record: SignedRecord; id: RecordId; schema: RecordId; key: string | null }
 
 /**
- * Правила конкретного индексатора поверх схем (например, площадки объявлений): что принимать и что показывать.
- * Фреймворк о сферах не знает — правила задаёт пример.
+ * Rules of a particular indexer on top of the schemas (for example, a classifieds board): what to accept and what to show.
+ * The framework knows nothing about spheres — the rules are set by the example.
  */
 export interface IndexerPolicy {
-  /** Принять ли запись, уже прошедшую схему: причины отказа (пусто — принять). Отказ попадает в квитанцию. */
+  /** Whether to accept a record that has already passed the schema: reasons for refusal (empty — accept). A refusal goes into the receipt. */
   admit?(p: Participant, r: SignedRecord, ix: Indexer): string[] | Promise<string[]>;
-  /** Показывать ли принятую запись в поиске сейчас (например, пока действует залог). */
+  /** Whether to show an accepted record in search right now (for example, while the bond is in place). */
   visible?(p: Participant, c: StoredCopy): boolean;
   /**
-   * Чем кончился приём записи, которую admit пропустил: копия записана (true) или отклонена позже (false).
-   * Нужен правилам, которые резервируют место под лимит в момент проверки (spec 03 §Правила приёма).
+   * How the admission of a record let through by admit ended: the copy was written (true) or rejected later (false).
+   * Needed by rules that reserve a place under a limit at the moment of the check (spec 03 §Admission rules).
    */
   settle?(r: SignedRecord, accepted: boolean): void;
 }
 
-/** Как индексатор ходит в сеть: по умолчанию HTTP; в тестах можно подменить. */
+/** How the indexer accesses the network: HTTP by default; can be replaced in tests. */
 export type ChannelFactory = (url: string) => Channel;
 
 const fileOf = (did: Did) => did.slice(did.lastIndexOf(':') + 1);
@@ -91,9 +91,9 @@ export class Indexer {
       removed: join(dir, 'removed.json') };
   }
 
-  /** Создать индексатор и опубликовать его схемы. */
+  /** Create an indexer and publish its schemas. */
   static async init(dir: string, schemas: SchemaBody[], config: Partial<IndexerConfig> = {}): Promise<Indexer> {
-    for (const s of schemas) { const e = schemaErrors(s); if (e.length) throw new Error(`схема ${(s as SchemaBody).name}: ${e.join('; ')}`); }
+    for (const s of schemas) { const e = schemaErrors(s); if (e.length) throw new Error(`schema ${(s as SchemaBody).name}: ${e.join('; ')}`); }
     const p = Indexer.paths(dir);
     createKeyFile(p.keys);
     writeFileSync(p.config, JSON.stringify({ ...DEFAULT_CONFIG, ...config }, null, 2) + '\n');
@@ -115,20 +115,20 @@ export class Indexer {
   private policy: IndexerPolicy = {};
   private searchGate?: (from: Did) => SearchGrant;
   /**
-   * Кто может искать (подписка на поиск, spec 03): null или { until } — можно, строка — отказ с причиной.
-   * Один и тот же пропуск и расход — для разового поиска (каждая страница) и для открытия подписки на запрос.
+   * Who may search (search subscription, spec 03): null or { until } — allowed, a string — a refusal with a reason.
+   * The same pass and usage apply to a single search (each page) and to opening a query subscription.
    */
   useSearchGate(fn: (from: Did) => SearchGrant) { this.searchGate = fn; }
-  /** Пустить к поиску или отказать с payment_required; учёт расхода — внутри fn, в одном синхронном шаге с проверкой. */
+  /** Admit to search or refuse with payment_required; usage is counted inside fn, in one synchronous step with the check. */
   private gate(from: Did): { until: number } | null {
     const g = this.searchGate?.(from) ?? null;
     if (typeof g === 'string') throw new AccordError('payment_required', g);
     return g;
   }
-  /** Задать правила индексатора поверх схем. */
+  /** Set the indexer's rules on top of the schemas. */
   usePolicy(p: IndexerPolicy): void { this.policy = p; }
 
-  /** Опубликовать ещё одну схему (новую версию). */
+  /** Publish one more schema (a new version). */
   async publishSchema(s: SchemaBody): Promise<RecordId> {
     const e = schemaErrors(s);
     if (e.length) throw new Error(e.join('; '));
@@ -148,7 +148,7 @@ export class Indexer {
     return out;
   }
 
-  // ---------- участники ----------
+  // ---------- participants ----------
 
   private pPath(did: Did) { return join(Indexer.paths(this.dir).participants, `${fileOf(did)}.json`); }
   private cPath(did: Did) { return join(Indexer.paths(this.dir).copies, `${fileOf(did)}.jsonl`); }
@@ -162,13 +162,13 @@ export class Indexer {
   }
   private saveParticipant(p: Participant) { writeFileSync(this.pPath(p.did), JSON.stringify(p, null, 2) + '\n'); }
 
-  /** Все принятые копии записей участника. */
+  /** All accepted copies of a participant's records. */
   copies(did: Did): StoredCopy[] {
     if (!existsSync(this.cPath(did))) return [];
     return readFileSync(this.cPath(did), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as StoredCopy);
   }
 
-  /** Действующие объекты: для типов с ключом — последняя запись по ключу. */
+  /** Active objects: for types with a key — the latest record by key. */
   current(did: Did): StoredCopy[] {
     const byKey = new Map<string, StoredCopy>();
     const out: StoredCopy[] = [];
@@ -179,9 +179,9 @@ export class Indexer {
     return [...out, ...byKey.values()].sort((a, b) => a.record.seq - b.record.seq);
   }
 
-  /** Картина доверия: журналы аккредиторов и верификаторов, которых они аккредитовали. */
+  /** Trust view: the journals of accreditors and of the verifiers they accredited. */
   async trustView(): Promise<TrustView> {
-    if (!this.live || this.connecting) { try { await this.connectTrust(); } catch { /* недоступны — проверим по запросу ниже */ } }
+    if (!this.live || this.connecting) { try { await this.connectTrust(); } catch { /* unavailable — we will check on request below */ } }
     if (this.live) return this.live.view;
     const view = new TrustView(Object.keys(this.config.accreditors) as Did[]);
     const verifierUrls = new Map<Did, string>();
@@ -195,41 +195,41 @@ export class Indexer {
     }
     for (const [did, url] of verifierUrls) {
       try { view.ingest((await fetchLog(this.channel(url), this.keys, did)).records); }
-      catch { /* верификатор недоступен — его отзывы неизвестны; паспорта проверятся по тому, что есть */ }
+      catch { /* the verifier is unavailable — its revocations are unknown; passports will be checked against what we have */ }
     }
     return view;
   }
 
-  // ---------- живое доверие: подписка на журналы аккредиторов и верификаторов ----------
+  // ---------- live trust: subscription to the journals of accreditors and verifiers ----------
 
   private live: { view: TrustView; subs: Map<Did, LogSubscription>; heads: Map<Did, LogHead>; urls: Map<Did, string>; established: boolean } | null = null;
   /**
-   * Связь с журналами доверия оборвалась: картина доверия устарела с момента at. Пока связь не восстановлена,
-   * индексатор не выдаёт поиск и не открывает подписки на запрос — отзыв паспорта мог прийти в разрыв.
-   * Подписка восстанавливается от известных голов журналов: продолжение проверяется по номерам записей (seq).
+   * The connection to the trust journals was lost: the trust view is stale from the moment at. Until the connection is restored,
+   * the indexer serves no search and opens no query subscriptions — a passport revocation may have arrived during the gap.
+   * The subscription resumes from the known journal heads: the continuation is checked by record numbers (seq).
    */
   private trustGap: { view: TrustView; heads: Map<Did, LogHead>; urls: Map<Did, string>; reason: string; at: string } | null = null;
   private revokedListeners = new Set<(did: Did, reason: string) => void>();
   private trustLostListeners = new Set<(reason: string) => void>();
   private trustRestoredListeners = new Set<() => void>();
 
-  /** Узнать, когда участник потерял паспорт (отзыв паспорта или аккредитации верификатора). */
+  /** Learn when a participant has lost their passport (revocation of the passport or of the verifier's accreditation). */
   onRevoked(fn: (did: Did, reason: string) => void): () => void { this.revokedListeners.add(fn); return () => this.revokedListeners.delete(fn); }
-  /** Явное событие: подписка на журналы доверия оборвалась (не молча). */
+  /** Explicit event: the subscription to the trust journals was lost (not silently). */
   onTrustLost(fn: (reason: string) => void): () => void { this.trustLostListeners.add(fn); return () => this.trustLostListeners.delete(fn); }
-  /** Подписка на журналы доверия восстановлена без пропусков (от известных голов). */
+  /** The subscription to the trust journals was restored without gaps (from the known heads). */
   onTrustRestored(fn: () => void): () => void { this.trustRestoredListeners.add(fn); return () => this.trustRestoredListeners.delete(fn); }
-  /** Почему картина доверия сейчас не живая (null — живая или не подключалась). */
+  /** Why the trust view is not live now (null — it is live or was never connected). */
   trustBroken(): string | null { return this.trustGap?.reason ?? null; }
 
   /**
-   * Подключиться по WebSocket к журналам доверенных аккредиторов, а через записи
-   * аккредитации — к журналам верификаторов. Отзывы приходят сразу, и участник
-   * с отозванным паспортом в тот же момент пропадает из поиска. Никаких периодических проверок.
-   * После обрыва — продолжение от известных голов: подписка проверяет, что новые записи идут сразу за ними.
+   * Connect over WebSocket to the journals of trusted accreditors and, through accreditation
+   * records, to the journals of verifiers. Revocations arrive at once, and a participant
+   * with a revoked passport disappears from search at that very moment. No periodic checks.
+   * After a loss of connection it continues from the known heads: the subscription checks that new records follow them directly.
    */
   async connectTrust(): Promise<void> {
-    // уже подключаемся — дождаться того же подключения: иначе параллельный вызов получил бы ещё пустую картину доверия
+    // already connecting — wait for the same connection: otherwise a parallel call would get a trust view that is still empty
     if (this.connecting) return this.connecting;
     if (this.live) return;
     const c = this.connecting = this.openTrust().finally(() => { if (this.connecting === c) this.connecting = null; });
@@ -247,13 +247,13 @@ export class Indexer {
       if (this.live !== live) return;
       this.live = null;
       for (const [d, s] of live.subs) { const h = s.head(); if (h) heads.set(d, h); s.close(); }
-      // первое подключение не удалось — это не разрыв: живой картины ещё не было (поведение как без подписки)
+      // the first connection failed — this is not a gap: there was no live view yet (behaves as without a subscription)
       if (!live.established && !this.trustGap) return;
-      // разрыв — явное событие: и для своих слушателей, и для подписчиков на запрос (их данные больше не проверены доверием)
-      if (this.trustGap) return;                                     // разрыв уже объявлен, повторная попытка не удалась
+      // a gap is an explicit event: both for our own listeners and for query subscribers (their data is no longer backed by trust checks)
+      if (this.trustGap) return;                                     // the gap has already been announced, a retry failed
       this.trustGap = { view, heads, urls, reason, at: new Date().toISOString() };
       for (const fn of this.trustLostListeners) { try { fn(reason); } catch { /* */ } }
-      for (const close of [...this.queryWatchClosers]) close(`картина доверия индексатора прервана: ${reason}`);
+      for (const close of [...this.queryWatchClosers]) close(`the indexer's trust view was interrupted: ${reason}`);
     };
     const follow = async (did: Did, url: string): Promise<void> => {
       if (live.subs.has(did)) return;
@@ -271,42 +271,42 @@ export class Indexer {
           }
           this.revalidate();
         },
-        onClose: () => lost(`связь с журналом ${did} оборвалась`),
-        onError: e => lost(`журнал ${did}: ${e.message}`),
+        onClose: () => lost(`connection to the journal of ${did} was lost`),
+        onError: e => lost(`journal ${did}: ${e.message}`),
       });
       live.subs.set(did, sub);
       await sub.ready;
       await Promise.all(pending);
     };
     try {
-      // аккредиторы из настроек и уже известные верификаторы (их аккредитации после обрыва заново не придут)
+      // accreditors from the settings and the already known verifiers (their accreditations will not arrive again after a loss of connection)
       const all = new Map<Did, string>([...urls, ...(Object.entries(this.config.accreditors) as [Did, string][])]);
       await Promise.all([...all].map(([d, u]) => follow(d, u)));
     } catch (e) { lost((e as Error).message); throw e; }
-    if (this.live !== live) throw new AccordError('unavailable', `журналы доверия: ${this.trustGap?.reason ?? 'связь оборвалась'}`);
+    if (this.live !== live) throw new AccordError('unavailable', `trust journals: ${this.trustGap?.reason ?? 'the connection was lost'}`);
     live.established = true;
     if (gap) { this.trustGap = null; this.revalidate(); for (const fn of this.trustRestoredListeners) { try { fn(); } catch { /* */ } } }
   }
 
-  /** Отключиться от журналов доверия (по своей воле: это не разрыв). */
+  /** Disconnect from the trust journals (by our own choice: this is not a gap). */
   disconnectTrust(): void { const l = this.live; if (l) { this.live = null; for (const s of l.subs.values()) s.close(); } }
 
-  /** Картина доверия прервана — сначала попробовать восстановить (по запросу, не по таймеру); не вышло — отказ. */
+  /** The trust view is interrupted — first try to restore it (on request, not on a timer); if that fails, refuse. */
   private async requireTrust(): Promise<void> {
     if (!this.trustGap || !this.config.require_credential) return;
     try { await this.connectTrust(); }
-    catch { throw new AccordError('unavailable', `картина доверия прервана с ${this.trustGap?.at}: ${this.trustGap?.reason}; выдача могла устареть`); }
+    catch { throw new AccordError('unavailable', `the trust view has been interrupted since ${this.trustGap?.at}: ${this.trustGap?.reason}; results may be out of date`); }
   }
 
-  /** Сверить паспорта участников с текущей картиной доверия. Вызывается на каждое новое событие доверия. */
+  /** Check the participants' passports against the current trust view. Called on every new trust event. */
   private revalidate(): void {
     const view = this.live?.view;
     if (!view || !this.config.require_credential) return;
     for (const p of this.participants()) {
       const c = p.credential;
       if (!c || c.revoked) continue;
-      const reason = view.isCredentialRevoked(c.issuer, c.id) ? 'паспорт отозван'
-        : !view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at)) ? 'аккредитация верификатора отозвана' : null;
+      const reason = view.isCredentialRevoked(c.issuer, c.id) ? 'passport revoked'
+        : !view.accreditationFor(c.issuer, c.kind, new Date(c.issued_at)) ? 'verifier accreditation revoked' : null;
       if (!reason) continue;
       this.saveParticipant({ ...p, credential: { ...c, revoked: true } });
       this.unfollow(p.did);
@@ -314,49 +314,49 @@ export class Indexer {
     }
   }
 
-  /** Регистрация: проверить паспорт, запомнить участника, забрать его журнал. */
+  /** Registration: check the passport, remember the participant, fetch their journal. */
   async register(from: Did, body: unknown): Promise<Receipt> {
     const b = (body ?? {}) as { url?: unknown; credential?: unknown; disclosures?: unknown };
     let url: string;
-    try { url = new URL(String(b.url)).toString(); } catch { throw new AccordError('bad_request', 'url: адрес узла'); }
+    try { url = new URL(String(b.url)).toString(); } catch { throw new AccordError('bad_request', 'url: node address'); }
     let claims: Record<string, Json> = {};
     let credential: Participant['credential'] = null;
     if (this.config.require_credential) {
       const r = verifyCredentialBundle({ credential: b.credential, disclosures: b.disclosures }, from, await this.trustView(), { audience: this.did });
-      if (!r.ok) throw new AccordError('forbidden', `паспорт не принят: ${r.errors.join('; ')}`);
+      if (!r.ok) throw new AccordError('forbidden', `passport not accepted: ${r.errors.join('; ')}`);
       const kinds = Array.isArray(this.config.require_credential) ? this.config.require_credential : [this.config.require_credential];
-      if (!kinds.includes(r.credential.kind)) throw new AccordError('forbidden', `нужен паспорт вида ${kinds.join(' или ')}`);
+      if (!kinds.includes(r.credential.kind)) throw new AccordError('forbidden', `a passport of kind ${kinds.join(' or ')}`);
       const missing = this.config.required_claims.filter(c => !(c in r.claims));
-      if (missing.length) throw new AccordError('forbidden', `нужно раскрыть: ${missing.join(', ')}`);
+      if (missing.length) throw new AccordError('forbidden', `must be disclosed: ${missing.join(', ')}`);
       claims = r.claims;
       credential = { id: r.credential.id, issuer: r.credential.issuer, kind: r.credential.kind, issued_at: r.credential.issued_at, expires_at: r.credential.expires_at };
     }
     const prev = this.participant(from);
-    if (this.fork(from)) throw new AccordError('chain_mismatch', 'развилка журнала участника доказана (02 §Развилка)');
-    if (prev?.diverged) throw new AccordError('chain_mismatch', `история журнала участника разошлась: ${prev.diverged}`);
+    if (this.fork(from)) throw new AccordError('chain_mismatch', 'a fork of the participant\'s journal is proven (02 §Fork)');
+    if (prev?.diverged) throw new AccordError('chain_mismatch', `the participant's journal history diverged: ${prev.diverged}`);
     this.saveParticipant({ did: from, url, claims, credential, head: prev?.head ?? null, registered_at: prev?.registered_at ?? new Date().toISOString(), synced_at: prev?.synced_at ?? null, last_receipt: prev?.last_receipt ?? null });
     return this.catchUp(from);
   }
 
-  // ---------- приём записей участников ----------
+  // ---------- admission of participants' records ----------
 
   private follows = new Map<Did, LogSubscription>();
   private ingestQueue = new Map<Did, Promise<unknown>>();
   private receiptListeners = new Set<(r: Receipt) => void>();
   private copyListeners = new Set<(p: Participant, copies: StoredCopy[]) => void>();
-  /** Новые принятые записи участника — в момент приёма (для подписок на запрос и правил индексатора). */
+  /** A participant's newly accepted records — at the moment of admission (for query subscriptions and the indexer's rules). */
   onCopies(fn: (p: Participant, copies: StoredCopy[]) => void): () => void { this.copyListeners.add(fn); return () => this.copyListeners.delete(fn); }
 
   /**
-   * Подписка на запрос: проверить запрос и присылать каждую новую запись под него — сразу после приёма, с учётом
-   * правил показа (visible) и паспорта автора. Ни опроса, ни «новое с прошлого раза».
+   * Query subscription: check the query and send every new record matching it — right after admission, subject to the
+   * visibility rules (visible) and the author's passport. No polling and no 'what is new since last time'.
    */
   async watchQuery(q: SearchQuery, send: (body: Json) => void): Promise<() => void> {
     await this.requireTrust();
     const schema = (await this.schemas()).find(s => s.id === q.schema)?.body;
-    if (!schema) throw new AccordError('not_found', 'у индексатора нет такой схемы');
+    if (!schema) throw new AccordError('not_found', 'this indexer has no such schema');
     const errs = queryErrors(schema, q);
-    if (q.after !== undefined) errs.push('after: только для поиска — подписка идёт с новых записей');
+    if (q.after !== undefined) errs.push('after: only for search — a subscription starts from new records');
     if (errs.length) throw new AccordError('bad_request', errs.join('; '));
     const hash = qHash(q);
     return this.onCopies((p, copies) => {
@@ -372,10 +372,10 @@ export class Indexer {
     });
   }
 
-  /** Квитанции в момент выдачи (после регистрации и после каждой новой порции записей участника). */
+  /** Receipts at the moment of issue (after registration and after every new batch of the participant's records). */
   onReceipt(fn: (r: Receipt) => void): () => void { this.receiptListeners.add(fn); return () => this.receiptListeners.delete(fn); }
 
-  /** Проверить записи по схемам, сохранить принятые, выдать квитанцию. Записи уже проверены как цепочка. */
+  /** Check records against the schemas, store the accepted ones, issue a receipt. The records are already verified as a chain. */
   private async ingest(did: Did, records: SignedRecord[], head: LogHead): Promise<Receipt> {
     const p = this.participant(did)!;
     const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
@@ -384,19 +384,19 @@ export class Indexer {
     const fresh: StoredCopy[] = [];
     const removed = this.removed();
     for (const r of records) {
-      if (r.visibility !== 'public' || r.schema === null) continue;   // не для индексатора
+      if (r.visibility !== 'public' || r.schema === null) continue;   // not for the indexer
       const id = recordId(r);
-      if (removed[id]) { rejected.push({ id, errors: [`удалено по решению суда: ордер ${removed[id]}`] }); continue; }
+      if (removed[id]) { rejected.push({ id, errors: [`removed by court decision: warrant ${removed[id]}`] }); continue; }
       const schema = schemas.get(r.schema as RecordId);
-      if (!schema) { rejected.push({ id, errors: ['схема не этого индексатора'] }); continue; }
+      if (!schema) { rejected.push({ id, errors: ['the schema does not belong to this indexer'] }); continue; }
       const errors = validateBySchema(schema, r.type, r.body);
       if (errors.length) { rejected.push({ id, errors }); continue; }
       const refused = this.policy.admit ? await this.policy.admit(p, r, this) : [];
       if (refused.length) { rejected.push({ id, errors: refused }); continue; }
-      // пока шла проверка (await), запись могли удалить по ордеру: проверка и запись копии — в одном синхронном шаге,
-      // без await между ними, иначе удалённая запись вернулась бы в выдачу (spec 03 §Удаление по решению суда)
+      // while the check was running (await), the record may have been removed by a warrant: the check and the write of the copy are one synchronous step,
+      // with no await between them, otherwise a removed record would return to the results (spec 03 §Removal by court decision)
       const gone = this.removed()[id];
-      if (gone) { this.policy.settle?.(r, false); rejected.push({ id, errors: [`удалено по решению суда: ордер ${gone}`] }); continue; }
+      if (gone) { this.policy.settle?.(r, false); rejected.push({ id, errors: [`removed by court decision: warrant ${gone}`] }); continue; }
       const copy: StoredCopy = { record: r, id, schema: r.schema as RecordId, key: recordKey(schema, r.type, r.body) };
       try { appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n'); }
       catch (e) { this.policy.settle?.(r, false); throw e; }
@@ -414,18 +414,18 @@ export class Indexer {
   }
 
   /**
-   * Подписаться на журнал участника: новые записи (обновления каталога и т. п.) приходят
-   * сразу, индексатор принимает их и выдаёт квитанцию. Подмена истории — подписка
-   * закрывается, участник помечается как расходящийся.
+   * Subscribe to a participant's journal: new records (catalog updates and so on) arrive
+   * at once, the indexer admits them and issues a receipt. If the history is replaced, the subscription
+   * is closed and the participant is marked as diverged.
    */
   async follow(did: Did, skip?: string): Promise<void> {
     if (this.follows.has(did)) return;
     const p = this.participant(did);
     if (!p || p.credential?.revoked || p.diverged) return;
-    // источники по порядку: сам автор, затем его зеркала (spec 13): автор не на связи — журнал идёт из зеркала
+    // sources in order: the author, then their mirrors (spec 13): if the author is offline, the journal comes from a mirror
     const sources = [{ key: 'author', url: p.url, mirror: null as StorageRef | null }, ...(p.mirrors ?? []).map(m => ({ key: m.did, url: m.url, mirror: m }))];
     for (const src of sources.filter(s => s.key !== skip)) {
-      // продолжить от самой свежей известной головы: своей подписки или принятой при регистрации (catchUp)
+      // continue from the freshest known head: that of our own subscription or the one accepted at registration (catchUp)
       const h1 = this.heads.get(did) ?? null, h2 = this.participant(did)?.head ?? null;
       const anchor = (h1 && (!h2 || h1.seq >= h2.seq) ? h1 : h2) ?? undefined;
       let established = false;
@@ -436,11 +436,11 @@ export class Indexer {
         const prev = this.ingestQueue.get(did) ?? Promise.resolve();
         this.ingestQueue.set(did, prev.then(() => this.ingest(did, recs, head)).catch(() => {}));
       };
-      // соединение оборвалось после установки — сразу к следующему источнику (по событию обрыва, не по таймеру)
+      // the connection was lost after it was established — go straight to the next source (on the loss event, not on a timer)
       const lost = () => { if (this.follows.get(did) !== sub) return; this.follows.delete(did); if (established && !this.closing.has(sub)) void this.follow(did, src.key); };
       const sub: LogSubscription = src.mirror
         ? subscribeMirroredLog(src.url, this.keys, src.mirror.did, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
-          // зеркало отдало не то — виновато зеркало, а не автор: к следующему источнику
+          // the mirror served the wrong thing — the mirror is at fault, not the author: on to the next source
           onError: () => { this.closing.add(sub); sub.close(); if (this.follows.get(did) === sub) { this.follows.delete(did); if (established) void this.follow(did, src.key); } } })
         : subscribeLog(src.url, this.keys, did, { ...(anchor ? { anchor } : {}), onRecords, onClose: lost,
           onError: e => { const cur = this.participant(did); if (cur) this.saveParticipant({ ...cur, diverged: e.message }); this.unfollow(did); void this.proveFork(did).catch(() => {}); } });
@@ -449,24 +449,24 @@ export class Indexer {
       catch { if (this.follows.get(did) === sub) this.follows.delete(did); this.closing.add(sub); sub.close(); }
     }
   }
-  /** Голова журнала у текущей подписки — с неё продолжает следующий источник. */
+  /** The journal head of the current subscription — the next source continues from it. */
   private heads = new Map<Did, LogHead | null>();
-  /** Подписки, закрытые нами (их обрыв не повод искать другой источник). */
+  /** Subscriptions closed by us (their loss is no reason to look for another source). */
   private closing = new WeakSet<object>();
 
   unfollow(did: Did): void { const s = this.follows.get(did); if (s) { this.closing.add(s); s.close(); } this.follows.delete(did); }
-  /** Откуда сейчас идёт журнал участника: 'author', did зеркала или null. */
+  /** Where the participant's journal is coming from now: 'author', the did of a mirror or null. */
   followingFrom(did: Did): string | null { return this.followSource.get(did) ?? null; }
   private followSource = new Map<Did, string>();
   private sourceListeners = new Set<(did: Did, source: string) => void>();
-  /** Узнать, откуда пошёл журнал участника после (пере)подключения: 'author' или did зеркала. */
+  /** Learn where the participant's journal started coming from after a (re)connection: 'author' or the did of a mirror. */
   onSource(fn: (did: Did, source: string) => void): () => void { this.sourceListeners.add(fn); return () => this.sourceListeners.delete(fn); }
 
-  /** Подписаться на всех действующих участников (например, при запуске службы). */
+  /** Subscribe to all active participants (for example, when the service starts). */
   async followAll(): Promise<void> { await Promise.all(this.participants().map(p => this.follow(p.did))); }
   stopFollowing(): void { for (const d of [...this.follows.keys()]) this.unfollow(d); }
 
-  /** Догнать журнал участника от известной головы (при регистрации) и подписаться на продолжение. */
+  /** Catch up with the participant's journal from the known head (at registration) and subscribe to what follows. */
   private async catchUp(did: Did): Promise<Receipt> {
     const p = this.participant(did)!;
     this.unfollow(did);
@@ -478,33 +478,33 @@ export class Indexer {
       throw new AccordError('chain_mismatch', (e as Error).message);
     }
     const head = fetched.head;
-    if (!head) throw new AccordError('bad_request', 'журнал участника пуст');
+    if (!head) throw new AccordError('bad_request', 'the participant\'s journal is empty');
     const receipt = await this.ingest(did, fetched.records, head);
     this.heads.set(did, head);
     await this.follow(did);
     return receipt;
   }
 
-  // ---------- развилка (02 §Развилка) ----------
+  // ---------- fork (02 §Fork) ----------
 
   private forkPath(did: Did) { return join(Indexer.paths(this.dir).forks, `${fileOf(did)}.json`); }
-  /** Доказательство развилки журнала автора, если оно есть. */
+  /** Proof of a fork in the author's journal, if there is one. */
   fork(did: Did): ForkProof | null { const p = this.forkPath(did); return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ForkProof : null; }
 
   /**
-   * Принять доказательство развилки (своё или присланное кем угодно): автор больше не выдаётся,
-   * вместо его записей в поиске — доказательство; повторная регистрация — отказ.
+   * Accept a fork proof (our own or sent by anyone): the author is no longer served,
+   * search returns the proof instead of their records; a repeated registration is refused.
    */
   acceptFork(x: unknown): ForkProof {
     const f = asForkProof(x);
-    if (!f) throw new AccordError('bad_request', 'это не доказательство развилки: нужны две разные подписанные записи автора с одним seq');
+    if (!f) throw new AccordError('bad_request', 'this is not a fork proof: two different signed records by the author with the same seq');
     if (!this.fork(f.author)) writeFileSync(this.forkPath(f.author), JSON.stringify(f) + '\n');
     const p = this.participant(f.author);
-    if (p) { this.saveParticipant({ ...p, diverged: `развилка журнала на seq ${f.seq}` }); this.unfollow(f.author); }
+    if (p) { this.saveParticipant({ ...p, diverged: `journal fork at seq ${f.seq}` }); this.unfollow(f.author); }
     return f;
   }
 
-  /** История разошлась — найти доказательство: записи, что индексатор уже видел, против полного журнала автора сейчас. */
+  /** The history diverged — find the proof: the records the indexer has already seen against the author's full journal now. */
   private async proveFork(did: Did): Promise<ForkProof | null> {
     const p = this.participant(did);
     if (!p || this.fork(did)) return this.fork(did);
@@ -515,16 +515,16 @@ export class Indexer {
     return f ? this.acceptFork(f) : null;
   }
 
-  // ---------- отзывы ----------
+  // ---------- reviews ----------
 
-  /** Принять копию отзыва: подпись автора, справка доверенного леджера, автор — сторона сделки. */
+  /** Accept a copy of a review: the author's signature, a certificate of a trusted ledger, the author is a party to the deal. */
   private reviewListeners = new Map<Did, Set<(r: SignedRecord) => void>>();
   async acceptReview(from: Did, record: unknown): Promise<{ accepted: true }> {
-    // скрытый отзыв (spec 07 §Скрытый отзыв): вместо справки о сделке — доказательство билета, проверка по сети
+    // hidden review (spec 07 §Hidden review): instead of a deal certificate — a proof of the ticket, checked against the network
     const v = (record as SignedRecord | null)?.type === RT_REVIEW_HIDDEN ? await verifyHiddenReview(record, this.config.chains ?? []) : verifyReview(record, this.config.chains ?? []);
     if (!v.ok) throw new AccordError('bad_request', v.errors.join('; '));
-    if (v.review.author !== from) throw new AccordError('forbidden', 'копию отзыва присылает его автор');
-    if (this.removed()[recordId(v.review)]) throw new AccordError('forbidden', 'отзыв удалён по решению суда');
+    if (v.review.author !== from) throw new AccordError('forbidden', 'a copy of a review must be sent by its author');
+    if (this.removed()[recordId(v.review)]) throw new AccordError('forbidden', 'the review was removed by court decision');
     const p = join(Indexer.paths(this.dir).reviews, `${fileOf(v.body.subject)}.jsonl`);
     if (existsSync(p) && readFileSync(p, 'utf8').includes(v.review.sig)) return { accepted: true };
     appendFileSync(p, JSON.stringify(v.review) + '\n');
@@ -537,23 +537,23 @@ export class Indexer {
     return existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord) : [];
   }
 
-  // ---------- удаление по решению суда (spec 03, ADR 0062) ----------
+  // ---------- removal by court decision (spec 03, ADR 0062) ----------
 
-  /** Удалённые записи: id записи → id ордера. */
+  /** Removed records: record id → warrant id. */
   removed(): Record<RecordId, string> { const f = Indexer.paths(this.dir).removed; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
 
   /**
-   * Исполнить ордер суда: ордер подписан доверенным судом, назначен этому индексатору, не истёк, называет записи автора.
-   * Копии записей стираются и больше не принимаются: их нет ни в поиске, ни в подписках на запрос, ни среди отзывов.
-   * Исполнение — запись в своём журнале: по какому ордеру и что удалено.
+   * Execute a court warrant: the warrant is signed by a trusted court, addressed to this indexer, has not expired and names the author's records.
+   * Copies of the records are erased and never accepted again: they are absent from search, from query subscriptions and from reviews.
+   * The execution is a record in our own journal: under which warrant and what was removed.
    */
   async remove(raw: unknown): Promise<SignedRecord> {
     const v = verifyWarrant(raw);
     if (!v.ok) throw new AccordError('bad_request', v.errors.join('; '));
     const w = v.warrant, sc = w.scope.remove;
-    if (!(this.config.courts ?? []).includes(w.issuer)) throw new AccordError('forbidden', 'ордер выдал не суд, которому доверяет индексатор');
-    if (w.to !== this.did || !sc) throw new AccordError('forbidden', 'ордер не на удаление у этого индексатора');
-    if (!sc.records?.length || !sc.author) throw new AccordError('bad_request', 'индексатор держит только записи: нужны records и author');
+    if (!(this.config.courts ?? []).includes(w.issuer)) throw new AccordError('forbidden', 'the warrant was not issued by a court this indexer trusts');
+    if (w.to !== this.did || !sc) throw new AccordError('forbidden', 'the warrant is not for removal at this indexer');
+    if (!sc.records?.length || !sc.author) throw new AccordError('bad_request', 'an indexer holds only records: required are records and author');
     const rm = this.removed();
     for (const id of sc.records) rm[id as RecordId] = v.id;
     writeFileSync(Indexer.paths(this.dir).removed, JSON.stringify(rm, null, 2) + '\n');
@@ -561,7 +561,7 @@ export class Indexer {
     if (existsSync(f)) { const keep = this.copies(sc.author).filter(c => !rm[c.id]); writeFileSync(f, keep.map(c => JSON.stringify(c)).join('\n') + (keep.length ? '\n' : '')); }
     const p = this.participant(sc.author);
     if (p?.last_record && rm[recordId(p.last_record)]) { const { last_record: _, ...rest } = p; this.saveParticipant(rest); }
-    // отзыв подписан ключом роли: автор в ордере — этот ключ
+    // the review is signed with a role key: the author in the warrant is that key
     const rd = Indexer.paths(this.dir).reviews;
     for (const name of readdirSync(rd).filter(n => n.endsWith('.jsonl'))) {
       const all = readFileSync(join(rd, name), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as SignedRecord);
@@ -571,21 +571,21 @@ export class Indexer {
     return this.log.append({ type: RT_INDEXER_REMOVED, body: { warrant: w, records: sc.records, author: sc.author, at: new Date().toISOString() } as unknown as Json });
   }
 
-  // ---------- поиск ----------
+  // ---------- search ----------
 
   /**
-   * Поиск по копиям. Возвращает **все** совпадения по фильтру (постранично) и
-   * записи-контекст авторов. Порядок — по sort запроса (без него — по расстоянию при near), затем по id и варианту;
-   * ключ порядка каждой строки агент пересчитает сам (spec: 03 §Порядок выдачи).
+   * Search over the copies. Returns **all** matches for the filter (page by page) and
+   * the authors' context records. The order follows the query's sort (without it — by distance when near is given), then id and variant;
+   * the agent recomputes the sort key of each row itself (spec: 03 §Result order).
    */
   async search(full: SearchQuery): Promise<SearchResultsBody> {
     await this.requireTrust();
-    // after — курсор: последняя строка прежней страницы (spec 03 §Порядок выдачи). Он входит в запрос, а значит и в
-    // query_hash подписанного ответа: индексатор обязуется, что на странице — все строки строго после курсора.
+    // after is a cursor: the last row of the previous page (spec 03 §Result order). It is part of the query, and therefore of the
+    // query_hash of the signed response: the indexer commits that the page holds all rows strictly after the cursor.
     const q = (full ?? {}) as SearchQuery, after = q.after;
     const schemas = new Map((await this.schemas()).map(s => [s.id, s.body]));
     const schema = schemas.get(q.schema);
-    if (!schema) throw new AccordError('not_found', 'у индексатора нет такой схемы');
+    if (!schema) throw new AccordError('not_found', 'this indexer has no such schema');
     const errs = queryErrors(schema, q);
     if (errs.length) throw new AccordError('bad_request', errs.join('; '));
 
@@ -593,10 +593,10 @@ export class Indexer {
     const context = new Map<Did, SignedRecord[]>();
     const forks: ForkProof[] = [];
     for (const p of this.participants()) {
-      // раздвоенный журнал: если записи автора подошли бы — вместо них доказательство развилки
+      // forked journal: if the author's records would have matched, the fork proof is returned instead of them
       const forked = this.fork(p.did);
       if (forked) { if (this.current(p.did).some(c => c.schema === q.schema && c.record.type === q.type && matchRecord(schema, q, c.record))) forks.push(forked); continue; }
-      if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) continue;   // отозванный или просроченный паспорт, разошедшаяся история — не показываем
+      if (p.diverged || (p.credential && (p.credential.revoked || Date.parse(p.credential.expires_at) <= Date.now()))) continue;   // a revoked or expired passport, a diverged history — not shown
       const cur = this.current(p.did).filter(c => c.schema === q.schema && (!this.policy.visible || this.policy.visible(p, c)));
       const ctx = cur.filter(c => c.record.type !== q.type).map(c => c.record);
       const all = cur.map(c => c.record);
@@ -606,7 +606,7 @@ export class Indexer {
         if (c.record.type !== q.type) continue;
         const m = matchRecord(schema, q, c.record);
         if (!m) continue;
-        // расстояние — по тем же записям, что увидит агент: сама запись и контекст автора (spec 03 §Проверка агентом)
+        // distance is computed from the same records the agent will see: the record itself and the author's context (spec 03 §Verification by the agent)
         const dist = q.near ? hitDistance(schema, q, c.record, [c.record, ...ctx]) : null;
         if (!inZone(q, dist)) continue;
         context.set(p.did, ctx);
@@ -634,17 +634,17 @@ export class Indexer {
     return { response, records: [...records.values()], ...(forks.length ? { forks } : {}) };
   }
 
-  // ---------- сообщения ----------
+  // ---------- messages ----------
 
-  /** Открытые подписки на запрос: закрыть явным событием (например, при разрыве картины доверия). */
+  /** Open query subscriptions: close them with an explicit event (for example, when the trust view is interrupted). */
   private queryWatchClosers = new Set<(reason: string) => void>();
 
-  /** Поток indexer.watch: участник получает свои квитанции в момент выдачи. */
+  /** The indexer.watch stream: a participant gets their receipts at the moment of issue. */
   streams(): Record<string, StreamHandler> {
     return {
-      // подписка на запрос — тот же доступ и тот же расход, что у разового поиска (spec 03 §Подписка на поиск):
-      // открытие — один поиск; живёт до конца пропуска; конец потока — явное событие indexer.query.closed с числом
-      // отправленных совпадений (sent), чтобы подписчик видел и обрыв, и пропуск событий (у каждого совпадения — n)
+      // a query subscription has the same access and the same usage as a single search (spec 03 §Search subscription):
+      // opening it is one search; it lives until the end of the pass; the end of the stream is an explicit indexer.query.closed event with the number of
+      // matches sent (sent), so that the subscriber sees both a loss of connection and missed events (each match carries n)
       [MT_INDEXER_QUERY_WATCH]: (env, send) => {
         let grant: { until: number } | null;
         try { grant = this.gate(env.from); }
@@ -659,12 +659,12 @@ export class Indexer {
             off = f;
             this.queryWatchClosers.add(close);
             send(MT_INDEXER_QUERY_WATCHING, { query_hash: qHash(q), ...(grant ? { until: new Date(grant.until).toISOString() } : {}) });
-            // конец оплаченного срока — разовый триггер ровно в момент окончания, не опрос
-            if (grant) timer = atDeadline(grant.until, () => close('срок пропуска истёк — нужна новая подписка на поиск'));
+            // the end of the paid term is a one-shot trigger exactly at the moment it ends, not polling
+            if (grant) timer = atDeadline(grant.until, () => close('the pass has expired — a new search subscription is required'));
           }, e => { closed = true; const x = e as AccordError; send('accord.error', { code: x.code ?? 'bad_request', message: x.detail ?? x.message }); });
         return stop;
       },
-      // отзывы об участнике: прошлые сразу, новые — в момент приёма (spec 07)
+      // reviews of a participant: past ones at once, new ones at the moment of admission (spec 07)
       [MT_INDEXER_REVIEWS_WATCH]: (env, send) => {
         const subject = (env.body as { subject?: unknown } | null)?.subject;
         if (!isDid(subject)) { send('accord.error', { code: 'bad_request', message: '{ subject }' }); return; }
@@ -676,7 +676,7 @@ export class Indexer {
       },
       [MT_INDEXER_WATCH]: (env, send) => {
         const p = this.participant(env.from);
-        if (!p) throw new Error('участник не зарегистрирован');
+        if (!p) throw new Error('the participant is not registered');
         send(MT_INDEXER_RECEIPT, (p.last_receipt ?? null) as unknown as Json);
         return this.onReceipt(r => { if (r.author === env.from) send(MT_INDEXER_RECEIPT, r as unknown as Json); });
       },
@@ -698,7 +698,7 @@ export class Indexer {
   }
 }
 
-/** Разовый триггер в момент deadline (мс). Длинный срок — по частям: setTimeout не держит больше ~24,8 сут. */
+/** One-shot trigger at the moment deadline (ms). A long term is split into parts: setTimeout holds no more than ~24.8 days. */
 function atDeadline(deadline: number, fn: () => void): () => void {
   const MAX = 2_147_483_647;
   let t: ReturnType<typeof setTimeout>;

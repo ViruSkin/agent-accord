@@ -2,10 +2,10 @@
   "v": 0,
   "name": "meals",
   "version": "0.1",
-  "description": "Пример схемы индексатора еды с доставкой: кухни, блюда, курьеры",
+  "description": "Example schema of a meal delivery indexer: kitchens, dishes, couriers",
   "record_types": {
     "meals.kitchen": {
-      "description": "Карточка кухни: ресторан, кафе, тёмная кухня",
+      "description": "Kitchen profile: restaurant, cafe, dark kitchen",
       "fields": {
         "name": {
           "type": "string",
@@ -41,7 +41,7 @@
       }
     },
     "meals.dish": {
-      "description": "Блюдо в меню кухни",
+      "description": "Dish on the kitchen's menu",
       "key": "code",
       "fields": {
         "code": {
@@ -88,7 +88,7 @@
       }
     },
     "meals.courier": {
-      "description": "Курьер: где работает и от какой цены",
+      "description": "Courier: where they work and the starting price",
       "fields": {
         "name": {
           "type": "string",

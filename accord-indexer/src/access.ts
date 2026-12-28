@@ -1,6 +1,6 @@
-// Подписка на поиск (spec 03 §Подписка на поиск, ADR 0055): тарифы — запись accord.pricing в журнале индексатора,
-// пропуск — на одноразовый ключ агента. Платит тот, кто ищет; регистрация участников и место в выдаче не продаются.
-// Как принять оплату, решает индексатор (пример — сделка через эскроу сети: examples/search-pass).
+// Search subscription (spec 03 §Search subscription, ADR 0055): plans are an accord.pricing record in the indexer's journal,
+// a pass is issued to the agent's one-time key. The one who searches pays; participant registration and ranking are not for sale.
+// How to take payment is up to the indexer (example — a deal through network escrow: examples/search-pass).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -12,17 +12,17 @@ import type { Indexer, SearchGrant } from './indexer.ts';
 interface Held { pass: SearchPass; used: number }
 
 export class SearchAccess {
-  /** Бесплатные поиски за последний час — по отправителю; только в памяти (это подарок, не обязательство). */
+  /** Free searches over the last hour — by sender; in memory only (a gift, not an obligation). */
   private free = new Map<Did, number[]>();
   constructor(readonly ix: Indexer, readonly pricing: Pricing) {
     const e = pricingErrors(pricing);
-    if (e.length) throw new Error(`тарифы: ${e.join('; ')}`);
+    if (e.length) throw new Error(`pricing: ${e.join('; ')}`);
   }
   private get file() { return join(this.ix.dir, 'search-passes.json'); }
   private held(): Record<string, Held> { return existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) as Record<string, Held> : {}; }
   private save(h: Record<string, Held>) { writeFileSync(this.file, JSON.stringify(h)); }
 
-  /** Опубликовать тарифы (если изменились) и пускать к поиску по ним. */
+  /** Publish the plans (if they changed) and admit to search by them. */
   async use(): Promise<void> {
     const last = (await this.ix.log.list()).filter(r => r.type === RT_PRICING).at(-1);
     if (JSON.stringify(last?.body) !== JSON.stringify(this.pricing)) await this.ix.log.append({ type: RT_PRICING, body: this.pricing as unknown as Json });
@@ -30,10 +30,10 @@ export class SearchAccess {
   }
   plan(id: string): SearchPlan | null { return this.pricing.plans.find(p => p.id === id) ?? null; }
 
-  /** Выдать пропуск на ключ владельца: оплачено — решает тот, кто принимает оплату. after — продление встык. */
+  /** Issue a pass to the holder's key: whoever takes the payment decides that it is paid. after — extend back to back. */
   issue(holder: Did, planId: string, after?: string): SearchPass {
     const plan = this.plan(planId);
-    if (!plan) throw new Error('нет такого тарифа');
+    if (!plan) throw new Error('no such plan');
     const h = this.held();
     if (h[holder]) return h[holder]!.pass;
     const start = Math.max(Date.now(), after ? Date.parse(after) || 0 : 0);
@@ -44,13 +44,13 @@ export class SearchAccess {
   }
   pass(holder: Did): (SearchPass & { used: number }) | null { const x = this.held()[holder]; return x ? { ...x.pass, used: x.used } : null; }
 
-  /** Пустить к поиску: действующий пропуск этого ключа (с остатком поисков) или бесплатная квота. null — можно. */
+  /** Admit to search: a valid pass for this key (with searches left) or the free quota. null — allowed. */
   admit(from: Did, now = Date.now()): string | null { const g = this.grant(from, now); return typeof g === 'string' ? g : null; }
 
   /**
-   * То же, со сроком: { until } — до какого момента действует допуск (конец пропуска; для бесплатной квоты — час).
-   * Проверка и учёт расхода — в одном синхронном шаге: разовый поиск (каждая страница) и открытие подписки на запрос
-   * списывают по одному поиску одинаково (spec 03 §Подписка на поиск).
+   * The same with a term: { until } — until when the access is valid (end of the pass; for the free quota — an hour).
+   * Checking and counting usage are one synchronous step: a single search (each page) and opening a query subscription
+   * each consume one search in the same way (spec 03 §Search subscription).
    */
   grant(from: Did, now = Date.now()): SearchGrant {
     const h = this.held(), x = h[from];
@@ -64,7 +64,7 @@ export class SearchAccess {
       if (recent.length < lim) { recent.push(now); this.free.set(from, recent); return { until: now + 3_600_000 }; }
       this.free.set(from, recent);
     }
-    return x ? 'пропуск истёк или поиски по нему кончились — нужна подписка' : 'поиск по подписке: тарифы — indexer.pricing';
+    return x ? 'the pass has expired or its searches have run out — a subscription is required' : 'search requires a subscription: plans — indexer.pricing';
   }
 
   handlers(): Record<string, MessageHandler> {
@@ -72,7 +72,7 @@ export class SearchAccess {
       [MT_INDEXER_PRICING]: async env => replyTo(this.ix.keys, env, { type: MT_INDEXER_PRICING_LIST, body: this.pricing as unknown as Json }),
       [MT_INDEXER_PASS]: async env => {
         const x = this.held()[env.from];
-        if (!x) throw new AccordError('not_found', 'пропуска на этот ключ нет');
+        if (!x) throw new AccordError('not_found', 'there is no pass for this key');
         return replyTo(this.ix.keys, env, { type: MT_INDEXER_PASS_ISSUED, body: { pass: x.pass, used: x.used } as unknown as Json });
       },
     };

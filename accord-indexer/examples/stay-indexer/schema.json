@@ -2,10 +2,10 @@
   "v": 0,
   "name": "stay",
   "version": "0.1",
-  "description": "Пример схемы индексатора гостиниц: места и категории номеров на ночи",
+  "description": "Example schema of a hotel indexer: places to stay and room types by the night",
   "record_types": {
     "stay.property": {
-      "description": "Место: гостиница, гестхаус, апартаменты, комната",
+      "description": "Place: hotel, guesthouse, apartment, room",
       "key": "property",
       "fields": {
         "property": {
@@ -43,7 +43,7 @@
       }
     },
     "stay.room": {
-      "description": "Категория номера: вместимость, кровати, цена за ночь «от»",
+      "description": "Room type: capacity, beds, price per night 'from'",
       "key": "code",
       "fields": {
         "code": {

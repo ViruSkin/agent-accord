@@ -1,8 +1,8 @@
-# Пример: индексатор гостиниц (профиль `stay`, ADR 0077)
+# Example: a hotel indexer (profile `stay`, ADR 0077)
 
-Схема `schema.json`:
-- `stay.property` — место: название, вид (`hotel`, `guesthouse`, `apartment`, `room`), где, удобства;
-- `stay.room` — категория номера: место, вместимость, кровати, площадь, цена за ночь «от», где.
+Schema `schema.json`:
+- `stay.property` — a place: name, kind (`hotel`, `guesthouse`, `apartment`, `room`), where, amenities;
+- `stay.room` — a room type: place, capacity, beds, area, price per night "from", where.
 
-Свободных дат в каталоге нет: их знает только хозяин и отвечает котировкой на даты гостя. Агент ищет номера рядом
-(`near`) и с нужной вместимостью (`capacity` от).
+The catalog has no free dates: only the host knows them and answers with a quote for the guest's dates. The agent searches for rooms nearby
+(`near`) and with the needed capacity (`capacity` from).

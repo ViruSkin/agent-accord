@@ -2,10 +2,10 @@
   "v": 0,
   "name": "board",
   "version": "0.2",
-  "description": "Пример схемы площадки объявлений: объявления людей и организаций (ADR 0018). Объявление живёт в журнале автора; площадка хранит копию.",
+  "description": "Example schema of a classifieds board: listings by people and organizations (ADR 0018). A listing lives in its author's journal; the board keeps a copy.",
   "record_types": {
     "board.listing": {
-      "description": "Объявление",
+      "description": "Listing",
       "key": "code",
       "fields": {
         "code": {
@@ -34,7 +34,7 @@
         "object": {
           "type": "string",
           "filter": true,
-          "description": "якорь объекта: схема:номер (номер, по которому вещь опознаётся без фото)"
+          "description": "object anchor: scheme:number (the number that identifies the thing without a photo)"
         },
         "deals": {
           "type": "array",
@@ -50,11 +50,11 @@
         "haggle": {
           "type": "boolean",
           "filter": true,
-          "description": "торг уместен: ИИ продавца отвечает на предложенную цену сам"
+          "description": "haggling is welcome: the seller's AI answers a proposed price itself"
         },
         "auction": {
           "type": "object",
-          "description": "продаётся с торгов (ADR 0084): лот, закрытие ставок, минимальная цена, задаток участия",
+          "description": "sold by auction (ADR 0084): lot, closing of bids, minimum price, bid deposit",
           "fields": {
             "lot": { "type": "string", "required": true },
             "closes_at": { "type": "datetime", "required": true },

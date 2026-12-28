@@ -2,10 +2,10 @@
   "v": 0,
   "name": "lease",
   "version": "0.1",
-  "description": "Пример схемы индексатора аренды жилья на месяцы: хозяева и жильё",
+  "description": "Example schema of an indexer of homes leased by the month: landlords and homes",
   "record_types": {
     "lease.landlord": {
-      "description": "Карточка хозяина: агентство или частник",
+      "description": "Landlord profile: agency or private owner",
       "fields": {
         "name": {
           "type": "string",
@@ -30,7 +30,7 @@
       }
     },
     "lease.unit": {
-      "description": "Жильё на месяцы: цена месяца, залог, где",
+      "description": "Home leased by the month: monthly price, deposit, where",
       "key": "unit",
       "fields": {
         "unit": {
@@ -70,7 +70,7 @@
         },
         "auction": {
           "type": "object",
-          "description": "сдаётся с торгов (ADR 0084): ставка — цена месяца на срок months; задаток участия зачитывается в первый месяц",
+          "description": "leased by auction (ADR 0084): the bid is the monthly price for the months term; the bid deposit counts towards the first month",
           "fields": {
             "lot": { "type": "string", "required": true },
             "months": { "type": "integer", "required": true },

@@ -2,10 +2,10 @@
   "v": 0,
   "name": "rental",
   "version": "0.1",
-  "description": "Пример схемы индексатора проката: арендодатели и их скутеры, мотоциклы, машины",
+  "description": "Example schema of a rental indexer: owners and their scooters, motorcycles, cars",
   "record_types": {
     "rental.owner": {
-      "description": "Карточка арендодателя: прокат или частник",
+      "description": "Owner profile: rental company or private owner",
       "fields": {
         "name": {
           "type": "string",
@@ -41,7 +41,7 @@
       }
     },
     "rental.vehicle": {
-      "description": "Единица транспорта в аренду",
+      "description": "Rental vehicle",
       "key": "plate",
       "fields": {
         "plate": {
@@ -66,7 +66,7 @@
           ],
           "required": true,
           "filter": true,
-          "description": "категория прав"
+          "description": "driving license category"
         },
         "model": {
           "type": "text",
@@ -115,7 +115,7 @@
         "helmet": {
           "type": "boolean",
           "filter": true,
-          "description": "шлем в комплекте"
+          "description": "helmet included"
         },
         "images": {
           "type": "array",
@@ -128,6 +128,6 @@
     }
   },
   "terms": {
-    "note": "Пример условий индексатора проката"
+    "note": "Example rental indexer terms"
   }
 }

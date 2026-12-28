@@ -1,4 +1,4 @@
-# Пример: индексатор ценных бумаг
+# Example: a securities indexer
 
-Схема `stocks` (ADR 0093): карточка площадки `stocks.venue` и бумаги `stocks.listing` (ISIN, название, валюта
-расчёта). Цен в каталоге нет: цена — итог периода сведения заявок, его площадка подписывает и раздаёт участникам.
+The `stocks` schema (ADR 0093): the venue profile `stocks.venue` and securities `stocks.listing` (ISIN, name, settlement
+currency). The catalog has no prices: a price is the result of a call auction period, which the venue signs and hands out to the participants.

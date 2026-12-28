@@ -1,10 +1,10 @@
-# Пример: индексатор связи (схема `telecom`)
+# Example: a telecom indexer (schema `telecom`)
 
-Профиль `telecom/v0` (`accord-protocol/spec/domains/telecom`, ADR 0075).
+Profile `telecom/v0` (`accord-protocol/spec/domains/telecom`, ADR 0075).
 
-- `telecom.operator` — карточка оператора: страна, вид (`mobile` — мобильная связь, только eSIM; `home` — интернет на дом).
-- `telecom.plan` (ключ — `code`): зона, период в днях, плата, скорость (`down_mbps`, `up_mbps`), приоритет,
-  гарантированная скорость `min_down_mbps`, безлимит (`unlimited`), порог честного использования `fair_use_gb`.
+- `telecom.operator` — the operator's profile: country, kind (`mobile` — mobile service, eSIM only; `home` — home internet).
+- `telecom.plan` (key — `code`): area, period in days, fee, speed (`down_mbps`, `up_mbps`), priority,
+  guaranteed speed `min_down_mbps`, unlimited (`unlimited`), fair use threshold `fair_use_gb`.
 
-Лицензию оператора индексатор не проверяет: её проверяет агент абонента по паспорту в котировке. Приехав в другую
-страну, агент ищет тарифы по зоне — и берёт местного оператора.
+The indexer does not check the operator's license: the subscriber's agent checks it by the passport in the quote. On arrival in another
+country the agent searches for plans by area — and takes a local operator.

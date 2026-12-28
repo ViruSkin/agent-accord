@@ -1,4 +1,4 @@
-// Находки 2 и 3: обрыв подписки доверия; подписка на запрос — по той же оплате, что поиск (spec 03).
+// Findings 2 and 3: loss of the trust subscription; a query subscription needs the same payment as search (spec 03).
 import { describe, expect, test, afterAll } from 'bun:test';
 import { generateKeyPair, subscribeStream, HttpChannel, request, createEnvelope, RT, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS,
   type Envelope, type SearchQuery, type Json } from 'accord-core';
@@ -8,8 +8,8 @@ import { world, url } from './world.ts';
 const w = await world('streams');
 afterAll(() => w.done());
 
-describe('обрыв подписки на журналы доверия (spec 03 §Отзывы паспортов)', () => {
-  test('разрыв — явное событие; подписчики на запрос получают закрытие; поиск не выдаётся, пока связь не восстановлена от известных голов', async () => {
+describe('loss of the subscription to the trust journals (spec 03 §Passport revocations)', () => {
+  test('a gap is an explicit event; query subscribers get a close; search is not served until the connection is restored from the known heads', async () => {
     const ix = await w.indexer('trust');
     const srv = await startServer(ix, 0); w.servers.push(srv);
     const schemaId = (await ix.schemas())[0]!.id;
@@ -19,25 +19,25 @@ describe('обрыв подписки на журналы доверия (spec 0
     const q: SearchQuery = { v: 0, schema: schemaId, type: 'demo.item', filters: [{ path: 'size', op: 'range', min: 7, max: 7 }] };
     const mine = async () => (await ix.search(q)).response.items.filter(i => i.author === n.k.did).length;
     expect(await mine()).toBe(1);
-    // агент подписан на запрос
+    // the agent is subscribed to a query
     const agent = generateKeyPair();
     let closedBody: Record<string, Json> | null = null, onClosed!: () => void;
     const closed = new Promise<void>(res => { onClosed = res; });
     const s = subscribeStream(url(srv), agent, ix.did, MT_INDEXER_QUERY_WATCH, q as unknown as Json, {
       onEvent: (e: Envelope) => { if (e.type === MT_INDEXER_QUERY_CLOSED) { closedBody = e.body as Record<string, Json>; s.close(); onClosed(); } } });
-    await s.ready;                                                               // поток открыт (watching) — дальше только события
+    await s.ready;                                                               // the stream is open (watching) — from here on only events
     const lost = new Promise<string>(res => { const off = ix.onTrustLost(why => { off(); res(why); }); });
     const port = w.stateSrv.port!;
-    w.stateSrv.stop(true);                                                       // связь с аккредитором оборвалась
-    expect(await lost).toMatch(/оборвалась/);
+    w.stateSrv.stop(true);                                                       // the connection to the accreditor was lost
+    expect(await lost).toMatch(/was lost/);
     await closed;
-    expect(closedBody!.reason).toMatch(/картина доверия/);
+    expect(closedBody!.reason).toMatch(/trust view/);
     expect(closedBody!.sent).toBe(0);
     expect(ix.trustBroken()).not.toBeNull();
-    // в разрыв верификатор отзывает паспорт; индексатор этого не видел — выдавать старое нельзя
-    await w.verLog.append({ type: RT.credentialRevoke, body: { credential: n.credential.id, reason: 'в разрыв' } });
+    // during the gap the verifier revokes the passport; the indexer did not see it — the old data must not be served
+    await w.verLog.append({ type: RT.credentialRevoke, body: { credential: n.credential.id, reason: 'during the gap' } });
     await expect(ix.search(q)).rejects.toThrow(/unavailable/);
-    // аккредитор снова на связи: следующий запрос восстанавливает подписку от известных голов и догоняет отзыв
+    // the accreditor is online again: the next request restores the subscription from the known heads and catches up with the revocation
     w.serveLog(w.state, w.stateLog, port);
     const restored = new Promise<void>(res => { const off = ix.onTrustRestored(() => { off(); res(); }); });
     expect(await mine()).toBe(0);
@@ -46,12 +46,12 @@ describe('обрыв подписки на журналы доверия (spec 0
   });
 });
 
-describe('подписка на запрос требует оплаты поиска (spec 03 §Подписка на поиск)', () => {
-  test('без пропуска — payment_required; открытие списывает поиск; конец пропуска — явное закрытие потока', async () => {
+describe('a query subscription requires payment for search (spec 03 §Search subscription)', () => {
+  test('without a pass — payment_required; opening consumes a search; the end of the pass closes the stream explicitly', async () => {
     const ix = await w.indexer('paid', { require_credential: null, required_claims: [] });
     const access = new SearchAccess(ix, { free_per_hour: null, plans: [
-      { id: 'two', title: 'Два поиска', period_ms: 3_600_000, price: { amount: 10, currency: 'THB' }, searches: 2 },
-      { id: 'short', title: 'Миг', period_ms: 400, price: { amount: 1, currency: 'THB' }, searches: null },
+      { id: 'two', title: 'Two searches', period_ms: 3_600_000, price: { amount: 10, currency: 'THB' }, searches: 2 },
+      { id: 'short', title: 'Moment', period_ms: 400, price: { amount: 1, currency: 'THB' }, searches: null },
     ] });
     await access.use();
     const srv = await startServer(ix, 0); w.servers.push(srv);
@@ -63,10 +63,10 @@ describe('подписка на запрос требует оплаты пои�
       return s;
     };
     const search = (k: ReturnType<typeof generateKeyPair>) => request(new HttpChannel(url(srv)), k, createEnvelope(k, { to: ix.did, type: MT_INDEXER_SEARCH, body: q as unknown as Json }), MT_INDEXER_RESULTS);
-    // без пропуска — подписки нет (раньше поток открывался бесплатно)
+    // no pass — no subscription (the stream used to open for free)
     const free = generateKeyPair();
     await expect(watch(free).ready).rejects.toThrow(/payment_required/);
-    // пропуск на 2 поиска: подписка — один поиск, страница — второй, дальше отказ и поиску, и подписке
+    // a pass for 2 searches: the subscription is one search, the page is the second, then both search and subscription are refused
     const holder = generateKeyPair();
     access.issue(holder.did, 'two');
     const matches: Envelope[] = [];
@@ -79,16 +79,16 @@ describe('подписка на запрос требует оплаты пои�
     expect(access.pass(holder.did)!.used).toBe(2);
     await expect(search(holder)).rejects.toThrow(/payment_required/);
     await expect(watch(holder).ready).rejects.toThrow(/payment_required/);
-    // совпадение приходит в оплаченную подписку и пронумеровано
+    // a match arrives in the paid subscription and is numbered
     const n = await w.node();
     await n.log.append({ type: 'demo.item', schema: schemaId, body: { code: 'p', size: 9 } });
     await ix.register(n.k.did, { url: n.body.url });
     await matched;
     expect(matches.map(m => (m.body as { n: number }).n)).toEqual([1]);
-    // короткий пропуск: поток закрывается ровно в конце срока — событием, а не молча
+    // a short pass: the stream is closed exactly at the end of the term — with an event, not silently
     const brief = generateKeyPair();
     access.issue(brief.did, 'short');
     const ended = new Promise<Record<string, Json>>(res => { const b = watch(brief, e => { if (e.type === MT_INDEXER_QUERY_CLOSED) res(e.body as Record<string, Json>); }); void b.ready; });
-    expect(String((await ended).reason)).toMatch(/срок пропуска истёк/);
+    expect(String((await ended).reason)).toMatch(/the pass has expired/);
   });
 });

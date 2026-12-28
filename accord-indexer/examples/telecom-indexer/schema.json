@@ -2,10 +2,10 @@
   "v": 0,
   "name": "telecom",
   "version": "0.1",
-  "description": "Пример схемы индексатора связи: операторы и тарифы (по скорости; объём по умолчанию безлимитный)",
+  "description": "Example schema of a telecom indexer: operators and plans (by speed; data is unlimited by default)",
   "record_types": {
     "telecom.operator": {
-      "description": "Карточка оператора: мобильный оператор или провайдер интернета на дом",
+      "description": "Operator profile: mobile operator or home internet provider",
       "fields": {
         "name": {
           "type": "string",
@@ -36,7 +36,7 @@
       }
     },
     "telecom.plan": {
-      "description": "Тариф: плата за период, скорость, гарантия; без пакетов — безлимит",
+      "description": "Plan: fee per period, speed, guarantee; no data bundles — unlimited",
       "key": "code",
       "fields": {
         "code": {

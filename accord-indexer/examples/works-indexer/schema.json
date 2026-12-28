@@ -2,10 +2,10 @@
   "v": 0,
   "name": "works",
   "version": "0.1",
-  "description": "Пример схемы индексатора работ: мастера на дом и удалённые исполнители, виды работ",
+  "description": "Example schema of a works indexer: home repair contractors and remote contractors, kinds of works",
   "record_types": {
     "works.contractor": {
-      "description": "Карточка исполнителя: мастер, бригада или студия",
+      "description": "Contractor profile: tradesperson, crew or studio",
       "fields": {
         "name": {
           "type": "string",
@@ -30,7 +30,7 @@
       }
     },
     "works.service": {
-      "description": "Вид работ исполнителя: где работает, от какой цены",
+      "description": "Kind of works the contractor does: where they work, starting price",
       "key": "code",
       "fields": {
         "code": {

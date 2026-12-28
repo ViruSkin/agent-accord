@@ -1,14 +1,14 @@
-# Пример: продуктовый индексатор
+# Example: a grocery indexer
 
-Своя схема `food`, строже общей `goods`: только категории `food.*`, и у каждой позиции
-обязательны:
-- состав, аллергены, режим хранения, срок годности (сут), энергетическая и пищевая ценность на 100 г;
-- «годен до» у каждого варианта;
-- сколько часов можно везти (`delivery_constraints.max_hours`).
+It has its own `food` schema, stricter than the general `goods`: only `food.*` categories, and every listing
+must have:
+- ingredients, allergens, storage conditions, shelf life (days), energy and nutrition facts per 100 g;
+- a "best before" date for every variant;
+- how many hours it may be in transit (`delivery_constraints.max_hours`).
 
-Неописанные атрибуты не принимаются (`strict`).
+Attributes that are not described are not accepted (`strict`).
 
-Поиск «без орехов и молока» — фильтр `{ path: "specs.allergens", op: "none", values: ["nuts", "milk"] }`.
+A search for "no nuts and no milk" is the filter `{ path: "specs.allergens", op: "none", values: ["nuts", "milk"] }`.
 
-Схемы задают индексаторы (ADR 0005). Магазин публикует одну и ту же позицию отдельной записью
-под каждую схему: в общую — короче, в продуктовую — подробнее.
+Schemas are set by indexers (ADR 0005). A shop publishes the same listing as a separate record
+for each schema: a shorter one for the general schema, a more detailed one for the grocery schema.

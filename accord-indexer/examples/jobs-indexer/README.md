@@ -1,8 +1,8 @@
-# Пример: индексатор вакансий (схема `jobs`)
+# Example: a job indexer (schema `jobs`)
 
-Профиль `hire/v0` (`accord-protocol/spec/domains/hire`, ADR 0040).
+Profile `hire/v0` (`accord-protocol/spec/domains/hire`, ADR 0040).
 
-- `jobs.employer` — работодатель: название, отрасль.
-- `jobs.vacancy` (ключ — `code`): должность, специальность, зарплата от, место, удалённо, какие документы и какие поля из них нужны.
+- `jobs.employer` — an employer: name, industry.
+- `jobs.vacancy` (key — `code`): position, occupation, salary from, place, remote, which documents are needed and which of their fields.
 
-Отклики идут не через индексатор, а прямо работодателю — от одноразового ключа, поэтому индексатор не видит, кто куда откликался.
+Applications do not go through the indexer but straight to the employer, from a one-time key, so the indexer does not see who applied where.

@@ -2,10 +2,10 @@
   "v": 0,
   "name": "gov",
   "version": "0.1",
-  "description": "Пример схемы индексатора госуслуг: ведомства и их услуги",
+  "description": "Example schema of a government services indexer: agencies and their services",
   "record_types": {
     "gov.agency": {
-      "description": "Ведомство: что это и где",
+      "description": "Agency: what it is and where",
       "fields": {
         "name": {
           "type": "string",
@@ -28,7 +28,7 @@
       }
     },
     "gov.service": {
-      "description": "Услуга ведомства: пошлина, срок по закону, что предъявить",
+      "description": "Agency service: state fee, statutory term, what to present",
       "key": "code",
       "fields": {
         "code": {

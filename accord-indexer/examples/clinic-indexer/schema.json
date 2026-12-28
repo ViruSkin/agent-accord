@@ -2,10 +2,10 @@
   "v": 0,
   "name": "clinic",
   "version": "0.1",
-  "description": "Пример схемы индексатора клиник: карточка клиники и услуги. Свободное время — не здесь, а в котировке клиники (ADR 0015).",
+  "description": "Example schema of a clinic indexer: the clinic's profile and services. Free time slots are not here but in the clinic's quote (ADR 0015).",
   "record_types": {
     "clinic.card": {
-      "description": "Карточка клиники",
+      "description": "Clinic profile",
       "fields": {
         "name": {
           "type": "string",
@@ -30,7 +30,7 @@
       }
     },
     "clinic.service": {
-      "description": "Услуга клиники",
+      "description": "Clinic service",
       "key": "code",
       "fields": {
         "code": {
@@ -46,7 +46,7 @@
           "type": "string",
           "required": true,
           "filter": true,
-          "description": "например therapy, dentistry, diagnostics — категория для страховок"
+          "description": "for example therapy, dentistry, diagnostics — the category used by insurers"
         },
         "specialty": {
           "type": "string",

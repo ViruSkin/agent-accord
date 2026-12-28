@@ -2,10 +2,10 @@
   "v": 0,
   "name": "exchange",
   "version": "0.1",
-  "description": "Пример схемы индексатора обмена валют: обменники и пары валют (курс — только в котировке обменника)",
+  "description": "Example schema of a currency exchange indexer: exchangers and currency pairs (the rate is only in the exchanger's quote)",
   "record_types": {
     "exchange.desk": {
-      "description": "Карточка обменника",
+      "description": "Exchanger profile",
       "fields": {
         "name": {
           "type": "string",
@@ -21,7 +21,7 @@
       }
     },
     "exchange.pair": {
-      "description": "Пара валют: что обменник принимает и что выдаёт, пределы суммы клиента",
+      "description": "Currency pair: what the exchanger takes and what it gives, limits on the client's amount",
       "key": "pair",
       "fields": {
         "pair": {

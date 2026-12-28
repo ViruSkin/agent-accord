@@ -2,10 +2,10 @@
   "v": 0,
   "name": "jobs",
   "version": "0.1",
-  "description": "Пример схемы индексатора вакансий: работодатели и вакансии с требованиями к документам",
+  "description": "Example schema of a job indexer: employers and vacancies with document requirements",
   "record_types": {
     "jobs.employer": {
-      "description": "Карточка работодателя",
+      "description": "Employer profile",
       "fields": {
         "name": {
           "type": "string",
@@ -22,7 +22,7 @@
       }
     },
     "jobs.vacancy": {
-      "description": "Вакансия: специальность, зарплата от, где, какие документы и поля нужны",
+      "description": "Vacancy: occupation, salary from, where, which documents and fields are needed",
       "key": "code",
       "fields": {
         "code": {

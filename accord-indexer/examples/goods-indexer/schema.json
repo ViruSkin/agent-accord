@@ -2,10 +2,10 @@
   "v": 0,
   "name": "goods",
   "version": "0.5",
-  "description": "Пример схемы индексатора товаров с доставкой: ядро позиции, упаковка у каждого варианта, атрибуты по категориям",
+  "description": "Example schema of an indexer of goods with delivery: listing core, packaging for each variant, attributes by category",
   "record_types": {
     "commerce.shop": {
-      "description": "Карточка магазина",
+      "description": "Shop profile",
       "fields": {
         "name": {
           "type": "string",
@@ -49,7 +49,7 @@
       }
     },
     "commerce.location": {
-      "description": "Точка: склад, магазин, пункт выдачи",
+      "description": "Location: warehouse, shop, pickup point",
       "key": "code",
       "fields": {
         "code": {
@@ -82,12 +82,12 @@
         },
         "hours": {
           "type": "string",
-          "description": "например: Mo-Fr 09:00-20:00; Sa 10:00-18:00"
+          "description": "for example: Mo-Fr 09:00-20:00; Sa 10:00-18:00"
         }
       }
     },
     "commerce.listing": {
-      "description": "Позиция каталога: товар и его варианты",
+      "description": "Catalog listing: a product and its variants",
       "key": "product_code",
       "fields": {
         "product_code": {
@@ -137,7 +137,7 @@
         },
         "measure": {
           "type": "object",
-          "description": "для фасованных и весовых: в чём мерить",
+          "description": "for packaged and weighed goods: what they are measured in",
           "fields": {
             "unit": {
               "type": "enum",
@@ -162,7 +162,7 @@
             "max_hours": {
               "type": "integer",
               "min": 1,
-              "description": "довезти не дольше, ч (скоропортящееся)"
+              "description": "deliver within, h (perishable)"
             }
           }
         },
@@ -176,11 +176,11 @@
             ]
           },
           "filter": true,
-          "description": "только эти способы получения; нет поля — как у магазина"
+          "description": "only these fulfillment methods; field absent — same as the shop"
         },
         "requires_document": {
           "type": "object",
-          "description": "продаётся только по документу владельца (ADR 0014): вид из схемы выдавшего, поля, которые должны совпасть, поле количества на одно погашение",
+          "description": "sold only against a holder document (ADR 0014): the type from the issuer's schema, the fields that must match, the field with the quantity per use",
           "fields": {
             "type": {
               "type": "string",
@@ -213,13 +213,13 @@
               "quantity": {
                 "type": "integer",
                 "min": 1,
-                "description": "количество в упаковке в единицах measure.unit (для фасованных)"
+                "description": "quantity per package in measure.unit units (for packaged goods)"
               },
               "price": {
                 "type": "money",
                 "required": true,
                 "filter": "range",
-                "description": "за штуку; для весовых — за 1000 единиц measure.unit"
+                "description": "per piece; for weighed goods — per 1000 units of measure.unit"
               },
               "gtin": {
                 "type": "string",
@@ -245,32 +245,32 @@
               "package": {
                 "type": "object",
                 "required": true,
-                "description": "упаковка одной единицы продажи; для весовых — на 1000 единиц меры (1 кг)",
+                "description": "package of one sale unit; for weighed goods — per 1000 units of measure (1 kg)",
                 "fields": {
                   "weight_g": {
                     "type": "integer",
                     "required": true,
                     "min": 1,
-                    "unit": "г",
+                    "unit": "g",
                     "filter": "range"
                   },
                   "length_mm": {
                     "type": "integer",
                     "required": true,
                     "min": 1,
-                    "unit": "мм"
+                    "unit": "mm"
                   },
                   "width_mm": {
                     "type": "integer",
                     "required": true,
                     "min": 1,
-                    "unit": "мм"
+                    "unit": "mm"
                   },
                   "height_mm": {
                     "type": "integer",
                     "required": true,
                     "min": 1,
-                    "unit": "мм"
+                    "unit": "mm"
                   },
                   "fragile": {
                     "type": "boolean",
@@ -284,7 +284,7 @@
                       "frozen"
                     ],
                     "filter": true,
-                    "description": "режим хранения при перевозке; нет — обычный"
+                    "description": "storage conditions during transport; absent — ordinary"
                   }
                 }
               }
@@ -294,7 +294,7 @@
         "specs": {
           "type": "map",
           "filter": true,
-          "description": "атрибуты позиции по её категории (см. attribute_sets)"
+          "description": "listing attributes by its category (see. attribute_sets)"
         }
       },
       "variants": {
@@ -317,12 +317,12 @@
         "listing_field": "specs",
         "sets": {
           "food": {
-            "description": "Продукты",
+            "description": "Food",
             "listing": {
               "composition": {
                 "type": "string",
                 "max": 2000,
-                "description": "состав"
+                "description": "ingredients"
               },
               "allergens": {
                 "type": "set",
@@ -343,7 +343,7 @@
                   "molluscs"
                 ],
                 "filter": true,
-                "description": "аллергены; фильтр none — «без …»"
+                "description": "allergens; the none filter means 'free of …'"
               },
               "storage": {
                 "type": "enum",
@@ -357,7 +357,7 @@
               "shelf_life_days": {
                 "type": "integer",
                 "min": 1,
-                "unit": "сут",
+                "unit": "days",
                 "filter": "range"
               },
               "origin_country": {
@@ -367,44 +367,44 @@
               "energy_kcal": {
                 "type": "integer",
                 "min": 0,
-                "unit": "ккал/100 г",
+                "unit": "kcal/100 g",
                 "filter": "range"
               },
               "protein_mg": {
                 "type": "integer",
                 "min": 0,
-                "unit": "мг/100 г"
+                "unit": "mg/100 g"
               },
               "fat_mg": {
                 "type": "integer",
                 "min": 0,
-                "unit": "мг/100 г"
+                "unit": "mg/100 g"
               },
               "carbs_mg": {
                 "type": "integer",
                 "min": 0,
-                "unit": "мг/100 г"
+                "unit": "mg/100 g"
               }
             },
             "variant": {
               "net_weight_g": {
                 "type": "integer",
                 "min": 1,
-                "unit": "г",
+                "unit": "g",
                 "axis": true,
                 "filter": "range"
               },
               "volume": {
                 "type": "integer",
                 "min": 1,
-                "unit": "мл",
+                "unit": "ml",
                 "axis": true,
                 "filter": "range"
               },
               "best_before": {
                 "type": "date",
                 "filter": "range",
-                "description": "годен до"
+                "description": "best before"
               }
             }
           },
@@ -420,7 +420,7 @@
             }
           },
           "apparel": {
-            "description": "Одежда",
+            "description": "Clothing",
             "listing": {
               "gender": {
                 "type": "enum",
@@ -462,7 +462,7 @@
                 ],
                 "axis": true,
                 "filter": true,
-                "description": "международный"
+                "description": "international"
               },
               "size_ru": {
                 "type": "integer",
@@ -470,7 +470,7 @@
                 "max": 70,
                 "axis": true,
                 "filter": "range",
-                "description": "российский"
+                "description": "Russian"
               },
               "color": {
                 "type": "string",
@@ -481,9 +481,9 @@
                 "type": "integer",
                 "min": 50,
                 "max": 220,
-                "unit": "см",
+                "unit": "cm",
                 "filter": "range",
-                "description": "рост"
+                "description": "height"
               }
             }
           },
@@ -499,7 +499,7 @@
             }
           },
           "electronics": {
-            "description": "Техника",
+            "description": "Electronics",
             "listing": {
               "model": {
                 "type": "string",
@@ -509,14 +509,14 @@
                 "type": "integer",
                 "min": 0,
                 "max": 120,
-                "unit": "мес.",
+                "unit": "months",
                 "filter": "range",
                 "required": true
               },
               "power_w": {
                 "type": "integer",
                 "min": 0,
-                "unit": "Вт",
+                "unit": "W",
                 "filter": "range"
               }
             },
@@ -534,7 +534,7 @@
                 "type": "integer",
                 "min": 70,
                 "max": 200,
-                "unit": "дюйм × 10",
+                "unit": "inch × 10",
                 "filter": "range"
               },
               "cpu": {
@@ -544,7 +544,7 @@
               "ram_gb": {
                 "type": "integer",
                 "min": 1,
-                "unit": "ГБ",
+                "unit": "GB",
                 "filter": "range"
               }
             },
@@ -552,7 +552,7 @@
               "storage_gb": {
                 "type": "integer",
                 "min": 1,
-                "unit": "ГБ",
+                "unit": "GB",
                 "axis": true,
                 "filter": "range"
               }
@@ -564,7 +564,7 @@
                 "type": "integer",
                 "min": 30,
                 "max": 90,
-                "unit": "дюйм × 10",
+                "unit": "inch × 10",
                 "filter": "range"
               }
             },
@@ -572,7 +572,7 @@
               "storage_gb": {
                 "type": "integer",
                 "min": 1,
-                "unit": "ГБ",
+                "unit": "GB",
                 "axis": true,
                 "filter": "range"
               }
@@ -596,13 +596,13 @@
               "volume_l": {
                 "type": "integer",
                 "min": 1,
-                "unit": "л",
+                "unit": "l",
                 "filter": "range"
               }
             }
           },
           "home.furniture": {
-            "description": "Мебель",
+            "description": "Furniture",
             "listing": {
               "material": {
                 "type": "string",
@@ -622,7 +622,7 @@
             }
           },
           "paint": {
-            "description": "Краски",
+            "description": "Paints",
             "listing": {
               "finish": {
                 "type": "enum",
@@ -638,7 +638,7 @@
               "volume": {
                 "type": "integer",
                 "min": 1,
-                "unit": "мл",
+                "unit": "ml",
                 "axis": true,
                 "filter": "range"
               },
@@ -664,7 +664,7 @@
               "power_w": {
                 "type": "integer",
                 "min": 1,
-                "unit": "Вт",
+                "unit": "W",
                 "filter": "range"
               }
             },
@@ -673,7 +673,7 @@
                 "type": "integer",
                 "min": 1500,
                 "max": 10000,
-                "unit": "К",
+                "unit": "K",
                 "axis": true,
                 "filter": "range"
               }
@@ -684,7 +684,7 @@
               "length": {
                 "type": "integer",
                 "min": 1,
-                "unit": "м",
+                "unit": "m",
                 "axis": true,
                 "filter": "range"
               }
@@ -702,7 +702,7 @@
       }
     },
     "commerce.carrier": {
-      "description": "Карточка службы доставки",
+      "description": "Carrier profile",
       "key": "code",
       "fields": {
         "code": {
@@ -768,33 +768,33 @@
         },
         "per_kg": {
           "type": "money",
-          "description": "надбавка за каждый начатый килограмм"
+          "description": "surcharge for each started kilogram"
         },
         "max_weight_g": {
           "type": "integer",
           "min": 1,
-          "unit": "г",
+          "unit": "g",
           "filter": "range",
           "required": true
         },
         "max_side_mm": {
           "type": "integer",
           "min": 1,
-          "unit": "мм",
+          "unit": "mm",
           "filter": "range",
           "required": true,
-          "description": "наибольшая сторона посылки"
+          "description": "longest side of the parcel"
         },
         "fragile": {
           "type": "boolean",
           "filter": true,
-          "description": "берёт хрупкое"
+          "description": "accepts fragile items"
         }
       }
     }
   },
   "terms": {
     "max_listings": 100000,
-    "note": "Пример условий индексатора"
+    "note": "Example indexer terms"
   }
 }

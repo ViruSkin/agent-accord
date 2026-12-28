@@ -1,11 +1,11 @@
-# Пример: индексатор еды с доставкой (схема `meals`)
+# Example: a meal delivery indexer (schema `meals`)
 
-Профиль `food/v0` (`accord-protocol/spec/domains/food`, ADR 0038).
+Profile `food/v0` (`accord-protocol/spec/domains/food`, ADR 0038).
 
-- `meals.kitchen` — карточка кухни: название, кухня (`thai`, `japanese`…), место.
-- `meals.dish` (ключ — `code`): название, кухня, цена, вегетарианское, место кухни.
-- `meals.courier` — курьер: место, радиус, цена за поездку.
+- `meals.kitchen` — the kitchen's profile: name, cuisine (`thai`, `japanese`…), place.
+- `meals.dish` (key — `code`): name, cuisine, price, vegetarian or not, the kitchen's place.
+- `meals.courier` — a courier: place, radius, price per trip.
 
-Санитарный допуск индексатор не проверяет: его проверяет агент покупателя по паспорту кухни в котировке.
+The indexer does not check the food license: the buyer's agent checks it by the kitchen's passport in the quote.
 
-Не путать с `food-indexer`: там продуктовый каталог магазинов (состав, аллергены, сроки годности).
+Not to be confused with `food-indexer`: that is a grocery catalog of shops (ingredients, allergens, shelf life).

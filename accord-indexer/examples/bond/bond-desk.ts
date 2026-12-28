@@ -1,6 +1,6 @@
-// Пример: залог автора площадке с жалобой через арбитра (bond/v0) — сторона площадки. Площадка — индексатор со своими
-// правилами (доска объявлений, новости): котирует залог, соглашается только на свой план, видит, заблокирован ли залог,
-// принимает жалобы на записи и решает, открывать ли спор (своим залогом за арбитра). Решение арбитра приходит из сети.
+// Example: an author's bond to a venue, with complaints through an arbiter (bond/v0) — the venue's side. The venue is an indexer
+// with its own rules (classifieds board, news): it quotes the bond, agrees only to its own plan, sees whether the bond is locked,
+// takes complaints about records and decides whether to open a dispute (paying the arbiter's deposit itself). The arbiter's ruling comes from the network.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -16,15 +16,15 @@ const feeOf = (q: Quote) => ((q.terms as Record<string, Json>).fee as unknown as
 type Payment = { mode?: string; chain?: Did; currency?: string; plan?: unknown; keys?: Record<string, Did>; pay_to?: Record<string, unknown> };
 
 export interface BondDeskOptions {
-  /** Сети, которым площадка доверяет. */
+  /** Networks the venue trusts. */
   chains: Did[];
-  /** Площадка проверяет, за что залог (что в what); строка — отказ. */
+  /** The venue checks what the bond is for (the contents of what); a string is a refusal. */
   what?: (what: unknown, from: Did) => string | null;
-  /** К какому залогу относится запись, на которую жалуются (null — залога за ней нет). */
+  /** Which bond the record complained about belongs to (null — no bond behind it). */
   bondOf?: (about: string) => string | null;
-  /** Правила площадки, которые автор видит до внесения залога. */
+  /** The venue's rules, which the author sees before placing the bond. */
   rules?: Json;
-  /** Каталог для своих данных внутри индексатора (несколько видов залога — разные каталоги). */
+  /** Directory for its own data inside the indexer (several kinds of bond — separate directories). */
   name?: string;
 }
 
@@ -40,11 +40,11 @@ export class BondDesk {
   private read<T>(n: string, d: T): T { return existsSync(this.file(n)) ? JSON.parse(readFileSync(this.file(n), 'utf8')) as T : d; }
   private write(n: string, v: unknown) { writeFileSync(this.file(n), JSON.stringify(v, null, 2)); }
 
-  /** Залоги, которые автор потерял по решению арбитра. */
+  /** Bonds the author has lost by an arbiter's ruling. */
   forfeited(): string[] { return this.read<string[]>('forfeited', []); }
   isForfeited(id: string) { return this.forfeited().includes(id); }
 
-  /** Залог сейчас стоит за автором: наша сделка с ним, строка заблокирована, не меньше правил. */
+  /** The author's bond is in place now: our deal with them, the line is locked, no less than the rules require. */
   ok(id: string, author: Did): boolean {
     const d = this.deals.deal(id as HashId);
     if (!d || d.status !== 'concluded' || d.agreement.offer.roles.author !== author || this.isForfeited(id)) return false;
@@ -52,7 +52,7 @@ export class BondDesk {
     const line = v?.lines.find(l => l?.payout === BOND_PAYOUT.host && l.opening);
     return !!v && !v.closed && line?.state === 'locked' && line.opening!.cap >= this.rules.deposit.amount && line.opening!.currency === this.rules.deposit.currency;
   }
-  /** Подождать, пока сеть покажет залог (автор публикует запись сразу после блокировки): по событию, не опросом. */
+  /** Wait until the network shows the bond (the author publishes the record right after locking): by event, not by polling. */
   wait(id: string, author: Did, ms = 10_000): Promise<boolean> {
     if (this.ok(id, author)) return Promise.resolve(true);
     return new Promise(res => {
@@ -60,38 +60,38 @@ export class BondDesk {
       const off = this.party.on(e => { if (e.escrow === id && this.ok(id, author)) { clearTimeout(t); off(); res(true); } });
     });
   }
-  /** Отпустить залог раньше срока (например, объявление закрыто как исполненное). */
+  /** Release the bond early (for example, the listing was closed as fulfilled). */
   async release(id: HashId) { return this.party.fact(id, 'host', 'released', {}); }
 
-  // ---------- жалобы ----------
+  // ---------- complaints ----------
   complaints(): Complaint[] { return this.read<Complaint[]>('complaints', []); }
   complaint(id: string) { return this.complaints().find(c => c.id === id) ?? null; }
   private saveComplaint(c: Complaint) { this.write('complaints', [...this.complaints().filter(x => x.id !== c.id), c]); }
   onComplaint(fn: (c: Complaint) => void): () => void { this.complaintListeners.add(fn); return () => this.complaintListeners.delete(fn); }
-  /** Решение арбитра по залогу: forfeited — автор неправ, залог у площадки. */
+  /** The arbiter's ruling on the bond: forfeited — the author is at fault, the venue keeps the bond. */
   onRuling(fn: (x: { bond: HashId; forfeited: boolean; complaint: Complaint | null }) => void): () => void { this.rulingListeners.add(fn); return () => this.rulingListeners.delete(fn); }
 
-  /** Не открывать спор: жалоба не стоит дела. */
-  dismiss(id: string) { const c = this.complaint(id); if (!c) throw new Error('нет такой жалобы'); this.saveComplaint({ ...c, status: 'dismissed' }); }
+  /** Do not open a dispute: the complaint is not worth a case. */
+  dismiss(id: string) { const c = this.complaint(id); if (!c) throw new Error('no such complaint'); this.saveComplaint({ ...c, status: 'dismissed' }); }
 
   /**
-   * Открыть спор по жалобе: площадка вносит плату арбитру своим залогом (проиграет — заплатит она), сообщает о споре
-   * в сеть и отправляет арбитру заявление с жалобой. С этой минуты залог автора сам не вернётся — только по решению.
+   * Open a dispute on a complaint: the venue pays the arbiter's fee as its own deposit (if it loses, it pays), reports the dispute
+   * to the network and sends the arbiter a statement with the complaint. From this moment the author's bond does not return by itself — only by a ruling.
    */
   async dispute(complaintId: string, statement: string): Promise<void> {
     const c = this.complaint(complaintId);
-    if (!c?.bond) throw new Error('за этой записью нет залога');
+    if (!c?.bond) throw new Error('there is no bond behind this record');
     const id = c.bond as HashId;
     const d = this.deals.deal(id);
-    if (!d) throw new Error('нет нашей сделки залога');
+    if (!d) throw new Error('no such bond deal of ours');
     const offer = d.agreement.offer, p = (offer.terms as { payment: Payment }).payment;
     const aq = offer.quotes.find(q => q.issuer === offer.roles.arbiter)!;
     const dep = await this.party.deposit(id, 'host', p.currency!, [{ payout: BOND_PAYOUT.arbiter, cap: feeOf(aq), to: p.pay_to!.arbiter as never }]);
-    if (!dep.ok) throw new Error(`плата арбитру не внесена: ${dep.error}`);
+    if (!dep.ok) throw new Error(`the arbiter's fee was not deposited: ${dep.error}`);
     const f = await this.party.fact(id, 'host', 'disputed', { complaint: c.id });
-    if (!f.ok) throw new Error(`сеть не приняла спор: ${f.error}`);
+    if (!f.ok) throw new Error(`the network did not accept the dispute: ${f.error}`);
     const arb = (await this.ix.trustView()).arbiterAccreditation(offer.roles.arbiter!);
-    if (!arb) throw new Error('арбитр больше не аккредитован');
+    if (!arb) throw new Error('the arbiter is no longer accredited');
     await request(new HttpChannel(arb.url), this.ix.keys, createEnvelope(this.ix.keys, { to: offer.roles.arbiter!, type: MT_ARBITER_DISPUTE,
       body: { agreement: id, statement, data: { complaint: c } as unknown as Json } }), MT_ARBITER_CASE);
     this.saveComplaint({ ...c, status: 'disputed' });
@@ -108,7 +108,7 @@ export class BondDesk {
     for (const fn of this.rulingListeners) { try { fn({ bond: e.escrow as HashId, forfeited: lost, complaint: c && { ...c, status: lost ? 'upheld' : 'rejected' } }); } catch { /* */ } }
   }
 
-  // ---------- сделка залога ----------
+  // ---------- bond deal ----------
   behavior(): DealBehavior<unknown> {
     return {
       quote: async env => {
@@ -121,20 +121,20 @@ export class BondDesk {
         return { profile: BOND_PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, { roles, myQuotes }) => {
-        if (!same(roles, ['host']) || myQuotes.length !== 1 || offer.roles.author !== offer.author) throw new AccordError('forbidden', 'нужна наша котировка; автор — тот, кто предлагает');
+        if (!same(roles, ['host']) || myQuotes.length !== 1 || offer.roles.author !== offer.author) throw new AccordError('forbidden', 'our quote is required; the author is the one who makes the offer');
         const q = myQuotes[0]!, t = q.terms as unknown as BondQuoteTerms;
         const ot = offer.terms as { what?: unknown; arbiter_quotes?: unknown; payment?: Payment };
-        if (!same(ot.what, { bond: t.what })) throw new AccordError('forbidden', 'за что залог — не из нашей котировки');
+        if (!same(ot.what, { bond: t.what })) throw new AccordError('forbidden', 'what the bond is for does not match our quote');
         const p = ot.payment;
-        if (p?.mode !== 'chain-escrow' || !this.o.chains.includes(p.chain as Did) || p.currency !== t.deposit.currency) throw new AccordError('forbidden', 'залог — через доверенную сеть, в валюте площадки');
-        if (!same(p.plan, bondPlan(t.term_ms)) || p.keys?.host !== t.deal_key || !same(p.pay_to?.host, t.pay_to)) throw new AccordError('forbidden', 'план, ключ или адрес площадки не наши');
-        // арбитр — жребием среди наших, чьи котировки приложил автор и чья плата не выше нашего потолка
+        if (p?.mode !== 'chain-escrow' || !this.o.chains.includes(p.chain as Did) || p.currency !== t.deposit.currency) throw new AccordError('forbidden', 'the bond must go through a trusted network, in the venue\'s currency');
+        if (!same(p.plan, bondPlan(t.term_ms)) || p.keys?.host !== t.deal_key || !same(p.pay_to?.host, t.pay_to)) throw new AccordError('forbidden', 'the venue\'s plan, key or address is not ours');
+        // the arbiter is drawn by lot among ours whose quotes the author attached and whose fee is within our cap
         const quotes = (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[];
         const fees = new Map<Did, number>();
         for (const aq of quotes) { const v = verifyQuote(aq, { to: offer.author }); if (v.ok && t.arbiters.includes(aq.issuer)) fees.set(aq.issuer, feeOf(aq)); }
         const pick = pickArbiter([...fees].filter(([, f]) => f <= t.arbiter_fee_max).map(([d]) => d), bondSeed(q.id));
-        if (!pick || offer.roles.arbiter !== pick) throw new AccordError('forbidden', 'арбитр должен быть выбран жребием среди общих');
-        if (!offer.quotes.some(x => x.issuer === pick)) throw new AccordError('forbidden', 'нет котировки выбранного арбитра');
+        if (!pick || offer.roles.arbiter !== pick) throw new AccordError('forbidden', 'the arbiter must be drawn by lot from the common ones');
+        if (!offer.quotes.some(x => x.issuer === pick)) throw new AccordError('forbidden', 'no quote from the chosen arbiter');
       },
     };
   }

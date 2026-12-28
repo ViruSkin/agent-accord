@@ -2,10 +2,10 @@
   "v": 0,
   "name": "events",
   "version": "0.1",
-  "description": "Пример схемы индексатора мероприятий: площадки и сеансы. Свободные места — в котировке организатора (ADR 0016).",
+  "description": "Example schema of an events indexer: venues and showings. Free seats are in the organizer's quote (ADR 0016).",
   "record_types": {
     "event.venue": {
-      "description": "Площадка",
+      "description": "Venue",
       "fields": {
         "name": {
           "type": "string",
@@ -27,7 +27,7 @@
       }
     },
     "event.session": {
-      "description": "Сеанс или мероприятие",
+      "description": "Showing or event",
       "key": "code",
       "fields": {
         "code": {

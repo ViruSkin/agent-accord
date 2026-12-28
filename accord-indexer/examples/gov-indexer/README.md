@@ -1,8 +1,8 @@
-# Пример: индексатор госуслуг (схема `gov`)
+# Example: a government services indexer (schema `gov`)
 
-Профиль `gov/v0` (`accord-protocol/spec/domains/gov`, ADR 0039).
+Profile `gov/v0` (`accord-protocol/spec/domains/gov`, ADR 0039).
 
-- `gov.agency` — ведомство: название, вид (`business`, `fire`, `health`…), регион.
-- `gov.service` (ключ — `code`): услуга, ведомство, пошлина, срок по закону (дни), какие документы предъявить, регион.
+- `gov.agency` — an agency: name, kind (`business`, `fire`, `health`…), region.
+- `gov.service` (key — `code`): service, agency, state fee, statutory term (days), which documents to present, region.
 
-Что ведомство настоящее, индексатор не решает: агент заявителя проверяет паспорт ведомства в котировке.
+The indexer does not decide whether an agency is genuine: the applicant's agent checks the agency's passport in the quote.

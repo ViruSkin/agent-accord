@@ -1,8 +1,8 @@
-# Пример: индексатор туров (схема `tours`)
+# Example: a tour indexer (schema `tours`)
 
-Профиль `tours/v0` (`accord-protocol/spec/domains/tours`, ADR 0088).
+Profile `tours/v0` (`accord-protocol/spec/domains/tours`, ADR 0088).
 
-- `tour.guide` — карточка гида или турбюро.
-- `tour.trip` (ключ — `code`): название, место сбора, начало, длительность, цена места, пороги группы `min` и `max`.
+- `tour.guide` — the profile of a guide or travel agency.
+- `tour.trip` (key — `code`): title, meeting point, start, duration, price per seat, group thresholds `min` and `max`.
 
-Сколько мест уже занято, в каталоге нет: это знает сеть (группа с порогом), а гид не котирует сверх `max`.
+The catalog does not say how many seats are taken: the network knows that (a threshold group), and the guide does not quote beyond `max`.

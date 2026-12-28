@@ -1,5 +1,5 @@
 {
-  "name": "Индексатор новостей «Пример»",
+  "name": "Example news indexer",
   "rules": {
     "comments_per_hour": 20,
     "reactions": [

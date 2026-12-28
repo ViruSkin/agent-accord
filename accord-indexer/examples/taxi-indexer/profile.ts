@@ -1,11 +1,11 @@
-// Профиль taxi/v0 (accord-protocol/spec/domains/taxi): план оплаты, смена водителя, паспорт машины, клетки, сборы.
-// Одинаков у всех сторон сферы: копии в accord-node/examples/taxi, accord-agent/examples/taxi, accord-indexer/examples/taxi-indexer. ADR 0012
+// Profile taxi/v0 (accord-protocol/spec/domains/taxi): payment plan, driver shift, car passport, cells, fees.
+// The same for all sides of the sphere: copies in accord-node/examples/taxi, accord-agent/examples/taxi, accord-indexer/examples/taxi-indexer. ADR 0012
 import { canonicalBytes, signBytes, verifyBytes, fromB64u, toB64u, utf8, concat, verifyCredentialBundle, isDid, commonArbiters, pickArbiter, verifyQuote,
   type Did, type KeyPair, type TrustView, type Credential, type Disclosure, type Json, type Offer, type Quote, type ArbiterFeeCap } from 'accord-core';
 import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'taxi/v0';
-/** Выплаты плана: проезд машине, неустойка пассажиру за опоздание, плата машине за неявку. */
+/** Plan payouts: the fare to the car, a penalty to the passenger for lateness, a no-show fee to the car. */
 export const PAYOUT = { fare: 0, late: 1, no_show: 2, arbiter: 3 } as const;
 
 export interface TaxiPolicy { grace_ms: number; free_wait_ms: number; confirm_ms: number }
@@ -15,19 +15,19 @@ export interface Money { amount: number; currency: string }
 export interface Geo { lat_e6: number; lon_e6: number }
 export type BundleT = { credential: Credential; disclosures: Disclosure[] };
 
-/** Сборы считаются из цены одинаково у обеих сторон: неустойка 20% цены, плата за неявку 20%, не больше 300 ₽. */
+/** Both sides compute the fees from the price in the same way: penalty 20% of the price, no-show fee 20%, at most 300 ₽. */
 export const feesOf = (fare: number) => ({ late_fee: Math.max(1, Math.round(fare / 5)), no_show_fee: Math.max(1, Math.min(30_000, Math.round(fare / 5))) });
 
-/** Клетка сетки 0,01° (около километра): так машина сообщает, где она, а пассажир — откуда едет. */
+/** A 0.01° grid cell (about a kilometer): this is how a car reports where it is and a passenger where they leave from. */
 export const cellOf = (g: Geo) => `${Math.floor(g.lat_e6 / 10_000)}:${Math.floor(g.lon_e6 / 10_000)}`;
 export const nearCells = (a: string, b: string) => { const [a1, a2] = a.split(':').map(Number), [b1, b2] = b.split(':').map(Number); return Math.abs(a1! - b1!) <= 1 && Math.abs(a2! - b2!) <= 1; };
-/** Грубая точка — центр клетки: точный адрес в заказ не попадает. */
+/** Coarse point — the center of the cell: the exact address does not get into the ride request. */
 export const roughOf = (g: Geo): Geo => ({ lat_e6: Math.floor(g.lat_e6 / 10_000) * 10_000 + 5_000, lon_e6: Math.floor(g.lon_e6 / 10_000) * 10_000 + 5_000 });
 
 /**
- * План поездки. Сроки: подача — eta + льгота от блокировки; бесплатное ожидание — от «подал»; подтверждение — от «высадил».
- * С арбитром его решение (ruling) освобождает любую выплату: суммы — из полей решения car, late_fee, no_show_fee;
- * плату арбитру вносит залогом каждая сторона, платит проигравший (forfeit). Без спора плата отменяется.
+ * Trip plan. Deadlines: pickup — eta + grace from locking; free waiting — from 'arrived'; confirmation — from 'dropped off'.
+ * With an arbiter, the ruling releases any payout: amounts come from the ruling's fields car, late_fee, no_show_fee;
+ * each side deposits the arbiter's fee, the loser pays it (forfeit). Without a dispute the fee is canceled.
  */
 export function taxiPlan(o: { eta_s: number; policy?: TaxiPolicy; arbiter?: boolean }): PlanPublic {
   const p = o.policy ?? DEFAULT_POLICY;
@@ -55,58 +55,58 @@ export function taxiPlan(o: { eta_s: number; policy?: TaxiPolicy; arbiter?: bool
 }
 export const samePlan = (a: unknown, b: unknown) => toB64u(canonicalBytes(a as Json)) === toB64u(canonicalBytes(b as Json));
 
-// ---------- смена водителя ----------
+// ---------- driver shift ----------
 
 export const SHIFT_SIG_DOMAIN = 'accord/taxi-shift/v0\n';
 export interface Shift { car: Did; driver: Did; from: string; until: string; credentials: BundleT[]; sig: string }
 const shiftBytes = (s: Omit<Shift, 'sig'>) => concat(utf8(SHIFT_SIG_DOMAIN), canonicalBytes({ car: s.car, driver: s.driver, from: s.from, until: s.until, credentials: s.credentials } as unknown as Json));
 
-/** Водитель подписывает смену своим ключом: «веду эту машину с … по …», с допуском и медосмотром. */
+/** The driver signs the shift with their own key: 'I drive this car from … until …', with a permit and a medical check. */
 export function signShift(driver: KeyPair, input: { car: Did; from: Date; until: Date; credentials: BundleT[] }): Shift {
   const s = { car: input.car, driver: driver.did, from: input.from.toISOString(), until: input.until.toISOString(), credentials: input.credentials };
   return { ...s, sig: toB64u(signBytes(driver, shiftBytes(s))) };
 }
 
-/** Проверка смены пассажиром: подпись водителя, паспорта водителя, допуск, медосмотр, срок и машина. */
+/** The passenger's check of the shift: the driver's signature, the driver's passports, permit, medical check, term and car. */
 export function checkShift(raw: unknown, o: { car: Did; view: TrustView; now?: Date }): { ok: true; anchor: string; until: string } | { ok: false; errors: string[] } {
   const s = raw as Shift, now = o.now ?? new Date();
-  if (!s || typeof s !== 'object' || !isDid(s.driver) || typeof s.sig !== 'string' || !Array.isArray(s.credentials)) return { ok: false, errors: ['смена: { car, driver, from, until, credentials, sig }'] };
+  if (!s || typeof s !== 'object' || !isDid(s.driver) || typeof s.sig !== 'string' || !Array.isArray(s.credentials)) return { ok: false, errors: ['shift: { car, driver, from, until, credentials, sig }'] };
   let sig: Uint8Array;
-  try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: ['смена: sig'] }; }
-  if (!verifyBytes(s.driver, sig, shiftBytes(s))) return { ok: false, errors: ['подпись водителя под сменой не сходится'] };
-  if (s.car !== o.car) return { ok: false, errors: ['смена — на другую машину'] };
-  if (Date.parse(s.from) > now.getTime() || Date.parse(s.until) <= now.getTime()) return { ok: false, errors: ['смена сейчас не действует'] };
+  try { sig = fromB64u(s.sig); } catch { return { ok: false, errors: ['shift: sig'] }; }
+  if (!verifyBytes(s.driver, sig, shiftBytes(s))) return { ok: false, errors: ['the driver\'s signature on the shift does not verify'] };
+  if (s.car !== o.car) return { ok: false, errors: ['the shift is for another car'] };
+  if (Date.parse(s.from) > now.getTime() || Date.parse(s.until) <= now.getTime()) return { ok: false, errors: ['the shift is not in effect now'] };
   const claims: Record<string, Json> = {};
   let medicalUntil = 0;
   for (const b of s.credentials) {
     const v = verifyCredentialBundle(b, s.driver, o.view, { now });
-    if (!v.ok) return { ok: false, errors: [`паспорт водителя: ${v.errors.join('; ')}`] };
+    if (!v.ok) return { ok: false, errors: [`driver passport: ${v.errors.join('; ')}`] };
     Object.assign(claims, v.claims);
     if (v.claims.medical_ok === true) medicalUntil = Math.max(medicalUntil, Date.parse(v.credential.expires_at));
   }
-  if (claims.taxi_driver !== true) return { ok: false, errors: ['у водителя нет допуска к такси'] };
-  if (!medicalUntil) return { ok: false, errors: ['нет медосмотра на смену'] };
-  if (Date.parse(s.until) > medicalUntil) return { ok: false, errors: ['смена дольше медосмотра'] };
-  if (typeof claims.anchor !== 'string') return { ok: false, errors: ['у водителя нет якоря'] };
+  if (claims.taxi_driver !== true) return { ok: false, errors: ['the driver has no taxi permit'] };
+  if (!medicalUntil) return { ok: false, errors: ['no medical check for the shift'] };
+  if (Date.parse(s.until) > medicalUntil) return { ok: false, errors: ['the shift is longer than the medical check is valid'] };
+  if (typeof claims.anchor !== 'string') return { ok: false, errors: ['the driver has no anchor'] };
   return { ok: true, anchor: claims.anchor, until: s.until };
 }
 
-/** Паспорт машины: вид vehicle, разрешение на такси, госномер, якорь по VIN, техосмотр не просрочен. */
+/** Car passport: kind vehicle, taxi permit, plate number, anchor by VIN, inspection not expired. */
 export function checkVehicle(bundle: unknown, o: { car: Did; view: TrustView; now?: Date }): { ok: true; claims: Record<string, Json>; anchor: string } | { ok: false; errors: string[] } {
   const now = o.now ?? new Date();
   const v = verifyCredentialBundle(bundle, o.car, o.view, { now });
   if (!v.ok) return v;
-  if (v.credential.kind !== 'vehicle') return { ok: false, errors: ['не паспорт машины'] };
+  if (v.credential.kind !== 'vehicle') return { ok: false, errors: ['not a car passport'] };
   const c = v.claims;
-  if (c.taxi_permit !== true) return { ok: false, errors: ['нет разрешения на такси'] };
-  if (typeof c.plate !== 'string' || typeof c.anchor !== 'string') return { ok: false, errors: ['нужны госномер и якорь'] };
-  if (typeof c.inspection_until !== 'string' || Date.parse(c.inspection_until) <= now.getTime()) return { ok: false, errors: ['техосмотр просрочен'] };
+  if (c.taxi_permit !== true) return { ok: false, errors: ['no taxi permit'] };
+  if (typeof c.plate !== 'string' || typeof c.anchor !== 'string') return { ok: false, errors: ['a plate number and an anchor are required'] };
+  if (typeof c.inspection_until !== 'string' || Date.parse(c.inspection_until) <= now.getTime()) return { ok: false, errors: ['the vehicle inspection has expired'] };
   return { ok: true, claims: c, anchor: c.anchor };
 }
 
-// ---------- котировка машины и оплата ----------
+// ---------- car quote and payment ----------
 
-/** Открытая часть котировки машины. Цена — запечатана для пассажира и машины (fare). arbiters — каких арбитров машина принимает. */
+/** The open part of the car's quote. The price is sealed for the passenger and the car (fare). arbiters — which arbiters the car accepts. */
 export interface CarQuoteTerms {
   request: string; eta_s: number; distance_m: number; fare: Json;
   vehicle: BundleT; shift: Shift | null;
@@ -114,35 +114,35 @@ export interface CarQuoteTerms {
   deal_key: Did; pay_to: ShieldedAddress;
 }
 
-// ---------- арбитр ----------
+// ---------- arbiter ----------
 
-/** Потолок платы арбитру по умолчанию: не больше 300 ₽ — проверить может каждая сторона, не зная цены. */
+/** Default cap on the arbiter's fee: at most 300 ₽ — each side can check it without knowing the price. */
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 2_000, max: 30_000 };
 export const arbiterSeed = (request: string, carQuote: string) => `${request}|${carQuote}`;
 
-/** Отсев и жребий — одинаково у обеих сторон: общие арбитры → плата не больше потолка каждой стороны → жребий. */
+/** Filtering and the lot are the same on both sides: common arbiters → fee within each side's cap → draw by lot. */
 export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
   const pool = commonArbiters(...input.lists);
   const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
   return { pool, pick: pickArbiter(eligible, input.seed) };
 }
 
-/** Машина проверяет арбитра в предложении: котировки всех общих арбитров приложены, выбран тот, кого даёт жребий. */
+/** The car checks the arbiter in the offer: quotes from all common arbiters are attached, and the chosen one is the one drawn by lot. */
 export function checkRideArbiter(offer: Offer, carQuote: Quote, me: { arbiters: Did[]; require?: boolean }): number | null {
   const t = offer.terms as Record<string, Json>, ct = carQuote.terms as unknown as CarQuoteTerms;
   const fees = new Map<Did, number>();
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`котировка арбитра: ${v.errors.join('; ')}`);
+    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
     fees.set(q.issuer, ((q.terms as Record<string, Json>).fee as unknown as Money).amount);
   }
   const lists = [ct.arbiters, (t.arbiter_pool ?? []) as Did[]];
   const { pool, pick } = drawArbiter({ lists, caps: [ct.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(ct.request, carQuote.id) });
-  if (pool.some(d => !fees.has(d))) throw new Error('нужны котировки всех общих арбитров');
+  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
   const arb = offer.roles.arbiter ?? null;
-  if (arb !== pick) throw new Error(pick ? 'арбитр должен быть выбран жребием среди общих' : 'подходящего общего арбитра нет — поездка без арбитра');
-  if (!arb) { if (me.require || ct.require_arbiter) throw new Error('без арбитра не возим'); return null; }
-  if (!me.arbiters.includes(arb)) throw new Error('арбитр не из нашего списка');
+  if (arb !== pick) throw new Error(pick ? 'the arbiter must be drawn by lot from the common ones' : 'there is no suitable common arbiter — the trip goes without an arbiter');
+  if (!arb) { if (me.require || ct.require_arbiter) throw new Error('we do not drive without an arbiter'); return null; }
+  if (!me.arbiters.includes(arb)) throw new Error('the arbiter is not on our list');
   return fees.get(arb)!;
 }
 export interface TaxiPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }

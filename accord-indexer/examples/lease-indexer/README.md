@@ -1,9 +1,9 @@
-# Пример: индексатор аренды жилья (схема `lease`)
+# Example: a home lease indexer (schema `lease`)
 
-Профиль `lease/v0` (`accord-protocol/spec/domains/lease`, ADR 0037).
+Profile `lease/v0` (`accord-protocol/spec/domains/lease`, ADR 0037).
 
-- `lease.landlord` — карточка хозяина: агентство (`company`) или частник (`private`).
-- `lease.unit` (ключ — `unit`): вид (`apartment`, `house`, `room`), комнаты, площадь, цена месяца (`rent`),
-  залог, место, с мебелью.
+- `lease.landlord` — the landlord's profile: an agency (`company`) or a private owner (`private`).
+- `lease.unit` (key — `unit`): kind (`apartment`, `house`, `room`), rooms, area, monthly price (`rent`),
+  deposit, place, furnished or not.
 
-Право сдавать индексатор не проверяет: его проверяет агент жильца по документу о собственности в котировке.
+The indexer does not check the right to lease out: the tenant's agent checks it by the title document in the quote.

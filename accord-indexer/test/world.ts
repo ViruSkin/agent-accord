@@ -1,4 +1,4 @@
-// Общая обвязка тестов ревизии: аккредитор, верификатор, узлы участников (выдуманная сфера «мастерская»).
+// Common harness for the review tests: accreditor, verifier, participant nodes (the invented sphere 'workshop').
 import { rmSync } from 'node:fs';
 import {
   generateKeyPair, Log, MemoryLogStorage, handleLogGet, issueCredential, selectDisclosures, serveParticipant, RT, MT_LOG_GET,
