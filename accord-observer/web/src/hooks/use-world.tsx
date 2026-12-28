@@ -32,22 +32,27 @@ export function WorldProvider({ url, children }: { url: string; children: React.
     const notify = () => { if (frame.current === null) frame.current = requestAnimationFrame(() => { frame.current = null; store.notify() }) }
     // the goods in the offer are sealed for the parties — open them through the hub and add them to the order
     store.onSealed = (key, seq) => { void reveal(seq).then(v => { store.unsealOrder(key, v); notify() }) }
-    const s = new WebSocket(url)
-    ws.current = s
-    s.onopen = () => setStatus('live')
-    s.onclose = () => setStatus('closed')
-    s.onmessage = m => {
-      const msg = JSON.parse(String(m.data)) as ViewerMessage
-      if (msg.type === 'snapshot') { store.reset(); store.setRegistry(msg.registry); setReplay(msg.replay); for (const e of msg.events) store.ingest(e); notify() }
-      else if (msg.type === 'registry') { store.setRegistry(msg.registry); notify() }
-      else if (msg.type === 'event') { store.ingest(msg.event); notify() }
-      else if (msg.type === 'revealed') {
-        cache.current.set(msg.seq, msg.values)
-        for (const fn of pending.current.get(msg.seq) ?? []) fn(msg.values)
-        pending.current.delete(msg.seq)
+    let stopped = false, attempt = 0, timer: ReturnType<typeof setTimeout> | undefined
+    // the hub restarted or the connection broke: connect again at once, then with a growing pause; the hub starts with a snapshot
+    const connect = () => {
+      const s = new WebSocket(url)
+      ws.current = s
+      s.onopen = () => { attempt = 0; setStatus('live') }
+      s.onclose = () => { if (stopped) return; setStatus('closed'); pending.current.clear(); cache.current.clear(); timer = setTimeout(connect, attempt ? Math.min(5000, 100 * 2 ** attempt) : 0); attempt++ }
+      s.onmessage = m => {
+        const msg = JSON.parse(String(m.data)) as ViewerMessage
+        if (msg.type === 'snapshot') { store.reset(); store.setRegistry(msg.registry); setReplay(msg.replay); for (const e of msg.events) store.ingest(e); notify() }
+        else if (msg.type === 'registry') { store.setRegistry(msg.registry); notify() }
+        else if (msg.type === 'event') { store.ingest(msg.event); notify() }
+        else if (msg.type === 'revealed') {
+          cache.current.set(msg.seq, msg.values)
+          for (const fn of pending.current.get(msg.seq) ?? []) fn(msg.values)
+          pending.current.delete(msg.seq)
+        }
       }
     }
-    return () => { store.onSealed = undefined; s.close() }
+    connect()
+    return () => { stopped = true; clearTimeout(timer); store.onSealed = undefined; ws.current?.close() }
   }, [url, store, reveal])
 
   const value = useMemo(() => ({ store, status, replay, reveal }), [store, status, replay, reveal])

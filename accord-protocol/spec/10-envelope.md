@@ -88,8 +88,12 @@ so the protocol hardly depends on the HTTP version.
   - **Events of any subscription** (`accord.log.push`, `*.watch` events) carry `reply_to` = the `id` of the subscription
     envelope. The subscriber MUST discard an event with a different `reply_to` and close such a subscription: otherwise
     an event of another subscription to the same participant would be taken for an answer to this one.
-  - If the connection breaks, the subscriber does not know about events. It SHOULD treat its view
-    as stale and reconnect, continuing from its own head.
+  - If the connection breaks, the subscriber does not know about events. It MUST treat its view
+    as stale and SHOULD reconnect by itself, at once and then with a growing pause, continuing from its own head (ADR 0111).
+    An `accord.error` in answer to the subscription or a batch that fails verification is final: the subscriber
+    SHOULD NOT repeat the same subscription.
+  - The serving side SHOULD ping (RFC 6455) a connection idle for up to 30 seconds. A subscriber that has seen pings and
+    then hears nothing for 75 seconds SHOULD consider the connection broken.
 - **Principle: events are delivered, not polled.** Participants SHOULD NOT
   periodically re-ask about state. Whoever an event happens to notifies
   the subscribers itself. The protocol has no requests of the form "what state is X in?": on
@@ -141,7 +145,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `indexer.review`, `indexer.reviews` → `indexer.review_list` | 07 | A review to the indexer; reviews about a participant |
 | `indexer.remove` → `indexer.removed` | 03 | A court warrant to remove records at an indexer (from anyone) |
 | `staff.watch` → `staff.assign`, `staff.release` (subscription) | 01 | A staff member's device: role keys of the assigned deals and their withdrawal |
-| `device.pair`, `device.grant`, `device.answer` (from the owner), `device.hello` (from the device); `device.watch` → `device.status` (subscription) | 01 | A device agent and its owner: permission, questions, orders |
+| `device.pair`, `device.grant`, `device.answer`, `device.problem` (from the owner), `device.hello` (from the device); `device.watch` → `device.status` (subscription) | 01 | A device agent and its owner: permission, questions, orders |
 | `node.quote.request` → `node.quote` | 04 | Quote |
 | `agreement.propose` → `agreement.accept`; `agreement.complete` → `agreement.stored` | 04 | Offer, acceptance, complete agreement |
 | `verifier.apply` → `verifier.application`; `verifier.watch` (subscription) | 09 | Application for a passport and the decision on it |

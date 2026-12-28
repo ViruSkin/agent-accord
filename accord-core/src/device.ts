@@ -15,6 +15,8 @@ export const MT_DEVICE_WATCH = 'device.watch';
 export const MT_DEVICE_STATUS = 'device.status';
 /** Owner → device: the answer to a question. */
 export const MT_DEVICE_ANSWER = 'device.answer';
+/** Owner → device: something is wrong with an order (or, without confirm, what a dispute would cost). */
+export const MT_DEVICE_PROBLEM = 'device.problem';
 /** Device → owner: I am online at this address (the owner's agent subscribes again). */
 export const MT_DEVICE_HELLO = 'device.hello';
 
@@ -45,10 +47,12 @@ export interface DevicePolicy {
 
 export interface DeviceNeed { id: string; service: string; want: Record<string, Json>; reason?: string }
 export type NeedState = 'working' | 'asked' | 'done' | 'refused' | 'failed';
-export interface NeedStatus { id: string; state: NeedState; reason?: string; title?: string; amount?: DeviceMoney; agreement?: string; at: string }
+export interface NeedStatus { id: string; state: NeedState; reason?: string; title?: string; amount?: DeviceMoney; agreement?: string; at: string;
+  /** Something is wrong with the order: what, or what became of the dispute. */
+  problem?: string }
 
 /**
- * A question to the owner. It stays with the device until answered: an owner who is offline gets it on connecting.
+ * A question to the owner: an order, a dispute (the amount is the arbiter's fee), an act at a meeting. It stays with the device until answered: an owner who is offline gets it on connecting.
  * pay — where to open an allowance for exactly this order: a "yes" is not a permission in words but the money for it.
  */
 export interface DeviceQuestion { id: string; need?: string; title: string; why: string; says?: string; details: Json; amount?: DeviceMoney; pay?: { key: Did; pay_to: Json } }
@@ -114,10 +118,19 @@ export const factsMatch = (facts: Record<string, Json>, filters: Filter[]): bool
 /** Rules in words, for the owner who approves them. */
 export function describePolicy(p: DevicePolicy): string[] {
   const money = (m: DeviceMoney) => `${m.amount / 100} ${m.currency}`;
-  const period = (ms: number) => ms % 86_400_000 === 0 ? `${ms / 86_400_000} d` : ms % 3_600_000 === 0 ? `${ms / 3_600_000} h` : `${ms / 1000} s`;
+  const period = (ms: number) => ms % 86_400_000 === 0 ? `${ms / 86_400_000} d` : ms % 3_600_000 === 0 ? `${ms / 3_600_000} h` : ms % 60_000 === 0 ? `${ms / 60_000} min` : `${ms / 1000} s`;
   const limit = (l: DeviceLimit) => `${[l.amount ? `up to ${money(l.amount)}` : '', l.count ? `${l.count} times` : ''].filter(Boolean).join(' and ')} per ${period(l.per_ms)}`;
+  const f = (x: Filter): string => {
+    const o = x as { path: string; op: string; value?: unknown; values?: unknown[]; min?: number; max?: number }, what = o.path.split('.').at(-1)!.replaceAll('_', ' ');
+    const plain = (v: unknown) => typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (o.op === 'eq') return `${what} is ${plain(o.value)}`;
+    if (o.op === 'in') return `${what} is ${(o.values ?? []).map(plain).join(' or ')}`;
+    if (o.op === 'none') return `${what} is not ${(o.values ?? []).map(plain).join(' or ')}`;
+    if (o.op === 'range') return `${what} is ${[o.min === undefined ? '' : `from ${o.min}`, o.max === undefined ? '' : `up to ${o.max}`].filter(Boolean).join(' ')}`;
+    return JSON.stringify(x);
+  };
   const word = { auto: 'without asking', ask: 'ask me', refuse: 'never' };
-  return [...p.rules.map(r => `${r.name} (${r.service}): ${word[r.mode]}${r.max ? `, up to ${money(r.max)} per order` : ''}${r.limits?.length ? `, ${r.limits.map(limit).join(', ')}` : ''}${r.filters?.length ? `; only if ${JSON.stringify(r.filters)}` : ''}${r.sellers ? `; only from ${r.sellers.join(', ')}` : ''}`),
-    ...(p.limits?.length ? [`all automatic orders together: ${p.limits.map(limit).join(', ')}`] : []), `anything else: ${word[p.otherwise]}`, `until ${p.until}`];
+  return [...p.rules.map(r => `${r.name} (${r.service}): ${word[r.mode]}${r.max ? `, up to ${money(r.max)} per order` : ''}${r.limits?.length ? `, ${r.limits.map(limit).join(', ')}` : ''}${r.filters?.length ? `; only if ${r.filters.map(f).join(' and ')}` : ''}${r.sellers ? `; only from ${r.sellers.join(', ')}` : ''}`),
+    ...(p.limits?.length ? [`all automatic orders together: ${p.limits.map(limit).join(', ')}`] : []), `anything else: ${word[p.otherwise]}`, `until ${p.until.slice(0, 10)}`];
 }
 

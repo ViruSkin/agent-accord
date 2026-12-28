@@ -11,13 +11,15 @@ import { Device, type DeviceService } from '../../accord-agent/src/index.ts';
 import { goodsForDevice } from '../../accord-agent/examples/commerce/device.ts';
 import { repairForDevice } from '../../accord-agent/examples/repair/device.ts';
 import { Workshop } from '../../accord-node/examples/repair/workshop-service.ts';
+import { parkingForDevice } from '../../accord-agent/examples/parking/device.ts';
+import { Parking } from '../../accord-node/examples/parking/parking-service.ts';
 import { startWorld, REPO, CUR, type World } from '../src/world.ts';
 
 const order = JSON.parse(readFileSync(join(REPO('accord-agent'), 'examples/commerce/order.json'), 'utf8'));
 const DAY = 86_400_000, policy = { confirm_ms: 3000, handover_ms: DAY };
 const m = (amount: number) => ({ amount, currency: CUR });
 const until = new Date(Date.now() + 30 * DAY).toISOString();
-let w: World, gw: Gateway, srv: Awaited<ReturnType<typeof startGateway>>, shop: Workshop, fridge: Device, car: Device, seq = 0;
+let w: World, gw: Gateway, srv: Awaited<ReturnType<typeof startGateway>>, shop: Workshop, lot: Parking, fridge: Device, car: Device, seq = 0;
 
 const next = async (pred: (e: { kind: string; data: any }) => boolean) => { for (;;) { const e = await gw.nextEvent(seq); seq = e.seq; if (pred(e)) return e as { kind: string; data: any }; } };
 const asked = (text: string) => next(e => e.kind === 'confirmation.requested' && String(e.data.title).includes(text));
@@ -39,15 +41,21 @@ beforeAll(async () => {
     shop = new Workshop(n, { chains: [w.chain.did], arbiters: w.shopArbiterPolicy.arbiters, currency: CUR, inspection: 10_000, max_value: 1_000_000, limit: () => 150_000, timing: { handover_ms: DAY, return_ms: DAY, pickup_ms: DAY, claim_ms: 3000 }, trust: w.trustView });
     return { behavior: shop.behavior(), extra: shop.handlers() };
   });
+  const pk = await w.org('parking', { legal_name: 'Patong Parking Co' }, n => {
+    lot = new Parking(n, { chains: [w.chain.did], arbiters: w.shopArbiterPolicy.arbiters, lot: 'P2', places: 1, trust: w.trustView, timing: { hold_ms: 60_000, max_ms: 120_000, claim_ms: 5_000 },
+      tariff: { currency: CUR, free_ms: 0, step_ms: 60_000, per_step: 2_000, day_ms: DAY, day_max: 100_000 } });
+    return { behavior: lot.behavior(), extra: lot.handlers() };
+  });
   // the owner has a passport: a power of attorney is signed with it
   gw = await Gateway.init(join(w.dir, 'gw'), { zone: order.zone, address: order.address });
   await gw.agent.applyCredential(w.verifier.did, w.verifierUrl, { name: 'Anna', birth_date: '1985-03-08' });
   const passport = gw.agent.awaitCredential(); await w.approveLast(); await passport;
   srv = await startGateway(gw, { port: 0, chain: w.chain });
-  await Promise.all([w.mint(gw.agent.payTo(), 2_000_000), w.mint(shop.node.payTo(), 2_000_000)]);
+  await Promise.all([w.mint(gw.agent.payTo(), 2_000_000), w.mint(shop.node.payTo(), 2_000_000), w.mint(lot.node.payTo(), 500_000)]);
   await Promise.all([gw.agent.party!.wallet.waitBalance(CUR, 2_000_000), shop.node.party!.wallet.waitBalance(CUR, 2_000_000)]);
   fridge = await device('fridge', [goodsForDevice({ chain: w.chain, arbiters: w.buyerArbiters, policy })]);
-  car = await device('car', [repairForDevice({ chain: w.chain, arbiters: w.buyerArbiters, workshops: [{ did: shop.did, url: o.url }] })]);
+  car = await device('car', [repairForDevice({ chain: w.chain, arbiters: w.buyerArbiters, workshops: [{ did: shop.did, url: o.url }] }),
+    parkingForDevice({ chain: w.chain, arbiters: w.buyerArbiters, lots: [{ did: lot.did, url: pk.url, lot: 'P2' }] })]);
 }, 180_000);
 afterAll(() => { fridge?.stop(); car?.stop(); srv?.stop(true); w?.stop(); });
 
@@ -104,6 +112,23 @@ describe('refrigerator', () => {
     expect(await fridge.until('n4')).toMatchObject({ state: 'refused', reason: 'the owner declined' });
   });
 
+  test('something is wrong with an order: the owner reports it, the device stops the payout and disputes with the fee the owner put up', async () => {
+    const id = fridge.needs().find(n => n.id === 'n2')!.agreement as HashId, me = fridge.agent.party!;
+    await w.shop.node.fact(id, 'handed_over');
+    const a = fridge.agent.deals.agreement(id)!, arb = w.arbiters.find(x => x.a.did === a.offer.roles.arbiter)!.a;
+    const opened = new Promise<void>(r => { const off = arb.onCase(c => { if (c.agreement === id && c.opened_by) { off(); r(); } }); });
+    const c = await run('accord_device_problem', { did: fridge.agent.did, order: 'n2', reason: 'the parcel never came' });
+    expect(me.deal(id)!.facts.some(f => f.event === 'disputed')).toBe(false);     // the AI only proposed it
+    await approve(c.confirmation);
+    await opened;
+    expect(gw.confirmations().filter(x => x.status === 'pending')).toHaveLength(0);   // decided once, not asked again
+    const wallet = gw.agent.party!.wallet, had = wallet.balance(CUR);
+    await arb.rule(id, { amounts: { seller: 0, carrier: 0 }, forfeit: ['carrier'], reason: 'lost in transit' });
+    const over = await next(e => e.kind === 'device.notice');
+    expect(over.data.title).toContain('disputed order is closed');
+    await wallet.waitUntil(() => wallet.balance(CUR) > had);                        // the price and the fee are back with the owner
+  });
+
   test('the permission is taken back on the network: the rest of the money returns, the refrigerator orders nothing', async () => {
     const left = fridge.allowanceLeft(), wallet = gw.agent.party!.wallet, had = wallet.balance(CUR);
     expect(left).toBeGreaterThan(0);
@@ -115,7 +140,7 @@ describe('refrigerator', () => {
 
 test('car: orders its repair for the owner, hands itself over; new damage on return is shown to the owner', async () => {
   await gw.devices.grant(car.pairing(), 'Car', { until, otherwise: 'ask', limits: [{ per_ms: 30 * DAY, amount: m(200_000) }], rules: [
-    { name: 'brakes', service: 'repair', filters: [{ path: 'work', op: 'in', values: ['brake pads', 'brake fluid'] }], mode: 'auto', max: m(150_000) }] }, m(200_000));
+    { name: 'parking', service: 'parking', mode: 'auto', max: m(10_000) }, { name: 'brakes', service: 'repair', filters: [{ path: 'work', op: 'in', values: ['brake pads', 'brake fluid'] }], mode: 'auto', max: m(150_000) }] }, m(200_000));
   car.need({ id: 'r1', service: 'repair', want: { item: 'car', work: 'brake pads', value: 800_000 }, reason: 'pads worn to 2 mm' });
   const done = await car.until('r1');
   expect(done).toMatchObject({ state: 'done' });
@@ -139,3 +164,19 @@ test('car: orders its repair for the owner, hands itself over; new damage on ret
   await gw.decide(q.data.id, true);
   expect((await back)[0].ok).toBe(true);
 });
+
+test('car: parks by itself — the mark at the gate and the bill by the tariff are checked, the rest of the cap is the owner\'s again', async () => {
+  car.need({ id: 'p1', service: 'parking', want: { stay_ms: 30_000 } });
+  const done = await car.until('p1');
+  expect(done).toMatchObject({ state: 'done', amount: m(4_000) });
+  const id = done.agreement as HashId, them = lot.node.party!;
+  await new Promise<void>(r => { const ok = () => lot.stay(id)?.paid === true; if (ok()) return r(); const off = them.on(() => { if (ok()) { off(); r(); } }); });
+  const wallet = gw.agent.party!.wallet, had = wallet.balance(CUR);
+  for (const kind of ['entry', 'exit'] as const) {
+    const [gate, near] = proximityPair();
+    expect((await Promise.all([lot.gate(id, kind, gate), car.answerMeeting(near)]))[0].ok).toBe(true);
+    const inside = () => car.agent.party!.deal(id)!.facts.some(f => f.event === 'entered');
+    await new Promise<void>(r => { if (inside()) return r(); const off = car.agent.party!.on(() => { if (inside()) { off(); r(); } }); });
+  }
+  await wallet.waitUntil(() => wallet.balance(CUR) >= had + 2_000);
+}, 45_000);

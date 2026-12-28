@@ -77,7 +77,7 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, food_license: c.license }, 'organization');
       await node.awaitCredential();
-      const k = new Kitchen(node, { chains: [chain.did], menu: c.menu, location: c.location, cook_ms: c.cook_ms });
+      const k = new Kitchen(node, { chains: [chain.did], trust: () => feed.view, menu: c.menu, location: c.location, cook_ms: c.cook_ms });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: k.behavior(), extra: k.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
@@ -90,7 +90,7 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number: `courier-${name}` } }, 'person');
       await node.awaitCredential();
-      const cr = new Courier(node, { chains: [chain.did], location: c.location, radius_m: 10_000, base: c.base, per_pickup: c.per_pickup, ride_ms: c.ride_ms, ...(c.late_fee ? { late_fee: c.late_fee } : {}) });
+      const cr = new Courier(node, { chains: [chain.did], trust: () => feed.view, location: c.location, radius_m: 10_000, base: c.base, per_pickup: c.per_pickup, ride_ms: c.ride_ms, ...(c.late_fee ? { late_fee: c.late_fee } : {}) });
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: cr.behavior(), extra: cr.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));

@@ -4,7 +4,7 @@
 // is given only to this deal's courier.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AccordError, replyTo, selectDisclosures, toB64u, type Did, type Json, type HashId, type MessageHandler } from 'accord-core';
+import { seal, unseal, AccordError, replyTo, selectDisclosures, toB64u, type Did, type Json, type HashId, type MessageHandler, type TrustView } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -14,6 +14,8 @@ import { PROFILE, FOOD_LICENSE, foodPlan, samePlan, myRole, kitchensIn, bagHash,
 export interface Dish { code: string; title: string; cuisine: Cuisine; price: Money; veg: boolean }
 export interface KitchenOptions {
   chains: Did[];
+  /** Accept orders by power of attorney (ADR 0096): whose passports we trust. */
+  trust?: () => TrustView;
   menu: Dish[];
   location: Geo;
   /** How long it takes to cook an order. */
@@ -44,6 +46,7 @@ export class Kitchen {
 
   behavior(): DealBehavior {
     return {
+      ...(this.opts.trust ? { powers: this.node.powerCheck(this.opts.trust) } : {}),
       quote: async req => {
         const items = ((req.body ?? {}) as { items?: unknown }).items;
         if (!Array.isArray(items) || !items.length || items.length > 20) throw new AccordError('bad_request', '{ items: [{ code, qty }] }');

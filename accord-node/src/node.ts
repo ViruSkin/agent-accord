@@ -223,6 +223,7 @@ export class Node {
     if (this.indexerSubs.has(indexer)) return;
     const ix = this.indexer(indexer);
     const sub = subscribeStream(ix.url, this.keys, indexer, MT_INDEXER_WATCH, null, {
+      keep: true,
       onEvent: async (env: Envelope) => {
         if (env.type !== MT_INDEXER_RECEIPT || env.body === null) return;
         try {

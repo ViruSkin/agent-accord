@@ -7,7 +7,7 @@ import { describeQuery, errorText, fmt } from './store'
 export const money = (amount: unknown, currency: unknown = 'THB') => fmt(typeof amount === 'number' ? amount : null, String(currency))
 
 /** Kind of message for colour and filtering. */
-export type Category = 'trust' | 'catalog' | 'search' | 'deal' | 'money' | 'dispute' | 'journal' | 'other'
+export type Category = 'device' | 'trust' | 'catalog' | 'search' | 'deal' | 'money' | 'dispute' | 'journal' | 'other'
 
 export function category(type: string): Category {
   if (/^(verifier|accreditor)\./.test(type)) return 'trust'
@@ -16,12 +16,13 @@ export function category(type: string): Category {
   if (/^(node\.quote|agreement)/.test(type)) return 'deal'
   if (/^(ledger|chain|issuer)\./.test(type)) return 'money'
   if (/^arbiter\./.test(type)) return 'dispute'
+  if (/^device\./.test(type)) return 'device'
   if (/^accord\.log/.test(type)) return 'journal'
   return 'other'
 }
 
 export const CATEGORY_COLOR: Record<Category, string> = {
-  trust: '#7c3aed', catalog: '#0891b2', search: '#2563eb', deal: '#ea580c', money: '#16a34a', dispute: '#dc2626', journal: '#64748b', other: '#94a3b8',
+  device: '#db2777', trust: '#7c3aed', catalog: '#0891b2', search: '#2563eb', deal: '#ea580c', money: '#16a34a', dispute: '#dc2626', journal: '#64748b', other: '#94a3b8',
 }
 
 export function describe(env: Envelope): string {
@@ -67,6 +68,14 @@ export function describe(env: Envelope): string {
     case 'ledger.stake': return `locks a stake of ${money(b.amount)}`
     case 'arbiter.dispute': return `opens a dispute: "${b.statement}"`
     case 'arbiter.case': return `case ${b.status}`
+    case 'device.pair': return 'takes the device as their own'
+    case 'device.grant': return 'gives the device rules, a power of attorney and an allowance'
+    case 'device.watch': return 'listens to the device'
+    case 'device.status': { const q = (b.questions as Body[] | undefined)?.[0], n = (b.needs as Body[] | undefined)?.[0], t = (b.notices as Body[] | undefined)?.[0]
+      return q ? `asks the owner: ${q.title}` : t ? `tells the owner: ${t.title}` : n ? `order ${n.title ?? n.id}: ${n.state}` : 'has nothing new' }
+    case 'device.answer': return `the owner answers: ${b.ok === true ? 'yes' : 'no'}`
+    case 'device.problem': return `reports a problem: "${b.reason}"`
+    case 'device.hello': return 'the device is online'
     case 'accord.log.subscribe': return 'subscribes to the journal'
     case 'accord.log.push': return `journal: ${(b.records as unknown[] | undefined)?.length ?? 0} new record(s)`
     case 'accord.error': return 'declined: ' + errorText(String(b.code))
@@ -77,4 +86,5 @@ export function describe(env: Envelope): string {
 export const ROLE_COLOR: Record<string, string> = {
   shop: '#ea580c', carrier: '#0891b2', buyer: '#2563eb', indexer: '#7c3aed', ledger: '#16a34a',
   arbiter: '#dc2626', insurer: '#ca8a04', accreditor: '#4f46e5', verifier: '#9333ea', issuer: '#059669',
+  device: '#db2777', workshop: '#b45309', parking: '#0369a1',
 }

@@ -27,6 +27,7 @@ Generation is seeded: the same `--seed` gives the same world. The world's data i
 | Banana IT (2 locations) | iPhone, Galaxy, Redmi, OPPO (storage × colour), MacBook, ASUS, Lenovo, Acer, iPad, AirPods, JBL, Sony, Logitech |
 | Delivery | Grab Express, LINE MAN (chilled and frozen), Flash Express, KEX Express, J&T Express, Thailand Post EMS, LEX TH, Lalamove (large items, up to 1 t). Each has its own rates, weight and size limits and fragile handling; the buyer takes the cheapest suitable one, so different parcels leave with different carriers |
 | Infrastructure | an accreditor, a verifier, the Accord network (its own validator), a ฿ issuing bank with a reserve (Andaman Bank, `accord-issuer`): every participant has an account in baht, and money is minted from the account into the wallet at the moment of payment (ADR 0102), 2 arbiters with a stake (Andaman, Siam Trade), an insurer (Andaman Cargo Insurance, insures orders from ฿5,000) |
+| A household | a person with their own gateway, a refrigerator that buys everyday food by itself and asks about delicacies, a car that parks and has itself repaired (`src/household.ts`, ADR 0110); the workshop Cockpit and the Central Phuket parking |
 | Buyers | 12: Thais and foreigners living on the island; an address in an area; ฿30,000 – 150,000 in a bank account, the wallet is empty |
 
 ## Life of the world: the director and the bots (`src/director.ts`)

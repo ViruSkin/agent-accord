@@ -1,5 +1,6 @@
 // Live trust view: a subscription to the journals of trusted accreditors and, optionally, of the verifiers accredited
-// by them. Accreditations and revocations (of arbiters, verifiers, passports) arrive at once, without polling. spec: 09, 06
+// by them. Accreditations and revocations (of arbiters, verifiers, passports) arrive at once, without polling; after a break
+// the subscription comes back by itself and brings what was missed. spec: 09, 06
 import { TrustView, RT, type Credential } from './credential.ts';
 import { subscribeLog, type LogSubscription } from './ws.ts';
 import type { Did, KeyPair } from './identity.ts';
@@ -20,7 +21,7 @@ export class TrustFeed {
   private async follow(did: Did, url: string): Promise<void> {
     if (this.subs.has(did)) return;
     const pending: Promise<void>[] = [];
-    const sub = subscribeLog(url, this.keys, did, { onRecords: recs => {
+    const sub = subscribeLog(url, this.keys, did, { keep: true, onRecords: recs => {
       this.view.ingest(recs);
       if (this.opts.verifiers) for (const r of recs) {
         const b = r.body as { verifier?: Did; url?: string };
@@ -29,7 +30,7 @@ export class TrustFeed {
       for (const fn of this.listeners) { try { fn(); } catch { /* */ } }
     } });
     this.subs.set(did, sub);
-    await sub.ready;
+    try { await sub.ready; } catch (e) { this.subs.delete(did); throw e; }
     await Promise.all(pending);
   }
 

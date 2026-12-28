@@ -3,7 +3,7 @@
 // a question for the person; cancellation; buying forever and renting; watching with a holder proof; private channel posts.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { unseal, request, createEnvelope, HttpChannel, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument } from 'accord-core';
+import { unseal, request, createEnvelope, HttpChannel, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument, type Quote } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, ACCESS_TYPE, MT_PLAY, MT_KEY, mediaPlan, type MediaQuoteTerms, type AccessFields, type Money } from './profile.ts';
 
@@ -35,17 +35,21 @@ export async function purchase(agent: Agent, svc: Service, what: { plan: string 
  * the holder key given by the principal (holder); the principal collects the document from the service themselves.
  */
 /** allowance — pay from the principal's allowance (ADR 0097) instead of own money. */
-export async function purchaseFor(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; principal: Did; holder: Did; maxPrice?: number; allowance?: string }): Promise<{ id: HashId; price: Money }> {
+export async function purchaseFor(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; principal: Did; holder: Did; maxPrice?: number; allowance?: string; quoted?: { quote: Quote; price: Money } }): Promise<{ id: HashId; price: Money }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   return buy(agent, svc, what, { ...o, principals: agent.actingFor(o.principal, PROFILE, 'buyer') });
 }
 
-async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; holder: Did; after?: string; maxPrice?: number; principals?: Parameters<Agent['deals']['propose']>[0]['principals']; allowance?: string }): Promise<{ id: HashId; price: Money }> {
-  const holder = o.holder;
-  const quote = await agent.deals.requestQuote(svc.did, svc.url, { ...what, holder, ...(o.after ? { after: o.after } : {}) });
+/** The price of access for this holder key; the quote is good for the purchase until it expires. */
+export async function quoteMedia(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { holder: Did; after?: string }): Promise<{ quote: Quote; price: Money }> {
+  const quote = await agent.deals.requestQuote(svc.did, svc.url, { ...what, holder: o.holder, ...(o.after ? { after: o.after } : {}) });
   const t = quote.terms as unknown as MediaQuoteTerms;
-  if (t.holder !== holder) throw new Error('the holder key in the quote is not ours');
-  const { price } = await unseal(t.price as never, agent.keys) as unknown as { price: Money };
+  if (t.holder !== o.holder) throw new Error('the holder key in the quote is not ours');
+  return { quote, price: (await unseal(t.price as never, agent.keys) as unknown as { price: Money }).price };
+}
+
+async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: string }, o: { chain: ChainRef; holder: Did; after?: string; maxPrice?: number; principals?: Parameters<Agent['deals']['propose']>[0]['principals']; allowance?: string; quoted?: { quote: Quote; price: Money } }): Promise<{ id: HashId; price: Money }> {
+  const { quote, price } = o.quoted ?? await quoteMedia(agent, svc, what, o), t = quote.terms as unknown as MediaQuoteTerms;
   if (o.maxPrice !== undefined && price.amount > o.maxPrice) throw Object.assign(new Error(`price ${price.amount / 100} is above the approved ${o.maxPrice / 100}`), { price });
   const ref = `media:${quote.id}`;
   const terms = { what: t.what as unknown as Json, service_url: svc.url, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: price.currency, plan: mediaPlan({ issue_ms: 10 * 60_000 }),

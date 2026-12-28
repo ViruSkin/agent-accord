@@ -19,6 +19,62 @@ const PUSH_BUDGET = 512 * 1024;
 /** WebSocket address from a participant's base HTTP address. */
 export const wsUrl = (httpBase: string): string => { const u = new URL(WS_PATH, httpBase); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'; return u.toString(); };
 
+/** The server pings an idle connection; one that does not answer for this long is closed. */
+export const WS_IDLE_S = 30;
+/** Neither events nor pings for this long: the other side is gone without saying so (a cable pulled out, a device switched off). */
+const SILENCE_MS = 75_000;
+/**
+ * Notice a connection that died silently: every message and ping moves a one-shot deadline; when it passes, the connection is
+ * closed and onclose fires as usual. It is armed by the first ping, so a server that does not ping is not affected.
+ */
+export function closeOnSilence(ws: WebSocket, ms = SILENCE_MS): void {
+  let t: ReturnType<typeof setTimeout> | null = null;
+  const alive = () => { if (t) clearTimeout(t); t = setTimeout(() => (ws as unknown as { terminate(): void }).terminate(), ms); };
+  ws.addEventListener('ping' as 'message', alive);
+  ws.addEventListener('message', () => { if (t) alive(); });
+  ws.addEventListener('close', () => { if (t) clearTimeout(t); });
+}
+
+/**
+ * keep — hold the subscription: if the connection breaks against our will, connect again at once and then with a growing
+ * pause (this restores the connection, it does not check the state: on subscribing the other side itself sends what was
+ * missed). true — from the first success on; 'always' — even if the other side is offline from the start. An explicit
+ * refusal or a failed verification ends the subscription.
+ */
+export interface KeepOptions { keep?: boolean | 'always'; onDown?: () => void; onUp?: () => void }
+/** The longest pause; for one who may be offline for days ("always") it is longer: on coming back they usually say so themselves. */
+const MAX_PAUSE_MS = 5000, MAX_PAUSE_OFFLINE_MS = 60_000;
+/** The pause before the next attempt: at once, then growing. */
+export const reconnectPause = (attempt: number, max = MAX_PAUSE_MS): number => attempt ? Math.min(max, 100 * 2 ** Math.min(attempt, 20)) : 0;
+function hold(url: string, o: KeepOptions, h: { open(ws: WebSocket): void; message(data: string): void; closed(): void }) {
+  let ws: WebSocket, done = false, up = false, ever = false, attempt = 0, timer: ReturnType<typeof setTimeout> | null = null;
+  let ok!: () => void, bad!: (e: Error) => void;
+  const ready = new Promise<void>((res, rej) => { ok = res; bad = rej; });
+  ready.catch(() => {});
+  const connect = () => {
+    timer = null;
+    const mine = ws = new WebSocket(wsUrl(url));
+    closeOnSilence(mine);
+    mine.onopen = () => { if (done) mine.close(); else h.open(mine); };
+    mine.onmessage = ev => { if (!done) h.message(String(ev.data)); };
+    mine.onclose = () => {
+      const was = up; up = false;
+      bad(new Error('connection closed'));
+      if (done || !(o.keep === 'always' || (o.keep && ever))) { done = true; h.closed(); return; }
+      if (was) { attempt = 0; o.onDown?.(); }
+      timer = setTimeout(connect, reconnectPause(attempt++, o.keep === 'always' ? MAX_PAUSE_OFFLINE_MS : MAX_PAUSE_MS));
+    };
+  };
+  connect();
+  return {
+    ready,
+    /** The other side has confirmed the subscription. */
+    up() { if (up) return; up = true; attempt = 0; ever = true; o.onUp?.(); ok(); },
+    fail(e: Error) { done = true; bad(e); ws.close(); },
+    close() { if (timer) { clearTimeout(timer); timer = null; done = true; h.closed(); return; } done = true; ws.close(); },
+  };
+}
+
 interface Sub { did: Did; sendFrom: number; /** id of the subscription envelope: events reply to it (reply_to). */ req: string }
 type Ws = { send(s: string): unknown; close(): void; data: { sub?: Sub; offs?: (() => void)[] } };
 
@@ -91,6 +147,7 @@ export function serveParticipant(opts: { keys: KeyPair; handlers: Record<string,
       return http(req);
     },
     websocket: {
+      idleTimeout: WS_IDLE_S,
       message(ws, msg) {
         let raw: unknown;
         try { raw = JSON.parse(String(msg)); } catch { ws.close(); return; }
@@ -134,18 +191,15 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
   anchor?: LogHead; onRecords: (records: SignedRecord[]) => void; onError?: (e: Error) => void; onClose?: () => void;
   /** The whole verified portion as it came, with placeholders of private records (a journal mirror needs the whole chain). */
   onRaw?: (entries: unknown[], head: LogHead | null) => void;
-}): LogSubscription {
+} & KeepOptions): LogSubscription {
   let head: LogHead | null = opts.anchor ?? null;
   let subId = '';
-  const ws = new WebSocket(wsUrl(httpBase));
-  let resolveReady!: () => void, rejectReady!: (e: Error) => void;
-  const ready = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej; });
-  const fail = (e: Error) => { opts.onError?.(e); rejectReady(e); ws.close(); };
-  ws.onopen = () => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
-  ws.onmessage = ev => {
+  const fail = (e: Error) => { opts.onError?.(e); c.fail(e); };
+  // after a break the journal continues from the known head
+  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), open: ws => { const e = createEnvelope(keys, { to: author, type: MT_LOG_SUBSCRIBE, body: { from_seq: head ? head.seq + 1 : 0 } }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); }, message: data => {
     let env: Envelope;
     try {
-      const v = verifyEnvelope(JSON.parse(String(ev.data)), { self: keys.did });
+      const v = verifyEnvelope(JSON.parse(data), { self: keys.did });
       if (!v.ok) throw new Error(v.errors.join('; '));
       env = v.envelope;
     } catch (e) { fail(new Error(`the subscription message failed verification: ${(e as Error).message}`)); return; }
@@ -161,10 +215,9 @@ export function subscribeLog(httpBase: string, keys: KeyPair, author: Did, opts:
     if (recs.some(r => r.author !== author)) { fail(new Error('foreign records in the journal')); return; }
     opts.onRaw?.(all, chk.head);
     opts.onRecords(recs);
-    resolveReady();
-  };
-  ws.onclose = () => { opts.onClose?.(); rejectReady(new Error('connection closed')); };
-  return { close: () => ws.close(), head: () => head, ready };
+    c.up();
+  } });
+  return { close: () => c.close(), head: () => head, ready: c.ready };
 }
 
 export { MESSAGES_PATH };
@@ -174,22 +227,21 @@ export interface StreamSubscription { close(): void; ready: Promise<void> }
 /**
  * Subscribe to an event stream of participant peer: send an envelope of type with body and
  * receive signed events. Each event is verified: signature, addressee — us, sender — peer.
- * ready — the first event has arrived (the participant confirmed the subscription).
+ * ready — the first event has arrived (the participant confirmed the subscription). body as a function — computed anew for
+ * every connection (for example, from which number to continue).
  */
-export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type: string, body: Json, opts: {
+export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type: string, body: Json | (() => Json), opts: {
   onEvent: (env: Envelope) => void; onError?: (e: Error) => void; onClose?: () => void;
-}): StreamSubscription {
-  const ws = new WebSocket(wsUrl(httpBase));
-  let ok!: () => void, bad!: (e: Error) => void;
-  const ready = new Promise<void>((res, rej) => { ok = res; bad = rej; });
-  ready.catch(() => {});
-  const fail = (e: Error) => { opts.onError?.(e); bad(e); ws.close(); };
+} & KeepOptions): StreamSubscription {
   let subId = '';
-  ws.onopen = () => { const e = createEnvelope(keys, { to: peer, type, body }); subId = e.id; tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e)); };
-  ws.onmessage = ev => {
+  const fail = (e: Error) => { opts.onError?.(e); c.fail(e); };
+  const c = hold(httpBase, opts, { closed: () => opts.onClose?.(), open: ws => {
+    const e = createEnvelope(keys, { to: peer, type, body: typeof body === 'function' ? body() : body }); subId = e.id;
+    tap({ seen_by: keys.did, dir: 'out', channel: 'ws', envelope: e }); ws.send(JSON.stringify(e));
+  }, message: data => {
     let env: Envelope;
     try {
-      const v = verifyEnvelope(JSON.parse(String(ev.data)), { self: keys.did });
+      const v = verifyEnvelope(JSON.parse(data), { self: keys.did });
       if (!v.ok) throw new Error(v.errors.join('; '));
       env = v.envelope;
     } catch (e) { fail(new Error(`the event failed verification: ${(e as Error).message}`)); return; }
@@ -200,8 +252,7 @@ export function subscribeStream(httpBase: string, keys: KeyPair, peer: Did, type
     if (env.reply_to !== subId) { fail(new Error('the event is not for our subscription')); return; }
     if (env.type === 'accord.error') { fail(new Error(`subscription rejected: ${JSON.stringify(env.body)}`)); return; }
     opts.onEvent(env);
-    ok();
-  };
-  ws.onclose = () => { opts.onClose?.(); bad(new Error('connection closed')); };
-  return { close: () => ws.close(), ready };
+    c.up();
+  } });
+  return { close: () => c.close(), ready: c.ready };
 }

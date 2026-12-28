@@ -147,6 +147,10 @@ nothing new. The owner's agent takes part only in the messages below; purchases 
 - `device.answer { question, ok, allowance? }`: a "yes" to an order comes with an allowance opened to `pay` for `amount`. The
   owner's agent MUST give the same answer to a repeated question. If the offer has changed for the worse meanwhile, the
   device asks again; an unused allowance is closed by the owner.
+- **Problems.** `device.problem { need, reason, confirm? }` (from the owner) → `{ title, fee, question }`: without `confirm` only the
+  arbiter's fee is named and nothing changes. With it, and also when the device itself finds a problem, the device stops the payout by the fact
+  `disputed` at once; the question about the dispute has the fee as its `amount`. The device puts the allowance opened for it into
+  the deal as the deposit of its role and opens the case. The state is in `needs[].problem`.
 - `device.hello { url }` — the device is online: the owner's agent subscribes again. There is no polling on either side.
 - **Taking back** is `document.revoke` for the power of attorney: the allowances under it close (section 12), and
   counterparties refuse new deals.

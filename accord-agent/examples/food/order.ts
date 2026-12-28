@@ -38,15 +38,15 @@ export async function quoteCourier(agent: Agent, c: Provider, pickups: number): 
  * Composite order: one agreement — buyer, kitchens (kitchen_1…), courier. Each kitchen's prices are seen only by it and
  * the buyer, the courier's price by the courier and the buyer, the address only by the courier. Deadlines: to confirm, to give to the courier, to deliver.
  */
-export async function orderFood(agent: Agent, kitchens: CheckedKitchen[], courier: CheckedCourier, o: { chain: ChainRef; timing: FoodTiming; drop: Geo & { note?: string } }): Promise<HashId> {
+export async function orderFood(agent: Agent, kitchens: CheckedKitchen[], courier: CheckedCourier, o: { chain: ChainRef; timing: FoodTiming; drop: Geo & { note?: string }; onBehalf?: { principal: Did; allowance: string } }): Promise<HashId> {
   if (!kitchens.length || kitchens.length > MAX_KITCHENS) throw new Error(`the number of kitchens must be from 1 to ${MAX_KITCHENS}`);
   if (o.timing.promise_ms !== undefined && !courier.late_fee) throw new Error('the courier gives no late delivery discount: there is nobody to hold to the promised time');
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `food:${kitchens.map(k => k.quote.id).join('+')}`;
-  const me = agent.dealKey(ref);
+  const me = agent.dealKey(ref), payer = agent.payer(o.onBehalf);
   const roles: Record<string, Did> = { buyer: agent.did, courier: courier.did };
   const keys: Record<string, Did> = { buyer: me, courier: courier.terms.deal_key };
-  const pay_to: Record<string, unknown> = { buyer: agent.payTo(), courier: courier.terms.pay_to };
+  const pay_to: Record<string, unknown> = { buyer: payer.pay_to, courier: courier.terms.pay_to };
   const kitchen_urls: Record<string, string> = {}, prices: Record<string, Json> = {};
   for (const [i, k] of kitchens.entries()) {
     const r = kitchenRole(i);
@@ -60,10 +60,10 @@ export async function orderFood(agent: Agent, kitchens: CheckedKitchen[], courie
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency, plan: foodPlan(kitchens.length, o.timing), keys, pay_to },
   } as unknown as Json;
   const res = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [...kitchens.map(k => k.quote), courier.quote],
-    urls: Object.fromEntries([...kitchens.map(k => [k.did, k.url]), [courier.did, courier.url]]) });
+    urls: Object.fromEntries([...kitchens.map(k => [k.did, k.url]), [courier.did, courier.url]]), ...payer.as(PROFILE, 'buyer') });
   if (!res.ok) throw new Error(`the order was not accepted: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  const f = await agent.deals.fund(res.id, [...kitchens.map(k => ({ cap: k.price.total.amount, to: k.terms.pay_to })), { cap: courier.price.amount, to: courier.terms.pay_to }]);
+  const f = await payer.fund(res.id, [...kitchens.map(k => ({ cap: k.price.total.amount, to: k.terms.pay_to })), { cap: courier.price.amount, to: courier.terms.pay_to }]);
   if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   return res.id;
 }

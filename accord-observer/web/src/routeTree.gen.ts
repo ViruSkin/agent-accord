@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as NetworkRouteImport } from './routes/network'
 import { Route as BuyerIdIndexRouteImport } from './routes/buyer/$id/index'
 import { Route as CourierIdIndexRouteImport } from './routes/courier/$id/index'
+import { Route as DeviceIdIndexRouteImport } from './routes/device/$id/index'
 import { Route as ShopIdIndexRouteImport } from './routes/shop/$id/index'
 import { Route as BuyerIdOrdersOrderIdRouteImport } from './routes/buyer/$id/orders/$orderId'
 import { Route as CourierIdJobsOrderIdRouteImport } from './routes/courier/$id/jobs/$orderId'
@@ -36,6 +37,11 @@ const BuyerIdIndexRoute = BuyerIdIndexRouteImport.update({
 const CourierIdIndexRoute = CourierIdIndexRouteImport.update({
   id: '/courier/$id/',
   path: '/courier/$id/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeviceIdIndexRoute = DeviceIdIndexRouteImport.update({
+  id: '/device/$id/',
+  path: '/device/$id/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ShopIdIndexRoute = ShopIdIndexRouteImport.update({
@@ -64,6 +70,7 @@ export interface FileRoutesByFullPath {
   '/network': typeof NetworkRoute
   '/buyer/$id/': typeof BuyerIdIndexRoute
   '/courier/$id/': typeof CourierIdIndexRoute
+  '/device/$id/': typeof DeviceIdIndexRoute
   '/shop/$id/': typeof ShopIdIndexRoute
   '/buyer/$id/orders/$orderId': typeof BuyerIdOrdersOrderIdRoute
   '/courier/$id/jobs/$orderId': typeof CourierIdJobsOrderIdRoute
@@ -74,6 +81,7 @@ export interface FileRoutesByTo {
   '/network': typeof NetworkRoute
   '/buyer/$id': typeof BuyerIdIndexRoute
   '/courier/$id': typeof CourierIdIndexRoute
+  '/device/$id': typeof DeviceIdIndexRoute
   '/shop/$id': typeof ShopIdIndexRoute
   '/buyer/$id/orders/$orderId': typeof BuyerIdOrdersOrderIdRoute
   '/courier/$id/jobs/$orderId': typeof CourierIdJobsOrderIdRoute
@@ -85,6 +93,7 @@ export interface FileRoutesById {
   '/network': typeof NetworkRoute
   '/buyer/$id/': typeof BuyerIdIndexRoute
   '/courier/$id/': typeof CourierIdIndexRoute
+  '/device/$id/': typeof DeviceIdIndexRoute
   '/shop/$id/': typeof ShopIdIndexRoute
   '/buyer/$id/orders/$orderId': typeof BuyerIdOrdersOrderIdRoute
   '/courier/$id/jobs/$orderId': typeof CourierIdJobsOrderIdRoute
@@ -97,6 +106,7 @@ export interface FileRouteTypes {
     | '/network'
     | '/buyer/$id/'
     | '/courier/$id/'
+    | '/device/$id/'
     | '/shop/$id/'
     | '/buyer/$id/orders/$orderId'
     | '/courier/$id/jobs/$orderId'
@@ -107,6 +117,7 @@ export interface FileRouteTypes {
     | '/network'
     | '/buyer/$id'
     | '/courier/$id'
+    | '/device/$id'
     | '/shop/$id'
     | '/buyer/$id/orders/$orderId'
     | '/courier/$id/jobs/$orderId'
@@ -117,6 +128,7 @@ export interface FileRouteTypes {
     | '/network'
     | '/buyer/$id/'
     | '/courier/$id/'
+    | '/device/$id/'
     | '/shop/$id/'
     | '/buyer/$id/orders/$orderId'
     | '/courier/$id/jobs/$orderId'
@@ -128,6 +140,7 @@ export interface RootRouteChildren {
   NetworkRoute: typeof NetworkRoute
   BuyerIdIndexRoute: typeof BuyerIdIndexRoute
   CourierIdIndexRoute: typeof CourierIdIndexRoute
+  DeviceIdIndexRoute: typeof DeviceIdIndexRoute
   ShopIdIndexRoute: typeof ShopIdIndexRoute
   BuyerIdOrdersOrderIdRoute: typeof BuyerIdOrdersOrderIdRoute
   CourierIdJobsOrderIdRoute: typeof CourierIdJobsOrderIdRoute
@@ -162,6 +175,13 @@ declare module '@tanstack/react-router' {
       path: '/courier/$id'
       fullPath: '/courier/$id/'
       preLoaderRoute: typeof CourierIdIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/device/$id/': {
+      id: '/device/$id/'
+      path: '/device/$id'
+      fullPath: '/device/$id/'
+      preLoaderRoute: typeof DeviceIdIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/shop/$id/': {
@@ -200,6 +220,7 @@ const rootRouteChildren: RootRouteChildren = {
   NetworkRoute: NetworkRoute,
   BuyerIdIndexRoute: BuyerIdIndexRoute,
   CourierIdIndexRoute: CourierIdIndexRoute,
+  DeviceIdIndexRoute: DeviceIdIndexRoute,
   ShopIdIndexRoute: ShopIdIndexRoute,
   BuyerIdOrdersOrderIdRoute: BuyerIdOrdersOrderIdRoute,
   CourierIdJobsOrderIdRoute: CourierIdJobsOrderIdRoute,

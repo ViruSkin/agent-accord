@@ -12,7 +12,7 @@ import {
   type SearchQuery, type SearchItem, type SearchResultsBody, subscribeLog, type LogSubscription,
   verifyReview, type TrustedChain, MT_INDEXER_REVIEW, MT_INDEXER_REVIEWS, MT_INDEXER_REVIEWS_WATCH, MT_INDEXER_REVIEWS_PUSH, MT_INDEXER_REVIEW_LIST,
   asForkProof, findFork, MT_INDEXER_FORK, MT_INDEXER_FORK_ACCEPTED, type ForkProof,
-  verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED, RT_REVIEW_HIDDEN,
+  verifyWarrant, MT_INDEXER_REMOVE, MT_INDEXER_REMOVED, RT_INDEXER_REMOVED, RT_REVIEW_HIDDEN, reconnectPause,
 } from 'accord-core';
 import { verifyHiddenReview } from '../../accord-chain/src/review-hidden.ts';
 
@@ -254,6 +254,7 @@ export class Indexer {
       this.trustGap = { view, heads, urls, reason, at: new Date().toISOString() };
       for (const fn of this.trustLostListeners) { try { fn(reason); } catch { /* */ } }
       for (const close of [...this.queryWatchClosers]) close(`the indexer's trust view was interrupted: ${reason}`);
+      this.retryTrust();
     };
     const follow = async (did: Did, url: string): Promise<void> => {
       if (live.subs.has(did)) return;
@@ -289,7 +290,16 @@ export class Indexer {
   }
 
   /** Disconnect from the trust journals (by our own choice: this is not a gap). */
-  disconnectTrust(): void { const l = this.live; if (l) { this.live = null; for (const s of l.subs.values()) s.close(); } }
+  /** After a loss of connection — at once and then with a growing pause, until the trust view is live again. */
+  private trustRetry: ReturnType<typeof setTimeout> | null = null;
+  private retryTrust(attempt = 0): void {
+    if (this.trustRetry) return;
+    this.trustRetry = setTimeout(() => {
+      this.trustRetry = null;
+      if (this.trustGap) void this.connectTrust().catch(() => this.retryTrust(attempt + 1));
+    }, reconnectPause(attempt));
+  }
+  disconnectTrust(): void { if (this.trustRetry) { clearTimeout(this.trustRetry); this.trustRetry = null; } const l = this.live; if (l) { this.live = null; for (const s of l.subs.values()) s.close(); } }
 
   /** The trust view is interrupted — first try to restore it (on request, not on a timer); if that fails, refuse. */
   private async requireTrust(): Promise<void> {
@@ -418,7 +428,7 @@ export class Indexer {
    * at once, the indexer admits them and issues a receipt. If the history is replaced, the subscription
    * is closed and the participant is marked as diverged.
    */
-  async follow(did: Did, skip?: string): Promise<void> {
+  async follow(did: Did, skip?: string, attempt?: number): Promise<void> {
     if (this.follows.has(did)) return;
     const p = this.participant(did);
     if (!p || p.credential?.revoked || p.diverged) return;
@@ -448,13 +458,19 @@ export class Indexer {
       try { await sub.ready; established = true; this.followSource.set(did, src.key); for (const fn of this.sourceListeners) { try { fn(did, src.key); } catch { /* */ } } return; }
       catch { if (this.follows.get(did) === sub) this.follows.delete(did); this.closing.add(sub); sub.close(); }
     }
+    // the journal was being followed and no source answers now: try again after a growing pause
+    if (skip === undefined && attempt === undefined) return;
+    clearTimeout(this.followRetries.get(did));
+    const n = attempt ?? 0;
+    this.followRetries.set(did, setTimeout(() => { this.followRetries.delete(did); void this.follow(did, undefined, n + 1); }, reconnectPause(n)));
   }
+  private followRetries = new Map<Did, ReturnType<typeof setTimeout>>();
   /** The journal head of the current subscription — the next source continues from it. */
   private heads = new Map<Did, LogHead | null>();
   /** Subscriptions closed by us (their loss is no reason to look for another source). */
   private closing = new WeakSet<object>();
 
-  unfollow(did: Did): void { const s = this.follows.get(did); if (s) { this.closing.add(s); s.close(); } this.follows.delete(did); }
+  unfollow(did: Did): void { clearTimeout(this.followRetries.get(did)); this.followRetries.delete(did); const s = this.follows.get(did); if (s) { this.closing.add(s); s.close(); } this.follows.delete(did); }
   /** Where the participant's journal is coming from now: 'author', the did of a mirror or null. */
   followingFrom(did: Did): string | null { return this.followSource.get(did) ?? null; }
   private followSource = new Map<Did, string>();
@@ -464,7 +480,7 @@ export class Indexer {
 
   /** Subscribe to all active participants (for example, when the service starts). */
   async followAll(): Promise<void> { await Promise.all(this.participants().map(p => this.follow(p.did))); }
-  stopFollowing(): void { for (const d of [...this.follows.keys()]) this.unfollow(d); }
+  stopFollowing(): void { for (const d of [...this.follows.keys(), ...this.followRetries.keys()]) this.unfollow(d); }
 
   /** Catch up with the participant's journal from the known head (at registration) and subscribe to what follows. */
   private async catchUp(did: Did): Promise<Receipt> {

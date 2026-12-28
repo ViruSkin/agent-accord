@@ -10,6 +10,8 @@ import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, parkingPlan, drawArbiter, capOf, 
 
 export interface ChainRef { did: Did; url: string; chain: string }
 export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+/** Park for a principal under their power of attorney and from their allowance (ADR 0096, 0097). */
+export interface OnBehalf { principal: Did; allowance: string }
 export interface Checked {
   parking: Did; url: string; quote: Quote; terms: QuoteTerms;
   arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
@@ -28,16 +30,16 @@ async function withArbiter(agent: Agent, parking: { did: Did; url: string }, quo
   return { parking: parking.did, url: parking.url, quote, terms: t,
     arbiter: { did: pick, url: choice.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! }, arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
 }
-async function conclude(agent: Agent, c: Checked, chain: ChainRef, cap: number, currency: string, extra: Record<string, Json>): Promise<HashId> {
+async function conclude(agent: Agent, c: Checked, chain: ChainRef, cap: number, currency: string, extra: Record<string, Json>, onBehalf?: OnBehalf): Promise<HashId> {
   await agent.connectChain({ url: chain.url, chain: chain.chain });
-  const ref = `parking:${c.quote.id}`, at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: QuoteTerms['pay_to'] };
+  const payer = agent.payer(onBehalf), ref = `parking:${c.quote.id}`, at = c.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: QuoteTerms['pay_to'] };
   const terms = { ...extra, parking_url: c.url, arbiter_pool: c.arbiter_pool, arbiter_quotes: c.arbiter_quotes as unknown as Json, arbiter_fee_cap: c.arbiter_fee_cap as unknown as Json, arbiter_url: c.arbiter.url,
     payment: { mode: 'chain-escrow', chain: chain.did, chain_url: chain.url, currency, plan: parkingPlan(c.terms.plan),
-      keys: { driver: agent.dealKey(ref), parking: c.terms.deal_key, arbiter: at.deal_key }, pay_to: { driver: agent.payTo(), parking: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { driver: agent.did, parking: c.parking, arbiter: c.arbiter.did }, terms, quotes: [c.quote, c.arbiter.quote], urls: { [c.parking]: c.url, [c.arbiter.did]: c.arbiter.url } });
+      keys: { driver: agent.dealKey(ref), parking: c.terms.deal_key, arbiter: at.deal_key }, pay_to: { driver: payer.pay_to, parking: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json;
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { driver: agent.did, parking: c.parking, arbiter: c.arbiter.did }, terms, quotes: [c.quote, c.arbiter.quote], urls: { [c.parking]: c.url, [c.arbiter.did]: c.arbiter.url }, ...payer.as(PROFILE, 'driver') });
   if (!res.ok) throw new Error(`the parking did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  const f = await agent.deals.fund(res.id, [{ cap, to: c.terms.pay_to }]);
+  const f = await payer.fund(res.id, [{ cap, to: c.terms.pay_to }]);
   if (!f.ok) throw new Error(`the money was not locked: ${f.error}`);
   return res.id;
 }
@@ -68,7 +70,7 @@ export async function quoteParking(agent: Agent, parking: { did: Did; url: strin
   return { ...await withArbiter(agent, parking, quote, o.arbiters), expected };
 }
 /** Take a space: the cap goes into escrow. Not arrived in time or changed their mind — everything back. */
-export const bookParking = (agent: Agent, c: Checked, o: { chain: ChainRef }) => conclude(agent, c, o.chain, c.terms.cap, c.terms.tariff.currency, { lot: c.terms.lot });
+export const bookParking = (agent: Agent, c: Checked, o: { chain: ChainRef; onBehalf?: OnBehalf }) => conclude(agent, c, o.chain, c.terms.cap, c.terms.tariff.currency, { lot: c.terms.lot }, o.onBehalf);
 
 /** The time of our entry, from the mark we ourselves confirmed (on disk: the stay survives an agent restart). */
 const file = (a: Agent) => join(a.dir, 'parking.json');
@@ -86,15 +88,23 @@ export function checkMark(agent: Agent, id: HashId, m: Mark, kind: Mark['kind'],
   if (m.fee !== want) throw new Error(`the bill does not add up: ${m.fee}, by the tariff ${want}`);
   if (!sumOpens(m.sum, want)) throw new Error('the amount going to the network is not the one in the bill');
 }
+/** The mark the gate asks to sign (its hash) — checked; the entry time is remembered for the bill. */
+export async function confirmMark(agent: Agent, id: HashId, kind: Mark['kind'], hash: string): Promise<Mark> {
+  const { mark } = await ask<{ mark: Mark | null }>(agent, id, MT.mark);
+  if (!mark) throw new Error('the gate did not give a mark');
+  checkMark(agent, id, mark, kind);
+  if (markHash(mark) !== hash) throw new Error('the gate asks to sign a different mark');
+  if (kind === 'entry') writeFileSync(file(agent), JSON.stringify({ ...entries(agent), [id]: mark.at }, null, 2) + '\n');
+  return mark;
+}
 /** At the gate: the device itself checks the mark and confirms the meeting for it. */
 export async function atGate(agent: Agent, id: HashId, kind: Mark['kind'], link: ProximityLink): Promise<MeetingToken | null> {
-  let good: Mark | null = null, why: Error | null = null;
+  let why: Error | null = null;
   const token = await agent.answerMeeting(link, async q => {
-    if (q.escrow !== id || q.peerRole !== 'parking') return false;
-    try { const { mark } = await ask<{ mark: Mark | null }>(agent, id, MT.mark); if (!mark) throw new Error('the gate did not give a mark'); checkMark(agent, id, mark, kind); if (markHash(mark) !== q.about) throw new Error('the gate asks to sign a different mark'); good = mark; return true; } catch (e) { why = e as Error; return false; }
+    if (q.escrow !== id || q.peerRole !== 'parking' || !q.about) return false;
+    try { await confirmMark(agent, id, kind, q.about); return true; } catch (e) { why = e as Error; return false; }
   });
   if (!token) throw why ?? new Error('the meeting at the gate did not take place');
-  if (kind === 'entry') writeFileSync(file(agent), JSON.stringify({ ...entries(agent), [id]: (good as unknown as Mark).at }, null, 2) + '\n');
   return token;
 }
 
@@ -116,7 +126,7 @@ const MAX_DELAY = 2 ** 31 - 1;
  * tell the person (they can object), not by the tariff — a dispute. The parking limit is near — a one-shot trigger
  * warn_ms before it: overstaying costs the whole cap.
  */
-export function watchParking(agent: Agent, tell: (n: ParkingNotice) => void, o: { warn_ms: number }): () => void {
+export function watchParking(agent: Agent, tell: (n: ParkingNotice) => void, o: { warn_ms: number; dispute?: (id: HashId, reason: string) => Promise<unknown> }): () => void {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const drop = (id: string) => { clearTimeout(timers.get(id)); timers.delete(id); };
   const off = agent.party!.on((e: DealEvent) => {
@@ -135,7 +145,7 @@ export function watchParking(agent: Agent, tell: (n: ParkingNotice) => void, o: 
     drop(id);
     if ((f.data as { cosign?: unknown }).cosign !== undefined) return;
     const got = agent.party!.amount(String((f.data as { fee?: unknown }).fee))?.value;
-    const wrong = (reason: string) => disputeParking(agent, id, reason).then(() => tell({ id, kind: 'overcharge', reason }), err => tell({ id, kind: 'overcharge', reason: `${reason}; the dispute was not opened: ${(err as Error).message}` }));
+    const wrong = (reason: string) => (o.dispute ?? ((i, r) => disputeParking(agent, i, r)))(id, reason).then(() => tell({ id, kind: 'overcharge', reason }), err => tell({ id, kind: 'overcharge', reason: `${reason}; the dispute was not opened: ${(err as Error).message}` }));
     ask<{ mark: Mark | null }>(agent, id, MT.mark).then(({ mark }) => {
       if (!mark || markHash(mark) !== (f.data as { about?: unknown }).about || mark.fee !== got) return wrong('the bill in the network is not the one in the mark');
       try { checkMark(agent, id, mark, 'exit'); } catch (err) { return wrong((err as Error).message); }

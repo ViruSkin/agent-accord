@@ -123,6 +123,7 @@ export class OwnNodes {
     const n = this.get(did);
     if (!n || n.dropped || this.subs.has(did)) return;
     const sub = subscribeLog(n.url, this.keys, did, {
+      keep: 'always',
       ...(n.head ? { anchor: n.head } : {}),
       onRecords: recs => { if (recs.length) this.ingest(did, recs, sub.head()); },
       onError: e => this.drop(did, `journal history diverged: ${e.message}`),

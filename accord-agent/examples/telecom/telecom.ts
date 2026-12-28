@@ -131,7 +131,8 @@ export function watch(agent: Agent, id: HashId): Promise<void> {
   const c = contract(agent, id);
   if (!c || c.closed) return Promise.resolve();
   let q: Promise<void> = Promise.resolve();
-  const sub = subscribeStream(c.url, agent.keys, c.operator, MT.watch, { agreement: id, after: c.usage.length - 1 }, {
+  const sub = subscribeStream(c.url, agent.keys, c.operator, MT.watch, () => ({ agreement: id, after: (contract(agent, id)?.usage.length ?? 0) - 1 }), {
+    keep: true,
     onEvent: env => { q = q.then(() => onEvent(agent, id, env.type, env.body as Record<string, Json>)).catch(e => tell({ agreement: id, kind: 'usage', detail: (e as Error).message })); },
   });
   subs.set(key, sub);

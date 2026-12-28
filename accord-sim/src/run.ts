@@ -4,7 +4,6 @@
 import { parseArgs } from 'node:util';
 import { appendFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { startHub } from '../../accord-observer/src/hub.ts';
 import { generateWorld } from './spec.ts';
 import { startSimWorld } from './world.ts';
 import { Director } from './director.ts';
@@ -19,11 +18,17 @@ const log = (s: string) => console.log(`${new Date().toISOString().slice(11, 19)
 // our PID goes to the shared file: the only way to stop us is by it (kill <PID>); the file is removed on shutdown
 mkdirSync(join(ROOT, '.pids'), { recursive: true });
 appendFileSync(PIDS, `${process.pid} bun src/run.ts ${process.argv.slice(2).join(' ')} (accord-sim) ${new Date().toISOString()}\n`);
-const hub = startHub({ port: Number(o['hub-port'] ?? 7950), record });
-log(`observer hub: ${hub.url} (recording: ${record})`);
+// the hub is a separate process: the world is busy with proofs, and the screen must not wait for it
+const HUB = join(ROOT, 'accord-observer'), port = Number(o['hub-port'] ?? 7950);
+const hub = Bun.spawn([process.execPath, 'src/cli.ts', 'hub', '--port', String(port), '--record', record], { cwd: HUB, stdout: 'pipe', stderr: 'inherit' });
+appendFileSync(PIDS, `${hub.pid} bun src/cli.ts hub (accord-observer) ${new Date().toISOString()}\n`);
+// its first line comes when it is listening
+const first = await hub.stdout.getReader().read();
+if (first.done) { rmSync(PIDS, { force: true }); throw new Error(`the observer hub did not start: is port ${port} taken?`); }
+log(`observer hub: http://127.0.0.1:${port} (recording: ${record})`);
 log('bringing up the Phuket world…');
 const world = await startSimWorld(generateWorld({ seed: Number(o.seed ?? 42) }), {
-  dir: join(ROOT, 'accord-sim', 'data', 'sim'), observer: hub.tapUrl,
+  dir: join(ROOT, 'accord-sim', 'data', 'sim'), observer: `ws://127.0.0.1:${port}/tap`,
   // shortened deadlines: confirm receipt — a minute, hand over for delivery — five minutes
   policy: { confirm_ms: 60_000, handover_ms: 300_000 },
 });
@@ -46,7 +51,7 @@ const stop = async () => {
   if (stopping) return;
   stopping = true;
   log('stopping…');
-  director.stop(); world.stop(); hub.stop();
+  director.stop(); world.stop(); hub.kill(); await hub.exited;
   if (web) { web.kill(); await web.exited; }
   rmSync(PIDS, { force: true });
   process.exit(0);

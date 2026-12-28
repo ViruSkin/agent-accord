@@ -22,6 +22,8 @@ import { Issuer, MemoryAccounts, issuerServe, payFromAccount, type IssuerRef } f
 import type { WorldSpec, ShopSpec, CarrierSpec, BuyerSpec } from './spec.ts';
 
 const REPO = (name: string) => new URL(`../../${name}/`, import.meta.url).pathname;
+import { startHousehold, type Household } from './household.ts';
+
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
@@ -46,6 +48,8 @@ export interface SimWorld {
   shops: (SimOrg & { spec: ShopSpec })[];
   carriers: (SimOrg & { spec: CarrierSpec })[];
   buyers: SimBuyer[];
+  /** A person whose refrigerator and car order by themselves (ADR 0110), with a workshop and a parking. */
+  household: Household;
   arbiters: { a: Arbiter; url: string }[];
   insurer: { i: Insurer; url: string };
   /** All participants: who, in what role, did and address — for the observer and the stories. */
@@ -197,9 +201,14 @@ export async function startSimWorld(spec: WorldSpec, o: {
   }
   const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 500_000 }, min_goods: 500_000 };   // we insure orders from ฿5,000
 
+  // powers of attorney: whose passports the parties trust when someone acts for a principal
+  const powerFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await powerFeed.start(); feeds.push(powerFeed);
+  const trust = () => powerFeed.view;
+  for (const x of arbiters) x.a.trust = trust;
+
   const shops: SimWorld['shops'] = [];
   for (const s of spec.shops) {
-    const policyObj = { arbiters: [] as Did[], require_arbiter: false, chains: [chain.did], policy, ...(insurance ? { insurance } : {}) };
+    const policyObj = { arbiters: [] as Did[], require_arbiter: false, chains: [chain.did], policy, trust, ...(insurance ? { insurance } : {}) };
     followAccreditedArbiters(sharedFeed, policyObj.arbiters);
     const o2 = await org(s.id, 'shop', s.shop.name, s.organization_claims, n => ({ behavior: shopBehavior(n, policyObj) }), { places: s.locations.map(l => ({ name: l.name, geo: l.geo, kind: l.kind })),
       profile: { kind: s.kind, description: s.shop.description, locations: s.locations.map(l => ({ code: l.code, name: l.name, address: l.address, hours: l.hours, kind: l.kind })) } });
@@ -216,7 +225,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   }
   const carriers: SimWorld['carriers'] = [];
   for (const c of spec.carriers) {
-    const policyObj = { arbiters: [] as Did[], require_arbiter: false, chains: [chain.did], policy };
+    const policyObj = { arbiters: [] as Did[], require_arbiter: false, chains: [chain.did], policy, trust };
     followAccreditedArbiters(sharedFeed, policyObj.arbiters);
     const data = c as unknown as CarrierFile;
     const o2 = await org(c.id, 'carrier', c.card.name, c.organization_claims, n => ({ behavior: carrierBehavior(n, data, policyObj) }), { zone: c.card.zone,
@@ -248,16 +257,23 @@ export async function startSimWorld(spec: WorldSpec, o: {
     add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }], profile: { area: b.district, address: b.address_line, phone: b.address.phone } }, agent.keys);
   }
   log(`buyers: ${buyers.length}`);
+  const accepted: Did[] = [];
+  followAccreditedArbiters(sharedFeed, accepted);
+  const household = await startHousehold({ dir: o.dir, spec: spec.household, currency: cur, policy, chain, accreditor: { did: accreditor.did, url: url(as) }, indexers: [indexers.goods, indexers.food].map(x => ({ did: x.ix.did, url: x.url })),
+    arbiters: { get trusted() { return sharedFeed.arbiters(); } }, accepted, trust, joined, add, org,
+    passport: async (agent, claims) => { await agent.applyCredential(verifier.did, url(vs), claims); const dec = agent.awaitCredential(); await verifier.approve(verifier.applications().at(-1)!.id); await dec; },
+    bank: (agent, funds) => { accounts.open(agent.did, cur, funds); agent.setBankAccount(bankRef); } });
+  log(`household: ${spec.household.name}, a refrigerator and a car`);
   // for the observer: who is who and where (keys only if opening sealed content is allowed)
   tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
     participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey) } : {}) })) } });
 
   return {
-    spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
+    spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, household, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     bank: { issuer: bankIssuer, accounts, ref: bankRef },
     balance: did => (parties.get(did)?.wallet.balance(cur) ?? 0) + (accounts.balance(did, cur) ?? 0),
     topUp: async (did, amount) => { if (!parties.has(did)) throw new Error('the participant is not on the network'); accounts.open(did, cur, amount); },
-    stop: () => { for (const u of bridgeStops) u(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
+    stop: () => { for (const u of bridgeStops) u(); household.stop(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
       for (const p of [issuer, ...parties.values()]) { try { p.close(); } catch { /* */ } } accreditor.disconnectChain(); chainNode.stop(); tapConn?.close(); },
   };
 }

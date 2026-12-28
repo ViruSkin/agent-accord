@@ -3,7 +3,7 @@
 // the near channel under this bag (delivered_k). Only the courier sees the address.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, AccordError, replyTo, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type MessageHandler, type ProximityLink } from 'accord-core';
+import { seal, unseal, AccordError, replyTo, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type MessageHandler, type ProximityLink, type TrustView } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -12,6 +12,8 @@ import { PROFILE, MAX_KITCHENS, latePayout, foodPlan, samePlan, myRole, kitchens
 
 export interface CourierOptions {
   chains: Did[];
+  /** Accept orders by power of attorney (ADR 0096): whose passports we trust. */
+  trust?: () => TrustView;
   location: Geo; radius_m: number;
   /** Price: per ride and per kitchen on the way. */
   base: Money; per_pickup: Money;
@@ -35,6 +37,7 @@ export class Courier {
 
   behavior(): DealBehavior {
     return {
+      ...(this.opts.trust ? { powers: this.node.powerCheck(this.opts.trust) } : {}),
       quote: async req => {
         const n = Number(((req.body ?? {}) as { pickups?: unknown }).pickups);
         if (!Number.isSafeInteger(n) || n < 1 || n > MAX_KITCHENS) throw new AccordError('bad_request', `{ pickups 1..${MAX_KITCHENS} }`);

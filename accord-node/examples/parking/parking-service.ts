@@ -2,7 +2,7 @@
 // the gate under a time mark, the bill follows the tariff from the quote. The parking does not know who the driver is: the deal is enough for it.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, offerId, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'accord-core';
+import { AccordError, replyTo, offerId, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView } from 'accord-core';
 import { commitAmount, type DealEvent, type SumOpening } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -11,6 +11,8 @@ import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, parkingPlan, samePlan, checkArbit
 export interface ParkingOptions {
   chains: Did[]; arbiters: Did[]; arbiter_fee_cap?: ArbiterFeeCap;
   lot: string; places: number; tariff: Tariff; timing: PlanParams;
+  /** Accept drivers by power of attorney (ADR 0096): whose passports we trust. */
+  trust?: () => TrustView;
   log?: (s: string) => void;
 }
 interface Stay { driver: Did; terms: QuoteTerms; paid?: boolean; pending?: Mark; entry?: Mark; exit?: Mark }
@@ -33,6 +35,7 @@ export class Parking {
 
   behavior(): DealBehavior {
     return {
+      ...(this.opts.trust ? { powers: this.node.powerCheck(this.opts.trust) } : {}),
       quote: async req => {
         if ((req.body as { lot?: unknown } | null)?.lot !== this.opts.lot) throw new AccordError('not_found', 'we have no such parking');
         if (this.free < 1) throw new AccordError('conflict', 'no spaces');

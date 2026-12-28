@@ -42,6 +42,7 @@ export function watchStaffTasks(url: string, keys: KeyPair, node: Did, h: { onAs
   const tasks = new Map<string, StaffTask>();
   let q: Promise<void> = Promise.resolve();
   const sub = subscribeStream(url, keys, node, MT_STAFF_WATCH, null, {
+    keep: true, onDown: () => tasks.clear(),
     onEvent: env => {
       q = q.then(async () => {
         if (env.type === MT_STAFF_ASSIGN) {
