@@ -11,7 +11,7 @@ import {
   draftDocument, signDocument, documentDigest, useTag, holdingTag, signHolderProof, holderProofErrors,
   signRecord, recordId, schemaId, schemaErrors, validateBySchema, queryErrors, matchRecord, hitDistance, hitSortKey, compareHits,
   signSearchResponse, queryHash, verifySearchResults, nextPageQuery, seamErrors, omissionProof,
-  tariffErrors, tariffFee, arbiterQuoteFee, pickArbiter, percentFee, withinCap,
+  tariffErrors, tariffFee, arbiterQuoteFee, buildSeat, percentFee, withinCap,
   splitSecret, combineShares, sealForAudit, signWarrant,
   signChainClosure, computeReputation, RT_REVIEW, REVIEW_AUTHOR_DOMAIN,
   type EscrowPlan, type ReceivedFact, type Cond, type SchemaBody, type SearchQuery, type SignedRecord, type ProximityLink, type HashId, type Did, type KeyPair, type ChainClosure, type Json,
@@ -318,11 +318,12 @@ const agreementId = offerId(offer);
 {
   const t = { currency: 'XTS', brackets: [{ upto: 100000, fee: 2000 }, { upto: 1000000, fee: 15000 }, { upto: 10000000, fee: 80000 }] };
   const tOpen = { ...t, brackets: [...t.brackets, { upto: null, fee: 200000 }] };
-  const pool = [K(0x80).did, K(0x81).did, K(0x82).did, K(0x83).did];
+  const arbiterQuotes = [2000, 15000, 15000].map((fee, i) => signQuote(K(0x80 + i), { to: K(0x83).did, id: toB64u(new Uint8Array(16).fill(i + 1)), profile: 'arbiter/v0', request: {}, now: new Date('2026-12-28T00:00:00Z'), ttlMs: 600_000,
+    terms: { fee: { amount: fee, currency: 'XTS' }, tariff: t, deal_key: K(0x84 + i).did } as unknown as Json }));
   const q = (fee: number, tariff: unknown = t) => ({ terms: { fee: { amount: fee, currency: 'XTS' }, tariff } });
   const num = (x: number | null) => x === Infinity ? 'Infinity' : x;
   await save('arbitration.json', {
-    description: 'Accord: arbiter tariff in brackets, fee by quote, insurer percentage, cap, arbiter draw. See spec/06-arbitration.md, ADR 0024',
+    description: 'Accord: arbiter tariff in brackets, fee by quote, insurer percentage, cap, the arbiter\'s seat. See spec/06-arbitration.md, ADR 0024, 0122',
     tariffs: [
       { name: 'three brackets', tariff: t, expected_ok: tariffErrors(t).length === 0 },
       { name: 'with an open last one', tariff: tOpen, expected_ok: tariffErrors(tOpen).length === 0 },
@@ -343,7 +344,8 @@ const agreementId = offerId(offer);
       { tariff: { bp: 200, min: 10000, max: 200000, currency: 'XTS' }, total: 100, expected: percentFee({ bp: 200, min: 10000, max: 200000, currency: 'XTS' }, 100) }],
     caps: [{ fee: 15000, total: 1000000, cap: { bp: 300, max: 50000 }, expected: withinCap(15000, 1000000, { bp: 300, max: 50000 }) },
       { fee: 15000, total: 300000, cap: { bp: 300, max: 50000 }, expected: withinCap(15000, 300000, { bp: 300, max: 50000 }) }],
-    draws: ['seed-1', 'sha256:' + 'a'.repeat(64), 'another seed (größe)'].map(s => ({ pool, seed: s, expected: pickArbiter(pool, s), same_for_reversed_pool: pickArbiter([...pool].reverse(), s) === pickArbiter(pool, s) })),
+    // the arbiter's seat (ADR 0122): the secret, the did and the lot from the quotes of the eligible arbiters, in any order
+    seats: [[0, 1, 2], [1]].map(ix => { const quotes = ix.map(i => arbiterQuotes[i]!), s = buildSeat([...quotes].reverse(), k => k.did); return { quotes, secret_hex: toHex(s.keys.secretKey), did: s.did, fee: s.fee, draw: s.draw }; }),
   });
 }
 

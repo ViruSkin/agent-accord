@@ -10,7 +10,7 @@ import {
   verifyAgreement, offerId, offerSigningBytes, verifyFact, factSigningBytes, planErrors, evalCond, payoutAmount, meetingErrors,
   verifyDocument, documentDigest, useTag, holdingTag, holderProofErrors, schemaId, schemaErrors, validateBySchema,
   queryErrors, matchRecord, hitDistance, hitSortKey, compareHits, verifySearchResults, seamErrors, omissionProof,
-  tariffErrors, tariffFee, arbiterQuoteFee, pickArbiter, percentFee, withinCap, combineShares, openAuditShare, openAudit, auditSealedErrors,
+  tariffErrors, tariffFee, arbiterQuoteFee, buildSeat, percentFee, withinCap, combineShares, openAuditShare, openAudit, auditSealedErrors,
   verifyWarrant, verifyClosureCert, computeReputation, recordId, verifyChain, type Json,
 } from '../src/index.ts';
 
@@ -154,7 +154,7 @@ describe('test vectors by section', () => {
     for (const q of v.quote_fees) expect(arbiterQuoteFee(q.quote, q.total ?? undefined)).toBe(inf(q.expected) as number);
     for (const p of v.percent) expect(percentFee(p.tariff, p.total)).toBe(p.expected);
     for (const c of v.caps) expect(withinCap(c.fee, c.total, c.cap)).toBe(c.expected);
-    for (const d of v.draws) { expect(pickArbiter(d.pool, d.seed)).toBe(d.expected); expect(pickArbiter([...d.pool].reverse(), d.seed)).toBe(d.expected); }
+    for (const s of v.seats) { const x = buildSeat(s.quotes, k => k.did); expect([toHex(x.keys.secretKey), x.did, x.fee, x.draw]).toEqual([s.secret_hex, s.did, s.fee, s.draw]); }
   });
 
   test('11: audit', async () => {

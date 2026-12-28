@@ -20,15 +20,23 @@ const rf = (k: typeof a, role: string, event: string, at: number, data: object |
   ({ fact: signFact(k, { agreement: id, role, event, data: data as never }), received_at: at });
 
 describe('choosing an arbiter', () => {
-  test('common list and drawing by lot from deal data: the same for all parties', async () => {
-    const { pickArbiter, commonArbiters } = await import('../src/index.ts');
-    const [x, y, z] = [generateKeyPair().did, generateKeyPair().did, generateKeyPair().did];
-    expect(commonArbiters([x, y, z], [z, y], [y, z, x])).toEqual([y, z]);
-    expect(commonArbiters([x], [y])).toEqual([]);
-    const p = pickArbiter([y, z], 'seed-1');
-    expect(p).toBe(pickArbiter([z, y], 'seed-1'));     // the order of the list does not matter
-    expect([y, z]).toContain(p!);
-    expect(pickArbiter([], 's')).toBeNull();
+  test('the arbiter\'s seat: the same for all parties, only the eligible ones are in the lot', async () => {
+    const { commonArbiters, eligibleArbiters, buildSeat, signQuote } = await import('../src/index.ts');
+    const [x, y, z, me] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
+    expect(commonArbiters([x.did, y.did, z.did], [z.did, y.did], [y.did, z.did, x.did])).toEqual([y.did, z.did]);
+    const quote = (k: typeof x, fee: number) => signQuote(k, { to: me.did, profile: 'arbiter/v0', request: {}, ttlMs: 60_000, terms: { fee: { amount: fee, currency: 'XTS' }, tariff: { currency: 'XTS', brackets: [{ upto: null, fee }] }, deal_key: generateKeyPair().did } });
+    const quotes = [quote(x, 100), quote(y, 300), quote(z, 900)], all = quotes.map(q => q.issuer);
+    const e = eligibleArbiters({ lists: [all, all], caps: [{ bp: 500, max: 500 }], quotes: quotes.slice(0, 2) });
+    expect(e.missing).toEqual([z.did]);
+    const { eligible } = eligibleArbiters({ lists: [all, all], caps: [{ bp: 500, max: 500 }], quotes });
+    expect(eligible).toEqual([x.did, y.did]);
+    const mine = quotes.filter(q => eligible.includes(q.issuer)), address = (k: typeof x) => k.did;
+    const s = buildSeat(mine, address), again = buildSeat([...mine].reverse(), address);
+    expect(again.did).toBe(s.did);                      // the order of the quotes does not matter
+    expect(s.fee).toEqual({ amount: 300, currency: 'XTS' });
+    expect(s.draw.keys.length).toBe(2);
+    expect(buildSeat(quotes, address).did).not.toBe(s.did);
+    expect(() => buildSeat([], address)).toThrow();
   });
   test('tariff and fee cap', async () => {
     const { tariffFee, tariffBracket, tariffErrors, percentFee, withinCap } = await import('../src/index.ts');
