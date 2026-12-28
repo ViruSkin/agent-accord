@@ -8,7 +8,7 @@ import type { DealBehavior } from './deals.ts';
  */
 export function startServer(node: Node, port: number, hostname = '127.0.0.1', opts: { behavior?: DealBehavior; extra?: Record<string, MessageHandler>; streams?: Record<string, StreamHandler> } = {}) {
   const srv = serveParticipant({ keys: node.keys, handlers: { ...node.handlers(opts.behavior), ...(opts.extra ?? {}) }, streams: { ...node.streams(), ...(opts.streams ?? {}) }, info: { role: 'node', name: node.config().name ?? 'Accord node' }, log: node.log, logFile: Node.paths(node.dir).log, port, hostname });
-  const off = opts.behavior?.escrow ? node.onEscrow(u => { Promise.resolve().then(() => opts.behavior!.escrow!(u)).catch(e => console.error(`deal ${u.escrow}: ${(e as Error).message}`)); }, { replay: !!opts.behavior.replay }) : () => {};
+  const off = opts.behavior?.escrow ? node.onEscrow(u => { if (node.claims.get(u.escrow)) return; Promise.resolve().then(() => opts.behavior!.escrow!(u)).catch(e => console.error(`deal ${u.escrow}: ${(e as Error).message}`)); }, { replay: !!opts.behavior.replay }) : () => {};
   // after a node restart — introduce ourselves to the indexers again, they resubscribe to the journal
   void node.reconnectIndexers();
   return { ...srv, stop(force?: boolean) { off(); node.stopWatching(); node.stopIndexers(); srv.stop(force); } };

@@ -1,5 +1,6 @@
 // Organization node framework: journal, organization passport, indexer schemas, registration. spec: 02, 03, 09
 import { TaxBack } from './tax.ts';
+import { Claims } from './claims.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rotateParticipantKeys,
@@ -65,8 +66,11 @@ export class Node {
   party: Party | null = null;
   /** Tax withheld from purchases whose money we have returned: comes back from the treasury by itself (ADR 0136). */
   readonly taxBack: TaxBack;
+  /** Claims against us after closed deals (ADR 0138). */
+  readonly claims: Claims;
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {
     this.taxBack = new TaxBack(dir, channel, () => this.payTo());
+    this.claims = new Claims(this, channel);
   }
 
   static paths(dir: string) {
@@ -610,6 +614,7 @@ export class Node {
     }
     // In v0 the node serves the whole journal; private deal data is kept not in the journal but in data/agreements (spec 02, 04).
     return {
+      ...this.claims.handlers(),
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
       // the passport goes to anyone who asks, but only what the node agrees to show is disclosed (spec 09 §Presentation)
       [MT_PRESENT_REQUEST]: async env => {
