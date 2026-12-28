@@ -1,11 +1,9 @@
 ---
 import Base from '../layouts/Base.astro';
 import { text } from '../content/site';
-import type { Lang } from '../i18n';
-const { lang } = Astro.props as { lang: Lang };
-const c = text[lang].caps;
+const c = text.caps;
 ---
-<Base lang={lang} title={c.title} page="capabilities">
+<Base title={c.title} page="capabilities">
   <section class="bg-gradient-to-b from-indigo-50/70 to-white py-20"><div class="wrap"><h1 class="mb-5 text-4xl font-bold tracking-tight md:text-5xl">{c.h1}</h1><p class="max-w-3xl text-xl text-slate-600">{c.lead}</p></div></section>
   {c.groups.map(g => (
     <section class="block-sec"><div class="wrap">
