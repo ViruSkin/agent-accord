@@ -47,6 +47,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Customs release | A document of the destination country's customs, issued to the buyer: the duty on the invoice is paid, the goods may be shipped (ADR 0048). | ✅ |
 | Invoice | A document of the seller, issued to the buyer: lines with HS codes and values; customs computes the duty from it (ADR 0048). | ✅ |
 | Tax in deal | Tax withheld by the network at payout: the plan declares a payout taxable, and the recipient claims it with a proof that gives the treasury its share at the jurisdiction's rate; the amount and currency are hidden (ADR 0099). | ✅ |
+| Kind of tax | A name with a rate in the network's table (ordinary, reduced, zero, wages): the sides of a deal agree which parts of a payout are of which kind, the network sees only a hash (ADR 0135). | ✅ |
 | Secret ballot | Voting on the network: a vote from a one-time key with a passport tag — one passport, one vote, and nobody sees who voted how; the result comes at the deadline (ADR 0100). | ✅ |
 | Turnover report | A signed report by a recipient of payouts for a period: the deal, line, amount and randomness of each payout note; the tax authority checks it against the network, buyers are not disclosed (ADR 0049). | ✅ |
 | Audit tag | A random tag on a shielded transaction: with a person's tag keys from k authorities, obtained by warrant, that person's transactions are found without opening anyone else's copies (ADR 0051). | ✅ |
