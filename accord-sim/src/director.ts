@@ -1,7 +1,7 @@
 // World director: buyer bots with different needs, and stories that sometimes do not go to plan.
 // Shops, couriers and arbiters react to events of the Accord network and to cases immediately, by subscription, with a
 // human-like pause (pauses set the pace of the story; they are not timer-based state checks).
-import { openDispute, HttpChannel, proximityPair, type Did, type HashId, type Json, type MeetingToken, type ProximityLink } from 'accord-core';
+import { proximityPair, type Did, type HashId, type Json, type MeetingToken, type ProximityLink } from 'accord-core';
 import type { DealEvent, PlanPublic } from '../../accord-chain/src/index.ts';
 import { quotePurchase, executePurchase, disputeDeposit } from '../../accord-agent/examples/commerce/buy.ts';
 import type { QueryTemplate } from '../../accord-agent/src/index.ts';
@@ -161,13 +161,11 @@ export class Director {
   }
 
   private async dispute(b: SimBuyer, id: HashId, p: Plan, reason: string) {
-    const a = b.agent.deals.agreement(id);
-    const arb = a?.offer.roles.arbiter, url = (a?.offer.terms as { arbiter_url?: string }).arbiter_url;
     await b.agent.deals.fact(id, 'disputed', { reason }).catch(() => {});
     // without an arbiter — a settlement: nothing to the shop, delivery paid in full
-    if (!arb || !url) return this.settle(b, id, 0, p.delivery);
+    if (!b.agent.arbiterSeat(id)) return this.settle(b, id, 0, p.delivery);
     await disputeDeposit(b.agent, id).catch(() => {});
-    await openDispute(new HttpChannel(url), b.agent.keys, arb, id, reason).catch(e => this.log(`dispute: ${(e as Error).message}`));
+    await b.agent.openDispute(id, reason).catch(e => this.log(`dispute: ${(e as Error).message}`));
   }
 
   private async review(b: SimBuyer, id: HashId, p: Plan) {
