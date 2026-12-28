@@ -89,7 +89,7 @@ bun run cli review <id> --role <role> --rating 1..5 --text "…" --data data/org
 Starting from code: `startServer(node, port, host, { behavior, extra })`.
 
 ## Examples
-- [examples/shop](examples/shop/README.md) — a home goods shop: catalog, quotes with a reserve. Cancellation before the handover, purchase return by the
+- [examples/shop](examples/shop/README.md) — a home goods shop: catalog, quotes with a reserve. Cancellation before the handover, return of a purchase or a part of it by the
   shop's rules: the shop locks the amount, acceptance at the counter is a meeting with the buyer's phone (`acceptReturnAtCounter`, ADR 0041).
   The node answers the meeting itself (`Node.answerMeeting`).
 - [examples/carrier](examples/carrier/README.md) — a carrier: zone, tariffs, address check.

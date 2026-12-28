@@ -2,8 +2,9 @@
 // The shop seals the contents and prices for the buyer; it does not see the buyer's address, nor the delivery payment.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
-import { TAX_PARTS, returnFits, taxOf, type TaxPaid, type TaxParts, factBy, seatOf, taxTerms, taxTermsCm, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { AccordError, canonicalString, distanceM, verifyDocumentPresentation, offerId, type Json, type Quote, type Offer, type HashId, type TrustView, type Document, type DocumentPresentation, type PresentedDocument, type ProximityLink, readJson, writeJson } from 'accord-core';
+import { TAX_PARTS, returnFits, factBy, seatOf, taxTerms, taxTermsCm, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { refundOf, type Refund, type ReturnItem } from './refund.ts';
 import { Node, payBy, startServer, type DealBehavior } from '../../src/index.ts';
 import { RETURN_PROFILE, returnPlan, type ReturnPolicy, PROFILE, PAYOUT, arbiterPayout, fulfillmentOf, type Fulfillment, money, same, checkArbiter, checkInsurance, checkPayment, parcelOf, checkParcel, openPart, sealFor, type Package, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type InsuranceChoice, type GoodsPart, type InsurancePart, type ChainPayment } from '../commerce.ts';
 import type { Did, ArbiterFeeCap } from 'accord-core';
@@ -95,7 +96,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
     ...(opts.trust ? { powers: node.powerCheck(opts.trust) } : {}),
 
     async quote(req) {
-      if ((req.body as Body | null)?.return_of !== undefined) return returnQuote(node, opts, req.from, req.id, (req.body as Body).return_of);
+      if ((req.body as Body | null)?.return_of !== undefined) return returnQuote(node, opts, req.from, req.id, (req.body as Body).return_of, (req.body as Body).items);
       const b = req.body as { items?: { product_code: string; sku: string; quantity: number }[]; ship_from?: string; fulfillment?: Fulfillment; near?: { lat_e6: number; lon_e6: number }; documents?: DocumentPresentation[] };
       if (!Array.isArray(b?.items) || !b.items.length) throw new AccordError('bad_request', 'items: [{ product_code, sku, quantity }], fulfillment?: delivery | pickup, near?: geo');
       const how: Fulfillment = b.fulfillment ?? 'delivery';
@@ -124,9 +125,10 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
         const tol = l.sale_unit === 'weight' ? (l.measure?.tolerance_pct ?? 0) : 0;
         const lineMax = Math.ceil(line * (100 + tol) / 100);
         total += line; max += lineMax;
-        if (opts.tax) { const kind = opts.tax(l); kinds.set(kind, (kinds.get(kind) ?? 0) + lineMax); }
+        const kind = opts.tax?.(l);
+        if (kind) kinds.set(kind, (kinds.get(kind) ?? 0) + lineMax);
         lines.push({ product_code: l.product_code, sku: v.sku, title: l.title, sale_unit: l.sale_unit, quantity: it.quantity,
-          unit_price: v.price as unknown as Json, total: money(line, currency) as unknown as Json, max_total: money(lineMax, currency) as unknown as Json });
+          unit_price: v.price as unknown as Json, total: money(line, currency) as unknown as Json, max_total: money(lineMax, currency) as unknown as Json, ...(kind ? { tax: kind } : {}) });
         if (want.has(v.sku)) throw new AccordError('bad_request', `${v.sku} is listed twice: state one quantity`);
         want.set(v.sku, { quantity: it.quantity, stock: v.stock });
         // parcel: for goods by weight the package is per 1000 measure units (kg), with the tolerance. With pickup there is no parcel
@@ -349,9 +351,6 @@ if (import.meta.main) {
 }
 
 // ---------- purchase return (commerce/return/v1) ----------
-/** What comes back, to the buyer: the sum and, if the purchase was taxed, its parts by kinds — the buyer signs them (ADR 0136). */
-type Refund = Money & { tax?: { payout: number; parts: TaxParts } };
-const partsOf = (paid: TaxPaid, amount: number): TaxParts => taxOf(amount, paid.table.find(r => r.currency === paid.currency)!.rates, paid.terms.parts).filter(p => p.amount > 0).map(p => ({ kind: p.kind, share: p.amount }));
 interface ReturnQuoteTerms { return_of: HashId; refund: Json; at: Body; bring_ms: number; deal_key: Did }
 const closedFile = (node: Node) => join(node.dir, 'closed-deals.json');
 /** Purchases that are over: when, and how much of the payment came to us (null — it closed while we were off, the amount is hidden). */
@@ -366,18 +365,29 @@ function markClosed(node: Node, id: HashId, refunded: boolean) {
   writeJson(closedFile(node), all);
 }
 const returnedFile = (node: Node) => join(node.dir, 'returns.json');
-/** Purchase → its return deal; written before the money is locked, so that one purchase never has two. */
-const returned = (node: Node) => readJson<Record<string, HashId>>(returnedFile(node), {});
+/** Purchase → its return deals; written before the money is locked, so that nothing is returned twice. */
+const returned = (node: Node) => readJson<Record<string, (Refund & { id: HashId })[]>>(returnedFile(node), {});
 /** Returns whose money is being locked right now. */
 const locking = new Set<HashId>();
-/** The return of this purchase: in progress or done. One that never got into the network (we were cut off before the lock) does not count. */
-const returnOf = (node: Node, purchase: HashId): HashId | null => { const id = returned(node)[purchase]; return id && (locking.has(id) || node.party?.deal(id) || node.closure(id)) ? id : null; };
+/** Returns of this purchase, done or under way. Not brought in time, or never got into the network (we were cut off before the lock) — do not count. */
+const returnsOf = (node: Node, purchase: HashId) => (returned(node)[purchase] ?? []).filter(({ id }) => { const c = node.closure(id) as { refunded?: boolean } | null; return c ? !c.refunded : locking.has(id) || !!node.party?.deal(id); });
+/** What we give back for these goods, as things stand now. */
+const refundNow = (node: Node, purchase: HashId, goods: GoodsPart, got: number, items: unknown): Refund => {
+  const tax = node.party?.taxPaid(purchase, PAYOUT.seller);
+  return refundOf(goods, got, returnsOf(node, purchase), items, tax ? { payout: PAYOUT.seller, tax } : null);
+};
+const sameRefund = (a: Refund, b: Refund) => canonicalString(a) === canonicalString(b);
+const goodsOf = async (node: Node, purchase: HashId): Promise<GoodsPart> => {
+  const g = await openPart<GoodsPart>((node.deals().deal(purchase)?.agreement.offer.terms as Body | undefined)?.goods, node.keys);
+  if (!g) throw new AccordError('internal', 'cannot open the purchase contents');
+  return g;
+};
 
 /**
  * Return quote: only to the buyer of this purchase, by the rules from our quote, within the term after the deal closed,
- * everything except goods by weight. We return what we received: the order amount. Bring the goods to a shop location (not a warehouse).
+ * everything except goods by weight; `items` — a part of the purchase (ADR 0137). Bring the goods to a shop location (not a warehouse).
  */
-async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: string, id: unknown) {
+async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: string, id: unknown, items: unknown) {
   const d = typeof id === 'string' ? node.deals().deal(id as HashId) : null;
   if (!d || d.agreement.offer.profile !== PROFILE || d.agreement.offer.roles.buyer !== from) throw new AccordError('not_found', 'we have no such purchase with you');
   const mine = d.agreement.offer.quotes.find(q => q.issuer === node.did);
@@ -387,16 +397,11 @@ async function returnQuote(node: Node, opts: ShopOptions, from: Did, reqId: stri
   if (!closed || closed.got === 0) throw new AccordError('forbidden', 'the purchase is not completed yet — cancel the order or open a dispute');
   if (closed.got === null) throw new AccordError('not_offered', 'the amount we received for this purchase is not known here: ask the shop');
   if (Date.now() - closed.at > rules.days * 86_400_000) throw new AccordError('expired', `the return term — ${rules.days} days after the purchase — has passed`);
-  if (returnOf(node, d.id)) throw new AccordError('conflict', 'a return for this purchase has already been arranged');
-  const goods = await openPart<GoodsPart>((d.agreement.offer.terms as Body).goods, node.keys);
-  if (!goods) throw new AccordError('internal', 'cannot open the purchase contents');
-  if ((goods.items as unknown as { sale_unit: string }[]).some(i => i.sale_unit === 'weight')) throw new AccordError('not_offered', 'goods sold by weight cannot be returned');
+  const refund = refundNow(node, d.id, await goodsOf(node, d.id), closed.got, items);
   const { locations } = await catalog(node);
   const t = d.agreement.offer.terms as Body;
   const at = fulfillmentOf(d.agreement.offer) === 'pickup' ? (t.pickup as Body).at as Body
     : (() => { const l = [...locations.values()].find(servesPickup); if (!l) throw new AccordError('not_offered', 'no location to bring the goods to'); return { code: l.code, name: l.name, geo: l.geo, ...(l.address ? { address: l.address } : {}) } as Body; })();
-  const back = money(Math.min(goods.goods_total.amount, closed.got), goods.goods_total.currency), paid = node.party?.taxPaid(d.id, PAYOUT.seller);
-  const refund: Refund = { ...back, ...(paid ? { tax: { payout: PAYOUT.seller, parts: partsOf(paid, back.amount) } } : {}) };
   const terms: ReturnQuoteTerms = { return_of: d.id, refund: await sealFor(refund as unknown as Json, [from, node.did]), at, bring_ms: rules.bring_ms, deal_key: node.dealKey(`return:${reqId}`) };
   return { profile: RETURN_PROFILE, terms: terms as unknown as Json, ttlMs: QUOTE_TTL_MS };
 }
@@ -407,10 +412,12 @@ async function acceptReturn(node: Node, opts: ShopOptions, offer: Offer, myQuote
   if (!q || q.profile !== RETURN_PROFILE) throw new AccordError('forbidden', 'our return quote is missing');
   const qt = q.terms as unknown as ReturnQuoteTerms, t = offer.terms as Body, p = t.payment as unknown as ChainPayment;
   if (offer.roles.seller !== node.did || Object.keys(offer.roles).sort().join() !== 'buyer,seller') throw new AccordError('forbidden', 'roles: buyer and seller');
-  if (t.return_of !== qt.return_of || returnOf(node, qt.return_of)) throw new AccordError('forbidden', 'the return is for another purchase or has already been arranged');
+  if (t.return_of !== qt.return_of) throw new AccordError('forbidden', 'the return is for another purchase');
   if ((p as unknown as Body)?.mode !== 'chain-escrow' || !opts.chains.includes((p as unknown as Body).chain as Did)) throw new AccordError('forbidden', 'payment must be an escrow of a trusted network');
   const refund = await openPart<Refund>(qt.refund, node.keys);
   if (!refund || p.currency !== refund.currency) throw new AccordError('forbidden', 'the refund must be in the currency of the purchase');
+  const got = closedDeals(node)[qt.return_of]?.got;
+  if (!got || !sameRefund(refund, refundNow(node, qt.return_of, await goodsOf(node, qt.return_of), got, refund.items))) throw new AccordError('forbidden', 'another return of this purchase has been arranged meanwhile: ask for a new quote');
   if (!same(p.plan, returnPlan(qt.bring_ms)) || p.keys.seller !== qt.deal_key || !p.pay_to.buyer) throw new AccordError('forbidden', 'the return plan does not follow our rules');
   if (refund.tax) {
     // without the buyer's signature the treasury does not give the tax back
@@ -424,22 +431,27 @@ async function lockReturn(node: Node, a: { offer: Offer }, log?: (s: string) => 
   const id = offerId(a.offer), t = a.offer.terms as Body, p = t.payment as unknown as ChainPayment;
   const q = a.offer.quotes.find(x => x.issuer === node.did)!, qt = q.terms as unknown as ReturnQuoteTerms;
   const refund = await openPart<Refund>(qt.refund, node.keys);
-  if (!refund || !node.party) { log?.(`return ${id}: cannot lock`); return; }
-  // no wait between the check and the mark: two returns concluded at once cannot both get the money
-  if (returnOf(node, qt.return_of)) { log?.(`return ${id}: this purchase already has a return`); return; }
-  locking.add(id); writeJson(returnedFile(node), { ...returned(node), [qt.return_of]: id });
+  const got = closedDeals(node)[qt.return_of]?.got;
+  if (!refund || !got || !node.party) { log?.(`return ${id}: cannot lock`); return; }
+  const goods = await goodsOf(node, qt.return_of);
+  if (returned(node)[qt.return_of]?.some(r => r.id === id)) return;
+  // no wait between the check and the mark: two returns concluded at once cannot both get the money for the same goods
+  try { if (!sameRefund(refund, refundNow(node, qt.return_of, goods, got, refund.items))) throw new Error('the sum has changed'); }
+  catch (e) { log?.(`return ${id}: another return of this purchase came first: ${(e as Error).message}`); return; }
+  locking.add(id); writeJson(returnedFile(node), { ...returned(node), [qt.return_of]: [...returned(node)[qt.return_of] ?? [], { ...refund, id }] });
   const paid = refund.tax ? node.party.taxPaid(qt.return_of, refund.tax.payout) : null;
   if (paid) node.taxBack.expect({ escrow: id, payout: 0 }, { purchase: paid, parts: refund.tax!.parts, sig: t.tax_sig as string });
   const r = await node.party.lock(id, { plan: p.plan, keys: p.keys, currency: refund.currency, lines: [{ cap: refund.amount, to: p.pay_to.buyer! }] }).catch(err => ({ ok: false, error: (err as Error).message }));
   // locked — the mark stays: the deal itself appears in the network a moment later
-  if (!r.ok) { node.taxBack.forget(id); locking.delete(id); const { [qt.return_of]: _, ...rest } = returned(node); writeJson(returnedFile(node), rest); }
+  if (!r.ok) { node.taxBack.forget(id); locking.delete(id); const all = returned(node); writeJson(returnedFile(node), { ...all, [qt.return_of]: all[qt.return_of]!.filter(r => r.id !== id) }); }
   log?.(r.ok ? `return for ${qt.return_of}: ${refund.amount} locked for the buyer` : `the refund is not locked: ${r.error}`);
 }
 
 /**
- * Accept a return at the counter: the goods are inspected (inspect) — the terminal confirms the meeting called by the buyer's
+ * Accept a return at the counter: the goods are inspected (inspect gets the list of what must be brought) — the terminal confirms the meeting called by the buyer's
  * phone. The signature stays with the buyer: they put it into the network themselves, and the money goes to them.
  */
-export function acceptReturnAtCounter(node: Node, id: HashId, link: ProximityLink, inspect: () => boolean = () => true) {
-  return node.answerMeeting(link, r => r.escrow === id && r.peerRole === 'buyer' && inspect());
+export function acceptReturnAtCounter(node: Node, id: HashId, link: ProximityLink, inspect: (items: ReturnItem[]) => boolean = () => true) {
+  const items = Object.values(returned(node)).flat().find(r => r.id === id)?.items ?? [];
+  return node.answerMeeting(link, r => r.escrow === id && r.peerRole === 'buyer' && inspect(items));
 }
