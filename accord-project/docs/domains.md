@@ -38,6 +38,8 @@
 | Обмен валют | `exchange/v0` | две валюты в одной сделке, обе выплаты разом | [ADR 0087](../decisions/0087-domain-exchange.md) |
 | Кредит под залог | `credit/v0` | выдача, взносы по графику и судьба залога — по плану сети | [ADR 0101](../decisions/0101-domain-credit.md) |
 | Коммунальные услуги | `utility/v0` | показание подписывает прибор учёта, поверка и тариф регулятора — документы, оплата по периодам | [ADR 0103](../decisions/0103-domain-utility.md) |
+| Ремонт вещей и химчистка | `repair/v0` | чужая вещь под залог мастерской, цена после осмотра в пределах заблокированного | [ADR 0108](../decisions/0108-domain-repair.md) |
+| Парковка | `parking/v0` | цена по времени между двумя встречами, счёт считают обе стороны | [ADR 0109](../decisions/0109-domain-parking.md) |
 | Групповые туры | `tours/v0` | группа сети с порогом по числу, оплата по явке | [ADR 0088](../decisions/0088-domain-tours.md) |
 | Сбор средств | `fund/v0` | группа сети по сумме, общая сделка, скрытый перенос взносов | [ADR 0089](../decisions/0089-domain-fund.md), [ADR 0094](../decisions/0094-line-move.md), [ADR 0095](../decisions/0095-hidden-move.md) |
 | Ценные бумаги | `stocks/v0` | депозитарий, сведение заявок по расписанию, покрытие переносом строки | [ADR 0091](../decisions/0091-securities.md), [ADR 0092](../decisions/0092-call-auction.md), [ADR 0093](../decisions/0093-domain-stocks.md), [ADR 0094](../decisions/0094-line-move.md) |
