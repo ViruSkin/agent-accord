@@ -143,3 +143,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0123. The "wages" sphere: pay locked in advance, a part in shares](0123-domain-payroll.md) — accepted
 - [0124. The "state payments" sphere: benefits in money or in shares](0124-domain-benefits.md) — accepted
 - [0125. The "booking a master" sphere](0125-domain-appointment.md) — accepted
+- [0126. Job board: anonymous cards and invitations](0126-job-board.md) — accepted

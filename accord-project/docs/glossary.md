@@ -318,6 +318,9 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Application | Copies of the necessary documents, only the required fields, and holder proofs, from a one-time key. |
 | Shortlist | Applications that passed the check; the employer makes an offer only to their authors. |
 | Application link | A signature of the application key over the person's did: the employer learns who applied only when hiring. |
+| Job board | A job indexer that also keeps cards of candidates and passes invitations. |
+| Candidate card | What a person says about themselves when looking for work: anonymous, signed by a one-time key, possibly with genuine documents. |
+| Invitation | An employer's message to a card about its open vacancy, sealed for the card. |
 
 ## Sphere "Transfer of title" (property)
 
