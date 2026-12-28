@@ -4,6 +4,7 @@ import { MT_SURFACE_WATCH, MT_SURFACE_REQUEST, MT_SURFACE_ANSWER, MT_SURFACE_ANS
 import { Agent } from '../../accord-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
 import { watchPurses } from './purses.ts';
+import { watchWill } from './will.ts';
 import { coreTools, HitBook, type Tool, type Sphere, type SphereControl } from './tools.ts';
 import { mcpHandler } from './mcp.ts';
 import { a2aHandler, AGENT_CARD_PATH, A2A_PATH } from './a2a.ts';
@@ -127,7 +128,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   const doc = async () => new Response(accordDoc(base, core(), spheres.map(s => ({ name: s.name, title: s.title, about: s.about, tools: s.tools(gw, book) }))), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
   const srv = serveParticipant({
     // the person's own journal (indexers fetch their listings and reviews) and sphere messages (the person as a contractor)
-    keys: gw.agent.keys, handlers: { ...gw.devices.handlers(), ...gw.agent.purses.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
+    keys: gw.agent.keys, handlers: { ...gw.devices.handlers(), ...gw.agent.purses.handlers(), ...gw.agent.will.handlers(), [MT_LOG_GET]: env => handleLogGet(gw.agent.keys, gw.agent.log, env), ...Object.assign({}, ...spheres.map(s => s.handlers?.(gw) ?? {})),
       // the person's device answers a delegation request: signed mandates or a refusal
       [MT_SURFACE_ANSWER]: async env => {
         const b = (env.body ?? {}) as { id?: unknown; vp_token?: unknown; decline?: unknown };
@@ -149,7 +150,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
   if (o.chain) await gw.connectChain(o.chain);
   base = `http://${srv.hostname}:${srv.port}`;
   gw.url = base;
-  const purses = o.chain ? watchPurses(gw) : null;
+  const purses = o.chain ? watchPurses(gw) : null, will = o.chain ? watchWill(gw) : null;
   if (o.chain) { gw.agent.purses.online(base); await gw.devices.start(); }
   return {
     ...srv,
@@ -159,6 +160,6 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
     docUrl: `${base}/accord.md`,
     /** For the person only. Every reading gives a new link: it works once. */
     get confirmUrl() { return ownerLink(base, gw.ownerToken); },
-    stop(force?: boolean) { purses?.(); void mcp.close(); gw.stop(); srv.stop(force); },
+    stop(force?: boolean) { purses?.(); will?.(); void mcp.close(); gw.stop(); srv.stop(force); },
   };
 }

@@ -1,7 +1,7 @@
 // Accord network reference examples (spec 12): operations, blocks, results, state hashes; the Poseidon2 hash, notes, the tree.
 // Writes accord-protocol/test-vectors/v0/chain.json. Run: bun run gen-vectors
 import { keyPairFromSeed, fromHex, toHex, createOffer, acceptOffer, signFact, utf8, type KeyPair, type Json, type HashId } from 'accord-core';
-import { stateProof, stateLeaves, leafHash, keyPath, bindGenesis, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
+import { stateProof, stateLeaves, leafHash, keyPath, bindGenesis, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, viewKeyOf, ownerOf, ZEROS, DEPTH, appendLeaf,
   drawKey, fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
 
 const out = new URL('../../accord-protocol/test-vectors/v0/chain.json', import.meta.url);
@@ -93,7 +93,7 @@ await Bun.write(out, JSON.stringify({
     escrow: { id, out: f(escrowField(id)) },
     binding: { s: 'withdraw:' + bob!.did, out: f(bindField('withdraw:' + bob!.did)) },
     tree: { depth: DEPTH, empty_root: f(ZEROS[DEPTH]!), leaves: [1n, 2n, 3n].map(f), roots_after_append: roots },
-    note: { sk: f(sk), owner: f(ownerOf(sk)), value: 150_000, asset: 'RUB', rho: f(777n), cm: f(cm), nullifier: f(nullifierOf(sk, cm)) },
+    note: { sk: f(sk), owner: f(ownerOf(sk)), value: 150_000, asset: 'RUB', rho: f(777n), cm: f(cm), nullifier: f(nullifierOf(viewKeyOf(sk), cm)) },
     line: { cap: 5000, asset: 'RUB', escrow: id, index: 0, recipient: f(11n), payer: f(22n), blind: f(33n), cm: f(lineCommitment(5000n, assetField('RUB'), escrowField(id), 0, 11n, 22n, 33n)) },
     amount: { value: 1200, blind: f(44n), cm: f(amountCommitment(1200n, 44n)) },
     member: { secret: f(55n), secret_hash: f(secretHashOf(55n)), quota: 10, leaf: f(memberLeaf(secretHashOf(55n), 10)), rate_nf_epoch_29_k_3: f(rateNullifier(55n, 29, 3)) },

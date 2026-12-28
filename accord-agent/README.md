@@ -91,6 +91,8 @@ A deal on another person's behalf: a parent for a child, a son for his mother at
 other members — `onQuestion` / `answer`. Serve `purses.handlers()` and call `purses.online(url)`. A sphere pays from a purse with `agent.payer({ purse, title, principal? })`, a common device
 gets `openAllowance(…, { purse })`.
 
+**Will** (ADR 0133, spec 01 §Will) — `agent.will` ([src/will.ts](src/will.ts)): `make`, `withdraw`, `state`, `alive` (only on the person's word). Serve `will.handlers()`: the address for whoever wants to send money or name an heir.
+
 ## Reviews and reputation
 - **The agent's journal** (`log.jsonl`) holds the person's reviews.
 - **Closure certificate** — signatures of more than 2/3 of the network's validators; the agent gets it from a network node.

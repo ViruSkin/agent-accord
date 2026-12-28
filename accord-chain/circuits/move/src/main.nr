@@ -2,7 +2,9 @@
 // The line's payer (who knows their secret sk) moves up to four lines out of it into the destination deal; the remainder stays
 // a line in the source deal — the same payout number, the same recipient. The currency does not change, the money does not leave escrow.
 // cond — the hidden deposit condition in the destination deal (ADR 0087), as in the lock circuit.
-global TAG_OWNER: Field = 4;
+global TAG_VIEW: Field = 20;
+global TAG_AUTH: Field = 21;
+global TAG_ADDRESS: Field = 22;
 global TAG_LINE: Field = 5;
 global TAG_COND: Field = 11;
 
@@ -17,8 +19,14 @@ fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     s[0]
 }
 
+/// The owner of ordinary notes and lines (ADR 0133): the key that sees and marks a note spent, the right to spend, the will the money is under (0 — none).
+fn address(nk: Field, sk: Field, will: Field) -> Field {
+    hash([nk, hash([sk], TAG_AUTH), will], TAG_ADDRESS)
+}
+
 fn main(
     sk: Field,
+    will: Field,
     asset: Field,
     cap: u64,
     recipient: Field,
@@ -40,7 +48,8 @@ fn main(
     cond: pub Field,
     binding: pub Field,
 ) {
-    let owner = hash([sk], TAG_OWNER);
+    let nk = hash([sk], TAG_VIEW);
+    let owner = address(nk, sk, will);
     // the source line is ours: we are its payer
     assert(hash([cap as Field, asset, src_escrow, src_index, recipient, owner, blind], TAG_LINE) == src_line_cm);
     let mut moved: u64 = 0;

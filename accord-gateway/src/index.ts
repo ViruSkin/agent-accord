@@ -4,6 +4,7 @@ export * from './mcp.ts';
 export * from './server.ts';
 export * from './devices.ts';
 export * from './purses.ts';
+export * from './will.ts';
 export { GUIDE } from './guide.ts';
 export * from './a2a.ts';
 export * from './ap2/ap2.ts';

@@ -99,7 +99,7 @@ Zero-knowledge proofs: a circuit in Noir, UltraHonk proofs (Barretenberg, WASM).
   issuer a secret whose hash, together with the did of the holder, is in the operation. So the network knows how much money is in shielded wallets, and the
   sum of the issuers' positions still equals all the money.
 - **The shielded wallet key** is derived from the Accord key: a person has one key.
-- **A shielded address** is a did (to encrypt the note) and the note owner (a field element). It is passed to the payer
+- **A shielded address** is a did, the note owner (a field element) and the key the notes are encrypted for. It is passed to the payer
   directly, not published.
 - **The common parameters** for the proofs (about 50 MB) are downloaded on the first run into `crs/` inside the project
   and do not go into git.
@@ -220,3 +220,7 @@ includes a patent grant from the contributors.
 [src/purse.ts](src/purse.ts), circuits `purselock` and `pursepay`: common money spent only by votes under the rules the network keeps (spec 12 §Joint purse).
 `Party`: `openPurse`, `joinPurse`, `purseVote`, `changePurse`, `purseWallet`. Tests — `test/purse.test.ts`.
 The assembly (ADR 0130): `openMotion`, `voteMotion`, `motion`; `replacePurse` — the money of a replaced purse moves on (ADR 0131). Tests — `test/assembly.test.ts`.
+
+## Will (ADR 0133)
+[src/will.ts](src/will.ts), circuit `inherit`: the money of a person's own wallet passes to the heirs after a registry's record and a time to object (spec 12 §Will).
+`Party`: `makeWill`, `withdrawWill`, `objectWill`, `onWill`, `onInherited`; for a registry — `recordDeath`, `correctDeath`. A keeper's and an heir's part happens by itself. Tests — `test/will.test.ts`.

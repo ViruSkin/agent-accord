@@ -17,6 +17,8 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Purse charter | What the members of a joint purse have agreed to: who spends how much and with how many votes, who changes the rules, what a member who leaves takes (ADR 0127). | ✅ |
 | Budget | A joint purse filled from another one by a plan: every period anew, the rest goes back; its people cannot spend more and do not see the parent purse (ADR 0129). | ✅ |
 | Assembly | All members of a joint purse deciding by weights (shares in a building, in a cooperative): the network counts, and what is adopted is in force at once (ADR 0130). | ✅ |
+| Will | Who gets the money of a person's own wallet, and in what shares. It opens by a record of the registry the person has chosen, if the person does not object in time (ADR 0133). | ✅ |
+| Keeper of a will | Whoever holds the key of the sealed letters to the heirs and gives it when the will is open; learns nothing from it (ADR 0133). | ✅ |
 | Motion | A proposal to an assembly: a decision in words, or new rules and members of the purse (ADR 0130). | ✅ |
 | Device agent | An appliance, vehicle or bot that is a participant with its own key: it searches, agrees and pays by itself for its owner, under a power of attorney and from an allowance (ADR 0110). | ✅ |
 | Owner's rules | What a device agent buys without asking (with a ceiling per order and per period), what it asks about and what it never orders (ADR 0110). | ✅ |

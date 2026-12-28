@@ -94,6 +94,7 @@ All organizations get passports from the verifier and register with the indexers
     - `device.test.ts` — device agents: a purchase while the owner is offline, a question that waits for the owner, the limit, revocation, meeting the courier, a dispute, a repair order, parking (ADR 0110)
     - `device-spheres.test.ts` — device agents in other spheres: restaurant food at the door, a track bought by a player
     - `purse.test.ts` — a joint purse between agents (ADR 0127): votes of a member who was offline, leaving with a share, a late refund, a restart
+    - `will.test.ts` — a will (ADR 0133): made through the gateway, a mistaken record stopped by the person, the heirs receive everything by themselves
     - `family.test.ts` — a family (ADR 0127): common money, a child's request, a refund to the purse, a common refrigerator, confirmations in the gateway
     - `enterprise.test.ts` — an enterprise (ADR 0128): purchases in its name, signatures, a new buyer, another limit, dismissal
     - `budget.test.ts` — budgets (ADR 0129): a department's part every period, the rest goes back, a manager offline, the end, a project of a family

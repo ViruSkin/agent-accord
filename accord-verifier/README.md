@@ -12,6 +12,7 @@ Specification: `accord-protocol/spec/09-verification.md`. Shared code — `accor
 - `examples/registry` — organizations checked against a registry: a passport or a refusal at the moment of application, without an operator.
 
 `src/cli.ts` is the common operator command line (applications, approval, revocation) for any verifier; its `serve` uses the default rules (the operator decides, claims are as reported).
+- [examples/civil-registry](examples/civil-registry/registry.ts) — a civil registry: people file their wills, a record of a death sets them in motion (ADR 0133).
 - [examples/device-maker](examples/device-maker/policy.ts) — a device maker as a verifier (device passport, kind: device).
 - [examples/food-registry](examples/food-registry/policy.ts) — a registry for meal delivery (ADR 0038).
 - [examples/fund-registry](examples/fund-registry/policy.ts) — a registry for the fundraising sphere (ADR 0089).

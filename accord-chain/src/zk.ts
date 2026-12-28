@@ -23,7 +23,7 @@ export const CRS_PATH = ((): string => {
 export const DEPTH = 20;
 // the BN254 field modulus (Fr)
 export const FR = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
-export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n, SEEN: 19n } as const;
+export const TAG = { NOTE: 1n, NF: 2n, NODE: 3n, OWNER: 4n, LINE: 5n, AMOUNT: 6n, SECRET: 7n, MEMBER: 8n, RATE: 9n, PERSON: 10n, COND: 11n, MLEAF: 12n, MNF: 13n, MCOMMIT: 14n, TAX: 15n, PURSE: 16n, LIMIT: 17n, RHO: 18n, SEEN: 19n, VIEW: 20n, AUTH: 21n, ADDRESS: 22n, WILL: 23n, BLIND: 24n } as const;
 
 const sync = await BarretenbergSync.new({ backend: BackendType.Wasm, skipSrsInit: true });
 
@@ -57,8 +57,19 @@ export const assetField = (code: string): bigint => big(enc.encode(code));
 export const bindField = (s: string): bigint => fieldOf(enc.encode(s));
 
 export const noteCommitment = (value: bigint, asset: bigint, owner: bigint, rho: bigint) => hash([value, asset, owner, rho], TAG.NOTE);
-export const nullifierOf = (sk: bigint, cm: bigint) => hash([sk, cm], TAG.NF);
-export const ownerOf = (sk: bigint) => hash([sk], TAG.OWNER);
+/** The nullifier: by the viewing key of an ordinary wallet, by the common secret of a joint purse. */
+export const nullifierOf = (key: bigint, cm: bigint) => hash([key, cm], TAG.NF);
+/** The viewing key: sees which notes are spent, spends nothing. */
+export const viewKeyOf = (sk: bigint) => hash([sk], TAG.VIEW);
+/** The right to spend, as a hash. */
+export const authOf = (sk: bigint) => hash([sk], TAG.AUTH);
+export const addressField = (nk: bigint, auth: bigint, will: bigint) => hash([nk, auth, will], TAG.ADDRESS);
+/** The owner of ordinary notes and lines (ADR 0133). will — the will the money is under, 0 — none: a payer does not see which. */
+export const ownerOf = (sk: bigint, will = 0n) => addressField(viewKeyOf(sk), authOf(sk), will);
+/** What the owner of a joint purse is made of. */
+export const baseOf = (sk: bigint) => hash([sk], TAG.OWNER);
+/** The blind of a line we put in: whoever has the viewing key recognizes what comes back from it. k — the place in the operation. */
+export const lineBlind = (nk: bigint, escrow: bigint, payout: number, k: number) => hash([nk, escrow, BigInt(payout), BigInt(k)], TAG.BLIND);
 
 // ---------- note tree ----------
 export const ZEROS: bigint[] = (() => { const z = [0n]; for (let i = 0; i < DEPTH; i++) z.push(hash([z[i]!, z[i]!], TAG.NODE)); return z; })();
@@ -140,7 +151,7 @@ export const EPOCH_MS = 60_000;
 export const randomField = () => fieldOf(crypto.getRandomValues(new Uint8Array(32)));
 
 // ---------- proofs ----------
-export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax' | 'purselock' | 'pursepay';
+export type CircuitName = 'transfer' | 'lock' | 'claim' | 'ratelimit' | 'person' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax' | 'purselock' | 'pursepay' | 'inherit';
 /** Rows in the network's tax rate table (the claimtax circuit, ADR 0099). */
 export const TAX_ROWS = 8;
 /** A row of the rate table: currency, rate in basis points, the owner of the treasury's shielded wallet (a field element). */
@@ -187,7 +198,7 @@ export interface ClaimInputs { escrow: string; index: number; line_cm: string; m
   /** The amounts of both notes under masks: for the sides of the line. */ pay_seen: string; rest_seen: string }
 
 const load = (n: CircuitName) => JSON.parse(readFileSync(new URL(`../circuits/${n}/target/${n}.json`, import.meta.url), 'utf8')) as CompiledCircuit;
-const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend'), claimtax: load('claimtax'), purselock: load('purselock'), pursepay: load('pursepay') };
+const circuits: Record<CircuitName, CompiledCircuit> = { transfer: load('transfer'), lock: load('lock'), claim: load('claim'), ratelimit: load('ratelimit'), person: load('person'), groupsum: load('groupsum'), move: load('move'), moveout: load('moveout'), spend: load('spend'), claimtax: load('claimtax'), purselock: load('purselock'), pursepay: load('pursepay'), inherit: load('inherit') };
 let api: Promise<Barretenberg> | null = null;
 const backends = new Map<CircuitName, Promise<UltraHonkBackend>>();
 const OPTS = { verifierTarget: 'noir-recursive' as const };      // with zero knowledge

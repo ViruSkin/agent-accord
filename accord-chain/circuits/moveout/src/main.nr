@@ -7,7 +7,9 @@
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NODE: Field = 3;
-global TAG_OWNER: Field = 4;
+global TAG_VIEW: Field = 20;
+global TAG_AUTH: Field = 21;
+global TAG_ADDRESS: Field = 22;
 global TAG_LINE: Field = 5;
 global TAG_COND: Field = 11;
 global TAG_MLEAF: Field = 12;
@@ -35,8 +37,14 @@ fn root_of(leaf: Field, index: Field, path: [Field; D]) -> Field {
     cur
 }
 
+/// The owner of ordinary notes and lines (ADR 0133): the key that sees and marks a note spent, the right to spend, the will the money is under (0 — none).
+fn address(nk: Field, sk: Field, will: Field) -> Field {
+    hash([nk, hash([sk], TAG_AUTH), will], TAG_ADDRESS)
+}
+
 fn main(
     sk: Field,
+    will: Field,
     asset: Field,
     cap: u64,
     src_escrow: Field,
@@ -66,7 +74,8 @@ fn main(
     rem_cm: pub Field,
     binding: pub Field,
 ) {
-    let owner = hash([sk], TAG_OWNER);
+    let nk = hash([sk], TAG_VIEW);
+    let owner = address(nk, sk, will);
     let src = hash([cap as Field, asset, src_escrow, src_index, recipient, owner, blind], TAG_LINE);
     // into a deal — only the one behind the fact's hash; back to oneself — any hash (even without a preimage: a bogus fact does not hold the money)
     if back == 0 {
