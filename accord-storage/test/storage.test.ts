@@ -102,6 +102,31 @@ describe('mirror term', () => {
   });
 });
 
+describe('a break with the mirror', () => {
+  test('the reader connects again by itself and gets what appeared meanwhile, without repeats', async () => {
+    const a = generateKeyPair();
+    const alog = await Log.open(a, new MemoryLogStorage());
+    const asrv = serveParticipant({ keys: a, log: alog, handlers: { [MT_LOG_GET]: env => handleLogGet(a, alog, env) }, port: 0 });
+    const s = Storage.init(dir + 'st-break', { owners: 'any' });
+    let sv = s.serve({ port: 0 }); const port = sv.port!, url = `http://127.0.0.1:${port}`;
+    await alog.append({ type: 'demo.price', body: { item: 'bread', price: 50 } });
+    await askMirror(new HttpChannel(url), a, s.did, `http://127.0.0.1:${asrv.port}`);
+    const got: number[] = []; let down!: () => void, second!: () => void;
+    const downP = new Promise<void>(r => { down = r; }), secondP = new Promise<void>(r => { second = r; });
+    const sub = subscribeMirroredLog(url, reader, s.did, a.did, { keep: true, onDown: () => down(), onRecords: rs => { got.push(...rs.map(r => r.seq)); if (got.includes(1)) second(); } });
+    try {
+      await sub.ready;
+      sv.stop(true);
+      await downP;
+      await alog.append({ type: 'demo.price', body: { item: 'salt', price: 20 } });
+      sv = s.serve({ port });
+      await s.resume();
+      await secondP;
+      expect(got).toEqual([0, 1]);
+    } finally { sub.close(); sv.stop(true); asrv.stop(true); }
+  });
+});
+
 describe('extension of the mirror by the author', () => {
   test('keepMirror extends until the end of the term; once stopped, the mirror ends at its own deadline', async () => {
     const a = generateKeyPair();

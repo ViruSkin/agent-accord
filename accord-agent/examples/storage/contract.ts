@@ -64,7 +64,7 @@ export async function hireStorage(agent: Agent, st: Peer, bytes: Uint8Array, o: 
     if (r.ok) o.onAccepted?.(k); else o.onViolation?.(k, `not accepted by the network: ${r.error}`);
   };
   const recheck = () => { for (let k = 0; k < checks.length; k++) void check(k); };
-  const sub = subscribePossession(st.url, agent.keys, st.did, blob as HashId, ps => { for (const p of ps) proofs.set(proofHash(p), p); recheck(); });
+  const sub = subscribePossession(st.url, agent.keys, st.did, blob as HashId, ps => { for (const p of ps) proofs.set(proofHash(p), p); recheck(); }, { keep: true });
   const off = party.on(e => { if (e.escrow === res.id && e.kind === 'fact') recheck(); });
   return { id: res.id, receipt, terms: t, stop: () => { sub.close(); off(); } };
 }
