@@ -14,12 +14,15 @@ export interface PurseMember { name: string; did: Did; url: string;
 /** Who may spend, how much at once and how often. votes — how many of them must agree; the network enforces all of it. */
 export interface PurseSpending { name: string; of: Did[]; votes: number; max?: PurseMoney; per?: { count: number; ms: number };
   /** Hides max on the network. */ salt?: string }
+/** A part of the parent purse's money: every period it is filled up to amount anew, what is left goes back. pay_to — the parent's address. rule — whose votes in this purse send the rest back. */
+export interface PurseBudget { parent: string; pay_to: Json; amount: PurseMoney; from: string; /** null — once, until ends. */ period: 'month' | number | null; ends?: string; rule: string }
 export interface PurseCharter { name: string; members: PurseMember[]; rules: PurseSpending[];
   /** Who changes the members and the rules. */ change: { of: Did[]; votes: number };
-  /** What the one who leaves takes: in proportion to what they put in, an equal part, nothing. */ share: 'contributed' | 'equal' | 'none' }
+  /** What the one who leaves takes: in proportion to what they put in, an equal part, nothing. */ share: 'contributed' | 'equal' | 'none';
+  /** This purse is a part of another one's money for a period (ADR 0129). */ budget?: PurseBudget }
 
 /** One line of the common account book. cms — hashes of the notes or lines on the network behind it. */
-export interface PurseEntry { id: string; at: string; by: Did; kind: 'put' | 'spent' | 'paid'; title: string; amount: number; currency: string; cms: string[]; escrow?: string;
+export interface PurseEntry { id: string; at: string; by: Did; kind: 'put' | 'spent' | 'paid'; title: string; amount: number; currency: string; cms: string[]; escrow?: string; /** A budget has come for this period: it is nobody's contribution. */ round?: number;
   /** From the signed agreement of the deal, checked by each member's agent itself: the profile, the parties, in whose name it was concluded. */ deal?: Json;
   /** The deal is over: the money went to the seller or came back. */ outcome?: 'done' | 'returned' }
 
@@ -42,7 +45,32 @@ export function charterErrors(c: PurseCharter): string[] {
   }
   who(c.change, 'change');
   if (!['contributed', 'equal', 'none'].includes(c.share)) e.push('share: contributed | equal | none');
+  if (c.budget !== undefined) e.push(...budgetErrors(c.budget, c.rules));
   return e;
+}
+function budgetErrors(b: PurseBudget, rules: PurseSpending[]): string[] {
+  const e: string[] = [], r = rules.find(x => x.name === b?.rule), from = Date.parse(b?.from), ends = b?.ends === undefined ? null : Date.parse(b.ends);
+  if (typeof b?.parent !== 'string' || !b.parent || !b.pay_to) e.push('budget: the parent purse and its address');
+  if (!(Number.isSafeInteger(b?.amount?.amount) && b.amount.amount > 0 && typeof b.amount.currency === 'string' && b.amount.currency)) e.push('budget.amount: { amount, currency }');
+  if (!(b?.period === 'month' || (b?.period === null && ends !== null) || (Number.isSafeInteger(b?.period) && (b.period as number) >= 1000))) e.push('budget.period: month, milliseconds, or null together with ends');
+  if (!Number.isFinite(from) || (ends !== null && !Number.isFinite(ends))) e.push('budget.from, ends: dates');
+  if (!r || r.max || r.per) e.push('budget.rule: a rule of this purse without a limit and a pace, the rest goes back by it');
+  return e;
+}
+/** The period of a budget at this moment: its number (-1 — not begun), its beginning, the next change (null — none), whether the budget is over. */
+export function budgetRound(b: PurseBudget, now: number): { k: number; start: number; next: number | null; ended: boolean } {
+  const from = Date.parse(b.from), ends = b.ends === undefined ? Infinity : Date.parse(b.ends), next = (t: number) => { const x = Math.min(t, ends); return Number.isFinite(x) ? x : null; };
+  if (now >= ends) return { k: -1, start: ends, next: null, ended: true };
+  if (now < from) return { k: -1, start: from, next: next(from), ended: false };
+  if (b.period === null) return { k: 0, start: from, next: next(Infinity), ended: false };
+  const at = (k: number) => {
+    if (b.period !== 'month') return from + k * (b.period as number);
+    const d = new Date(from), y = d.getUTCFullYear(), mo = d.getUTCMonth() + k, last = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();   // the 31st in a short month is its last day
+    return Date.UTC(y, mo, Math.min(d.getUTCDate(), last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+  };
+  let k = b.period === 'month' ? Math.max(0, (new Date(now).getUTCFullYear() - new Date(from).getUTCFullYear()) * 12 + new Date(now).getUTCMonth() - new Date(from).getUTCMonth()) : Math.floor((now - from) / b.period);
+  if (at(k) > now) k--;
+  return { k, start: at(k), next: next(at(k + 1)), ended: false };
 }
 /** The charter as it was proposed: without what is filled in on joining. Two of them are the same agreement if this is the same. */
 export const charterDraft = (c: PurseCharter): PurseCharter => ({ ...c, members: c.members.map(({ name, did, url }) => ({ name, did, url })), rules: c.rules.map(({ salt: _s, ...r }) => r) });
@@ -74,8 +102,9 @@ export function charterWithout(c: PurseCharter, did: Did): PurseCharter {
 
 /** What a member is asked to vote for, under which terms of the purse (n); lines, pay — the openings behind the hashes of the act; charter — of a change. */
 export interface PurseAskAct { act: Json; n: number; lines?: Json; pay?: Json; charter?: PurseCharter }
-export interface PurseAsk { id: string; purse: string; kind: 'spend' | 'pay' | 'change' | 'leave' | 'forward'; title: string; acts: PurseAskAct[]; until: string;
-  /** The agreement behind the deal: the voter's agent checks the plan and the recipients against it. */ agreement?: Json }
+export interface PurseAsk { id: string; purse: string; kind: 'spend' | 'pay' | 'change' | 'leave' | 'forward' | 'budget'; title: string; acts: PurseAskAct[]; until: string;
+  /** The agreement behind the deal: the voter's agent checks the plan and the recipients against it. */ agreement?: Json;
+  /** The next part of a budget: for which purse (ref — its lasting name), under which plan, for which period. */ budget?: { ref: string; name: string; plan: PurseBudget; round: number } }
 export interface PurseWinding { pay: Json; votes: Json[] }
 export type PurseMessage =
   | { t: 'invite'; ref: string; charter: PurseCharter }
