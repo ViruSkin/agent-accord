@@ -54,10 +54,9 @@ documents.
   visible — without it the reference cannot be verified. There is no registry of references: whether to show one is up
   to the employee.
 
-There is no money in the deal: the salary is recurring payments (section 05), the probation period is a one-shot trigger.
+There is no money in the deal: wages are the profile [`payroll/v0`](../payroll/README.md), the probation period is a one-shot trigger.
 
 ## Deferred
 - A dispute about a work reference (the employer refuses to issue it, wrong dates), length of service without disclosing
   workplaces.
 - Verification without disclosure (a degree not below bachelor's, at least N years of experience), zero-knowledge proofs.
-- Salary payments, taxes, dismissal, disputes.

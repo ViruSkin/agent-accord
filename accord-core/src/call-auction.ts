@@ -1,7 +1,7 @@
 // Call auction (spec 05 §Call auction, ADR 0092): buy and sell orders are sealed until the period closes, then all are
 // revealed at once; all trades of the period are at one price, the one giving the largest volume. Whoever matches the
 // orders sees them only after order entry closes; the result is signed, and every participant recomputes it.
-import { hashId, canonicalBytes, type HashId, type Json } from './canonical.ts';
+import { hashId, canonicalBytes, canonicalString, type HashId, type Json } from './canonical.ts';
 import { signBytes, verifyBytes, isDid, type Did, type KeyPair } from './identity.ts';
 import { concat, utf8, toB64u, fromB64u } from './bytes.ts';
 
@@ -83,6 +83,8 @@ export function clearCall(market: string, orders: RevealedOrder[]): { price: num
   return c ? { price: c.price, fills: allocate(ok, c.price, c.volume) } : { price: null, fills: [] };
 }
 
+/** Compared by canonical form: the order of the fields changes on the way. */
+const same = (a: unknown, b: unknown) => canonicalString(a as Json) === canonicalString(b as Json);
 const resultBytes = (r: UnsignedCallResult) => concat(utf8(RESULT_CTX), canonicalBytes(r as unknown as Json));
 
 export function signCallResult(keys: KeyPair, o: { market: string; asset: string; currency: string; orders: RevealedOrder[]; now?: Date }): CallResult {
@@ -104,12 +106,12 @@ export function verifyCallResult(raw: unknown, o: { organizer: Did; market: stri
   try { ok = verifyBytes(r.organizer, fromB64u(sig), resultBytes(u), { at: r.closed_at }); } catch { ok = false; }
   if (!e.length && !ok) e.push('the result signature does not match');
   const again = clearCall(r.market, r.orders);
-  if (again.price !== r.price || JSON.stringify(again.fills) !== JSON.stringify(r.fills)) e.push('the price or the fills do not match the revealed orders');
+  if (again.price !== r.price || !same(again.fills, r.fills)) e.push('the price or the fills do not match the revealed orders');
   let mine: { qty: number; fills: Fill[] } | null = null;
   if (o.mine) {
     const m = r.orders.find(x => x.deal === o.mine!.deal);
     if (!m || m.commit !== o.mine.commit) e.push('my order is missing from the result');
-    else if (JSON.stringify(m.order) !== JSON.stringify(o.mine.order)) e.push('my order in the result is not the one I revealed');
+    else if (!same(m.order, o.mine.order)) e.push('my order in the result is not the one I revealed');
     const f = r.fills.filter(x => x.buy === o.mine!.deal || x.sell === o.mine!.deal);
     mine = { qty: f.reduce((s, x) => s + x.qty, 0), fills: f };
   }

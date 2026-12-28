@@ -140,3 +140,6 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0120. Audit tag keys follow the auditor's key set](0120-audit-tag-keys-follow-the-key-set.md) — accepted
 - [0121. The network's random number is made from secrets committed in advance](0121-network-random-number.md) — accepted
 - [0122. The network draws the arbiter, and only when there is a dispute](0122-arbiter-drawn-after-dispute.md) — accepted
+- [0123. The "wages" sphere: pay locked in advance, a part in shares](0123-domain-payroll.md) — accepted
+- [0124. The "state payments" sphere: benefits in money or in shares](0124-domain-benefits.md) — accepted
+- [0125. The "booking a master" sphere](0125-domain-appointment.md) — accepted

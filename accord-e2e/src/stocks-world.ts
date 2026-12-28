@@ -15,6 +15,11 @@ import { Node, startServer as nodeServe } from '../../accord-node/src/index.ts';
 import { Arbiter, startServer as arbiterServe } from '../../accord-arbiter/src/index.ts';
 import { Venue, publishListings, type VenueOptions } from '../../accord-node/examples/stocks/venue-service.ts';
 import { Agent } from '../../accord-agent/src/index.ts';
+import { Auditor } from '../../accord-auditor/src/auditor.ts';
+import { BenefitsAgency } from '../../accord-node/examples/benefits/agency-service.ts';
+import type { Program } from '../../accord-node/examples/benefits/profile.ts';
+import { Salon, type SalonOptions } from '../../accord-node/examples/appointment/salon-service.ts';
+import { Payroll, type PayrollOptions } from '../../accord-node/examples/payroll/employer-payroll.ts';
 
 export const CUR = 'THB';
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
@@ -30,11 +35,27 @@ export interface StocksWorld {
   addVenue(name: string, o: Omit<VenueOptions, 'chains' | 'arbiters'> & { listings: { asset: string; name: string }[]; licensed?: boolean;
     make?: (node: Node, opts: VenueOptions) => Venue }): Promise<{ venue: Venue; url: string; crash(): void; restart(): Promise<Venue> }>;
   /** An investor with money and securities (the depository issues securities against an entry in the register). */
-  addInvestor(name: string, o: { money?: number; shares?: Record<string, number> }): Promise<Agent>;
+  addInvestor(name: string, o: { money?: number; shares?: Record<string, number>; /** the number of the identity document (one person — one number) */ number?: string }): Promise<Agent>;
+  /** An employer with money and shares for wages (profile payroll/v0). */
+  addEmployer(name: string, o: { money: number; shares?: Record<string, number>; price?: PayrollOptions['price'] }): Promise<{ payroll: Payroll; url: string }>;
+  /** An organization with a passport of an agency of this kind (signs documents). */
+  addOffice(name: string, agency: string): Promise<Node>;
+  /** An agency that pays benefits (profile benefits/v0) in money or in shares. */
+  addAgency(name: string, kind: string, o: { programs: Program[]; funds: Record<string, number> }): Promise<{ agency: BenefitsAgency; url: string }>;
+  /** A salon (profile appointment/v0). */
+  addSalon(name: string, o: Omit<SalonOptions, 'chains' | 'arbiters' | 'currency'>): Promise<{ salon: Salon; url: string }>;
+  /** The treasury of the tax authority (with tax_bp): the withheld tax comes here. */
+  treasury: Party | null;
   stop(): void;
 }
 
-export async function startStocksWorld(o: { dir: string; assets: string[] }): Promise<StocksWorld> {
+/** The registry of this world also names state agencies. */
+function registryPolicy() {
+  const p = stocksRegistryPolicy(), derive: typeof p.derive = async (kind, c, now, ctx) => ({ ...await p.derive!(kind, c, now, ctx), ...(kind === 'organization' && typeof c.agency === 'string' ? { agency: c.agency } : {}) });
+  return { ...p, derive };
+}
+
+export async function startStocksWorld(o: { dir: string; assets: string[]; tax_bp?: number }): Promise<StocksWorld> {
   rmSync(o.dir, { recursive: true, force: true });
   mkdirSync(o.dir, { recursive: true });
   const stops: Stoppable[] = [], parties: Party[] = [], agents: Agent[] = [], feeds: TrustFeed[] = [], venues: Venue[] = [];
@@ -42,7 +63,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
 
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, 0); stops.push(as);
-  const registry = await Verifier.init(d('registry'), stocksRegistryPolicy());
+  const registry = await Verifier.init(d('registry'), registryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
   await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of venues and investors', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
@@ -51,10 +72,13 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
 
   const [validator, chainAccreditor, chainId, reserveVerifier, issuerKeys, depositoryKeys] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
+  const auditors = o.tax_bp === undefined ? [] : await Promise.all(['Court', 'Revenue Department'].map(name => Auditor.init(d(`audit-${name}`), { name })));
+  const auditUrls = auditors.map(a => { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); return url(s); });
   const genesis = bindGenesis({ v: 0, chain: 'accord-stocks', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR },
       { subject: depositoryKeys.did, roles: ['depository'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier', 'reserve'], until: t0 + YEAR }],
-    params: DEFAULT_PARAMS });
+    params: DEFAULT_PARAMS,
+    ...(auditors.length ? { audit: { jurisdictions: [{ code: 'TH', members: auditors.map((a, i) => ({ did: a.did, name: a.node.config().name ?? 'auditor', keyset: a.keys.keyset, url: auditUrls[i]!, ...(i === 1 ? { tax: true } : {}) })), k: 2, currencies: [CUR, ...o.assets] }] } } : {}) });
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
   const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
@@ -66,6 +90,12 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   const depository = await Party.open({ dir: d('depository'), keys: depositoryKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer, depository);
+  let treasury: Party | null = null;
+  if (auditors.length) {
+    treasury = await Party.open({ dir: d('treasury'), keys: generateKeyPair(), url: chain.url, chain: chain.chain }); parties.push(treasury);
+    const c = await ChainClient.connect(chain.url, auditors[1]!.keys, chain.chain);
+    await c.must('tax.rate', { currency: CUR, bp: o.tax_bp!, treasury: treasury.address } as never); c.close();
+  }
   const give = async (p: Party, amount: number, asset: string) => {
     const r = await (asset === CUR ? issuer : depository).wallet.mintTo(p.address, amount, asset);
     if (!r.ok) throw new Error(`minting ${asset}: ${r.error}`);
@@ -91,7 +121,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
   const arbiters = { trusted: [{ did: arbiter.did, url: url(ars) }] };
 
   return {
-    dir: o.dir, chain, arbiter: { a: arbiter, url: url(ars) }, arbiters, indexer: { ix, url: url(is) }, trusted: trustedChains,
+    dir: o.dir, chain, arbiter: { a: arbiter, url: url(ars) }, arbiters, indexer: { ix, url: url(is) }, trusted: trustedChains, treasury,
     async addVenue(name, c) {
       const node = await Node.init(d(name));
       await node.applyCredential(registry.did, url(rs), { legal_name: name, ...(c.licensed === false ? {} : { venue_license: true }) }, 'organization');
@@ -114,9 +144,47 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
         crash() { ref.v.stop(); },
         async restart() { ref.v.stop(); const nv = make ? make(node, vo) : new Venue(node, vo); venues.push(nv); ref.v = nv; await nv.resume(); return nv; } };
     },
+    async addOffice(name, agency) {
+      const node = await Node.init(d(name));
+      await node.applyCredential(registry.did, url(rs), { legal_name: name, agency }, 'organization');
+      await node.awaitCredential();
+      parties.push(await node.connectChain(chain));
+      return node;
+    },
+    async addAgency(this: StocksWorld, name, kind, c) {
+      const node = await this.addOffice(name, kind);
+      const agency = new BenefitsAgency(node, { chains: [chain.did], trust: feed, programs: c.programs, ...(process.env.STOCKS_LOG ? { log: (s: string) => console.error(`[${name}] ${s}`) } : {}) });
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: agency.behavior() }); stops.push(s);
+      node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
+      for (const [unit, n] of Object.entries(c.funds)) await give(node.party!, n, unit);
+      return { agency, url: url(s) };
+    },
+    async addSalon(name, c) {
+      const node = await Node.init(d(name));
+      await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
+      await node.awaitCredential();
+      const salon = new Salon(node, { ...c, chains: [chain.did], arbiters: [arbiter.did], currency: CUR, ...(process.env.STOCKS_LOG ? { log: (s: string) => console.error(`[${name}] ${s}`) } : {}) });
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: salon.behavior(), extra: salon.handlers() }); stops.push(s);
+      node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
+      parties.push(await node.connectChain(chain));
+      await give(node.party!, 100_000, CUR);
+      return { salon, url: url(s) };
+    },
+    async addEmployer(name, c) {
+      const node = await Node.init(d(name));
+      await node.applyCredential(registry.did, url(rs), { legal_name: name }, 'organization');
+      await node.awaitCredential();
+      const payroll = new Payroll(node, { chains: [chain.did], trust: feed, arbiters: [arbiter.did], ...(c.price ? { price: c.price } : {}), ...(process.env.STOCKS_LOG ? { log: (s: string) => console.error(`[${name}] ${s}`) } : {}) });
+      const s = nodeServe(node, 0, '127.0.0.1', { behavior: payroll.behavior(), extra: payroll.handlers() }); stops.push(s);
+      node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
+      parties.push(await node.connectChain(chain));
+      await give(node.party!, c.money, CUR);
+      for (const [asset, n] of Object.entries(c.shares ?? {})) await give(node.party!, n, asset);
+      return { payroll, url: url(s) };
+    },
     async addInvestor(name, c) {
       const a = await Agent.init(d(name));
-      await a.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number: `investor-${name}` } });
+      await a.applyCredential(registry.did, url(rs), { name, document: { country: 'TH', number: c.number ?? `investor-${name}` } });
       await a.awaitCredential();
       a.addAccreditor(accreditor.did, url(as));
       await a.addIndexer(ix.did, url(is));
