@@ -1,5 +1,6 @@
 // Shared interface texts and links.
 export const GITHUB = 'https://github.com/ViruSkin/agent-accord';
+export const START = GITHUB + '/blob/main/accord-project/docs/getting-started.md';
 
 export const ui = {
   notFound: 'Page not found', toHome: 'Go to the home page', home: 'Home', capabilities: 'Capabilities', examples: 'Examples', roadmap: 'Roadmap', whitepaper: 'WhitePaper', github: 'GitHub',

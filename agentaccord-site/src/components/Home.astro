@@ -1,7 +1,7 @@
 ---
 import Base from '../layouts/Base.astro';
 import { text } from '../content/site';
-import { GITHUB } from '../ui';
+import { GITHUB, START } from '../ui';
 const h = text.home;
 ---
 <Base title={h.title} page="">
@@ -12,7 +12,7 @@ const h = text.home;
     <div class="flex flex-wrap gap-3">
       <a class="btn btn-primary" href="/whitepaper">{h.ctaPaper}</a>
       <a class="btn btn-ghost" href="/capabilities">{h.ctaCaps}</a>
-      <a class="btn btn-ghost" href={GITHUB}>GitHub</a>
+      <a class="btn btn-ghost" href={START}>Get started</a><a class="btn btn-ghost" href={GITHUB}>GitHub</a>
     </div>
   </div></section>
 
@@ -53,6 +53,6 @@ const h = text.home;
 
   <section class="block-sec"><div class="wrap">
     <h2 class="h2">{h.end.h}</h2><p class="sub">{h.end.p}</p>
-    <div class="flex flex-wrap gap-3"><a class="btn btn-primary" href="/whitepaper">{h.ctaPaper}</a><a class="btn btn-ghost" href={GITHUB}>GitHub</a><a class="btn btn-ghost" href="/roadmap">Roadmap</a></div>
+    <div class="flex flex-wrap gap-3"><a class="btn btn-primary" href="/whitepaper">{h.ctaPaper}</a><a class="btn btn-ghost" href={START}>Get started</a><a class="btn btn-ghost" href={GITHUB}>GitHub</a><a class="btn btn-ghost" href="/roadmap">Roadmap</a></div>
   </div></section>
 </Base>
