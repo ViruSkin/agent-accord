@@ -12,6 +12,7 @@ import { ticketsSphere, ticketsSection } from '../examples/cinema/tickets.ts';
 import { mediaSphere } from '../examples/media/media.ts';
 import { boardSphere } from '../examples/board/board.ts';
 import { newsSphere } from '../examples/news/news.ts';
+import { jobsSphere } from '../examples/hire/jobs.ts';
 import type { Did } from 'accord-core';
 
 const HELP = `accord-gateway — the Accord gateway for AI agents (MCP)
@@ -27,13 +28,13 @@ Usage: bun run cli <command> [options]    data: --data <directory> or ACCORD_DAT
   keys rotate [--next <file>] [--after <file>] [--leaked]
                                 rotate the keys to the set announced in advance (the next-key secret, by default next-key.json
                                 in the gateway directory — it SHOULD be kept off this machine); same did, passport and wallet
-  serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news]
+  serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news] [--jobs]
                                 arbiters: everyone accredited by the accreditors you trust; the one for a deal is
                                 drawn by the network from those shared with the other parties
                                 start the gateway: MCP on /mcp, confirmations for the person on /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, jobs: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' } } });
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -84,6 +85,7 @@ try {
         ...(o.tickets ? [ticketsSphere({ chain })] : []),
         ...(o.media ? [mediaSphere({ chain })] : []),
         ...(o.board ? [boardSphere({ chain })] : []),
+        ...(o.jobs ? [jobsSphere()] : []),
         ...(o.news ? [newsSphere({ chain })] : []),
       ];
       const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
