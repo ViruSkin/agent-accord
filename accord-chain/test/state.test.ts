@@ -7,7 +7,7 @@ const T0 = Date.parse('2026-11-24T10:00:00Z');
 const W = world(4, T0);
 let s: State = genesisState(W.g);
 let now = T0;
-/** Применить одну операцию отдельным «блоком» в момент now. */
+/** Apply one operation as a separate "block" at the moment now. */
 function run(k: KeyPair, type: TxType, body: unknown, dt = 1000) {
   now += dt;
   const m = new Machine(s, now); m.begin();
@@ -18,8 +18,8 @@ function run(k: KeyPair, type: TxType, body: unknown, dt = 1000) {
 const bal = (k: KeyPair, c = 'THB') => s.balances[k.did]?.[c] ?? 0;
 const alice = generateKeyPair(), bob = generateKeyPair(), shop = generateKeyPair(), courier = generateKeyPair();
 
-describe('эмитенты и резерв', () => {
-  test('выпуск только в пределах подтверждённого резерва', () => {
+describe('issuers and the reserve', () => {
+  test('issuance only within the attested reserve', () => {
     expect(run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 1000 }).code).toBe('no_reserve');
     expect(run(alice, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1, until: now + 1e9 }).code).toBe('forbidden');
     expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: now + 1e9 }).ok).toBe(true);
@@ -31,37 +31,37 @@ describe('эмитенты и резерв', () => {
     expect(bal(alice)).toBe(50_000_00);
   });
 
-  test('гасить можно у любого эмитента; требование закрывает клиринг', () => {
-    // Боб гасит у A деньги, которые выпустил B
+  test('redemption is possible at any issuer; the claim is settled by clearing', () => {
+    // Bob redeems at A money issued by B
     expect(run(bob, 'redeem', { issuer: W.issuerA.did, currency: 'THB', amount: 5_000_00 }).ok).toBe(true);
     expect(bal(bob)).toBe(15_000_00);
     expect(s.issuers.THB![W.issuerA.did]!.position).toBe(45_000_00);
-    // A погасил больше, чем Алиса успела потратить? нет — позиция A ещё положительна; Боб гасит ещё и уводит A в минус
+    // has A redeemed more than Alice managed to spend? no — A's position is still positive; Bob redeems more and takes A below zero
     expect(run(bob, 'redeem', { issuer: W.issuerA.did, currency: 'THB', amount: 15_000_00 }).ok).toBe(true);
-    // у Алисы без паспорта 2 операции в минуту, обе ушли на неудачные попытки выше — ждём минуту
+    // without a passport Alice has 2 operations per minute, both went on the failed attempts above — wait a minute
     expect(run(alice, 'redeem', { issuer: W.issuerA.did, currency: 'THB', amount: 40_000_00 }, 60_000)).toMatchObject({ ok: true });
     expect(s.issuers.THB![W.issuerA.did]!.position).toBe(-10_000_00);
-    // сумма позиций = деньгам в обращении
+    // the sum of the positions = the money in circulation
     const supply = Object.values(s.balances).reduce((t, b) => t + (b.THB ?? 0), 0);
     expect(Object.values(s.issuers.THB!).reduce((t, p) => t + p.position, 0)).toBe(supply);
-    // A получил от B 10 000 бат переводом между резервами и подтверждает
+    // A received 10 000 baht from B by a transfer between reserves and confirms it
     expect(run(W.issuerA, 'clearing.settle', { payer: W.issuerB.did, currency: 'THB', amount: 10_000_01 }).code).toBe('conflict');
     expect(run(W.issuerA, 'clearing.settle', { payer: W.issuerB.did, currency: 'THB', amount: 10_000_00 }).ok).toBe(true);
     expect(s.issuers.THB![W.issuerA.did]!.position).toBe(0);
     expect(s.issuers.THB![W.issuerB.did]!.position).toBe(10_000_00);
-    // эмитент подтверждает выплату по гашению
+    // the issuer confirms the payment for the redemption
     const [rid] = Object.keys(s.redemptions);
     expect(run(W.issuerB, 'redeem.paid', { id: rid }).code).toBe('forbidden');
     expect(run(W.issuerA, 'redeem.paid', { id: rid }).ok).toBe(true);
   });
 });
 
-describe('правопреемник эмитента (ADR 0068)', () => {
-  test('аккредитор назначает, правопреемник принимает в пределах своего резерва; сумма позиций не меняется', () => {
+describe('issuer successor (ADR 0068)', () => {
+  test('the accreditor appoints, the successor assumes within its reserve; the sum of the positions does not change', () => {
     const sum = () => Object.values(s.issuers.THB!).reduce((t, p) => t + p.position, 0);
     const before = sum(), posB = s.issuers.THB![W.issuerB.did]!.position, posA = s.issuers.THB![W.issuerA.did]!.position;
     expect(posB).toBeGreaterThan(0);
-    // эмитента B лишили аккредитации: выпуск и гашение у него — нет, его деньги в обращении остаются
+    // issuer B lost its accreditation: it can no longer issue or redeem, its money stays in circulation
     expect(run(W.accreditor, 'unaccredit', { subject: W.issuerB.did }).ok).toBe(true);
     expect(run(W.issuerB, 'issue', { to: bob.did, currency: 'THB', amount: 1 }).code).toBe('forbidden');
     expect(s.issuers.THB![W.issuerB.did]!.position).toBe(posB);
@@ -71,7 +71,7 @@ describe('правопреемник эмитента (ADR 0068)', () => {
     expect(r.ok).toBe(true);
     const id = Object.keys(s.successions!)[0]!;
     expect(run(W.issuerB, 'issuer.assume', { id }).code).toBe('forbidden');
-    // резерв A не покрывает позицию с чужой — сначала верификатор подтверждает принятый резерв
+    // A's reserve does not cover the position together with the other's — first the verifier attests the reserve received
     expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: posA + posB - 1, until: now + 1e9 }).ok).toBe(true);
     expect(run(W.issuerA, 'issuer.assume', { id }).code).toBe('over_reserve');
     expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: posA + posB, until: now + 1e9 }).ok).toBe(true);
@@ -83,10 +83,10 @@ describe('правопреемник эмитента (ADR 0068)', () => {
   });
 });
 
-describe('лимит операций — по паспорту', () => {
-  test('без паспорта — минимальный, с паспортом человека — 10 подряд и 10 в минуту', () => {
+describe('the operation limit is by passport', () => {
+  test('without a passport it is minimal, with a person\'s passport it is 10 in a row and 10 per minute', () => {
     run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 10_000_00 });
-    // Алиса без паспорта: 2 подряд
+    // Alice without a passport: 2 in a row
     const burst = () => { const out: (string | null)[] = []; for (let i = 0; i < 12; i++) out.push(run(alice, 'transfer', { to: bob.did, currency: 'THB', amount: 1 }, 1).code); return out; };
     now += 120_000;
     const r1 = burst();
@@ -95,26 +95,26 @@ describe('лимит операций — по паспорту', () => {
     now += 120_000;
     expect(run(alice, 'passport.bind', p).ok).toBe(true);
     const r2 = burst();
-    expect(r2.filter(c => c === null).length).toBe(10);   // у паспорта свой запас: 10 подряд
+    expect(r2.filter(c => c === null).length).toBe(10);   // a passport has its own allowance: 10 in a row
     expect(r2.at(-1)).toBe('rate_limited');
-    // через 6 секунд восполнилась одна операция
+    // one operation has refilled after 6 seconds
     expect(run(alice, 'transfer', { to: bob.did, currency: 'THB', amount: 1 }, 6_000).ok).toBe(true);
     expect(run(alice, 'transfer', { to: bob.did, currency: 'THB', amount: 1 }, 1).code).toBe('rate_limited');
   });
 
-  test('организации верификатор ставит свой лимит в паспорте', () => {
+  test('a verifier sets an organization\'s own limit in its passport', () => {
     const p = passport(W.verifier, shop.did, 'organization', { ops: { burst: 500, per_min: 3000 } });
     now += 60_000;
     expect(run(shop, 'passport.bind', { credential: p.credential, disclosures: p.disclosures.filter(d => d.name === 'ops') }).ok).toBe(true);
     expect(s.passports[shop.did]!.limit).toEqual({ burst: 500, per_min: 3000 });
-    // чужой паспорт привязать нельзя
+    // someone else's passport cannot be bound
     expect(run(bob, 'passport.bind', p).code).toBe('forbidden');
-    // отозванный перестаёт действовать
+    // a revoked one stops being valid
     expect(run(W.verifier, 'passport.revoke', { id: p.credential.id }).ok).toBe(true);
     expect(run(shop, 'passport.bind', p).code).toBe('forbidden');
   });
 
-  test('повтор той же операции отвергается, просроченная — тоже', () => {
+  test('a repeat of the same operation is rejected, and so is an expired one', () => {
     now += 60_000;
     const tx = signTx(bob, { chain: W.g.chain, type: 'transfer', body: { to: alice.did, currency: 'THB', amount: 1 }, at: now });
     const m = new Machine(s, now + 10); m.begin();
@@ -124,8 +124,8 @@ describe('лимит операций — по паспорту', () => {
   });
 });
 
-describe('эскроу по часам сети', () => {
-  test('выплата по факту и по сроку — без опроса: срок известен заранее', () => {
+describe('escrow by the network clock', () => {
+  test('payout by a fact and at a deadline — without polling: the deadline is known in advance', () => {
     const H = 3600_000;
     run(W.issuerA, 'issue', { to: alice.did, currency: 'THB', amount: 2_000_00 });
     const plan: EscrowPlan = { mode: 'escrow', ledger: W.g.ledger, payer: 'buyer', currency: 'THB',
@@ -145,7 +145,7 @@ describe('эскроу по часам сети', () => {
     expect(run(courier, 'escrow.fact', { fact: signFact(courier, { agreement: id, role: 'carrier', event: 'delivered', now: new Date(now) }) }).ok).toBe(true);
     const due = nextDeadline(s)!;
     expect(due).toBe(s.escrows[id]!.facts[1]!.received_at + 24 * H);
-    // блок раньше срока ничего не меняет, блок в момент срока — выплачивает
+    // a block before the deadline changes nothing, a block at the deadline pays out
     const m1 = new Machine(s, due - 1); m1.begin(); expect(s.escrows[id]!.state).toBe('locked');
     const m2 = new Machine(s, due); m2.begin();
     expect(s.escrows[id]!.state).toBe('settled');
@@ -155,20 +155,20 @@ describe('эскроу по часам сети', () => {
   });
 });
 
-describe('двойной голос валидатора', () => {
-  test('доказательство от кого угодно: роль снята, депозит — аккредитору; подделка и повтор не проходят', () => {
+describe('validator equivocation', () => {
+  test('a proof from anyone: the role is removed, the stake goes to the accreditor; a forgery and a repeat do not pass', () => {
     const v = W.nodes[1]!, witness = generateKeyPair();
     expect(run(W.verifier, 'reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 1_000_000_00, until: now + 1e9 }).ok).toBe(true);
     expect(run(W.issuerA, 'issue', { to: v.did, currency: 'THB', amount: 300_000_00 }).ok).toBe(true);
-    expect(run(v, 'stake.lock', { currency: 'THB', amount: 100_000_00, beneficiary: v.did, purpose: 'validator' }).code).toBe('bad_request');   // себе — нельзя
+    expect(run(v, 'stake.lock', { currency: 'THB', amount: 100_000_00, beneficiary: v.did, purpose: 'validator' }).code).toBe('bad_request');   // to oneself — not allowed
     expect(run(v, 'stake.lock', { currency: 'THB', amount: 200_000_00, beneficiary: W.accreditor.did, purpose: 'validator' }, 60_000).ok).toBe(true);
     const vote = (block: string | null, kind: 'prevote' | 'precommit' = 'precommit', chain = W.g.chain) => signVote(v, { chain, kind, height: 7, round: 0, block: block as never });
     const A = 'sha256:' + 'aa'.repeat(32), B = 'sha256:' + 'bb'.repeat(32);
-    expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(A)] }).code).toBe('bad_request');                    // один блок
-    expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(B, 'prevote')] }, 60_000).code).toBe('bad_request');      // разные шаги
-    expect(run(witness, 'validator.equivocation', { votes: [vote(A, 'precommit', 'другая'), vote(B, 'precommit', 'другая')] }, 60_000).code).toBe('bad_request');
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(A)] }).code).toBe('bad_request');                    // the same block
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(B, 'prevote')] }, 60_000).code).toBe('bad_request');      // different steps
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A, 'precommit', 'other'), vote(B, 'precommit', 'other')] }, 60_000).code).toBe('bad_request');
     const forged = { ...vote(B), block: 'sha256:' + 'cc'.repeat(32) };
-    expect(run(witness, 'validator.equivocation', { votes: [vote(A), forged] }, 60_000).code).toBe('bad_request');               // подпись
+    expect(run(witness, 'validator.equivocation', { votes: [vote(A), forged] }, 60_000).code).toBe('bad_request');               // signature
     expect(validatorsOf(s)).toContain(v.did);
     const before = bal(W.accreditor);
     expect(run(witness, 'validator.equivocation', { votes: [vote(A), vote(null)] }, 60_000).ok).toBe(true);
@@ -179,22 +179,22 @@ describe('двойной голос валидатора', () => {
   });
 });
 
-describe('повтор операции', () => {
-  test('ровно на границе срока операция уже не годна: повторить её нельзя', () => {
+describe('operation repeat', () => {
+  test('exactly at the end of its term an operation is no longer valid: it cannot be repeated', () => {
     const w2 = world(4, T0), s2 = genesisState(w2.g), at = T0 + 1000;
     const tx = signTx(w2.verifier, { chain: w2.g.chain, type: 'reserve.attest', body: { issuer: w2.issuerA.did, currency: 'THB', amount: 1, until: T0 + 1e9 }, at });
     const blk = (t: number) => { const m = new Machine(s2, t); m.begin(); const r = m.apply(tx); s2.time = t; return r; };
     expect(blk(at).ok).toBe(true);
     expect(blk(at + 1).code).toBe('duplicate');
-    expect(blk(at + s2.params.tx_ttl_ms).code).toBe('expired');      // запись о приёме забыта — и срок вышел
+    expect(blk(at + s2.params.tx_ttl_ms).code).toBe('expired');      // the acceptance entry is forgotten — and the term has ended
   });
 });
 
-describe('смена ключей в состоянии сети (ревизия 1.0)', () => {
-  test('сеть узнаёт смену из подписи; дальше прежний набор не принимается у любого узла', () => {
+describe('key rotation in the network state (revision 1.0)', () => {
+  test('the network learns of a rotation from a signature; after that the previous set is not accepted by any node', () => {
     const seed = crypto.getRandomValues(new Uint8Array(32));
     const old = keyPairFromSeed(seed), cur = keyPairFromSeed(seed);
-    // узел, который о смене не слышал, — без памяти процесса: проверка только по состоянию сети
+    // a node that has not heard of the rotation — without process memory: checked only by the network state
     expect(run(old, 'keys.rotate', {}, 60_000).ok).toBe(true);
     rotateKeys(cur, derivedNextSecret(seed), { now: new Date(now) });
     forgetKeySet(old.did);

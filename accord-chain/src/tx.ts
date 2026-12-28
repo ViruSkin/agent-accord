@@ -1,31 +1,31 @@
-// Транзакции сети Accord: подписанные операции участников. ADR 0009
+// Transactions of the Accord network: signed operations of participants. ADR 0009
 import { canonicalBytes, hashId, signBytes, verifyBytes, isDid, concat, utf8, toB64u, fromB64u, type VerifyBytesOptions, type Did, type HashId, type Json, type KeyPair } from 'accord-core';
 import { fieldOf, hex } from './zk.ts';
 
 export const TX_SIG_DOMAIN = 'accord/tx/v0\n';
 
-/** Виды операций. Комиссий нет ни у одной. */
+/** Operation types. None of them has a fee. */
 export type TxType =
-  | 'keys.rotate'                                     // объявить сети смену своих ключей (подписана новым набором)
-  | 'accredit' | 'unaccredit'                         // аккредитор: роли организаций (узел, эмитент, верификатор…)
-  | 'passport.bind' | 'passport.revoke' | 'passport.enroll'               // владелец привязывает паспорт; верификатор отзывает
-  | 'reserve.attest'                                  // верификатор подтверждает резерв эмитента
+  | 'keys.rotate'                                     // announce a rotation of one's keys to the network (signed with the new set)
+  | 'accredit' | 'unaccredit'                         // accreditor: roles of organizations (node, issuer, verifier…)
+  | 'passport.bind' | 'passport.revoke' | 'passport.enroll'               // the holder binds a passport; the verifier revokes it
+  | 'reserve.attest'                                  // a verifier attests an issuer's reserve
   | 'issue' | 'redeem' | 'redeem.paid' | 'clearing.settle'
-  | 'issuer.succession' | 'issuer.assume'             // аккредитор назначает правопреемника эмитента; тот принимает (ADR 0068)
+  | 'issuer.succession' | 'issuer.assume'             // the accreditor appoints an issuer's successor; the successor assumes the position (ADR 0068)
   | 'transfer'
-  | 'document.use'                                    // погашение документа у владельца по метке (ADR 0014)
-  | 'document.register' | 'document.transfer'         // передаваемый документ: выдача и передача (ADR 0016)
-  | 'document.revoke'                                 // отзыв документа подписавшим его (ADR 0039)
+  | 'document.use'                                    // use of a holder document by tag (ADR 0014)
+  | 'document.register' | 'document.transfer'         // transferable document: issue and transfer (ADR 0016)
+  | 'document.revoke'                                 // revocation of a document by its signer (ADR 0039)
   | 'escrow.open' | 'escrow.fact' | 'escrow.deposit'
   | 'stake.lock' | 'stake.resolve'
-  | 'validator.equivocation'                          // кто угодно: доказательство двойного голоса валидатора
-  | 'review.ticket'                                   // сторона закрытой сделки: билет скрытого отзыва (ADR 0064)
-  | 'group.open' | 'group.join'                       // группа с порогом: организатор открывает и допускает сделки (ADR 0088)
-  | 'group.sum'                                       // группа по сумме: доказательство «взносы не меньше цели» (ADR 0089)
+  | 'validator.equivocation'                          // anyone: a proof of a validator's equivocation
+  | 'review.ticket'                                   // a party to a closed deal: a hidden review ticket (ADR 0064)
+  | 'group.open' | 'group.join'                       // threshold group: the organizer opens it and admits deals (ADR 0088)
+  | 'group.sum'                                       // group by amount: a proof that "contributions are not below the target" (ADR 0089)
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'
   | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim' | 'shield.escrow.move' | 'shield.escrow.spend' | 'shield.move.out'
-  | 'tax.rate'    // налоговая ставка юрисдикции по валюте (ADR 0099)
-  | 'vote.open' | 'vote.cast';   // тайное голосование (ADR 0100)   // закрытые кошельки
+  | 'tax.rate'    // a jurisdiction's tax rate for a currency (ADR 0099)
+  | 'vote.open' | 'vote.cast';   // secret ballot (ADR 0100)   // shielded wallets
 
 export interface UnsignedTx {
   v: 0;
@@ -33,7 +33,7 @@ export interface UnsignedTx {
   from: Did;
   type: TxType;
   body: Json;
-  /** Когда подписана. Действует tx_ttl_ms по часам сети; повтор той же операции отвергается. */
+  /** When it was signed. Valid for tx_ttl_ms by the network clock; a repeat of the same operation is rejected. */
   at: number;
 }
 export interface Tx extends UnsignedTx { sig: string }
@@ -48,16 +48,16 @@ export function signTx(keys: KeyPair, input: { chain: string; type: TxType; body
 
 export const txId = (t: Tx): HashId => hashId(t);
 
-/** Хеш операции без доказательства лимита — к нему привязано доказательство лимита (body.rl). */
+/** The operation's hash without the limit proof — the limit proof (body.rl) is bound to it. */
 export function rateMessage(t: UnsignedTx): Uint8Array {
   const { rl: _rl, ...body } = (t.body ?? {}) as Record<string, Json>;
   return canonicalBytes({ chain: t.chain, from: t.from, type: t.type, at: t.at, body });
 }
 
 /**
- * К чему привязано доказательство закрытой операции (открытый вход binding, spec 12 §Привязка доказательства): сеть,
- * отправитель, вид и всё тело, кроме самих доказательств. Узел считает это сам, в операции поля нет: чужое доказательство
- * не отправить от другого имени и с другими зашифрованными записями (ADR 0105).
+ * What a shielded operation's proof is bound to (the public input binding, spec 12 §Proof binding): the network,
+ * the sender, the type and the whole body except the proofs themselves. The node computes it itself, the operation has no such field: someone else's proof
+ * cannot be sent under another name or with other encrypted notes (ADR 0105).
  */
 export function proofBinding(t: Pick<UnsignedTx, 'chain' | 'from' | 'type' | 'body'>): string {
   const { rl: _rl, proof: _p, ...body } = (t.body ?? {}) as Record<string, Json>;
@@ -65,20 +65,20 @@ export function proofBinding(t: Pick<UnsignedTx, 'chain' | 'from' | 'type' | 'bo
 }
 
 /**
- * Проверка формы и подписи. history — смены ключей отправителя, записанные в состоянии сети (keyHistoryOf): с ним
- * подпись набором, сменённым до этого, не принимается у всех узлов одинаково (spec 12 §Смена ключей).
+ * Checks the form and signature. history — the sender's key rotations recorded in the network state (keyHistoryOf): with it
+ * a signature by a set rotated out earlier is rejected by all nodes alike (spec 12 §Key rotation).
  */
 export function txErrors(raw: unknown, chain: string, history?: VerifyBytesOptions['history']): string[] {
   const t = raw as Tx;
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return ['tx: объект'];
-  for (const k of Object.keys(t)) if (![...FIELDS, 'sig'].includes(k as never)) return [`tx: лишнее поле ${k}`];
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return ['tx: an object'];
+  for (const k of Object.keys(t)) if (![...FIELDS, 'sig'].includes(k as never)) return [`tx: extra field ${k}`];
   if (t.v !== 0) return ['tx.v'];
-  if (t.chain !== chain) return ['tx: другая сеть'];
+  if (t.chain !== chain) return ['tx: another network'];
   if (!isDid(t.from)) return ['tx.from: did'];
   if (typeof t.type !== 'string' || !Number.isSafeInteger(t.at)) return ['tx: type, at'];
   if (t.body === undefined) return ['tx.body'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['tx.sig']; }
-  try { if (!verifyBytes(t.from, sig, bytes(t), { at: new Date(t.at).toISOString(), ...(history ? { history, live: true } : {}) })) return ['tx: подпись не сходится']; } catch { return ['tx: подпись'] }
+  try { if (!verifyBytes(t.from, sig, bytes(t), { at: new Date(t.at).toISOString(), ...(history ? { history, live: true } : {}) })) return ['tx: the signature does not match']; } catch { return ['tx: signature'] }
   return [];
 }

@@ -1,9 +1,9 @@
-// Скрытый перенос строки (spec 12 §Скрытый перенос, ADR 0095). Факт исходной сделки назвал назначение только хешем
-// commit = H(сделка назначения, хеш её плана и ключей, соль) и превратил строку в запись дерева записей:
-// лист = H(строка, commit, срок). Плательщик доказывает, что лист
-// есть в дереве (не говоря какой) и тратит его меткой H(sk, строка) — повторно не потратить. back = 0 — до срока:
-// строки в сделку назначения, остаток — записью себе; back = 1 — после срока: всё записью себе. Исходную сделку сеть
-// при этом не видит. Назад себе (back = 1) назначение знать не нужно: escrow и terms — нули.
+// Hidden move of a line (spec 12 §Hidden move, ADR 0095). A fact of the source deal has named the destination only by the hash
+// commit = H(destination deal, hash of its plan and keys, salt) and turned the line into a leaf of the note tree:
+// leaf = H(line, commit, deadline). The payer proves that the leaf
+// is in the tree (without saying which one) and spends it with the nullifier H(sk, line) — it cannot be spent again. back = 0 — before the deadline:
+// lines into the destination deal, the remainder is a note to oneself; back = 1 — after the deadline: everything is a note to oneself. The network does not
+// see the source deal. For taking back (back = 1) the destination need not be known: escrow and terms are zeros.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NODE: Field = 3;
@@ -68,7 +68,7 @@ fn main(
 ) {
     let owner = hash([sk], TAG_OWNER);
     let src = hash([cap as Field, asset, src_escrow, src_index, recipient, owner, blind], TAG_LINE);
-    // в сделку — только в ту, что за хешем факта; назад себе — хеш любой (даже без прообраза: подсунутый факт не держит деньги)
+    // into a deal — only the one behind the fact's hash; back to oneself — any hash (even without a preimage: a bogus fact does not hold the money)
     if back == 0 {
         assert(hash([escrow, terms, salt], TAG_MCOMMIT) == commit);
     }
@@ -91,6 +91,6 @@ fn main(
         assert(hash([cond_min as Field, asset, cond_salt], TAG_COND) == cond);
         assert(moved >= cond_min);
     }
-    // binding — хеш всей операции (отправитель, вид, тело с зашифрованными записями): доказательство не переставить
+    // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);
 }

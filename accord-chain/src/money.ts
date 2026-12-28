@@ -1,8 +1,8 @@
-// Запись сумм валют Accord: знак ¤ перед символом или кодом валюты. ADR 0009
+// Writing amounts in Accord currencies: the sign ¤ before the currency's symbol or code. ADR 0009
 const SYMBOLS: Record<string, string> = { THB: '฿', USD: '$', EUR: '€', GBP: '£', JPY: '¥', CNY: '¥', RUB: '₽', INR: '₹', KRW: '₩', VND: '₫' };
 const MINOR: Record<string, number> = { JPY: 0, KRW: 0, VND: 0 };
 
-/** ¤฿1 250.50 — сумма в минимальных единицах (сатангах, центах). */
+/** ¤฿1 250.50 — the amount is in minimal units (satang, cents). */
 export function formatAccord(amount: number, currency: string, opts: { code?: boolean } = {}): string {
   const d = MINOR[currency] ?? 2;
   const neg = amount < 0; const a = Math.abs(amount);

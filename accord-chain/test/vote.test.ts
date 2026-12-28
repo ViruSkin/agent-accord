@@ -1,5 +1,5 @@
-// Тайное голосование (spec 12 §Тайное голосование, ADR 0100): голос — от одноразового ключа с меткой паспорта из
-// списка сети (схема person). Один паспорт — один голос в голосовании; кто как голосовал, не видно; итог — в момент срока.
+// Secret ballot (spec 12 §Secret ballot, ADR 0100): a vote comes from a one-time key with the tag of a passport from
+// the network's list (the person circuit). One passport — one vote in a ballot; who voted how is not visible; the result comes at the deadline.
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, hashId, type KeyPair } from 'accord-core';
@@ -16,29 +16,29 @@ const connect = async (k: KeyPair) => { const c = await ChainClient.connect(node
 const voter = async () => { const k = generateKeyPair(), c = await connect(k), w = new Wallet(k); await w.attach(c); expect((await w.enroll(passport(W.verifier, k.did, 'person'))).error ?? null).toBe(null); return { k, c, w }; };
 const ballot = async (id: string) => (await fetch(new URL(`/ballot?id=${encodeURIComponent(id)}`, node.url))).json() as Promise<{ tally: number[]; closed: boolean; voted: number }>;
 
-test('голосование: один паспорт — один голос, голос не назван, выбор не переставить, после срока — нет', async () => {
+test('ballot: one passport — one vote, the vote is not named, the choice cannot be switched, not after the deadline', async () => {
   const org = await connect(generateKeyPair());
   const id = hashId({ ballot: crypto.randomUUID() });
   const closeAt = Date.now() + 25_000;
-  expect((await org.send('vote.open', { ballot: id, title: 'Где поставить детскую площадку?', options: ['у школы', 'в парке'], close_at: closeAt })).error).toBe(null);
-  expect((await org.send('vote.open', { ballot: id, title: 'ещё раз', options: ['a', 'b'], close_at: closeAt })).error).toContain('уже есть');
+  expect((await org.send('vote.open', { ballot: id, title: 'Where should the playground be built?', options: ['by the school', 'in the park'], close_at: closeAt })).error).toBe(null);
+  expect((await org.send('vote.open', { ballot: id, title: 'once more', options: ['a', 'b'], close_at: closeAt })).error).toContain('already exists');
   const [a, b, c] = await Promise.all([voter(), voter(), voter()]);
   const tx = await a.w.voteTx(id, 1);
   expect(tx.from).not.toBe(a.k.did);
   expect(JSON.stringify(tx).includes(a.k.did)).toBe(false);
   expect((await a.c.sendTx(tx)).error).toBe(null);
-  // тот же паспорт ещё раз — нет, даже за другой вариант и с другим ключом
-  expect((await a.c.sendTx(await a.w.voteTx(id, 0))).error).toContain('уже голосовал');
-  // голос, переставленный на другой вариант, — метка не к этому выбору
+  // the same passport once more — no, not even for another option and with another key
+  expect((await a.c.sendTx(await a.w.voteTx(id, 0))).error).toContain('already voted');
+  // a vote switched to another option — the tag is not for this choice
   const t2 = await b.w.voteTx(id, 0);
   const moved = { ...t2, body: { ...(t2.body as object), choice: 1 } };
   expect((await b.c.sendTx(moved as never)).error).toBeTruthy();
   expect((await b.c.sendTx(t2)).error).toBe(null);
   expect((await c.c.sendTx(await c.w.voteTx(id, 1))).error).toBe(null);
   expect(await ballot(id)).toMatchObject({ tally: [1, 2], voted: 3, closed: false });
-  // срок вышел — итог окончательный, новых голосов нет
+  // the deadline has passed — the result is final, no new votes
   await new Promise(r => setTimeout(r, Math.max(0, closeAt - Date.now() + 3000)));
   const late = await voter();
-  expect((await late.c.sendTx(await late.w.voteTx(id, 0))).error).toContain('закрыто');
+  expect((await late.c.sendTx(await late.w.voteTx(id, 0))).error).toContain('closed');
   expect(await ballot(id)).toMatchObject({ tally: [1, 2], closed: true });
 }, 180_000);

@@ -1,12 +1,12 @@
-// Блокировка в закрытое эскроу. ADR 0009 п. 21.
-// Плательщик (или сторона, вносящая залог) тратит до двух своих записей и создаёт: сдачу себе
-// и до четырёх строк выплат. line_index — номер выплаты плана для каждой строки; total_min —
-// открытая нижняя граница суммы строк (для условия «залог не меньше»).
-// Строка — хеш (сумма, валюта, сделка, номер, владелец-получатель, владелец-плательщик, случайное).
-// Владелец-плательщик в строке — ключ того, кто блокирует: остаток и возврат идут только ему.
-// Сеть видит хеши строк, но не суммы и не получателей.
-// cond — скрытое условие залога (ADR 0087): хеш (наименьшая сумма, валюта, соль). Не ноль — доказательство
-// показывает, что строки в этой валюте и их сумма не меньше этой суммы; сеть видит только хеш.
+// Locking into shielded escrow. ADR 0009 item 21.
+// The payer (or a party making a deposit) spends up to two of its notes and creates change for itself
+// and up to four payout lines. line_index is the plan's payout number for each line; total_min is
+// the open lower bound of the sum of the lines (for the condition "the deposit is at least").
+// A line is a hash (amount, currency, deal, number, receiving owner, paying owner, randomness).
+// The paying owner in a line is the key of whoever locks: the remainder and refund go only to them.
+// The network sees the line hashes, but neither the amounts nor the recipients.
+// cond — the hidden deposit condition (ADR 0087): a hash (minimum amount, currency, salt). If non-zero, the proof
+// shows that the lines are in this currency and their sum is not below this amount; the network sees only the hash.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
@@ -16,7 +16,7 @@ global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
 global TAG_COND: Field = 11;
 
-/// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
+/// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     let mut s = [0, 0, 0, tag];
     for j in 0..N {
@@ -92,6 +92,6 @@ fn main(
         assert(hash([cond_min as Field, asset, cond_salt], TAG_COND) == cond);
         assert(caps >= cond_min);
     }
-    // binding — хеш всей операции (отправитель, вид, тело с зашифрованными записями): доказательство не переставить
+    // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);
 }

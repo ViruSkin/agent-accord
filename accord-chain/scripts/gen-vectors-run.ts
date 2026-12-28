@@ -1,7 +1,7 @@
-// Эталонные примеры сети Accord (spec 12), часть 2: живая сеть из четырёх узлов в одном процессе.
-// Закрытые кошельки и доказательства, анонимный отправитель, закрытое эскроу со спором, билет скрытого отзыва, копии для
-// аудита, документы, правопреемник эмитента, смена ключей, двойной голос валидатора. Пишет accord-protocol/test-vectors/v0/chain-run.json. Запуск: bun run gen-vectors:run
-// Доказательства случайны: перезапуск даёт другой файл с теми же проверками. Выпущенный файл не перегенерируют.
+// Accord network reference examples (spec 12), part 2: a live network of four nodes in one process.
+// Shielded wallets and proofs, an anonymous sender, shielded escrow with a dispute, a hidden review ticket, audit
+// copies, documents, an issuer's successor, key rotation, a validator's equivocation. Writes accord-protocol/test-vectors/v0/chain-run.json. Run: bun run gen-vectors:run
+// The proofs are random: a rerun gives a different file with the same checks. A released file is not regenerated.
 import { rmSync, readFileSync } from 'node:fs';
 import { keyPairFromSeed, fromHex, toHex, hashId, signFact, rotateKeys, derivedNextSecret, signQuote, dealKeyBinding, type KeyPair, type Json, type HashId } from 'accord-core';
 import { newTicketSecret } from '../src/review-hidden.ts';
@@ -23,14 +23,14 @@ const [accreditor, ledger, v1, v2, v3, v4, issuer, verifier, alice, bob, strange
 const g: Genesis = { v: 0, chain: 'accord-vectors-run', ledger: ledger!.did, time: T0, accreditors: [accreditor!.did],
   accreditations: [...[v1, v2, v3, v4].map(k => ({ subject: k!.did, roles: ['validator'], until: T0 + YEAR })),
     { subject: issuer!.did, roles: ['issuer'], until: T0 + YEAR }, { subject: verifier!.did, roles: ['verifier'], until: T0 + YEAR }],
-  audit: { jurisdictions: [{ code: 'XX', members: [au1, au2, au3].map((k, i) => ({ did: k!.did, name: 'орган ' + (i + 1), keyset: k!.keyset })), k: 2, currencies: ['THB'] }] },
+  audit: { jurisdictions: [{ code: 'XX', members: [au1, au2, au3].map((k, i) => ({ did: k!.did, name: 'auditor ' + (i + 1), keyset: k!.keyset })), k: 2, currencies: ['THB'] }] },
   params: DEFAULT_PARAMS };
 
 const nodes: ChainNode[] = [], peers: Peer[] = [];
 for (let i = 0; i < 4; i++) { const n = new ChainNode({ dir: dir + 'n' + i, genesis: g, keys: [v1, v2, v3, v4][i]!, port: 0, peers: [...peers], timeouts: { propose: 1500, vote: 800, step: 200 } }); nodes.push(n); peers.push({ did: n.did, url: n.url }); }
 const clients: ChainClient[] = [];
 const connect = async (k: KeyPair, i = 0) => { const c = await ChainClient.connect(nodes[i % 4]!.url, k, g.chain); clients.push(c); return c; };
-// ключи метки операций (spec 11 §Поиск по человеку) — прямо от органов примера, без их серверов
+// the operation tag keys (spec 11 §Search by person) come straight from the example's auditors, without their servers
 const wallet = async (k: KeyPair, i = 0) => { const c = await connect(k, i); const w = new Wallet(k); w.tagKeySource = async () => [au1, au2, au3].map(a => auditTagKey(a!, k.did)); await w.attach(c); return { c, w }; };
 const ok = <T extends { ok: boolean; error?: string | null }>(what: string, r: T): T => { if (!r.ok) throw new Error(what + ': ' + r.error); console.log('✓', what); return r; };
 const passport = (subject: string, kind: 'person' | 'organization', claims: Record<string, unknown> = {}) =>
@@ -40,22 +40,22 @@ const story: string[] = [];
 const step = async <T extends { ok: boolean; error?: string | null }>(what: string, p: Promise<T>) => { const r = ok(what, await p); story.push(what); return r; };
 
 const V = await connect(verifier!, 1), Acc = await connect(accreditor!, 2), St = await connect(stranger!, 3);
-await step('резерв эмитента', V.send('reserve.attest', { issuer: issuer!.did, currency: 'THB', amount: 10_000_000, until: T0 + YEAR }));
-await step('аккредитация второго эмитента', Acc.send('accredit', { subject: issuer2!.did, roles: ['issuer'], until: T0 + YEAR }));
+await step('issuer reserve', V.send('reserve.attest', { issuer: issuer!.did, currency: 'THB', amount: 10_000_000, until: T0 + YEAR }));
+await step('accreditation of the second issuer', Acc.send('accredit', { subject: issuer2!.did, roles: ['issuer'], until: T0 + YEAR }));
 const I = await wallet(issuer!, 0), A = await wallet(alice!, 1), B = await wallet(bob!, 2), S = await wallet(kSel, 3), R = await wallet(ka!, 0);
-await step('паспорт Боба привязан', B.c.send('passport.bind', passport(bob!.did, 'person') as never));
-await step('паспорт Алисы привязан', A.c.send('passport.bind', passport(alice!.did, 'person') as never));
-await step('паспорт Алисы — в списке анонимного лимита', A.w.enroll(passport(alice!.did, 'person', { ops: { burst: 5, per_min: 5 } })));
-await step('выпуск в закрытый кошелёк Алисы', I.w.mintTo(A.w.address, 2_000_00, 'THB'));
+await step('Bob\'s passport is bound', B.c.send('passport.bind', passport(bob!.did, 'person') as never));
+await step('Alice\'s passport is bound', A.c.send('passport.bind', passport(alice!.did, 'person') as never));
+await step('Alice\'s passport is in the anonymous limit list', A.w.enroll(passport(alice!.did, 'person', { ops: { burst: 5, per_min: 5 } })));
+await step('issuance to Alice\'s shielded wallet', I.w.mintTo(A.w.address, 2_000_00, 'THB'));
 await A.w.waitBalance('THB', 2_000_00);
-await step('закрытый перевод Бобу без имени отправителя', A.w.send(B.w.address, 300_00, 'THB'));
+await step('shielded transfer to Bob without the sender\'s name', A.w.send(B.w.address, 300_00, 'THB'));
 await B.w.waitBalance('THB', 300_00);
-await step('Боб выводит на открытый счёт', B.w.withdraw(bob!.did, 100_00, 'THB'));
-await step('Боб вносит обратно в закрытый кошелёк', B.w.deposit(40_00, 'THB'));
-const red = await step('Боб гасит закрыто у эмитента', B.w.redeem(issuer!.did, 20_00, 'THB'));
-await step('эмитент подтвердил выплату по гашению', I.c.send('redeem.paid', { id: (red as unknown as { id: string }).id }));
+await step('Bob withdraws to an open account', B.w.withdraw(bob!.did, 100_00, 'THB'));
+await step('Bob deposits back into the shielded wallet', B.w.deposit(40_00, 'THB'));
+const red = await step('Bob makes a shielded redemption at the issuer', B.w.redeem(issuer!.did, 20_00, 'THB'));
+await step('the issuer confirmed the payment for the redemption', I.c.send('redeem.paid', { id: (red as unknown as { id: string }).id }));
 
-// закрытое эскроу со спором: суммы и люди скрыты, решение арбитра — скрытыми суммами
+// shielded escrow with a dispute: amounts and people are hidden, the arbiter's ruling has hidden amounts
 const keys = { buyer: kb!.did, seller: kSel!.did, arbiter: ka!.did };
 const [cb, cs, ca] = await Promise.all([connect(kb!, 1), connect(kSel!, 2), connect(ka!, 3)]);
 const id = hashId({ deal: 'vectors-run' });
@@ -67,69 +67,69 @@ const plan: PlanPublic = { payer: 'buyer',
   ],
   refund_all: { all: [{ deadline: { ms: 3_600_000 } }, { not: { fact: 'handed_over', by: 'seller' } }] },
   forfeit_from: { fact: 'ruling', by: 'arbiter', field: 'forfeit' }, dispute_event: 'dispute' };
-await step('выпуск продавцу на залог', I.w.mintTo(S.w.address, 100_00, 'THB'));
+await step('issuance to the seller for the deposit', I.w.mintTo(S.w.address, 100_00, 'THB'));
 await S.w.waitBalance('THB', 100_00);
-const lk = await step('покупатель блокирует оплату в закрытом эскроу', A.w.lockEscrow(kb!, { escrow: id, plan, keys, currency: 'THB', lines: [{ cap: 500_00, to: S.w.address }] }));
-const ds = await step('продавец вносит залог — плату арбитру', S.w.depositEscrow(kSel!, { escrow: id, role: 'seller', currency: 'THB', lines: [{ payout: 1, cap: 50_00, to: R.w.address }] }));
-await step('факт продавца «передал»', cs.send('shield.escrow.fact', { fact: signFact(kSel!, { agreement: id as never, role: 'seller', event: 'handed_over' }) as never }));
-const db = await step('покупатель вносит залог и открывает спор', A.w.depositEscrow(kb!, { escrow: id, role: 'buyer', currency: 'THB', lines: [{ payout: 1, cap: 50_00, to: R.w.address }] }));
-await step('факт покупателя «спор»', cb.send('shield.escrow.fact', { fact: signFact(kb!, { agreement: id as never, role: 'buyer', event: 'dispute' }) as never }));
+const lk = await step('the buyer locks the payment in shielded escrow', A.w.lockEscrow(kb!, { escrow: id, plan, keys, currency: 'THB', lines: [{ cap: 500_00, to: S.w.address }] }));
+const ds = await step('the seller makes a deposit — the arbiter\'s fee', S.w.depositEscrow(kSel!, { escrow: id, role: 'seller', currency: 'THB', lines: [{ payout: 1, cap: 50_00, to: R.w.address }] }));
+await step('the seller\'s fact "handed over"', cs.send('shield.escrow.fact', { fact: signFact(kSel!, { agreement: id as never, role: 'seller', event: 'handed_over' }) as never }));
+const db = await step('the buyer makes a deposit and opens a dispute', A.w.depositEscrow(kb!, { escrow: id, role: 'buyer', currency: 'THB', lines: [{ payout: 1, cap: 50_00, to: R.w.address }] }));
+await step('the buyer\'s fact "dispute"', cb.send('shield.escrow.fact', { fact: signFact(kb!, { agreement: id as never, role: 'buyer', event: 'dispute' }) as never }));
 const part = commitAmount(300_00);
-await step('решение арбитра: продавцу 300, платит проигравший продавец', ca.send('shield.escrow.fact', { fact: signFact(ka!, { agreement: id as never, role: 'arbiter', event: 'ruling', data: { seller: part.cm, forfeit: ['seller'] } }) as never }));
+await step('the arbiter\'s ruling: 300 to the seller, the losing seller pays', ca.send('shield.escrow.fact', { fact: signFact(ka!, { agreement: id as never, role: 'arbiter', event: 'ruling', data: { seller: part.cm, forfeit: ['seller'] } }) as never }));
 const second = await ca.send('shield.escrow.fact', { fact: signFact(ka!, { agreement: id as never, role: 'arbiter', event: 'ruling', data: { seller: commitAmount(0).cm, forfeit: ['buyer'] } }) as never });
-if (second.ok) throw new Error('второе решение принято'); story.push('второе решение арбитра — отказ (conflict)');
+if (second.ok) throw new Error('the second ruling was accepted'); story.push('the arbiter\'s second ruling — refused (conflict)');
 const [o0] = lk.openings as [LineOpening];
-await step('выплата продавцу по решению, остаток — покупателю', A.w.claimLine(kb!, { opening: o0, line: 0, mode: 0, src: part }));
-await step('арбитру — из залога продавца', R.w.claimLine(ka!, { opening: (ds.openings as LineOpening[])[0]!, line: 1, mode: 0 }));
-await step('залог покупателя возвращается', A.w.claimLine(kb!, { opening: (db.openings as LineOpening[])[0]!, line: 2, mode: 1 }));
+await step('the payout to the seller by the ruling, the remainder to the buyer', A.w.claimLine(kb!, { opening: o0, line: 0, mode: 0, src: part }));
+await step('to the arbiter — from the seller\'s deposit', R.w.claimLine(ka!, { opening: (ds.openings as LineOpening[])[0]!, line: 1, mode: 0 }));
+await step('the buyer\'s deposit is refunded', A.w.claimLine(kb!, { opening: (db.openings as LineOpening[])[0]!, line: 2, mode: 1 }));
 
-// билет скрытого отзыва (ADR 0064): сделка закрыта, покупатель вносит лист в дерево продавца; продавец связан со своим
-// ключом сделки привязкой из котировки (deal_key_proof) — кто покупатель, сеть не знает
+// a hidden review ticket (ADR 0064): the deal is closed, the buyer adds a leaf to the seller's tree; the seller is linked to its
+// deal key by the link from the quote (deal_key_proof) — the network does not know who the buyer is
 const sq = signQuote(seller!, { to: alice!.did, profile: 'vectors/v0', request: {}, terms: { deal_key: kSel!.did }, ttlMs: 3_600_000 });
 const ticket = newTicketSecret();
-await step('билет скрытого отзыва о продавце', cb.send('review.ticket', { escrow: id, role: 'buyer', subject_role: 'seller', subject: seller!.did, link: dealKeyBinding(sq) as unknown as Json, secret_hash: ticket.secret_hash }));
+await step('a hidden review ticket about the seller', cb.send('review.ticket', { escrow: id, role: 'buyer', subject_role: 'seller', subject: seller!.did, link: dealKeyBinding(sq) as unknown as Json, secret_hash: ticket.secret_hash }));
 const again = await cb.send('review.ticket', { escrow: id, role: 'buyer', subject_role: 'seller', subject: seller!.did, link: dealKeyBinding(sq) as unknown as Json, secret_hash: newTicketSecret().secret_hash });
-if (again.ok) throw new Error('второй билет принят'); story.push('второй билет той же роли — отказ (conflict)');
+if (again.ok) throw new Error('the second ticket was accepted'); story.push('a second ticket of the same role — refused (conflict)');
 
-// документы: выдача, передача, погашение
+// documents: issue, transfer, use
 const tag = hashId({ doc: 'vectors-run' }), use = hashId({ use: 'vectors-run' });
-await step('документ зарегистрирован при выдаче', I.c.send('document.register', { tag, holder: alice!.did, transfers: 1 }));
-await step('документ передан Бобу', A.c.send('document.transfer', { tag, issuer: issuer!.did, to: bob!.did }));
-await step('документ погашен', B.c.send('document.use', { tag: use }));
-// правопреемник эмитента (ADR 0068): аккредитор передаёт часть обязательств, правопреемник принимает в пределах резерва
-await step('резерв второго эмитента', V.send('reserve.attest', { issuer: issuer2!.did, currency: 'THB', amount: 1_000_000, until: T0 + YEAR }));
-const succ = await step('аккредитор назначил правопреемника эмитента', Acc.send('issuer.succession', { issuer: issuer!.did, successor: issuer2!.did, currency: 'THB', amount: 500_00 }));
+await step('the document is registered at issue', I.c.send('document.register', { tag, holder: alice!.did, transfers: 1 }));
+await step('the document is transferred to Bob', A.c.send('document.transfer', { tag, issuer: issuer!.did, to: bob!.did }));
+await step('the document is used', B.c.send('document.use', { tag: use }));
+// issuer successor (ADR 0068): the accreditor hands over part of the obligations, the successor assumes them within its reserve
+await step('reserve of the second issuer', V.send('reserve.attest', { issuer: issuer2!.did, currency: 'THB', amount: 1_000_000, until: T0 + YEAR }));
+const succ = await step('the accreditor appointed an issuer\'s successor', Acc.send('issuer.succession', { issuer: issuer!.did, successor: issuer2!.did, currency: 'THB', amount: 500_00 }));
 const I2 = await connect(issuer2!, 1);
-await step('правопреемник принял обязательства', I2.send('issuer.assume', { id: (succ as unknown as { id: string }).id }));
-await step('выдавший отозвал документ по метке статуса', I.c.send('document.revoke', { tag: hashId({ status: 'vectors-run' }) }));
+await step('the successor assumed the obligations', I2.send('issuer.assume', { id: (succ as unknown as { id: string }).id }));
+await step('the issuing party revoked the document by its status tag', I.c.send('document.revoke', { tag: hashId({ status: 'vectors-run' }) }));
 
-await step('верификатор отозвал паспорт', V.send('passport.revoke', { id: passport(stranger!.did, 'person').credential.id }));
+await step('the verifier revoked the passport', V.send('passport.revoke', { id: passport(stranger!.did, 'person').credential.id }));
 
-// двойной голос: депозит валидатора, два голоса за разные блоки на одном шаге
+// equivocation: a validator's stake, two votes for different blocks at one step
 const W4 = await connect(v4!, 3);
-await step('открытый выпуск валидатору 4', I.c.send('issue', { currency: 'THB', amount: 1_000_00, to: v4!.did }));
-await step('депозит валидатора 4 в пользу аккредитора', W4.send('stake.lock', { currency: 'THB', amount: 500_00, beneficiary: accreditor!.did, purpose: 'validator' }));
+await step('open issuance to validator 4', I.c.send('issue', { currency: 'THB', amount: 1_000_00, to: v4!.did }));
+await step('validator 4\'s stake in favor of the accreditor', W4.send('stake.lock', { currency: 'THB', amount: 500_00, beneficiary: accreditor!.did, purpose: 'validator' }));
 const vote = (b: string) => signVote(v4!, { chain: g.chain, kind: 'precommit', height: 1_000_000, round: 0, block: hashId({ b }) });
-await step('двойной голос валидатора 4: роль снята, депозит изъят', St.send('validator.equivocation', { votes: [vote('a'), vote('b')] } as unknown as Json));
+await step('equivocation of validator 4: the role is removed, the stake seized', St.send('validator.equivocation', { votes: [vote('a'), vote('b')] } as unknown as Json));
 
-// смена ключей: сеть узнаёт о ней из подписи новым набором и записывает в состояние (лист key_rotation)
+// key rotation: the network learns of it from a signature by the new set and writes it to the state (the key_rotation leaf)
 rotateKeys(stranger!, derivedNextSecret(seed(0xe0 + names.indexOf('stranger'))), { now: new Date() });
-await step('посторонний сменил ключи и объявил сети', St.send('keys.rotate', {}));
+await step('an outsider rotated their keys and announced it to the network', St.send('keys.rotate', {}));
 
-// дождаться, пока узел 0 исполнит всё, и остановить сеть
+// wait until node 0 has executed everything, and stop the network
 await new Promise(r => setTimeout(r, 4000));
 const height = nodes[0]!.state.height;
 clients.forEach(c => c.close()); nodes.forEach(n => n.stop());
 const lines = readFileSync(dir + 'n0/blocks.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l).block as Block).filter(b => b.height <= height);
 
-// исполнить от генезиса, как это сделает независимая реализация: сначала доказательства, потом блок
+// execute from genesis as an independent implementation would: first the proofs, then the block
 let s: State = genesisState(g);
 const blocks: unknown[] = [];
 for (const b of lines) {
   const proven = new Set<HashId>();
   for (const t of b.txs) if (needsProof(t) && await txProofOk(t)) proven.add(txId(t));
   const r = verifyBlock(s, b, b.time, x => proven.has(x));
-  if (!r.ok) throw new Error('блок ' + b.height + ': ' + r.error);
+  if (!r.ok) throw new Error('block ' + b.height + ': ' + r.error);
   blocks.push({ height: b.height, block_id: blockId(b), block: b, results: r.exec.results.map(x => ({ id: x.id, type: b.txs.find(t => txId(t) === x.id)!.type, ok: x.ok, code: x.code })), state_root: b.state });
   s = r.exec.state;
 }
@@ -138,13 +138,13 @@ const kinds = [...new Set(leaves.map(l => String((l.k as unknown[])[0])))].sort(
 const sample = kinds.map(kd => leaves.find(l => String((l.k as unknown[])[0]) === kd)!).map(l => ({ ...l, path_hex: toHex(keyPath(l.k)), hash_hex: toHex(leafHash(l)) }));
 const pick = (kd: string) => leaves.find(l => String((l.k as unknown[])[0]) === kd)!.k as unknown[];
 await Bun.write(out, JSON.stringify({
-  description: 'Accord: сеть Accord, живая сеть из 4 узлов — закрытые кошельки, анонимный отправитель, закрытое эскроу со спором, билет скрытого отзыва, копии для аудита, документы, правопреемник эмитента, смена ключей, двойной голос. См. spec/12-network.md',
+  description: 'Accord: the Accord network, a live network of 4 nodes — shielded wallets, an anonymous sender, shielded escrow with a dispute, a hidden review ticket, audit copies, documents, an issuer\'s successor, key rotation, equivocation. See spec/12-network.md',
   keys: names.map((n, i) => row(n, 0xe0 + i, ks[i]!)),
   genesis: g,
   story,
-  checks: ['исполнить все блоки по порядку от генезиса; перед блоком проверить доказательства закрытых и анонимных операций (UltraHonk, схемы transfer / lock / claim / ratelimit); итоги и state_root каждого блока совпадают',
-    'в операциях нет did Алисы, Боба, продавца и арбитра там, где они скрыты (закрытые операции, анонимный отправитель)',
-    'корень после последнего блока — root; листья — по одному каждого вида; доказательства присутствия и отсутствия сходятся с root'],
+  checks: ['execute all blocks in order from genesis; before a block, check the proofs of shielded and anonymous operations (UltraHonk, circuits transfer / lock / claim / ratelimit); the results and state_root of each block match',
+    'the operations contain no did of Alice, Bob, the seller or the arbiter where they are hidden (shielded operations, the anonymous sender)',
+    'the root after the last block is root; the leaves are one of each kind; the proofs of presence and absence match root'],
   blocks,
   state_root: {
     root: lines.at(-1)!.state,
@@ -152,10 +152,10 @@ await Bun.write(out, JSON.stringify({
     kinds,
     leaves: sample,
     proofs: [...['pescrow', 'nullifier', 'member', 'equivocation', 'audit_copy', 'holding', 'use', 'doc_revoked', 'key_rotation', 'succession', 'ticket_tree', 'ticket', 'ticket_root', 'ticketed', 'redemption', 'stake', 'pool'].filter(k => kinds.includes(k)).map(k => ({ name: k, proof: stateProof(s, pick(k) as never) })),
-      { name: 'нет такой метки траты (отсутствие)', proof: stateProof(s, ['nullifier', '0x' + '0'.repeat(63) + '1'] as never) }],
+      { name: 'no such nullifier (absence)', proof: stateProof(s, ['nullifier', '0x' + '0'.repeat(63) + '1'] as never) }],
   },
 }, null, 1) + '\n');
-console.log('записано:', out.pathname, 'блоков:', lines.length, 'с операциями:', blocks.length, 'листьев:', leaves.length, 'видов:', kinds.join(' '));
+console.log('written:', out.pathname, 'blocks:', lines.length, 'with operations:', blocks.length, 'leaves:', leaves.length, 'kinds:', kinds.join(' '));
 await shutdownZk();
 rmSync(dir, { recursive: true, force: true });
 process.exit(0);

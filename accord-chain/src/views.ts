@@ -1,4 +1,4 @@
-// Что участник видит о своём счёте.
+// What a participant sees about their account.
 import type { Did, Json } from 'accord-core';
 import type { State } from './state.ts';
 
@@ -9,9 +9,9 @@ export interface AccountView {
   roles: string[];
   escrows: { id: string; state: string; currency: string; locked: number; payouts: { role: string; paid: number | null }[]; closure: Json | null }[];
   stakes: { id: string; beneficiary: Did; party: Did; amount: number; currency: string; state: string }[];
-  /** claim — sha256 секрета закрытого гашения: эмитент сверяет с ним секрет, который предъявил держатель. */
+  /** claim — sha256 of the secret of a shielded redemption: the issuer checks the secret presented by the holder against it. */
   redemptions: { id: string; issuer: Did; currency: string; amount: number; claim: string | null; paid_at: number | null }[];
-  /** Для эмитента: его позиции по валютам. */
+  /** For an issuer: its positions by currency. */
   positions: Record<string, { position: number; issued: number; redeemed: number; reserve: number | null }>;
 }
 

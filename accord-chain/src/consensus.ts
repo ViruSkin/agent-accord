@@ -1,6 +1,6 @@
-// Согласие узлов (по алгоритму Tendermint: «The latest gossip on BFT consensus», 2018).
-// Блок окончателен в момент решения, отката нет. Высота начинается только когда есть работа:
-// новые операции или наступивший срок. Таймеры — только разовые таймауты раунда.
+// Node consensus (the Tendermint algorithm: "The latest gossip on BFT consensus", 2018).
+// A block is final at the moment it is decided, there is no rollback. A height starts only when there is work:
+// new operations or a deadline that has come. The only timers are one-shot round timeouts.
 import type { Did, HashId, KeyPair } from 'accord-core';
 import { blockId, oneHonest, proposalOk, quorum, signProposal, signVote, voteOk, type KeyHistory, type Block, type Commit, type Proposal, type Vote } from './block.ts';
 
@@ -9,28 +9,28 @@ export type ConsensusMsg = { t: 'proposal'; p: Proposal } | { t: 'vote'; v: Vote
 export interface ConsensusDeps {
   keys: KeyPair;
   chain: string;
-  /** Список узлов для текущей высоты (по состоянию после предыдущего блока). */
+  /** The list of nodes for the current height (by the state after the previous block). */
   validators(): Did[];
-  /** Собрать свой блок для высоты. */
+  /** Build one's own block for a height. */
   build(): Block;
-  /** Проверить блок (исполнить и сверить состояние). */
+  /** Check a block (execute it and compare the state). */
   valid(b: Block): boolean;
   broadcast(m: ConsensusMsg): void;
   decide(b: Block, c: Commit): void;
-  /** Пришло сообщение о высоте впереди нас — пора догонять. */
+  /** A message about a height ahead of us has arrived — time to catch up. */
   behind(height: number): void;
-  /** Валидатор подписал два разных голоса на одном шаге — доказательство (spec 12 §Двойной голос). */
+  /** A validator has signed two different votes at one step — a proof (spec 12 §Equivocation). */
   equivocation?(a: Vote, b: Vote): void;
-  /** Смены ключей валидаторов по состоянию сети: голос прежним набором после смены не принимается. */
+  /** Validators' key rotations by the network state: a vote by the previous set is not accepted after a rotation. */
   keyHistory?: KeyHistory;
   timeouts?: { propose: number; vote: number; step: number };
-  /** Записать свои голоса и фиксацию на диск. Вызывается до отправки и ДОЛЖНА вернуться после записи (ADR 0105). */
+  /** Write one's votes and the locked block to disk. Called before sending and MUST return after the write (ADR 0105). */
   persist?(m: ConsensusMemory): void;
-  /** Записанное до перезапуска. */
+  /** What was recorded before the restart. */
   memory?: ConsensusMemory | null;
 }
 
-/** Что валидатор уже подписал на высоте: после перезапуска он повторяет это, а не голосует заново. */
+/** What the validator has already signed at a height: after a restart it repeats this instead of voting anew. */
 export interface ConsensusMemory {
   height: number; round: number;
   votes: Vote[]; proposals: Proposal[];
@@ -55,15 +55,15 @@ export class Consensus {
   private decided = false;
   private stopped = false;
 
-  /** Свои голоса и предложения этой высоты; память о высоте впереди (до неё голосовать нельзя). */
+  /** One's own votes and proposals at this height; memory of a height ahead (no voting before it). */
   private votes: Vote[] = []; private ownProposals: Proposal[] = [];
   private memory: ConsensusMemory | null;
-  /** Раунд, с которого продолжать высоту после перезапуска. */
+  /** The round from which to continue the height after a restart. */
   private resume = 0;
 
   constructor(private d: ConsensusDeps, height: number) { this.height = height; this.memory = d.memory ?? null; this.recall(); }
 
-  /** Вернуть записанное до перезапуска, если оно о нынешней высоте. */
+  /** Restore what was recorded before the restart, if it is about the current height. */
   private recall() {
     const m = this.memory;
     if (!m || m.height > this.height) return;
@@ -83,7 +83,7 @@ export class Consensus {
   private isValidator() { return this.vals.includes(this.me); }
   proposer(h: number, r: number): Did | undefined { const v = this.vals; return v.length ? v[(h + r) % v.length] : undefined; }
 
-  /** Новая высота после решения. Ждёт работы. */
+  /** A new height after a decision. Waits for work. */
   reset(height: number) {
     this.clearTimers();
     Object.assign(this, { height, round: 0, step: 'idle' as Step, lockedValue: null, lockedRound: -1, validValue: null, validRound: -1, decided: false, votes: [], ownProposals: [], resume: 0 });
@@ -97,7 +97,7 @@ export class Consensus {
     this.timers.add(t);
   }
 
-  /** Есть работа (операции или срок): начать высоту, если ещё не начата. */
+  /** There is work (operations or a deadline): start the height if it has not started yet. */
   wake() { if (this.step === 'idle' && !this.decided && !this.stopped) { this.startRound(this.resume); this.check(); } }
 
   private valid(b: Block): boolean {
@@ -109,7 +109,7 @@ export class Consensus {
 
   private startRound(r: number) {
     this.round = r; this.step = 'propose';
-    // записано, что мы голосовали на высоте впереди (блоки на диске отстали): сначала догнать, до неё — молчать
+    // it is recorded that we voted at a height ahead (the blocks on disk are behind): catch up first, stay silent until then
     if (this.proposer(this.height, r) === this.me && !this.memory) {
       let p = this.ownProposals.find(x => x.round === r);
       if (!p) {
@@ -129,7 +129,7 @@ export class Consensus {
   private vote(kind: 'prevote' | 'precommit', block: HashId | null) {
     if (kind === 'prevote') this.step = 'prevote'; else this.step = 'precommit';
     if (!this.isValidator() || this.memory) return;
-    // на этом шаге уже голосовали (до перезапуска) — тот же голос: второй, другой, был бы двойным
+    // we have already voted at this step (before the restart) — the same vote: a second, different one would be an equivocation
     let v = this.votes.find(x => x.kind === kind && x.round === this.round);
     if (!v) {
       v = signVote(this.d.keys, { chain: this.d.chain, kind, height: this.height, round: this.round, block });
@@ -139,7 +139,7 @@ export class Consensus {
     this.d.broadcast({ t: 'vote', v });
   }
 
-  /** Сообщение от другого узла. */
+  /** A message from another node. */
   receive(m: ConsensusMsg) {
     if (this.stopped) return;
     const h = m.t === 'proposal' ? m.p?.height : m.v?.height;
@@ -147,7 +147,7 @@ export class Consensus {
     if (h > this.height) { this.d.behind(h); return; }
     if (h < this.height || this.decided) return;
     if (m.t === 'proposal') this.onProposal(m.p); else this.onVote(m.v);
-    if (this.step === 'idle') this.startRound(this.resume);     // кто-то уже начал высоту — значит, работа есть
+    if (this.step === 'idle') this.startRound(this.resume);     // someone has already started the height, so there is work
     this.check();
   }
 
@@ -162,7 +162,7 @@ export class Consensus {
     let m = map.get(v.round); if (!m) map.set(v.round, m = new Map());
     const prev = m.get(v.validator);
     if (!prev) m.set(v.validator, v);
-    else if (prev.block !== v.block) this.d.equivocation?.(prev, v);   // учитываем первый, второй — доказательство
+    else if (prev.block !== v.block) this.d.equivocation?.(prev, v);   // the first one is counted, the second is a proof
   }
 
   private count(map: Map<number, Map<Did, Vote>>, r: number, block?: HashId | null): number {
@@ -173,7 +173,7 @@ export class Consensus {
   }
   private first(key: string) { if (this.once.has(key)) return false; this.once.add(key); return true; }
 
-  /** Правила алгоритма — применять, пока срабатывают. */
+  /** The rules of the algorithm — apply them as long as they trigger. */
   private check() {
     if (this.stopped) return;
     for (let guard = 0; guard < 64; guard++) if (!this.step1()) return;
@@ -183,7 +183,7 @@ export class Consensus {
     if (this.decided || this.step === 'idle') return false;
     const n = this.vals.length, q = quorum(n), f1 = oneHonest(n), r = this.round, h = this.height;
 
-    // L49: решение — предложение и больше 2/3 precommit за него в каком-либо раунде
+    // L49: decision — a proposal and more than 2/3 precommits for it in some round
     for (const [rr, p] of this.proposals) {
       const id = blockId(p.block);
       if (this.count(this.precommits, rr, id) >= q && this.valid(p.block)) {
@@ -193,7 +193,7 @@ export class Consensus {
         return false;
       }
     }
-    // L55: f+1 сообщений из раунда впереди — перейти в него
+    // L55: f+1 messages from a round ahead — move to it
     for (const rr of new Set([...this.prevotes.keys(), ...this.precommits.keys(), ...this.proposals.keys()])) {
       if (rr <= r) continue;
       const senders = new Set<Did>([...(this.prevotes.get(rr)?.keys() ?? []), ...(this.precommits.get(rr)?.keys() ?? [])]);
@@ -203,23 +203,23 @@ export class Consensus {
     const p = this.proposals.get(r);
     if (this.step === 'propose' && p) {
       const id = blockId(p.block);
-      // L22: новое предложение
+      // L22: a new proposal
       if (p.valid_round === -1) {
         this.vote('prevote', this.valid(p.block) && (this.lockedRound === -1 || (this.lockedValue && blockId(this.lockedValue) === id)) ? id : null);
         return true;
       }
-      // L28: повторное предложение с доказательством из прошлого раунда
+      // L28: a repeated proposal with a proof from an earlier round
       const vr = p.valid_round;
       if (vr >= 0 && vr < r && this.count(this.prevotes, vr, id) >= q) {
         this.vote('prevote', this.valid(p.block) && (this.lockedRound <= vr || (this.lockedValue && blockId(this.lockedValue) === id)) ? id : null);
         return true;
       }
     }
-    // L34: больше 2/3 prevote за что угодно — таймаут на prevote
+    // L34: more than 2/3 prevotes for anything — the prevote timeout
     if (this.step === 'prevote' && this.count(this.prevotes, r) >= q && this.first(`pv${r}`)) {
       this.after(this.t.vote + r * this.t.step, () => { if (this.height === h && this.round === r && this.step === 'prevote') this.vote('precommit', null); });
     }
-    // L36: больше 2/3 prevote за предложение — зафиксировать и голосовать precommit
+    // L36: more than 2/3 prevotes for the proposal — lock it and vote precommit
     if (p && (this.step === 'prevote' || this.step === 'precommit')) {
       const id = blockId(p.block);
       if (this.count(this.prevotes, r, id) >= q && this.valid(p.block) && this.first(`lock${r}`)) {
@@ -228,9 +228,9 @@ export class Consensus {
         return true;
       }
     }
-    // L44: больше 2/3 prevote за «ничего»
+    // L44: more than 2/3 prevotes for "nothing"
     if (this.step === 'prevote' && this.count(this.prevotes, r, null) >= q) { this.vote('precommit', null); return true; }
-    // L47: больше 2/3 precommit за что угодно — таймаут, потом следующий раунд
+    // L47: more than 2/3 precommits for anything — a timeout, then the next round
     if (this.count(this.precommits, r) >= q && this.first(`pc${r}`)) {
       this.after(this.t.vote + r * this.t.step, () => { if (this.height === h && this.round === r && !this.decided) this.startRound(r + 1); });
     }

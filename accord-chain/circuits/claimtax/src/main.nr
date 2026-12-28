@@ -1,7 +1,7 @@
-// Забрать строку выплаты, облагаемой налогом (spec 12 §Налог в сделке, ADR 0099). Как claim, плюс: налог —
-// часть выплаты по ставке валюты строки из таблицы ставок сети (tax_cm — её хеш, открытый вход), уходит казне
-// юрисдикции отдельной записью (cm_tax). Валюта, сумма и получатель остаются скрытыми; ставку сеть не подставит
-// чужую — таблица в хеше. Валюты нет в таблице — налог ноль. Возврат (mode = 1) налогом не облагается.
+// Claim the line of a taxable payout (spec 12 §Tax in deal, ADR 0099). Like claim, plus: the tax is
+// a part of the payout at the rate for the line's currency from the network's rate table (tax_cm is its hash, a public input); it goes to the jurisdiction's
+// treasury as a separate note (cm_tax). The currency, amount and recipient stay hidden; the network cannot be given
+// someone else's rate — the table is in the hash. If the currency is not in the table, the tax is zero. A refund (mode = 1) is not taxed.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
@@ -10,10 +10,10 @@ global TAG_OWNER: Field = 4;
 global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
 global TAG_TAX: Field = 15;
-/// Строк в таблице ставок.
+/// Rows in the rate table.
 global T: u32 = 8;
 
-/// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
+/// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     let mut s = [0, 0, 0, tag];
     for j in 0..N {
@@ -77,7 +77,7 @@ fn main(
         pay = 0;
     }
     let rest: u64 = cap - pay;
-    // таблица ставок — та, что в сети: (валюта, ставка в базисных пунктах, владелец казны) × T
+    // the rate table is the one on the network: (currency, rate in basis points, treasury owner) × T
     let mut flat: [Field; 3 * T] = [0; 3 * T];
     for j in 0..T {
         flat[3 * j] = tax_assets[j];
@@ -98,6 +98,6 @@ fn main(
     assert(note(pay - tax, asset, recipient, rho_pay) == cm_pay);
     assert(note(tax, asset, treasury, rho_tax) == cm_tax);
     assert(note(rest, asset, payer, rho_rest) == cm_rest);
-    // binding — хеш всей операции (отправитель, вид, тело с зашифрованными записями): доказательство не переставить
+    // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);
 }

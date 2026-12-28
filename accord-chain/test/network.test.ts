@@ -21,74 +21,74 @@ const clients: ChainClient[] = [];
 afterAll(() => { clients.forEach(c => c.close()); nodes.forEach(n => n.stop()); rmSync(dir, { recursive: true, force: true }); });
 
 const connect = async (k: ReturnType<typeof generateKeyPair>, node = 0) => { const c = await ChainClient.connect(nodes[node]!.url, k, W.g.chain); clients.push(c); return c; };
-/** Дождаться, пока узел дойдёт до высоты (по событию нового блока). */
+/** Wait until the node reaches a height (on the new block event). */
 const reach = (n: ChainNode, h: number) => new Promise<void>(r => { if (n.height >= h) return r(); const off = n.onBlock(() => { if (n.height >= h) { off(); r(); } }); });
 const same = () => new Set(nodes.map(n => stateHash(n.state))).size === 1;
 
-describe('сеть из четырёх узлов', () => {
-  test('операция попадает в блок, все узлы приходят к одному состоянию', async () => {
+describe('a network of four nodes', () => {
+  test('an operation gets into a block, all nodes come to the same state', async () => {
     const verifier = await connect(W.verifier, 1), issuer = await connect(W.issuerA, 2);
     await verifier.must('reserve.attest', { issuer: W.issuerA.did, currency: 'THB', amount: 10_000_000_00, until: Date.now() + 3600_000 });
     const alice = generateKeyPair();
     const a = await connect(alice, 3);
     const got = new Promise<number>(r => a.on(e => { if (e.kind === 'account') r(a.account!.balances.THB!); }));
     const res = await issuer.must('issue', { to: alice.did, currency: 'THB', amount: 25_000_00 });
-    expect(await got).toBe(25_000_00);              // Алиса узнала о деньгах по подписке на другом узле
+    expect(await got).toBe(25_000_00);              // Alice learned about the money by a subscription on another node
     await Promise.all(nodes.map(n => reach(n, res.height)));
     expect(same()).toBe(true);
-    // лёгкая проверка: остаток Алисы с доказательством от любого узла — без доверия к нему
+    // light check: Alice's balance with a proof from any node — without trusting it
     const trust = { chain: W.g.chain, validators: validatorsOf(nodes[0]!.state) };
     expect((await provenState(nodes[2]!.url, ['balance', alice.did, 'THB'], trust)).value).toBe(25_000_00);
     expect((await provenState(nodes[1]!.url, ['balance', alice.did, 'USD'], trust)).value).toBeNull();
-    await expect(provenState(nodes[0]!.url, ['balance', alice.did, 'THB'], { ...trust, validators: [generateKeyPair().did] })).rejects.toThrow(/кворумом/);
+    await expect(provenState(nodes[0]!.url, ['balance', alice.did, 'THB'], { ...trust, validators: [generateKeyPair().did] })).rejects.toThrow(/quorum/);
   });
 
-  test('подписка оборвалась — клиент сам переподключается, узел досылает пропущенное и итоги операций', async () => {
+  test('the subscription broke — the client reconnects itself, the node resends what was missed and the operation results', async () => {
     const bob = generateKeyPair();
     const b = await connect(bob, 0);
-    (b as unknown as { ws: WebSocket }).ws.close();            // обрыв не по нашей воле
+    (b as unknown as { ws: WebSocket }).ws.close();            // a break against our will
     const got = new Promise<number>(r => b.on(e => { if (e.kind === 'account') r(b.account!.balances.THB!); }));
     const issuer = await connect(W.issuerA, 2);
     await issuer.must('issue', { to: bob.did, currency: 'THB', amount: 1_00 });
     expect(await got).toBe(1_00);
-    const r = await b.send('document.use', { tag: 'не метка' });  // итог своей операции тоже доходит
+    const r = await b.send('document.use', { tag: 'not a tag' });  // the result of one's own operation arrives too
     expect(r.ok).toBe(false);
     expect(r.error).toContain('tag');
   });
 
-  test('передаваемый документ: передаёт только текущий владелец и не больше разрешённого', async () => {
+  test('transferable document: only the current holder transfers it, and no more than allowed', async () => {
     const [issuer, k0, k1, k2] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const tag = 'sha256:' + 'ab'.repeat(32);
     const [ci, c0, c1] = [await connect(issuer), await connect(k0), await connect(k1)];
-    // чужой, узнавший метку, регистрирует первым на себя — места выдавшего это не занимает
+    // a stranger who learned the tag registers it to themselves first — this does not take the issuing party's place
     const c2 = await connect(k2);
     expect((await c2.send('document.register', { tag, holder: k2.did, transfers: 5 })).ok).toBe(true);
     expect((await ci.send('document.register', { tag, holder: k0.did, transfers: 1 })).ok).toBe(true);
-    expect((await ci.send('document.register', { tag, holder: issuer.did, transfers: 5 })).error).toContain('уже');
+    expect((await ci.send('document.register', { tag, holder: issuer.did, transfers: 5 })).error).toContain('already');
     const issuerDid = issuer.did;
-    expect((await c1.send('document.transfer', { tag, issuer: issuerDid, to: k1.did })).error).toContain('текущий владелец');
+    expect((await c1.send('document.transfer', { tag, issuer: issuerDid, to: k1.did })).error).toContain('current holder');
     expect((await c0.send('document.transfer', { tag, issuer: issuerDid, to: k1.did })).ok).toBe(true);
-    expect((await c0.send('document.transfer', { tag, issuer: issuerDid, to: k2.did })).ok).toBe(false);      // второй раз тот же билет не продать
-    expect((await c1.send('document.transfer', { tag, issuer: issuerDid, to: k2.did })).error).toContain('дальше нельзя');
+    expect((await c0.send('document.transfer', { tag, issuer: issuerDid, to: k2.did })).ok).toBe(false);      // the same ticket cannot be sold twice
+    expect((await c1.send('document.transfer', { tag, issuer: issuerDid, to: k2.did })).error).toContain('any further');
     const h = await (await fetch(new URL(`/holding?issuer=${issuerDid}&tag=` + encodeURIComponent(tag), nodes[0]!.url))).json() as { holder: string; hops: number };
     expect(h.holder).toBe(k1.did);
   });
 
-  test('отзыв документа: событие всем сразу, а в счёт идёт только отзыв подписавшего', async () => {
+  test('document revocation: the event goes to everyone at once, but only a signer\'s revocation counts', async () => {
     const [agency, holder, stranger, relying] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const doc = signDocument(agency, draftDocument({ type: 'permit', holder: holder.did, fields: { kind: 'kitchen' }, ttlMs: 86_400_000 }).document);
     const [ca, cs, cr] = [await connect(agency), await connect(stranger), await connect(relying, 1)];
-    // чужой «отзыв» по той же метке не считается: незнакомец документ не подписывал
+    // a stranger's "revocation" with the same tag does not count: the stranger did not sign the document
     expect((await cs.send('document.revoke', documentRevokeBody(doc))).ok).toBe(true);
     expect(await documentRevocation(nodes[0]!.url, doc)).toBeNull();
     const heard = new Promise<{ by: string }>(r => cr.on(e => { if (e.kind === 'document' && e.tag === statusTag(doc) && e.by === agency.did) r(e as never); }));
     expect((await ca.send('document.revoke', documentRevokeBody(doc))).ok).toBe(true);
-    expect((await heard).by).toBe(agency.did);                       // проверяющий узнал в момент отзыва
+    expect((await heard).by).toBe(agency.did);                       // the verifying party learned of it at the moment of revocation
     expect((await documentRevocation(nodes[2]!.url, doc))?.by).toBe(agency.did);
-    expect((await ca.send('document.revoke', documentRevokeBody(doc))).error).toContain('уже');
+    expect((await ca.send('document.revoke', documentRevokeBody(doc))).error).toContain('already');
   });
 
-  test('один узел из четырёх выключен — сеть работает; включился — догнал', async () => {
+  test('one node of four is switched off — the network works; switched on — it caught up', async () => {
     const off = nodes[3]!; off.stop();
     peers.splice(3, 1);
     const issuer = await connect(W.issuerA, 0);
@@ -96,14 +96,14 @@ describe('сеть из четырёх узлов', () => {
     const r1 = await issuer.must('issue', { to: bob.did, currency: 'THB', amount: 100_00 });
     const r2 = await issuer.must('issue', { to: bob.did, currency: 'THB', amount: 200_00 });
     expect(r2.height).toBeGreaterThan(r1.height - 1);
-    // узел перезапускается с теми же данными и догоняет по блокам соседей
+    // the node restarts with the same data and catches up from its neighbors' blocks
     const back = start(3); nodes[3] = back; peers.push({ did: back.did, url: back.url });
     await reach(back, nodes[0]!.height);
     expect(back.state.balances[bob.did]?.THB).toBe(300_00);
     expect(same()).toBe(true);
   });
 
-  test('выплата по сроку: блок появляется ровно к сроку, без операций и без опроса', async () => {
+  test('payout at a deadline: the block appears exactly at the deadline, without operations and without polling', async () => {
     const issuer = await connect(W.issuerA, 0);
     const buyer = generateKeyPair(), shop = generateKeyPair(), courier = generateKeyPair();
     const b = await connect(buyer, 1), s = await connect(shop, 2), c = await connect(courier, 0);
@@ -131,7 +131,7 @@ describe('сеть из четырёх узлов', () => {
     expect(same()).toBe(true);
   }, 15_000);
 
-  test('много операций сразу на разные узлы — один порядок у всех', async () => {
+  test('many operations at once to different nodes — one order for all', async () => {
     const issuer = await connect(W.issuerA, 0);
     const people = Array.from({ length: 6 }, () => generateKeyPair());
     await Promise.all(people.map(p => issuer.must('issue', { to: p.did, currency: 'THB', amount: 1_000_00 })));
@@ -145,13 +145,13 @@ describe('сеть из четырёх узлов', () => {
     expect(total).toBe(6 * 1_000_00);
   }, 15_000);
 
-  test('валидатор проголосовал дважды — узлы сами шлют доказательство: роль снята, депозит изъят, сеть идёт дальше', async () => {
+  test('a validator voted twice — the nodes send the proof themselves: the role is removed, the stake seized, the network goes on', async () => {
     const bad = W.nodes[3]!;
     const issuer = await connect(W.issuerA, 2), b = await connect(bad, 3);
     await issuer.must('issue', { to: bad.did, currency: 'THB', amount: 50_000_00 });
     await b.must('stake.lock', { currency: 'THB', amount: 50_000_00, beneficiary: W.accreditor.did, purpose: 'validator' });
     await Promise.all(nodes.map(n => reach(n, nodes[3]!.height)));
-    // два голоса за разные блоки на текущей высоте — узлу 0 (как будто пришли по сети)
+    // two votes for different blocks at the current height — to node 0 (as if they came over the network)
     const h = nodes[0]!.height + 1;
     const out = validatorsOf(nodes[0]!.state).includes(bad.did) ? new Promise<void>(r => { const off = nodes[0]!.onBlock(() => { if (!validatorsOf(nodes[0]!.state).includes(bad.did)) { off(); r(); } }); }) : Promise.resolve();
     for (const block of ['sha256:' + '11'.repeat(32), 'sha256:' + '22'.repeat(32)])
@@ -160,7 +160,7 @@ describe('сеть из четырёх узлов', () => {
     const st = nodes[0]!.state;
     expect(Object.values(st.stakes).find(x => x.party === bad.did && x.purpose === 'validator')!.state).toBe('slashed');
     expect(Object.values(st.equivocations ?? {}).map(e => e.validator)).toEqual([bad.did]);
-    // сеть из трёх оставшихся решает дальше
+    // the network of the three remaining ones goes on deciding
     const r = await issuer.must('issue', { to: generateKeyPair().did, currency: 'THB', amount: 1_00 });
     await Promise.all(nodes.slice(0, 3).map(n => reach(n, r.height)));
     expect(new Set(nodes.slice(0, 3).map(n => stateHash(n.state))).size).toBe(1);

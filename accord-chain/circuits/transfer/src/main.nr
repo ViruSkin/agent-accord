@@ -1,10 +1,10 @@
-// Закрытый перевод: две записи на входе, две на выходе. ADR 0009 п. 18.
-// Доказывает, не раскрывая сумм, владельцев и того, какие записи потрачены:
-// - входные записи есть в дереве записей сети (корень root) и принадлежат владельцу ключа sk;
-// - nf — их метки траты (повтор метки = двойная трата, сеть его отвергает);
-// - cm — выходные записи с теми же деньгами: вход + pub_in = выход + pub_out;
-// - если деньги входят в пул или выходят из него (pub_in, pub_out), валюта открыта: pub_asset.
-// Запись с суммой 0 — пустышка: её путь в дереве не проверяется.
+// Shielded transfer: two notes in, two out. ADR 0009 item 18.
+// Proves, without revealing the amounts, the owners or which notes are spent:
+// - the input notes are in the network's note tree (root root) and belong to the owner of the key sk;
+// - nf are their nullifiers (a repeated nullifier = a double spend, the network rejects it);
+// - cm are the output notes with the same money: input + pub_in = output + pub_out;
+// - if money enters or leaves the pool (pub_in, pub_out), the currency is open: pub_asset.
+// A note with amount 0 is a dummy: its path in the tree is not checked.
 
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
@@ -14,7 +14,7 @@ global TAG_OWNER: Field = 4;
 global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
 
-/// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
+/// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     let mut s = [0, 0, 0, tag];
     for j in 0..N {
@@ -75,6 +75,6 @@ fn main(
     }
     assert(total_in == total_out);
     assert((pub_asset - asset) * (pub_in as Field + pub_out as Field) == 0);
-    // binding — хеш всей операции (отправитель, вид, тело с зашифрованными записями): доказательство не переставить
+    // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);
 }

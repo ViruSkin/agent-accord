@@ -1,11 +1,11 @@
-// Сумма группы (spec 12 §Группы, ADR 0089). Организатор группы по сумме знает наименьшую сумму и соль скрытого
-// условия каждого допущенного взноса (cond = H(min, asset, salt), схема lock). Доказательство показывает: у этих
-// сделок условия — в валюте asset, и сумма их наименьших сумм не меньше target. Сеть видит только хеши условий и
-// цель — ни сумм взносов, ни их суммы.
+// The sum of a group (spec 12 §Groups, ADR 0089). The organizer of a group by amount knows the minimum amount and the salt of the hidden
+// condition of each admitted contribution (cond = H(min, asset, salt), the lock circuit). The proof shows that these
+// deals' conditions are in the currency asset and the sum of their minimum amounts is not below target. The network sees only the hashes of the conditions and
+// the target — neither the contributions' amounts nor their sum.
 global N: u32 = 32;
 global TAG_COND: Field = 11;
 
-/// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
+/// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     let mut s = [0, 0, 0, tag];
     for j in 0..N {

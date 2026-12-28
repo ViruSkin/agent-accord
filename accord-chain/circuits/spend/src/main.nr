@@ -1,7 +1,7 @@
-// Трата по доверенности (spec 12 §Трата по доверенности, ADR 0097): получатель строки (знает свой секрет sk) переносит
-// из неё до четырёх строк в сделку назначения, как плательщик при переносе строки (ADR 0094). Владелец денег — плательщик
-// строки (owner) — не меняется: строки назначения и остаток остаются его, возврат по ним придёт ему, а не тратящему.
-// Валюта не меняется, деньги из эскроу не выходят.
+// Spending by power of attorney (spec 12 §Spending by power of attorney, ADR 0097): the line's recipient (who knows their secret sk) moves
+// up to four lines out of it into the destination deal, as a payer does in a line move (ADR 0094). The owner of the money, the line's
+// payer (owner), does not change: the destination lines and the remainder stay theirs, a refund on them comes to them, not to the spender.
+// The currency does not change, the money does not leave escrow.
 global TAG_OWNER: Field = 4;
 global TAG_LINE: Field = 5;
 global TAG_COND: Field = 11;
@@ -41,7 +41,7 @@ fn main(
     cond: pub Field,
     binding: pub Field,
 ) {
-    // исходная строка — наша: мы её получатель; плательщик — owner
+    // the source line is ours: we are its recipient; the payer is owner
     assert(hash([sk], TAG_OWNER) == recipient);
     assert(hash([cap as Field, asset, src_escrow, src_index, recipient, owner, blind], TAG_LINE) == src_line_cm);
     let mut moved: u64 = 0;
@@ -49,7 +49,7 @@ fn main(
         assert(hash([line_cap[i] as Field, asset, escrow, line_index[i], line_owner[i], owner, line_blind[i]], TAG_LINE) == line_cm[i]);
         moved += line_cap[i];
     }
-    // остаток не отрицателен: перенести больше строки нельзя
+    // the remainder is not negative: no more than the line can be moved
     let rem: u64 = cap - moved;
     assert(hash([rem as Field, asset, src_escrow, src_index, recipient, owner, rem_blind], TAG_LINE) == rem_cm);
     assert(moved >= total_min);
@@ -57,6 +57,6 @@ fn main(
         assert(hash([cond_min as Field, asset, cond_salt], TAG_COND) == cond);
         assert(moved >= cond_min);
     }
-    // binding — хеш всей операции (отправитель, вид, тело с зашифрованными записями): доказательство не переставить
+    // binding — the hash of the whole operation (sender, type, body with the encrypted notes): the proof cannot be moved elsewhere
     assert(binding == binding);
 }

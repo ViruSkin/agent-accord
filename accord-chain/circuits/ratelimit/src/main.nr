@@ -1,10 +1,10 @@
-// Лимит операций по паспорту без раскрытия отправителя. ADR 0009 п. 18.
-// Участник с паспортом один раз вносит в список сети лист H(H(secret), quota): quota — лимит из
-// паспорта, H(secret) он показывает при внесении. Дальше каждая операция несёт доказательство:
-// - лист участника есть в дереве списка (root);
-// - nf = H(secret, epoch, k) — метка k-й операции в этой минуте, k < quota.
-// Повтор метки сеть отвергает: больше quota операций в минуту не пройдёт, а кто отправил — не видно.
-// msg — хеш самой операции: доказательство нельзя переставить на чужую операцию.
+// The operation limit by passport without revealing the sender. ADR 0009 item 18.
+// A participant with a passport adds the leaf H(H(secret), quota) to the network's list once: quota is the limit from
+// the passport, H(secret) is shown on enrollment. After that every operation carries a proof:
+// - the participant's leaf is in the list tree (root);
+// - nf = H(secret, epoch, k) is the tag of the k-th operation in this minute, k < quota.
+// The network rejects a repeated tag: no more than quota operations per minute pass, and who sent them is not visible.
+// msg — the hash of the operation itself: the proof cannot be moved to someone else's operation.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
@@ -16,7 +16,7 @@ global TAG_SECRET: Field = 7;
 global TAG_MEMBER: Field = 8;
 global TAG_RATE: Field = 9;
 
-/// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
+/// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     let mut s = [0, 0, 0, tag];
     for j in 0..N {

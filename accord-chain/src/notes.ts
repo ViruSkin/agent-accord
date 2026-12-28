@@ -1,5 +1,5 @@
-// Шифрование записи для получателя без указания, кто он: получатель узнаёт свои записи, пробуя расшифровать.
-// Ключ — гибридное согласование ядра (X25519 + ML-KEM-1024), ADR 0019.
+// Encrypting a note for a recipient without saying who it is: the recipient recognizes their notes by trying to decrypt them.
+// The key is the core's hybrid key agreement (X25519 + ML-KEM-1024), ADR 0019.
 import { kemEncap, kemDecap, toB64u, fromB64u, type Did, type KeyPair } from 'accord-core';
 
 export interface NotePlain { value: number; currency: string; rho: string; owner: string }
@@ -15,16 +15,16 @@ export async function encryptNote(note: NotePlain, to: Did): Promise<NoteCipher>
   return { ...capsule, nonce: toB64u(nonce), ct: toB64u(ct) };
 }
 
-/** Зашифровать любое значение для получателя без его имени (открытия строк, скрытые суммы). */
+/** Encrypt any value for a recipient without naming them (line openings, hidden amounts). */
 export async function encryptFor(value: unknown, to: Did): Promise<NoteCipher> {
   return encryptNote(value as NotePlain, to);
 }
-/** null — не для нас. */
+/** null — not for us. */
 export async function decryptFor<T>(c: NoteCipher, keys: KeyPair): Promise<T | null> {
   return (await decryptNote(c, keys)) as unknown as T | null;
 }
 
-/** null — запись не наша. */
+/** null — the note is not ours. */
 export async function decryptNote(c: NoteCipher, keys: KeyPair): Promise<NotePlain | null> {
   try {
     const key = kemDecap(keys, c, INFO);

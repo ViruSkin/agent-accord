@@ -1,6 +1,6 @@
-// Узел сети Accord: хранит блоки, проверяет и предлагает их, принимает операции, рассылает события.
-// Узлы связаны WebSocket'ами напрямую. При запуске узел сам подключается ко всем известным узлам;
-// кто запустится позже — подключится к нам сам. Повторных попыток по таймеру нет.
+// A node of the Accord network: stores blocks, checks and proposes them, accepts operations, sends out events.
+// Nodes are connected directly by WebSockets. On startup a node connects to all known nodes itself;
+// whoever starts later will connect to us. There are no timer-based retries.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair } from 'accord-core';
@@ -15,7 +15,7 @@ import type { NoteCipher } from './notes.ts';
 
 const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum']);
 
-/** Какая схема и какие открытые значения у закрытой операции. */
+/** Which circuit and which public values a shielded operation has. */
 function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax'; list: string[]; proof: string } | null {
   const b = tx.body as { proof?: unknown; inputs?: unknown };
   if (typeof b?.proof !== 'string' || !b.inputs || typeof b.inputs !== 'object') return null;
@@ -23,10 +23,10 @@ function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' 
     const bind = proofBinding(tx);
     if (tx.type === 'shield.move.out') return { circuit: 'moveout', list: moveOutPublic(b.inputs as MoveOutInputs, bind), proof: b.proof };
     if (tx.type === 'shield.escrow.move') return { circuit: 'move', list: movePublic(b.inputs as MoveInputs, bind), proof: b.proof };
-    // трата по доверенности (ADR 0097): те же открытые входы, что у переноса, доказывает получатель строки
+    // spending by power of attorney (ADR 0097): the same public inputs as for a move, proven by the line's recipient
     if (tx.type === 'shield.escrow.spend') return { circuit: 'spend', list: movePublic(b.inputs as MoveInputs, bind), proof: b.proof };
     if (tx.type === 'shield.escrow.open' || tx.type === 'shield.escrow.deposit') return { circuit: 'lock', list: lockPublic(b.inputs as LockInputs, bind), proof: b.proof };
-    // облагаемая выплата (ADR 0099): в открытых входах — хеш таблицы ставок и запись налога
+    // a taxable payout (ADR 0099): the public inputs include the hash of the rate table and the tax note
     if (tx.type === 'shield.escrow.claim' && 'tax_cm' in (b.inputs as object)) return { circuit: 'claimtax', list: claimTaxPublic(b.inputs as ClaimTaxInputs, bind), proof: b.proof };
     if (tx.type === 'shield.escrow.claim') return { circuit: 'claim', list: claimPublic(b.inputs as ClaimInputs, bind), proof: b.proof };
     if (tx.type === 'group.sum') return { circuit: 'groupsum', list: groupSumPublic(b.inputs as GroupSumInputs), proof: b.proof };
@@ -34,12 +34,12 @@ function proofOf(tx: Tx): { circuit: 'transfer' | 'lock' | 'claim' | 'groupsum' 
   } catch { return null; }
 }
 
-/** Нужна ли операции проверка доказательства: закрытая операция или анонимная (с доказательством лимита). */
+/** Whether an operation needs a proof check: a shielded operation or an anonymous one (with a limit proof). */
 export const needsProof = (tx: Tx): boolean => SHIELDED.has(tx.type) || tx.type === 'vote.cast' || !!(tx.body as { rl?: unknown } | null)?.rl;
 
 /**
- * Проверить доказательства операции (spec 12 §Закрытые кошельки, §Анонимный отправитель). Проверка асинхронная, поэтому
- * узел делает её до исполнения блока; исполнение получает только итог (proofOk).
+ * Check an operation's proofs (spec 12 §Shielded wallets, §Anonymous sender). The check is asynchronous, so
+ * the node does it before executing the block; the execution gets only the result (proofOk).
  */
 export async function txProofOk(tx: Tx): Promise<boolean> {
   const rl = (tx.body as { rl?: { proof?: unknown; inputs?: RateInputs } } | null)?.rl;
@@ -63,7 +63,7 @@ type P2P = ConsensusMsg
 export const WATCH_DOMAIN = 'accord/watch/v0\n';
 export const watchBytes = (w: { chain: string; did: Did; at: number }) => concat(utf8(WATCH_DOMAIN), canonicalBytes({ chain: w.chain, did: w.did, at: w.at }));
 
-/** Записать и дождаться диска: без этого сбой питания стёр бы то, что узел уже подписал или решил. */
+/** Write and wait for the disk: otherwise a power failure would erase what the node has already signed or decided. */
 function durable(path: string, flag: 'a' | 'w', text: string) {
   const fd = openSync(path, flag);
   try { const b = Buffer.from(text); for (let off = 0; off < b.length;) off += writeSync(fd, b, off); fsyncSync(fd); } finally { closeSync(fd); }
@@ -81,7 +81,7 @@ export interface NodeOptions {
   hostname?: string;
   peers?: Peer[];
   timeouts?: { propose: number; vote: number; step: number };
-  /** Для тестов: свои часы. */
+  /** For tests: one's own clock. */
   clock?: () => number;
 }
 
@@ -91,29 +91,29 @@ export class ChainNode {
   private consensus: Consensus;
   private peers = new Map<Did, Sock>();
   private watchers = new Map<Sock, Did>();
-  /** События последних блоков: дослать подписчику, у которого оборвалась связь (по высоте, до которой он всё получил). */
+  /** The events of recent blocks: to resend to a subscriber whose connection broke (from the height up to which it received everything). */
   private recent: { height: number; time: number; events: Executed['events'] }[] = [];
   private blockListeners = new Set<(b: Block, ev: ChainEvent[], results: Executed['results']) => void>();
   private deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   private server: ReturnType<typeof Bun.serve>;
   private blocksPath: string;
-  /** Решённые блоки по порядку (для маяка: первый блок с временем не раньше T). */
+  /** Decided blocks in order (for the beacon: the first block with a time not earlier than T). */
   private decidedLog: { block: Block; commit: Commit }[] = [];
   private beaconWaiters = new Set<() => void>();
-  /** Последний решённый блок и решение по нему: для доказательств листьев состояния (/proof). */
+  /** The last decided block and the decision on it: for proofs of state leaves (/proof). */
   private lastDecided: { block: Block; commit: Commit } | null = null;
   private now: () => number;
   private syncing = false;
-  /** Операции, чьи доказательства проверены. Проверка асинхронная — до исполнения блока. */
+  /** Operations whose proofs have been checked. The check is asynchronous — before the block is executed. */
   private verified = new Set<HashId>();
   private proofOk = (id: HashId) => this.verified.has(id);
-  /** Закрытые записи и метки траты — для снимка кошелькам. */
+  /** Notes and nullifiers — for snapshots to wallets. */
   private outputs: { index: number; cm: string; note: NoteCipher | null }[] = [];
   private nullifiers: string[] = [];
   private members: { index: number; leaf: string }[] = [];
-  /** Подписи валидаторов под справками о закрытии сделок (spec 07). */
+  /** Validators' signatures under deal closure certificates (spec 07). */
   private closureSigs = new Map<string, Map<Did, string>>();
-  /** Сообщения узлов обрабатываются по порядку, с проверкой доказательств перед исполнением. */
+  /** Messages from nodes are processed in order, with proofs checked before execution. */
   private inbox: Promise<void> = Promise.resolve();
 
   constructor(private o: NodeOptions) {
@@ -123,16 +123,16 @@ export class ChainNode {
     const gPath = join(o.dir, 'genesis.json');
     if (!existsSync(gPath)) writeFileSync(gPath, JSON.stringify(o.genesis, null, 2) + '\n');
     this.state = genesisState(o.genesis);
-    // восстановить состояние по своим блокам
+    // restore the state from our own blocks
     if (existsSync(this.blocksPath)) for (const line of readFileSync(this.blocksPath, 'utf8').split('\n')) {
       if (!line.trim()) continue;
       const { block, commit, bad } = JSON.parse(line) as { block: Block; commit: Commit; bad?: HashId[] };
       this.lastDecided = { block, commit };
       this.decidedLog.push({ block, commit });
-      // доказательства проверены при решении; не прошедшие записаны рядом с блоком — тот же итог исполнения
+      // proofs were checked when the block was decided; those that failed are recorded next to the block — the same execution result
       const failed = new Set(bad ?? []);
       const v = verifyBlock(this.state, block, block.time, id => !failed.has(id));
-      if (!v.ok) throw new Error(`блок ${block.height}: ${v.error}`);
+      if (!v.ok) throw new Error(`block ${block.height}: ${v.error}`);
       this.state = v.exec.state;
       this.notePool(v.exec.events);
     }
@@ -148,7 +148,7 @@ export class ChainNode {
       equivocation: (a, b) => this.reportEquivocation(a, b),
       keyHistory: did => keyHistoryOf(this.state, did),
       memory: existsSync(votesPath) ? JSON.parse(readFileSync(votesPath, 'utf8')) as ConsensusMemory : null,
-      // целиком во временный файл и заменой: оборванная запись не портит прежнюю
+      // written whole to a temporary file and swapped in: an interrupted write does not spoil the previous file
       persist: m => { durable(votesPath + '.tmp', 'w', JSON.stringify(m)); renameSync(votesPath + '.tmp', votesPath); },
       ...(o.timeouts ? { timeouts: o.timeouts } : {}),
     }, this.state.height + 1);
@@ -170,7 +170,7 @@ export class ChainNode {
     this.server.stop(true);
   }
 
-  // ---------- операции ----------
+  // ---------- operations ----------
   private notePool(events: ChainEvent[]) {
     for (const e of events) {
       if (e.kind === 'pool') { this.outputs.push(...e.outputs); this.nullifiers.push(...e.nullifiers); }
@@ -178,7 +178,7 @@ export class ChainNode {
     }
   }
 
-  /** Проверить доказательства закрытых операций (один раз на операцию). */
+  /** Check the proofs of shielded operations (once per operation). */
   private async checkProofs(txs: Tx[]): Promise<void> {
     await Promise.all(txs.map(async tx => {
       const id = txId(tx);
@@ -187,7 +187,7 @@ export class ChainNode {
     }));
   }
 
-  /** Двойной голос замечен — сразу операция с доказательством (один раз на шаг валидатора). */
+  /** An equivocation is noticed — an operation with the proof at once (once per validator step). */
   private reported = new Set<string>();
   private reportEquivocation(a: Vote, b: Vote) {
     const key = `${a.validator}:${a.height}:${a.round}:${a.kind}`;
@@ -196,13 +196,13 @@ export class ChainNode {
     void this.submit(signTx(this.o.keys, { chain: this.state.chain, type: 'validator.equivocation', body: { votes: [a, b] } as unknown as Json, at: this.now() }));
   }
 
-  /** Принять операцию в очередь и разослать узлам. */
+  /** Accept an operation into the queue and send it to the nodes. */
   async submit(tx: Tx, gossip = true): Promise<{ ok: true; id: HashId } | { ok: false; error: string }> {
     const errs = txErrors(tx, this.state.chain, keyHistoryOf(this.state, tx.from));
     if (errs.length) return { ok: false, error: errs.join('; ') };
     const id = txId(tx);
-    if (this.state.seen[id] !== undefined) return { ok: false, error: 'операция уже принята' };
-    if (needsProof(tx)) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'доказательство не проходит' }; }
+    if (this.state.seen[id] !== undefined) return { ok: false, error: 'the operation has already been accepted' };
+    if (needsProof(tx)) { await this.checkProofs([tx]); if (!this.verified.has(id)) return { ok: false, error: 'the proof does not verify' }; }
     if (!this.mempool.has(id)) {
       this.mempool.set(id, tx);
       if (gossip) this.broadcast({ t: 'tx', tx });
@@ -223,7 +223,7 @@ export class ChainNode {
     return d !== null && d <= this.now();
   }
 
-  /** Разовый триггер на ближайший срок эскроу. */
+  /** A one-shot trigger for the nearest escrow deadline. */
   private armDeadline() {
     if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
     this.deadlineTimer = null;
@@ -232,11 +232,11 @@ export class ChainNode {
     this.deadlineTimer = setTimeout(() => { this.deadlineTimer = null; if (this.hasWork()) this.consensus.wake(); else this.armDeadline(); }, Math.min(Math.max(0, d - this.now()), MAX_DELAY));
   }
 
-  // ---------- решение ----------
+  // ---------- decision ----------
   private commit(b: Block, c: Commit, announce: boolean) {
     const v = verifyBlock(this.state, b, Math.max(this.now(), b.time), this.proofOk);
-    if (!v.ok) throw new Error(`решённый блок не исполняется: ${v.error}`);
-    // итог проверки доказательств — вместе с блоком: при перезапуске блок исполняется с тем же итогом (spec 12 §Операция)
+    if (!v.ok) throw new Error(`a decided block does not execute: ${v.error}`);
+    // the result of checking the proofs is stored with the block: on a restart the block is executed with the same result (spec 12 §Operation)
     const bad = b.txs.map(txId).filter((id, i) => needsProof(b.txs[i]!) && !this.verified.has(id));
     durable(this.blocksPath, 'a', JSON.stringify({ block: b, commit: c, ...(bad.length ? { bad } : {}) }) + '\n');
     this.state = v.exec.state;
@@ -250,19 +250,19 @@ export class ChainNode {
     this.consensus.reset(this.state.height + 1);
     this.deliver(b, v.exec);
     this.signClosures(v.exec.events);
-    for (const fn of this.blockListeners) { try { fn(b, v.exec.events, v.exec.results); } catch { /* подписчик не ломает узел */ } }
+    for (const fn of this.blockListeners) { try { fn(b, v.exec.events, v.exec.results); } catch { /* a subscriber does not break the node */ } }
     this.armDeadline();
     if (this.hasWork()) queueMicrotask(() => this.consensus.wake());
   }
 
-  /** Блок с решением от другого узла (догоняем или пропустили решение). */
+  /** A block with its decision from another node (we are catching up or missed the decision). */
   private accept(b: Block, c: Commit): boolean {
     if (b.height !== this.state.height + 1 || c.block !== blockId(b) || c.height !== b.height) return false;
     if (!commitOk(c, validatorsOf(this.state), this.state.chain, did => keyHistoryOf(this.state, did))) return false;
     try { this.commit(b, c, false); return true; } catch { return false; }
   }
 
-  // ---------- связь узлов ----------
+  // ---------- links between nodes ----------
   private broadcast(m: P2P) { const s = JSON.stringify(m); for (const p of this.peers.values()) try { p.send(s); } catch { /* */ } }
   private hello(): P2P { return { t: 'hello', did: this.did, height: this.state.height }; }
 
@@ -273,7 +273,7 @@ export class ChainNode {
     ws.onopen = () => ws.send(JSON.stringify(this.hello()));
     ws.onmessage = ev => this.onPeer(ws as unknown as Sock, String(ev.data));
     ws.onclose = () => { for (const [d, s] of this.peers) if (s === (ws as unknown as Sock)) this.peers.delete(d); };
-    ws.onerror = () => { /* узел ещё не запущен — он подключится к нам сам */ };
+    ws.onerror = () => { /* the node is not running yet — it will connect to us itself */ };
   }
 
   private requestSync(h: number) {
@@ -295,7 +295,7 @@ export class ChainNode {
         if (!isDid(m.did)) return;
         this.peers.set(m.did, sock);
         if (m.height > this.state.height) sock.send(JSON.stringify({ t: 'get_blocks', from: this.state.height + 1 }));
-        // ответить своим приветствием по входящему соединению, чтобы и нас знали
+        // answer an incoming connection with our own hello, so that they know us too
         return;
       case 'tx': await this.submit(m.tx, false); return;
       case 'get_blocks': {
@@ -319,8 +319,8 @@ export class ChainNode {
     }
   }
 
-  // ---------- справки о закрытии ----------
-  /** Закрылась сделка: валидатор подписывает справку и рассылает подпись другим валидаторам. */
+  // ---------- closure certificates ----------
+  /** A deal has closed: the validator signs the certificate and sends the signature to the other validators. */
   private signClosures(events: ChainEvent[]) {
     for (const e of events) if (e.kind === 'pescrow' && e.change.kind === 'closed') this.ownClosureSig(e.id);
   }
@@ -338,9 +338,9 @@ export class ChainNode {
     let m = this.closureSigs.get(escrow); if (!m) this.closureSigs.set(escrow, m = new Map());
     m.set(validator, sig);
   }
-  /** Последний решённый блок с решением (состояние узла — после него). */
+  /** The last decided block with its decision (the node's state is the one after it). */
   decided() { return this.lastDecided; }
-  /** Справка о закрытии: закрытие из состояния сети и собранные подписи валидаторов. */
+  /** A closure certificate: the closure from the network state and the validators' signatures collected. */
   closureCert(escrow: string): { closure: ChainClosure; sigs: { validator: Did; sig: string }[] } | null {
     const c = this.state.pescrows[escrow]?.closure as unknown as ChainClosure | undefined;
     if (!c) return null;
@@ -348,20 +348,20 @@ export class ChainNode {
     return { closure: c, sigs: [...(this.closureSigs.get(escrow) ?? new Map<Did, string>()).entries()].map(([validator, sig]) => ({ validator, sig })) };
   }
 
-  // ---------- подписчики ----------
+  // ---------- subscribers ----------
   private deliver(b: Block, exec: Executed) {
     this.recent.push({ height: b.height, time: b.time, events: exec.events });
     if (this.recent.length > RECENT_BLOCKS) this.recent.shift();
     for (const [sock, did] of this.watchers) {
       const mine = exec.events.filter(e => e.to.includes(did) || (e as { all?: true }).all);
       if (!mine.length) continue;
-      // счёт заново — если двигались деньги или депозиты-гарантии, где мы сторона или получатель
+      // the account anew — if money or stakes moved where we are a party or the beneficiary
       const account = mine.some(e => e.kind === 'account' || e.kind === 'stake' || e.kind === 'redemption' || e.kind === 'succession');
       try { sock.send(JSON.stringify({ t: 'events', height: b.height, time: b.time, events: mine.map(({ to: _to, ...e }) => { const { all: _a, ...rest } = e as typeof e & { all?: true }; return rest; }), ...(account ? { account: accountView(this.state, did) } : {}) })); } catch { /* */ }
     }
   }
 
-  /** Дослать события блоков после since: только свои и общие, как при обычной доставке. */
+  /** Resend the events of the blocks after since: only one's own and the common ones, as in ordinary delivery. */
   private replay(sock: Sock, did: Did, since: number) {
     for (const r of this.recent) {
       if (r.height <= since) continue;
@@ -376,7 +376,7 @@ export class ChainNode {
     const node = this;
     return Bun.serve<{ kind: 'p2p' | 'watch' }, never>({
       port: this.o.port, hostname: this.o.hostname ?? '127.0.0.1',
-      // проверка доказательств может ждать очереди движка: не обрывать запрос по простою
+      // a proof check may wait in the engine's queue: do not cut off the request for being idle
       idleTimeout: 0,
       async fetch(req, srv) {
         const url = new URL(req.url);
@@ -387,25 +387,25 @@ export class ChainNode {
             const r = await node.submit(tx);
             return Response.json(r, { status: r.ok ? 202 : 400 });
           } catch (e) {
-            console.error('узел: сбой при приёме операции', (e as Error).stack);
-            return Response.json({ ok: false, error: `сбой узла: ${(e as Error).message}` }, { status: 500 });
+            console.error('node: failure while accepting an operation', (e as Error).stack);
+            return Response.json({ ok: false, error: `node failure: ${(e as Error).message}` }, { status: 500 });
           }
         }
-        // итоги закрытых сделок пачкой: для стороны, которая была выключена, когда сделка закрылась (не опрос — раз при запуске)
+        // outcomes of closed deals in a batch: for a party that was switched off when the deal closed (not polling — once at startup)
         if (url.pathname === '/closed') return Response.json(Object.fromEntries((url.searchParams.get('ids') ?? '').split(',').filter(Boolean).slice(0, 100)
           .map(id => { const e = node.state.pescrows[id]; return [id, e?.state === 'closed' ? e.closure : null]; })));
         if (url.pathname === '/closure') {
           const cert = node.closureCert(url.searchParams.get('id') ?? '');
-          return cert ? Response.json(cert) : Response.json({ error: 'сделка не закрыта' }, { status: 404 });
+          return cert ? Response.json(cert) : Response.json({ error: 'the deal is not closed' }, { status: 404 });
         }
-        // погашения документов: по меткам, которые может вычислить только видевший документ (ADR 0014)
+        // document uses: by tags that only someone who has seen the document can compute (ADR 0014)
         if (url.pathname === '/uses') {
           const tags = (url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100);
           return Response.json(Object.fromEntries(tags.map(t => [t, node.state.uses?.[t] ?? null])));
         }
-        // кто держит передаваемый документ сейчас (одноразовый ключ) и сколько передач было
-        // органы аудита и копии операций (spec 11): копии зашифрованы долями органов, читать их может любой — открыть нет
-        // метки копий за период — для поиска по человеку: кто искомый, видно только тому, у кого ключи k органов
+        // who holds a transferable document now (a one-time key) and how many transfers there have been
+        // auditors and copies of operations (spec 11): the copies are encrypted with the auditors' shares, anyone can read them — nobody can open them
+        // tags of the copies for a period — for search by person: who is being looked for is visible only to those holding the keys of k auditors
         if (url.pathname === '/audit/tags') {
           const from = Number(url.searchParams.get('from') ?? 0), to = Number(url.searchParams.get('to') ?? Number.MAX_SAFE_INTEGER);
           return Response.json(Object.values(node.state.audits ?? {}).filter(c => c.at >= from && c.at < to).map(c => ({ tx: c.tx, at: c.at, tag: c.tag })));
@@ -416,35 +416,35 @@ export class ChainNode {
           const txs = new Set((q.get('tx') ?? '').split(',').filter(Boolean));
           return Response.json(Object.values(s.audits ?? {}).filter(c => (q.has('escrow') && c.escrow === q.get('escrow')) || txs.has(c.tx)));
         }
-        // доказательство листа состояния (spec 12 §Корень состояния): ключ — JSON-массив, например ["balance","did:accord:…","RUB"]
+        // a proof of a state leaf (spec 12 §State root): the key is a JSON array, for example ["balance","did:accord:…","RUB"]
         if (url.pathname === '/proof') {
           let key: StateKey;
-          try { key = JSON.parse(url.searchParams.get('key') ?? ''); if (!Array.isArray(key) || !key.every(x => typeof x === 'string' || Number.isSafeInteger(x))) throw 0; } catch { return Response.json({ error: 'key: JSON-массив строк и чисел' }, { status: 400 }); }
+          try { key = JSON.parse(url.searchParams.get('key') ?? ''); if (!Array.isArray(key) || !key.every(x => typeof x === 'string' || Number.isSafeInteger(x))) throw 0; } catch { return Response.json({ error: 'key: a JSON array of strings and numbers' }, { status: 400 }); }
           const d = node.decided();
-          if (!d) return Response.json({ error: 'блоков ещё нет' }, { status: 404 });
+          if (!d) return Response.json({ error: 'there are no blocks yet' }, { status: 404 });
           return Response.json({ block: blockHeader(d.block), commit: d.commit, proof: stateProof(node.state, key) });
         }
         if (url.pathname === '/ballot') { const bl = node.state.ballots?.[url.searchParams.get('id') ?? '']; return Response.json(bl ? { organizer: bl.organizer, title: bl.title, options: bl.options, opened_at: bl.opened_at, close_at: bl.close_at, tally: bl.tally, closed: bl.closed, voted: Object.keys(bl.nfs).length } : null); }
         if (url.pathname === '/tax') return Response.json(node.state.tax?.rates ?? []);
         if (url.pathname === '/revocations') return Response.json(Object.fromEntries((url.searchParams.get('tags') ?? '').split(',').filter(Boolean).slice(0, 100).map(t => [t, node.state.doc_revoked?.[t] ?? null])));
-        // билеты скрытого отзыва об участнике (spec 07 §Скрытый отзыв): листы его дерева и корень
+        // hidden review tickets about a participant (spec 07 §Hidden review): the leaves of their tree and the root
         if (url.pathname === '/tickets') {
           const s = node.state, subject = url.searchParams.get('subject') ?? '';
           const t = s.ticket_trees?.[subject], m = s.ticket_leaves?.[subject] ?? {};
           return Response.json({ size: t?.size ?? 0, root: t?.root ?? null, leaves: Array.from({ length: t?.size ?? 0 }, (_, i) => m[String(i)] ?? null) });
         }
-        // скрытый перенос: по хешам своих строк — листы, сроки, назначения (для того, кто пропустил событие)
+        // hidden move: by the hashes of one's own lines — leaves, deadlines, destinations (for whoever missed the event)
         if (url.pathname === '/hidden') return Response.json(Object.fromEntries((url.searchParams.get('cm') ?? '').split(',').filter(Boolean).slice(0, 100).map(c => [c, node.state.hidden_lines?.[c] ?? null])));
         if (url.pathname === '/holding') return Response.json(node.state.holdings?.[`${url.searchParams.get('issuer') ?? ''}#${url.searchParams.get('tag') ?? ''}`] ?? null);
-        // маяк (spec 12 §Маяк): первый решённый блок со временем не раньше at и блок перед ним — случайность, которую
-        // никто не знал до срока; wait=1 — дождаться такого блока (по событию решения, не опросом)
+        // the beacon (spec 12 §Beacon): the first decided block with a time not earlier than at and the block before it — randomness that
+        // nobody knew before the time; wait=1 — wait for such a block (on the decision event, not by polling)
         if (url.pathname === '/beacon') {
           const at = Number(url.searchParams.get('at'));
-          if (!Number.isSafeInteger(at)) return Response.json({ error: 'at: мс' }, { status: 400 });
+          if (!Number.isSafeInteger(at)) return Response.json({ error: 'at: ms' }, { status: 400 });
           const find = () => { const i = node.decidedLog.findIndex(x => x.block.time >= at); return i < 0 ? null : { prev: i > 0 ? node.decidedLog[i - 1]!.block : null, ...node.decidedLog[i]! }; };
           let r = find();
           if (!r && url.searchParams.get('wait') === '1') r = await new Promise(res => { const fn = () => { const x = find(); if (x) { node.beaconWaiters.delete(fn); res(x); } }; node.beaconWaiters.add(fn); req.signal.addEventListener('abort', () => node.beaconWaiters.delete(fn)); });
-          return r ? Response.json(r) : Response.json({ error: 'такого блока ещё нет' }, { status: 404 });
+          return r ? Response.json(r) : Response.json({ error: 'there is no such block yet' }, { status: 404 });
         }
         if (url.pathname === '/status') return Response.json({ chain: node.state.chain, ledger: node.state.ledger, height: node.state.height, time: node.state.time, last: node.state.last, validators: validatorsOf(node.state), node: node.did });
         return new Response('not found', { status: 404 });
@@ -453,7 +453,7 @@ export class ChainNode {
         open(ws) { if (ws.data.kind === 'p2p') ws.send(JSON.stringify(node.hello())); },
         message(ws, msg) {
           if (ws.data.kind === 'p2p') { node.onPeer(ws as unknown as Sock, String(msg)); return; }
-          // подписка участника на свой счёт: подписанное приветствие
+          // a participant's subscription to their own account: a signed hello
           let w: { chain: string; did: Did; at: number; sig: string };
           try { w = JSON.parse(String(msg)); } catch { ws.close(); return; }
           let ok = false;
@@ -462,7 +462,7 @@ export class ChainNode {
           node.watchers.set(ws as unknown as Sock, w.did);
           const since = (w as { since?: unknown }).since;
           ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members,
-            // открытые закрытые сделки — тоже всем: кто сторона, узнаёт по своим ключам и открытиям
+            // open shielded deals also go to everyone: who a party is, they learn by their own keys and openings
             pescrows: Object.values(node.state.pescrows).filter(e => e.state === 'locked') }));
           if (Number.isSafeInteger(since)) node.replay(ws as unknown as Sock, w.did, since as number);
         },
@@ -475,7 +475,7 @@ export class ChainNode {
   }
 }
 
-/** Сколько последних блоков узел помнит для досылки событий после обрыва связи. */
+/** How many recent blocks a node remembers in order to resend events after a broken connection. */
 const RECENT_BLOCKS = 1000;
 
 export const signWatch = (keys: KeyPair, chain: string, at = Date.now()) => {

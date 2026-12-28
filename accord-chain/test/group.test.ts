@@ -1,5 +1,5 @@
-// Группа с порогом (spec 12 §Группы, ADR 0088): организатор открывает группу одноразовым ключом и допускает в неё
-// сделки, чей план на неё ссылается; в момент решения сеть считает допущенные и не возвращённые сделки.
+// Threshold group (spec 12 §Groups, ADR 0088): the organizer opens a group with a one-time key and admits to it
+// deals whose plan refers to it; at the moment of decision the network counts the deals admitted and not refunded.
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, hashId, type KeyPair } from 'accord-core';
@@ -13,7 +13,7 @@ const node = new ChainNode({ dir: dir + 'n0', genesis: W.g, keys: W.nodes[0]!, p
 const parties: Party[] = [];
 afterAll(async () => { parties.forEach(p => p.close()); node.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
 const open = async (k: KeyPair, name: string) => { const p = await Party.open({ dir: dir + name, keys: k, url: node.url, chain: W.g.chain }); parties.push(p); return p; };
-/** Эмитент с подтверждённым резервом — один на все тесты (каждый тест можно гонять отдельно). */
+/** An issuer with an attested reserve — one for all tests (each test can be run separately). */
 let issuerP: Promise<Party> | null = null;
 const issuerOf = () => issuerP ??= (async () => {
   const issuer = await open(W.issuerA, 'issuer'), verifier = await open(W.verifier, 'verifier');
@@ -22,8 +22,8 @@ const issuerOf = () => issuerP ??= (async () => {
 })();
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
 
-describe('группа с порогом', () => {
-  test('допускает только организатор; полная — не допускает; отказ до решения не в счёт; итог — в момент решения', async () => {
+describe('threshold group', () => {
+  test('only the organizer admits; a full one does not admit; backing out before the decision does not count; the outcome comes at the moment of decision', async () => {
     const issuer = await issuerOf();
     const G = await open(generateKeyPair(), 'guide');
     const names = ['a', 'b', 'c', 'd', 'e'];
@@ -42,17 +42,17 @@ describe('группа с порогом', () => {
       t.bind('t', id); G.bind(`d-${i}`, id); ids.push(id);
       expect((await t.lock(id, { plan, keys: { tourist: kt.did, guide: kg.did }, currency: 'THB', lines: [{ cap: 300_00, to: G.address }] })).ok).toBe(true);
     }
-    // допускает только организатор
-    expect((await T[4]!.client.sendTx((await import('../src/tx.ts')).signTx(T[4]!.dealKey('t'), { chain: W.g.chain, type: 'group.join', body: { group: g.group, escrow: ids[4]! } }))).error).toContain('организатор');
+    // only the organizer admits
+    expect((await T[4]!.client.sendTx((await import('../src/tx.ts')).signTx(T[4]!.dealKey('t'), { chain: W.g.chain, type: 'group.join', body: { group: g.group, escrow: ids[4]! } }))).error).toContain('organizer');
     for (const i of [0, 1, 2]) expect((await G.joinGroup(g.group, ids[i]!)).error).toBe(null);
-    expect((await G.joinGroup(g.group, ids[3]!)).error).toContain('полная');
-    expect((await G.joinGroup(g.group, ids[0]!)).error).toContain('уже в группе');
-    // a отказался до решения: ему всё назад, место освободилось — d допущен
+    expect((await G.joinGroup(g.group, ids[3]!)).error).toContain('is full');
+    expect((await G.joinGroup(g.group, ids[0]!)).error).toContain('already in the group');
+    // a backed out before the decision: it gets everything back, the place is free — d is admitted
     const aBack = when(T[0]!, e => e.escrow === ids[0] && e.kind === 'closed');
     expect((await T[0]!.fact(ids[0]!, 'tourist', 'cancel')).ok).toBe(true);
     await aBack;
     expect((await G.joinGroup(g.group, ids[3]!)).ok).toBe(true);
-    // решение: b, c, d — в счёт (3 ≥ 2), их оплата организатору; e не допущен — ему назад
+    // decision: b, c, d count (3 ≥ 2), their payment goes to the organizer; e was not admitted — it gets its money back
     const decided = when(T[1]!, e => e.escrow === ids[1] && e.kind === 'group');
     const eBack = when(T[4]!, e => e.escrow === ids[4] && e.kind === 'closed');
     expect((await decided).change).toMatchObject({ outcome: 'reached', count: 3 });
@@ -60,11 +60,11 @@ describe('группа с порогом', () => {
     await G.wallet.waitBalance('THB', 900_00);
     for (const t of T) await t.idle();
     expect(T.map(t => t.wallet.balance('THB'))).toEqual([1_000_00, 700_00, 700_00, 700_00, 1_000_00]);
-    // после решения в группу не допустить и на неё не открыть
-    expect((await G.joinGroup(g.group, ids[4]!)).error).toContain('решена');
+    // after the decision no deal can be admitted to the group or opened for it
+    expect((await G.joinGroup(g.group, ids[4]!)).error).toContain('decided');
   }, 180_000);
 
-  test('порог не набран к сроку — всем всё назад', async () => {
+  test('the threshold is not reached by the deadline — everyone gets everything back', async () => {
     const issuer = await issuerOf();
     const G = await open(generateKeyPair(), 'guide2'), t = await open(generateKeyPair(), 'solo');
     expect((await issuer.wallet.mintTo(t.address, 500_00, 'THB')).ok).toBe(true);
@@ -82,7 +82,7 @@ describe('группа с порогом', () => {
     expect(t.wallet.balance('THB')).toBe(500_00);
   }, 120_000);
 
-  test('группа по сумме: доказательство без сумм, пачками; меньше порога не доказать; отказ из пачки — нужна новая', async () => {
+  test('group by amount: a proof without amounts, in batches; below the threshold cannot be proven; backing out of a batch requires a new one', async () => {
     const issuer = await issuerOf();
     const G = await open(generateKeyPair(), 'fund-owner');
     const T = await Promise.all(['x', 'y', 'z'].map(n => open(generateKeyPair(), 'fund-' + n)));
@@ -101,19 +101,19 @@ describe('группа с порогом', () => {
       expect((await G.joinGroup(g.group, id)).error).toBe(null);
     }
     const [x, y, z] = items as [typeof items[0], typeof items[0], typeof items[0]];
-    // 300 + 100 < 500 — такое доказательство не построить
+    // 300 + 100 < 500 — such a proof cannot be built
     await expect(G.proveGroupSum(g.group, [x, z], 'THB', 500_00)).rejects.toThrow();
-    // приписать взносу больше: доказательство строится, но хеш условия — не тот, что у блокировки
+    // claim a larger contribution: the proof is built, but the condition hash is not the one in the lock
     expect((await G.proveGroupSum(g.group, [x, { ...z, min: 300_00 }], 'THB', 500_00)).error).toContain('inputs.cond');
     expect((await G.proveGroupSum(g.group, [x, y, z], 'THB', 500_00)).error).toBe(null);
-    // z отказался до решения: доказательство с ним не в счёт — новое без него (300 + 250)
+    // z backed out before the decision: the proof with it does not count — a new one without it (300 + 250)
     const zBack = when(T[2]!, e => e.escrow === z.escrow && e.kind === 'closed');
     expect((await T[2]!.fact(z.escrow, 'backer', 'cancel')).ok).toBe(true);
     await zBack;
-    expect((await G.proveGroupSum(g.group, [x, z], 'THB', 100_00)).error).toContain('не в счёт');
-    // порог пачки — от 1 до цели
+    expect((await G.proveGroupSum(g.group, [x, z], 'THB', 100_00)).error).toContain('does not count');
+    // the batch threshold is from 1 to the target
     expect((await G.proveGroupSum(g.group, [x], 'THB', 0)).error).toContain('floor');
-    // пачками: [x, y] ≥ 500; потом пачка 1 [y] ≥ 200 снимает пачку 0 (общая сделка) — в силе 200; пачка 0 [x] ≥ 300 — 500
+    // in batches: [x, y] ≥ 500; then batch 1 [y] ≥ 200 removes batch 0 (a shared deal) — 200 valid; batch 0 [x] ≥ 300 — 500
     expect((await G.proveGroupSum(g.group, [x, y], 'THB', 500_00, 0)).error).toBe(null);
     expect((await G.proveGroupSum(g.group, [y], 'THB', 200_00, 1)).error).toBe(null);
     expect((await G.proveGroupSum(g.group, [x], 'THB', 300_00, 0)).error).toBe(null);

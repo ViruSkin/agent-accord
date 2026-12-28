@@ -1,4 +1,4 @@
-// Закрытый кошелёк: записи, доказательства, переводы без раскрытия сумм и сторон. ADR 0009 п. 18
+// Shielded wallet: notes, proofs, transfers without revealing amounts or parties. ADR 0009 item 18
 import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
@@ -13,17 +13,17 @@ import { auditConfig, type ChainClient, type TxResult } from './client.ts';
 import type { AuditConfig, Jurisdiction } from './state.ts';
 import type { AuditPayload } from './audit.ts';
 
-/** Закрытый адрес: did (для шифрования записи) и владелец записи (поле). Передаётся плательщику напрямую. */
+/** Shielded address: a did (to encrypt the note) and the note owner (a field element). Passed to the payer directly. */
 export interface ShieldedAddress { did: Did; owner: string }
 
-/** Открытие строки закрытого эскроу: его плательщик передаёт получателю (запечатанным в соглашении). */
-/** index — номер выплаты плана; payer — кто внёс строку (ему остаток и возврат); cm — хеш строки в сети. */
+/** The opening of a shielded escrow line: its payer passes it to the recipient (sealed in the agreement). */
+/** index — the plan's payout number; payer — who put the line in (the remainder and refund go to them); cm — the line's hash on the network. */
 export interface LineOpening { escrow: string; index: number; cap: number; currency: string; blind: string; recipient: ShieldedAddress; payer: ShieldedAddress; cm: string }
 
-/** Скрытая сумма для факта (amount_from): в факт кладётся cm, открытие — сторонам сделки. */
-/** Открытие скрытой суммы: значение и случайное число к её хешу. */
+/** A hidden amount for a fact (amount_from): cm goes into the fact, the opening goes to the deal's parties. */
+/** The opening of a hidden amount: the value and the random number for its hash. */
 export interface SumOpening { cm: string; value: number; blind: string }
-/** Хеш открывается именно этой суммой (проверка до подписи акта, ADR 0107). */
+/** The hash opens to exactly this amount (checked before signing an act, ADR 0107). */
 export function sumOpens(o: unknown, value: number): o is SumOpening {
   const x = o as SumOpening;
   try { return !!x && x.value === value && x.cm === hex(amountCommitment(BigInt(value), unhex(x.blind))); } catch { return false; }
@@ -46,37 +46,37 @@ export class Wallet {
   private client: ChainClient | null = null;
   private queue: Promise<void> = Promise.resolve();
   private waiters = new Set<() => void>();
-  /** Анонимный лимит: секрет участника, его лимит в минуту, листы списка и счётчик операций по минутам. */
+  /** Anonymous limit: the participant's secret, their limit per minute, the list's leaves and the operation counter by minute. */
   readonly secret: bigint;
   private quota = 0;
   private memberLeaves: bigint[] = [];
-  /** Дерево списка анонимного лимита: путь своего листа — без пересчёта по всем листам. */
+  /** The tree of the anonymous limit list: the path of one's own leaf without recomputing over all the leaves. */
   private members = MemberTree.empty();
   private used = new Map<number, number>();
-  /** Органы аудита сети: каждой закрытой операции — копия для них (spec 11). */
+  /** The network's auditors: every shielded operation gets a copy for them (spec 11). */
   private audit: AuditConfig | null = null;
 
   /**
-   * of — кошелёк владельца, если этот кошелёк одноразовый (spec 12 §Закрытые кошельки, ADR 0066): свой ключ и адрес, а лимит
-   * операций по паспорту и копии для аудита — владельца (в копии by — его did).
+   * of — the owner's wallet, if this wallet is a one-time one (spec 12 §Shielded wallets, ADR 0066): its key and address are its own, while the
+   * operation limit by passport and the audit copies are the owner's (by in the copy is their did).
    */
   constructor(readonly keys: KeyPair, private readonly of: Wallet | null = null) {
-    // ключ трат выводится из ключа Accord: один ключ человека — и подписи, и закрытый кошелёк
+    // the spending key is derived from the Accord key: one key per person for both signatures and the shielded wallet
     this.sk = fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('accord/shielded/sk/v0'))));
     this.owner = ownerOf(this.sk);
     this.secret = of ? of.secret : fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('accord/member/v0'))));
   }
 
-  /** Внесён ли паспорт в список: тогда закрытые операции уходят без имени отправителя. */
+  /** Whether the passport is enrolled in the list: then shielded operations go out without the sender's name. */
   get anonymous(): boolean { return this.of ? this.of.anonymous : this.quota > 0 && this.myLeaf() >= 0; }
   private myLeaf(): number { const l = memberLeaf(secretHashOf(this.secret), this.quota); return this.memberLeaves.findIndex(x => x === l); }
 
   /**
-   * Внести паспорт в список для анонимных операций. Один раз: операция подписана did владельца
-   * (сеть проверяет паспорт), дальше закрытые операции этот did не называют.
+   * Enroll a passport in the list for anonymous operations. Once: the operation is signed with the holder's did
+   * (the network checks the passport), after that shielded operations do not name this did.
    */
   async enroll(passport: { credential: Credential; disclosures: Disclosure[] }): Promise<TxResult> {
-    if (!this.client) throw new Error('кошелёк не подключён');
+    if (!this.client) throw new Error('the wallet is not connected');
     const ops = passport.disclosures.find(d => d.name === 'ops')?.value as { per_min?: number } | undefined;
     const quota = ops?.per_min ?? (passport.credential.kind === 'organization' ? DEFAULT_PARAMS.limits.organization.per_min : DEFAULT_PARAMS.limits.person.per_min);
     const r = await this.client.send('passport.enroll', { ...passport, secret_hash: hex(secretHashOf(this.secret)) } as unknown as Json);
@@ -85,15 +85,15 @@ export class Wallet {
   }
 
   /**
-   * Подписать операцию одноразовым ключом (или signer) и приложить доказательство лимита:
-   * «мой паспорт в списке, это моя k-я операция в этой минуте». k можно задать (для проверок).
+   * Sign an operation with a one-time key (or signer) and attach a limit proof:
+   * "my passport is in the list, this is my k-th operation in this minute". k can be set (for checks).
    */
   async rateLimited(type: TxType, body: Record<string, unknown>, signer: KeyPair = generateKeyPair(), forceK?: number): Promise<Tx> {
-    if (this.of) return this.of.rateLimited(type, body, signer, forceK);     // один лимит на человека, счётчик общий
-    if (!this.client) throw new Error('кошелёк не подключён');
+    if (this.of) return this.of.rateLimited(type, body, signer, forceK);     // one limit per person, a shared counter
+    if (!this.client) throw new Error('the wallet is not connected');
     const at = Date.now(), epoch = Math.floor(at / EPOCH_MS);
     const k = forceK ?? (this.used.get(epoch) ?? 0);
-    if (k >= this.quota) throw new Error('лимит операций в эту минуту исчерпан');
+    if (k >= this.quota) throw new Error('the operation limit for this minute is used up');
     if (forceK === undefined) this.used.set(epoch, k + 1);
     const index = this.myLeaf();
     const { path, root } = this.members.path(index);
@@ -104,11 +104,11 @@ export class Wallet {
     return signTx(signer, { chain: this.client.chain, type, body: { ...body, rl: { proof, inputs } } as unknown as Json, at });
   }
   /**
-   * Метка человека для отзыва (spec 07 §Голос человека, ADR 0060): схема person — «мой паспорт в списке», nf от
-   * области участника, без номера: одна метка на паспорт. Корень списка подтверждается доказательством листа состояния.
+   * The person tag for a review (spec 07 §Person's vote, ADR 0060): the person circuit — "my passport is in the list", nf from
+   * the participant's scope, without a number: one tag per passport. The list root is confirmed by a state leaf proof.
    */
   async personProof(o: { subject: Did; agreement: string; role: string; by: string }): Promise<ReviewPerson> {
-    if (!this.client || !this.anonymous) throw new Error('паспорт не внесён в список сети (enroll)');
+    if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
     const scope = reviewEpoch(o.subject), index = this.myLeaf();
     const { path, root } = this.members.path(index);
     const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: reviewPersonMessage(o) };
@@ -116,15 +116,15 @@ export class Wallet {
       root: inputs.root, scope: String(scope), nf: inputs.nf, msg: inputs.msg }, personPublic(inputs));
     const u = new URL('/proof', this.client.url); u.searchParams.set('key', JSON.stringify(['members']));
     const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
-    if (!r.ok) throw new Error(`узел не дал доказательства списка: ${r.status}`);
+    if (!r.ok) throw new Error(`the node did not give a proof of the list: ${r.status}`);
     return { proof, inputs, members: await r.json() as ReviewPerson['members'] };
   }
   /**
-   * Голос (ADR 0100): метка паспорта в области голосования, приложенная к выбору. Подписывает голос одноразовый ключ —
-   * ни кошелёк, ни паспорт в операции не названы.
+   * A vote (ADR 0100): the passport's tag in the ballot's scope, attached to the choice. The vote is signed with a one-time key —
+   * neither the wallet nor the passport is named in the operation.
    */
   async voteTx(ballot: string, choice: number): Promise<Tx> {
-    if (!this.client || !this.anonymous) throw new Error('паспорт не внесён в список сети (enroll)');
+    if (!this.client || !this.anonymous) throw new Error('the passport is not enrolled in the network list (enroll)');
     const scope = voteScope(ballot), index = this.myLeaf();
     const { path, root } = this.members.path(index);
     const inputs: PersonInputs = { root: hex(root), scope, nf: hex(personNullifier(this.secret, scope)), msg: voteMessage(ballot, choice) };
@@ -134,7 +134,7 @@ export class Wallet {
   }
   get address(): ShieldedAddress { return { did: this.keys.did, owner: hex(this.owner) }; }
 
-  /** Подключить к клиенту сети: снимок записей, затем каждая новая запись по подписке. */
+  /** Connect to a network client: a snapshot of the notes, then every new note by subscription. */
   async attach(client: ChainClient) {
     this.client = client;
     this.audit = await auditConfig(client.url).catch(() => null);
@@ -151,87 +151,87 @@ export class Wallet {
   }
 
   private enqueue(outputs: { index: number; cm: string; note: NoteCipher | null }[], nullifiers: string[]) {
-    this.queue = this.queue.then(() => this.ingest(outputs, nullifiers)).catch(() => { /* испорченная запись не ломает кошелёк */ }).then(() => { for (const w of [...this.waiters]) w(); });
+    this.queue = this.queue.then(() => this.ingest(outputs, nullifiers)).catch(() => { /* a corrupted note does not break the wallet */ }).then(() => { for (const w of [...this.waiters]) w(); });
   }
 
   private async ingest(outputs: { index: number; cm: string; note: NoteCipher | null }[], nullifiers: string[]) {
     for (const o of outputs) {
       this.leaves[o.index] = unhex(o.cm);
-      if (!o.note) continue;                                // лист скрытого переноса: не запись, только место в дереве
+      if (!o.note) continue;                                // a hidden move leaf: not a note, only a place in the tree
       const n = await decryptNote(o.note, this.keys);
       if (!n || n.owner !== hex(this.owner)) continue;
       const cm = noteCommitment(BigInt(n.value), assetField(n.currency), this.owner, unhex(n.rho));
-      if (cm !== unhex(o.cm)) continue;                     // запись не сходится с тем, что в сети
+      if (cm !== unhex(o.cm)) continue;                     // the note does not match what is on the network
       if (n.value === 0) continue;
       this.notes.set(o.cm, { value: n.value, currency: n.currency, rho: unhex(n.rho), cm, index: o.index, nf: hex(nullifierOf(this.sk, cm)), spent: false });
     }
-    // метки траты — в конце: кто ждёт трату, увидит и новые записи того же блока
+    // nullifiers come last: whoever waits for a spend will also see the new notes of the same block
     for (const nf of nullifiers) this.spent.add(nf);
     for (const n of this.notes.values()) n.spent = this.spent.has(n.nf);
   }
 
-  /** Дождаться, пока кошелёк увидит запись (по событию). */
+  /** Wait until the wallet sees a note (on the event). */
   private until(cond: () => boolean): Promise<void> {
     if (cond()) return Promise.resolve();
     return new Promise(r => { const w = () => { if (cond()) { this.waiters.delete(w); r(); } }; this.waiters.add(w); });
   }
 
-  /** Записи, занятые идущими операциями: их не берут другие операции, пока сеть не ответила. */
+  /** Notes held by operations in progress: other operations do not take them until the network has answered. */
   private reserved = new Set<string>();
-  /** Закрытый баланс по всем валютам. */
+  /** The shielded balance in all currencies. */
   balances(): Record<string, number> {
     const b: Record<string, number> = {};
     for (const n of this.notes.values()) if (!n.spent) b[n.currency] = (b[n.currency] ?? 0) + n.value;
     return b;
   }
-  /** Своя запись по обязательству (hex): сумма и случайное — для отчёта об оборотах. */
+  /** One's own note by its commitment (hex): the amount and randomness — for the turnover report. */
   noteOf(cm: string): OwnNote | null { return [...this.notes.values()].find(n => hex(n.cm) === cm) ?? null; }
   unspent(currency: string): OwnNote[] { return [...this.notes.values()].filter(n => !n.spent && !this.reserved.has(n.nf) && n.currency === currency).sort((a, b) => b.value - a.value); }
-  /** Занять записи на время операции; освободить — после её итога (потраченные уйдут сами). */
+  /** Hold notes for the duration of an operation; release them after its result (spent ones leave by themselves). */
   private async withReserved<T>(notes: OwnNote[], fn: () => Promise<T>): Promise<T> {
     for (const n of notes) this.reserved.add(n.nf);
     try { return await fn(); } finally { for (const n of notes) this.reserved.delete(n.nf); for (const w of [...this.waiters]) w(); }
   }
   balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
 
-  /** Копия операции для органов аудита (если они есть у сети): открыть её могут только k из них вместе, по ордеру. */
+  /** An operation's copy for the auditors (if the network has them): only k of them together can open it, by warrant. */
   private tagKeys = new Map<string, string[]>();
-  /** Откуда брать ключи метки у органов юрисдикции; по умолчанию — запрос к каждому органу по его url (spec 11 §Поиск по человеку). */
+  /** Where to get the tag keys from a jurisdiction's auditors; by default, a request to each auditor at its url (spec 11 §Search by person). */
   tagKeySource: ((j: Jurisdiction) => Promise<string[]>) | null = null;
-  /** Своя юрисдикция владельца кошелька (по паспорту): копия каждой операции — и для неё (spec 11 §Юрисдикции). */
+  /** The wallet owner's own jurisdiction (by passport): every operation is copied for it too (spec 11 §Jurisdictions). */
   jurisdiction: string | null = null;
   private async tagOf(j: Jurisdiction): Promise<AuditTag> {
     if (!this.tagKeys.has(j.code)) this.tagKeys.set(j.code, await (this.tagKeySource ?? fetchTagKeys(this.keys))(j));
     return makeAuditTag(this.tagKeys.get(j.code)!, j.k);
   }
-  /** Копии для аудита: юрисдикции валюты операции и своей; каждая — для своих органов. */
+  /** Audit copies: the jurisdictions of the operation's currency and one's own; each for its own auditors. */
   private async auditOf(p: AuditPayload): Promise<{ audit?: Record<string, AuditSealed>; audit_tag?: Record<string, AuditTag> }> {
-    // одноразовый кошелёк: для органов это операция владельца — его did и его метка поиска по человеку
+    // one-time wallet: for the auditors this is the owner's operation — their did and their tag for search by person
     if (this.of) return this.of.auditOf({ ...p, by: this.of.keys.did });
     const a = this.audit;
     if (!a) return {};
     const js = a.jurisdictions.filter(j => j.currencies.includes(p.currency) || j.code === this.jurisdiction);
-    if (!js.length) throw new Error(`нет юрисдикции для валюты ${p.currency}: копию для аудита не для кого делать`);
+    if (!js.length) throw new Error(`no jurisdiction for the currency ${p.currency}: there is nobody to make an audit copy for`);
     const audit: Record<string, AuditSealed> = {}, audit_tag: Record<string, AuditTag> = {};
     for (const j of js) { audit[j.code] = await sealForAudit(p as unknown as Json, j.members.map(m => m.did), j.k); audit_tag[j.code] = await this.tagOf(j); }
     return { audit, audit_tag };
   }
 
-  // ---------- построение операции ----------
+  // ---------- building an operation ----------
   /**
-   * Доказать готовую операцию: тело собрано целиком (зашифрованные записи, копия для аудита), доказательство привязано
-   * к нему и к отправителю (proofBinding).
+   * Prove a ready operation: the body is fully assembled (encrypted notes, audit copy), the proof is bound
+   * to it and to the sender (proofBinding).
    */
   private async proven(n: CircuitName, type: TxType, signer: KeyPair, witness: Record<string, unknown>, publicOf: (binding: string) => string[], body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!this.client) throw new Error('кошелёк не подключён');
+    if (!this.client) throw new Error('the wallet is not connected');
     const binding = proofBinding({ chain: this.client.chain, from: signer.did, type, body: body as Json });
     return { ...body, proof: await proveWith(n, { ...witness, binding }, publicOf(binding)) };
   }
 
-  /** Операция кошелька: тело и ключ, которым её подписать (закрытые траты — одноразовый, если паспорт внесён в список). */
+  /** A wallet operation: the body and the key to sign it with (for shielded spends, a one-time key if the passport is enrolled in the list). */
   private async build(type: TxType, o: { inputs: OwnNote[]; outs: { to: ShieldedAddress; value: number }[]; currency: string; pubIn: number; pubOut: number; pubAsset: bigint }, extra: Record<string, unknown> = {}): Promise<{ body: Record<string, unknown>; signer: KeyPair; anon: boolean }> {
-    if (!this.client) throw new Error('кошелёк не подключён');
-    // закрытые траты — без имени отправителя, если паспорт внесён в список (выпуск и пополнение — открытые по смыслу)
+    if (!this.client) throw new Error('the wallet is not connected');
+    // shielded spends go without the sender's name if the passport is enrolled in the list (issuance and top-up are open by nature)
     const anon = this.anonymous && (type === 'shield.transfer' || type === 'shield.withdraw' || type === 'shield.redeem');
     const signer = anon ? generateKeyPair() : this.client.keys;
     const asset = assetField(o.currency);
@@ -239,7 +239,7 @@ export class Wallet {
     while (ins.length < 2) ins.push({ value: 0, currency: o.currency, rho: rand(), cm: 0n, index: 0, nf: '', spent: false });
     const outs = [...o.outs];
     while (outs.length < 2) outs.push({ to: this.address, value: 0 });
-    // корень — по всем листьям, которые видел кошелёк; сеть помнит каждый свой корень
+    // the root is over all the leaves the wallet has seen; the network remembers every root it has had
     const size = this.leaves.length;
     const root = size ? merklePath(this.leaves, 0).root : ZEROS[DEPTH]!;
     const inData = ins.map(n => {
@@ -263,26 +263,26 @@ export class Wallet {
   }
 
   private async submit(type: TxType, tx: { body: Record<string, unknown>; signer: KeyPair; anon: boolean }, spentNfs: string[]): Promise<TxResult> {
-    if (!this.client) throw new Error('кошелёк не подключён');
+    if (!this.client) throw new Error('the wallet is not connected');
     const r = tx.anon ? await this.client.sendTx(await this.rateLimited(type, tx.body, tx.signer)) : await this.client.send(type, tx.body as unknown as Json);
     if (r.ok) await this.until(() => spentNfs.every(nf => this.spent.has(nf)));
     return r;
   }
 
-  /** Подобрать до двух записей на сумму; если не хватает двух — сначала объединить свои записи. */
+  /** Pick up to two notes for an amount; if two are not enough, merge one's own notes first. */
   private async pick(amount: number, currency: string): Promise<OwnNote[]> {
     for (;;) {
-      // сдача от прошлой траты могла прийти в том же блоке и ещё разбираться — дождаться разбора уже пришедшего
+      // the change from the last spend may have come in the same block and still be being processed — wait until what has arrived is processed
       await this.queue;
       const u = this.unspent(currency);
       if (u.reduce((s, n) => s + n.value, 0) < amount) {
-        // часть денег в записях, занятых идущими операциями: их итог вернёт сдачу или освободит записи — ждём его (по событию)
+        // part of the money is in notes held by operations in progress: their result will bring change or release the notes — wait for it (on the event)
         const all = [...this.notes.values()].filter(n => !n.spent && n.currency === currency).reduce((s, n) => s + n.value, 0);
-        if (all < amount) throw new Error(`в закрытом кошельке недостаточно ${currency}`);
+        if (all < amount) throw new Error(`insufficient funds in the shielded wallet: ${currency}`);
         await new Promise<void>(r => { const w = () => { this.waiters.delete(w); r(); }; this.waiters.add(w); });
         continue;
       }
-      // занять сразу, в том же такте: параллельная операция не возьмёт те же записи
+      // hold them at once, in the same tick: a parallel operation will not take the same notes
       if (u[0]!.value >= amount) { this.reserved.add(u[0]!.nf); return [u[0]!]; }
       if (u[0]!.value + u[1]!.value >= amount) { this.reserved.add(u[0]!.nf); this.reserved.add(u[1]!.nf); return [u[0]!, u[1]!]; }
       const [a, b] = [u[0]!, u[1]!];
@@ -291,11 +291,11 @@ export class Wallet {
         const tx = await this.build('shield.transfer', { inputs: [a, b], outs: [{ to: this.address, value: a.value + b.value }], currency, pubIn: 0, pubOut: 0, pubAsset: 0n });
         return this.submit('shield.transfer', tx, [a.nf, b.nf]);
       });
-      if (!r.ok) throw new Error(`объединение записей: ${r.error}`);
+      if (!r.ok) throw new Error(`merging notes: ${r.error}`);
     }
   }
 
-  /** Закрытый перевод: сумма, отправитель записи и получатель не видны никому, кроме сторон. */
+  /** Shielded transfer: the amount, sender and recipient are visible to nobody but the parties. */
   async send(to: ShieldedAddress, amount: number, currency: string): Promise<TxResult> {
     const ins = await this.pick(amount, currency);
     return this.withReserved(ins, async () => {
@@ -305,13 +305,13 @@ export class Wallet {
     });
   }
 
-  /** С открытого счёта в закрытый кошелёк. */
+  /** From an open account to a shielded wallet. */
   async deposit(amount: number, currency: string): Promise<TxResult> {
     const tx = await this.build('shield.deposit', { inputs: [], outs: [{ to: this.address, value: amount }], currency, pubIn: amount, pubOut: 0, pubAsset: assetField(currency) }, { currency, amount });
     return this.submit('shield.deposit', tx, []);
   }
 
-  /** Из закрытого кошелька на открытый счёт (свой или чужой). */
+  /** From a shielded wallet to an open account (one's own or someone else's). */
   async withdraw(to: Did, amount: number, currency: string): Promise<TxResult> {
     const ins = await this.pick(amount, currency);
     return this.withReserved(ins, () => this.withdrawWith(ins, to, amount, currency));
@@ -323,8 +323,8 @@ export class Wallet {
   }
 
   /**
-   * Погасить у эмитента. В сети держатель не назван; эмитенту он предъявляет secret вне сети:
-   * sha256(secret) = claim из операции.
+   * Redeem at an issuer. The holder is not named on the network; they present secret to the issuer outside the network:
+   * sha256(secret) = claim from the operation.
    */
   async redeem(issuer: Did, amount: number, currency: string): Promise<TxResult & { secret: string; claim: string }> {
     const ins = await this.pick(amount, currency);
@@ -339,17 +339,17 @@ export class Wallet {
     return { ...r, secret, claim };
   }
 
-  /** Эмитент выпускает деньги сразу в закрытый кошелёк получателя: сумма открыта, получатель — нет. */
+  /** The issuer issues money straight to the recipient's shielded wallet: the amount is open, the recipient is not. */
   async mintTo(to: ShieldedAddress, amount: number, currency: string): Promise<TxResult> {
     const tx = await this.build('shield.mint', { inputs: [], outs: [{ to, value: amount }], currency, pubIn: amount, pubOut: 0, pubAsset: assetField(currency) }, { currency, amount });
     return this.submit('shield.mint', tx, []);
   }
 
-  // ---------- закрытое эскроу ----------
-  /** Заблокировать строки: общая часть блокировки плательщика и залога стороны. */
+  // ---------- shielded escrow ----------
+  /** Lock lines: the common part of the payer's lock and a party's deposit. */
   private async lockLines(signer: KeyPair, type: 'shield.escrow.open' | 'shield.escrow.deposit', extra: Record<string, unknown>,
     o: { escrow: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; min?: number; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
-    if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
+    if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
     const total = o.lines.reduce((s, l) => s + l.cap, 0);
     const picked = await this.pick(total, o.currency);
     return this.withReserved(picked, () => this.lockWith(picked, signer, type, extra, o));
@@ -377,14 +377,14 @@ export class Wallet {
     };
     const notes = [await encryptNote({ value: change, currency: o.currency, rho: hex(changeRho), owner: hex(this.owner) }, this.keys.did)];
     const openings: LineOpening[] = o.lines.map((l, i) => ({ escrow: o.escrow, index: l.payout, cap: l.cap, currency: o.currency, blind: hex(blinds[i]!), recipient: l.to, payer: this.address, cm: hex(lineCm[i]!) }));
-    // открытие каждой строки — получателю, зашифровано без его имени
-    // seal: false — открытия получателям не отправляются сейчас (их передадут позже, например, при раскрытии заявки)
+    // the opening of each line goes to the recipient, encrypted without their name
+    // seal: false — openings are not sent to the recipients now (they will be passed on later, for example, when a bid is revealed)
     const sealedOpenings = o.seal === false ? openings.map(() => null) : await Promise.all(openings.map(op => encryptFor(op, op.recipient.did)));
     const audit = await this.auditOf({ v: 0, kind: 'lock', by: this.keys.did, owner: hex(this.owner), currency: o.currency, escrow: o.escrow, change: { value: change, rho: hex(changeRho) },
       lines: o.lines.map((l, i) => ({ to: l.to.did, owner: l.to.owner, cap: l.cap, index: l.payout, blind: hex(blinds[i]!) })) });
     const txBody = await this.proven('lock', type, signer, witness, b => lockPublic(pub, b), { ...extra, escrow: o.escrow, inputs: pub, notes, openings: sealedOpenings, ...audit });
-    // подписывает одноразовый ключ сделки; блокировку плательщика — с доказательством лимита по паспорту
-    if (!this.client) throw new Error('кошелёк не подключён');
+    // signed with the deal's one-time key; the payer's lock also carries a limit proof by passport
+    if (!this.client) throw new Error('the wallet is not connected');
     const r = type === 'shield.escrow.open' && this.anonymous ? await this.client.sendTx(await this.rateLimited(type, txBody, signer))
       : await this.client.sendTx(signTx(signer, { chain: this.client.chain, type, body: txBody as unknown as Json }));
     if (r.ok) await this.until(() => ins.filter(n => n.value).every(n => this.spent.has(n.nf)));
@@ -392,34 +392,34 @@ export class Wallet {
   }
 
   /**
-   * Заблокировать деньги в закрытое эскроу. Подписывает операцию одноразовый ключ плательщика
-   * (client подключён с ним). Строки — по выплатам, которые обеспечивает плательщик (lines[i] — выплата i
-   * среди них, по порядку плана). Возвращает открытия строк — их получают получатели.
+   * Lock money in shielded escrow. The operation is signed with the payer's one-time key
+   * (client is connected with it). The lines are for the payouts the payer backs (lines[i] is the i-th payout
+   * among them, in plan order). Returns the lines' openings — the recipients get them.
    */
   async lockEscrow(signer: KeyPair, o: { escrow: string; plan: PlanPublic; keys: Record<string, Did>; currency: string; lines: { cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; seal?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
     const mine = o.plan.payouts.map((po, i) => ({ po, i })).filter(x => !x.po.from_deposit && !x.po.from_deposits).map(x => x.i);
-    if (mine.length !== o.lines.length) throw new Error('строк столько же, сколько выплат плательщика');
+    if (mine.length !== o.lines.length) throw new Error('there must be as many lines as the payer has payouts');
     return this.lockLines(signer, 'shield.escrow.open', { plan: o.plan, keys: o.keys }, { escrow: o.escrow, currency: o.currency, lines: o.lines.map((l, k) => ({ ...l, payout: mine[k]! })), ...(o.cond ? { cond: o.cond } : {}), ...(o.seal === false ? { seal: false } : {}) });
   }
 
-  /** Внести залог роли: строки под выплаты, которые она обеспечивает (плата арбитру, страховой взнос, покрытие). */
-  /** cond — скрытое условие залога из плана (сумма не меньше, валюта, соль): доказательство показывает, что залог ему отвечает. */
+  /** Make a role's deposit: lines for the payouts it backs (arbiter's fee, insurance premium, cover). */
+  /** cond — the hidden deposit condition from the plan (the amount is at least, currency, salt): the proof shows that the deposit meets it. */
   depositEscrow(signer: KeyPair, o: { escrow: string; role: string; currency: string; lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }) {
     return this.lockLines(signer, 'shield.escrow.deposit', { role: o.role }, { escrow: o.escrow, currency: o.currency, lines: o.lines, min: o.lines.reduce((s, l) => s + l.cap, 0), ...(o.cond ? { cond: o.cond } : {}) });
   }
 
   /**
-   * Перенести строку, которую мы внесли, в другую сделку (ADR 0094): до четырёх строк назначения (открыть сделку — с
-   * планом и ключами, или залог роли), остаток — строкой в исходной. signer — ключ роли в сделке назначения.
+   * Move a line we put in into another deal (ADR 0094): up to four destination lines (open the deal with
+   * a plan and keys, or make a role's deposit), the remainder is a line in the source deal. signer — the role key in the destination deal.
    */
   async moveLine(signer: KeyPair, o: { from: { escrow: string; line: number; opening: LineOpening }; to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
     lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
-    if (!this.client) throw new Error('кошелёк не подключён');
-    if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
+    if (!this.client) throw new Error('the wallet is not connected');
+    if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
     const op = o.from.opening;
-    if (op.payer.owner !== hex(this.owner)) throw new Error('переносить строку может только тот, кто её внёс');
+    if (op.payer.owner !== hex(this.owner)) throw new Error('a line can be moved only by whoever put it in');
     const moved = o.lines.reduce((s, l) => s + l.cap, 0);
-    if (moved > op.cap) throw new Error(`в строке ${op.cap}, перенести ${moved} нельзя`);
+    if (moved > op.cap) throw new Error(`the line holds ${op.cap}, cannot move ${moved}`);
     const asset = assetField(op.currency), esc = escrowField(o.to.escrow), srcEsc = escrowField(op.escrow);
     const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
     const blinds = lines.map(() => rand()), remBlind = rand(), rem = op.cap - moved;
@@ -444,18 +444,18 @@ export class Wallet {
   }
 
   /**
-   * Трата по доверенности (ADR 0097): мы — получатель строки, выплата которой допускает трату получателем
-   * (`move.delegate`); переносим её в сделку назначения, как плательщик при переносе строки. Деньги остаются
-   * плательщика: строки назначения и остаток — его (возврат придёт ему); открытия — получателям и ему.
+   * Spending by power of attorney (ADR 0097): we are the recipient of a line whose payout allows spending by the recipient
+   * (`move.delegate`); we move it into the destination deal as a payer does in a line move. The money stays
+   * the payer's: the destination lines and the remainder are theirs (a refund comes to them); the openings go to the recipients and to them.
    */
   async spendLine(signer: KeyPair, o: { from: { escrow: string; line: number; opening: LineOpening }; to: { escrow: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string };
     lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string } }): Promise<TxResult & { openings: LineOpening[]; rem: LineOpening }> {
-    if (!this.client) throw new Error('кошелёк не подключён');
-    if (!o.lines.length || o.lines.length > 4) throw new Error('от 1 до 4 строк');
+    if (!this.client) throw new Error('the wallet is not connected');
+    if (!o.lines.length || o.lines.length > 4) throw new Error('from 1 to 4 lines');
     const op = o.from.opening;
-    if (op.recipient.owner !== hex(this.owner)) throw new Error('тратить строку может только её получатель');
+    if (op.recipient.owner !== hex(this.owner)) throw new Error('a line can be spent only by its recipient');
     const moved = o.lines.reduce((s, l) => s + l.cap, 0);
-    if (moved > op.cap) throw new Error(`в строке ${op.cap}, потратить ${moved} нельзя`);
+    if (moved > op.cap) throw new Error(`the line holds ${op.cap}, cannot spend ${moved}`);
     const owner = unhex(op.payer.owner);
     const asset = assetField(op.currency), esc = escrowField(o.to.escrow), srcEsc = escrowField(op.escrow);
     const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
@@ -482,24 +482,24 @@ export class Wallet {
   }
 
   /**
-   * Скрытый перенос (ADR 0095): строку, которую факт исходной сделки превратил в лист дерева записей, перенести в
-   * сделку назначения (to: условия terms и соль из факта; открыть — план и ключи, или залог роли), не называя исходную
-   * сделку. back — после срока: всё записью себе (назначение знать не нужно: to = null, хеш — из листа). Остаток — записью себе.
+   * Hidden move (ADR 0095): a line that a fact of the source deal has turned into a leaf of the note tree is moved into
+   * the destination deal (to: the terms and salt from the fact; to open it — the plan and keys, or a role's deposit) without naming the source
+   * deal. back — after the deadline: everything as a note to oneself (the destination need not be known: to = null, the hash is from the leaf). The remainder is a note to oneself.
    */
   async moveHidden(signer: KeyPair, o: { opening: LineOpening; leaf: { index: number; until: number; commit: string }; to: { escrow: string; terms: string; salt: string; plan?: PlanPublic; keys?: Record<string, Did>; role?: string } | null;
     lines: { payout: number; cap: number; to: ShieldedAddress }[]; cond?: { min: number; salt: string }; back?: boolean }): Promise<TxResult & { openings: LineOpening[] }> {
-    if (!this.client) throw new Error('кошелёк не подключён');
+    if (!this.client) throw new Error('the wallet is not connected');
     const op = o.opening;
-    if (op.payer.owner !== hex(this.owner)) throw new Error('переносить строку может только тот, кто её внёс');
-    if (o.back ? o.lines.length || o.to : (!o.lines.length || o.lines.length > 4 || !o.to)) throw new Error(o.back ? 'назад — без строк и назначения' : 'от 1 до 4 строк и назначение');
+    if (op.payer.owner !== hex(this.owner)) throw new Error('a line can be moved only by whoever put it in');
+    if (o.back ? o.lines.length || o.to : (!o.lines.length || o.lines.length > 4 || !o.to)) throw new Error(o.back ? 'back: without lines and a destination' : 'from 1 to 4 lines and a destination');
     const to = o.to ?? { escrow: '', terms: '', salt: hex(0n) };
     const moved = o.lines.reduce((s, l) => s + l.cap, 0);
-    if (moved > op.cap) throw new Error(`в строке ${op.cap}, перенести ${moved} нельзя`);
+    if (moved > op.cap) throw new Error(`the line holds ${op.cap}, cannot move ${moved}`);
     await this.until(() => this.leaves[o.leaf.index] !== undefined);
     const asset = assetField(op.currency), esc = o.back ? 0n : escrowField(to.escrow);
     const commit = unhex(o.leaf.commit);
-    if (!o.back && moveCommit(to.escrow, to.terms, unhex(to.salt)) !== commit) throw new Error('назначение — не то, что за хешем факта');
-    if (this.leaves[o.leaf.index] !== moveLeaf(unhex(op.cm), commit, o.leaf.until)) throw new Error('лист в дереве — не эта строка и не это назначение');
+    if (!o.back && moveCommit(to.escrow, to.terms, unhex(to.salt)) !== commit) throw new Error('the destination is not the one behind the fact\'s hash');
+    if (this.leaves[o.leaf.index] !== moveLeaf(unhex(op.cm), commit, o.leaf.until)) throw new Error('the leaf in the tree is not this line and this destination');
     const { path, root } = merklePath(this.leaves, o.leaf.index);
     const lines = [...o.lines]; while (lines.length < 4) lines.push({ payout: 99, cap: 0, to: this.address });
     const blinds = lines.map(() => rand()), remRho = rand(), rem = op.cap - moved;
@@ -525,18 +525,18 @@ export class Wallet {
     return { ...r, openings };
   }
 
-  /** Получатель проверяет до отгрузки: открытие сходится со строкой в сети — деньги действительно заблокированы для него. */
+  /** The recipient checks before shipping: the opening matches the line on the network — the money really is locked for them. */
   static checkOpening(op: LineOpening, lineCm: string): boolean {
     return hex(lineCommitment(BigInt(op.cap), assetField(op.currency), escrowField(op.escrow), op.index, unhex(op.recipient.owner), unhex(op.payer.owner), unhex(op.blind))) === lineCm;
   }
 
   /**
-   * Забрать строку: выплата (mode 0) — получателю, остаток плательщику; возврат (mode 1) — всё плательщику.
-   * Забрать может тот, у кого открытие строки; кому уйдут деньги, зашито в строке.
+   * Claim a line: a payout (mode 0) goes to the recipient, the remainder to the payer; a refund (mode 1) goes entirely to the payer.
+   * Whoever has the line's opening can claim it; who gets the money is fixed in the line.
    */
-  /** tax — выплата облагается налогом в сделке (ADR 0099): нынешняя таблица ставок сети (/tax); налог уходит казне. */
+  /** tax — the payout is subject to tax in the deal (ADR 0099): the network's current rate table (/tax); the tax goes to the treasury. */
   async claimLine(signer: KeyPair, o: { opening: LineOpening; line: number; mode: 0 | 1; src?: { value: number; blind: string }; tax?: TaxRate[] }): Promise<TxResult> {
-    if (!this.client) throw new Error('кошелёк не подключён');
+    if (!this.client) throw new Error('the wallet is not connected');
     const client = this.client;
     const op = o.opening, asset = assetField(op.currency);
     let pay = op.cap;
@@ -564,7 +564,7 @@ export class Wallet {
     }
     const notes = [await encryptNote({ value: net, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
-    // запись налога — казне (её кошелёк откроет); налога нет (возврат, валюты нет в таблице) — запись нулевая, себе
+    // the tax note goes to the treasury (its wallet will open it); with no tax (a refund, the currency is not in the table) it is a zero note to oneself
     if (o.tax) notes.push(await encryptNote({ value: tax, currency: op.currency, rho: hex(rhoTax), owner: treasury?.owner ?? hex(0n) }, treasury?.did ?? this.keys.did));
     const audit = await this.auditOf({ v: 0, kind: 'claim', by: this.keys.did, currency: op.currency, escrow: op.escrow,
       pay: { to: op.recipient.did, owner: op.recipient.owner, value: net, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) },
@@ -573,25 +573,25 @@ export class Wallet {
     return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: body as unknown as Json }));
   }
 
-  /** Дождаться, пока кошелёк разберёт все уже полученные записи. */
+  /** Wait until the wallet has processed all the notes already received. */
   flush(): Promise<void> { return this.queue; }
 
-  /** Дождаться условия по кошельку (проверяется после каждой новой записи из сети). */
+  /** Wait for a condition on the wallet (checked after every new note from the network). */
   waitUntil(cond: () => boolean): Promise<void> { return this.until(cond); }
 
-  /** Дождаться, пока на закрытом счёте будет не меньше суммы (по событиям сети). */
+  /** Wait until the shielded account has at least the amount (on network events). */
   waitBalance(currency: string, min: number) { return this.until(() => this.balance(currency) >= min); }
 }
 
 export type { HashId };
 
-/** Ключи метки у органов: каждый орган отдаёт ключ только самому человеку (did — подпись конверта), запечатанным для него. */
+/** The auditors' tag keys: each auditor gives the key only to the person themselves (did — the envelope's signature), sealed for them. */
 export function fetchTagKeys(keys: KeyPair) {
   return (j: Jurisdiction) => Promise.all(j.members.map(async m => {
-    if (!m.url) throw new Error(`у органа ${m.name} нет адреса: ключ метки не получить`);
+    if (!m.url) throw new Error(`the auditor ${m.name} has no address: cannot get the tag key`);
     const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_TAGKEY, body: {} }), MT_AUDIT_TAGKEY);
     const s = (res.body as { sealed?: unknown } | null)?.sealed;
-    if (!isSealed(s)) throw new Error('ключ метки должен быть запечатан');
+    if (!isSealed(s)) throw new Error('the tag key must be sealed');
     return ((await unseal(s, keys)) as { key: string }).key;
   }));
 }

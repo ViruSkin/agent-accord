@@ -1,5 +1,5 @@
-// Эталонные примеры сети Accord (spec 12): операции, блоки, итоги, хеши состояний; хеш Poseidon2, записи, дерево.
-// Пишет accord-protocol/test-vectors/v0/chain.json. Запуск: bun run gen-vectors
+// Accord network reference examples (spec 12): operations, blocks, results, state hashes; the Poseidon2 hash, notes, the tree.
+// Writes accord-protocol/test-vectors/v0/chain.json. Run: bun run gen-vectors
 import { keyPairFromSeed, fromHex, toHex, createOffer, acceptOffer, signFact, utf8, type KeyPair, type Json, type HashId } from 'accord-core';
 import { stateProof, stateLeaves, leafHash, keyPath, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
   fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
@@ -17,7 +17,7 @@ const g: Genesis = { v: 0, chain: 'accord-vectors', ledger: ledger!.did, time: T
   params: DEFAULT_PARAMS };
 const tx = (k: KeyPair, type: Tx['type'], body: Json, at: number) => signTx(k, { chain: g.chain, type, body, at });
 
-// соглашение с планом для открытого эскроу
+// an agreement with a plan for open escrow
 const plan = { mode: 'escrow', ledger: ledger!.did, payer: 'buyer', currency: 'RUB',
   payouts: [{ to: 'seller', cap: 30_000, release: { fact: 'got', by: 'buyer' } }], refund_all: { deadline: { ms: 3_600_000 } } };
 const offer = createOffer(alice!, { profile: 'demo/v0', roles: { buyer: alice!.did, seller: bob!.did }, terms: { payment: plan } as unknown as Json, ttlMs: 3_600_000, now: new Date(T0 + 1000) });
@@ -29,10 +29,10 @@ const got = signFact(alice!, { agreement: id, role: 'buyer', event: 'got', data:
 const t1 = tx(verifier!, 'reserve.attest', { issuer: issuer!.did, currency: 'RUB', amount: 1_000_000, until: T0 + YEAR }, T0 + 5_000);
 const t2 = tx(issuer!, 'issue', { currency: 'RUB', amount: 100_000, to: alice!.did }, T0 + 6_000);
 const t3 = tx(alice!, 'transfer', { currency: 'RUB', amount: 20_000, to: bob!.did }, T0 + 7_000);
-const t4 = tx(issuer!, 'issue', { currency: 'RUB', amount: 2_000_000, to: alice!.did }, T0 + 8_000);              // сверх резерва
+const t4 = tx(issuer!, 'issue', { currency: 'RUB', amount: 2_000_000, to: alice!.did }, T0 + 8_000);              // beyond the reserve
 const plan_blocks: { name: string; time: number; txs: Tx[]; expect_codes: (string | null)[] }[] = [
-  { name: 'резерв, выпуск, перевод, выпуск сверх резерва', time: T0 + 10_000, txs: [t1, t2, t3, t4], expect_codes: [] },
-  { name: 'перевод без денег, повтор, лимит без паспорта (2 подряд), депозит-гарантия', time: T0 + 20_000, txs: [
+  { name: 'reserve, issuance, transfer, issuance beyond the reserve', time: T0 + 10_000, txs: [t1, t2, t3, t4], expect_codes: [] },
+  { name: 'transfer without money, repeat, limit without a passport (2 in a row), stake', time: T0 + 20_000, txs: [
     tx(bob!, 'transfer', { currency: 'RUB', amount: 999_999, to: alice!.did }, T0 + 15_000),
     t3,
     tx(stranger!, 'transfer', { currency: 'RUB', amount: 1, to: alice!.did }, T0 + 15_001),
@@ -40,7 +40,7 @@ const plan_blocks: { name: string; time: number; txs: Tx[]; expect_codes: (strin
     tx(stranger!, 'transfer', { currency: 'RUB', amount: 1, to: alice!.did }, T0 + 15_003),
     tx(bob!, 'stake.lock', { currency: 'RUB', amount: 5_000, beneficiary: accreditor!.did, purpose: 'arbiter' }, T0 + 16_000),
   ], expect_codes: [] },
-  { name: 'открытое эскроу: блокировка, факт «получил» — выплата продавцу', time: T0 + 50_000, txs: [
+  { name: 'open escrow: lock, the fact "received" — payout to the seller', time: T0 + 50_000, txs: [
     tx(alice!, 'escrow.open', { agreement } as unknown as Json, T0 + 30_000),
     tx(alice!, 'escrow.fact', { fact: got } as unknown as Json, T0 + 41_000),
   ], expect_codes: [] },
@@ -56,28 +56,28 @@ for (const b of plan_blocks) {
 const f = (x: bigint) => hex(x);
 const frontier = ZEROS.slice(0, DEPTH);
 const roots = [1n, 2n, 3n].map((leaf, i) => f(appendLeaf(frontier, i, leaf)));
-const sk = fieldOf(utf8('пример ключа кошелька'));
+const sk = fieldOf(utf8('example wallet key'));
 const cm = noteCommitment(150_000n, assetField('RUB'), ownerOf(sk), 777n);
 await Bun.write(out, JSON.stringify({
-  description: 'Accord: сеть Accord — операции, блоки, итоги, хеши состояний; хеш Poseidon2 и производные. См. spec/12-network.md',
+  description: 'Accord: the Accord network — operations, blocks, results, state hashes; the Poseidon2 hash and derivatives. See spec/12-network.md',
   keys: [row('accreditor', 0xd0, accreditor!), row('ledger', 0xd1, ledger!), row('validator_1', 0xd2, v1!), row('validator_2', 0xd3, v2!), row('validator_3', 0xd4, v3!), row('validator_4', 0xd5, v4!),
     row('issuer', 0xd6, issuer!), row('verifier', 0xd7, verifier!), row('alice', 0xd8, alice!), row('bob', 0xd9, bob!), row('stranger', 0xda, stranger!)],
   genesis: g,
   genesis_state_hash: stateHash(genesisState(g)),
   blocks: blocks.map(b => ({ ...b, block_id: blockId(b.block) })),
-  checks: ['каждая операция: id = хеш JCS операции; подпись по "accord/tx/v0\\n" ‖ JCS(без sig)',
-    'исполнить блоки по порядку от генезиса: итоги (ok, code) и state_hash каждого блока совпадают',
-    'инвариант: позиция эмитента = деньги в обращении (открытые счета + эскроу + депозиты)'],
+  checks: ['each operation: id = JCS hash of the operation; signature over "accord/tx/v0\\n" ‖ JCS(without sig)',
+    'execute the blocks in order from genesis: the results (ok, code) and state_hash of each block match',
+    'invariant: the issuer\'s position = the money in circulation (open accounts + escrow + stakes)'],
   state_root: {
-    rule: 'spec 12 §Корень состояния: листья { k, v }, путь — SHA-256(JCS(k)), лист — SHA-256("accord/state-leaf/v1\\n" ‖ JCS({k, v})), узел — SHA-256("accord/state-node/v1\\n" ‖ левый ‖ правый), пустое — 32 нулевых байта; поддерево с одним листом — сам лист',
+    rule: 'spec 12 §State root: leaves { k, v }, path — SHA-256(JCS(k)), leaf — SHA-256("accord/state-leaf/v1\\n" ‖ JCS({k, v})), node — SHA-256("accord/state-node/v1\\n" ‖ left ‖ right), empty — 32 zero bytes; a subtree with one leaf is the leaf itself',
     after_block: blocks.length,
     root: blocks.at(-1)!.state_hash,
     leaves: stateLeaves(s).slice(0, 6).map(l => ({ ...l, path_hex: toHex(keyPath(l.k)), hash_hex: toHex(leafHash(l)) })),
     leaf_count: stateLeaves(s).length,
     proofs: [
-      { name: 'остаток Алисы', proof: stateProof(s, ['balance', alice!.did, 'RUB']) },
-      { name: 'остаток Боба', proof: stateProof(s, ['balance', bob!.did, 'RUB']) },
-      { name: 'нет такого счёта (отсутствие)', proof: stateProof(s, ['balance', stranger!.did, 'RUB']) },
+      { name: 'Alice\'s balance', proof: stateProof(s, ['balance', alice!.did, 'RUB']) },
+      { name: 'Bob\'s balance', proof: stateProof(s, ['balance', bob!.did, 'RUB']) },
+      { name: 'no such account (absence)', proof: stateProof(s, ['balance', stranger!.did, 'RUB']) },
     ],
   },
   hash: {
@@ -94,6 +94,6 @@ await Bun.write(out, JSON.stringify({
     member: { secret: f(55n), secret_hash: f(secretHashOf(55n)), quota: 10, leaf: f(memberLeaf(secretHashOf(55n), 10)), rate_nf_epoch_29_k_3: f(rateNullifier(55n, 29, 3)) },
   },
 }, null, 2) + '\n');
-console.log('записано:', out.pathname);
+console.log('written:', out.pathname);
 for (const b of blocks) console.log(b.name, b.results.map(r => r.code ?? 'ok').join(', '));
 process.exit(0);

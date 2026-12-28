@@ -1,19 +1,19 @@
-// Список анонимного лимита (spec 12 §Анонимный лимит) — дерево Меркла глубины DEPTH с хранением узлов.
-// Изменение листа пересчитывает только его ветвь: DEPTH хешей, а не все листья. Узлы неизменяемы: новое дерево
-// делит с прежним все нетронутые поддеревья, поэтому черновой блок, который не приняли, прежнему дереву не вредит.
-// Корень и пути — те же, что по определению (merklePath по всем листьям).
+// The anonymous limit list (spec 12 §Anonymous sender) — a Merkle tree of depth DEPTH with stored nodes.
+// Changing a leaf recomputes only its branch: DEPTH hashes, not all the leaves. Nodes are immutable: the new tree
+// shares all untouched subtrees with the former one, so a draft block that was not accepted does not harm the former tree.
+// The root and paths are the same as by definition (merklePath over all the leaves).
 import { hash, hex, unhex, TAG, ZEROS, DEPTH } from './zk.ts';
 import type { State } from './state.ts';
 
 type N = { h: bigint; l: N | null; r: N | null };
-// пустое поддерево уровня i — null, его хеш ZEROS[i]
+// an empty subtree of level i is null, its hash is ZEROS[i]
 const hOf = (n: N | null, level: number) => (n ? n.h : ZEROS[level]!);
 const join = (l: N | null, r: N | null, level: number): N => ({ h: hash([hOf(l, level - 1), hOf(r, level - 1)], TAG.NODE), l, r });
 
 export class MemberTree {
   private constructor(private readonly top: N | null, readonly size: number) {}
   static empty(): MemberTree { return new MemberTree(null, 0); }
-  /** Построить по всем листьям (один раз — при запуске или подключении). */
+  /** Build from all the leaves (once — on startup or on connecting). */
   static of(leaves: (bigint | undefined)[]): MemberTree {
     const build = (lo: number, level: number): N | null => {
       if (lo >= leaves.length) return null;
@@ -24,9 +24,9 @@ export class MemberTree {
     return new MemberTree(build(0, DEPTH), leaves.length);
   }
   get root(): bigint { return hOf(this.top, DEPTH); }
-  /** Новое дерево с листом index = leaf; прежнее не меняется. */
+  /** A new tree with the leaf index = leaf; the former one does not change. */
   set(index: number, leaf: bigint): MemberTree {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= 2 ** DEPTH) throw new Error('номер листа вне дерева');
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 2 ** DEPTH) throw new Error('the leaf number is outside the tree');
     const put = (n: N | null, level: number): N => {
       if (level === 0) return { h: leaf, l: null, r: null };
       const right = (index >> (level - 1)) & 1;
@@ -34,7 +34,7 @@ export class MemberTree {
     };
     return new MemberTree(put(this.top, DEPTH), Math.max(this.size, index + 1));
   }
-  /** Путь листа: соседи снизу вверх (как merklePath). */
+  /** A leaf's path: siblings from bottom to top (like merklePath). */
   path(index: number): { path: bigint[]; root: bigint } {
     const sibs: bigint[] = [];
     let n = this.top;
@@ -47,9 +47,9 @@ export class MemberTree {
   }
 }
 
-// дерево сети хранится рядом с состоянием (не в нём: оно выводится из листьев)
+// the network's tree is stored next to the state (not in it: it is derived from the leaves)
 const trees = new WeakMap<object, MemberTree>();
-/** Дерево списка для состояния: хранимое, если сходится с листьями и корнем, иначе — построенное заново. */
+/** The list tree for a state: the stored one if it matches the leaves and the root, otherwise rebuilt. */
 export function memberTreeOf(s: State, m: State['members']): MemberTree {
   const t = trees.get(s);
   if (t && t.size === m.leaves.length && hex(t.root) === m.root) return t;
@@ -58,5 +58,5 @@ export function memberTreeOf(s: State, m: State['members']): MemberTree {
   return built;
 }
 export function keepMemberTree(s: State, t: MemberTree) { trees.set(s, t); }
-/** Новое состояние — копия s: берёт дерево s. */
+/** The new state is a copy of s: it takes the tree of s. */
 export function inheritMembers(next: State, s: State) { const t = trees.get(s); if (t) trees.set(next, t); }

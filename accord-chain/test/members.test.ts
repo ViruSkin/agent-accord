@@ -1,4 +1,4 @@
-// Дерево списка анонимного лимита с хранением узлов: те же корень и пути, что по всем листьям; пересчёт — одна ветвь.
+// The tree of the anonymous limit list with stored nodes: the same root and paths as over all the leaves; one branch is recomputed.
 import { describe, expect, test } from 'bun:test';
 import { MemberTree } from '../src/members.ts';
 import { merklePath, hash, hex, TAG, EPOCH_MS } from '../src/zk.ts';
@@ -8,8 +8,8 @@ import { world, passport } from './helpers.ts';
 
 const leaf = (i: number) => hash([BigInt(i + 1), 7n], TAG.MEMBER);
 
-describe('дерево анонимного лимита', () => {
-  test('корень и пути совпадают с расчётом по всем листьям: дописывание, обнуление, построение заново', () => {
+describe('anonymous limit tree', () => {
+  test('the root and paths match the computation over all the leaves: appending, zeroing, rebuilding', () => {
     const leaves: bigint[] = [];
     let t = MemberTree.empty();
     expect(t.root).toBe(merklePath([], 0).root);
@@ -20,7 +20,7 @@ describe('дерево анонимного лимита', () => {
     expect(t.size).toBe(37);
   });
 
-  test('узлы неизменяемы: изменение не трогает прежнее дерево (черновой блок не вредит родителю)', () => {
+  test('nodes are immutable: a change does not touch the former tree (a draft block does not harm the parent)', () => {
     const a = MemberTree.of([leaf(0), leaf(1), leaf(2)]);
     const r = a.root;
     const b = a.set(1, 0n);
@@ -29,7 +29,7 @@ describe('дерево анонимного лимита', () => {
     expect(b.root).toBe(merklePath([leaf(0), 0n, leaf(2)], 0).root);
   });
 
-  test('изменение листа на большом списке — одна ветвь, а не все листы', () => {
+  test('changing a leaf in a large list is one branch, not all the leaves', () => {
     const n = 4000;
     const leaves = Array.from({ length: n }, (_, i) => leaf(i));
     const t0 = performance.now();
@@ -38,13 +38,13 @@ describe('дерево анонимного лимита', () => {
     const t1 = performance.now();
     for (let i = 0; i < 100; i++) t = t.set(n + i, leaf(n + i));
     const perSet = (performance.now() - t1) / 100;
-    expect(perSet * 50).toBeLessThan(buildMs);                       // ветвь в десятки раз дешевле пересчёта всего
+    expect(perSet * 50).toBeLessThan(buildMs);                       // a branch is tens of times cheaper than recomputing everything
     expect(t.path(n + 50).root).toBe(t.root);
   });
 });
 
-describe('корни списка в состоянии сети', () => {
-  test('вносы паспортов: корень — по хранимому дереву; прежние корни действуют до конца следующей минуты, потом забываются', () => {
+describe('list roots in the network state', () => {
+  test('enrolling passports: the root comes from the stored tree; former roots are valid until the end of the next minute, then forgotten', () => {
     const T0 = Date.parse('2026-11-24T10:00:00Z'), W = world(4, T0);
     const s = genesisState(W.g);
     let now = T0;
@@ -58,9 +58,9 @@ describe('корни списка в состоянии сети', () => {
     const ks = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     ks.forEach((k, i) => expect(enroll(k, i).ok).toBe(true));
     expect(s.members.root).toBe(hex(merklePath(s.members.leaves.map(BigInt), 0).root));
-    expect(Object.keys(s.members.roots).length).toBe(4);                  // пустой и три после вносов
+    expect(Object.keys(s.members.roots).length).toBe(4);                  // the empty one and three after the enrollments
     now += 2 * EPOCH_MS;
     new Machine(s, now).begin();
-    expect(Object.keys(s.members.roots)).toEqual([s.members.root]);       // старые корни забыты, текущий — нет
+    expect(Object.keys(s.members.roots)).toEqual([s.members.root]);       // the old roots are forgotten, the current one is not
   });
 });

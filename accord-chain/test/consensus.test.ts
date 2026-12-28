@@ -1,4 +1,4 @@
-// Валидатор после перезапуска: повторяет записанные голоса, а не голосует заново (spec 12 §Согласие узлов, ADR 0105)
+// A validator after a restart: repeats its recorded votes instead of voting anew (spec 12 §Node consensus, ADR 0105)
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair } from 'accord-core';
 import { Consensus, type ConsensusMemory, type ConsensusMsg } from '../src/consensus.ts';
@@ -17,36 +17,36 @@ const node = (me: number, memory: ConsensusMemory | null = null, height = 1) => 
 const proposal = (b: Block, round = 0, height = 1) => ({ t: 'proposal' as const, p: signProposal(keys[(height + round) % 4]!, { chain: 'x', height, round, valid_round: -1, block: b }) });
 const vote = (i: number, kind: 'prevote' | 'precommit', b: Block | null, round = 0) => ({ t: 'vote' as const, v: signVote(keys[i]!, { chain: 'x', kind, height: 1, round, block: b && blockId(b) }) });
 
-describe('память валидатора', () => {
-  test('после перезапуска на том же шаге — тот же голос, а не другой', () => {
+describe('validator memory', () => {
+  test('after a restart at the same step — the same vote, not a different one', () => {
     const a = node(0); a.c.receive(proposal(block(1))); a.c.stop();
     expect(a.votes().map(v => v.block)).toEqual([blockId(block(1))]);
-    const b = node(0, a.saved.at(-1)!); b.c.receive(proposal(block(2))); b.c.stop();     // предложили другой блок
+    const b = node(0, a.saved.at(-1)!); b.c.receive(proposal(block(2))); b.c.stop();     // a different block was proposed
     expect(b.votes().map(v => [v.kind, v.block])).toEqual([['prevote', blockId(block(1))]]);
-    // без памяти тот же узел подписал бы второй голос — двойной
+    // without the memory the same node would sign a second vote — an equivocation
     const c = node(0); c.c.receive(proposal(block(2))); c.c.stop();
     expect(c.votes()[0]!.block).toBe(blockId(block(2)));
   });
 
-  test('зафиксированный блок помнится: в следующем раунде за другой не голосует', () => {
+  test('the locked block is remembered: in the next round it does not vote for another one', () => {
     const a = node(0), x = block(1);
     a.c.receive(proposal(x)); a.c.receive(vote(2, 'prevote', x)); a.c.receive(vote(3, 'prevote', x)); a.c.stop();
     expect(a.votes().map(v => v.kind)).toEqual(['prevote', 'precommit']);
     expect(a.saved.at(-1)!.lockedRound).toBe(0);
     const b = node(0, a.saved.at(-1)!);
-    b.c.receive(vote(2, 'prevote', null, 1)); b.c.receive(vote(3, 'prevote', null, 1));   // сеть ушла в раунд 1
+    b.c.receive(vote(2, 'prevote', null, 1)); b.c.receive(vote(3, 'prevote', null, 1));   // the network moved to round 1
     b.c.receive(proposal(block(2), 1)); b.c.stop();
     expect(b.votes().filter(v => v.round === 1 && v.kind === 'prevote').map(v => v.block)).toEqual([null]);
   });
 
-  test('предлагающий после перезапуска повторяет своё предложение', () => {
+  test('after a restart the proposer repeats its proposal', () => {
     const a = node(1); a.c.wake(); a.c.stop();
     const b = node(1, a.saved.at(-1)!); b.c.wake(); b.c.stop();
     const p = (o: ConsensusMsg[]) => o.flatMap(m => m.t === 'proposal' ? [blockId(m.p.block)] : []);
     expect(p(b.out)).toEqual(p(a.out));
   });
 
-  test('блоки на диске отстали от голосов: до записанной высоты молчит', () => {
+  test('the blocks on disk are behind the votes: it stays silent until the recorded height', () => {
     const a = node(0, null, 2); a.c.receive(proposal(block(1, 2), 0, 2)); a.c.stop();
     const b = node(0, a.saved.at(-1)!, 1); b.c.receive(proposal(block(3)));
     expect(b.votes()).toEqual([]);

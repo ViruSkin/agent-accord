@@ -1,7 +1,7 @@
-// Метка человека: один паспорт — одна метка в области scope (например, отзывы о данном участнике). spec 07 §Голос
-// человека, ADR 0060. Тот же список сети, что у анонимного лимита (лист H(H(secret), quota)), но без номера k:
-// nf = H(secret, scope) — второй метки в той же области у паспорта нет. О разных областях метки не связать.
-// msg — хеш того, к чему метка приложена: переставить её нельзя.
+// Person tag: one passport — one tag in a given scope (`scope`) (for example, reviews of a given participant). spec 07 §Person's
+// vote, ADR 0060. The same network list as for the anonymous limit (the leaf H(H(secret), quota)), but without the number k:
+// nf = H(secret, scope) — a passport has no second tag in the same scope. Tags in different scopes cannot be linked.
+// msg — the hash of what the tag is attached to: it cannot be moved elsewhere.
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
@@ -14,7 +14,7 @@ global TAG_MEMBER: Field = 8;
 global TAG_RATE: Field = 9;
 global TAG_PERSON: Field = 10;
 
-/// Хеш: губка на перестановке Poseidon2 (ширина 4: 3 поля данных + метка назначения).
+/// Hash: a sponge on the Poseidon2 permutation (width 4: 3 data fields + a purpose tag).
 fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     let mut s = [0, 0, 0, tag];
     for j in 0..N {

@@ -1,209 +1,214 @@
-# accord-chain — сеть Accord
+# accord-chain — the Accord Network
 
-Свой блокчейн проекта (ADR 0009, 0010). Деньги — валюты Accord (`¤THB`, `¤USD`…), которые выпускают
-эмитенты один к одному к национальной валюте. Своего токена нет, комиссий нет. Блоки подтверждают
-аккредитованные организации. Блок окончателен в момент решения, отката нет.
+The project's own blockchain (ADR 0009, 0010). The money is Accord currencies (`¤THB`, `¤USD`…), which issuers issue
+one to one against the national currency. It has no token of its own and no fees. Blocks are confirmed by accredited
+organizations. A block is final at the moment it is decided, there is no rollback.
 
-Чужие сети, их монеты и мосты к ним не используются. Взяты только механизмы: алгоритм согласия
-узлов (Tendermint). Подписи — гибридные постквантовые ядра (Ed25519 + ML-DSA-87, ADR 0019).
+Other networks, their coins and bridges to them are not used. Only mechanisms are taken: the node consensus algorithm
+(Tendermint). Signatures are the core's hybrid post-quantum ones (Ed25519 + ML-DSA-87, ADR 0019).
 
-## Что умеет
-- **Согласие узлов** (`src/consensus.ts`) — алгоритм Tendermint, голоса узлов равны.
-  - Блок решён, когда больше 2/3 узлов подписали за него precommit.
-  - Сеть работает, пока честных и живых узлов больше 2/3: из четырёх можно потерять один.
-  - **Блоки — только когда есть работа:** пришла операция или наступил срок. Пустых блоков «по часам» нет.
-  - Таймеры — только разовые: таймаут раунда и срок ближайшего эскроу.
-- **Список узлов** — аккредитованные с ролью `validator`. Отозвали аккредитацию — узел выбывает
-  со следующего блока.
-- **Эмитенты** (`src/state.ts`):
-  - верификатор подтверждает резерв (`reserve.attest`: сумма и срок);
-  - эмитент выпускает (`issue`) только в пределах резерва за вычетом своей позиции;
-  - гасить (`redeem`) можно у любого эмитента валюты; эмитент подтверждает выплату (`redeem.paid`);
-  - **клиринг:** погасивший чужие деньги эмитент уходит в минус; переводом национальной валюты
-    между резервами и подтверждением получателя (`clearing.settle`) требование закрывается;
-  - сумма позиций эмитентов всегда равна деньгам в обращении.
-- **Переводы**, **эскроу** по подписанному соглашению (язык условий spec 05: факты, сроки,
-  залоги, решения арбитра), **депозиты-гарантии**. Время условий — время блока.
-- **Лимит операций — по паспорту.** Владелец привязывает паспорт (`passport.bind`), лимит —
-  запас и скорость восполнения:
+## What it can do
+- **Node consensus** (`src/consensus.ts`) — the Tendermint algorithm, nodes' votes are equal.
+  - A block is decided when more than 2/3 of the nodes have signed a precommit for it.
+  - The network works as long as more than 2/3 of the nodes are honest and live: out of four, one can be lost.
+  - **Blocks only when there is work:** an operation has arrived or a deadline has come. There are no empty blocks "by
+    the clock".
+  - Timers are only one-shot: the round timeout and the deadline of the nearest escrow.
+- **The node list** — those accredited with the `validator` role. If an accreditation is revoked, the node drops out
+  from the next block.
+- **Issuers** (`src/state.ts`):
+  - a verifier attests the reserve (`reserve.attest`: amount and term);
+  - an issuer issues (`issue`) only within the reserve minus its position;
+  - redemption (`redeem`) is possible at any issuer of the currency; the issuer confirms the payment (`redeem.paid`);
+  - **clearing:** an issuer that has redeemed money issued by others goes negative; the claim is settled by a transfer
+    of the national currency between reserves and the receiver's confirmation (`clearing.settle`);
+  - the sum of the issuers' positions always equals the money in circulation.
+- **Transfers**, **escrow** under a signed agreement (the condition language of spec 05: facts, deadlines, deposits, an
+  arbiter's rulings), **stakes**. The time of the conditions is the block time.
+- **Operation limit — by passport.** The holder binds a passport (`passport.bind`); the limit is an allowance and a
+  refill rate:
 
-  | Кто | Запас | В минуту |
+  | Who | Allowance | Per minute |
   |---|---|---|
-  | без паспорта | 2 | 2 |
-  | человек (по умолчанию) | 10 | 10 |
-  | организация (по умолчанию и аккредитованные) | 120 | 600 |
-  | свой лимит | из утверждения паспорта `ops: { burst, per_min }` | |
+  | without a passport | 2 | 2 |
+  | a person (default) | 10 | 10 |
+  | an organization (default, and accredited ones) | 120 | 600 |
+  | own limit | from the passport claim `ops: { burst, per_min }` | |
 
-  Сумм лимит не касается. Неудачная операция тоже расходует лимит. Повтор операции отвергается,
-  операция действует 10 минут от подписи.
-- **Подписка вместо запросов.** Участник подключается к любому узлу (`/watch`, подписанное
-  приветствие) и получает снимок своего счёта, затем события каждого блока, которые его касаются.
-  Итог своей операции он узнаёт там же.
+  The limit does not concern amounts. A failed operation spends the limit too. A repeated operation is rejected, an
+  operation is valid for 10 minutes from signing.
+- **Subscription instead of requests.** A participant connects to any node (`/watch`, a signed hello) and gets a
+  snapshot of their account, then the events of each block that concern them. They learn the result of their operation
+  there too.
 
-## Операции
-Операция — подписанная участником запись `{ v, chain, from, type, body, at, sig }`, подпись
-`"accord/tx/v0\n"` ‖ JCS. Каждая операция попадает в блок с итогом: успех или причина отказа.
+## Operations
+An operation is a record signed by a participant, `{ v, chain, from, type, body, at, sig }`, with the signature over
+`"accord/tx/v0\n"` ‖ JCS. Every operation goes into a block with its result: success or the reason for refusal.
 
-| Операция | Кто | Что |
+| Operation | Who | What |
 |---|---|---|
-| `accredit`, `unaccredit` | аккредитор сети | роли организаций: `validator`, `issuer`, `verifier`… |
-| `passport.bind` / `passport.revoke` | владелец / верификатор | привязать паспорт / отозвать |
-| `reserve.attest` | верификатор | резерв эмитента: сумма, срок |
-| `issue`, `redeem.paid`, `clearing.settle` | эмитент | выпуск, выплата по гашению, клиринг |
-| `issuer.succession` / `issuer.assume` | аккредитор сети / правопреемник | позиция ушедшего эмитента с резервом — правопреемнику (ADR 0068) |
-| `redeem`, `transfer` | любой | гашение у эмитента, перевод |
-| `escrow.open`, `escrow.fact`, `escrow.deposit` | стороны соглашения | эскроу (spec 05) |
-| `stake.lock`, `stake.resolve` | владелец / получатель | депозит-гарантия |
-| `shield.escrow.open`, `.deposit`, `.fact`, `.claim` | ключи ролей сделки | закрытое эскроу |
-| `shield.escrow.move` / `shield.move.out` | ключ роли назначения / одноразовый ключ | перенос строки / скрытый перенос |
-| `shield.escrow.spend` | ключ роли назначения | трата по доверенности: строку тратит её получатель |
-| `tax.rate` | налоговый орган юрисдикции | ставка налога в сделке по валюте и казна (ADR 0099); облагаемую выплату получатель забирает схемой `claimtax` |
-| `vote.open` / `vote.cast` | организатор / одноразовый ключ | тайное голосование: голос с меткой паспорта (схема `person`), итог в момент срока (ADR 0100) |
-| `group.open`, `group.join`, `group.sum` | организатор группы | группы с порогом |
+| `accredit`, `unaccredit` | the network's accreditor | roles of organizations: `validator`, `issuer`, `verifier`… |
+| `passport.bind` / `passport.revoke` | holder / verifier | bind a passport / revoke it |
+| `reserve.attest` | verifier | an issuer's reserve: amount, term |
+| `issue`, `redeem.paid`, `clearing.settle` | issuer | issuance, payment for a redemption, clearing |
+| `issuer.succession` / `issuer.assume` | the network's accreditor / successor | a departed issuer's position with its reserve passes to a successor (ADR 0068) |
+| `redeem`, `transfer` | anyone | redemption at an issuer, transfer |
+| `escrow.open`, `escrow.fact`, `escrow.deposit` | parties to the agreement | escrow (spec 05) |
+| `stake.lock`, `stake.resolve` | owner / beneficiary | stake |
+| `shield.escrow.open`, `.deposit`, `.fact`, `.claim` | the deal's role keys | shielded escrow |
+| `shield.escrow.move` / `shield.move.out` | a role key in the destination deal / a one-time key | line move / hidden move |
+| `shield.escrow.spend` | a role key in the destination deal | spending by power of attorney: the line is spent by its recipient |
+| `tax.rate` | the jurisdiction's tax authority | the rate of tax in a deal for a currency, and the treasury (ADR 0099); the recipient claims a taxable payout with the `claimtax` circuit |
+| `vote.open` / `vote.cast` | organizer / one-time key | secret ballot: a vote with a passport tag (the `person` circuit), the result at the deadline (ADR 0100) |
+| `group.open`, `group.join`, `group.sum` | the group's organizer | threshold groups |
 
-## Как устроено
-- `tx.ts` — операции и подписи.
-- `state.ts` — состояние и его переходы. Только целые числа и время блока, поэтому любой узел
-  получает из тех же блоков то же состояние.
-- `block.ts` — блоки, голоса, решения. В блоке есть хеш состояния после него: каждый узел исполняет
-  блок сам и сверяет хеш.
-- `consensus.ts` — согласие узлов.
-- `node.ts` — узел сети:
-  - блоки в `blocks.jsonl`, при запуске состояние восстанавливается по ним;
-  - очередь операций;
-  - связь с другими узлами по WebSocket `/p2p`. При запуске узел подключается ко всем известным
-    узлам; кто запустится позже, подключится сам. Повторных попыток по таймеру нет;
-  - отставший узел догоняет по блокам соседей и проверяет решение (подписи больше 2/3 узлов);
-  - `/tx` — принять операцию, `/watch` — подписка участника, `/status` — высота и список узлов
-    (для оператора).
-- `client.ts` — клиент: подписать, отправить, дождаться итога по подписке.
-- `money.ts` — запись сумм: `¤฿1 250.50`, `¤THB 1 250.50`.
+## How it is built
+- `tx.ts` — operations and signatures.
+- `state.ts` — the state and its transitions. Only integers and block time, so any node gets the same state from the
+  same blocks.
+- `block.ts` — blocks, votes, decisions. A block holds the hash of the state after it: every node executes the block
+  itself and compares the hash.
+- `consensus.ts` — node consensus.
+- `node.ts` — a network node:
+  - blocks are in `blocks.jsonl`, on startup the state is restored from them;
+  - an operation queue;
+  - links to other nodes over WebSocket `/p2p`. On startup a node connects to all known nodes; whoever starts later
+    connects by itself. There are no timer-based retries;
+  - a node that has fallen behind catches up from its neighbors' blocks and checks the decision (signatures of more
+    than 2/3 of the nodes);
+  - `/tx` — accept an operation, `/watch` — a participant's subscription, `/status` — the height and the node list (for
+    the operator).
+- `client.ts` — the client: sign, send, wait for the result by subscription.
+- `money.ts` — writing amounts: `¤฿1 250.50`, `¤THB 1 250.50`.
 
-## Закрытые кошельки (`zk.ts`, `wallet.ts`, `notes.ts`, `circuits/transfer`)
-Доказательства с нулевым разглашением: схема на Noir, доказательства UltraHonk (Barretenberg, WASM).
-- **Запись** — деньги в закрытом кошельке: сумма, валюта, владелец, случайное число. В сети лежит
-  только её хеш в дереве записей (глубина 20, миллион записей). Сама запись зашифрована для получателя
-  и без его имени: кошелёк узнаёт свои записи, пробуя расшифровать каждую новую.
-- **Перевод** тратит до двух записей и создаёт две новые: получателю и сдачу себе. Доказательство
-  показывает, что записи есть в дереве, принадлежат отправителю и сумма сходится. Какие записи
-  потрачены, сколько и кому, узлы не видят. Видны только метки траты: повтор метки означает двойную
-  трату, и операция отвергается.
-- **Открыты вход и выход:** выпуск в закрытый кошелёк (`shield.mint`: сумма видна, получатель — нет),
-  пополнение с открытого счёта (`shield.deposit`), вывод на открытый счёт (`shield.withdraw`), гашение
-  (`shield.redeem`). Держатель при гашении в сети не назван: эмитенту он предъявляет вне сети секрет,
-  хеш которого стоит в операции. Поэтому сеть знает, сколько денег в закрытых кошельках, и сумма
-  позиций эмитентов по-прежнему равна всем деньгам.
-- **Ключ закрытого кошелька** выводится из ключа Accord: у человека один ключ.
-- **Закрытый адрес** — did (для шифрования записи) и владелец записи (поле). Плательщику его передают
-  напрямую, а не публикуют.
-- **Общие параметры** для доказательств (около 50 МБ) скачиваются при первом запуске в `crs/` внутри
-  проекта и в git не попадают.
-- **Схема:** `bun scripts/build-circuits.ts` собирает `circuits/transfer/target/transfer.json`.
+## Shielded wallets (`zk.ts`, `wallet.ts`, `notes.ts`, `circuits/transfer`)
+Zero-knowledge proofs: a circuit in Noir, UltraHonk proofs (Barretenberg, WASM).
+- **A note** is money in a shielded wallet: amount, currency, owner, random number. The network holds only its hash in
+  the note tree (depth 20, a million notes). The note itself is encrypted for the recipient without their name: a
+  wallet recognizes its notes by trying to decrypt each new one.
+- **A transfer** spends up to two notes and creates two new ones: to the recipient and the change to oneself. The proof
+  shows that the notes are in the tree, belong to the sender, and the amounts add up. Which notes were spent, how much
+  and to whom, the nodes do not see. Only nullifiers are visible: a repeated nullifier means a double spend, and the
+  operation is rejected.
+- **Entry and exit are open:** issuance to a shielded wallet (`shield.mint`: the amount is visible, the recipient is
+  not), top-up from an open account (`shield.deposit`), withdrawal to an open account (`shield.withdraw`), redemption
+  (`shield.redeem`). On redemption the holder is not named on the network: outside the network they present to the
+  issuer a secret whose hash is in the operation. So the network knows how much money is in shielded wallets, and the
+  sum of the issuers' positions still equals all the money.
+- **The shielded wallet key** is derived from the Accord key: a person has one key.
+- **A shielded address** is a did (to encrypt the note) and the note owner (a field element). It is passed to the payer
+  directly, not published.
+- **The common parameters** for the proofs (about 50 MB) are downloaded on the first run into `crs/` inside the project
+  and do not go into git.
+- **The circuit:** `bun scripts/build-circuits.ts` builds `circuits/transfer/target/transfer.json`.
 
-## Закрытое эскроу (`circuits/lock`, `circuits/claim`, ADR 0009 п. 21)
-«Забирает тот, кому положено»: сеть не выплачивает сама, а только отмечает, какую строку можно забрать.
-- **Одноразовые ключи ролей.** Стороны подписывают операции сделки ключами только этой сделки. В сети
-  нет did участников.
-- **Блокировка** (`shield.escrow.open`). Плательщик тратит свои закрытые записи и создаёт сдачу и
-  строки под свои выплаты (до четырёх за операцию; в плане — до восьми выплат). **Строка выплаты** — хеш: сумма, валюта, сделка, номер, получатель, плательщик,
-  случайное. Сеть видит условия плана (роли, факты, сроки), но не суммы и не получателей.
-  Плательщик передаёт получателю **открытие строки** (вне сети, запечатанным в соглашении).
-  Получатель проверяет его до отгрузки: `Wallet.checkOpening`.
-- **Факты** (`shield.escrow.fact`) подписывает одноразовый ключ роли. Сумма в факте (например,
-  фактическая сумма весового товара или доля в решении арбитра) — тоже хеш: `commitAmount`.
-- **Условия** считает сеть по фактам и времени блока, как в открытом эскроу. Строка становится
-  «к выплате» или «к возврату». По сроку это происходит само: блок появляется ровно к сроку.
-- **Получение** (`shield.escrow.claim`) — доказательство. При выплате получатель получает сумму строки
-  или меньшую сумму из факта, а остаток уходит плательщику. При возврате всё уходит плательщику.
-  Кому идут деньги, зашито в строке: подменить получателя нельзя. Каждая строка забирается один раз.
-- **Залоги** (`shield.escrow.deposit`) устроены так же: сторона блокирует строки под выплаты, которые
-  она обеспечивает.
-  - Страховой взнос — залог магазина (`from_deposit: seller`), покрытие — залог страховщика.
-  - Плату арбитру (`from_deposits`) вносит любая сторона, например открывшая спор.
-  - Остаток и возврат строки идут тому, кто её внёс.
-  - Условие «залог не меньше» (`deposited`) проверяется по открытой нижней границе суммы строк из
-    доказательства залога.
-- **Кто платит арбитру.** Если выплату из залогов обеспечили несколько сторон, платит одна строка:
-  залог роли, названной в решении (`forfeit_from`, проигравшая сторона). Остальные строки этой
-  выплаты возвращаются внёсшим.
-- **Лимит.** У одноразовых ключей нет паспорта, поэтому их операции тратят запас самой сделки:
-  32 операции.
+## Shielded escrow (`circuits/lock`, `circuits/claim`, ADR 0009 item 21)
+"Claimed by whoever is entitled": the network does not pay out itself, it only marks which line can be claimed.
+- **One-time role keys.** The parties sign the deal's operations with keys for this deal only. There are no
+  participants' dids on the network.
+- **Lock** (`shield.escrow.open`). The payer spends their notes and creates change and lines for their payouts (up to
+  four per operation; up to eight payouts in a plan). **A payout line** is a hash: amount, currency, deal, number,
+  recipient, payer, randomness. The network sees the plan's conditions (roles, facts, deadlines), but neither the
+  amounts nor the recipients. The payer passes the **line opening** to the recipient (outside the network, sealed in
+  the agreement). The recipient checks it before shipping: `Wallet.checkOpening`.
+- **Facts** (`shield.escrow.fact`) are signed with the role's one-time key. An amount in a fact (for example, the
+  actual amount of goods sold by weight, or the share in an arbiter's ruling) is a hash too: `commitAmount`.
+- **Conditions** are computed by the network from the facts and the block time, as in open escrow. A line becomes "to
+  be paid out" or "to be refunded". At a deadline this happens by itself: a block appears exactly at the deadline.
+- **Claim** (`shield.escrow.claim`) — a proof. On payout the recipient gets the line's amount or the smaller amount
+  from the fact, and the remainder goes to the payer. On refund everything goes to the payer. Who gets the money is
+  fixed in the line: the recipient cannot be substituted. Each line is claimed once.
+- **Deposits** (`shield.escrow.deposit`) work the same way: a party locks lines for the payouts it backs.
+  - The insurance premium is the shop's deposit (`from_deposit: seller`), the cover is the insurer's deposit.
+  - The arbiter's fee (`from_deposits`) is put in by any party, for example the one that opened the dispute.
+  - A line's remainder and refund go to whoever put it in.
+  - The condition "the deposit is at least" (`deposited`) is checked against the open lower bound of the sum of the
+    lines from the deposit's proof.
+- **Who pays the arbiter.** If several parties have backed a payout from deposits, one line pays: the deposit of the
+  role named in the ruling (`forfeit_from`, the losing party). The other lines of this payout are refunded to those who
+  put them in.
+- **Limit.** One-time keys have no passport, so their operations spend the allowance of the deal itself: 32 operations.
 
-## Сделки вместе (spec 12 §Группы, §Перенос строки, §Скрытый перенос)
-- **Группы с порогом** (`group.open`, `group.join`, `group.sum`, схема `groupsum`, ADR 0088, 0089). Сделки ссылаются
-  на группу; в момент `decide_at` сеть решает итог: участников не меньше порога или скрытая сумма допущенных
-  сделок не меньше цели (доказательство пачки до 32 сделок, суммы не открываются). Не набралось — возврат всем.
-- **Ценные бумаги** (ADR 0091, 0092): депозитарий ведёт бумаги по ISIN; заявки запечатаны и сводятся по расписанию
-  по одной цене.
-- **Перенос строки** (`shield.escrow.move`, схема `move`, ADR 0094). Выплата с `move: { fact, by }`: после факта
-  плательщик строки переносит её (целиком или часть) в сделку, которую назвал факт вместе с хешем её плана и
-  ключей, — открывает её или вносит залог роли. Остаток — строкой в исходной. Деньги не выходят из эскроу.
-- **Общая сделка** (`pool: true`): строки многих плательщиков переносятся в одну; первый перенос её открывает,
-  остальные вносятся без роли. Получателю — все строки, при возврате — каждая своему плательщику.
-- **Скрытый перенос** (`move.hidden { within }`, `shield.move.out`, схема `moveout`, ADR 0095). Факт называет
-  назначение только хешем `commit`; сеть сразу уводит строки выплаты листами дерева записей. Плательщик тратит
-  лист в сделку назначения, не называя ни лист, ни исходную сделку. Не перенёс к сроку — забирает себе (назначение
-  знать не нужно). `Party` делает это сам по разовому триггеру и после перезапуска (`/hidden?cm=`).
-- `party.funding` — чем пополнить кошелёк, если для блокировки или залога не хватает: оплата со счёта у
-  эмитента (spec 12 §Счёт у эмитента, ADR 0102; клиент — `accord-issuer`).
-- **Трата по доверенности** (`move.delegate`, `shield.escrow.spend`, схема `spend`, ADR 0097). Доверитель кладёт сумму в
-  сделку на имя представителя; тот тратит её переносом в сделки — доказывает получатель строки, а деньги остаются
-  плательщика: возвраты и остаток уходят доверителю (открытия для него — `payer_openings`).
-- **После перезапуска** сторона получает открытые сделки снимком, а итоги сделок, закрывшихся без неё, —
-  одним запросом `/closed?ids=` (событие `closed` в `replay`).
+## Deals together (spec 12 §Groups, §Line move, §Hidden move)
+- **Threshold groups** (`group.open`, `group.join`, `group.sum`, the `groupsum` circuit, ADR 0088, 0089). Deals refer
+  to a group; at `decide_at` the network decides the outcome: the participants are no fewer than the threshold, or the
+  hidden sum of the admitted deals is not below the target (a proof for a batch of up to 32 deals, the amounts are not
+  revealed). If it falls short, everyone is refunded.
+- **Securities** (ADR 0091, 0092): a depository keeps securities by ISIN; orders are sealed and matched on a schedule
+  at one price.
+- **Line move** (`shield.escrow.move`, the `move` circuit, ADR 0094). A payout with `move: { fact, by }`: after the
+  fact the line's payer moves it (in whole or in part) into a deal that the fact has named together with the hash of
+  its plan and keys — opens it or makes a role's deposit. The remainder is a line in the source deal. The money does
+  not leave escrow.
+- **Pooled deal** (`pool: true`): the lines of many payers are moved into one; the first move opens it, the others are
+  added without a role. The recipient gets all the lines; on refund each goes to its own payer.
+- **Hidden move** (`move.hidden { within }`, `shield.move.out`, the `moveout` circuit, ADR 0095). The fact names the
+  destination only by the hash `commit`; the network takes the payout's lines out at once as leaves of the note tree.
+  The payer spends the leaf into the destination deal, naming neither the leaf nor the source deal. If not moved by the
+  deadline, the payer takes it back (the destination need not be known). `Party` does this itself with a one-shot
+  trigger, and after a restart (`/hidden?cm=`).
+- `party.funding` — how to top up the wallet if it lacks money for a lock or deposit: payment from an account at an
+  issuer (spec 12 §Issuer account, ADR 0102; the client is `accord-issuer`).
+- **Spending by power of attorney** (`move.delegate`, `shield.escrow.spend`, the `spend` circuit, ADR 0097). The
+  principal puts an amount into a deal in the representative's name; the representative spends it by moving it into
+  deals — the line's recipient does the proving, while the money stays the payer's: refunds and the remainder go to the
+  principal (the openings for them are `payer_openings`).
+- **After a restart** a party gets its open deals as a snapshot, and the outcomes of deals that closed without it with
+  one `/closed?ids=` request (the `closed` event in `replay`).
 
-## Метка человека (`circuits/person`, ADR 0060)
-Тот же список, что у анонимного отправителя, но метка `H(secret, область)` без номера: один паспорт — одна метка
-в области. Так отзыв несёт голос человека о участнике (`review-person.ts`, `wallet.personProof`): второго голоса
-о том же участнике у паспорта нет.
+## Person tag (`circuits/person`, ADR 0060)
+The same list as for the anonymous sender, but the tag is `H(secret, scope)` without a number: one passport — one tag
+in a scope. This is how a review carries a person's vote about a participant (`review-person.ts`,
+`wallet.personProof`): a passport has no second vote about the same participant.
 
-## Скрытый отзыв (та же схема `person`, ADR 0064)
-Закрыв сделку, сторона вносит билет `review.ticket` (`party.ticket`): лист `H(H(secret), 0)` в дереве того, о ком отзыв.
-Отзыв доказывает свой лист в этом дереве по схеме `person`, не называя сделку (`review-hidden.ts`, `party.hiddenReview`):
-автора не знает и тот, о ком отзыв. Корень — лист состояния `["ticket_root", участник, корень]`. Доказательство листа
-состояния несёт **заголовок блока** (`blockHeader`): вместо операций — их хеш, id блока — хеш заголовка.
+## Hidden review (the same `person` circuit, ADR 0064)
+Having closed a deal, a party adds a ticket with `review.ticket` (`party.ticket`): a leaf `H(H(secret), 0)` in the tree
+of the review's subject. The review proves its leaf in this tree with the `person` circuit without naming the deal
+(`review-hidden.ts`, `party.hiddenReview`): even the subject of the review does not know the author. The root is the
+state leaf `["ticket_root", participant, root]`. A proof of a state leaf carries the **block header** (`blockHeader`):
+their hash instead of the operations; the block id is the hash of the header.
 
-## Одноразовый кошелёк (ADR 0066)
-- `party.oneTime(keys, ref)` — закрытый кошелёк на одноразовый ключ: свой адрес, лимит операций и копия для аудита
-  владельца. Деньги в него — закрытым переводом, остаток назад — `sweep(address)`.
-- Пример — оплата подписки на поиск (`accord-agent/examples/search-pass`): индексатор не видит ни did, ни адреса человека.
+## One-time wallet (ADR 0066)
+- `party.oneTime(keys, ref)` — a shielded wallet on a one-time key: its own address, with the owner's operation limit
+  and audit copy. Money goes into it by a shielded transfer, the remainder goes back with `sweep(address)`.
+- An example is paying for a search subscription (`accord-agent/examples/search-pass`): the indexer sees neither the
+  person's did nor their address.
 
-## Анонимный отправитель (`circuits/ratelimit`)
-Лимит по паспорту без имени отправителя, по схеме RLN (лимит частоты через доказательства).
-- **Внесение в список** (`passport.enroll`) — один раз, от своего did с паспортом. В список сети
-  ложится лист `H(H(secret), лимит в минуту)`, лимит берётся из паспорта. Один паспорт — один лист.
-- **Анонимная операция.** Её подписывает новый одноразовый ключ, к ней приложено доказательство
-  `body.rl`:
-  - лист отправителя есть в списке;
-  - метка `H(secret, минута, k)` при k меньше лимита. Повтор метки сеть отвергает, поэтому больше
-    лимита в минуту не пройдёт, сколько ключей ни заводи;
-  - доказательство привязано к хешу самой операции, переставить его на другую нельзя.
-- **Что видно узлам:** только метка минуты. Кто отправил — не видно. Итог анонимной операции
-  рассылается всем подписчикам: отправитель не назван, иначе он своего итога не узнает.
-- **Кошелёк** с внесённым паспортом отправляет так закрытые переводы, вывод, гашение и блокировку
-  в закрытое эскроу.
-- **Ограничение:** окно лимита — минута сети. Запас «подряд» из паспорта здесь не действует, лимит
-  равен числу операций в минуту.
+## Anonymous sender (`circuits/ratelimit`)
+A per-passport limit without the sender's name, following the RLN scheme (rate limiting through proofs).
+- **Enrollment in the list** (`passport.enroll`) — once, under one's own did with a passport. The leaf `H(H(secret),
+  limit per minute)` goes into the network's list, the limit is taken from the passport. One passport — one leaf.
+- **Anonymous operation.** It is signed with a new one-time key and carries a proof in `body.rl`:
+  - the sender's leaf is in the list;
+  - the tag is `H(secret, minute, k)` with k less than the limit. The network rejects a repeated tag, so no more than
+    the limit per minute passes, however many keys one creates;
+  - the proof is bound to the hash of the operation itself, it cannot be moved to another one.
+- **What the nodes see:** only the tag of the minute. Who sent it is not visible. The result of an anonymous operation
+  is sent to all subscribers: the sender is not named and would not learn their result otherwise.
+- **A wallet** with an enrolled passport sends shielded transfers, withdrawals, redemptions and locks into shielded
+  escrow this way.
+- **Limitation:** the limit window is a minute of the network. The passport's "in a row" allowance does not apply here,
+  the limit equals the number of operations per minute.
 
-- **Отзыв и срок паспорта.** Сеть хранит все листы списка. Когда верификатор отзывает паспорт
-  (`passport.revoke`) или паспорт истекает (в начале блока, по времени сети), лист обнуляется и
-  пересчитывается его ветвь до корня. Действительным остаётся только новый корень, поэтому доказательства,
-  построенные раньше, не проходят ни у отозванного, ни у других. Остальные строят новые: кошелёк
-  видит изменение списка по подписке.
+- **Revocation and expiry of a passport.** The network stores all the leaves of the list. When a verifier revokes a
+  passport (`passport.revoke`) or a passport expires (at the beginning of a block, by network time), the leaf is zeroed
+  and its branch is recomputed up to the root. Only the new root remains valid, so proofs built earlier do not pass,
+  neither the revoked one's nor the others'. The others build new ones: the wallet sees the list change by
+  subscription.
 
-## Пока нет
-- **Подписи валидаторов под справками о закрытии** хранятся в памяти узла: после перезапуска
-  их приходится собирать заново.
+## Not there yet
+- **Validators' signatures under closure certificates** are kept in the node's memory: after a restart they have to be
+  collected again.
 
 
-## Запуск
+## Running
 ```
 bun install
-bun test                                   # состояние, эмитенты, лимиты, эскроу; сеть из 4 узлов; закрытые кошельки и эскроу
-bun run cli init --dir data --nodes 4      # ключи узлов, аккредитора, генезис
-bun run cli node --dir data --node 1       # узел 1 (и так же 2, 3, 4 — в отдельных процессах)
+bun test                                   # state, issuers, limits, escrow; a network of 4 nodes; shielded wallets and escrow
+bun run cli init --dir data --nodes 4      # keys of the nodes and the accreditor, genesis
+bun run cli node --dir data --node 1       # node 1 (and likewise 2, 3, 4 — in separate processes)
 ```
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, change and adopt, including in commercial and government systems; the license
+includes a patent grant from the contributors.

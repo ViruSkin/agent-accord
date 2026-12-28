@@ -1,4 +1,4 @@
-// Собрать схемы доказательств (Noir → ACIR) в circuits/<имя>/target/<имя>.json
+// Build the proof circuits (Noir → ACIR) into circuits/<name>/target/<name>.json
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { compile, createFileManager } from '@noir-lang/noir_wasm';
 const only = process.argv.slice(2);
@@ -7,5 +7,5 @@ for (const name of ['transfer', 'lock', 'claim', 'ratelimit', 'person', 'groupsu
   const art = await compile(createFileManager(dir), undefined, (m: string) => console.error(m), () => {});
   mkdirSync(`${dir}/target`, { recursive: true });
   writeFileSync(`${dir}/target/${name}.json`, JSON.stringify(art.program));
-  console.log(`${name}: собрано`);
+  console.log(`${name}: built`);
 }
