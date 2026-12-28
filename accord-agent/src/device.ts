@@ -257,8 +257,8 @@ export class Device {
       send(MT_DEVICE_STATUS, { needs: this.s.needs.slice(-20).map(publicNeed), questions: this.s.questions, notices: this.s.notices } as unknown as Json);
       this.s.notices = []; this.save();
       this.sinks.add(send);
-      // the connection dropped: if the owner's agent is still there, it will subscribe again on our word
-      return () => { this.sinks.delete(send); void this.hello(); };
+      // if the connection drops, the owner's agent comes back by itself; what it missed is sent on subscribing
+      return () => { this.sinks.delete(send); };
     } };
   }
 }

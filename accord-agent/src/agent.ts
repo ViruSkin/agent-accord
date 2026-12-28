@@ -756,7 +756,7 @@ export class Agent {
     }).catch(() => {}); };
     const subs = this.indexers().map(ix => watchReviews(ix.url, this.keys, ix.did, subject, update));
     // the circle's journals by subscription: a note arrives — recalculate at that same moment
-    const logs = circle.map(m => subscribeLog(m.url, this.keys, m.did, { onRecords: recs => {
+    const logs = circle.map(m => subscribeLog(m.url, this.keys, m.did, { keep: true, onRecords: recs => {
       const got = Agent.claimsOf(m.did, subject, recs);
       if (got.length) chain = chain.then(() => { claims.push(...got); if (told) report(); }).catch(() => {});
     } }));

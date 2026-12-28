@@ -170,7 +170,7 @@ export function trackCar(agent: Agent, id: HashId, onPosition: (g: Geo) => void)
   if (!a) throw new Error('no such ride');
   const url = (a.offer.terms as { car_url?: string }).car_url;
   if (!url) throw new Error('the ride has no car address');
-  const sub = subscribeStream(url, agent.keys, a.offer.roles.car!, 'taxi.track', { agreement: id }, { onEvent: env => { if (env.type === 'taxi.position') onPosition(env.body as unknown as Geo); } });
+  const sub = subscribeStream(url, agent.keys, a.offer.roles.car!, 'taxi.track', { agreement: id }, { keep: true, onEvent: env => { if (env.type === 'taxi.position') onPosition(env.body as unknown as Geo); } });
   return { ready: sub.ready, close: () => sub.close() };
 }
 

@@ -54,7 +54,7 @@ export function watchNews(a: Agent, i: Interest, onHit: (h: Hit) => void, type: 
   for (const ix of newsIndexers(a)) {
     const b = a.bind(ix.did, t);
     if (!b) continue;
-    const sub = subscribeStream(ix.url, a.keys, ix.did, MT_INDEXER_QUERY_WATCH, b.query as unknown as Json, { onEvent: env => {
+    const sub = subscribeStream(ix.url, a.keys, ix.did, MT_INDEXER_QUERY_WATCH, b.query as unknown as Json, { keep: true, onEvent: env => {
       if (env.type !== MT_INDEXER_QUERY_MATCH) return;
       const v = verifyQueryMatch(env.body, { query: b.query, schema: b.schema.body });
       if (v.ok) emit({ ...v.hit, indexer: ix.did, schema: b.schema });
