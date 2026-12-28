@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import {
   replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
-  verifyAgreement, partiesOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
+  RESPONDENT_ROLE, verifyAgreement, partiesOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal, unseal, atTime, reconnectPause, type Sealed,
 } from 'accord-core';
-import { factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { CLAIM_PAYOUT, MT_CLAIM, Wallet, checkClaim, isClaim, type Claim, type ClaimTerms, type LineOpening, factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 /** Payment in the agreement: shielded escrow of the Accord Network (a plan without amounts). */
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
@@ -38,7 +38,9 @@ export interface Ruling {
 /** Statements and evidence in one case: how many from one party, and the size of one (text and data, bytes of JSON). */
 const MAX_EVIDENCE = 100, MAX_EVIDENCE_BYTES = 256 * 1024;
 
-export interface ArbiterConfig { tariff: ArbiterTariff }
+export interface ArbiterConfig { tariff: ArbiterTariff; /** How long the other side of a claim may think over its answer. */ answer_ms?: number }
+/** At least this long: the other side did not know about the claim. */
+const ANSWER_MS = 3 * 86_400_000;
 /** No tariff — free for any amount. */
 const FREE_TARIFF: ArbiterTariff = { currency: 'RUB', brackets: [{ upto: null, fee: 0 }] };
 
@@ -46,12 +48,12 @@ export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
   private constructor(readonly node: Node) {}
 
-  static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff } = {}): Promise<Arbiter> {
+  static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff; answer_ms?: number } = {}): Promise<Arbiter> {
     const tariff = config.tariff ?? FREE_TARIFF;
     const bad = tariffErrors(tariff);
     if (bad.length) throw new Error(`tariff: ${bad.join('; ')}`);
     await Node.init(dir, { public_url: config.public_url ?? null, ...(config.name ? { name: config.name } : {}) });
-    writeJson(join(dir, 'arbiter.json'), { tariff });
+    writeJson(join(dir, 'arbiter.json'), { tariff, ...(config.answer_ms ? { answer_ms: config.answer_ms } : {}) });
     return Arbiter.open(dir);
   }
 
@@ -158,6 +160,7 @@ export class Arbiter {
   private taking = new Map<string, Promise<void>>();
   /** Take a case the network has drawn us for: check the agreement, keep it, sit in the arbiter's seat of the deal. */
   private take(from: Did, id: HashId, deal: Agreement | undefined): Promise<void> {
+    if (isClaim(deal?.offer)) return this.takeClaim(from, id, deal!);
     const v = verifyAgreement(deal);
     if (!v.ok || !v.complete || offerId(v.offer) !== id) throw new AccordError('bad_request', 'deal: the concluded agreement of this deal');
     if (!partiesOf(v.offer).includes(from)) throw new AccordError('forbidden', 'you are not a party to this deal');
@@ -175,6 +178,61 @@ export class Arbiter {
     })().finally(() => this.taking.delete(id));
     this.taking.set(id, run);
     return run;
+  }
+
+  /**
+   * A claim after a closed deal (spec 06 §Claim): the other side has not signed it, but it has signed the lot in the first deal. We take the case if the
+   * network has drawn us, and tell the other side.
+   */
+  private takeClaim(from: Did, id: HashId, deal: Agreement): Promise<void> {
+    const c = checkClaim(deal), party = this.node.party, first = c.terms.deal.offer;
+    if (c.id !== id || from !== c.claimant) throw new AccordError('forbidden', 'a claim is brought by its author');
+    const { key } = this.promised(first), answer = this.config().answer_ms ?? ANSWER_MS;
+    if (!party) throw new AccordError('unavailable', 'the arbiter is not connected to the Accord Network');
+    if (c.term_ms < 2 * answer) throw new AccordError('bad_request', 'claim: the term leaves no time for an answer and a ruling');
+    const run = this.taking.get(id) ?? (async () => {
+      const [before, drawn] = await Promise.all([party.client.proven(['pescrow', c.about]) as Promise<unknown> as Promise<{ state: string } | null>, party.drawn(id, ARBITER_ROLE, 10_000).catch(e => { throw new AccordError('conflict', (e as Error).message); })]);
+      if (drawn !== key) throw new AccordError('forbidden', 'the network has drawn another arbiter for this claim');
+      if (before?.state !== 'closed') throw new AccordError('conflict', 'the first deal is not closed: open a dispute in it');
+      this.node.deals().keep(deal, { role: ARBITER_ROLE, key });
+      await party.takeSeat(id, c.seat.keys);
+      this.change(id, x => ({ ...x, claim: { about: c.about as HashId, answer_until: new Date(Date.now() + answer).toISOString(), told: null } }));
+      void this.tell(id);
+    })().finally(() => this.taking.delete(id));
+    this.taking.set(id, run);
+    return run;
+  }
+  private telling = new Set<string>();
+  /** Tell the other side about a claim; if it cannot be reached — again after a growing pause, until the case is over. */
+  private async tell(id: HashId): Promise<void> {
+    if (this.telling.has(id)) return;
+    this.telling.add(id);
+    try {
+      for (let n = 0; ; n++) {
+        const c = this.case(id), deal = this.node.deals().deal(id)?.agreement, t = deal?.offer.terms as unknown as ClaimTerms | undefined;
+        if (!this.node.party || !deal || !c?.claim || c.claim.told || c.status === 'ruled' || !t?.respondent_url) return;
+        try {
+          await request(new HttpChannel(t.respondent_url), this.node.keys, createEnvelope(this.node.keys, { to: deal.offer.roles.respondent!, type: MT_CLAIM, body: { deal, answer_until: c.claim.answer_until } as unknown as Json }), MT_CLAIM);
+          this.change(id, x => ({ ...x, claim: { ...x.claim!, told: new Date().toISOString() } }));
+          return;
+        } catch { /* out of reach */ }
+        await new Promise<void>(r => { atTime(Date.now() + reconnectPause(n + 5, 3_600_000), r, { unref: true }); });
+      }
+    } finally { this.telling.delete(id); }
+  }
+  /** After a start: tell those who have not been told yet. */
+  resume() { for (const c of this.cases()) if (c.claim && !c.claim.told && c.status === 'open') void this.tell(c.agreement); }
+
+  /** How much of a claim is secured by the other side's deposit: it has shown us the opening of its line. */
+  private async secured(id: HashId, c: Claim): Promise<number> {
+    const line = this.node.party?.deal(id)?.lines.find(l => l && l.payout === CLAIM_PAYOUT.claimant && l.state === 'locked');
+    if (!line) return 0;
+    for (const e of this.case(id)?.evidence ?? []) {
+      const s = e.from === c.respondent ? (e.data as unknown as { deposit?: Sealed } | null)?.deposit : undefined;
+      const o = s ? await unseal(s, this.node.keys).catch(() => null) as unknown as LineOpening | null : null;
+      try { if (o && o.escrow === id && o.index === CLAIM_PAYOUT.claimant && o.currency === c.terms.payment.currency && o.recipient.owner === c.terms.payment.pay_to.claimant!.owner && Wallet.checkOpening(o, line.cm)) return o.cap; } catch { /* not an opening */ }
+    }
+    return 0;
   }
 
   /** Evidence belongs to a case: it is opened by a party's statement or by a dispute declared on the network. */
@@ -233,6 +291,14 @@ export class Arbiter {
     if (!d) throw new Error('no such deal');
     if (this.case(id)?.status === 'ruled') throw new Error('the case has already been ruled on — the ruling is final');
     const offer = d.agreement.offer, plan = paymentOf(offer)?.plan;
+    let unpaid: string[] = [];
+    if (isClaim(offer)) {
+      const c = checkClaim(d.agreement), k = this.case(id), award = r.amounts.claimant ?? 0;
+      if (!k?.evidence.some(e => e.from === c.respondent) && Date.now() < Date.parse(k?.claim?.answer_until ?? '')) throw new Error(`the other side may answer until ${k!.claim!.answer_until}`);
+      // whoever is ruled to pay has lost; what is not secured by a deposit is seen by everybody in the closure (spec 07 §Lost claims)
+      r = { ...r, forfeit: award > 0 ? [RESPONDENT_ROLE] : [] };
+      if (award > await this.secured(id, c)) unpaid = [RESPONDENT_ROLE];
+    }
     // the ruling's fields are those from which the plan takes amounts (payouts to roles, indemnity and so on); whom to open each amount to
     const allowed = new Map<string, Did[]>();
     for (const p of plan?.payouts ?? []) for (const s of p.amount_from === undefined ? [] : Array.isArray(p.amount_from) ? p.amount_from : [p.amount_from])
@@ -249,7 +315,7 @@ export class Arbiter {
     const known = this.node.party?.deal(id)?.facts.find(f => f.event === RULING_EVENT && f.role === ARBITER_ROLE);
     if (known) { this.ruled(id, (known.data ?? null) as Json); throw new Error('the case has already been ruled on — the ruling is final'); }
     if (!r.unpaid && !(await this.feeSeen(id, offer))) throw new Error('nobody has deposited the arbiter\'s fee for this case: whoever disputes makes the deposit (spec 06 §Dispute)');
-    const data: Record<string, Json> = { reason: r.reason, forfeit: (r.forfeit ?? []) as Json };
+    const data: Record<string, Json> = { reason: r.reason, forfeit: (r.forfeit ?? []) as Json, ...(unpaid.length ? { unpaid } : {}) };
     const amounts: Record<string, { value: number; to: Did[] }> = {};
     for (const [field, to] of allowed) amounts[field] = { value: r.amounts[field] ?? 0, to };   // not specified — do not pay
     const ruling: Record<string, Json> = { ...data, ...r.amounts };

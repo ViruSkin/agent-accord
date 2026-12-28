@@ -69,6 +69,10 @@ bun test
 - Access to private data of the deal.
 - Finding arbiters through an indexer.
 
+## Claims after a deal is closed
+A claim (ADR 0138) comes with the same `arbiter.dispute`. The arbiter tells the other side itself and waits for its answer (`answer_ms` in `arbiter.json`, three days by default).
+The ruling: `rule <claim-id> --pay claimant=<amount> --reason <text>`; whether the sum is secured by a deposit, the arbiter checks itself.
+
 ## License
 [Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
 systems; the license includes a patent grant from the contributors.
