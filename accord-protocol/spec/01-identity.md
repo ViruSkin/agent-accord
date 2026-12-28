@@ -190,7 +190,11 @@ them has accepted. Counterparties need nothing new.
 - **A question.** `ask { id, purse, kind, title, acts, until, agreement? }` → `vote { ask, votes | null, reason? }`. An agent MUST open every hash it
   votes for, MUST refuse if the openings do not match, and MUST show the person the parties and the recipients from the signed agreement
   or say that there is none. `withdrawn` — the question is no longer needed. The person's own agent votes for what they themselves ask.
-- **The account book.** `entry { entry, openings? }` — who put in or spent how much and on what; `openings` let the others claim refunds.
+- **The account book.** `entry { entry, openings?, agreement? }` — who put in or spent how much and on what; `openings` let the others claim refunds.
+  `agreement` is the signed agreement of the deal: an agent takes the parties and in whose name it was concluded from it, never from the sender's words.
+- **In someone's name.** If the money belongs to an organization, its people buy with a power of attorney from it (section 04 §Deal by power of attorney); the
+  organization itself is not a member. The purse decides about the money, the power of attorney about the name.
+- **Refusal.** An agent that cannot put a question to its person answers with an error; the one who asks MUST count this as "no".
 - **Leaving.** `leaving` asks the others. One of them leads: a new purse without the member, then one question with all the acts — the
   terms of the former purse for winding it up, the share, the rest to the new purse. `ready { replaces, winding }` gives those who stay the
   payments with their votes: any of them can finish. They MUST NOT move the money of the former purse before these payments are made; what comes
