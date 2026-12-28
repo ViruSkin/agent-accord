@@ -1,8 +1,8 @@
 {
-  "description": "Accord: тариф арбитра корзинами, плата по котировке, процент страховщика, потолок, жребий арбитра. См. spec/06-arbitration.md, ADR 0024",
+  "description": "Accord: arbiter tariff in brackets, fee by quote, insurer percentage, cap, arbiter draw. See spec/06-arbitration.md, ADR 0024",
   "tariffs": [
     {
-      "name": "три корзины",
+      "name": "three brackets",
       "tariff": {
         "currency": "XTS",
         "brackets": [
@@ -23,7 +23,7 @@
       "expected_ok": true
     },
     {
-      "name": "с открытой последней",
+      "name": "with an open last one",
       "tariff": {
         "currency": "XTS",
         "brackets": [
@@ -48,7 +48,7 @@
       "expected_ok": true
     },
     {
-      "name": "граница уже ×2",
+      "name": "a bracket narrower than ×2",
       "tariff": {
         "currency": "XTS",
         "brackets": [
@@ -65,7 +65,7 @@
       "expected_ok": false
     },
     {
-      "name": "плата убывает",
+      "name": "the fee decreases",
       "tariff": {
         "currency": "XTS",
         "brackets": [
@@ -82,7 +82,7 @@
       "expected_ok": false
     },
     {
-      "name": "открытая не последней",
+      "name": "the open one is not the last",
       "tariff": {
         "currency": "XTS",
         "brackets": [
@@ -99,7 +99,7 @@
       "expected_ok": false
     },
     {
-      "name": "без корзин",
+      "name": "no brackets",
       "tariff": {
         "currency": "XTS",
         "brackets": []
@@ -109,49 +109,49 @@
   ],
   "fees": [
     {
-      "tariff": "три корзины",
+      "tariff": "three brackets",
       "total": 1,
       "expected": 2000
     },
     {
-      "tariff": "три корзины",
+      "tariff": "three brackets",
       "total": 100000,
       "expected": 2000
     },
     {
-      "tariff": "три корзины",
+      "tariff": "three brackets",
       "total": 100001,
       "expected": 15000
     },
     {
-      "tariff": "три корзины",
+      "tariff": "three brackets",
       "total": 300000,
       "expected": 15000
     },
     {
-      "tariff": "три корзины",
+      "tariff": "three brackets",
       "total": 999999,
       "expected": 15000
     },
     {
-      "tariff": "три корзины",
+      "tariff": "three brackets",
       "total": 3000000,
       "expected": 80000
     },
     {
-      "tariff": "три корзины",
+      "tariff": "three brackets",
       "total": 10000001,
       "expected": null
     },
     {
-      "tariff": "с открытой последней",
+      "tariff": "with an open last one",
       "total": 1000000000000,
       "expected": 200000
     }
   ],
   "quote_fees": [
     {
-      "name": "плата одной из корзин",
+      "name": "the fee of one of the brackets",
       "quote": {
         "terms": {
           "fee": {
@@ -181,7 +181,7 @@
       "expected": 15000
     },
     {
-      "name": "сумма известна, корзина сходится",
+      "name": "the amount is known, the bracket matches",
       "quote": {
         "terms": {
           "fee": {
@@ -211,7 +211,7 @@
       "expected": 15000
     },
     {
-      "name": "плата не по корзине суммы",
+      "name": "the fee is not from the bracket of the amount",
       "quote": {
         "terms": {
           "fee": {
@@ -241,7 +241,7 @@
       "expected": "Infinity"
     },
     {
-      "name": "платы нет среди корзин",
+      "name": "the fee is not among the brackets",
       "quote": {
         "terms": {
           "fee": {
@@ -343,8 +343,8 @@
         "did:accord:z6o7EnBz15msu6BodEnPrzY4KH8vsZfMqXDzKoNRRgWRh",
         "did:accord:zCeeSNucMcf2hMXPLnPZCjDLddmPfwK84TYSG6DAHYxA9"
       ],
-      "seed": "другое зерно",
-      "expected": "did:accord:zC9ZgqguvfSJoXJVZrqhaR8cLNd5LxRF1NxCsj4BxEn3Q",
+      "seed": "another seed (größe)",
+      "expected": "did:accord:z6o7EnBz15msu6BodEnPrzY4KH8vsZfMqXDzKoNRRgWRh",
       "same_for_reversed_pool": true
     }
   ]

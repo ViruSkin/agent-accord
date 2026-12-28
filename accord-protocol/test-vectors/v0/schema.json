@@ -1,5 +1,5 @@
 {
-  "description": "Accord: мета-схема индексатора и проверка данных по ней. См. spec/03-indexer.md, ADR 0005",
+  "description": "Accord: the meta-schema of an indexer and checking data against it. See spec/03-indexer.md, ADR 0005",
   "schema": {
     "v": 0,
     "name": "tool-rental-demo",
@@ -76,7 +76,7 @@
   "schema_errors_expected": [],
   "invalid_schemas": [
     {
-      "reason": "неизвестный тип поля",
+      "reason": "unknown field type",
       "schema": {
         "v": 0,
         "name": "tool-rental-demo",
@@ -95,7 +95,7 @@
       "expected_errors": true
     },
     {
-      "reason": "ключ записи — не поле",
+      "reason": "the record key is not a field",
       "schema": {
         "v": 0,
         "name": "tool-rental-demo",
@@ -116,11 +116,11 @@
   ],
   "data": [
     {
-      "name": "корректный инструмент",
+      "name": "a valid tool",
       "type": "demo.tool",
       "body": {
         "code": "d1",
-        "title": "Дрель ударная",
+        "title": "Impact drill Ünal",
         "kind": "drill",
         "since": "2026-01-01T00:00:00Z",
         "options": [
@@ -149,7 +149,7 @@
       "expected_ok": true
     },
     {
-      "name": "нет обязательного title",
+      "name": "the required title is missing",
       "type": "demo.tool",
       "body": {
         "code": "x",
@@ -158,7 +158,7 @@
       "expected_ok": false
     },
     {
-      "name": "значение вне enum",
+      "name": "a value outside the enum",
       "type": "demo.tool",
       "body": {
         "code": "x",
@@ -168,7 +168,7 @@
       "expected_ok": false
     },
     {
-      "name": "деньги без валюты",
+      "name": "money without a currency",
       "type": "demo.tool",
       "body": {
         "code": "x",
