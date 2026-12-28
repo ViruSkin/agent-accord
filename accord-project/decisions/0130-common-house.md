@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-28
+- Extended by: [0131](0131-purse-moves-by-assembly.md) (the money moves when a member goes)
 - Extends: [0127](0127-joint-purse.md) (joint purse), [0036](0036-domain-works.md) (works by stages)
 
 ## Context
@@ -25,8 +26,8 @@ purse had at most 32 members and rules changed by named people with one vote eac
 
 ## Consequences
 - An example, `examples/house`: the charter by shares, small expenses of the board, a work proposed to the owners, a flat sold, dues and who owes them.
-- When a flat is sold the new owner agrees first, then the assembly replaces the member; the weight passes on. The former owner no longer votes or spends, but still knows the address of the
-  purse and sees its amounts; moving the money to a new purse, as in ADR 0127, is not done for an assembly yet.
+- When a flat is sold the new owner agrees first, then the assembly replaces the member; the weight passes on. The former owner no longer votes or spends, and the money
+  moves to a purse they cannot see (ADR 0131).
 - A payment that came back (the contractor did not begin) has used the right: a new motion is needed.
 - A member of an assembly cannot leave with a share or be parted with by the votes of a few: this too is a motion.
 - Deferred: an elected board that changes by itself at the end of its term, voting by power of attorney, different majorities for different questions.
