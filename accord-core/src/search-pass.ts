@@ -11,12 +11,16 @@ export const MT_INDEXER_PRICING_LIST = 'indexer.pricing.list';
 /** A pass at the holder's request (the envelope is signed with the holder's key). */
 export const MT_INDEXER_PASS = 'indexer.pass';
 export const MT_INDEXER_PASS_ISSUED = 'indexer.pass.issued';
+/** The free share of this hour for a person: { person } — an anonymous proof of a passport (ADR 0118); the reply is a pass. */
+export const MT_INDEXER_FREE = 'indexer.free';
+/** The plan named in a pass for the free share. */
+export const FREE_PLAN = 'free';
 export const SEARCH_PASS_DOMAIN = 'accord/search-pass/v1\n';
 
 export interface Money { amount: number; currency: string }
 /** Plan: period, price, how many searches (null — not counted). */
 export interface SearchPlan { id: string; title: string; period_ms: number; price: Money; searches: number | null }
-/** Plans: free searches per hour per sender (null — none) and subscriptions. */
+/** Plans: free searches per hour per person (null — none) and subscriptions. */
 export interface Pricing { free_per_hour: number | null; plans: SearchPlan[] }
 
 export interface SearchPass { v: 1; issuer: Did; holder: Did; plan: string; from: string; until: string; searches: number | null; sig: string }
