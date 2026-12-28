@@ -109,6 +109,7 @@ Each example is a sphere participant on this framework (the second layer); the s
 - [examples/repair](examples/repair/repair.ts) — repair of belongings at the client's agent (profile repair/v0, ADR 0108): the item is handed over only against the workshop's deposit, a decision on the estimate, a check of the sum on the "ready" event and a dispute if it is overcharged.
 - [examples/parking](examples/parking/park.ts) — parking at the driver's agent (profile parking/v0, ADR 0109): own calculation of the bill before confirming the exit, a warning about the deadline, a dispute if the bill is wrong.
 - [examples/travel](examples/travel/travel.ts) — flights, trains, coaches at the passenger's agent (profile travel/v0, ADR 0112): a journey on several carriers, checking the stations, booking another trip after a missed connection.
+- [examples/parcel](examples/parcel/parcel.ts) — parcels at the sender's and the recipient's agents (profile parcel/v0, ADR 0113): a way of several legs, acts, tracking by hand-overs, a dispute.
 - [examples/food](examples/food/order.ts) — a food order at the buyer's agent (profile food/v0, ADR 0038): kitchen quotes (the food license is checked by passport).
 - [examples/fund](examples/fund/pledge.ts) — a pledge to a campaign at the backer's agent (profile fund/v0, ADR 0089): a pledge with a hidden amount, the award is a hidden move into a pooled deal.
 - [examples/gov](examples/gov/apply.ts) — government services at the applicant's agent (profile gov/v0, ADR 0039).

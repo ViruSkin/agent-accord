@@ -593,7 +593,8 @@ export class Agent {
   meetingDeals(): MeetingDeal[] {
     const p = this.party;
     if (!p) return [];
-    return this.deals.agreements().flatMap(d => {
+    // our own offers and the ones we accepted (a seller, a recipient of a parcel)
+    return [...this.deals.agreements(), ...this.provided().deals().filter(d => d.status === 'concluded')].flatMap(d => {
       const s = p.deal(d.id);
       const role = rolesOf(d.agreement.offer, this.did)[0];
       const peers = ((d.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};

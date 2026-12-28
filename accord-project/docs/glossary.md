@@ -410,6 +410,14 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Compensation step | An amount the carrier deposits in advance for arriving this many minutes late; a cancelled trip pays all the steps. |
 | Connection | The next leg depends on the arrival of the previous one: too late — the fare of the next leg comes back. |
 
+## Sphere "Parcels" (parcel)
+
+| Term | Definition |
+|---|---|
+| Leg | One holder of a parcel on its way: a courier, a sorting line, a parcel locker. Answers for the parcel from taking it to handing it on. |
+| Hand-over act | The seal, the weight and visible defects at a hand-over: drawn up by the giver, checked and signed by the taker. |
+| Parcel locker | A device with its own key that holds parcels: a leg like the others. |
+
 ## Sphere "Utilities" (utility)
 
 | Term | Definition |
