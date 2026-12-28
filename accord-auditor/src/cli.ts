@@ -3,13 +3,14 @@
 import { parseArgs } from 'node:util';
 import { Auditor } from './auditor.ts';
 import { startServer } from '../../accord-node/src/index.ts';
-import type { Did } from 'accord-core';
+import { reconnectPause, type Did } from 'accord-core';
 
 const HELP = `accord-auditor — auditor (court, tax authority, central bank)
   init --name <name> [--court <did> …]    the auditor's keys and journal; whose warrants to trust
   serve --chain-url <url> [--port 7900]   disclose shares under warrants; copies of transactions come from this network node
   courts --court <did> …                  replace the list of courts
-  keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation is recorded in the journal`;
+  keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation is recorded in the journal;
+                                          restart serve afterwards: it tells the network`;
 const { values: o, positionals: [cmd, sub] } = parseArgs({ allowPositionals: true, options: { data: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' },  name: { type: 'string' }, court: { type: 'string', multiple: true }, 'chain-url': { type: 'string' }, port: { type: 'string' } } });
 const dir = o.data ?? 'data';
 switch (cmd) {
@@ -27,6 +28,10 @@ switch (cmd) {
     const a = await Auditor.open(dir, { chainUrl: o['chain-url'] });
     const s = startServer(a.node, Number(o.port ?? 7900), '127.0.0.1', { extra: a.handlers() });
     console.log(`auditor ${a.did} on :${s.port}`);
+    // the server is already up: after the network's news wallets come here for new tag keys
+    for (let attempt = 1; ; attempt++) {
+      try { await a.announceKeys(); break; } catch (e) { console.error(`the network does not know about our key rotation yet: ${(e as Error).message}`); await Bun.sleep(reconnectPause(attempt)); }
+    }
     break;
   }
   default: console.log(HELP);

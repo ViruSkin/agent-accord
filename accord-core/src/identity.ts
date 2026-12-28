@@ -296,6 +296,8 @@ export function keyTimeline(did: Did): KeyTimeline {
     // rotation n + 1 says whether the secrets of set n are stolen
     leaked: n => k?.anchored[n]?.leaked ?? k?.rotations[n]?.leaked ?? false };
 }
+/** How many of a participant's rotations the network has recorded — the number of the set that is current there. */
+export const networkSetOf = (did: Did): number => book.get(did)?.anchored.length ?? 0;
 /** The participant's current key set, if it has been seen (in any verified signature of it). */
 export const keySetOf = (did: Did): KeySet | undefined => { const k = book.get(did); return k?.keyset && k.rotations.length >= k.anchored.length ? k.keyset : undefined; };
 /** Number of the participant's latest known set (0 — the keys have not changed or we do not know of a rotation). */

@@ -2,7 +2,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { reviewEpoch, reviewPersonMessage, type ReviewPerson } from './review-person.ts';
 import { searchScope, searchPersonMessage } from './search-person.ts';
-import { makeAuditTag, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
+import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
 import { MemberTree } from './members.ts';
 import { assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs } from './zk.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
@@ -219,14 +219,17 @@ export class Wallet {
   balance(currency: string): number { return this.unspent(currency).reduce((s, n) => s + n.value, 0); }
 
   /** An operation's copy for the auditors (if the network has them): only k of them together can open it, by warrant. */
-  private tagKeys = new Map<string, string[]>();
+  private tagKeys = new Map<string, TagKey[]>();
   /** Where to get the tag keys from a jurisdiction's auditors; by default, a request to each auditor at its url (spec 11 §Search by person). */
-  tagKeySource: ((j: Jurisdiction) => Promise<string[]>) | null = null;
+  tagKeySource: ((j: Jurisdiction, sets: number[]) => Promise<TagKey[]>) | null = null;
   /** The wallet owner's own jurisdiction (by passport): every operation is copied for it too (spec 11 §Jurisdictions). */
   jurisdiction: string | null = null;
   private async tagOf(j: Jurisdiction): Promise<AuditTag> {
-    if (!this.tagKeys.has(j.code)) this.tagKeys.set(j.code, await (this.tagKeySource ?? fetchTagKeys(this.keys))(j));
-    return makeAuditTag(this.tagKeys.get(j.code)!, j.k);
+    // an auditor has changed its keys — its tag key is new too
+    const sets = j.members.map(m => networkSetOf(m.did));
+    let keys = this.tagKeys.get(j.code);
+    if (!keys || keys.some((x, i) => x.set !== sets[i])) this.tagKeys.set(j.code, keys = await (this.tagKeySource ?? fetchTagKeys(this.keys))(j, sets));
+    return makeAuditTag(keys, j.k);
   }
   /** Audit copies: the jurisdictions of the operation's currency and one's own; each for its own auditors. */
   private async auditOf(p: AuditPayload): Promise<{ audit?: Record<string, AuditSealed>; audit_tag?: Record<string, AuditTag> }> {
@@ -238,7 +241,8 @@ export class Wallet {
     if (!js.length) throw new Error(`no jurisdiction for the currency ${p.currency}: there is nobody to make an audit copy for`);
     const context = auditContext(auditCms(p));
     const audit: Record<string, AuditSealed> = {}, audit_tag: Record<string, AuditTag> = {};
-    for (const j of js) { audit[j.code] = await sealForAudit(p as unknown as Json, j.members.map(m => m.did), j.k, context); audit_tag[j.code] = await this.tagOf(j); }
+    // the tag first: an auditor's answer also carries its present key set, which the copy is sealed for
+    for (const j of js) { audit_tag[j.code] = await this.tagOf(j); audit[j.code] = await sealForAudit(p as unknown as Json, j.members.map(m => m.did), j.k, context); }
     return { audit, audit_tag };
   }
 
@@ -625,11 +629,11 @@ export type { HashId };
 
 /** The auditors' tag keys: each auditor gives the key only to the person themselves (did — the envelope's signature), sealed for them. */
 export function fetchTagKeys(keys: KeyPair) {
-  return (j: Jurisdiction) => Promise.all(j.members.map(async m => {
+  return (j: Jurisdiction, sets: number[]): Promise<TagKey[]> => Promise.all(j.members.map(async (m, i) => {
     if (!m.url) throw new Error(`the auditor ${m.name} has no address: cannot get the tag key`);
-    const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_TAGKEY, body: {} }), MT_AUDIT_TAGKEY);
+    const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_TAGKEY, body: { set: sets[i]! } }), MT_AUDIT_TAGKEY);
     const s = (res.body as { sealed?: unknown } | null)?.sealed;
     if (!isSealed(s)) throw new Error('the tag key must be sealed');
-    return ((await unseal(s, keys)) as { key: string }).key;
+    return { key: ((await unseal(s, keys)) as { key: string }).key, set: sets[i]! };
   }));
 }

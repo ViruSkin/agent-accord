@@ -314,6 +314,8 @@ const issuesAsset = (s: State, did: string, c: string, at: number) => hasRole(s,
  */
 /** Key rotations of one participant the network keeps: each signature carries them all. */
 export const MAX_ROTATIONS = 64;
+/** How long tags made with an auditor's former key set are accepted after its rotation (spec 11 §Search by person). */
+export const TAG_GRACE_MS = 10 * 60_000;
 /** The result of an anonymous operation and of operations of shielded deals (signed by one-time keys) goes to everyone. */
 export const resultForAll = (tx: Tx): boolean => !!(tx.body as { rl?: unknown } | null)?.rl || (tx.type === 'keys.rotate' && !!(tx.body as { escrow?: unknown } | null)?.escrow)
   || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type === 'vote.cast'));
@@ -911,6 +913,11 @@ export class Machine {
         if (e.length) fail('bad_request', `an audit copy is needed (${c}): ${e.join('; ')}`);
         const t = auditTagErrors(tags![c], j!.members.length, j!.k);
         if (t.length) fail('bad_request', `an operation tag is needed (${c}): ${t.join('; ')}`);
+        // the tag keys are of the auditors' current key sets; the former ones pass for a short time, for operations already on the way
+        for (const [i, m] of j!.members.entries()) {
+          const g = (tags![c] as AuditTag).g[i]!, turns = this.s.key_rotations?.[m.did] ?? [];
+          if (g > turns.length || (g < turns.length && turns[g]!.time + TAG_GRACE_MS <= this.time)) fail('stale_tag', `the auditor ${m.name} has changed its keys: a new tag key is needed`);
+        }
       }
       // wallet operations have an open currency (asset): a copy for that currency's jurisdiction is required
       const asset = (b?.inputs as { asset?: unknown } | undefined)?.asset;

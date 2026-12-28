@@ -3,8 +3,8 @@
 // is recorded in the journals of the authorities.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
-import { signWarrant, proximityPair, type HashId } from '../../accord-core/src/index.ts';
-import { buildTurnoverReport, verifyTurnoverReport, signTurnover } from '../../accord-chain/src/index.ts';
+import { signWarrant, auditTagKey, proximityPair, type HashId } from '../../accord-core/src/index.ts';
+import { auditTags, buildTurnoverReport, verifyTurnoverReport, signTurnover } from '../../accord-chain/src/index.ts';
 import { disclose, searchPerson } from '../../accord-auditor/src/index.ts';
 import { postListing, quoteListing, buyListing, handOver } from '../../accord-agent/examples/board/board.ts';
 import { startBoardWorld, type BoardWorld } from '../src/board-world.ts';
@@ -142,6 +142,35 @@ describe('searching for a person\'s operations by warrant', () => {
     }
     // an authority gives the tag key only to the person themselves; a search warrant works only for the one it names
     await expect(searchPerson(ben.gw.agent.keys, members, warrant, { chainUrl: w.chain.url })).resolves.toMatchObject({ txs: [] });
+  });
+});
+
+describe('an authority changes its keys', () => {
+  test('wallets take a new tag key by themselves; operations before and after the change are found and opened by warrant', async () => {
+    const ann = await w.person('Alla', 'A-510', 300_000), ben = await w.person('Bogdana', 'A-610', 0);
+    const pa = ann.gw.agent.party!, pb = ben.gw.agent.party!, t0 = Date.now();
+    const [court, tax, cbank] = w.auditors;
+    const before = await pa.wallet.send(pb.wallet.address, 10_000, 'RUB');
+    expect(before).toMatchObject({ ok: true });
+    const former = auditTagKey(court!.a.keys, ann.gw.agent.did);
+    const told = new Promise<void>(res => { const off = pa.client.on(e => { if (e.kind === 'keys' && e.did === court!.a.did) { off(); res(); } }); });
+    court!.a.useChain(w.chain.url);
+    await court!.a.rotateKeys({ leaked: true });
+    await told;
+    expect(court!.a.keys.gen).toBe(1);
+    expect(auditTagKey(court!.a.keys, ann.gw.agent.did)).not.toBe(former);
+    const after = await pa.wallet.send(pb.wallet.address, 20_000, 'RUB');
+    expect(after).toMatchObject({ ok: true });
+    // the warrant is signed with the court's new keys; the shares of both operations come from the court and the bank only
+    const members = [court!, cbank!].map(x => ({ did: x.a.did, url: x.url }));
+    const search = signWarrant(court!.a.keys, { to: tax!.a.did, scope: { person: ann.gw.agent.did }, reason: 'case No. 13', ttlMs: 3_600_000 });
+    const found = await searchPerson(tax!.a.keys, members, search, { chainUrl: w.chain.url, from: t0 });
+    expect([...found.txs].sort()).toEqual([before.id, after.id].sort());
+    const open = signWarrant(court!.a.keys, { to: tax!.a.did, scope: { txs: found.txs }, reason: 'case No. 13', ttlMs: 3_600_000 });
+    const r = await disclose(tax!.a.keys, members, open, { chainUrl: w.chain.url });
+    expect(r.items.map(i => i.errors)).toEqual([[], []]);
+    const sets = Object.fromEntries((await auditTags(w.chain.url, { from: t0 })).map(x => [x.tx, x.tag.RU!.g]));
+    expect([sets[before.id], sets[after.id]]).toEqual([[0, 0, 0], [1, 0, 0]]);
   });
 });
 

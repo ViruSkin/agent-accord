@@ -51,16 +51,16 @@ describe('audit by warrant', () => {
 describe('audit tag — search by person', () => {
   const gk = generateKeyPair;
   const orgs = [gk(), gk(), gk()], alice = gk(), bob = gk();
-  const keysOf = (did: string) => orgs.map(o => A.auditTagKey(o, did as never));
+  const keysOf = (did: string) => orgs.map(o => ({ key: A.auditTagKey(o, did as never), set: o.gen }));
   test('tags of one person are random; k auditors together find their tags, not the tags of others; fewer than k cannot', () => {
     const t1 = A.makeAuditTag(keysOf(alice.did), 2), t2 = A.makeAuditTag(keysOf(alice.did), 2), tb = A.makeAuditTag(keysOf(bob.did), 2);
     expect(A.auditTagErrors(t1, 3, 2)).toEqual([]);
     expect(t1.t).toHaveLength(3);
     expect(t1.t.some(x => t2.t.includes(x))).toBe(false);                 // an outsider cannot link two transactions
-    const find = A.tagFinder({ 0: A.auditTagKey(orgs[0]!, alice.did), 2: A.auditTagKey(orgs[2]!, alice.did) }, 3, 2)!;
+    const find = A.tagFinder({ 0: [A.auditTagKey(orgs[0]!, alice.did)], 2: [A.auditTagKey(orgs[2]!, alice.did)] }, 3, 2)!;
     expect([t1, t2, tb].map(find)).toEqual([true, true, false]);
-    expect(A.tagFinder({ 1: A.auditTagKey(orgs[1]!, alice.did) }, 3, 2)).toBeNull();
-    expect(A.auditTagErrors({ r: t1.r, t: t1.t.slice(1) }, 3, 2)).not.toEqual([]);
+    expect(A.tagFinder({ 1: [A.auditTagKey(orgs[1]!, alice.did)] }, 3, 2)).toBeNull();
+    expect(A.auditTagErrors({ ...t1, t: t1.t.slice(1) }, 3, 2)).not.toEqual([]);
   });
   test('a warrant to search for a person is a separate kind; two kinds at once are not allowed', () => {
     const court = gk();

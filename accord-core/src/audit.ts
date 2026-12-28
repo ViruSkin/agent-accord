@@ -199,11 +199,17 @@ export const MT_AUDIT_TAGKEY = 'audit.tagkey';
 const TAG_SECRET = utf8('accord/audit-tag-secret/v0\n'), TAG_KEY = utf8('accord/audit-tag/v0\n'), TAG_SET = utf8('accord/audit-tag-set/v0\n');
 const TAG_LEN = 16;
 
-/** A person's tag key at an auditor: from the auditor's first key set (key rotation does not change it). */
-export function auditTagKey(authority: KeyPair, did: Did): string {
-  const secret = sha256(concat(TAG_SECRET, authority.origin ?? authority.secretKey));
-  return toB64u(hmac(sha256, secret, concat(TAG_KEY, utf8(did))));
+/**
+ * A person's tag key at an auditor. It belongs to one key set of the auditor (set — its number, by default the current one): after a rotation
+ * people get new keys, and whoever learned a former secret of the auditor cannot make the new ones.
+ */
+export function auditTagKey(authority: KeyPair, did: Did, set = authority.gen): string {
+  const own = set === authority.gen ? authority.secretKey : authority.previous[set];
+  if (!own) throw new Error(`the auditor has no key set ${set}`);
+  return toB64u(hmac(sha256, sha256(concat(TAG_SECRET, own)), concat(TAG_KEY, utf8(did))));
 }
+/** A tag key and the number of the auditor's key set it belongs to. */
+export interface TagKey { key: string; set: number }
 /** Sets of k auditors out of n, in ascending order of numbers (a number is the auditor's position in the genesis). */
 export function tagSubsets(n: number, k: number): number[][] {
   const out: number[][] = [];
@@ -212,28 +218,37 @@ export function tagSubsets(n: number, k: number): number[][] {
   return out;
 }
 const setKey = (hs: string[]) => sha256(concat(TAG_SET, ...hs.map(fromB64u)));
-export interface AuditTag { r: string; t: string[] }
+/** r — a random value, t — one tag per set of k auditors, g — for each auditor the number of its key set the person's tag key belongs to. */
+export interface AuditTag { r: string; t: string[]; g: number[] }
 
 /** Audit tag: the person's tag keys at all n auditors (in order), threshold k. */
-export function makeAuditTag(keys: string[], k: number): AuditTag {
+export function makeAuditTag(keys: TagKey[], k: number): AuditTag {
   const r = rand(TAG_LEN);
-  return { r: toB64u(r), t: tagSubsets(keys.length, k).map(S => toB64u(hmac(sha256, setKey(S.map(i => keys[i]!)), r).slice(0, TAG_LEN))) };
+  return { r: toB64u(r), t: tagSubsets(keys.length, k).map(S => toB64u(hmac(sha256, setKey(S.map(i => keys[i]!.key)), r).slice(0, TAG_LEN))), g: keys.map(x => x.set) };
 }
-/** Structure of a tag: a random value and one tag per set of k auditors. The network cannot check whether the tag is correct. */
+/** Structure of a tag: a random value, one tag per set of k auditors, the auditors' key set numbers. The network cannot check whether the tag is correct. */
 export function auditTagErrors(raw: unknown, n: number, k: number): string[] {
   const t = raw as AuditTag;
   const b = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_-]{22}$/.test(v);
-  if (!t || typeof t !== 'object' || !b(t.r) || !Array.isArray(t.t) || t.t.length !== tagSubsets(n, k).length || !t.t.every(b)) return ['audit tag: { r, t[] } — one tag per set of auditors'];
+  if (!t || typeof t !== 'object' || Object.keys(t).length !== 3 || !b(t.r) || !Array.isArray(t.t) || t.t.length !== tagSubsets(n, k).length || !t.t.every(b)
+    || !Array.isArray(t.g) || t.g.length !== n || !t.g.every(x => Number.isSafeInteger(x) && x >= 0)) return ['audit tag: { r, t[], g[] } — one tag per set of auditors, a key set number per auditor'];
   return [];
 }
 /**
- * Find a person's tags: given — tag keys obtained by warrant, { auditor number → h_i } (k are needed). Returns
- * which of the tags are this person's.
+ * Find a person's tags: given — tag keys obtained by warrant, { auditor number → its keys, by key set number } (k auditors are needed).
+ * Returns which of the tags are this person's.
  */
-export function tagFinder(given: Record<number, string>, n: number, k: number): ((tag: AuditTag) => boolean) | null {
+export function tagFinder(given: Record<number, string[]>, n: number, k: number): ((tag: AuditTag) => boolean) | null {
   const subsets = tagSubsets(n, k);
   const s = subsets.findIndex(S => S.every(i => given[i] !== undefined));
   if (s < 0) return null;
-  const T = setKey(subsets[s]!.map(i => given[i]!));
-  return tag => { try { return toB64u(hmac(sha256, T, fromB64u(tag.r)).slice(0, TAG_LEN)) === tag.t[s]; } catch { return false; } };
+  const S = subsets[s]!, known = new Map<string, Uint8Array | null>();
+  return tag => {
+    try {
+      const at = S.map(i => tag.g[i]).join();
+      let T = known.get(at);
+      if (T === undefined) { const hs = S.map(i => given[i]![tag.g[i]!]); known.set(at, T = hs.every(h => typeof h === 'string') ? setKey(hs as string[]) : null); }
+      return !!T && toB64u(hmac(sha256, T, fromB64u(tag.r)).slice(0, TAG_LEN)) === tag.t[s];
+    } catch { return false; }
+  };
 }
