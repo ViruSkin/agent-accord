@@ -81,7 +81,7 @@ All organizations get passports from the verifier and register with the indexers
     - `hire.test.ts` — the "hiring" sphere (ADR 0040, profile hire/v0)
     - `keys.test.ts` — key rotation (spec 01 §Key rotation, ADR 0022)
     - `lease.test.ts` — the "home lease" sphere (ADR 0037, profile lease/v0)
-    - `delegate.test.ts` — devices that order by themselves: within the rules without asking, above them after asking, refusal, revocation, meeting the courier, a repair order (ADR 0110)
+    - `device.test.ts` — device agents: a purchase while the owner is offline, a question that waits for the owner, the limit, revocation, meeting the courier, a repair order (ADR 0110)
     - `media.test.ts` — the "digital subscriptions" sphere (media/v0, ADR 0017)
     - `news.test.ts` — the "news" sphere (news/v0, ADR 0020)
     - `power.test.ts` — power of attorney: a purchase for the principal, a foreign sphere, revocation in the network, payment from the principal's funds, through the AI gateway (ADR 0096, 0097)
