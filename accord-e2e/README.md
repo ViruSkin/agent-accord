@@ -77,6 +77,7 @@ All organizations get passports from the verifier and register with the indexers
     - `utility.test.ts` — the "utilities" sphere (ADR 0103, profile utility/v0): the tariff and the meter verification come only from the regulator and the laboratory, payment by meter, a new tariff, verification expired — the standard rate, termination with the debt taken from the deposit
     - `repair.test.ts` — the "repairs and dry cleaning" sphere (ADR 0108, profile repair/v0): consent and refusal after inspection, not collected, an inflated amount — a dispute, not returned — the item's value goes to the customer
     - `parking.test.ts` — the "parking" sphere (ADR 0109, profile parking/v0): a bill by tariff, no-show, cheating with the mark and the amount, exit without confirmation, overstaying
+    - `travel.test.ts` — the "travel" sphere (ADR 0112, profile travel/v0): a connection between carriers, lateness and compensation, cancellation, no-show, denied boarding, silent stations
     - `food.test.ts` — the "food delivery" sphere (ADR 0038, profile food/v0)
     - `fund.test.ts` — the "fundraising" sphere (ADR 0089, profile fund/v0)
     - `gov.test.ts` — the "government services" sphere (ADR 0039, profile gov/v0)
