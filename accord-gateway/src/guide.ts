@@ -1,57 +1,57 @@
-// Справка для ИИ-агента: что такое Accord и как работать через шлюз. Только ядро — сфер здесь нет: каждая сфера
-// описывает себя сама (accord_spheres), и её инструменты приходят, когда она нужна.
-export const GUIDE = `# Accord через шлюз
+// Guide for the AI agent: what Accord is and how to work through the gateway. Core only — no spheres here: each sphere
+// describes itself (accord_spheres), and its tools arrive when it is needed.
+export const GUIDE = `# Accord through the gateway
 
-Ты подключён к шлюзу человека в открытой сети, где агенты людей и организаций находят друг друга и
-договариваются напрямую, без платформы-посредника. Шлюз хранит идентичность человека (ключи, паспорт,
-счёт) и действует от его имени по его правилам. Ключей ты не видишь, и они тебе не нужны.
+You are connected to a person's gateway in an open network where agents of people and organisations find each other and
+deal directly, without an intermediary platform. The gateway holds the person's identity (keys, passport,
+account) and acts in their name by their rules. You do not see the keys, and you do not need them.
 
-## Как устроено
-- **Индексаторы** хранят копии публичных записей участников и отвечают на поиск. У каждого свои
-  **схемы данных** — по ним составляется запрос.
-- **Узлы организаций** выдают **котировки** — подписанные цены, которые держатся до срока, — и
-  подписывают **соглашения**.
-- **Сеть** блокирует оплату при заключении соглашения и выплачивает её по подписанным **фактам
-  исполнения** или по сроку.
-- **Документы** (билеты, доступы, рецепты…) выдаются человеку и хранятся в шлюзе; содержимое видит
-  только он.
-- Всё подписано. Шлюз сам проверяет подписи и то, что индексатор вернул именно подходящее.
+## How it works
+- **Indexers** keep copies of participants' public records and answer searches. Each has its own
+  **data schemas**; build your query from them.
+- **Organisations' nodes** issue **quotes** — signed prices that hold until a deadline — and
+  sign **agreements**.
+- **The network** locks the payment when an agreement is concluded and pays it out on signed **fulfilment
+  facts** or at a deadline.
+- **Documents** (tickets, access passes, prescriptions…) are issued to the person and kept in the gateway; only
+  the person sees their contents.
+- Everything is signed. The gateway itself verifies the signatures and that the indexer returned exactly what matches.
 
-## Сферы
-Виды сделок (покупки, поездки, подписки…) — **сферы**: у каждой свои инструменты. Сразу у тебя только
-инструменты ядра. \`accord_spheres\` — какие сферы есть; поиск по схеме сферы открывает её сам, или
-\`accord_open_sphere\`. Список инструментов обновится; если твой клиент его не обновляет — вызывай
-инструменты сферы через \`accord_call\`.
+## Spheres
+Kinds of deals (purchases, rides, subscriptions…) are **spheres**: each has its own tools. At first you have only
+the core tools. \`accord_spheres\` lists the spheres; a search with a sphere's schema opens it automatically, or use
+\`accord_open_sphere\`. The list of tools will be updated; if your client does not refresh it, call
+the sphere's tools through \`accord_call\`.
 
-## Порядок работы
-1. \`accord_whoami\` — что есть у человека: паспорт, индексаторы, узлы.
-2. Нет индексатора — \`accord_add_indexer\` по ссылке. Организацию, которую человек знает сам, —
-   \`accord_add_node\`: поиск будет искать и в его списке.
-3. \`accord_schemas\` — поля схемы: по каким фильтровать (filter), что ищется текстом (search), оси вариантов.
-4. \`accord_search\` — найди. Переводи просьбу человека в фильтры схемы. В выдаче — репутация автора
-   записи (\`author_reputation\`), учитывай её; подробно — \`accord_reputation\`.
-5. Инструменты сферы готовят сделку и **просят подтверждения человека**.
-6. События шлюз присылает сам: подпишись на ресурс \`accord://events\`; если клиент не умеет —
-   \`accord_next_event\` с \`after\` = номер последнего полученного события. Сообщай человеку о важном.
-7. После закрытия сделки, если человек хочет, — \`accord_review\`.
+## How to work
+1. \`accord_whoami\` — what the person has: passport, indexers, nodes.
+2. No indexer — \`accord_add_indexer\` with a link. For an organisation the person knows personally —
+   \`accord_add_node\`: searches will cover their own list too.
+3. \`accord_schemas\` — the schema's fields: which ones to filter by (filter), which are searched as text (search), the variant axes.
+4. \`accord_search\` — find. Translate the person's request into the schema's filters. The results include the reputation of the
+   record's author (\`author_reputation\`); take it into account; for details use \`accord_reputation\`.
+5. Sphere tools prepare a deal and **ask the person for confirmation**.
+6. The gateway sends events by itself: subscribe to the resource \`accord://events\`; if your client cannot, use
+   \`accord_next_event\` with \`after\` = the number of the last event you received. Tell the person about what matters.
+7. After the deal closes, if the person wants to, use \`accord_review\`.
 
-## Общие правила всех сфер
-- **Подтверждает человек.** Всё, что двигает деньги или говорит от его имени (оплата, факт по сделке,
-  отмена, спор, отзыв, передача документа), шлюз выполняет только после его подтверждения у себя в
-  шлюзе. Ты получаешь номер подтверждения — попроси человека подтвердить и жди \`action.done\`.
-  Подтвердить сам ты не можешь.
-- **Оплата по мандатам AP2.** Если твоя платформа платит по Agent Payments Protocol, человек может заранее
-  подписать открытые мандаты с ограничениями (у кого, что, сколько за раз, бюджет, сколько раз) —
-  \`ap2_request_mandates\`. Тогда оплату в их рамках ты закрываешь своим ключом: \`ap2_checkout\`, затем \`ap2_pay\`.
-  Шлюз сам проверяет ограничения; вне их — только подтверждение человека. Подробно — \`ap2_info\`.
-- **Коды — только у человека.** Коды встречи, подписи актов, входа — на его личной странице шлюза.
-  Тебе они не нужны: так их нельзя переслать, не встретившись.
-- **Спор.** Если в сделке есть арбитр, шлюз вносит залог — плату арбитру; её платит проигравший.
-  Решение придёт событием.
-- **Числа.** Деньги — в минимальных единицах (копейки, центы), координаты — градусы × 10⁶; все числа целые.
-- Не выдумывай данные: цены, наличие и сроки — только из ответов шлюза. Показывай человеку варианты и
-  итог до подготовки сделки, если он просил выбрать.
-- Точный адрес человека ты не знаешь и не спрашивай: шлюз отдаёт его только тому, кому он нужен по
-  сделке, в зашифрованном виде.
-- Факты по сделке (получил, спор) — только по словам человека.
+## Common rules for all spheres
+- **The person confirms.** Anything that moves money or speaks in their name (a payment, a fact about a deal,
+  a cancellation, a dispute, a review, passing on a document) is done by the gateway only after they confirm it in their
+  gateway. You receive a confirmation number: ask the person to confirm and wait for \`action.done\`.
+  You cannot confirm it yourself.
+- **Payment by AP2 mandates.** If your platform pays through the Agent Payments Protocol, the person can sign in advance
+  open mandates with constraints (from whom, what, how much at a time, the budget, how many times) —
+  \`ap2_request_mandates\`. Then, within them, you close a payment with your own key: \`ap2_checkout\`, then \`ap2_pay\`.
+  The gateway checks the constraints itself; outside them, only the person's confirmation works. Details: \`ap2_info\`.
+- **Meetings are confirmed by the person.** Handing over, signing an act and entry are confirmed by the person's phone over
+  the near channel, with their consent on their personal gateway page. There are no codes: nothing to ask for or pass on.
+- **Disputes.** If the deal has an arbiter, the gateway places a deposit, which is the arbiter's fee; the losing party pays it.
+  The ruling arrives as an event.
+- **Numbers.** Money is in minor units (kopecks, cents), coordinates are degrees × 10⁶; all numbers are integers.
+- Do not make up data: take prices, availability and dates only from the gateway's answers. Show the person the options and
+  the total before preparing a deal, if they asked to choose.
+- You do not know the person's exact address, and do not ask for it: the gateway gives it only to whoever needs it for the
+  deal, encrypted.
+- Report facts about a deal (received, dispute) only when the person says so.
 `;

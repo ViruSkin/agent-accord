@@ -1,4 +1,4 @@
-// AP2 по A2A (spec 14 §A2A): мандаты частями data с ключами AP2 v0.2, расширение — заголовком A2A-Extensions.
+// AP2 over A2A (spec 14 §A2A): mandates as data parts with AP2 v0.2 keys, the extension in the A2A-Extensions header.
 import { expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { ClientFactory, ClientFactoryOptions, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
@@ -15,7 +15,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const base = 'http://gw.test';
 const tools = () => ap2Tools(gw);
 const h = a2aHandler(gw, tools, () => base);
-/** Клиент A2A без сети: запросы идут прямо в обработчик шлюза. */
+/** An A2A client without a network: requests go straight to the gateway's handler. */
 async function client(extensions: string[]) {
   const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
     const req = new Request(input, init);
@@ -39,8 +39,8 @@ async function send(c: Awaited<ReturnType<typeof client>>, parts: Part[]) {
   return { out, last, text };
 }
 
-const shop = { id: 'did:accord:shop', name: 'Лавка' };
-const pay = (amount: number): PaymentRequest => ({ payee: shop, amount: { amount, currency: 'THB' }, items: [{ id: 'tea', title: 'Чай', quantity: 1 }] });
+const shop = { id: 'did:accord:shop', name: 'Corner shop' };
+const pay = (amount: number): PaymentRequest => ({ payee: shop, amount: { amount, currency: 'THB' }, items: [{ id: 'tea', title: 'Tea', quantity: 1 }] });
 async function waitFor(kind: string, pred: (d: Record<string, unknown>) => boolean, after = 0) {
   for (;;) { const e = await gw.nextEvent(after); after = e.seq; if (e.kind === kind && pred(e.data as Record<string, unknown>)) return e.data as Record<string, unknown>; }
 }
@@ -52,32 +52,32 @@ async function openMandates(agent: EcKeyPair) {
   return (await waitFor('action.done', d => d.id === r.confirmation, from)).result as { checkout_mandate: string; payment_mandate: string };
 }
 async function closed(agent: EcKeyPair, m: { checkout_mandate: string; payment_mandate: string }, amount: number) {
-  const c = gw.requestConfirmation('Оплатить чай', {}, async () => ({ agreement: 'a1' }), undefined, pay(amount));
+  const c = gw.requestConfirmation('Pay for tea', {}, async () => ({ agreement: 'a1' }), undefined, pay(amount));
   const p = await gw.ap2.checkout(c.id);
   const ck = await closeMandate(m.checkout_mandate, agent, { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash }, gw.did, p.nonce);
-  const pm = await closeMandate(m.payment_mandate, agent, { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: { id: 'accord', type: 'accord.money', description: 'деньги эмитентов в сети Accord (эскроу)' } }, gw.did, p.nonce);
+  const pm = await closeMandate(m.payment_mandate, agent, { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: { id: 'accord', type: 'accord.money', description: 'issuers\' money on the Accord network (escrow)' } }, gw.did, p.nonce);
   return { c, ck, pm };
 }
 
-test('карточка объявляет расширение AP2 с точным URI', () => {
+test('the card declares the AP2 extension with the exact URI', () => {
   const ext = agentCard(base, tools()).capabilities?.extensions ?? [];
   expect(ext.map(e => e.uri)).toEqual([AP2_A2A_EXTENSION_URI]);
   expect(agentCard(base, []).capabilities?.extensions).toEqual([]);
 });
 
-test('оплата мандатами по A2A: квитанция заказа и квитанция оплаты — артефактами; повтор — отказ с квитанциями', async () => {
+test('payment by mandates over A2A: the checkout receipt and the payment receipt are artifacts; a repeat is refused with receipts', async () => {
   const agent = await generateEcKey();
   const m = await openMandates(agent);
   const c = await client([AP2_A2A_EXTENSION_URI]);
   const a = await closed(agent, m, 30_000);
-  // номера оплаты в сообщении нет: шлюз находит её по nonce закрытого мандата
+  // the message has no payment number: the gateway finds it by the nonce of the closed mandate
   const r = await send(c, [data({ [AP2_CHECKOUT_MANDATE_KEY]: a.ck }), data({ [AP2_PAYMENT_MANDATE_KEY]: a.pm })]);
   expect(r.last).toBe(TaskState.TASK_STATE_COMPLETED);
   const pk = await gw.ap2.publicJwk();
   expect((await verifyJws(String(r.out[AP2_CHECKOUT_RECEIPT_KEY]), pk)).payload.status).toBe('Success');
   expect((await verifyJws(String(r.out[AP2_PAYMENT_RECEIPT_KEY]), pk)).payload.status).toBe('Success');
   expect(gw.confirmation(a.c.id)?.status).toBe('confirmed');
-  // мандат одноразовый
+  // the mandate is single-use
   const b = await closed(agent, m, 10_000);
   const r2 = await send(c, [data({ [AP2_CHECKOUT_MANDATE_KEY]: b.ck, [AP2_PAYMENT_MANDATE_KEY]: b.pm })]);
   expect(r2.last).toBe(TaskState.TASK_STATE_REJECTED);
@@ -85,14 +85,14 @@ test('оплата мандатами по A2A: квитанция заказа 
   expect(gw.confirmation(b.c.id)?.status).toBe('pending');
 });
 
-test('принятое расширение — в ответном заголовке', async () => {
-  const rpc = (ext?: string) => h.rpc(new Request(base + '/a2a', { method: 'POST', headers: { 'content-type': 'application/json', 'A2A-Version': '1.0', ...(ext ? { 'A2A-Extensions': ext } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'GetTask', params: { id: 'нет' } }) }));
+test('the accepted extension is in the response header', async () => {
+  const rpc = (ext?: string) => h.rpc(new Request(base + '/a2a', { method: 'POST', headers: { 'content-type': 'application/json', 'A2A-Version': '1.0', ...(ext ? { 'A2A-Extensions': ext } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'GetTask', params: { id: 'none' } }) }));
   expect((await rpc(AP2_A2A_EXTENSION_URI)).headers.get('A2A-Extensions')).toBe(AP2_A2A_EXTENSION_URI);
-  expect((await rpc(AP2_A2A_EXTENSION_URI + '/v2')).headers.get('A2A-Extensions')).toBeNull();   // URI — только точный
+  expect((await rpc(AP2_A2A_EXTENSION_URI + '/v2')).headers.get('A2A-Extensions')).toBeNull();   // only the exact URI
   expect((await rpc()).headers.get('A2A-Extensions')).toBeNull();
 });
 
-test('без заголовка A2A-Extensions оплату не принимают', async () => {
+test('without the A2A-Extensions header a payment is not accepted', async () => {
   const agent = await generateEcKey();
   const m = await openMandates(agent);
   const a = await closed(agent, m, 5_000);

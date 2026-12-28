@@ -1,4 +1,4 @@
-// Инструменты шлюза для ИИ-агентов — общие, без знания сферы. Сферы добавляют свои (examples/).
+// Gateway tools for AI agents — general ones, with no knowledge of spheres. Spheres add their own (examples/).
 import { z } from 'zod';
 import type { Json, Did, MessageHandler } from 'accord-core';
 import { describeHit, type Hit, type QueryTemplate } from '../../accord-agent/src/index.ts';
@@ -15,48 +15,48 @@ export interface Tool {
 }
 
 /**
- * Сфера — набор инструментов из примеров (второй слой: покупки, поездки, подписки…). Ядро шлюза о сферах не знает;
- * ИИ получает инструменты сферы, только когда она нужна, — описания всех сфер сразу не занимают его контекст.
+ * A sphere is a set of tools from the examples (the second layer: purchases, rides, subscriptions…). The gateway core knows nothing about spheres;
+ * the AI gets a sphere's tools only when it is needed, so the descriptions of all spheres do not fill its context at once.
  */
 export interface Sphere {
   name: string;
   title: string;
-  /** Одна строка для ИИ: что можно делать в этой сфере. */
+  /** One line for the AI: what can be done in this sphere. */
   about: string;
-  /** Схемы индексаторов: поиск по такой схеме открывает сферу сам. */
+  /** Indexer schemas: a search with such a schema opens the sphere automatically. */
   schemas?: string[];
-  /** Открыта сразу (например, документы человека нужны в нескольких сферах). */
+  /** Open from the start (for example, the person's documents are needed in several spheres). */
   always?: boolean;
-  /** Запуск вместе со шлюзом, открыта сфера или нет (например, разовые триггеры продления подписок). */
+  /** Started together with the gateway, whether the sphere is open or not (for example, one-shot triggers for renewing subscriptions). */
   start?(gw: Gateway): void;
-  /** Сообщения, которые шлюз принимает от других участников по этой сфере (например, котировки, когда человек продаёт). */
+  /** Messages the gateway accepts from other participants for this sphere (for example, quotes when the person is selling). */
   handlers?(gw: Gateway): Record<string, MessageHandler>;
   tools(gw: Gateway, book: HitBook): Tool[];
 }
 
-/** Сферы одного подключения ИИ: какие открыты, открыть. */
+/** Spheres of one AI connection: which are open, open one. */
 export interface SphereControl {
   list(): { name: string; title: string; about: string; open: boolean; schemas: string[] }[];
-  /** Открыть сферу и вернуть её инструменты. */
+  /** Open a sphere and return its tools. */
   open(name: string): Tool[];
-  /** Открыть сферы этой схемы; имена тех, что открылись сейчас. */
+  /** Open the spheres of this schema; the names of those that have just opened. */
   openForSchema(schema: string): string[];
-  /** Инструменты открытых сфер. */
+  /** Tools of the open spheres. */
   tools(): Tool[];
 }
 
 const toolCard = (t: Tool) => ({ name: t.name, title: t.title, description: t.description, input: z.toJSONSchema(t.input) as unknown as Json });
 
-/** Найденное запоминается под короткими номерами, чтобы ИИ мог сослаться на позицию. */
+/** Finds are remembered under short numbers so that the AI can refer to a listing. */
 export class HitBook {
   private hits = new Map<string, Hit>();
   private n = 0;
   put(h: Hit): string { const id = `h${++this.n}`; this.hits.set(id, h); return id; }
-  get(id: string): Hit { const h = this.hits.get(id); if (!h) throw new Error(`нет находки ${id} — сначала accord_search`); return h; }
+  get(id: string): Hit { const h = this.hits.get(id); if (!h) throw new Error(`no find ${id} — call accord_search first`); return h; }
 }
 
 const filterSchema = z.object({
-  path: z.string().describe('путь к полю по схеме, через точку; для свойств вариантов: variants.attributes.<имя>'),
+  path: z.string().describe('path to a field in the schema, dot-separated; for variant attributes: variants.attributes.<name>'),
   op: z.enum(['eq', 'in', 'range']),
   value: z.union([z.string(), z.number(), z.boolean()]).optional(),
   values: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
@@ -69,32 +69,32 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
   const a = gw.agent;
   return [
     {
-      name: 'accord_whoami', title: 'Кто я в Accord',
-      description: 'Идентичность человека (did), паспорт, подключённые индексаторы и узлы, задана ли его зона (примерное место) и адрес. Вызывай первым.',
+      name: 'accord_whoami', title: 'Who I am in Accord',
+      description: 'The person\'s identity (did), passport, connected indexers and nodes, and whether their area (approximate location) and address are set. Call this first.',
       input: z.object({}),
       async run() {
         const c = a.credentialState(), o = gw.owner();
-        return { did: a.did, passport: c ? c.status : 'нет', indexers: a.indexers().map(i => ({ did: i.did, url: i.url, schemas: i.schemas.map(s => s.name) })),
+        return { did: a.did, passport: c ? c.status : 'none', indexers: a.indexers().map(i => ({ did: i.did, url: i.url, schemas: i.schemas.map(s => s.name) })),
           own_nodes: a.nodes.list().filter(n => !n.dropped).map(n => ({ did: n.did, url: n.url, name: String(n.claims.legal_name ?? n.name) })),
           zone_set: !!o.zone, address_set: !!o.address, payments_need_human_confirmation: true } as unknown as Json;
       },
     },
     {
-      name: 'accord_add_indexer', title: 'Подключить индексатор',
-      description: 'Подключить индексатор по ссылке. Шлюз сам узнает его did и схемы данных.',
-      input: z.object({ url: z.string().describe('ссылка на индексатор, например http://127.0.0.1:7300') }),
+      name: 'accord_add_indexer', title: 'Connect an indexer',
+      description: 'Connect an indexer by link. The gateway finds out its did and data schemas by itself.',
+      input: z.object({ url: z.string().describe('link to the indexer, for example http://127.0.0.1:7300') }),
       async run(x) { const e = await a.addIndexer(String(x.url)); return { did: e.did, schemas: e.schemas.map(s => ({ name: s.name, version: s.version, record_types: Object.keys(s.body.record_types) })) } as unknown as Json; },
     },
     {
-      name: 'accord_add_node', title: 'Добавить узел в свой список',
-      description: 'Добавить узел организации по ссылке в свой список — без индексатора. Шлюз проверит паспорт организации по доверенным аккредиторам человека, возьмёт схемы и записи и подпишется на изменения. accord_search ищет и по своему списку.',
-      input: z.object({ url: z.string().describe('ссылка на узел, например http://127.0.0.1:7400') }),
+      name: 'accord_add_node', title: 'Add a node to the person\'s own list',
+      description: 'Add an organisation\'s node by link to the person\'s own list, without an indexer. The gateway checks the organisation\'s passport against the person\'s trusted accreditors, fetches its schemas and records and subscribes to changes. accord_search also searches this list.',
+      input: z.object({ url: z.string().describe('link to the node, for example http://127.0.0.1:7400') }),
       async run(x) { const n = await a.nodes.add(String(x.url)); return { did: n.did, name: String(n.claims.legal_name ?? n.name), passport_until: n.credential.expires_at } as unknown as Json; },
     },
     {
-      name: 'accord_schemas', title: 'Схемы данных индексаторов',
-      description: 'Схемы подключённых индексаторов: типы записей, поля, по каким полям можно фильтровать (filter), искать текстом (search), оси вариантов. Нужны, чтобы составить запрос accord_search.',
-      input: z.object({ name: z.string().optional().describe('имя схемы; без него — все') }),
+      name: 'accord_schemas', title: 'Indexers\' data schemas',
+      description: 'Schemas of the connected indexers: record types, fields, which fields can be filtered (filter) or searched as text (search), variant axes. You need them to build an accord_search query.',
+      input: z.object({ name: z.string().optional().describe('schema name; without it — all schemas') }),
       async run(x) {
         const out: Record<string, Json> = {};
         for (const s of a.nodes.schemas()) if (!x.name || s.name === x.name) out[s.name] = s.body as unknown as Json;
@@ -103,17 +103,17 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
       },
     },
     {
-      name: 'accord_search', title: 'Поиск',
-      description: 'Поиск у подключённых индексаторов и в своём списке узлов по схеме. Ответы проверяются (подписи, соответствие запросу). Находки — с короткими номерами (h1, h2…) для следующих шагов, с репутацией автора записи. near_me — в радиусе от зоны человека. Поиск по схеме сферы открывает её инструменты.',
+      name: 'accord_search', title: 'Search',
+      description: 'Search the connected indexers and the person\'s own node list using a schema. Answers are verified (signatures, match with the query). Finds come with short numbers (h1, h2…) for the next steps and with the reputation of the record\'s author. near_me — within a radius of the person\'s area. A search with a sphere\'s schema opens that sphere\'s tools.',
       input: z.object({
-        schema: z.string().describe('имя схемы из accord_schemas'),
-        type: z.string().describe('тип записи из схемы'),
+        schema: z.string().describe('schema name from accord_schemas'),
+        type: z.string().describe('record type from the schema'),
         filters: z.array(filterSchema).optional(),
-        text: z.string().optional().describe('все слова должны встретиться в текстовых полях'),
+        text: z.string().optional().describe('all words must occur in the text fields'),
         near_me_radius_m: z.number().int().positive().optional(),
-        group: z.enum(['object', 'variant']).optional().describe('variant — по строке на каждый подходящий вариант'),
+        group: z.enum(['object', 'variant']).optional().describe('variant — one row for each matching variant'),
         sort: z.array(z.union([z.object({ by: z.literal('distance') }), z.object({ path: z.string(), dir: z.enum(['asc', 'desc']).optional(), currency: z.string().optional() })])).min(1).max(3).optional()
-          .describe('порядок выдачи: поля с фильтром (деньги — с currency) или { by: "distance" } вместе с near_me_radius_m; при равенстве — по id. Порядок индексатора проверяется по самим записям'),
+          .describe('order of results: fields with a filter (money — with currency) or { by: "distance" } together with near_me_radius_m; ties are ordered by id. The indexer\'s order is checked against the records themselves'),
       }),
       async run(x) {
         const t: QueryTemplate = { schema: String(x.schema), type: String(x.type) };
@@ -123,11 +123,11 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
         if (x.sort) t.sort = x.sort as QueryTemplate['sort'];
         if (x.near_me_radius_m) {
           const z0 = gw.owner().zone;
-          if (!z0) throw new Error('зона человека не задана — поиск рядом невозможен');
+          if (!z0) throw new Error('the person\'s area is not set — searching nearby is not possible');
           t.near = { ...z0, radius_m: Number(x.near_me_radius_m) };
         }
         const { outcomes, hits } = await a.searchEverywhere(t);
-        // репутацию авторов записей считаем сами — по отзывам с индексаторов, только со справками доверенных сетей
+        // we compute the reputation of record authors ourselves: from reviews held by indexers, only with certificates of trusted networks
         const reps = new Map<string, unknown>();
         for (const h of hits) if (!reps.has(h.author)) {
           const r = await a.reputation(h.author, gw.trustedChains);
@@ -137,53 +137,53 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
         return {
           indexers: outcomes.map(o => ({ indexer: o.indexer, found: o.total, problems: o.errors })),
           hits: hits.map(h => ({ id: book.put(h), summary: describeHit(h), author: h.author, author_claims: h.claims, author_reputation: reps.get(h.author), variants: h.variants, distance_m: h.distance_m, record: h.record.body })),
-          ...(opened.length ? { spheres_opened: opened, note: 'открыты инструменты сфер — список инструментов обновлён (если клиент его не обновил — accord_open_sphere покажет их, вызов через accord_call)' } : {}),
+          ...(opened.length ? { spheres_opened: opened, note: 'sphere tools have been opened and the list of tools updated (if your client has not refreshed it, accord_open_sphere shows them and accord_call calls them)' } : {}),
         } as unknown as Json;
       },
     },
     {
-      name: 'accord_deals', title: 'Сделки',
-      description: 'Заключённые соглашения человека: id, профиль, стороны.',
+      name: 'accord_deals', title: 'Deals',
+      description: 'Agreements the person has concluded: id, profile, parties.',
       input: z.object({}),
       async run() { return a.deals.agreements().map(d => ({ id: d.id, profile: d.agreement.offer.profile, roles: d.agreement.offer.roles, terms: d.agreement.offer.terms })) as unknown as Json; },
     },
     {
-      name: 'accord_report', title: 'Сообщить факт по сделке',
-      description: 'Факт исполнения от имени человека по его сделке; словарь событий задаёт профиль сделки (accord_deals). Факт может сразу освободить выплату. Подтверждает человек.',
+      name: 'accord_report', title: 'Report a fact about a deal',
+      description: 'A fulfilment fact in the person\'s name about their deal; the vocabulary of events is set by the deal\'s profile (accord_deals). A fact can release a payout immediately. The person confirms it.',
       input: z.object({ agreement: z.string(), event: z.string(), data: z.record(z.string(), z.any()).optional() }),
       async run(x) {
         const id = String(x.agreement), event = String(x.event), data = (x.data ?? {}) as Record<string, Json>;
-        if (!a.deals.agreement(id as never)) throw new Error('нет такой сделки');
-        return askHuman(gw, `Сообщить «${event}» по сделке ${id.slice(0, 18)}…`, { agreement: id, event, data }, async () => {
+        if (!a.deals.agreement(id as never)) throw new Error('no such deal');
+        return askHuman(gw, `Report "${event}" on deal ${id.slice(0, 18)}…`, { agreement: id, event, data }, async () => {
           const r = await a.deals.fact(id as never, event, data);
-          if (!r.ok) throw new Error(r.error ?? 'сеть не приняла факт');
+          if (!r.ok) throw new Error(r.error ?? 'the network did not accept the fact');
           return { accepted_in_block: r.height } as unknown as Json;
         });
       },
     },
     {
-      name: 'accord_review', title: 'Отзыв о стороне сделки',
-      description: 'После закрытия сделки — отзыв человека о стороне сделки (role — роль из соглашения): оценка 1–5 и текст. Отзыв привязан к сделке справкой сети, без сделки его не оставить. Публикуется от имени человека — подтверждает человек.',
+      name: 'accord_review', title: 'Review a party to a deal',
+      description: 'After a deal closes: the person\'s review of a party to the deal (role — the role from the agreement), a rating of 1–5 and a text. The review is tied to the deal by the network\'s certificate; without a deal it cannot be left. It is published in the person\'s name, so the person confirms it.',
       input: z.object({ agreement: z.string(), role: z.string(), rating: z.number().int().min(1).max(5), text: z.string() }),
       async run(x) {
         const input = { agreement: String(x.agreement), role: String(x.role), rating: Number(x.rating), text: String(x.text) };
-        if (!a.party?.deal(input.agreement)?.closed) throw new Error('сделка ещё не закрыта в сети');
-        return askHuman(gw, `Отзыв ${input.rating}★ о роли ${input.role}`, input as unknown as Json, async () => {
+        if (!a.party?.deal(input.agreement)?.closed) throw new Error('the deal is not closed on the network yet');
+        return askHuman(gw, `Review ${input.rating}★ of role ${input.role}`, input as unknown as Json, async () => {
           const r = await a.review(input);
           return { written: r.record.seq, sent_to_indexers: r.sent.length } as unknown as Json;
         });
       },
     },
     {
-      name: 'accord_reputation', title: 'Репутация участника',
-      description: 'Репутация участника — считается здесь, по проверенным отзывам с индексаторов: число сделок с отзывами, средняя оценка, доли споров, возвратов и решений арбитра. Для арбитра — насколько его решения в пользу исполнителя (1 — всегда за исполнителя, 0 — всегда за человека).',
-      input: z.object({ subject: z.string().describe('did участника') }),
+      name: 'accord_reputation', title: 'A participant\'s reputation',
+      description: 'A participant\'s reputation, computed here from verified reviews held by indexers: the number of reviewed deals, the average rating, the shares of disputes, returns and arbiter rulings. For an arbiter — how much its rulings favour the contractor (1 — always for the contractor, 0 — always for the person).',
+      input: z.object({ subject: z.string().describe('did of the participant') }),
       async run(x) { return (await a.reputation(String(x.subject) as Did, gw.trustedChains)) as unknown as Json; },
     },
     {
-      name: 'accord_next_event', title: 'Дождаться события',
-      description: 'Ждать следующее событие после номера after: решение человека, сделка, оплата, факты других сторон, выплаты, события сфер. Возвращается, как только событие произошло. Клиенту с подписками удобнее ресурс accord://events.',
-      input: z.object({ after: z.number().int().min(0).optional().describe('номер последнего полученного события; 0 — с начала') }),
+      name: 'accord_next_event', title: 'Wait for an event',
+      description: 'Wait for the next event after number after: the person\'s decision, a deal, a payment, facts from other parties, payouts, sphere events. Returns as soon as the event happens. If your client supports subscriptions, the resource accord://events is more convenient.',
+      input: z.object({ after: z.number().int().min(0).optional().describe('number of the last event you received; 0 — from the beginning') }),
       async run(x) { return (await gw.nextEvent(Number(x.after ?? 0))) as unknown as Json; },
     },
     ...powerTools(gw),
@@ -195,83 +195,83 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
 }
 
 /**
- * Доверенности и средства по доверенности (spec 04 §Сделка по доверенности, spec 12 §Трата по доверенности): выдать,
- * принять, отозвать; открыть средства, принять, закрыть. Всё, что говорит от имени человека или двигает деньги, —
- * с его подтверждением. Сделки за доверителя — инструменты сфер (параметр for_principal).
+ * Powers of attorney and allowances (spec 04 §Deal by power of attorney, spec 12 §Spending by power of attorney): grant,
+ * accept, revoke; open an allowance, accept it, close it. Everything that speaks in the person's name or moves money needs
+ * their confirmation. Deals for a principal go through sphere tools (the for_principal parameter).
  */
 function powerTools(gw: Gateway): Tool[] {
   const a = gw.agent;
   const day = 86_400_000;
   return [{
-    name: 'accord_powers', title: 'Доверенности и средства',
-    description: 'Доверенности, которые держит человек (он — представитель: от кого, на какие сферы и роли, до какого числа, остались ли ключи для покупок), которые он выдал, и средства по доверенности: открытые ему (сколько осталось) и открытые им.',
+    name: 'accord_powers', title: 'Powers of attorney and allowances',
+    description: 'Powers of attorney the person holds (as a representative: from whom, for which spheres and roles, until what date, whether any purchase keys are left), those the person has granted, and allowances: opened for them (how much is left) and opened by them.',
     input: z.object({}),
     async run() {
       return { held: a.powersHeld(), granted: a.powersGranted().map(h => ({ id: h.document.id, representative: h.document.holder, expires_at: h.document.expires_at })),
         allowances_held: a.allowancesHeld(), allowances_opened: a.allowancesOpened() } as unknown as Json;
     },
   }, {
-    name: 'accord_power_grant', title: 'Выдать доверенность',
-    description: 'Доверенность от имени человека представителю (did): сферы (profiles, имена без версии, "*" — любые), роли (например buyer, seller), срок в днях. Подписывает человек со своим паспортом. Результат — набор (доверенность, адрес для выплат, ключи для покупок): передай его представителю, у него — accord_power_accept.',
+    name: 'accord_power_grant', title: 'Grant a power of attorney',
+    description: 'A power of attorney from the person to a representative (did): spheres (profiles, names without a version, "*" — any), roles (for example buyer, seller), term in days. The person signs it with their passport. The result is a bundle (the power of attorney, a payout address, keys for purchases): pass it to the representative, who uses accord_power_accept.',
     input: z.object({ representative: z.string(), profiles: z.array(z.string()).min(1), roles: z.array(z.string()).min(1), days: z.number().int().positive().max(366) }),
     async run(x) {
       const rep = String(x.representative) as Did, scope = { profiles: (x.profiles as string[]), roles: (x.roles as string[]) };
-      return askHuman(gw, `Доверенность для ${rep.slice(0, 24)}… на ${scope.profiles.join(', ')} в ролях ${scope.roles.join(', ')}, ${Number(x.days)} дн.`, { representative: rep, ...scope, days: Number(x.days) } as unknown as Json,
+      return askHuman(gw, `Power of attorney for ${rep.slice(0, 24)}… for ${scope.profiles.join(', ')} in the roles ${scope.roles.join(', ')}, ${Number(x.days)} days`, { representative: rep, ...scope, days: Number(x.days) } as unknown as Json,
         async () => ({ kit: a.grantPowerKit(rep, scope, { ttlMs: Number(x.days) * day }) }) as unknown as Json);
     },
   }, {
-    name: 'accord_power_accept', title: 'Принять доверенность',
-    description: 'Принять набор доверенности, который прислал доверитель (результат его accord_power_grant). Принимается только выданная этому человеку.',
+    name: 'accord_power_accept', title: 'Accept a power of attorney',
+    description: 'Accept a power of attorney bundle sent by the principal (the result of their accord_power_grant). Only one granted to this person is accepted.',
     input: z.object({ kit: z.record(z.string(), z.any()) }),
     async run(x) {
-      if (!a.acceptPower(x.kit as never)) throw new Error('это не доверенность на этого человека');
+      if (!a.acceptPower(x.kit as never)) throw new Error('this is not a power of attorney for this person');
       return { held: a.powersHeld() } as unknown as Json;
     },
   }, {
-    name: 'accord_power_revoke', title: 'Отозвать доверенность',
-    description: 'Отозвать выданную человеком доверенность (id из accord_powers): операция сети, стороны узнают в момент проверки; средства под неё закроются сами. Подтверждает человек.',
+    name: 'accord_power_revoke', title: 'Revoke a power of attorney',
+    description: 'Revoke a power of attorney the person has granted (id from accord_powers): this is a network transaction, and parties learn of it when they check; allowances under it close automatically. The person confirms it.',
     input: z.object({ id: z.string() }),
     async run(x) {
       const id = String(x.id);
-      if (!a.powersGranted().some(h => h.document.id === id)) throw new Error('такой доверенности человек не выдавал');
-      return askHuman(gw, `Отозвать доверенность ${id.slice(0, 16)}…`, { id } as unknown as Json, async () => {
+      if (!a.powersGranted().some(h => h.document.id === id)) throw new Error('the person has not granted such a power of attorney');
+      return askHuman(gw, `Revoke power of attorney ${id.slice(0, 16)}…`, { id } as unknown as Json, async () => {
         const r = await a.revokePower(id);
-        if (!r.ok) throw new Error(r.error ?? 'сеть не приняла отзыв');
+        if (!r.ok) throw new Error(r.error ?? 'the network did not accept the revocation');
         return { revoked: id } as unknown as Json;
       });
     },
   }, {
-    name: 'accord_allowance_key', title: 'Ключ для средств по доверенности',
-    description: 'Представитель: ключ и адрес, на которые доверитель откроет средства (ref — любое имя, например имя доверителя). Передай доверителю.',
+    name: 'accord_allowance_key', title: 'Key for an allowance',
+    description: 'For the representative: the key and address the principal will open the allowance for (ref — any name, for example the principal\'s name). Pass them to the principal.',
     input: z.object({ ref: z.string() }),
     async run(x) { return a.allowanceKey(String(x.ref)) as unknown as Json; },
   }, {
-    name: 'accord_allowance_open', title: 'Открыть средства по доверенности',
-    description: 'Доверитель: положить сумму в сеть на имя представителя (key и pay_to — из его accord_allowance_key). Он тратит её только на сделки за человека, не в свой кошелёк; возвраты и остаток — человеку. power — id выданной доверенности: её отзыв закроет средства сам. Подтверждает человек.',
+    name: 'accord_allowance_open', title: 'Open an allowance',
+    description: 'For the principal: put an amount on the network in the representative\'s name (key and pay_to come from their accord_allowance_key). They can spend it only on deals for the person, not move it to their own wallet; refunds and the remainder go to the person. power — the id of a granted power of attorney: revoking it closes the allowance automatically. The person confirms it.',
     input: z.object({ key: z.string(), pay_to: z.record(z.string(), z.any()), amount: z.number().int().positive(), currency: z.string(), power: z.string().optional() }),
     async run(x) {
       const power = x.power ? a.powersGranted().find(h => h.document.id === x.power) : undefined;
-      if (x.power && !power) throw new Error('такой доверенности человек не выдавал');
-      return askHuman(gw, `Средства по доверенности: ${Number(x.amount) / 100} ${String(x.currency)} на имя представителя`, { amount: Number(x.amount), currency: String(x.currency), power: power?.document.id ?? null } as unknown as Json, async () => {
+      if (x.power && !power) throw new Error('the person has not granted such a power of attorney');
+      return askHuman(gw, `Allowance: ${Number(x.amount) / 100} ${String(x.currency)} in the representative's name`, { amount: Number(x.amount), currency: String(x.currency), power: power?.document.id ?? null } as unknown as Json, async () => {
         const escrow = await a.openAllowance({ key: String(x.key) as Did, pay_to: x.pay_to as never }, { amount: Number(x.amount), currency: String(x.currency), ...(power ? { power } : {}) });
-        return { allowance: escrow, note: 'передай id представителю: у него accord_allowance_accept' } as unknown as Json;
+        return { allowance: escrow, note: 'pass the id to the representative: they use accord_allowance_accept' } as unknown as Json;
       });
     },
   }, {
-    name: 'accord_allowance_accept', title: 'Принять средства по доверенности',
-    description: 'Представитель: принять средства (id от доверителя, ref — тот же, что в accord_allowance_key, principal — did доверителя).',
+    name: 'accord_allowance_accept', title: 'Accept an allowance',
+    description: 'For the representative: accept an allowance (id from the principal, ref — the same as in accord_allowance_key, principal — the principal\'s did).',
     input: z.object({ allowance: z.string(), ref: z.string(), principal: z.string().optional() }),
     async run(x) { a.acceptAllowance(String(x.allowance), String(x.ref), x.principal as Did | undefined); return { allowances_held: a.allowancesHeld() } as unknown as Json; },
   }, {
-    name: 'accord_allowance_close', title: 'Закрыть средства по доверенности',
-    description: 'Доверитель: закрыть средства — остаток сразу вернётся человеку; уже сделанные покупки остаются. Подтверждает человек.',
+    name: 'accord_allowance_close', title: 'Close an allowance',
+    description: 'For the principal: close an allowance. The remainder returns to the person immediately; purchases already made stay. The person confirms it.',
     input: z.object({ allowance: z.string() }),
     async run(x) {
       const id = String(x.allowance);
-      if (!a.allowancesOpened().some(y => y.escrow === id)) throw new Error('эти средства открывал не этот человек');
-      return askHuman(gw, `Закрыть средства по доверенности ${id.slice(0, 16)}…`, { allowance: id } as unknown as Json, async () => {
+      if (!a.allowancesOpened().some(y => y.escrow === id)) throw new Error('this allowance was not opened by this person');
+      return askHuman(gw, `Close allowance ${id.slice(0, 16)}…`, { allowance: id } as unknown as Json, async () => {
         const r = await a.closeAllowance(id);
-        if (!r.ok) throw new Error(r.error ?? 'сеть не приняла');
+        if (!r.ok) throw new Error(r.error ?? 'the network did not accept it');
         return { closed: id } as unknown as Json;
       });
     },
@@ -279,124 +279,124 @@ function powerTools(gw: Gateway): Tool[] {
 }
 
 /**
- * Деньги человека: закрытый кошелёк и счёт в банке-эмитенте (spec 12 §Счёт у эмитента, ADR 0102). Со счёта агент
- * платит сам, когда для оплаты не хватает в кошельке, — сама оплата и так подтверждается человеком. Выбрать банк,
- * пополнить кошелёк и вывести на счёт — с подтверждением человека.
+ * The person's money: the shielded wallet and the account at an issuing bank (spec 12 §Issuer account, ADR 0102). The agent pays
+ * from the account by itself when the wallet does not have enough for a payment — the payment itself is confirmed by the person anyway. Choosing the
+ * bank, topping up the wallet and cashing out to the account need the person's confirmation.
  */
 function moneyTools(gw: Gateway): Tool[] {
   const a = gw.agent;
-  const party = () => { if (!a.party) throw new Error('агент не подключён к сети Accord'); return a.party; };
+  const party = () => { if (!a.party) throw new Error('the agent is not connected to the Accord network'); return a.party; };
   return [{
-    name: 'accord_money', title: 'Деньги',
-    description: 'Сколько денег в закрытом кошельке человека по валютам (в сотых долях) и задан ли его счёт в банке-эмитенте. Если счёт задан, при оплате недостающее банк выпускает со счёта сам.',
+    name: 'accord_money', title: 'Money',
+    description: 'How much money is in the person\'s shielded wallet by currency (in hundredths) and whether their account at an issuing bank is set. If it is, the bank automatically mints whatever is missing for a payment from the account.',
     input: z.object({}),
     async run() { return { wallet: party().wallet.balances(), bank: a.bankAccount() } as unknown as Json; },
   }, {
-    name: 'accord_bank_set', title: 'Счёт в банке',
-    description: 'Задать банк-эмитент, где у человека счёт (did и адрес банка). Дальше всё, чего не хватает в кошельке для оплаты, банк выпускает со счёта в момент оплаты. Подтверждает человек.',
+    name: 'accord_bank_set', title: 'Bank account',
+    description: 'Set the issuing bank where the person has an account (the bank\'s did and address). From then on, whatever the wallet lacks for a payment is minted by the bank from the account at the moment of payment. The person confirms it.',
     input: z.object({ did: z.string(), url: z.string() }),
     async run(x) {
       const bank = { did: String(x.did) as Did, url: String(x.url) };
-      return askHuman(gw, `Платить со счёта в банке ${bank.did.slice(0, 24)}… (${bank.url})`, bank as unknown as Json, async () => { a.setBankAccount(bank); return { bank } as unknown as Json; });
+      return askHuman(gw, `Pay from the account at bank ${bank.did.slice(0, 24)}… (${bank.url})`, bank as unknown as Json, async () => { a.setBankAccount(bank); return { bank } as unknown as Json; });
     },
   }, {
-    name: 'accord_bank_fund', title: 'Пополнить кошелёк со счёта',
-    description: 'Перевести сумму (в сотых долях) со счёта человека в банке в его закрытый кошелёк. Для оплаты обычно не нужно — недостающее выпускается само. Подтверждает человек.',
+    name: 'accord_bank_fund', title: 'Top up the wallet from the account',
+    description: 'Move an amount (in hundredths) from the person\'s bank account to their shielded wallet. Usually not needed for a payment: whatever is missing is minted automatically. The person confirms it.',
     input: z.object({ amount: z.number().int().positive(), currency: z.string() }),
     async run(x) {
       const amount = Number(x.amount), currency = String(x.currency);
-      if (!a.bankAccount()) throw new Error('счёт в банке не задан — сначала accord_bank_set');
-      return askHuman(gw, `Пополнить кошелёк со счёта: ${amount / 100} ${currency}`, { amount, currency } as unknown as Json, async () => (await a.fundFromBank(amount, currency)) as unknown as Json);
+      if (!a.bankAccount()) throw new Error('the bank account is not set — call accord_bank_set first');
+      return askHuman(gw, `Top up the wallet from the account: ${amount / 100} ${currency}`, { amount, currency } as unknown as Json, async () => (await a.fundFromBank(amount, currency)) as unknown as Json);
     },
   }, {
-    name: 'accord_cash_out', title: 'Вывести на счёт',
-    description: 'Вывести сумму (в сотых долях) из закрытого кошелька человека на его счёт в банке. В сети держатель не назван; банк зачисляет по секрету гашения. Подтверждает человек.',
+    name: 'accord_cash_out', title: 'Cash out to the account',
+    description: 'Cash out an amount (in hundredths) from the person\'s shielded wallet to their bank account. The network does not name the holder; the bank credits the account on the redemption secret. The person confirms it.',
     input: z.object({ amount: z.number().int().positive(), currency: z.string() }),
     async run(x) {
       const amount = Number(x.amount), currency = String(x.currency);
-      if (!a.bankAccount()) throw new Error('счёт в банке не задан — сначала accord_bank_set');
-      if (party().wallet.balance(currency) < amount) throw new Error(`в кошельке меньше: ${party().wallet.balance(currency) / 100} ${currency}`);
-      return askHuman(gw, `Вывести на счёт в банке: ${amount / 100} ${currency}`, { amount, currency } as unknown as Json, async () => (await a.cashOut(amount, currency)) as unknown as Json);
+      if (!a.bankAccount()) throw new Error('the bank account is not set — call accord_bank_set first');
+      if (party().wallet.balance(currency) < amount) throw new Error(`the wallet has less: ${party().wallet.balance(currency) / 100} ${currency}`);
+      return askHuman(gw, `Cash out to the bank account: ${amount / 100} ${currency}`, { amount, currency } as unknown as Json, async () => (await a.cashOut(amount, currency)) as unknown as Json);
     },
   }];
 }
 
-/** Тайное голосование (spec 12 §Тайное голосование): открыть, проголосовать, посмотреть итог. Голос — с подтверждением человека. */
+/** Secret ballot (spec 12 §Secret ballot): open, vote, see the result. A vote needs the person's confirmation. */
 function voteTools(gw: Gateway): Tool[] {
   const a = gw.agent;
   return [{
-    name: 'accord_ballot_open', title: 'Открыть голосование',
-    description: 'Открыть тайное голосование в сети: вопрос, 2–20 вариантов, срок в часах. Голосует каждый человек с паспортом в списке сети — один голос, кто как голосовал, не видно. Подтверждает человек. Результат — id голосования: разошли его голосующим.',
+    name: 'accord_ballot_open', title: 'Open a ballot',
+    description: 'Open a secret ballot on the network: a question, 2–20 options, a duration in hours. Every person with a passport in the network\'s membership list can vote, one vote each; nobody can see who voted how. The person confirms it. The result is the ballot id: send it to the voters.',
     input: z.object({ title: z.string(), options: z.array(z.string()).min(2).max(20), hours: z.number().positive().max(24 * 90) }),
     async run(x) {
       const o = { title: String(x.title), options: x.options as string[], closeAt: Date.now() + Number(x.hours) * 3_600_000 };
-      return askHuman(gw, `Голосование «${o.title}»: ${o.options.join(' / ')}, до ${new Date(o.closeAt).toISOString().slice(0, 16)}`, o as unknown as Json, async () => ({ ballot: await a.openBallot(o) }) as unknown as Json);
+      return askHuman(gw, `Ballot "${o.title}": ${o.options.join(' / ')}, until ${new Date(o.closeAt).toISOString().slice(0, 16)}`, o as unknown as Json, async () => ({ ballot: await a.openBallot(o) }) as unknown as Json);
     },
   }, {
-    name: 'accord_ballot', title: 'Голосование',
-    description: 'Вопрос, варианты, сколько проголосовало и голоса по вариантам; закрыто ли (итог окончательный).',
+    name: 'accord_ballot', title: 'Ballot',
+    description: 'The question, the options, how many people have voted and the votes for each option; whether it is closed (the result is final).',
     input: z.object({ ballot: z.string() }),
-    async run(x) { const b = await a.ballot(String(x.ballot)); if (!b) throw new Error('нет такого голосования'); return b as unknown as Json; },
+    async run(x) { const b = await a.ballot(String(x.ballot)); if (!b) throw new Error('no such ballot'); return b as unknown as Json; },
   }, {
-    name: 'accord_vote', title: 'Проголосовать',
-    description: 'Голос человека за вариант (номер из accord_ballot). Голос тайный: уходит от одноразового ключа с меткой паспорта; второй раз проголосовать нельзя. Подтверждает человек.',
+    name: 'accord_vote', title: 'Vote',
+    description: 'The person\'s vote for an option (number from accord_ballot). The vote is secret: it is sent from a one-time key with a passport tag; voting a second time is not possible. The person confirms it.',
     input: z.object({ ballot: z.string(), choice: z.number().int().min(0) }),
     async run(x) {
       const b = await a.ballot(String(x.ballot));
-      if (!b) throw new Error('нет такого голосования');
-      if (b.closed) throw new Error('голосование закрыто');
+      if (!b) throw new Error('no such ballot');
+      if (b.closed) throw new Error('the ballot is closed');
       const opt = b.options[Number(x.choice)];
-      if (opt === undefined) throw new Error(`варианты: ${b.options.map((o, i) => `${i} — ${o}`).join(', ')}`);
-      return askHuman(gw, `Голос в «${b.title}»: ${opt}`, { ballot: String(x.ballot), choice: Number(x.choice), option: opt } as unknown as Json, async () => {
+      if (opt === undefined) throw new Error(`options: ${b.options.map((o, i) => `${i} — ${o}`).join(', ')}`);
+      return askHuman(gw, `Vote in "${b.title}": ${opt}`, { ballot: String(x.ballot), choice: Number(x.choice), option: opt } as unknown as Json, async () => {
         const r = await a.vote(String(x.ballot), Number(x.choice));
-        if (!r.ok) throw new Error(r.error ?? 'сеть не приняла голос');
+        if (!r.ok) throw new Error(r.error ?? 'the network did not accept the vote');
         return { voted: opt } as unknown as Json;
       });
     },
   }];
 }
 
-/** Сферы: список, открыть, вызвать инструмент открытой сферы (для клиентов, которые не обновляют список). */
+/** Spheres: list them, open one, call a tool of an open sphere (for clients that do not refresh the list). */
 function sphereTools(sp: SphereControl): Tool[] {
   return [{
-    name: 'accord_spheres', title: 'Сферы',
-    description: 'Наборы инструментов для разных видов сделок. Открытые уже в списке инструментов; закрытую открой accord_open_sphere, когда она нужна. Поиск по схеме сферы открывает её сам.',
+    name: 'accord_spheres', title: 'Spheres',
+    description: 'Sets of tools for different kinds of deals. Open ones are already in the list of tools; open a closed one with accord_open_sphere when you need it. A search with a sphere\'s schema opens it automatically.',
     input: z.object({}),
     async run() { return sp.list() as unknown as Json; },
   }, {
-    name: 'accord_open_sphere', title: 'Открыть сферу',
-    description: 'Открыть сферу: её инструменты появятся в списке (клиенту придёт tools/list_changed). Возвращает их описания; если клиент не обновил список — вызывай их через accord_call.',
-    input: z.object({ name: z.string().describe('имя сферы из accord_spheres') }),
+    name: 'accord_open_sphere', title: 'Open a sphere',
+    description: 'Open a sphere: its tools will appear in the list (the client receives tools/list_changed). Returns their descriptions; if your client has not refreshed the list, call them through accord_call.',
+    input: z.object({ name: z.string().describe('sphere name from accord_spheres') }),
     async run(x) { return { opened: String(x.name), tools: sp.open(String(x.name)).map(toolCard) } as unknown as Json; },
   }, {
-    name: 'accord_call', title: 'Вызвать инструмент сферы',
-    description: 'Вызвать инструмент открытой сферы по имени — если клиент не показывает новые инструменты после accord_open_sphere.',
+    name: 'accord_call', title: 'Call a sphere tool',
+    description: 'Call a tool of an open sphere by name, if your client does not show the new tools after accord_open_sphere.',
     input: z.object({ tool: z.string(), arguments: z.record(z.string(), z.any()).optional() }),
     async run(x) {
       const t = sp.tools().find(y => y.name === x.tool);
-      if (!t) throw new Error(`нет инструмента ${String(x.tool)} в открытых сферах — сначала accord_open_sphere`);
+      if (!t) throw new Error(`no tool ${String(x.tool)} in the open spheres — call accord_open_sphere first`);
       const args = t.input.safeParse(x.arguments ?? {});
-      if (!args.success) throw new Error(`неверные аргументы: ${args.error.message}`);
+      if (!args.success) throw new Error(`invalid arguments: ${args.error.message}`);
       return t.run(args.data as Record<string, unknown>);
     },
   }];
 }
 
-/** Получатель оплаты для AP2: did автора находки и его имя из паспорта. */
+/** Payee for AP2: the did of the find's author and their name from the passport. */
 export function payeeOf(h: Hit): { id: string; name: string } {
   const c = (h.claims ?? {}) as Record<string, unknown>;
   return { id: h.author, name: String(c.legal_name ?? c.name ?? h.author) };
 }
 
 /**
- * Действие, которое двигает деньги или говорит от имени человека, — только после его подтверждения
- * в шлюзе. ИИ получает номер подтверждения; результат придёт событием action.done.
+ * An action that moves money or speaks in the person's name runs only after they confirm it
+ * in the gateway. The AI gets a confirmation number; the result arrives as an action.done event.
  */
 export function askHuman(gw: Gateway, title: string, details: Json, action: () => Promise<Json>, payment?: PaymentRequest): Json {
   const c = gw.requestConfirmation(title, details, action, undefined, payment);
-  return { confirmation: c.id, status: 'ждёт подтверждения человека', summary: details,
-    next: 'Попроси человека подтвердить в шлюзе. Затем accord_next_event: придёт confirmation.confirmed или declined, затем action.done с результатом.'
-      + (payment ? ' Это оплата: если человек выдал открытые мандаты AP2 — можно оплатить без него (ap2_checkout, затем ap2_pay).' : '') } as unknown as Json;
+  return { confirmation: c.id, status: 'waiting for the person\'s confirmation', summary: details,
+    next: 'Ask the person to confirm in the gateway. Then call accord_next_event: confirmation.confirmed or declined will arrive, then action.done with the result.'
+      + (payment ? ' This is a payment: if the person has granted open AP2 mandates, it can be paid without them (ap2_checkout, then ap2_pay).' : '') } as unknown as Json;
 }
 
 export type { Did };

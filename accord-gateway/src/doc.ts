@@ -1,4 +1,4 @@
-// /accord.md — инструкция обычным текстом для любого агента, даже без MCP и A2A.
+// /accord.md — plain-text instructions for any agent, even one without MCP and A2A.
 import { z } from 'zod';
 import { GUIDE } from './guide.ts';
 import type { Tool } from './tools.ts';
@@ -7,29 +7,29 @@ const card = (t: Tool) => `### \`${t.name}\` — ${t.title}\n${t.description}\n\
 
 export function accordDoc(base: string, tools: Tool[], spheres: { name: string; title: string; about: string; tools: Tool[] }[] = []): string {
   const list = tools.map(card).join('\n\n');
-  const sph = spheres.map(s => `## Сфера \`${s.name}\` — ${s.title}\n${s.about}\n\n${s.tools.map(card).join('\n\n')}`).join('\n\n');
+  const sph = spheres.map(s => `## Sphere \`${s.name}\` — ${s.title}\n${s.about}\n\n${s.tools.map(card).join('\n\n')}`).join('\n\n');
   return `${GUIDE}
-## Как подключиться
+## How to connect
 
-| Протокол | Адрес |
+| Protocol | Address |
 |---|---|
-| MCP (спецификация 2026-07-28, Streamable HTTP) | \`${base}/mcp\` |
-| A2A v1.0 (JSON-RPC, поток SSE) | карточка \`${base}/.well-known/agent-card.json\`, вызовы \`${base}/a2a\` |
-| Accord (сам протокол) | карточка участника \`${base}/.well-known/accord.json\` |
+| MCP (specification 2026-07-28, Streamable HTTP) | \`${base}/mcp\` |
+| A2A v1.0 (JSON-RPC, SSE stream) | card \`${base}/.well-known/agent-card.json\`, calls \`${base}/a2a\` |
+| Accord (the protocol itself) | participant card \`${base}/.well-known/accord.json\` |
 
-**Ключ.** Вызовы MCP и A2A — только с ключом подключения: заголовок
-\`Authorization: Bearer <ключ>\`. Ключ выдаёт человек в своём шлюзе (\`cli client add <имя>\`) и
-может отозвать в любой момент. Без ключа — ответ 401.
+**Key.** MCP and A2A calls need a connection key: the header
+\`Authorization: Bearer <key>\`. The person issues the key in their gateway (\`cli client add <name>\`) and
+can revoke it at any moment. Without a key the answer is 401.
 
-**MCP:** подключите \`${base}/mcp\` как удалённый сервер. Инструменты ниже, события — ресурс
-\`accord://events\` (подписка) или инструмент \`accord_next_event\`.
+**MCP:** connect \`${base}/mcp\` as a remote server. The tools are below; events are the resource
+\`accord://events\` (subscription) or the tool \`accord_next_event\`.
 
-**A2A:** навык вызывается сообщением с частью \`data\`: \`{ "tool": "<имя>", "arguments": { … } }\`.
-Используйте потоковую отправку (\`SendStreamingMessage\`): статусы и результат приходят
-сразу. Покупка остаётся в работе, пока человек не подтвердит, затем завершается с id
-сделки. События по сделкам — навык \`accord_watch\` (поток, отмените, когда не нужен).
+**A2A:** call a skill with a message that has a \`data\` part: \`{ "tool": "<name>", "arguments": { … } }\`.
+Use streaming (\`SendStreamingMessage\`): statuses and the result arrive
+immediately. A purchase stays in progress until the person confirms it, then completes with the deal
+id. For deal events use the skill \`accord_watch\` (a stream; cancel it when you no longer need it).
 
-## Инструменты ядра
+## Core tools
 
 ${list}
 

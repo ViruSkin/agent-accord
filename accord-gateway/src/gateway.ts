@@ -1,5 +1,5 @@
-// Шлюз: даёт любому внешнему ИИ-агенту действовать в Accord от имени человека.
-// Ключи, паспорт и счёт человека остаются в шлюзе. ИИ просит — шлюз подписывает по правилам человека.
+// The gateway lets any external AI agent act in Accord on behalf of a person.
+// The person's keys, passport and account stay in the gateway. The AI asks; the gateway signs by the person's rules.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toB64u, type Did, type Json, type TrustedChain, type MeetingToken, type ProximityLink } from 'accord-core';
@@ -7,13 +7,13 @@ import { Agent } from '../../accord-agent/src/index.ts';
 import { Ap2 } from './ap2/ap2.ts';
 import type { PaymentRequest } from './ap2/mandates.ts';
 
-/** Что человек разрешил и что о нём известно шлюзу. Не уходит к ИИ целиком. */
+/** What the person has allowed and what the gateway knows about them. It never goes to the AI in full. */
 export interface Owner {
-  /** Примерная точка для поиска рядом и для котировок доставки (не точный адрес). */
+  /** An approximate point for searching nearby and for delivery quotes (not the exact address). */
   zone: { lat_e6: number; lon_e6: number } | null;
-  /** Точный адрес: уходит только перевозчику, в запечатанном виде. ИИ его не видит. */
+  /** The exact address: goes only to the carrier, sealed. The AI does not see it. */
   address: Record<string, Json> | null;
-  /** Каждая оплата — только после подтверждения человеком (в концепте всегда да). */
+  /** Every payment only after the person's confirmation (always true at the concept stage). */
   require_confirmation: true;
 }
 
@@ -25,29 +25,29 @@ export interface PendingConfirmation {
   details: Json;
   created_at: string;
   status: 'pending' | 'confirmed' | 'declined';
-  /** Оплата: кому, сколько, за что. Есть — по ней можно платить по мандатам AP2 (ap2_checkout, ap2_pay). */
+  /** Payment: to whom, how much, for what. If present, it can be paid by AP2 mandates (ap2_checkout, ap2_pay). */
   payment?: PaymentRequest;
-  /** Подтверждается только на устройстве человека — его подписью по удостоверению человека (ADR 0069), не на странице. */
+  /** Confirmed only on the person's device — by its signature under the user credential (ADR 0069), not on the page. */
   device?: true;
 }
 
-/** Подключение ИИ-агента: имя для человека и хеш ключа. */
+/** An AI agent's connection: a name for the person and the hash of the key. */
 export interface AiClient { id: string; name: string; hash: string; created_at: string; revoked_at: string | null }
 const hashToken = (t: string) => new Bun.CryptoHasher('sha256').update(t).digest('hex');
 
 export class Gateway {
   readonly agent: Agent;
-  /** Ссылка для человека на страницу подтверждений. ИИ её не получает. */
+  /** The person's link to the confirmations page. The AI does not receive it. */
   readonly ownerToken: string;
   private events: GatewayEvent[] = [];
   private waiters = new Set<(e: GatewayEvent) => void>();
   private pending = new Map<string, PendingConfirmation & { action: () => Promise<Json>; declined?: () => void }>();
   private ledgerStops: (() => void)[] = [];
-  /** Адрес шлюза для других участников (задаёт служба при запуске): по нему забирают журнал человека и просят котировки. */
+  /** The gateway's address for other participants (set by the service at startup): they fetch the person's journal and request quotes there. */
   url: string | null = null;
-  /** Сети, чьим справкам о закрытии доверяем при подсчёте репутации (did сети и её валидаторы). */
+  /** Networks whose closure certificates we trust when computing reputation (the network's did and its validators). */
   trustedChains: TrustedChain[] = [];
-  /** AP2: мандаты, квитанции, оплата без человека в рамках открытых мандатов (ADR 0033). */
+  /** AP2: mandates, receipts, payment without the person within open mandates (ADR 0033). */
   readonly ap2: Ap2 = new Ap2(this);
 
   private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
@@ -75,9 +75,9 @@ export class Gateway {
 
   get did(): Did { return this.agent.did; }
 
-  // ---------- подключения ИИ-агентов ----------
-  // ИИ подключается только с ключом, который выдал человек. Шлюз хранит не ключ, а его хеш.
-  // Список читается при каждом запросе: отзыв из командной строки действует со следующего запроса.
+  // ---------- connections of AI agents ----------
+  // An AI connects only with a key issued by the person. The gateway stores not the key but its hash.
+  // The list is read on every request: a revocation from the command line takes effect from the next request.
 
   clients(): AiClient[] {
     const p = Gateway.paths(this.dir).clients;
@@ -85,7 +85,7 @@ export class Gateway {
   }
   private saveClients(c: AiClient[]) { writeFileSync(Gateway.paths(this.dir).clients, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 }); }
 
-  /** Выдать ключ подключения ИИ-агенту. Ключ показывается один раз. */
+  /** Issue a connection key to an AI agent. The key is shown once. */
   addClient(name: string): { id: string; token: string } {
     const token = 'accord_' + toB64u(crypto.getRandomValues(new Uint8Array(32)));
     const id = toB64u(crypto.getRandomValues(new Uint8Array(6)));
@@ -93,27 +93,27 @@ export class Gateway {
     return { id, token };
   }
 
-  /** Отозвать ключ: этот ИИ больше не подключится. */
+  /** Revoke a key: this AI can no longer connect. */
   revokeClient(id: string): void {
     const all = this.clients();
     const c = all.find(x => x.id === id);
-    if (!c) throw new Error('нет такого подключения');
+    if (!c) throw new Error('no such connection');
     c.revoked_at ??= new Date().toISOString();
     this.saveClients(all);
   }
 
-  /** Чей это ключ: действующее подключение или null. */
+  /** Whose key this is: an active connection or null. */
   authenticate(token: string): AiClient | null {
     const h = hashToken(token);
     return this.clients().find(c => c.hash === h && !c.revoked_at) ?? null;
   }
 
-  // ---------- открытые сферы каждого подключения ----------
-  // Какие наборы инструментов сфер ИИ уже открыл: у каждого подключения свои, переживают перезапуск шлюза.
+  // ---------- open spheres of each connection ----------
+  // Which sphere tool sets the AI has already opened: each connection has its own, and they survive a gateway restart.
 
   private openAll(): Record<string, string[]> { const p = Gateway.paths(this.dir).spheres; return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as Record<string, string[]> : {}; }
   openSpheres(client: string): string[] { return this.openAll()[client] ?? []; }
-  /** Открыть сферу подключению; true — если она была закрыта. */
+  /** Open a sphere for a connection; true — if it was closed. */
   openSphere(client: string, name: string): boolean {
     const all = this.openAll(), mine = all[client] ?? [];
     if (mine.includes(name)) return false;
@@ -122,13 +122,13 @@ export class Gateway {
     return true;
   }
 
-  // ---------- события для ИИ ----------
+  // ---------- events for the AI ----------
 
   private pushListeners = new Set<(e: GatewayEvent) => void>();
-  /** Каждое новое событие — сразу (для рассылки подписчикам MCP). */
+  /** Every new event, immediately (to send to MCP subscribers). */
   onPush(fn: (e: GatewayEvent) => void): () => void { this.pushListeners.add(fn); return () => this.pushListeners.delete(fn); }
 
-  /** Положить событие во входящие. Ждущие и подписчики получают его сразу. */
+  /** Put an event into the inbox. Those waiting and subscribers get it immediately. */
   push(kind: string, data: Json): GatewayEvent {
     const e: GatewayEvent = { seq: this.events.length + 1, at: new Date().toISOString(), kind, data };
     this.events.push(e);
@@ -137,10 +137,10 @@ export class Gateway {
     return e;
   }
 
-  /** Последние события (для ресурса accord://events). */
+  /** The latest events (for the resource accord://events). */
   recentEvents(n = 50): GatewayEvent[] { return this.events.slice(-n); }
 
-  /** Следующее событие после номера after. Если его ещё нет — ждать, пока появится (без опроса). */
+  /** The next event after number after. If there is none yet, wait until it appears (without polling). */
   nextEvent(after = 0): Promise<GatewayEvent> {
     const ready = this.events.find(e => e.seq > after);
     if (ready) return Promise.resolve(ready);
@@ -149,10 +149,10 @@ export class Gateway {
 
   lastSeq(): number { return this.events.length; }
 
-  /** Подключиться к сети Accord: события сделок человека и его закрытый баланс — во входящие сразу. */
+  /** Connect to the Accord network: events of the person's deals and their shielded balance go into the inbox immediately. */
   async connectChain(chain: { did: Did; url: string; chain: string }): Promise<void> {
     const p = await this.agent.connectChain(chain);
-    // валидаторы — по данным узла сети, к которому подключились
+    // validators — as reported by the network node we connected to
     if (!this.trustedChains.some(c => c.chain === chain.did)) this.trustedChains.push(await p.trustedChain());
     const balances = () => p.wallet.balances() as unknown as Json;
     this.push('account', { balances: balances() });
@@ -162,15 +162,15 @@ export class Gateway {
     }));
   }
 
-  // ---------- подтверждения человека ----------
+  // ---------- the person's confirmations ----------
 
   /**
-   * Попросить человека подтвердить действие (например, оплату). ИИ не может подтвердить сам:
-   * подтверждение — только со страницы шлюза по личной ссылке человека.
+   * Ask the person to confirm an action (a payment, for example). The AI cannot confirm by itself:
+   * a confirmation comes only from the gateway's page through the person's personal link.
    */
   requestConfirmation(title: string, details: Json, action: () => Promise<Json>, declined?: () => void, payment?: PaymentRequest, o: { device?: true } = {}): PendingConfirmation {
     const id = toB64u(crypto.getRandomValues(new Uint8Array(9)));
-    // устройство подключено — оплату подтверждает только оно (подпись закрытых мандатов), страница шлюза — нет
+    // a device is connected — only it confirms a payment (by signing the closed mandates), the gateway's page does not
     const device = o.device ?? (payment && this.ap2.device() ? true : undefined);
     const p = { id, title, details, created_at: new Date().toISOString(), status: 'pending' as const, action, ...(declined ? { declined } : {}), ...(payment ? { payment } : {}), ...(device ? { device } : {}) };
     this.pending.set(id, p);
@@ -179,20 +179,20 @@ export class Gateway {
     return { id, title, details, created_at: p.created_at, status: 'pending', ...(payment ? { payment } : {}), ...(device ? { device } : {}) };
   }
 
-  /** Подтверждение по номеру (без действия). */
+  /** A confirmation by number (without the action). */
   confirmation(id: string): PendingConfirmation | null { const p = this.pending.get(id); if (!p) return null; const { action: _a, declined: _d, ...x } = p; return x; }
 
   confirmations(): PendingConfirmation[] { return [...this.pending.values()].map(({ action: _a, declined: _d, ...x }) => x); }
 
   /**
-   * Решение по подтверждению. by: 'human' — человек на своей странице; 'mandate' — шлюз сам, по открытым мандатам AP2,
-   * которые человек подписал заранее (ap2_pay уже проверил их ограничения); 'device' — подпись устройства человека по
-   * его удостоверению (ADR 0069).
+   * A decision on a confirmation. by: 'human' — the person on their page; 'mandate' — the gateway itself, under open AP2 mandates
+   * the person signed in advance (ap2_pay has already checked their constraints); 'device' — a signature of the person's device under
+   * its user credential (ADR 0069).
    */
   async decide(id: string, confirm: boolean, by: 'human' | 'mandate' | 'device' = 'human'): Promise<void> {
     const p = this.pending.get(id);
-    if (!p || p.status !== 'pending') throw new Error('нет такого ожидающего подтверждения');
-    if (by === 'human' && p.device) throw new Error('это подтверждается на устройстве человека');
+    if (!p || p.status !== 'pending') throw new Error('no such pending confirmation');
+    if (by === 'human' && p.device) throw new Error('this is confirmed on the person\'s device');
     p.status = confirm ? 'confirmed' : 'declined';
     this.push(confirm ? 'confirmation.confirmed' : 'confirmation.declined', { id, title: p.title, by });
     if (!confirm) { p.declined?.(); return; }
@@ -201,28 +201,28 @@ export class Gateway {
     catch (e) { this.push('action.failed', { id, error: (e as Error).message }); if (p.payment) await this.ap2.settled(id, false, (e as Error).message); }
   }
 
-  // ---------- встреча по ближнему каналу ----------
+  // ---------- meeting over the near channel ----------
 
   /**
-   * Вызов встречи пришёл по ближнему каналу (Bluetooth LE, NFC) от стороны сделки, которая рядом (ADR 0026). Подписать
-   * подтверждение может только человек — на своей странице; ИИ видит лишь, что встреча запрошена.
+   * A meeting challenge came over the near channel (Bluetooth LE, NFC) from the party to the deal that is nearby (ADR 0026). Only the
+   * person can sign the confirmation, on their page; the AI sees only that a meeting was requested.
    */
   answerMeeting(link: ProximityLink): Promise<MeetingToken | null> {
     return this.agent.answerMeeting(link, r => {
-      // встреча под акт (выдача, возврат): только под акт, который человек уже посмотрел и подписал у себя
+      // a meeting for an act (handover, return): only for an act the person has already reviewed and signed on their side
       const act = r.about !== undefined ? this.acts.find(a => a.agreement === r.escrow && a.hash === r.about) : undefined;
       if (r.about !== undefined && !act) return false;
       return new Promise<boolean>(resolve => {
-        this.requestConfirmation(`Встреча по сделке: рядом ${r.peerRole}${act ? ` — ${act.title}` : ''}`, { agreement: r.escrow, my_role: r.role, peer_role: r.peerRole, ...(r.about ? { act: r.about } : {}) } as unknown as Json,
-          async () => { resolve(true); return 'встреча подтверждена'; }, () => resolve(false));
+        this.requestConfirmation(`Meeting for the deal: nearby is ${r.peerRole}${act ? ` — ${act.title}` : ''}`, { agreement: r.escrow, my_role: r.role, peer_role: r.peerRole, ...(r.about ? { act: r.about } : {}) } as unknown as Json,
+          async () => { resolve(true); return 'meeting confirmed'; }, () => resolve(false));
       });
     });
   }
 
-  // ---------- подписанные акты ----------
-  // Акты (выдачи, возврата), которые человек посмотрел и подписал: на встрече устройство подтверждает только их.
+  // ---------- signed acts ----------
+  // Acts (of handover, of return) the person has reviewed and signed: at a meeting the device confirms only these.
   private acts: { agreement: string; hash: string; title: string; at: string }[] = [];
-  /** Человек подписал акт по сделке: встреча под этот акт будет подтверждена (после его согласия на месте). */
+  /** The person signed an act for a deal: a meeting for this act will be confirmed (after their consent on the spot). */
   approveAct(agreement: string, hash: string, title: string) { this.acts.unshift({ agreement, hash, title, at: new Date().toISOString() }); this.acts.splice(20); }
   signedActs() { return this.acts.map(a => ({ ...a })); }
 

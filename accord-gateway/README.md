@@ -1,188 +1,188 @@
-# accord-gateway — шлюз Accord для любых ИИ-агентов
+# accord-gateway — the Accord gateway for any AI agent
 
-Своего «мозга» у Accord пока нет. Шлюз даёт **любому** ИИ-агенту (Claude, ChatGPT, Cursor…)
-действовать в Accord от имени человека. Агенту дают **одну ссылку** — он подключается, получает
-инструкцию и инструменты и начинает работать.
+Accord does not have a "brain" of its own yet. The gateway lets **any** AI agent (Claude, ChatGPT, Cursor…)
+act in Accord on behalf of a person. The agent is given **one link**: it connects, receives
+instructions and tools, and starts working.
 
 ```
-ИИ-агент ──MCP / A2A / текст──► accord-gateway ──протокол Accord──► индексаторы · магазины · доставка · сеть Accord
-                    ключи, паспорт, закрытый кошелёк, зона и адрес человека; подтверждения
+AI agent ──MCP / A2A / text──► accord-gateway ──Accord protocol──► indexers · shops · carriers · Accord network
+                    the person's keys, passport, shielded wallet, area and address; confirmations
 ```
 
-## Доступ
-- **ИИ подключается только с ключом**, который выдал человек:
-  `bun run cli client add <имя>`. Ключ показывается один раз, шлюз хранит только его хеш.
-  - MCP — заголовок `Authorization: Bearer <ключ>`, например:
-    `claude mcp add --transport http accord http://127.0.0.1:7700/mcp --header "Authorization: Bearer <ключ>"`.
-  - A2A — тот же заголовок; карточка агента объявляет схему Bearer.
-- **Без ключа или с отозванным — 401.** Список подключений: `client list`. Отзыв: `client revoke <id>` —
-  действует со следующего запроса. Открыты только карточки и `/accord.md`.
-- **Человек подтверждает всё, что двигает деньги или говорит от его имени.** Это:
-  - оплата;
-  - факты по сделке (`accord_report`, например «получил» — он сразу освобождает выплату);
-  - спор с залогом;
-  - мировой исход;
-  - отзыв.
+## Access
+- **An AI connects only with a key** issued by the person:
+  `bun run cli client add <name>`. The key is shown once; the gateway stores only its hash.
+  - MCP — the header `Authorization: Bearer <key>`, for example:
+    `claude mcp add --transport http accord http://127.0.0.1:7700/mcp --header "Authorization: Bearer <key>"`.
+  - A2A — the same header; the agent card declares the Bearer scheme.
+- **Without a key, or with a revoked one — 401.** List of connections: `client list`. Revocation: `client revoke <id>` —
+  takes effect from the next request. Only the cards and `/accord.md` are open.
+- **The person confirms everything that moves money or speaks in their name.** That is:
+  - payment;
+  - facts about a deal (`accord_report`, for example "received" — it releases the payout immediately);
+  - a dispute with a deposit;
+  - a settlement;
+  - a review.
 
-  ИИ получает номер подтверждения, результат приходит событием `action.done`.
-  Подтвердить можно только на странице `/confirm` по личной ссылке человека.
+  The AI receives a confirmation number, and the result arrives as an `action.done` event.
+  Confirming is possible only on the `/confirm` page through the person's personal link.
 
-## Безопасность
-- **Ключей ИИ не видит.** Подписывает и платит шлюз.
-- **Смена ключей — только у человека:** `bun run cli keys rotate --data <папка>` при остановленном шлюзе. Нужен запасной
-  секрет (`next-key.json`, создаётся при `init`; его стоит унести с машины). did, паспорт, журнал и кошелёк остаются,
-  прежние ключи после смены никто не примет (ADR 0022).
-- **Точного адреса ИИ не видит.** Шлюз отдаёт его только перевозчику, в запечатанном виде.
-- **В сети человека не видно.** Деньги — в закрытом кошельке, на каждую сделку свой одноразовый
-  ключ; каждая сторона видит только свою часть соглашения.
-- **Оплату подтверждает только человек** — на странице шлюза по личной ссылке
-  (`/confirm?token=…`) или заранее, открытыми мандатами AP2 с ограничениями (ниже). Инструмента «подтвердить» у ИИ нет.
+## Security
+- **The AI never sees the keys.** The gateway signs and pays.
+- **Only the person can rotate the keys:** `bun run cli keys rotate --data <directory>` while the gateway is stopped. It needs the
+  next-key secret (`next-key.json`, created by `init`; it is best moved off the machine). The did, passport, journal and wallet stay,
+  and nobody accepts the old keys after the rotation (ADR 0022).
+- **The AI never sees the exact address.** The gateway gives it only to the carrier, sealed.
+- **The person is not visible on the network.** Money is in a shielded wallet, and every deal has its own one-time
+  key; each party sees only its own part of the agreement.
+- **Only the person confirms a payment** — on the gateway's page through a personal link
+  (`/confirm?token=…`) or in advance, with open AP2 mandates that carry constraints (below). The AI has no "confirm" tool.
 
-## AP2 — оплата по мандатам (ADR 0033)
-Шлюз говорит на [Agent Payments Protocol](https://ap2-protocol.org/) v0.2: внешний ИИ-агент — Shopping Agent, страница
-человека — Trusted Surface, шлюз — Credential Provider и проверяющий за продавца, способ оплаты — `accord.money`
-(деньги эмитентов в сети Accord, эскроу). Код — [src/ap2/](src/ap2/), без сторонних библиотек (WebCrypto).
+## AP2 — payment by mandates (ADR 0033)
+The gateway speaks [Agent Payments Protocol](https://ap2-protocol.org/) v0.2: the external AI agent is the Shopping Agent, the person's
+page is the Trusted Surface, the gateway is the Credential Provider and verifies on the merchant's behalf, and the payment method is `accord.money`
+(issuers' money on the Accord network, escrow). The code is in [src/ap2/](src/ap2/), without third-party libraries (WebCrypto).
 
-- **С человеком.** Инструмент сферы просит подтвердить оплату → `ap2_checkout` даёт Checkout JWT, его хеш и nonce →
-  человек подтверждает → событие `ap2.mandates` (закрытые мандаты от его имени) и `ap2.payment_receipt`.
-- **Без человека.** `ap2_request_mandates`: ИИ присылает ограничения и свой ключ P-256, человек подтверждает — шлюз
-  подписывает открытые Checkout и Payment Mandate (SD-JWT, ES256). Для каждой оплаты ИИ закрывает оба своим ключом
-  (KB-SD-JWT: `sd_hash`, `aud` — did шлюза, `nonce` из `ap2_checkout`) и вызывает `ap2_pay`. Шлюз проверяет цепочку,
-  привязку к заказу и ограничения, ведёт учёт бюджета и числа платежей и платит сам. Отказ — квитанция с ошибкой.
-- **Ограничения:** `checkout.allowed_merchants`, `checkout.line_items`, `payment.amount_range` (обязательно),
+- **With the person.** A sphere tool asks for payment confirmation → `ap2_checkout` gives the Checkout JWT, its hash and a nonce →
+  the person confirms → an `ap2.mandates` event (closed mandates in their name) and `ap2.payment_receipt`.
+- **Without the person.** `ap2_request_mandates`: the AI sends constraints and its own P-256 key, the person confirms, and the gateway
+  signs open Checkout and Payment Mandates (SD-JWT, ES256). For each payment the AI closes both with its key
+  (KB-SD-JWT: `sd_hash`, `aud` — the gateway's did, `nonce` from `ap2_checkout`) and calls `ap2_pay`. The gateway checks the chain,
+  the binding to the order and the constraints, keeps track of the budget and the number of payments, and pays by itself. A refusal is a receipt with an error.
+- **Constraints:** `checkout.allowed_merchants`, `checkout.line_items`, `payment.amount_range` (required),
   `payment.budget`, `payment.allowed_payees`, `payment.allowed_payment_instruments`, `payment.agent_recurrence`
-  (число раз и частота `frequency` — по календарным датам: `MONTHLY` — не раньше того же числа следующего месяца),
-  `payment.execution_date`; `payment.reference` шлюз ставит сам. Неизвестное ограничение — отказ.
-- **Мандат без повторов — одноразовый.** Неудачная оплата его не расходует. Действующие мандаты — на странице человека,
-  там же «Отозвать» (сразу).
-- **Подписи AP2 классические (ES256).** Поэтому корень мандата принимается, только если этот шлюз сам его выдал и он не
-  отозван (`ap2.json`); в сеть по-прежнему уходят гибридные постквантовые подписи человека.
-- **Устройство человека (ADR 0069).** Человек подключает своё устройство по личной ссылке: `POST /surface/enroll?token=…`
-  `{ device: did }`. Верификатор, выдавший паспорт, выдаёт удостоверение `accord.user.1` на ключ устройства. Дальше мандаты
-  подписывает устройство (`TrustedSurface`, [src/ap2/surface.ts](src/ap2/surface.ts)) гибридной подписью, а шлюз
-  только проверяет. Запросы приходят по потоку `ap2.surface.watch`, ответ — `ap2.surface.answer`. Оплату подтверждает
-  только устройство, страница шлюза — нет. Отзыв паспорта или отключение устройства действуют сразу.
+  (the number of times and the `frequency`, by calendar dates: `MONTHLY` — not before the same day of the next month),
+  `payment.execution_date`; the gateway sets `payment.reference` itself. An unknown constraint means refusal.
+- **A mandate without recurrence is single-use.** A failed payment does not use it up. Active mandates are on the person's page,
+  with a "Revoke" button (effective immediately).
+- **AP2 signatures are classical (ES256).** This is why a root mandate is accepted only if this very gateway issued it and it has not been
+  revoked (`ap2.json`); the person's hybrid post-quantum signatures still go to the network.
+- **The person's device (ADR 0069).** The person connects their device through a personal link: `POST /surface/enroll?token=…`
+  `{ device: did }`. The verifier that issued the passport issues an `accord.user.1` credential for the device's key. From then on the
+  device signs the mandates (`TrustedSurface`, [src/ap2/surface.ts](src/ap2/surface.ts)) with a hybrid signature, and the gateway
+  only verifies them. Requests arrive over the `ap2.surface.watch` stream, the answer is `ap2.surface.answer`. Only the device
+  confirms a payment; the gateway's page does not. Revoking the passport or disconnecting the device takes effect immediately.
 
-## Вход MCP (`/mcp`, Streamable HTTP, спецификация 2026-07-28)
-SDK v2 (`@modelcontextprotocol/server`). Без сессий: каждый запрос обслуживается отдельно.
-Старые клиенты (2025) тоже работают.
+## MCP endpoint (`/mcp`, Streamable HTTP, specification 2026-07-28)
+SDK v2 (`@modelcontextprotocol/server`). No sessions: every request is served separately.
+Older clients (2025) also work.
 
-- **Инструкция** при подключении: что такое Accord и порядок работы. Плюс ресурсы
-  `accord://guide` и `accord://schemas`.
-- **Общие инструменты:**
-  - `accord_whoami` — кто я, паспорт, индексаторы и узлы, заданы ли зона и адрес;
-  - `accord_add_indexer` — подключить индексатор по ссылке;
-  - `accord_add_node` — добавить узел организации в свой список узлов человека, без индексатора:
-    паспорт проверяется по аккредиторам из `--accreditor`;
-  - `accord_schemas` — схемы данных индексаторов;
-  - `accord_search` — поиск с проверкой ответов, находки получают номера h1, h2…;
-  - `accord_deals` — сделки;
-  - `accord_report` — сообщить факт исполнения;
-  - `accord_review`, `accord_reputation` — отзыв о стороне сделки и репутация участника (в
-    выдаче поиска у каждого автора записи есть `author_reputation`);
-  - `accord_next_event` — дождаться следующего события;
-  - доверенности (ADR 0096–0098): `accord_powers` — что держит и выдал человек, средства; `accord_power_grant` (набор:
-    доверенность, адрес для выплат, ключи для покупок — передать представителю), `accord_power_accept`,
-    `accord_power_revoke`; средства — `accord_allowance_key`, `accord_allowance_open`, `accord_allowance_accept`,
-    `accord_allowance_close`. Выдать, отозвать, открыть и закрыть средства подтверждает человек. Сделки за доверителя —
-    параметром `for_principal` инструментов сфер (`media_buy` — и `from_allowance`, `board_post` — деньги доверителю);
-  - деньги (ADR 0102): `accord_money` — кошелёк и счёт в банке; `accord_bank_set` — банк-эмитент со счётом человека (дальше
-    недостающее для оплаты выпускается со счёта само), `accord_bank_fund` — пополнить кошелёк со счёта, `accord_cash_out` —
-    вывести на счёт. Задать банк, пополнить и вывести подтверждает человек;
-  - тайное голосование (ADR 0100): `accord_ballot_open`, `accord_ballot`, `accord_vote` — открыть и проголосовать подтверждает человек;
-  - `accord_spheres`, `accord_open_sphere`, `accord_call` — сферы (ниже).
-- **Сферы по необходимости.** Ядро шлюза о сферах не знает: каждая сфера — `Sphere` из `examples/` (имя, одна
-  строка «что можно», схемы индексаторов, инструменты). Сразу ИИ получает только ядро (30 инструментов с AP2, доверенностями и голосованием вместо 53 —
-  в контексте втрое меньше текста). Сфера открывается сама поиском по её схеме (`accord_search` по `media` открывает
-  подписки) или `accord_open_sphere`; клиенту уходит `tools/list_changed`. Открытые сферы — у каждого подключения ИИ свои
-  (`spheres-open.json`) и переживают перезапуск. Клиенту, который не перечитывает список, `accord_open_sphere` отдаёт
-  описания, а вызов — через `accord_call`. A2A-карточка и `/accord.md` читаются один раз — в них все сферы сразу.
-  Общие правила (подтверждает человек, коды только у него, залог арбитру) — один раз в инструкции, не в каждом
-  описании.
-- **Инструменты сферы** — в [examples/](examples/). Пример — `commerce_prepare_purchase`:
-  котировки магазина и доставки, затем запрос подтверждения человеку. После подтверждения
-  шлюз сам заключает соглашение (покупатель, магазин, доставка, арбитр) и блокирует
-  оплату. Арбитр выбирается жребием из общих с магазином и доставкой, чья плата укладывается в
-  потолки всех сторон (`--accreditor` — чьим аккредитациям арбитров доверяет человек). `commerce_dispute` — открыть спор: факт в сеть, залог (плата арбитру)
-  и заявление арбитру; решение приходит событием. `commerce_settle` — мировой исход.
-- **Такси** — [examples/taxi](examples/taxi/ride.ts), включается `serve --taxi-indexer <did>=<url>`:
-  `taxi_order` (откуда и куда, тариф или торг; ответы машин — событиями `taxi.bid`), `taxi_book` (шлюз сам
-  проверяет паспорт машины, смену водителя и репутацию по якорю, оплату подтверждает человек), `taxi_report`
-  (`ok`, `not_here`, `cancel`, `disputed` — тоже с подтверждения). **Встреча — по ближнему каналу** (Bluetooth LE, NFC;
-  ADR 0026): вызов приходит от стороны сделки, которая рядом (водитель при посадке, курьер, прилавок, ресепшен), —
-  `gw.answerMeeting(link)`; согласие человек даёт на своей странице, ИИ видит только, что встреча запрошена. Кодов для
-  показа нет: подтверждение подписывается на этот вызов и годится только той стороне.
-- **Аренда** — [examples/rental](examples/rental/rent.ts), включается `serve --rental` (каталог — индексатор проката в
-  `--indexer`): `rental_prepare` (находка из `accord_search` по схеме `rental`, даты; шлюз проверяет паспорт транспорта и
-  выбирает арбитра; оплату и залог подтверждает человек), `rental_act` (акт выдачи или возврата у арендодателя;
-  шлюз сам пересчитывает суммы, неверный акт не подпишет; подписывает человек у себя; на встрече устройство подтверждает только подписанный акт), `rental_report`
+- **Instructions** on connection: what Accord is and how to work with it. Plus the resources
+  `accord://guide` and `accord://schemas`.
+- **General tools:**
+  - `accord_whoami` — who I am, the passport, indexers and nodes, whether the area and address are set;
+  - `accord_add_indexer` — connect an indexer by link;
+  - `accord_add_node` — add an organisation's node to the person's own node list, without an indexer:
+    the passport is checked against the accreditors from `--accreditor`;
+  - `accord_schemas` — the indexers' data schemas;
+  - `accord_search` — search with verification of the answers; finds are numbered h1, h2…;
+  - `accord_deals` — deals;
+  - `accord_report` — report a fulfilment fact;
+  - `accord_review`, `accord_reputation` — a review of a party to a deal and a participant's reputation (in
+    search results every record author has `author_reputation`);
+  - `accord_next_event` — wait for the next event;
+  - powers of attorney (ADR 0096–0098): `accord_powers` — what the person holds and has granted, allowances; `accord_power_grant` (a bundle:
+    the power of attorney, a payout address, keys for purchases — to pass to the representative), `accord_power_accept`,
+    `accord_power_revoke`; allowances — `accord_allowance_key`, `accord_allowance_open`, `accord_allowance_accept`,
+    `accord_allowance_close`. The person confirms granting, revoking, and opening and closing an allowance. Deals for a principal use
+    the `for_principal` parameter of the sphere tools (`media_buy` also has `from_allowance`; with `board_post` the money goes to the principal);
+  - money (ADR 0102): `accord_money` — the wallet and the bank account; `accord_bank_set` — the issuing bank where the person has an account (from
+    then on whatever is missing for a payment is minted from the account automatically), `accord_bank_fund` — top up the wallet from the account, `accord_cash_out` —
+    cash out to the account. The person confirms setting the bank, topping up and cashing out;
+  - secret ballot (ADR 0100): `accord_ballot_open`, `accord_ballot`, `accord_vote` — the person confirms opening and voting;
+  - `accord_spheres`, `accord_open_sphere`, `accord_call` — spheres (below).
+- **Spheres on demand.** The gateway core knows nothing about spheres: each sphere is a `Sphere` from `examples/` (a name, one
+  line on "what it can do", indexer schemas, tools). At first the AI gets only the core (30 tools with AP2, powers of attorney and voting instead of 53 —
+  a third of the text in context). A sphere opens by itself on a search with its schema (`accord_search` for `media` opens
+  subscriptions) or with `accord_open_sphere`; the client is sent `tools/list_changed`. Each AI connection has its own open spheres
+  (`spheres-open.json`), and they survive a restart. For a client that does not re-read the list, `accord_open_sphere` returns
+  the descriptions, and calls go through `accord_call`. The A2A card and `/accord.md` are read once, so they contain all spheres at once.
+  The common rules (the person confirms, meetings are confirmed on their page, the deposit to the arbiter) are stated once in the instructions, not in every
+  description.
+- **Sphere tools** are in [examples/](examples/). An example is `commerce_prepare_purchase`:
+  quotes from the shop and the carrier, then a confirmation request to the person. After the confirmation
+  the gateway itself concludes the agreement (buyer, shop, carrier, arbiter) and locks
+  the payment. The arbiter is drawn by lot from those shared with the shop and the carrier whose fee fits within
+  the caps of all parties (`--accreditor` — whose arbiter accreditations the person trusts). `commerce_dispute` opens a dispute: a fact to the network, a deposit (the arbiter's fee)
+  and a statement to the arbiter; the ruling arrives as an event. `commerce_settle` is a settlement.
+- **Taxi** — [examples/taxi](examples/taxi/ride.ts), enabled with `serve --taxi-indexer <did>=<url>`:
+  `taxi_order` (from where to where, a fixed fare or haggling; the cars' answers arrive as `taxi.bid` events), `taxi_book` (the gateway itself
+  checks the car's passport, the driver's shift and the reputation by its anchor; the person confirms the payment), `taxi_report`
+  (`ok`, `not_here`, `cancel`, `disputed` — also with confirmation). **The meeting goes over the near channel** (Bluetooth LE, NFC;
+  ADR 0026): the challenge comes from the party to the deal that is nearby (a driver at boarding, a courier, a counter, a reception desk) —
+  `gw.answerMeeting(link)`; the person consents on their own page, and the AI sees only that a meeting was requested. There are no codes to
+  show: the confirmation is signed for that challenge and is valid only for that party.
+- **Rental** — [examples/rental](examples/rental/rent.ts), enabled with `serve --rental` (the catalog is a rental indexer in
+  `--indexer`): `rental_prepare` (a find from `accord_search` with the `rental` schema, dates; the gateway checks the vehicle's passport and
+  chooses the arbiter; the person confirms the payment and the deposit), `rental_act` (the handover or return act at the owner's;
+  the gateway recalculates the amounts itself and will not sign an incorrect act; the person signs on their side; at the meeting the device confirms only a signed act), `rental_report`
   (`cancel`, `disputed`).
-- **Клиника** — [examples/clinic](examples/clinic/visit.ts), включается `serve --clinic`: запись к врачу, отмена, приём.
-  Медкарту ИИ не читает — видит только список документов.
-- **Билеты** — [examples/cinema](examples/cinema/tickets.ts), включается `serve --tickets`: покупка на компанию, подарок
-  другу, сдача в кассу. На входе турникет вызывает телефон человека.
-- **Доска объявлений** — [examples/board](examples/board/board.ts), включается `serve --board`: `board_post`,
-  `board_search` (один объект — одна карточка), `board_offer` (своя цена: ИИ продавца отвечает сам — согласен, встречная
-  или последняя; `board_buy` покупает по последнему ответу), `board_haggle` (порог торга продавца, покупатели его не
-  видят; о каждом предложении — событие `board.offer`), `board_buy`, `board_withdraw`, `board_mine`,
-  `board_complain` (жалоба площадке: спор у арбитра, неправ автор — его залог площадке), `board_dispute` (спор
-  покупателя в безопасной сделке — к арбитру сделки), `board_evidence` (объяснения арбитру; у продавца — событие
-  `board.disputed`). Передачу вещи подтверждает не ИИ: телефон продавца вызывает встречу по ближнему каналу
-  (`handOver(agent, id, link)`), телефон покупателя отвечает.
-- **Новости** — [examples/news](examples/news/news.ts), включается `serve --news`: `news_sources` (подписка на журнал
-  редакции напрямую), `news_topics` (подписка на тему — запрос к индексатору, новое приходит событием `news.new`),
-  `news_feed` (события из фактов с числом независимых источников), `news_read` (история правок, комментарии, реакции,
-  проверки, переводы; платный материал — куплен сам в пределах бюджета), `news_respond` (комментарий, реакция, проверка —
-  публично, с подтверждения человека), `news_report` (факт очевидцем, со свидетельством съёмки от камеры человека), `news_budget`, `news_buy` (сверх бюджета),
-  `news_checkers` (доверенные проверяющие), `news_bond` (залог очевидца по выбору: лимит выше), `news_complain`
-  (жалоба индексатору на запись). В ленте — сколько фактов события подкреплены проверенным снимком, при
-  чтении — свидетельства съёмки и ответы самого источника.
-- **События** (подтверждение, сделка заключена, оплата заблокирована, «передано»,
-  «доставлено», выплаты, баланс) шлюз получает по подпискам Accord и **сразу** рассылает
-  подписчикам MCP-ресурса `accord://events` (`subscriptions/listen` из спецификации
-  2026-07-28). Клиент получает уведомление и читает ресурс. Для клиентов без подписок есть
-  `accord_next_event`: он отвечает в момент события.
-- Периодических «пингов» в потоках нет (`keepAliveMs: 0`).
+- **Clinic** — [examples/clinic](examples/clinic/visit.ts), enabled with `serve --clinic`: booking a doctor, cancelling, the visit.
+  The AI does not read the health card; it sees only the list of documents.
+- **Tickets** — [examples/cinema](examples/cinema/tickets.ts), enabled with `serve --tickets`: buying for a group, a gift
+  to a friend, returning to the box office. At the entrance the turnstile calls the person's phone.
+- **Classifieds board** — [examples/board](examples/board/board.ts), enabled with `serve --board`: `board_post`,
+  `board_search` (one object — one card), `board_offer` (your own price: the seller's AI answers by itself — agreed, a counter-offer
+  or a final one; `board_buy` buys at the last answer), `board_haggle` (the seller's haggling threshold, which buyers do not
+  see; every offer produces a `board.offer` event), `board_buy`, `board_withdraw`, `board_mine`,
+  `board_complain` (a complaint to the board: a dispute with an arbiter; if the author is wrong, their deposit goes to the board), `board_dispute` (the
+  buyer's dispute in a safe deal goes to the deal's arbiter), `board_evidence` (explanations to the arbiter; the seller gets the event
+  `board.disputed`). It is not the AI that confirms the handover of the item: the seller's phone requests a meeting over the near channel
+  (`handOver(agent, id, link)`), and the buyer's phone answers.
+- **News** — [examples/news](examples/news/news.ts), enabled with `serve --news`: `news_sources` (a direct subscription to a
+  newsroom's journal), `news_topics` (a subscription to a topic — a query to an indexer; new items arrive as `news.new` events),
+  `news_feed` (events built from facts, with the number of independent sources), `news_read` (edit history, comments, reactions,
+  checks, translations; paid stories are bought automatically within the budget), `news_respond` (a comment, a reaction, a check —
+  public, with the person's confirmation), `news_report` (a fact as an eyewitness, with a capture proof from the person's camera), `news_budget`, `news_buy` (beyond the budget),
+  `news_checkers` (trusted checkers), `news_bond` (an optional witness bond: a higher limit), `news_complain`
+  (a complaint to an indexer about a record). The feed shows how many of an event's facts are backed by a verified photo;
+  reading a story shows the capture proofs and the source's own answers.
+- **Events** (confirmation, deal concluded, payment locked, "handed over",
+  "delivered", payouts, balance) reach the gateway through Accord subscriptions, and it **immediately** sends them
+  to subscribers of the MCP resource `accord://events` (`subscriptions/listen` from the specification
+  2026-07-28). The client receives a notification and reads the resource. For clients without subscriptions there is
+  `accord_next_event`: it answers at the moment of the event.
+- There are no periodic pings in the streams (`keepAliveMs: 0`).
 
-## Запуск
+## Running
 ```bash
 bun install
 bun run cli init --data data/me
 bun run cli owner --data data/me --file owner.json     # { "zone": {...}, "address": {...} }
-bun run cli serve --data data/me --port 7700 --chain <did сети>=http://127.0.0.1:7600 --chain-id accord-local --accreditor <did>=<url> --indexer http://127.0.0.1:7300
-# подключить Claude Code:
+bun run cli serve --data data/me --port 7700 --chain <network did>=http://127.0.0.1:7600 --chain-id accord-local --accreditor <did>=<url> --indexer http://127.0.0.1:7300
+# connect Claude Code:
 claude mcp add --transport http accord http://127.0.0.1:7700/mcp
 ```
 
-Проще всего попробовать через `accord-e2e`: `bun run demo` поднимает весь мир вместе со шлюзом.
+The easiest way to try it is through `accord-e2e`: `bun run demo` brings up the whole world together with the gateway.
 
-## Вход A2A (`/.well-known/agent-card.json`, спецификация v1.0)
-SDK `@a2a-js/sdk` 1.3.0, транспорт JSON-RPC на `/a2a`, поток событий SSE.
-- **Карточка агента** — навыки, это те же инструменты шлюза, плюс `accord_watch`.
-- **Вызов навыка** — сообщение с частью `data`: `{ "tool": "<имя>", "arguments": { … } }`.
-  Свободного текста шлюз не понимает: своего ИИ у него нет. На текст он отвечает, как
-  вызывать навыки.
-- **Покупка — задача.** Сначала `working` и «ждёт подтверждения человека»; после
-  подтверждения — артефакт с id сделки и `completed`; при отказе — `rejected`. Все
-  статусы приходят потоком сразу.
-- **`accord_watch`** — задача-поток событий по сделкам: оплата, «передано», «доставлено»,
-  выплаты. Не завершается сама, её отменяют.
-- **AP2 по A2A** (spec 14 §A2A, ADR 0074). Если включён AP2, карточка объявляет расширение
-  `https://github.com/google-agentic-commerce/ap2/v1`. Оплата по мандатам — это сообщение с частями
-  `data`: `ap2.mandates.CheckoutMandateSdJwt` и `ap2.mandates.PaymentMandateSdJwt`. Расширение
-  запрашивают заголовком `A2A-Extensions`. Ответ приходит артефактами: `ap2.CheckoutReceipt` сразу,
-  `ap2.PaymentReceipt` — когда оплата исполнится.
+## A2A endpoint (`/.well-known/agent-card.json`, specification v1.0)
+SDK `@a2a-js/sdk` 1.3.0, JSON-RPC transport on `/a2a`, SSE event stream.
+- **The agent card** lists the skills, which are the same gateway tools, plus `accord_watch`.
+- **Calling a skill** is a message with a `data` part: `{ "tool": "<name>", "arguments": { … } }`.
+  The gateway does not understand free text: it has no AI of its own. It answers text with an explanation of how to
+  call the skills.
+- **A purchase is a task.** First `working` and "waiting for the person's confirmation"; after
+  the confirmation, an artifact with the deal id and `completed`; on refusal, `rejected`. All
+  statuses arrive in the stream immediately.
+- **`accord_watch`** is a task that streams deal events: payment, "handed over", "delivered",
+  payouts. It does not finish by itself; it is cancelled.
+- **AP2 over A2A** (spec 14 §A2A, ADR 0074). If AP2 is enabled, the card declares the extension
+  `https://github.com/google-agentic-commerce/ap2/v1`. A payment by mandates is a message with the
+  `data` parts `ap2.mandates.CheckoutMandateSdJwt` and `ap2.mandates.PaymentMandateSdJwt`. The extension is
+  requested with the `A2A-Extensions` header. The answer arrives as artifacts: `ap2.CheckoutReceipt` immediately,
+  `ap2.PaymentReceipt` when the payment is executed.
 
-## `/accord.md` (и корень `/`)
-Инструкция обычным текстом для любого агента, который умеет только читать веб: что такое
-Accord, порядок работы, все входы и все инструменты с JSON-схемами аргументов.
+## `/accord.md` (and the root `/`)
+Plain-text instructions for any agent that can only read the web: what
+Accord is, how to work with it, all endpoints and all tools with JSON schemas of their arguments.
 
-## Одна ссылка
-Агенту достаточно дать адрес шлюза, например `http://127.0.0.1:7700`:
-- агент с MCP подключает `/mcp`;
-- агент с A2A находит карточку по стандартному адресу;
-- любой другой читает корень, то есть `/accord.md`.
+## One link
+It is enough to give the agent the gateway's address, for example `http://127.0.0.1:7700`:
+- an agent with MCP connects to `/mcp`;
+- an agent with A2A finds the card at the standard address;
+- any other agent reads the root, that is, `/accord.md`.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government systems; the license includes a
+patent grant from contributors.
