@@ -123,6 +123,7 @@ Specification: `accord-protocol/spec/02`, `03`, `04`, `05`, `09`, profile `comme
 - [examples/utility](examples/utility/supplier-service.ts) — a utility supplier: a bill by the reading signed by the utility meter and by the regulated tariff; a final act with the debt taken from the deposit (profile utility/v0, ADR 0103).
 - [examples/repair](examples/repair/workshop-service.ts) — a workshop or a dry cleaner: a deposit for the item's value, an estimate within the limit, acts under a meeting (profile repair/v0, ADR 0108).
 - [examples/parking](examples/parking/parking-service.ts) — parking: spaces, gate marks, a bill by the tariff from the quote (profile parking/v0, ADR 0109).
+- [examples/travel](examples/travel/carrier-service.ts) — travel: a carrier with compensation deposited in advance and a [station](examples/travel/station.ts) that posts departures and arrivals for everybody (profile travel/v0, ADR 0112).
 - [examples/fund](examples/fund/organizer-service.ts) — a fundraising campaign organizer (profile fund/v0, ADR 0089).
 - [examples/media](examples/media/media-service.ts) — a digital service with subscriptions and purchases (profile media/v0, ADR 0017).
 - [examples/news](examples/news/newsroom.ts) — a news source on an organization's node (ADR 0020).
