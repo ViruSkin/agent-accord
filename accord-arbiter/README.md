@@ -14,9 +14,9 @@ Specification: `accord-protocol/spec/06-arbitration.md`.
 3. `cli accreditation-wait` — the decision arrives by itself.
 
 ## How it is chosen
-An arbiter is optional, if the parties want one. Each party states which arbiters it accepts. The specific one
-is drawn **by lot** from the common ones: a hash of the deal data, so nobody can pick a convenient one.
-If there are no common ones, the deal goes without an arbiter (if nobody requires one), and a dispute is closed
+An arbiter is optional, if the parties want one. Each party states which arbiters it accepts; the common ones with a suitable fee
+make up the lot, written into the deal. If a dispute opens, the **network draws** one of them by a random number nobody
+can choose (ADR 0122). If there are no common ones, the deal goes without an arbiter (if nobody requires one), and a dispute is closed
 by an amicable settlement.
 
 ## Fee
@@ -36,9 +36,8 @@ the others' deposits are returned.
 The bracket is visible to all parties: it tells the range of the deal amount. The wider the bracket, the less is visible.
 
 ## How it works
-1. **Agreeing to be the arbiter** — only if in the payment plan every payout can be released by the arbiter's ruling,
-   among other things. Otherwise the ruling would change nothing.
-2. **A case is opened** by a party's statement (`arbiter.dispute`) or by a dispute fact in the network.
+1. **A quote is a promise** to judge the deal if the draw falls on us. The arbiter signs no agreements and does not see deals without a dispute.
+2. **A case is opened** by a party's statement (`arbiter.dispute`) with the whole agreement. The arbiter checks the agreement and that the network drew it.
    The parties send explanations (`arbiter.evidence`); outsiders are not admitted to the case.
    The arbiter receives all signed facts of the deal from the network by subscription.
 3. **The ruling** is a fact `ruling` from the role `arbiter`: how much to pay each role. The amounts in
@@ -50,7 +49,7 @@ The bracket is visible to all parties: it tells the range of the deal amount. Th
 If the deal has an insurer, the ruling can state `indemnity` — an indemnity to the
 insured from the insurer's deposit
 (`rule <id> --pay seller=0,carrier=0,indemnity=<amount> --forfeit carrier`). The insurer cannot
-be the arbiter in the same deal.
+be in the arbiters' lot of the same deal.
 
 ## Running
 ```bash

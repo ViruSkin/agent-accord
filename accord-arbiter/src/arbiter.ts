@@ -1,4 +1,4 @@
-// Arbiter framework: takes the arbiter role in agreements, runs dispute cases, issues a ruling
+// Arbiter framework: promises to judge with its quote, takes the cases the network has drawn it for, runs them and issues a ruling
 // as a signed fact 'ruling' — the ledger pays out on it at once. spec: 06
 // An arbiter is an organization, so it is built on the node framework (accord-node): journal, passport, deals, ledger subscription.
 import { appendFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import {
   replyTo, AccordError, readJson, writeJson, withFileLock, type Envelope, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
-  type TrustView,  type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
+  verifyAgreement, partiesOf, offerId, ARBITER_PROFILE, type Agreement, type Quote, type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
 } from 'accord-core';
-import { factBy, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { factBy, seatOf, type DealEvent, type PlanPublic, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 
 /** Payment in the agreement: shielded escrow of the Accord Network (a plan without amounts). */
 interface ChainPayment { mode: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress>; currency: string }
@@ -45,8 +45,6 @@ const FREE_TARIFF: ArbiterTariff = { currency: 'RUB', brackets: [{ upto: null, f
 export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
   private constructor(readonly node: Node) {}
-  /** Whose passports we trust when checking powers of attorney in deals (ADR 0096); absent — such deals are refused. */
-  trust?: () => TrustView;
 
   static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff } = {}): Promise<Arbiter> {
     const tariff = config.tariff ?? FREE_TARIFF;
@@ -139,10 +137,44 @@ export class Arbiter {
 
   private blank(id: HashId): ArbiterCase { return { agreement: id, status: 'open', opened_by: null, statement: null, opened_at: null, evidence: [], ruling: null }; }
 
-  dispute(env: Envelope): ArbiterCase {
-    const b = env.body as { agreement?: HashId; statement?: string; data?: Json } | null;
-    if (typeof b?.agreement !== 'string' || typeof b.statement !== 'string' || !b.statement.trim()) throw new AccordError('bad_request', '{ agreement, statement }');
+  /** A party's statement. The first one brings the agreement: we have not seen it before, and we take it only if the network has drawn us for it. */
+  async dispute(env: Envelope): Promise<ArbiterCase> {
+    const b = env.body as { agreement?: HashId; deal?: Agreement; statement?: string; data?: Json } | null;
+    if (typeof b?.agreement !== 'string' || typeof b.statement !== 'string' || !b.statement.trim()) throw new AccordError('bad_request', '{ agreement, deal, statement }');
+    if (!this.node.deals().deal(b.agreement)) await this.take(env.from, b.agreement, b.deal);
     return this.add(env, b.agreement, b.statement, b.data, true);
+  }
+
+  /** Our quote in an agreement — the promise to judge; and whether a ruling is possible there at all. */
+  private promised(offer: Offer): { quote: Quote; key: Did } {
+    const quote = ((offer.terms as { arbiter_quotes?: Quote[] } | null)?.arbiter_quotes ?? []).find(q => q?.issuer === this.did);
+    if (!quote || this.node.deals().quote(quote.id)?.sig !== quote.sig) throw new AccordError('forbidden', 'the agreement does not contain our quote');
+    if (quote.to !== offer.author || Date.parse(quote.expires_at) < Date.parse(offer.created_at)) throw new AccordError('forbidden', 'our quote was not given for this agreement');
+    const p = paymentOf(offer), qt = quote.terms as unknown as { fee: { amount: number; currency: string }; deal_key: Did };
+    if (!p?.plan || !p.plan.payouts.every(x => hasRuling(x.release))) throw new AccordError('forbidden', 'in the payment plan the arbiter\'s ruling must be able to release every payout');
+    if (qt.fee.amount > 0 && (!p.plan.payouts.some(x => x.to === ARBITER_ROLE) || p.currency !== qt.fee.currency)) throw new AccordError('forbidden', 'the payment plan does not contain our fee');
+    return { quote, key: qt.deal_key };
+  }
+  private taking = new Map<string, Promise<void>>();
+  /** Take a case the network has drawn us for: check the agreement, keep it, sit in the arbiter's seat of the deal. */
+  private take(from: Did, id: HashId, deal: Agreement | undefined): Promise<void> {
+    const v = verifyAgreement(deal);
+    if (!v.ok || !v.complete || offerId(v.offer) !== id) throw new AccordError('bad_request', 'deal: the concluded agreement of this deal');
+    if (!partiesOf(v.offer).includes(from)) throw new AccordError('forbidden', 'you are not a party to this deal');
+    const party = this.node.party, { quote, key } = this.promised(v.offer);
+    if (!party) throw new AccordError('unavailable', 'the arbiter is not connected to the Accord Network');
+    let seat: ReturnType<typeof seatOf>;
+    try { seat = seatOf(v.offer); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
+    if (!seat || !seat.candidates.some(c => c.key === key)) throw new AccordError('forbidden', 'we are not among the arbiters of this deal');
+    // both parties may come at once: the case is taken one time
+    const run = this.taking.get(id) ?? (async () => {
+      const drawn = await party.drawn(id, ARBITER_ROLE, 10_000).catch(e => { throw new AccordError('conflict', (e as Error).message); });
+      if (drawn !== key) throw new AccordError('forbidden', 'the network has drawn another arbiter for this deal');
+      this.node.deals().adopt(deal!, quote, { role: ARBITER_ROLE, key });
+      await party.takeSeat(id, seat.keys);
+    })().finally(() => this.taking.delete(id));
+    this.taking.set(id, run);
+    return run;
   }
 
   /** Evidence belongs to a case: it is opened by a party's statement or by a dispute declared on the network. */
@@ -175,7 +207,7 @@ export class Arbiter {
 
   /** Whether our fee is on the network: a line for the arbiter's payout with at least the amount from our quote. */
   private feeFunded(id: HashId, offer: Offer): boolean {
-    const fee = (offer.quotes.find(q => q.issuer === this.did)?.terms as { fee?: { amount: number; currency: string } } | undefined)?.fee;
+    const fee = (((offer.terms as { arbiter_quotes?: Quote[] }).arbiter_quotes ?? []).find(q => q.issuer === this.did)?.terms as { fee?: { amount: number; currency: string } } | undefined)?.fee;
     if (!fee?.amount) return true;
     const d = this.node.party?.deal(id);
     return !!d && d.lines.some(l => l && !l.wrong && l.state === 'locked' && d.plan.payouts[l.payout]?.to === ARBITER_ROLE && l.opening?.currency === fee.currency && l.opening.cap >= fee.amount);
@@ -230,13 +262,12 @@ export class Arbiter {
 
   // ---------- behavior in deals and messages ----------
 
-  /** We agree to be the arbiter only if the arbiter's ruling can really change the payouts. */
+  /** Our quote is the promise to judge; nobody asks for our consent to an agreement: we learn of it if the lot falls on us. */
   behavior(extra: DealBehavior = {}): DealBehavior {
     const tariff = () => this.config().tariff;
     const self = this;
     return {
       ...extra,
-      get powers() { return self.trust ? self.node.powerCheck(self.trust) : extra.powers; },
       // the arbiter's quote is the fee for the case for this deal under its tariff (if a dispute arises)
       async quote(req) {
         const t = tariff();
@@ -247,20 +278,11 @@ export class Arbiter {
         if (fee === null) throw new AccordError('forbidden', 'the deal amount is above our tariff');
         // the fee is open (all parties check it) and the same for the whole bracket — it reveals only the range of the amount;
         // the amount itself is only for the buyer and us
-        return { profile: 'arbiter/v0', terms: { fee: { amount: fee, currency: t.currency }, total: await seal(total as unknown as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
-          deal_key: self.node.dealKey(`quote:${req.id}`), pay_to: self.node.payTo() as unknown as Json }, ttlMs: 10 * 60_000 };
+        const url = self.node.config().public_url;
+        return { profile: ARBITER_PROFILE, terms: { fee: { amount: fee, currency: t.currency }, total: await seal(total as unknown as Json, [req.from, self.node.did]) as unknown as Json, tariff: t as unknown as Json,
+          deal_key: self.node.dealKey(`quote:${req.id}`), ...(url ? { url } : {}) }, ttlMs: 10 * 60_000 };
       },
-      async accept(offer, ctx) {
-        if (ctx.roles.length !== 1 || ctx.roles[0] !== ARBITER_ROLE) throw new AccordError('forbidden', 'in agreements we act only as the arbiter');
-        const p = paymentOf(offer);
-        if (!p?.plan || !p.plan.payouts.every(x => hasRuling(x.release))) throw new AccordError('forbidden', 'in the payment plan the arbiter\'s ruling must be able to release every payout');
-        const q = ctx.myQuotes[0];
-        if (!q) throw new AccordError('forbidden', 'the offer does not contain our quote');
-        const qt = q.terms as unknown as { fee: { amount: number; currency: string }; deal_key: Did; pay_to: ShieldedAddress };
-        if (qt.fee.amount > 0 && (!p.plan.payouts.some(x => x.to === ARBITER_ROLE) || p.currency !== qt.fee.currency)) throw new AccordError('forbidden', 'the payment plan does not contain our fee');
-        if (p.keys?.[ARBITER_ROLE] !== qt.deal_key || JSON.stringify(p.pay_to?.[ARBITER_ROLE]) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the arbiter\'s key or address is not from our quote');
-        if (extra.accept) await extra.accept(offer, ctx);
-      },
+      async accept() { throw new AccordError('forbidden', 'an arbiter is not a party to an agreement: its quote goes into the lot, the network draws one after a dispute'); },
       escrow: (e: DealEvent) => {
         // a dispute reported to the network opens a case even if there is no statement yet
         const f = e.change.fact as { event?: string } | undefined;
@@ -275,7 +297,7 @@ export class Arbiter {
 
   handlers(): Record<string, MessageHandler> {
     return {
-      [MT_ARBITER_DISPUTE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.dispute(env) as unknown as Json }),
+      [MT_ARBITER_DISPUTE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: await this.dispute(env) as unknown as Json }),
       [MT_ARBITER_EVIDENCE]: async env => replyTo(this.node.keys, env, { type: MT_ARBITER_CASE, body: this.evidence(env) as unknown as Json }),
     };
   }

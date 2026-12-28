@@ -1,7 +1,7 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
-import { generateKeyPair, createOffer, HttpChannel, request, createEnvelope, unseal, arbiterQuoteRequest, MT_AGREEMENT_PROPOSE, MT_QUOTE_REQUEST, MT_QUOTE, type Quote, type Did } from 'accord-core';
-import { ChainNode, bindGenesis, DEFAULT_PARAMS, shutdownZk, type PlanPublic } from '../../accord-chain/src/index.ts';
+import { generateKeyPair, acceptOffer, createOffer, openDispute, signQuote, withSeat, HttpChannel, request, createEnvelope, unseal, arbiterQuoteRequest, MT_QUOTE_REQUEST, MT_QUOTE, type Quote, type KeyPair } from 'accord-core';
+import { ChainNode, bindGenesis, DEFAULT_PARAMS, arbiterSeat, shutdownZk, type PlanPublic } from '../../accord-chain/src/index.ts';
 import { Arbiter, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/arb/', import.meta.url).pathname;
@@ -23,12 +23,13 @@ const plan = (withRuling: boolean): PlanPublic => ({ payer: 'client',
     { to: 'arbiter', release: { fact: 'ruling', by: 'arbiter' }, cancel: { fact: 'ok', by: 'client' }, from_deposits: true }],
   refund_all: { deadline: { ms: 1000 } } });
 let quote: Quote;
-const propose = (o: { withRuling?: boolean; currency?: string; key?: Did } = {}) => {
-  const qt = quote.terms as { deal_key: Did; pay_to: unknown };
-  const payment = { mode: 'chain-escrow', chain: chainKeys.id.did, currency: o.currency ?? 'XTS', plan: plan(o.withRuling ?? true),
-    keys: { client: generateKeyPair().did, master: generateKeyPair().did, arbiter: o.key ?? qt.deal_key }, pay_to: { arbiter: qt.pay_to } };
-  return request(ch, client, createEnvelope(client, { to: arb.did, type: MT_AGREEMENT_PROPOSE,
-    body: { offer: createOffer(client, { profile: 'watch-demo/v0', roles: { client: client.did, master: master.did, arbiter: arb.did }, terms: { payment } as never, quotes: [quote], ttlMs: 60_000 }) } as never }));
+/** A concluded agreement with the seat of one arbiter, handed over as a dispute. */
+const dispute = (o: { withRuling?: boolean; currency?: string; q?: Quote; from?: KeyPair } = {}) => {
+  const seat = arbiterSeat([o.q ?? quote]);
+  const payment = { mode: 'chain-escrow', chain: chainKeys.id.did, currency: o.currency ?? 'XTS', plan: withSeat(plan(o.withRuling ?? true), seat),
+    keys: { client: generateKeyPair().did, master: generateKeyPair().did, arbiter: seat.did }, pay_to: { arbiter: seat.pay_to } };
+  const offer = createOffer(client, { profile: 'watch-demo/v0', roles: { client: client.did, master: master.did }, terms: { payment, arbiter_quotes: [o.q ?? quote] } as never, quotes: [], ttlMs: 60_000 });
+  return openDispute(ch, o.from ?? client, arb.did, { offer, acceptances: [acceptOffer(master, offer)] }, 'the watch stopped again');
 };
 
 describe('arbiter', () => {
@@ -45,11 +46,14 @@ describe('arbiter', () => {
     await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: {} }), MT_QUOTE)).rejects.toThrow(/deal amount/);
   });
 
-  test('agrees to be the arbiter only if its ruling releases the payouts and the currency and key follow the quote', async () => {
-    await expect(propose({ withRuling: false })).rejects.toThrow(/arbiter's ruling/);
-    await expect(propose({ currency: 'YYY' })).rejects.toThrow(/our fee/);
-    await expect(propose({ key: generateKeyPair().did })).rejects.toThrow(/key/);
-    const r = await propose();
-    expect(r.type).toBe('agreement.accept');
-  });
+  test('takes a case only by its own quote, where its ruling releases the payouts, and only if the network has drawn it', async () => {
+    await expect(dispute({ withRuling: false })).rejects.toThrow(/arbiter's ruling/);
+    await expect(dispute({ currency: 'YYY' })).rejects.toThrow(/our fee/);
+    await expect(dispute({ from: generateKeyPair() })).rejects.toThrow(/not a party/);
+    const forged = signQuote(arb.node.keys, { to: client.did, profile: 'arbiter/v0', request: {}, terms: quote.terms, ttlMs: 60_000 });
+    await expect(dispute({ q: forged })).rejects.toThrow(/our quote/);
+    // everything is right, but there is no such deal on the network and no lot
+    await expect(dispute()).rejects.toThrow(/has not drawn/);
+    expect(arb.cases()).toEqual([]);
+  }, 30_000);
 });
