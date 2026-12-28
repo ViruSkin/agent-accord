@@ -1,11 +1,12 @@
 // End-to-end scenario: accreditor → verifier → holder → checking party.
 // The accreditor here is a minimal fake built on accord-core (the real one lives in accord-accreditor).
 import { describe, expect, test, afterAll } from 'bun:test';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   generateKeyPair, Log, MemoryLogStorage, createMessageServer, serveParticipant, HttpChannel, request, createEnvelope, replyTo, handleLogGet, fetchLog,
   TrustView, verifyPresentation, createPresentation, selectDisclosures, recordId, RT, MT_LOG_GET,
-  type Credential, type Disclosure, type Envelope,
+  unseal, type Credential, type Disclosure, type Envelope, type Sealed,
 } from 'accord-core';
 import { Verifier, MT_APPLY, MT_APPLICATION, markKind } from '../src/verifier.ts';
 import { notaryPolicy, ageClaims as deriveClaims } from '../examples/notary/policy.ts';
@@ -87,6 +88,18 @@ describe('verifier', () => {
     // the verifier has no values left
     expect(JSON.stringify(ver.applications(true))).not.toContain('Maria');
     expect(JSON.stringify(ver.issued())).not.toContain('Maria');
+    // and what waits for the applicant on disk and goes over the network is sealed for them
+    expect(readFileSync(join(dir, 'bundles', `${id}.json`), 'utf8')).not.toContain('Maria');
+  });
+
+  test('one decision at a time; the number of waiting applications and of copies is limited', async () => {
+    const k = generateKeyPair(), body = { kind: 'person', claims: { name: 'Twice' } };
+    const { id } = await applyAndGet(k, body);
+    const r = await Promise.allSettled([ver.approve(id), ver.approve(id), ver.reject(id, 'no')]);
+    expect(r.filter(x => x.status === 'fulfilled').length).toBe(1);
+    expect(ver.issued().filter(i => i.subject === k.did).length).toBe(1);
+    for (let i = 0; i < 10; i++) await applyAndGet(k, body);
+    await expect(applyAndGet(k, body)).rejects.toThrow(/too many applications/);
   });
 
   test('someone else\'s application cannot be collected', async () => {
@@ -146,7 +159,7 @@ describe('the decision reaches the applicant by itself', () => {
     const ready = new Promise<void>(r => { subscribed = r; });
     const decided = new Promise<{ status: string; credential?: Credential }>(res => {
       const sub = subscribeStream(`http://127.0.0.1:${verSrv.port}`, k, ver.did, 'verifier.watch', { id }, {
-        onEvent: env => { const b = env.body as unknown as { status: string; credential?: Credential }; got.push(b); if (b.status === 'pending') subscribed(); else { sub.close(); res(b); } },
+        onEvent: async env => { const { sealed, ...rest } = env.body as unknown as { sealed?: Sealed; status: string }, b: { status: string; credential?: Credential } = { ...rest, ...(sealed ? await unseal(sealed, k) as object : {}) }; got.push(b); if (b.status === 'pending') subscribed(); else { sub.close(); res(b); } },
       });
     });
     await ready;               // the subscription is confirmed — the current state is 'pending'

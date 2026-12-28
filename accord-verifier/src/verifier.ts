@@ -1,11 +1,11 @@
 // Verifier framework: applications, passport issue, revocation log, accreditation. How to check and
 // which claims to derive is set by the rules of a particular verifier (VerifierPolicy, examples in examples/). spec: 09
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   Log, FileLogStorage, createKeyFile, loadKeyFile, handleLogGet, replyTo, createEnvelope, request, HttpChannel, AccordError,
-  issueCredential, isDid, toB64u, RT, MT_LOG_GET, CREDENTIAL_KINDS, requestAnchor,
-  subscribeStream, type StreamHandler,
+  issueCredential, isDid, toB64u, RT, MT_LOG_GET, CREDENTIAL_KINDS, requestAnchor, type AnchorPins,
+  subscribeStream, seal, unseal, isSealed, readJson, writeJson, withFileLock, type StreamHandler, type Sealed,
   issueCredentialCopies, issueUserCredential, MT_VERIFIER_USER_CREDENTIAL, MT_VERIFIER_USER_CREDENTIAL_ISSUED, credentialSigningBytes, disclosureDigest, verifyBytes, fromB64u, MT_VERIFIER_COPIES, MT_VERIFIER_COPIES_ISSUED,
   type KeyPair, type Envelope, type MessageHandler, type CredentialKind, type Did, type Json, type Credential, type Disclosure, type Channel,
 } from 'accord-core';
@@ -23,6 +23,13 @@ const DAY = 86_400_000;
 export const DEFAULT_TTL_DAYS = 30;
 export const AUDIENCE_TTL_DAYS = 1;
 export const AUDIENCE_MAX_TTL_DAYS = 7;
+/** Anyone may apply with a fresh key: how many applications wait for a decision at most (in all and from one applicant), how many refused ones are kept. */
+const MAX_PENDING = 10_000, MAX_PENDING_PER_SUBJECT = 10, MAX_REJECTED = 1000;
+/** The size of the claims in an application, bytes of JSON. */
+const MAX_CLAIMS_BYTES = 64 * 1024;
+/** Copies and user credentials of one passport: the id of each goes into its revocation record, which must fit into a frame. */
+export const MAX_COPIES_PER_CREDENTIAL = 500;
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === 'EPERM'; } };
 const KINDS: readonly CredentialKind[] = CREDENTIAL_KINDS;
 
 export type Status = 'pending' | 'approved' | 'rejected';
@@ -39,6 +46,8 @@ export interface Application {
   decided_at: string | null;
   reason: string | null;
   credential_id: string | null;
+  /** The process that is making the decision right now (the service or the command line). */
+  deciding?: number;
 }
 
 /** An issued passport in internal records: without claim values. */
@@ -79,9 +88,17 @@ export class Verifier {
   private appListeners = new Set<(a: Application) => void>();
   /** A change of an application (approved, rejected) — at the moment of the decision. Decisions from the command line arrive through watchApplications. */
   onApplication(fn: (a: Application) => void): () => void { this.appListeners.add(fn); return () => this.appListeners.delete(fn); }
-  /** Notify subscribers of a change of an application (called on a decision and on a file system notification). */
-  emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
-  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly policy: VerifierPolicy) {}
+  /** Notify subscribers of a decision (when it is made here and on a file system notification). */
+  emitApplication(id: string) { let a: Application; try { a = this.application(id); } catch { return; } if (a.status !== 'pending') for (const fn of this.appListeners) { try { fn(a); } catch { /* */ } } }
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly policy: VerifierPolicy) {
+    for (const a of this.applications(true)) if (a.status === 'pending') this.pending.set(a.id, a.subject); else if (a.status === 'rejected') this.rejected.push(a.id);
+    // a passport that has expired is of no use to its holder any more
+    for (const e of this.issued()) if (Date.parse(e.expires_at) <= Date.now()) rmSync(this.bundlePath(e.application), { force: true });
+  }
+  /** Applications waiting for a decision: id → applicant. The command line decides in another process, so entries are checked before a refusal. */
+  private pending = new Map<string, Did>();
+  private rejected: string[] = [];
+  private deciding = new Set<string>();
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'revocations.jsonl'), apps: join(dir, 'applications'),
@@ -103,9 +120,9 @@ export class Verifier {
   get did(): Did { return this.keys.did; }
 
   private read<T>(path: string): T { return JSON.parse(readFileSync(path, 'utf8')) as T; }
-  private writeJson(path: string, v: unknown, secret = false) { writeFileSync(path, JSON.stringify(v, null, 2) + '\n', secret ? { mode: 0o600 } : {}); }
   private list<T>(dir: string): T[] { return readdirSync(dir).filter(f => f.endsWith('.json')).map(f => this.read<T>(join(dir, f))); }
   private appPath(id: string) { return join(Verifier.paths(this.dir).apps, `${id}.json`); }
+  private bundlePath(id: string) { return join(Verifier.paths(this.dir).bundles, `${id}.json`); }
 
   // ---------- accreditation ----------
 
@@ -118,7 +135,7 @@ export class Verifier {
     const res = await request(channel, this.keys, createEnvelope(this.keys, { to: accreditor, type: MT_ACC_APPLY, body: body as unknown as Json }), MT_ACC_APPLICATION);
     const b = res.body as { id: string; status: string; accreditation: string | null };
     const st: AccreditationState = { accreditor, url, application_id: b.id, status: b.status, accreditation: b.accreditation, checked_at: new Date().toISOString() };
-    this.writeJson(Verifier.paths(this.dir).accreditation, st);
+    writeJson(Verifier.paths(this.dir).accreditation, st);
     return st;
   }
 
@@ -133,7 +150,7 @@ export class Verifier {
           const b = env.body as { status: string; accreditation: string | null };
           if (env.type !== MT_ACC_APPLICATION || b.status === 'pending') return;
           const st: AccreditationState = { ...cur, status: b.status, accreditation: b.accreditation, checked_at: new Date().toISOString() };
-          this.writeJson(Verifier.paths(this.dir).accreditation, st);
+          writeJson(Verifier.paths(this.dir).accreditation, st);
           done = true; sub.close(); resolve(st);
         },
         onError: e => { if (!done) reject(e); },
@@ -160,48 +177,80 @@ export class Verifier {
     if (this.policy.kinds && !this.policy.kinds.includes(b.kind as CredentialKind)) throw new AccordError('forbidden', `we check only: ${this.policy.kinds.join(', ')}`);
     if (typeof b.claims !== 'object' || b.claims === null || Array.isArray(b.claims)) throw new AccordError('bad_request', 'claims: object');
     if (b.audience !== undefined && b.audience !== null && !isDid(b.audience)) throw new AccordError('bad_request', 'audience: did');
+    if (JSON.stringify(b.claims).length > MAX_CLAIMS_BYTES) throw new AccordError('bad_request', `claims: at most ${MAX_CLAIMS_BYTES} bytes`);
+    const waiting = () => [...this.pending.values()].filter(s => s === subject).length;
+    const full = () => this.pending.size >= MAX_PENDING || waiting() >= MAX_PENDING_PER_SUBJECT;
+    if (full()) for (const id of this.pending.keys()) { let st: string | null = null; try { st = this.application(id).status; } catch { /* removed */ } if (st !== 'pending') this.pending.delete(id); }
+    if (full()) throw new AccordError('limit', 'too many applications are waiting for a decision');
     const a: Application = {
       id: toB64u(crypto.getRandomValues(new Uint8Array(16))), subject, kind: b.kind as CredentialKind,
       claims: b.claims as Record<string, Json>, audience: (b.audience as Did | undefined) ?? null,
       status: 'pending', created_at: now.toISOString(), decided_at: null, reason: null, credential_id: null,
     };
-    this.writeJson(this.appPath(a.id), a, true);
+    writeJson(this.appPath(a.id), a);
+    this.pending.set(a.id, subject);
     return a;
   }
+
+  /**
+   * Decide on an application: only one decision at a time, also when the service and the command line do it at once. A decision
+   * interrupted by a failure leaves the application pending.
+   */
+  private async decide<T extends { application: Application }>(id: string, fn: (a: Application) => Promise<T>): Promise<T> {
+    this.application(id);
+    if (this.deciding.has(id)) throw new Error('the application is being decided');
+    this.deciding.add(id);
+    try {
+      const a = withFileLock(this.appPath(id), () => {
+        const { deciding, ...a } = this.application(id);
+        if (a.status !== 'pending') throw new Error(`the application is already ${a.status}`);
+        if (deciding && deciding !== process.pid && alive(deciding)) throw new Error('the application is being decided');
+        writeJson(this.appPath(id), { ...a, deciding: process.pid });
+        return a;
+      });
+      let r: T | undefined;
+      try { r = await fn(a); } finally { writeJson(this.appPath(id), r?.application ?? a); }
+      this.pending.delete(id);
+      this.emitApplication(id);
+      return r;
+    } finally { this.deciding.delete(id); }
+  }
+
+  /** The accreditor's anchor keys as we saw them first: a changed key would break the match of anchors. */
+  private anchorPins: AnchorPins = {
+    get: id => readJson<Record<string, string>>(join(this.dir, 'anchor-keys.json'), {})[id],
+    set: (id, key) => writeJson(join(this.dir, 'anchor-keys.json'), { ...readJson<Record<string, string>>(join(this.dir, 'anchor-keys.json'), {}), [id]: key }),
+  };
 
   /** Approve: issue the passport. Without a valid accreditation — refusal. */
   async approve(id: string, opts: { days?: number; now?: Date; decoys?: number } = {}): Promise<{ application: Application; credential: Credential }> {
     const acc = this.accreditation();
     if (acc?.status !== 'approved') throw new Error('the verifier is not accredited (check: accreditation-status)');
-    const a = this.application(id);
-    if (a.status !== 'pending') throw new Error(`the application is already ${a.status}`);
-    const now = opts.now ?? new Date();
-    const days = opts.days ?? (a.audience ? AUDIENCE_TTL_DAYS : DEFAULT_TTL_DAYS);
-    if (a.audience && days > AUDIENCE_MAX_TTL_DAYS) throw new Error(`an audience-bound passport lasts at most ${AUDIENCE_MAX_TTL_DAYS} days`);
-    const ctx: DeriveContext = { anchor: (sphere, country, number) => requestAnchor(new HttpChannel(acc.url), this.keys, acc.accreditor, { sphere, country, number }) };
-    const claims = markKind(a.kind, this.policy.derive ? await this.policy.derive(a.kind, a.claims, now, ctx) : a.claims);
-    const { credential, disclosures } = issueCredential(this.keys, {
-      subject: a.subject, kind: a.kind, claims, audience: a.audience, ttlMs: days * DAY, now, decoys: opts.decoys ?? 4,
+    return this.decide(id, async a => {
+      const now = opts.now ?? new Date();
+      const days = opts.days ?? (a.audience ? AUDIENCE_TTL_DAYS : DEFAULT_TTL_DAYS);
+      if (a.audience && days > AUDIENCE_MAX_TTL_DAYS) throw new Error(`an audience-bound passport lasts at most ${AUDIENCE_MAX_TTL_DAYS} days`);
+      const ctx: DeriveContext = { anchor: (sphere, country, number) => requestAnchor(new HttpChannel(acc.url), this.keys, acc.accreditor, { sphere, country, number }, this.anchorPins) };
+      const claims = markKind(a.kind, this.policy.derive ? await this.policy.derive(a.kind, a.claims, now, ctx) : a.claims);
+      const { credential, disclosures } = issueCredential(this.keys, {
+        subject: a.subject, kind: a.kind, claims, audience: a.audience, ttlMs: days * DAY, now, decoys: opts.decoys ?? 4,
+      });
+      // the passport waits for the applicant sealed: only they can open it, neither we nor whoever copies our disk or the traffic can
+      writeJson(this.bundlePath(a.id), await seal({ credential, disclosures } as unknown as Json, [a.subject]));
+      const entry: IssuedEntry = { id: credential.id, subject: a.subject, kind: a.kind, audience: a.audience, claim_names: Object.keys(claims).sort(),
+        issued_at: credential.issued_at, expires_at: credential.expires_at, application: a.id, revoked: null };
+      writeJson(join(Verifier.paths(this.dir).issued, `${credential.id}.json`), entry);
+      // the verifier does not keep claim values after issue
+      return { application: { ...a, claims: {}, status: 'approved', decided_at: now.toISOString(), credential_id: credential.id }, credential };
     });
-    const p = Verifier.paths(this.dir);
-    this.writeJson(join(p.bundles, `${a.id}.json`), { credential, disclosures }, true);
-    const entry: IssuedEntry = { id: credential.id, subject: a.subject, kind: a.kind, audience: a.audience, claim_names: Object.keys(claims).sort(),
-      issued_at: credential.issued_at, expires_at: credential.expires_at, application: a.id, revoked: null };
-    this.writeJson(join(p.issued, `${credential.id}.json`), entry);
-    // the verifier does not keep claim values after issue
-    const done: Application = { ...a, claims: {}, status: 'approved', decided_at: now.toISOString(), credential_id: credential.id };
-    this.writeJson(this.appPath(a.id), done, true);
-    this.emitApplication(a.id);
-    return { application: done, credential };
   }
 
-  reject(id: string, reason: string, now = new Date()): Application {
-    const a = this.application(id);
-    if (a.status !== 'pending') throw new Error(`the application is already ${a.status}`);
-    const done: Application = { ...a, claims: {}, status: 'rejected', decided_at: now.toISOString(), reason };
-    this.writeJson(this.appPath(a.id), done, true);
-    this.emitApplication(a.id);
-    return done;
+  async reject(id: string, reason: string, now = new Date()): Promise<Application> {
+    const { application } = await this.decide(id, async a => ({ application: { ...a, claims: {}, status: 'rejected' as const, decided_at: now.toISOString(), reason } }));
+    // the applicant has already been told: only the latest refusals are kept
+    this.rejected.push(id);
+    for (const old of this.rejected.splice(0, Math.max(0, this.rejected.length - MAX_REJECTED))) rmSync(this.appPath(old), { force: true });
+    return application;
   }
 
   /** Decision by the rules at the moment an application arrives. If not accredited, the application waits for the operator. */
@@ -218,13 +267,16 @@ export class Verifier {
   async revoke(credentialId: string, reason: string, now = new Date()): Promise<void> {
     const p = join(Verifier.paths(this.dir).issued, `${credentialId}.json`);
     if (!/^[A-Za-z0-9_-]{22}$/.test(credentialId) || !existsSync(p)) throw new Error(`passport ${credentialId} was not issued by this verifier`);
-    const e = this.read<IssuedEntry>(p);
-    if (e.revoked) throw new Error('the passport is already revoked');
     // the mark is set before the journal write and with no await between read and write: copies and user credentials for the passport being revoked
     // are no longer issued, and all those issued before it get into copies of the revocation record (spec 09 §Passport revocation)
-    this.writeJson(p, { ...e, revoked: { at: now.toISOString(), reason } });
+    const e = withFileLock(p, () => {
+      const e = this.read<IssuedEntry>(p);
+      if (e.revoked) throw new Error('the passport is already revoked');
+      writeJson(p, { ...e, revoked: { at: now.toISOString(), reason } });
+      return e;
+    });
     try { await this.log.append({ type: RT.credentialRevoke, created_at: now.toISOString(), body: { credential: credentialId, reason, ...(e.copies?.length ? { copies: e.copies } : {}) } }); }
-    catch (err) { this.writeJson(p, e); throw err; }
+    catch (err) { writeJson(p, e); throw err; }
   }
 
   /**
@@ -241,12 +293,26 @@ export class Verifier {
       claims[d.name] = d.value;
     }
     const keys = Array.isArray(b.keys) && b.keys.every(isDid) ? b.keys as Did[] : [];
+    this.room(e, keys.length);   // before the signatures: they are the expensive part
     let copies: { credential: Credential; disclosures: Disclosure[] }[];
     // the time bound of issue is the first issued passport: common to all copies, no earlier than the accreditation
     const first = this.issued()[0];
     try { copies = issueCredentialCopies(this.keys, { base: c, claims, keys, now, ...(first ? { notBefore: new Date(first.issued_at) } : {}) }); } catch (err) { throw new AccordError('bad_request', (err as Error).message); }
-    this.writeJson(p, { ...e, copies: [...(e.copies ?? []), ...copies.map(x => x.credential.id)] });
+    this.remember(p, copies.map(x => x.credential.id));
     return copies;
+  }
+
+  private room(e: IssuedEntry, more: number) {
+    if ((e.copies?.length ?? 0) + more > MAX_COPIES_PER_CREDENTIAL) throw new AccordError('limit', `at most ${MAX_COPIES_PER_CREDENTIAL} copies of one passport: ask for a new passport`);
+  }
+  /** Remember what was issued for a passport. Until this succeeds nothing goes out: a passport revoked meanwhile gives nothing. */
+  private remember(p: string, ids: string[]) {
+    withFileLock(p, () => {
+      const e = this.read<IssuedEntry>(p);
+      if (e.revoked) throw new AccordError('forbidden', 'passport revoked');
+      this.room(e, ids.length);
+      writeJson(p, { ...e, copies: [...(e.copies ?? []), ...ids] });
+    });
   }
 
   /** A valid passport of this verifier presented by the holder: the passport, the path of the issue record, the record. */
@@ -254,7 +320,7 @@ export class Verifier {
     if (!c || c.issuer !== this.did || typeof c.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(c.id)) throw new AccordError('bad_request', 'a passport of this verifier is required');
     let sig: Uint8Array;
     try { sig = fromB64u(c.sig); } catch { throw new AccordError('bad_request', 'passport signature'); }
-    if (!verifyBytes(this.did, sig, credentialSigningBytes(c))) throw new AccordError('bad_request', 'the passport signature does not verify');
+    if (!verifyBytes(this.did, sig, credentialSigningBytes(c), { at: c.issued_at })) throw new AccordError('bad_request', 'the passport signature does not verify');
     if (c.subject !== from) throw new AccordError('forbidden', 'only the passport holder may ask');
     const p = join(Verifier.paths(this.dir).issued, `${c.id}.json`);
     if (!existsSync(p)) throw new AccordError('not_found', 'no such passport was issued');
@@ -273,25 +339,25 @@ export class Verifier {
     const b = (body ?? {}) as { credential?: Credential; device?: unknown };
     const { c, p, e } = this.ownedBase(from, b.credential, now);
     if (!isDid(b.device)) throw new AccordError('bad_request', 'device: did of the device key');
+    this.room(e, 1);
     let r: { sdjwt: string; id: string };
     try { r = issueUserCredential(this.keys, { base: c, device: b.device, now }); } catch (err) { throw new AccordError('bad_request', (err as Error).message); }
-    this.writeJson(p, { ...e, copies: [...(e.copies ?? []), r.id] });
+    this.remember(p, [r.id]);
     return r.sdjwt;
   }
 
   // ---------- messages ----------
 
+  /** The passport goes to the applicant sealed (spec 09): { credential, disclosures } in sealed. */
   private applicationBody(a: Application): Record<string, Json> {
     const body: Record<string, Json> = { id: a.id, status: a.status, reason: a.reason };
-    if (a.status === 'approved') {
-      const bp = join(Verifier.paths(this.dir).bundles, `${a.id}.json`);
-      if (existsSync(bp)) {
-        const bundle = this.read<{ credential: Credential; disclosures: Disclosure[] }>(bp);
-        body.credential = bundle.credential as unknown as Json;
-        body.disclosures = bundle.disclosures as unknown as Json;
-      }
-    }
+    if (a.status === 'approved' && existsSync(this.bundlePath(a.id))) body.sealed = this.read<Json>(this.bundlePath(a.id));
     return body;
+  }
+  /** What the holder tells about themselves may come sealed for us. */
+  private async opened(x: unknown): Promise<unknown> {
+    if (!isSealed(x)) return x;
+    try { return await unseal(x as Sealed, this.keys); } catch { throw new AccordError('bad_request', 'sealed: does not open with our key'); }
   }
 
   private reply(req: Envelope, a: Application): Envelope { return replyTo(this.keys, req, { type: MT_APPLICATION, body: this.applicationBody(a) }); }
@@ -311,9 +377,13 @@ export class Verifier {
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_LOG_GET]: env => handleLogGet(this.keys, this.log, env),
-      [MT_APPLY]: async env => this.reply(env, await this.decideOnArrival(this.apply(env.from, env.body))),
+      [MT_APPLY]: async env => {
+        const b = env.body as { claims?: unknown } | null;
+        return this.reply(env, await this.decideOnArrival(this.apply(env.from, { ...b, claims: await this.opened(b?.claims) })));
+      },
       [MT_VERIFIER_USER_CREDENTIAL]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_USER_CREDENTIAL_ISSUED, body: { user_credential: this.issueUserCredentialFor(env.from, env.body) } }),
-      [MT_VERIFIER_COPIES]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_COPIES_ISSUED, body: { copies: this.issueCopies(env.from, env.body) } as unknown as Json }),
+      [MT_VERIFIER_COPIES]: async env => replyTo(this.keys, env, { type: MT_VERIFIER_COPIES_ISSUED, 
+        body: { sealed: await seal({ copies: this.issueCopies(env.from, await this.opened((env.body as { sealed?: unknown } | null)?.sealed ?? env.body)) } as unknown as Json, [env.from]) as unknown as Json } }),
     };
   }
 }
