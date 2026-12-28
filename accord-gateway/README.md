@@ -63,17 +63,17 @@ page is the Trusted Surface, the gateway is the Credential Provider and verifies
   only verifies them. Requests arrive over the `ap2.surface.watch` stream, the answer is `ap2.surface.answer`. Only the device
   confirms a payment; the gateway's page does not. Revoking the passport or disconnecting the device takes effect immediately.
 
-## Devices and bots that order by themselves (ADR 0110)
-A person's device (a **delegate**) has its own key and states a need: "I am out of this". The gateway finds the offer, checks
-it against the person's rules and buys, asks the person or refuses. The device has no money, address or rules. The code is
-[src/delegates.ts](src/delegates.ts), the device's side is `Delegate` in `accord-core`.
+## Device agents (ADR 0110)
+A refrigerator, a car or a bot is a participant itself (`Device` in `accord-agent`): it searches, agrees and pays without this
+gateway, even while the gateway is off. The gateway is the owner's side ([src/devices.ts](src/devices.ts)):
 
-- **Rules** are proposed by the AI (`accord_delegate_grant`) and approved by the person: what (`filters` in the search
-  format), `mode` (`auto`, `ask`, `refuse`), the most per order, limits per period, sellers, term. The first fitting rule applies.
-- **`auto` always has a ceiling** per order and per period; anything above it becomes a question to the person.
-- **`meets`** — the device accepts the delivery or hands itself over: it gets the role key of that one deal.
-- **Taking the permission back** — a button on the person's page or `accord_delegate_revoke`; effective immediately.
-- **Services** are in `examples/`: `goods` (always available in `serve`) and `repair` (`--workshop <did>=<url>`).
+- **Permission** (`accord_device_grant`, the person confirms): a power of attorney for the spheres of the rules, an
+  allowance on the network and the rules — `auto` (with a ceiling per order and per period), `ask`, `refuse`.
+- **Questions** wait on the device and appear as confirmations when the gateway connects. A "yes" opens an allowance for
+  exactly that order; what is not needed comes back.
+- **News**: events `device.order` and `device.notice`; `accord_devices` lists rules and latest orders.
+- **Taking the permission back** — a button on the person's page or `accord_device_revoke`: a network operation, it works
+  even if the device is offline. The person needs a passport to grant a permission.
 
 ## MCP endpoint (`/mcp`, Streamable HTTP, specification 2026-07-28)
 SDK v2 (`@modelcontextprotocol/server`). No sessions: every request is served separately.

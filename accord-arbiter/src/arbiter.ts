@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   replyTo, AccordError, rolesOf, MT_ARBITER_DISPUTE, MT_ARBITER_EVIDENCE, MT_ARBITER_CASE, MT_ARBITER_WATCH, RULING_EVENT, ARBITER_ROLE,
   tariffFee, tariffErrors, arbiterRequestTotal, type DealTotal, HttpChannel, request, createEnvelope, subscribeStream, type ArbiterTariff,
-  type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
+  type TrustView,  type Did, type HashId, type Json, type MessageHandler, type StreamHandler, type Cond, type Offer, type ArbiterCase, seal,
 } from 'accord-core';
 import type { DealEvent, PlanPublic, ShieldedAddress } from '../../accord-chain/src/index.ts';
 
@@ -40,6 +40,8 @@ const FREE_TARIFF: ArbiterTariff = { currency: 'RUB', brackets: [{ upto: null, f
 export class Arbiter {
   private listeners = new Set<(c: ArbiterCase) => void>();
   private constructor(readonly node: Node) {}
+  /** Whose passports we trust when checking powers of attorney in deals (ADR 0096); absent — such deals are refused. */
+  trust?: () => TrustView;
 
   static async init(dir: string, config: { public_url?: string | null; name?: string; tariff?: ArbiterTariff } = {}): Promise<Arbiter> {
     const tariff = config.tariff ?? FREE_TARIFF;
@@ -193,6 +195,7 @@ export class Arbiter {
     const self = this;
     return {
       ...extra,
+      get powers() { return self.trust ? self.node.powerCheck(self.trust) : extra.powers; },
       // the arbiter's quote is the fee for the case for this deal under its tariff (if a dispute arises)
       async quote(req) {
         const t = tariff();

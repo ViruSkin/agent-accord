@@ -127,26 +127,31 @@ everything. The protocol does not transfer the right to sign to another did (§D
   on it, and only within the role. The node receives every fact of its deals from the network at the moment it is
   recorded (section 12) and can open a dispute. Which staff member handled the deal is known only to the organization.
 
-## Delegates (v0, ADR 0110)
-A person's device, vehicle or bot (a **delegate**) states needs to the person's agent. It is not a party to deals and has
-neither money nor the person's keys. All messages are signed by the delegate's own key; the agent MUST refuse a did that
-the person has not allowed or whose permission has been taken back.
-- `delegate.need { id, service, want, reason? }` → `delegate.status`. `id` is chosen by the delegate; a repeated `id` MUST
-  NOT lead to a second deal: the agent answers with the status of the first. `want` is defined by the service.
-- **Rules** are approved by the person and kept by the agent: an ordered list `{ name, service, filters?, sellers?, mode,
-  max?, limits?, meets? }`, where `mode` is `auto`, `ask` or `refuse`; the first rule that fits applies. There are also
-  overall `limits`, `otherwise` (`ask` or `refuse`) and the term `until`. `filters` are conditions of section 03.
-- The agent MUST check the conditions against the offer it found (a signed record or a quote), not against `want` or
-  `reason`. A rule with `auto` MUST have `max` per order and a limit per period (its own or the overall one).
-- Above `max` or a limit, or in another currency, the agent asks the person. It MUST count an automatic order against the
-  limits before concluding the deal.
-- `delegate.watch` (subscription) → `delegate.status { needs, acts }`: current statuses at once, then every change at
-  the moment it happens. States: `working`, `asked`, `done` (with `agreement`), `refused`, `failed`.
-- **Meetings.** If the rule has `meets`, the delegate gets the role key of that deal through `staff.watch` (§Organization
-  staff). Before confirming a meeting for an act it MUST ask `delegate.act { agreement, act }`, where `act` is the act's
-  hash; the reply is `approved`, `asked` (the decision comes over the subscription) or `refused`.
-- When the permission is taken back, the agent MUST stop accepting needs at once, void the questions already asked and
-  withdraw the role keys. An issued key still works until its deal closes (§Organization staff, Risk).
+## Device agents (v0, ADR 0110)
+An appliance, a vehicle or a bot is a participant with its own key. It makes deals for its owner as a representative:
+under a power of attorney (section 04 §Deal by power of attorney) and with an allowance (section 12). Counterparties need
+nothing new. The owner's agent takes part only in the messages below; purchases do not need it.
+- **Pairing.** `device.pair { code?, url }` → `device.pair { ref, key, pay_to, services }`. `code` comes with the device; a
+  device without an owner MUST refuse a wrong code, and a device with an owner — anyone but the owner. `url` is the
+  owner's address; `key` and `pay_to` are for a new allowance named `ref`.
+- **Permission.** `device.grant { sealed }`: `{ name, policy, power, allowance, ref, place }` — the rules, the power of
+  attorney with the owner's address, the allowance id and where to deliver. A new permission replaces the previous one.
+- **Rules** (`policy`): an ordered list `{ name, service, filters?, sellers?, mode, max?, limits? }`, where `service` is a
+  sphere profile without a version, `filters` are conditions of section 03 on the offer found, and `mode` is `auto`, `ask` or
+  `refuse`; the first rule that fits applies. Also overall `limits`, `otherwise` (`ask` or `refuse`) and the term `until`.
+  A rule with `auto` MUST have `max` per order and a limit per period (its own or the overall one). Above them the device
+  asks. It counts an order against the limits before concluding the deal.
+- **Questions.** `device.watch { url }` (the owner's subscription) → `device.status { needs?, questions?, notices? }`: on
+  subscribing — recent orders and all open questions, then every change at the moment it happens. A question
+  `{ id, need?, title, why, says?, details, amount?, pay? }` MUST stay with the device until answered.
+- `device.answer { question, ok, allowance? }`: a "yes" to an order comes with an allowance opened to `pay` for `amount`. The
+  owner's agent MUST give the same answer to a repeated question. If the offer has changed for the worse meanwhile, the
+  device asks again; an unused allowance is closed by the owner.
+- `device.hello { url }` — the device is online: the owner's agent subscribes again. There is no polling on either side.
+- **Taking back** is `document.revoke` for the power of attorney: the allowances under it close (section 12), and
+  counterparties refuse new deals.
+- The network guarantees the amount and the power of attorney guarantees the spheres and the term. Following the rules and
+  protecting the key are the responsibility of the device's maker.
 
 ## Open questions
 None.

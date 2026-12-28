@@ -29,6 +29,8 @@ export interface ShopOptions {
   documents?: { view: TrustView; accept(d: Extract<PresentedDocument, { ok: true }>): string | null };
   /** Purchase return (commerce/return/v1): the rules are open in the quote. Absent — the shop does not accept returns. */
   returns?: ReturnPolicy;
+  /** Sell to representatives by power of attorney (ADR 0096): whose passports we trust. */
+  trust?: () => TrustView;
   log?: (s: string) => void;
 }
 
@@ -74,6 +76,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
 
   return {
     reserved: reservedNow,
+    ...(opts.trust ? { powers: node.powerCheck(opts.trust) } : {}),
 
     async quote(req) {
       if ((req.body as Body | null)?.return_of !== undefined) return returnQuote(node, opts, req.from, req.id, (req.body as Body).return_of);
@@ -316,11 +319,11 @@ if (import.meta.main) {
   await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
   // arbiters — everyone currently accredited by trusted accreditors (a subscription to their journals)
   const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
-  const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>);
+  const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>, { verifiers: true });
   await feed.start();
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
-  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { chains: [chainDid], arbiters, log: console.log,
+  const s = startServer(node, Number(o.port ?? 7400), o.host ?? '127.0.0.1', { behavior: shopBehavior(node, { chains: [chainDid], arbiters, trust: () => feed.view, log: console.log,
     // --pickup: besides delivery — pickup from shops and pickup points
     ...(o.pickup ? { fulfillment: ['delivery', 'pickup'] as Fulfillment[] } : {}),
     // cargo insurance: --insurer <did>=<url>; premium no more than 3% and no more than 500 ₽

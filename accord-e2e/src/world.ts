@@ -228,9 +228,13 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   followAccreditedArbiters(await feedFor(tmpKeys), insurerArbiters);
   const shopData = json<ShopFile>(join(REPO('accord-node'), 'examples/shop/shop.json'));
   // the first shop offers both delivery and pickup; the arbiter rules are shared with the prototype (tests switch require_arbiter)
-  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 } });
+  let view!: () => import('../../accord-core/src/index.ts').TrustView;
+  const trust = () => view();
+  for (const x of arbitersList) x.a.trust = trust;
+  const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 }, trust });
   // it also sells abroad (ADR 0048): ships to Thailand and Kazakhstan only with a customs release
   const trustFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await trustFeed.start(); feeds.push(trustFeed);
+  view = () => trustFeed.view;
   const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, shopOpts), extra: exportHandlers(n, { origin: 'RU', ship_to: ['TH', 'KZ'], view: () => trustFeed.view }) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
@@ -253,7 +257,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
 
   // the delivery service
   const carrierData = json<CarrierFile>(join(REPO('accord-node'), 'examples/carrier/carrier.json'));
-  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { chains: [chain.did], policy })) }));
+  const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { chains: [chain.did], policy, trust })) }));
   await carrier.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCard(carrier.node, indexers[0]!.ix.did, carrierData);
   for (const x of indexers) { await carrier.node.fetchSchemas(x.ix.did, x.url); await carrier.node.register(x.ix.did, carrierData.disclose); }

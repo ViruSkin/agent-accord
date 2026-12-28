@@ -1,13 +1,15 @@
 // Example: a carrier — profile, quotes by distance, acceptance with an address check, payment through the network.
 // The carrier seals the delivery price for the buyer; it does not see the contents and prices of the goods.
-import { AccordError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did, type HashId } from 'accord-core';
+import { AccordError, distanceM, unseal, isSealed, type Json, type Offer, type Quote, type Did, type HashId, type TrustView } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import { Node, startServer, type DealBehavior } from '../../src/index.ts';
 import { PROFILE, PAYOUT, money, same, checkArbiter, checkInsurance, checkParcel, checkPayment, openPart, sealFor, type Parcel, DEFAULT_POLICY, DEFAULT_FEE_CAP, type Body, type Money, type PlanPolicy, type ChainPayment } from '../commerce.ts';
 import type { ArbiterFeeCap } from 'accord-core';
 import { feeOf } from '../shop/shop-service.ts';
 
-export interface CarrierOptions { chains: Did[]; arbiters: Did[]; require_arbiter?: boolean; arbiter_fee_cap?: ArbiterFeeCap; policy?: PlanPolicy; log?: (s: string) => void }
+export interface CarrierOptions {
+  /** Carry for representatives by power of attorney (ADR 0096): whose passports we trust. */
+  trust?: () => TrustView; chains: Did[]; arbiters: Did[]; require_arbiter?: boolean; arbiter_fee_cap?: ArbiterFeeCap; policy?: PlanPolicy; log?: (s: string) => void }
 
 export interface CarrierFile { organization_claims: Record<string, Json>; disclose: string[]; card: Body; address_required: string[] }
 type Geo = { lat_e6: number; lon_e6: number };
@@ -24,6 +26,7 @@ export function carrierBehavior(node: Node, data: CarrierFile, opts: CarrierOpti
   const card = data.card as unknown as { zone: { center: Geo; radius_m: number }; base_price: Money; per_km: Money; per_kg?: Money; speed_kmh: number; services: string[];
     storage?: string[]; max_weight_g: number; max_side_mm: number; fragile?: boolean };
   return {
+    ...(opts.trust ? { powers: node.powerCheck(opts.trust) } : {}),
     async quote(req) {
       const b = req.body as { from?: Geo; to?: Geo; service?: string; parcel?: Parcel };
       if (!b?.from || !b?.to || !b.parcel) throw new AccordError('bad_request', '{ from: geo, to: geo, parcel, service? } — the shop calculates the parcel in its quote');
@@ -101,11 +104,11 @@ if (import.meta.main) {
   await node.connectChain({ url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] });
   // arbiters — everyone currently accredited by trusted accreditors (a subscription to their journals)
   const accreditors = Object.fromEntries(o.accreditor.map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
-  const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>);
+  const feed = new TrustFeed(node.keys, accreditors as Record<Did, string>, { verifiers: true });
   await feed.start();
   const arbiters: Did[] = [];
   followAccreditedArbiters(feed, arbiters);
   const data = JSON.parse(readFileSync(o.file ?? new URL('./carrier.json', import.meta.url).pathname, 'utf8')) as CarrierFile;
-  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { chains: [chainDid], arbiters, log: console.log }) });
+  const s = startServer(node, Number(o.port ?? 7500), o.host ?? '127.0.0.1', { behavior: carrierBehavior(node, data, { chains: [chainDid], arbiters, trust: () => feed.view, log: console.log }) });
   console.log(`carrier ${node.did} at http://${s.hostname}:${s.port}`);
 }
