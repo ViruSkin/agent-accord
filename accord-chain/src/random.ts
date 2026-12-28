@@ -38,3 +38,10 @@ export function turnError(s: Pick<State, 'turns'>, t: Turn): string | null {
   if (typeof t.reveal !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(t.reveal) || turnCommit(t.reveal) !== c.commit) return 'reveal: not the secret this validator committed to';
   return null;
 }
+
+const DRAW = utf8('accord/draw/v0\n');
+/** The lot (spec 12 §Drawing a role): one of the keys by a block's random number; the deal's id makes the lots of one block independent. */
+export function drawKey(keys: Did[], random: HashId, escrow: string): Did {
+  const sorted = [...keys].sort();
+  return sorted[Number(BigInt(`0x${toHex(sha256(concat(DRAW, canonicalBytes({ random, escrow }))))}`) % BigInt(sorted.length))]!;
+}

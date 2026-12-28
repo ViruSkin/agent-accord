@@ -2,7 +2,7 @@
 // Writes accord-protocol/test-vectors/v0/chain.json. Run: bun run gen-vectors
 import { keyPairFromSeed, fromHex, toHex, createOffer, acceptOffer, signFact, utf8, type KeyPair, type Json, type HashId } from 'accord-core';
 import { stateProof, stateLeaves, leafHash, keyPath, bindGenesis, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
-  fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
+  drawKey, fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
 
 const out = new URL('../../accord-protocol/test-vectors/v0/chain.json', import.meta.url);
 const seed = (n: number) => fromHex(n.toString(16).padStart(2, '0').repeat(32));
@@ -83,6 +83,8 @@ await Bun.write(out, JSON.stringify({
       { name: 'no such account (absence)', proof: stateProof(s, ['balance', stranger!.did, 'RUB']) },
     ],
   },
+  // the lot (§Drawing a role): keys, the block's random number, the deal → the drawn key
+  draws: [blocks[0]!.block.random, blocks.at(-1)!.block.random].map(random => { const keys = [alice!.did, bob!.did, stranger!.did]; return { keys, random, escrow: id, drawn: drawKey(keys, random, id) }; }),
   hash: {
     poseidon2_sponge: [{ xs: ['0x01', '0x02', '0x03'].map(x => f(BigInt(x))), tag: 1, out: f(hash([1n, 2n, 3n], 1n)) },
       { xs: [f(5n)], tag: 4, out: f(hash([5n], 4n)) }, { xs: [1n, 2n, 3n, 4n, 5n].map(f), tag: 5, out: f(hash([1n, 2n, 3n, 4n, 5n], 5n)) }],
