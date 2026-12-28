@@ -33,6 +33,8 @@ export interface WorksWorld {
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addContractor(name: string, o: { kind: 'company' | 'private'; permits?: string[]; services: ServiceSpec[]; estimate: Estimate; trades?: Trade[]; warranty?: { days: number; fix_days: number; bp: number }; earnest?: { bp: number; due_days: number; counter_days: number }; funds?: number }): Promise<Contractor>;
   addClient(name: string, funds: number): Promise<Agent>;
+  /** The network trusts passports of this world's registry: a participant adds theirs to the anonymous list and has the limit of a passport. */
+  acceptPassports(): Promise<void>;
   stop(): void;
 }
 
@@ -87,6 +89,10 @@ export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): 
   return {
     dir: o.dir, chain, trustedChains, registry, registryUrl: url(rs), accreditor, accreditorUrl: url(as), indexer: { ix, url: url(is) },
     arbiter: { a: arbiter, url: url(ars) }, arbiters: { get trusted() { return feed.arbiters(); } }, mint,
+    async acceptPassports() {
+      const c = await ChainClient.connect(chain.url, chainAccreditor, chain.chain);
+      try { await c.must('accredit', { subject: registry.did, roles: ['verifier'], until: Date.now() + YEAR }); } finally { c.close(); }
+    },
     async addContractor(name, c) {
       const node = await Node.init(d(name));
       const arbiters: Did[] = [];
