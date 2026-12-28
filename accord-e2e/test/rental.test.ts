@@ -4,7 +4,7 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { proximityPair, type HashId, type MeetingToken, type ProximityLink } from '../../accord-core/src/index.ts';
-import type { Party, DealEvent } from '../../accord-chain/src/index.ts';
+import { commitAmount, type Party, type DealEvent } from '../../accord-chain/src/index.ts';
 import type { Agent, QueryTemplate, Hit } from '../../accord-agent/src/index.ts';
 import type { RentalOwner } from '../../accord-node/examples/rental/owner-service.ts';
 import { quoteRental, bookRental, signHandover, signReturn, disputeRental, extendRental, settleFine, type CheckedRental } from '../../accord-agent/examples/rental/rent.ts';
@@ -121,6 +121,9 @@ describe('3. сроки и залог', () => {
     const act = { ...somchai.returnAct(id, { photos: photos('x'), odometer_km: 12_600, fuel_pct: 50 }), overtime: 100_000 };
     const [, phone] = proximityPair();
     await expect(signReturn(me, id, act, handover, r, phone)).rejects.toThrow(/неверные суммы/);
+    // суммы в акте честные, а в сеть ушёл бы хеш другой суммы — тоже не подписывает (ADR 0107)
+    const sly = somchai.returnAct(id, { photos: photos('x'), odometer_km: 12_600, fuel_pct: 50 });
+    await expect(signReturn(me, id, { ...sly, sums: { ...sly.sums!, rent: commitAmount(50_000) } }, handover, r, proximityPair()[1])).rejects.toThrow(/не те суммы/);
     const honest = somchai.returnAct(id, { photos: photos('x'), odometer_km: 12_600, fuel_pct: 50 });
     const c = closed(me.party!, id);
     await meetAct(l => somchai.takeBack(id, honest, l), l => signReturn(me, id, honest, handover, r, l));
