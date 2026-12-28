@@ -1,5 +1,5 @@
-// Мир сферы «обмен валют» (ADR 0087): аккредитор, реестр обменников и клиентов, сеть Accord с двумя валютами (два
-// эмитента), индексатор пар, обменники (с лицензией на обмен и без), клиенты. Арбитра в обмене нет.
+// The world of the "currency exchange" sphere (ADR 0087): an accreditor, a registry of exchangers and customers, an Accord network with two currencies (two
+// issuers), an indexer of pairs, exchangers (with and without an exchange license), customers. There is no arbiter in an exchange.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -16,7 +16,7 @@ import { Exchanger, publishPairs, type ExchangerOptions } from '../../accord-nod
 import type { Pair } from '../../accord-node/examples/exchange/profile.ts';
 import { Agent } from '../../accord-agent/src/index.ts';
 
-/** Валюты мира: у каждой свой эмитент. */
+/** The currencies of the world: each has its own issuer. */
 export const CURRENCIES = ['THB', 'EUR'] as const;
 export type Cur = typeof CURRENCIES[number];
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
@@ -27,7 +27,7 @@ export interface ExchangeWorld {
   dir: string; chain: { did: Did; url: string; chain: string };
   registry: Verifier; accreditor: Accreditor; indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number, currency: Cur): Promise<void>;
-  /** Обменник с парами и деньгами в валютах выдачи; licensed: false — без лицензии на обмен; make — свой класс (тесты). */
+  /** An exchanger with pairs and money in the currencies it pays out; licensed: false — without an exchange license; make — a custom class (tests). */
   addExchanger(name: string, o: { pairs: Pair[]; funds: Partial<Record<Cur, number>>; deposit_ms: number; licensed?: boolean;
     make?: (node: Node, opts: ExchangerOptions) => Exchanger }): Promise<Exchanger>;
   addClient(name: string, funds: Partial<Record<Cur, number>>): Promise<Agent>;
@@ -44,7 +44,7 @@ export async function startExchangeWorld(o: { dir: string }): Promise<ExchangeWo
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), fxRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр обменников и клиентов', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of exchangers and customers', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -64,7 +64,7 @@ export async function startExchangeWorld(o: { dir: string }): Promise<ExchangeWo
   rv.close();
   const issuers = {} as Record<Cur, Party>;
   for (const c of CURRENCIES) { issuers[c] = await Party.open({ dir: d(`issuer-${c}`), keys: issuerKeys[c], url: chain.url, chain: chain.chain }); parties.push(issuers[c]); }
-  const mint = async (to: ShieldedAddress, amount: number, currency: Cur) => { const r = await issuers[currency].wallet.mintTo(to, amount, currency); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number, currency: Cur) => { const r = await issuers[currency].wallet.mintTo(to, amount, currency); if (!r.ok) throw new Error(`mint: ${r.error}`); };
   const fund = async (p: Party, funds: Partial<Record<Cur, number>>) => {
     for (const [c, n] of Object.entries(funds) as [Cur, number][]) { await mint(p.address, n, c); await p.wallet.waitBalance(c, n); }
   };

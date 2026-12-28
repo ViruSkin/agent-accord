@@ -1,5 +1,5 @@
-// Мир сферы «сбор средств» (ADR 0089): аккредитор, реестр организаторов и участников, сеть Accord, индексатор сборов,
-// организаторы, участники. Арбитра нет.
+// The world of the "fundraising" sphere (ADR 0089): an accreditor, a registry of organizers and participants, an Accord network, a campaign indexer,
+// organizers, participants. There is no arbiter.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -28,7 +28,7 @@ export interface FundWorld {
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addOrganizer(name: string, o?: { batch?: number }): Promise<Organizer>;
   addBacker(name: string, funds: number): Promise<Agent>;
-  /** Исполнитель подряда после сбора: организация с паспортом, подключена к сети. */
+  /** The contractor who does the work after the campaign: an organization with a passport, connected to the network. */
   addExecutor(name: string): Promise<Node>;
   stop(): void;
 }
@@ -43,7 +43,7 @@ export async function startFundWorld(o: { dir: string }): Promise<FundWorld> {
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), fundRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр организаторов сборов и участников', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of campaign organizers and participants', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -63,7 +63,7 @@ export async function startFundWorld(o: { dir: string }): Promise<FundWorld> {
   rv.close();
   const issuers = {} as Record<Cur, Party>;
   for (const c of CURRENCIES) { issuers[c] = await Party.open({ dir: d(`issuer-${c}`), keys: issuerKeys[c], url: chain.url, chain: chain.chain }); parties.push(issuers[c]); }
-  const mint = async (to: ShieldedAddress, amount: number, currency: Cur) => { const r = await issuers[currency].wallet.mintTo(to, amount, currency); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number, currency: Cur) => { const r = await issuers[currency].wallet.mintTo(to, amount, currency); if (!r.ok) throw new Error(`mint: ${r.error}`); };
   const fund = async (p: Party, funds: Partial<Record<Cur, number>>) => {
     for (const [c, n] of Object.entries(funds) as [Cur, number][]) { await mint(p.address, n, c); await p.wallet.waitBalance(c, n); }
   };
@@ -86,9 +86,9 @@ export async function startFundWorld(o: { dir: string }): Promise<FundWorld> {
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: g.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
-      // паспорт организатора — в сети: группы открывает его ключ, лимит операций — по паспорту
+      // the organizer's passport is in the network: groups are opened by its key, the transaction limit goes by the passport
       const bound = await node.bindPassport();
-      if (!bound.ok) throw new Error(`паспорт организатора не привязан: ${bound.error}`);
+      if (!bound.ok) throw new Error(`organizer passport not bound: ${bound.error}`);
       await node.fetchSchemas(ix.did, url(is));
       await g.publishCard(ix.did, { name });
       await node.register(ix.did, ['organization', 'legal_name']);

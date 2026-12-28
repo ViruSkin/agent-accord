@@ -1,6 +1,6 @@
-// Проверка билетов в локальной сети (bun run local уже поднята): ИИ по MCP находит сеанс и покупает 2 билета,
-// человек подтверждает; на его странице — коды для входа; кинотеатр пропускает по коду своей командной строкой,
-// второй раз по тому же билету — нет. Запуск: bun src/try-tickets.ts
+// Check of tickets in the local network (bun run local is already up): the AI finds a session over MCP and buys 2 tickets,
+// the person confirms; their page has the entry codes; the cinema admits by code with its own command line,
+// but not a second time on the same ticket. Run: bun src/try-tickets.ts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -33,9 +33,9 @@ const found = await call('accord_search', { schema: 'events', type: 'event.sessi
 for (const h of found.hits) console.log(`  ${h.id}: ${h.record.title} — ${h.record.starts_at}, ${h.record.price.amount / 100} ₽, ${h.record.ticket}`);
 const comedy = found.hits.find((h: any) => h.record.ticket === 'transferable');
 const prep = await call('tickets_prepare', { hit: comedy.id, count: 2 });
-console.log(`ИИ готовит покупку: ${JSON.stringify(prep.summary)}`);
-console.log(`куплено: ${JSON.stringify(await approve(prep.confirmation))}`);
-console.log(`билеты: ${JSON.stringify((await call('tickets_list')).tickets)}`);
+console.log(`the AI prepares the purchase: ${JSON.stringify(prep.summary)}`);
+console.log(`bought: ${JSON.stringify(await approve(prep.confirmation))}`);
+console.log(`tickets: ${JSON.stringify((await call('tickets_list')).tickets)}`);
 const page = await (await fetch(confirmUrl)).text();
 const code = /accordhold:[A-Za-z0-9_-]+/.exec(page)![0];
 console.log(await cinema('admit', code));

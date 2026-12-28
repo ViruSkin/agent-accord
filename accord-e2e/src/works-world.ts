@@ -1,5 +1,5 @@
-// Мир сферы «работы» (ADR 0036): аккредитор, реестр мастеров с допусками, сеть Accord, арбитр, индексатор работ,
-// исполнители (мастера на дом и удалённые) со сметами, заказчики.
+// The world of the "works" sphere (ADR 0036): an accreditor, a registry of tradespeople with permits, an Accord network, an arbiter, a works indexer,
+// contractors (home tradespeople and remote workers) with estimates, customers.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -46,7 +46,7 @@ export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): 
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), worksRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр мастеров', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of tradespeople', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -64,16 +64,16 @@ export async function startWorksWorld(o: { dir: string; timing: WorksTiming }): 
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
-  // арбитр — обязателен в работах: депозит в сети, аккредитация
+  // an arbiter is required in works: a stake in the network, accreditation
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд подряда', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Works Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));
   await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
-  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Третейский суд подряда' });
+  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Works Arbitration Court' });
   const ad = arbiter.awaitAccreditation();
   await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter.did)!.id);
   await ad;

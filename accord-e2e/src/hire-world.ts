@@ -1,5 +1,5 @@
-// Мир сферы «наём» (ADR 0040): аккредитор, реестр людей, вузов и советов по лицензиям, сеть Accord, индексатор вакансий,
-// выдавшие (вуз, совет, «фабрика дипломов» без права), работодатели, кандидаты. Денег в сделке нет.
+// The world of the "hiring" sphere (ADR 0040): an accreditor, a registry of people, universities and licensing boards, an Accord network, a job indexer,
+// issuers (a university, a board, a "diploma mill" with no right to issue), employers, candidates. There is no money in the deal.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -27,7 +27,7 @@ export interface HireWorld {
   registry: Verifier; registryUrl: string; accreditor: Accreditor; accreditorUrl: string;
   indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  /** Выдавший: claims — права из реестра (education, licensing) или ничего («фабрика дипломов»). */
+  /** A document issuer: claims — rights from the registry (education, licensing) or nothing (a "diploma mill"). */
   addIssuer(name: string, claims: ('education' | 'licensing')[]): Promise<Issuer & { url: string }>;
   addEmployer(name: string, o: { industry: string; vacancies: Vacancy[]; salary: (v: Vacancy) => Money }): Promise<Employer & { url: string }>;
   addCandidate(name: string): Promise<Agent>;
@@ -44,7 +44,7 @@ export async function startHireWorld(o: { dir: string }): Promise<HireWorld> {
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), hireRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр людей и вузов', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of people and universities', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -53,7 +53,7 @@ export async function startHireWorld(o: { dir: string }): Promise<HireWorld> {
   const YEAR = 365 * 86_400_000, t0 = Date.now();
   const genesis: Genesis = { v: 0, chain: 'accord-hire', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR },
-      { subject: registry.did, roles: ['verifier'], until: t0 + YEAR }],   // паспорт организации из реестра — лимит организации в сети
+      { subject: registry.did, roles: ['verifier'], until: t0 + YEAR }],   // an organization passport from the registry — an organization's limit in the network
     params: DEFAULT_PARAMS };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
@@ -63,7 +63,7 @@ export async function startHireWorld(o: { dir: string }): Promise<HireWorld> {
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
   const feed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true });
   await feed.start(); feeds.push(feed);
@@ -83,8 +83,8 @@ export async function startHireWorld(o: { dir: string }): Promise<HireWorld> {
       const s = nodeServe(node, 0, '127.0.0.1', { extra: is_.handlers() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
-      // выдача и отзыв пачками — по лимиту организации
-      const bound = await node.bindPassport(); if (!bound.ok) throw new Error(`паспорт в сети: ${bound.error}`);
+      // issuing and revoking in batches — within the organization's limit
+      const bound = await node.bindPassport(); if (!bound.ok) throw new Error(`passport in the network: ${bound.error}`);
       return Object.assign(is_, { url: url(s) });
     },
     async addEmployer(name, c) {

@@ -1,5 +1,5 @@
-// Мир сферы «гостиницы» (ADR 0077): аккредитор, реестр гостей и гостиниц, реестр недвижимости (документы о
-// собственности для частников), сеть Accord, арбитр, индексатор гостиниц, хозяева с номерами, гости.
+// The world of the "hotels" sphere (ADR 0077): an accreditor, a registry of guests and hotels, a real estate registry (ownership
+// documents for private hosts), an Accord network, an arbiter, a hotel indexer, hosts with rooms, guests.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, draftDocument, signDocument, selectDisclosures, type Did, type Json, type HeldDocument } from '../../accord-core/src/index.ts';
@@ -30,8 +30,8 @@ export interface StayWorld {
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   /**
-   * Хозяин: гостиница (lodging_license) или частник. right: 'license' — лицензия, 'title' — свой документ о
-   * собственности, 'none' — ни того, ни другого.
+   * A host: a hotel (lodging_license) or a private person. right: 'license' — a license, 'title' — their own ownership
+   * document, 'none' — neither.
    */
   addHost(name: string, o: { right: 'license' | 'title' | 'none'; props: PropertySpec[]; rooms: RoomType[]; overbook?: boolean; taxes?: HostOptions['taxes'] }): Promise<Host>;
   addGuest(name: string, funds: number): Promise<Agent>;
@@ -48,7 +48,7 @@ export async function startStayWorld(o: { dir: string; timing: HostTiming }): Pr
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), stayRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр гостей и гостиниц', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of guests and hotels', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -66,16 +66,16 @@ export async function startStayWorld(o: { dir: string; timing: HostTiming }): Pr
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
-  // арбитр — обязателен в гостиницах: депозит в сети, аккредитация
+  // an arbiter is required in hotels: a stake in the network, accreditation
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд по гостиницам', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Hotel Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));
   await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
-  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Третейский суд по гостиницам' });
+  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Hotel Arbitration Court' });
   const ad = arbiter.awaitAccreditation();
   await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter.did)!.id);
   await ad;
@@ -86,9 +86,9 @@ export async function startStayWorld(o: { dir: string; timing: HostTiming }): Pr
   const ix = await Indexer.init(d('indexer'), [schema as never], { accreditors: { [accreditor.did]: url(as) }, required_claims: [], require_credential: ['organization', 'person'], chains: trustedChains });
   const is = await ixServe(ix, 0); stops.push(is);
 
-  // реестр недвижимости — организация с паспортом title_registry: подписывает документы о собственности
+  // the real estate registry is an organization with a title_registry passport: it signs ownership documents
   const land = await Node.init(d('land-registry'));
-  await land.applyCredential(registry.did, url(rs), { legal_name: 'Земельный департамент Пхукета', title_registry: true }, 'organization');
+  await land.applyCredential(registry.did, url(rs), { legal_name: 'Phuket Land Department', title_registry: true }, 'organization');
   await land.awaitCredential();
   const landPassport = () => { const c = land.credentialState()!; return { credential: c.credential!, disclosures: selectDisclosures(c.disclosures!, ['legal_name', 'title_registry', 'organization']) }; };
   const issueTitle = (holder: Did, unit: string, address: string): HeldDocument => {

@@ -1,7 +1,7 @@
-// Сквозные сценарии сферы «госуслуги» (ADR 0039, профиль gov/v0): выписка выдаётся сама после пошлины; разрешение
-// требует документов других ведомств — заявитель предъявляет их сам, только нужные поля; акт отозван — разрешение
-// отзывается следом, проверяющий узнаёт в тот же момент (событие сети); ведомство не уложилось в срок — пошлина назад;
-// отказ с причиной.
+// End-to-end scenarios of the "government services" sphere (ADR 0039, profile gov/v0): an extract is issued by itself after the fee; a permit
+// requires documents from other agencies — the applicant presents them personally, only the needed fields; an act is revoked — the permit
+// is revoked next, and whoever checked it learns at the same moment (a network event); the agency missed the deadline — the fee comes back;
+// refusal with a reason.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import type { HashId, Document } from '../../accord-core/src/index.ts';
@@ -14,11 +14,11 @@ import { startGovWorld, CUR, type GovWorld } from '../src/gov-world.ts';
 
 const DAY = 86_400_000;
 const thb = (amount: number) => ({ amount, currency: CUR });
-const extract: GovService = { code: 'business-extract', title: 'Выписка из реестра компаний', doc_type: 'gov.extract.business', fee: thb(100_00), term_ms: 20_000, ttl_ms: 90 * DAY, requires: [] };
-const fireAct: GovService = { code: 'fire-inspection', title: 'Пожарная проверка помещения', doc_type: 'gov.act.fire', fee: thb(500_00), term_ms: 20_000, ttl_ms: 365 * DAY, requires: [] };
-const permit: GovService = { code: 'food-permit', title: 'Разрешение на общепит', doc_type: 'gov.permit.food', fee: thb(1_000_00), term_ms: 20_000, ttl_ms: 365 * DAY,
+const extract: GovService = { code: 'business-extract', title: 'Extract from the company register', doc_type: 'gov.extract.business', fee: thb(100_00), term_ms: 20_000, ttl_ms: 90 * DAY, requires: [] };
+const fireAct: GovService = { code: 'fire-inspection', title: 'Fire inspection of premises', doc_type: 'gov.act.fire', fee: thb(500_00), term_ms: 20_000, ttl_ms: 365 * DAY, requires: [] };
+const permit: GovService = { code: 'food-permit', title: 'Food service permit', doc_type: 'gov.permit.food', fee: thb(1_000_00), term_ms: 20_000, ttl_ms: 365 * DAY,
   requires: [{ type: 'gov.extract.business', agency: 'business', fields: ['company'] }, { type: 'gov.act.fire', agency: 'fire', fields: ['premises', 'result'] }] };
-const landExtract: GovService = { code: 'land-extract', title: 'Выписка о земельном участке', doc_type: 'gov.extract.land', fee: thb(200_00), term_ms: 8_000, ttl_ms: 90 * DAY, requires: [] };
+const landExtract: GovService = { code: 'land-extract', title: 'Land plot extract', doc_type: 'gov.extract.land', fee: thb(200_00), term_ms: 8_000, ttl_ms: 90 * DAY, requires: [] };
 
 let w: GovWorld, me: Agent, bank: Agent, dbd: Agency, fire: Agency, health: Agency, land: Agency;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
@@ -29,7 +29,7 @@ async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race
 const quiet = () => Promise.all([me.party!, dbd.node.party!, fire.node.party!, health.node.party!, land.node.party!].map(p => p.idle()));
 const at = (a: Agency) => ({ author: a.did, url: a.node.config().public_url as string });
 const q = (a: Agency, s: GovService) => quoteService(me, at(a), { service: s.code, agency: a.opts.kind, fee: s.fee });
-/** Подать и дождаться выдачи (для ведомства с выдачей сразу). */
+/** Apply and wait for the issue (for an agency that issues at once). */
 async function obtain(a: Agency, s: GovService) {
   const c = await q(a, s);
   const id = await apply(me, c, { chain: w.chain });
@@ -52,8 +52,8 @@ beforeAll(async () => {
 }, 240_000);
 afterAll(() => w?.stop());
 
-describe('1. каталог', () => {
-  test('услуги здравоохранения в регионе: пошлина и срок по закону', async () => {
+describe('1. catalog', () => {
+  test('health services in the region: the fee and the statutory deadline', async () => {
     const { hits } = await me.searchEverywhere({ schema: 'gov', type: 'gov.service', filters: [{ path: 'agency', op: 'eq', value: 'health' }] });
     expect(hits.map((h: Hit) => (h.record.body as { code: string }).code)).toEqual(['food-permit']);
     expect((hits[0]!.record.body as { requires: string }).requires).toBe('gov.extract.business, gov.act.fire');
@@ -61,8 +61,8 @@ describe('1. каталог', () => {
 });
 
 let permitDoc: Document, fireDocId: string, shown: Awaited<ReturnType<typeof checkPresented>>;
-describe('2. справки и разрешение', () => {
-  test('выписка выдана сразу после пошлины: документ у гражданина совпадает с отпечатком в сети', async () => {
+describe('2. certificates and a permit', () => {
+  test('the extract is issued right after the fee: the citizen\'s document matches the digest in the network', async () => {
     await quiet();
     const m0 = bal(me.party!), a0 = bal(dbd.node.party!);
     const { doc } = await obtain(dbd, extract);
@@ -71,14 +71,14 @@ describe('2. справки и разрешение', () => {
     await balanceIs(me.party!, m0 - 100_00);
   });
 
-  test('разрешение без акта пожарной проверки — ведомство не принимает заявление, пошлина не списана', async () => {
+  test('a permit without a fire inspection act — the agency does not accept the application, the fee is not charged', async () => {
     await quiet();
     const m0 = bal(me.party!);
-    await expect(apply(me, await q(health, permit), { chain: w.chain })).rejects.toThrow('нет документа gov.act.fire');
+    await expect(apply(me, await q(health, permit), { chain: w.chain })).rejects.toThrow('no document gov.act.fire');
     expect(bal(me.party!)).toBe(m0);
   });
 
-  test('с актом — разрешение выдано; банк проверил его: видит только показанные поля', async () => {
+  test('with the act — the permit is issued; the bank checked it: it sees only the fields shown', async () => {
     await quiet();
     const f = await obtain(fire, fireAct);
     fireDocId = f.doc.document.id;
@@ -89,21 +89,21 @@ describe('2. справки и разрешение', () => {
   });
 });
 
-describe('3. отзыв', () => {
-  test('пожарные отозвали акт — разрешение отозвано следом; банк и гражданин узнали сразу, повторная проверка — отказ', async () => {
+describe('3. revocation', () => {
+  test('the fire service revoked the act — the permit is revoked next; the bank and the citizen learned at once, a repeated check is refused', async () => {
     const bankHeard = new Promise<string>(r => onRevoked(bank, () => [shown.document], (d, by) => r(`${d.type} ${by === health.did ? 'health' : by}`)));
     const mineHeard = new Promise<string[]>(r => { const got: string[] = []; onRevoked(me, () => me.documents.list().map(h => h.document), d => { got.push(d.type); if (got.length === 2) r(got.sort()); }); });
-    expect((await fire.revoke(fireDocId, 'нарушение: заблокирован запасной выход')).ok).toBe(true);
+    expect((await fire.revoke(fireDocId, 'violation: the emergency exit is blocked')).ok).toBe(true);
     expect(await bankHeard).toBe('gov.permit.food health');
     expect(await mineHeard).toEqual(['gov.act.fire', 'gov.permit.food']);
     expect(health.isRevoked(permitDoc.id)).toBe(true);
-    await expect(checkPresented(bank, me.documents.present(permitDoc.id, ['company']), me.did, { type: 'gov.permit.food', agency: 'health', chainUrl: w.chain.url })).rejects.toThrow('отозван');
-    await expect(apply(me, await q(health, permit), { chain: w.chain })).rejects.toThrow('отозван');
+    await expect(checkPresented(bank, me.documents.present(permitDoc.id, ['company']), me.did, { type: 'gov.permit.food', agency: 'health', chainUrl: w.chain.url })).rejects.toThrow('revoked');
+    await expect(apply(me, await q(health, permit), { chain: w.chain })).rejects.toThrow('revoked');
   });
 });
 
-describe('4. сроки и отказ', () => {
-  test('ведомство не уложилось в срок по закону — пошлина вернулась сама, документа нет', async () => {
+describe('4. deadlines and refusal', () => {
+  test('the agency missed the statutory deadline — the fee came back by itself, there is no document', async () => {
     await quiet();
     const m0 = bal(me.party!), l0 = bal(land.node.party!);
     const id = await apply(me, await q(land, landExtract), { chain: w.chain });
@@ -113,28 +113,28 @@ describe('4. сроки и отказ', () => {
     await balanceIs(land.node.party!, l0);
   });
 
-  test('проверка не пройдена — отказ с причиной, пошлина вернулась', async () => {
+  test('the inspection failed — refusal with a reason, the fee came back', async () => {
     await quiet();
     const m0 = bal(me.party!);
     const c: CheckedService = await q(fire, fireAct);
     const paid = when(fire.node.party!, e => e.kind === 'line');
     const id = await apply(me, c, { chain: w.chain });
     expect((await paid).escrow).toBe(id);
-    expect((await fire.refuse(id, 'нет огнетушителей на кухне')).ok).toBe(true);
+    expect((await fire.refuse(id, 'no fire extinguishers in the kitchen')).ok).toBe(true);
     await closed(me.party!, id);
     await balanceIs(me.party!, m0);
   });
 });
 
-describe('5. обжалование отказа', () => {
-  const taxCert: GovService = { code: 'tax-residence', title: 'Справка о налоговом резидентстве', doc_type: 'gov.cert.tax_residence', fee: thb(300_00), term_ms: 40_000, ttl_ms: 365 * DAY, requires: [] };
+describe('5. appealing a refusal', () => {
+  const taxCert: GovService = { code: 'tax-residence', title: 'Certificate of tax residence', doc_type: 'gov.cert.tax_residence', fee: thb(300_00), term_ms: 40_000, ttl_ms: 365 * DAY, requires: [] };
   const rules = { appeal_ms: 4_000, court_ms: 20_000, redo_ms: 10_000 };
   let tax: Agency, court: Awaited<ReturnType<GovWorld['addCourt']>>;
   beforeAll(async () => {
     court = await w.addCourt('Phuket Administrative Court', rules);
     tax = await w.addAgency('Phuket Revenue Office', { kind: 'tax', court, services: [taxCert], compose: (_s, a) => ({ resident: true, year: 2026, anchor: a.claims.anchor! }) });
   });
-  /** Заявление в налоговую (с судом в соглашении), пошлина заблокирована, ведомство отказало. */
+  /** Application to the tax agency (with a court in the agreement), the fee is locked, the agency refused. */
   async function refused(reason: string) {
     await quiet(); await tax.node.party!.idle();
     const c = await q(tax, taxCert);
@@ -148,24 +148,24 @@ describe('5. обжалование отказа', () => {
     return { c, id };
   }
 
-  test('отказ не обжалован в срок — пошлина вернулась, когда срок жалобы прошёл', async () => {
+  test('the refusal was not appealed in time — the fee came back when the appeal period ended', async () => {
     const m0 = bal(me.party!);
-    const { id } = await refused('нет данных о въезде');
+    const { id } = await refused('no entry data');
     const t0 = Date.now();
     await closed(me.party!, id);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(rules.appeal_ms - 1_000);
     await balanceIs(me.party!, m0);
   });
 
-  test('жалоба — суд отменил отказ — ведомство выдало справку по решению, пошлина ведомству', async () => {
+  test('appeal — the court annulled the refusal — the agency issued the certificate by the decision, the fee goes to the agency', async () => {
     const m0 = bal(me.party!), t0 = bal(tax.node.party!);
-    const { c, id } = await refused('нет данных о въезде');
-    const r = await appealRefusal(me, id, c, 'въезд подтверждён штампом и записью пограничной службы');
+    const { c, id } = await refused('no entry data');
+    const r = await appealRefusal(me, id, c, 'entry is confirmed by a stamp and a border service record');
     expect(r.accepted).toBe(true);
-    expect(court.case(id)?.refusal).toBe('нет данных о въезде');
-    await new Promise(res => setTimeout(res, rules.appeal_ms + 1_000));    // срок жалобы прошёл — но жалоба подана, пошлина ждёт
+    expect(court.case(id)?.refusal).toBe('no entry data');
+    await new Promise(res => setTimeout(res, rules.appeal_ms + 1_000));    // the appeal period has passed — but an appeal was filed, the fee waits
     expect(me.party!.deal(id)!.closed).toBe(false);
-    expect((await court.annul(id, 'отказ без проверки данных пограничной службы')).ok).toBe(true);
+    expect((await court.annul(id, 'refusal without checking the border service data')).ok).toBe(true);
     await issued(id);
     const doc = await collect(me, c, id);
     expect(doc.document.type).toBe('gov.cert.tax_residence');
@@ -173,12 +173,12 @@ describe('5. обжалование отказа', () => {
     await balanceIs(me.party!, m0 - 300_00);
   });
 
-  test('жалоба — суд оставил отказ в силе — пошлина вернулась', async () => {
+  test('appeal — the court upheld the refusal — the fee came back', async () => {
     const m0 = bal(me.party!);
-    const { c, id } = await refused('заявитель — не резидент: меньше 180 дней');
-    await appealRefusal(me, id, c, 'считали не по тем датам');
+    const { c, id } = await refused('the applicant is not a resident: less than 180 days');
+    await appealRefusal(me, id, c, 'the wrong dates were counted');
     const cl = closed(me.party!, id);
-    expect((await court.uphold(id, 'дни посчитаны верно')).ok).toBe(true);
+    expect((await court.uphold(id, 'the days were counted correctly')).ok).toBe(true);
     await cl;
     expect(issuedDigest(me, id)).toBeNull();
     await balanceIs(me.party!, m0);

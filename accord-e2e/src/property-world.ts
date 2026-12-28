@@ -1,6 +1,6 @@
-// Мир сферы «переход права» (ADR 0078): аккредитор, реестр людей и организаций, сеть Accord, арбитр, два реестра прав —
-// транспортный (машины, байки: регистрирует сразу по заявке) и земельный (жильё: после проверки человеком), индексатор
-// объявлений, продавцы и покупатели.
+// The world of the "transfer of title" sphere (ADR 0078): an accreditor, a registry of people and organizations, an Accord network, an arbiter, two title registries —
+// transport (cars, bikes: registers immediately on application) and land (housing: after a check by a person), a listing
+// indexer, sellers and buyers.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -25,22 +25,22 @@ type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 const REPO = (n: string) => new URL(`../../${n}/`, import.meta.url).pathname;
 
-/** Сроки: регистрация у транспортного и земельного реестров, передача вещи (позже обоих). */
+/** Time limits: registration at the transport and land registries, handover of the item (later than both). */
 export interface SaleTimingOpts { transport_ms: number; land_ms: number; handover_ms: number }
 export interface PropertyWorld {
   dir: string; chain: { did: Did; url: string; chain: string };
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
-  /** Суд юрисдикции: его ордера реестры исполняют (ADR 0083). */
+  /** The court of the jurisdiction: registries execute its warrants (ADR 0083). */
   court: ReturnType<typeof generateKeyPair>;
-  /** Транспортный реестр (сразу по заявке) и земельный (после проверки человеком). */
+  /** The transport registry (immediately on application) and the land registry (after a check by a person). */
   transport: Registry; land: Registry;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  /** Продавец: объекты записываются на него в реестре; titleFrom — показывает чужой документ (мошенник). */
+  /** A seller: the objects are recorded in their name in the registry; titleFrom — shows someone else's document (a fraudster). */
   addSeller(name: string, o: { kind: 'person' | 'company'; registry: 'transport' | 'land'; items: Omit<Listing, 'title'>[]; titleFrom?: Seller; earnest?: { bp: number; due_ms: number; counter_ms: number }; funds?: number; installments?: { down_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number } }): Promise<Seller>;
   addBuyer(name: string, funds: number): Promise<Agent>;
-  /** Банк-залогодержатель (организация с паспортом). */
+  /** A lienholder bank (an organization with a passport). */
   addLender(name: string, o?: { credit?: { ltv_bp: number; installments: number; rate_bp: number; period_ms: number; grace_ms: number }; funds?: number }): Promise<Lender>;
-  /** Кредит под залог: банк записывает кредит, залог — в реестре по заявлению банка, у объявления — банк для погашения. */
+  /** A secured loan: the bank records the loan, the lien is in the registry on the bank's application, the listing names the bank for repayment. */
   pledge(lender: Lender, seller: Seller, property: string, payoff: number, note: string): void;
   lenderUrl(l: Lender): string;
   sellerUrl(s: Seller): string;
@@ -57,7 +57,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), propertyRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр людей и организаций', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of people and organizations', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -66,7 +66,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
   const YEAR = 365 * 86_400_000, t0 = Date.now();
   const genesis: Genesis = { v: 0, chain: 'accord-property', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR },
-      { subject: registry.did, roles: ['verifier'], until: t0 + YEAR }],   // паспорт организации из реестра — лимит организации в сети
+      { subject: registry.did, roles: ['verifier'], until: t0 + YEAR }],   // an organization passport from the registry — an organization's limit in the network
     params: DEFAULT_PARAMS };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
@@ -76,16 +76,16 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
-  // арбитр — обязателен в сделках с имуществом: депозит в сети, аккредитация
+  // an arbiter is required in property deals: a stake in the network, accreditation
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд по сделкам с имуществом', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Property Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));
   await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
-  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Третейский суд по сделкам с имуществом' });
+  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Property Arbitration Court' });
   const ad = arbiter.awaitAccreditation();
   await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter.did)!.id);
   await ad;
@@ -97,12 +97,12 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
   const is = await ixServe(ix, 0); stops.push(is);
 
 
-  // реестры прав — организации с паспортом title_registry
+  // the title registries are organizations with a title_registry passport
   const court = generateKeyPair();
   const registries: Record<'transport' | 'land', Registry> = {} as never;
   const lenderUrls = new Map<Did, string>(), lenders: Lender[] = [], sellers: Seller[] = [];
   const regUrls: Record<string, string> = {};
-  for (const [k, name, term, fee, duty_bp, auto] of [['transport', 'Департамент наземного транспорта', o.timing.transport_ms, 50_000, 50, true], ['land', 'Земельный департамент Пхукета', o.timing.land_ms, 100_000, 200, false]] as const) {
+  for (const [k, name, term, fee, duty_bp, auto] of [['transport', 'Department of Land Transport', o.timing.transport_ms, 50_000, 50, true], ['land', 'Phuket Land Department', o.timing.land_ms, 100_000, 200, false]] as const) {
     const node = await Node.init(d(`registry-${k}`));
     await node.applyCredential(registry.did, url(rs), { legal_name: name, title_registry: true }, 'organization');
     await node.awaitCredential();
@@ -110,8 +110,8 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
     const s = nodeServe(node, 0, '127.0.0.1', { behavior: r.behavior(), extra: r.handlers() }); stops.push(s);
     node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
     parties.push(await node.connectChain(chain));
-    // реестр отзывает документы при каждой регистрации — операции по лимиту организации
-    const bound = await node.bindPassport(); if (!bound.ok) throw new Error(`паспорт реестра в сети: ${bound.error}`);
+    // the registry revokes documents at every registration — transactions within the organization's limit
+    const bound = await node.bindPassport(); if (!bound.ok) throw new Error(`registry passport in the network: ${bound.error}`);
     registries[k] = r; regUrls[k] = url(s);
   }
 
@@ -160,7 +160,7 @@ export async function startPropertyWorld(o: { dir: string; timing: SaleTimingOpt
     sellerUrl(s) { return String(s.node.config().public_url); },
     pledge(lender, seller, property, payoff, note) {
       const it = seller.listings.get(property);
-      if (!it) throw new Error('нет такого объявления');
+      if (!it) throw new Error('no such listing');
       lender.lend({ property, borrower: seller.did, payoff: { amount: payoff, currency: CUR }, note });
       registries[seller.opts.registry.did === registries.land.did ? 'land' : 'transport'].encumber(property, { kind: 'pledge', by: lender.did, note });
       seller.list({ ...it, payoff: { lender: lender.did, url: lenderUrls.get(lender.did)! } });

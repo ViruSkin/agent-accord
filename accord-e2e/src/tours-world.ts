@@ -1,5 +1,5 @@
-// Мир сферы «групповые туры» (ADR 0088): аккредитор, реестр гидов и туристов, сеть Accord, индексатор туров, гиды,
-// туристы. Арбитра в турах v0 нет.
+// The world of the "group tours" sphere (ADR 0088): an accreditor, a registry of guides and tourists, an Accord network, a tour indexer, guides,
+// tourists. There is no arbiter in tours v0.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -41,7 +41,7 @@ export async function startToursWorld(o: { dir: string }): Promise<ToursWorld> {
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), toursRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр гидов и туристов', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of guides and tourists', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -61,7 +61,7 @@ export async function startToursWorld(o: { dir: string }): Promise<ToursWorld> {
   rv.close();
   const issuers = {} as Record<Cur, Party>;
   for (const c of CURRENCIES) { issuers[c] = await Party.open({ dir: d(`issuer-${c}`), keys: issuerKeys[c], url: chain.url, chain: chain.chain }); parties.push(issuers[c]); }
-  const mint = async (to: ShieldedAddress, amount: number, currency: Cur) => { const r = await issuers[currency].wallet.mintTo(to, amount, currency); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number, currency: Cur) => { const r = await issuers[currency].wallet.mintTo(to, amount, currency); if (!r.ok) throw new Error(`mint: ${r.error}`); };
   const fund = async (p: Party, funds: Partial<Record<Cur, number>>) => {
     for (const [c, n] of Object.entries(funds) as [Cur, number][]) { await mint(p.address, n, c); await p.wallet.waitBalance(c, n); }
   };
@@ -84,9 +84,9 @@ export async function startToursWorld(o: { dir: string }): Promise<ToursWorld> {
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: g.behavior() }); stops.push(s);
       node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
       parties.push(await node.connectChain(chain));
-      // паспорт гида — в сети: группы открывает его ключ, лимит операций — по паспорту
+      // the guide's passport is in the network: groups are opened by its key, the transaction limit goes by the passport
       const bound = await node.bindPassport();
-      if (!bound.ok) throw new Error(`паспорт гида не привязан: ${bound.error}`);
+      if (!bound.ok) throw new Error(`guide passport not bound: ${bound.error}`);
       await node.fetchSchemas(ix.did, url(is));
       await g.publishCard(ix.did, { name });
       await node.register(ix.did, ['organization', 'legal_name']);

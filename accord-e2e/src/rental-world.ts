@@ -1,5 +1,5 @@
-// Мир сферы «аренда» (ADR 0013): аккредитор, реестр транспорта и водителей, сеть Accord, арбитр, индексатор проката,
-// арендодатели (прокат и частник) с парком, арендаторы.
+// The world of the "rental" sphere (ADR 0013): an accreditor, a registry of vehicles and drivers, an Accord network, an arbiter, a rental indexer,
+// owners (a rental company and a private person) with a fleet, renters.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, TrustFeed, draftDocument, signDocument, type Did, type Json, type KeyPair, type HeldDocument } from '../../accord-core/src/index.ts';
@@ -30,7 +30,7 @@ export interface RentalWorld {
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addOwner(name: string, o: { kind: 'company' | 'private'; units: Omit<Unit, 'keys' | 'bundle'>[]; extend_max_days?: number }): Promise<RentalOwner>;
-  /** Орган, выписывающий штрафы (authority: право из реестра), или самозванец без права. Выдаёт документ штрафа владельцу транспорта. */
+  /** An authority that issues fines (authority: a right from the registry), or an impostor without the right. Issues a fine document to the vehicle's owner. */
   addPolice(name: string, authority: boolean): Promise<{ did: Did; fine(holder: Did, f: { plate: string; at: string; amount: { amount: number; currency: string }; offense: string }): HeldDocument }>;
   addRenter(name: string, licenses: ('A' | 'B')[], funds: number): Promise<Agent>;
   stop(): void;
@@ -46,7 +46,7 @@ export async function startRentalWorld(o: { dir: string; timing: RentalTiming })
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), rentalRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр транспорта', kinds: ['person', 'organization', 'vehicle'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Vehicle registry', kinds: ['person', 'organization', 'vehicle'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -64,16 +64,16 @@ export async function startRentalWorld(o: { dir: string; timing: RentalTiming })
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
-  // арбитр — обязателен в аренде: депозит в сети, аккредитация
+  // an arbiter is required in rentals: a stake in the network, accreditation
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд аренды', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Rental Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));
   await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
-  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Третейский суд аренды' });
+  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Rental Arbitration Court' });
   const ad = arbiter.awaitAccreditation();
   await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter.did)!.id);
   await ad;
@@ -87,7 +87,7 @@ export async function startRentalWorld(o: { dir: string; timing: RentalTiming })
   const passport = async (keys: KeyPair, kind: 'person' | 'organization' | 'vehicle', claims: Record<string, Json>) => {
     const a = await applyForCredential(new HttpChannel(url(rs)), keys, registry.did, { kind, claims });
     const r = a.credential ? a : await awaitCredential(url(rs), keys, registry.did, a.id);
-    if (!r.credential || !r.disclosures) throw new Error(`паспорт не выдан: ${r.reason ?? r.status}`);
+    if (!r.credential || !r.disclosures) throw new Error(`passport not issued: ${r.reason ?? r.status}`);
     return r;
   };
 

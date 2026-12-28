@@ -1,158 +1,158 @@
-# accord-e2e — сквозные сценарии Accord
+# accord-e2e — Accord end-to-end scenarios
 
-Главный интеграционный тест: **настоящий код всех репозиториев**, участники общаются по
-HTTP. Репозитории должны лежать рядом (`../accord-core`, `../accord-accreditor`,
+The main integration test: **the real code of all repositories**, with participants talking over
+HTTP. The repositories must be side by side (`../accord-core`, `../accord-accreditor`,
 `../accord-verifier`, `../accord-indexer`, `../accord-node`, `../accord-agent`, `../accord-chain`,
 `../accord-arbiter`, `../accord-insurer`, `../accord-gateway`).
-Код импортируется из них напрямую, поэтому всегда используется свежая версия.
+Code is imported from them directly, so the latest version is always used.
 
-## Что поднимается (`src/world.ts`)
+## What is brought up (`src/world.ts`)
 
-| Участник | Откуда |
+| Participant | Source |
 |---|---|
-| Аккредитор (в роли государства) | `accord-accreditor` |
-| Верификатор, аккредитованный им | `accord-verifier` |
-| Сеть Accord: один валидатор, эмитент ¤RUB и верификатор его резерва | `accord-chain` |
-| Арбитры (тарифы 2% и 10%), аккредитованные по депозиту в сети | `accord-arbiter` |
-| Страховщик грузов | `accord-insurer` |
-| Шлюз для ИИ-агентов (MCP, A2A) | `accord-gateway` |
-| Два индексатора товаров | `accord-indexer` + `examples/goods-indexer` |
-| Магазин — у обоих индексаторов | `accord-node/examples/shop` |
-| Второй магазин — другой город, дешевле, только у первого индексатора | то же, изменённые данные |
-| Служба доставки | `accord-node/examples/carrier` |
-| Агент покупателя с паспортом человека и ¤RUB в закрытом кошельке | `accord-agent` |
+| Accreditor (in the role of the state) | `accord-accreditor` |
+| Verifier accredited by it | `accord-verifier` |
+| Accord network: one validator, an issuer of ¤RUB and the verifier of its reserve | `accord-chain` |
+| Arbiters (2% and 10% tariffs), accredited by a stake in the network | `accord-arbiter` |
+| Cargo insurer | `accord-insurer` |
+| Gateway for AI agents (MCP, A2A) | `accord-gateway` |
+| Two goods indexers | `accord-indexer` + `examples/goods-indexer` |
+| Shop — at both indexers | `accord-node/examples/shop` |
+| Second shop — another city, cheaper, only at the first indexer | the same, with changed data |
+| Delivery service | `accord-node/examples/carrier` |
+| Buyer's agent with a person's passport and ¤RUB in a shielded wallet | `accord-agent` |
 
-Все организации получают паспорта у верификатора и регистрируются у индексаторов.
+All organizations get passports from the verifier and register with the indexers.
 
-## Сценарии (`test/`)
+## Scenarios (`test/`)
 
-1. **Паспорта и регистрация.** Индексаторы приняли участников, у покупателя паспорт человека.
-2. **Поиск везде.** Ответы проверены. Сравнение показывает, что второй индексатор не знает второй магазин.
-3. **Покупка** (`commerce.test.ts`):
-   - стороны узнают о блокировке и фактах друг друга сразу — по подписке на сеть. Никто не переспрашивает;
-   - каждая сторона видит только свою часть. Весовой товар: сумма сборки уходит в сеть хешем, выплаты стороны забирают сами, деньги сходятся до копейки;
-   - покупатель молчит после «доставлено» → выплата ровно по сроку;
-   - спор → автоматической выплаты нет, деньги ждут;
-   - магазин не передал заказ в срок → полный возврат.
-4. **Арбитр:**
-   - дорогой арбитр отсеян потолками сторон до жребия; без спора залоги-гарантии возвращаются;
-   - спор: залоги сторон → доказательства → решение со скрытыми суммами; проигравший платит арбитру;
-   - общего арбитра нет → сделка без арбитра, спор закрыт мировым исходом;
-   - потолок покупателя ниже платы всех общих арбитров → сделка без арбитра;
-   - магазин требует арбитра, а общего нет → покупки нет.
-5. **Страховка груза:** взнос из залога магазина, покупатель платит столько же; груз потерян —
-   покупателю всё назад, магазину возмещение из залога страховщика; возмещение без решения
-   независимой стороны страховщик не принимает.
-6. **Отзывы и репутация:** справка о закрытии подписями валидаторов, отзывы о магазине и
-   доставке, репутацию считает агент, подделку не принимают; по отзывам видно, в чью пользу
-   решает арбитр.
-7. **Аккредитация арбитров:** у всех сторон один список из журнала аккредитора; депозит в
-   сети ниже минимума — заявка не принята; отзыв за предвзятость — арбитр сразу выпадает у
-   всех, депозит изымается операцией сети в пользу аккредитора.
-8. **Отказы:** товара не хватает; покупатель вне зоны доставки; недоверенная сеть; план
-   оплаты не по правилам профиля; не хватает денег — соглашение есть, оплата не блокируется.
-9. **Обновление каталога:** индексатор получает новую цену сам, квитанция приходит магазину.
-10. **Свой список узлов:** покупатель без единого индексатора добавляет магазины и доставку сам;
-    без доверенного аккредитора узел не добавить; покупка целиком по своему списку; новая цена
-    приходит по подписке; отозванный паспорт — магазин сразу выпадает из списка.
-11. **Отзыв паспорта:** магазин пропадает из поиска; в публичном журнале верификатора только номер паспорта.
-12. **Посылка** (`parcel.test.ts`): вес, объём, хрупкость в котировках; подменить посылку нельзя.
-13. **Шлюз** (`gateway.test.ts`, `a2a.test.ts`): без ключа или с отозванным — 401; покупка,
-   «получил», спор и отзыв через ИИ — только после подтверждения человека; события приходят сами.
+1. **Passports and registration.** The indexers have accepted the participants, the buyer has a person's passport.
+2. **Search everywhere.** Responses are verified. The comparison shows that the second indexer doesn't know the second shop.
+3. **Purchase** (`commerce.test.ts`):
+   - the parties learn about the lock and each other's facts at once, through a subscription to the network. Nobody polls;
+   - each party sees only its own part. Goods by weight: the picked amount goes to the network as a hash, the parties claim their payouts themselves, the money adds up to the kopeck;
+   - the buyer stays silent after "delivered" → payout exactly at the deadline;
+   - dispute → no automatic payout, the money waits;
+   - the shop did not hand over the order in time → full refund.
+4. **Arbiter:**
+   - an expensive arbiter is filtered out by the parties' caps before the draw; without a dispute the guarantee deposits are returned;
+   - dispute: the parties' deposits → evidence → a ruling with hidden amounts; the loser pays the arbiter;
+   - no common arbiter → a deal without an arbiter, the dispute is closed by a settlement;
+   - the buyer's cap is below the fee of every common arbiter → a deal without an arbiter;
+   - the shop requires an arbiter but there is no common one → no purchase.
+5. **Cargo insurance:** the premium comes from the shop's deposit, the buyer pays the same; the cargo is lost —
+   the buyer gets everything back, the shop gets an indemnity from the insurer's deposit; the insurer does not accept
+   an indemnity without a ruling by an independent party.
+6. **Reviews and reputation:** a closure certificate signed by the validators, reviews of the shop and the
+   delivery, reputation is computed by the agent, forgeries are not accepted; the reviews show in whose favor
+   the arbiter rules.
+7. **Accreditation of arbiters:** all parties have the same list from the accreditor's journal; a stake in
+   the network below the minimum — the application is not accepted; revocation for bias — the arbiter drops out for everyone
+   at once, the stake is seized by a network transaction in favor of the accreditor.
+8. **Refusals:** not enough goods; the buyer is outside the delivery zone; an untrusted network; a payment
+   plan that breaks the profile rules; not enough money — the agreement exists, the payment is not locked.
+9. **Catalog update:** the indexer gets the new price by itself, the receipt arrives at the shop.
+10. **Own node list:** a buyer without a single indexer adds shops and delivery themselves;
+    without a trusted accreditor a node can't be added; a whole purchase through their own list; a new price
+    arrives by subscription; a revoked passport — the shop drops off the list at once.
+11. **Passport revocation:** the shop disappears from search; the verifier's public journal has only the passport number.
+12. **Parcel** (`parcel.test.ts`): weight, volume and fragility in quotes; the parcel can't be swapped.
+13. **Gateway** (`gateway.test.ts`, `a2a.test.ts`): without a key or with a revoked one — 401; a purchase,
+   "received", a dispute and a review through the AI — only after the person's confirmation; events arrive by themselves.
 
-14. **Остальные сценарии** — по файлу на сферу или механизм ядра:
-    - `ap2-device.test.ts` — мандаты AP2 от удостоверения человека (spec 14 §Мандаты от удостоверения человека, ADR 0069)
-    - `audit.test.ts` — аудит по ордеру (spec 11, ADR 0023)
-    - `tax.test.ts` — налог в сделке: ставка налоговой, удержание при выплате, налог казне (ADR 0099)
-    - `vote.test.ts` — тайное голосование: голоса жителей, повтор отвергнут, итог в момент срока (ADR 0100)
-    - `board.test.ts` — сфера «доска объявлений» (board/v0, ADR 0018), в том числе продажа по доверенности (ADR 0098)
-    - `cinema.test.ts` — сфера «кино» (tickets/v0, ADR 0016)
-    - `clinic.test.ts` — сфера «приём в клинике» (clinic/v0, ADR 0015)
-    - `exchange.test.ts` — сфера «обмен валют» (ADR 0087, профиль exchange/v0)
-    - `bank.test.ts` — оплата со счёта у эмитента (ADR 0102): покупка с пустым кошельком, банк выпускает недостающее в момент блокировки; магазин выводит выручку на счёт; на счёте не хватает — оплаты нет; шлюз для ИИ — задать банк, пополнить, вывести с подтверждением человека
-    - `credit.test.ts` — сфера «кредит под залог» (ADR 0101, профиль credit/v0): погашение по графику, взыскание залога при просрочке
-    - `utility.test.ts` — сфера «коммунальные услуги» (ADR 0103, профиль utility/v0): тариф и поверка — только от регулятора и лаборатории, оплата по счётчику, новый тариф, конец поверки — норматив, окончание с долгом из залога
-    - `repair.test.ts` — сфера «ремонт вещей и химчистка» (ADR 0108, профиль repair/v0): согласие и отказ после осмотра, не забрали, завышенная сумма — спор, не вернули — ценность вещи заказчику
-    - `parking.test.ts` — сфера «парковка» (ADR 0109, профиль parking/v0): счёт по тарифу, не приехал, обман с отметкой и суммой, выезд без подтверждения, простой сверх срока
-    - `food.test.ts` — сфера «еда с доставкой» (ADR 0038, профиль food/v0)
-    - `fund.test.ts` — сфера «сбор средств» (ADR 0089, профиль fund/v0)
-    - `gov.test.ts` — сфера «госуслуги» (ADR 0039, профиль gov/v0)
-    - `health.test.ts` — сфера «аптека и медкарта» (ADR 0014)
-    - `hire.test.ts` — сфера «наём» (ADR 0040, профиль hire/v0)
-    - `keys.test.ts` — смена ключей (spec 01 §Смена ключей, ADR 0022)
-    - `lease.test.ts` — сфера «аренда жилья» (ADR 0037, профиль lease/v0)
-    - `media.test.ts` — сфера «цифровые подписки» (media/v0, ADR 0017)
-    - `news.test.ts` — сфера «новости» (news/v0, ADR 0020)
-    - `power.test.ts` — доверенность: покупка за доверителя, чужая сфера, отзыв в сети, оплата из средств доверителя, через шлюз ИИ (ADR 0096, 0097)
-    - `property.test.ts` — сфера «переход права» (ADR 0078, профиль property/v0)
-    - `rental.test.ts` — сфера «аренда» (ADR 0013, профиль rental/v0)
-    - `search-pass.test.ts` — подписка на поиск (spec 03 §Подписка на поиск, ADR 0055, 0066)
-    - `spheres.test.ts` — сферы в шлюзе
-    - `stay.test.ts` — сфера «гостиницы» (ADR 0077, профиль stay/v0)
-    - `stocks.test.ts` — сфера «ценные бумаги» (ADR 0091–0094)
-    - `storage.test.ts` — хранилище (spec 13, ADR 0032)
-    - `taxi.test.ts` — сфера «такси» (ADR 0012, профиль taxi/v0)
-    - `telecom.test.ts` — сфера «связь» (ADR 0075, профиль telecom/v0)
-    - `tours.test.ts` — сфера «групповые туры» (ADR 0088, профиль tours/v0)
-    - `works.test.ts` — сфера «работы по договору» (ADR 0036, профиль works/v0)
+14. **Other scenarios** — one file per sphere or core mechanism:
+    - `ap2-device.test.ts` — AP2 mandates from a user credential (spec 14 §Mandates from a user credential, ADR 0069)
+    - `audit.test.ts` — audit by warrant (spec 11, ADR 0023)
+    - `tax.test.ts` — tax in deal: the tax authority's rate, withholding at payout, tax to the treasury (ADR 0099)
+    - `vote.test.ts` — secret ballot: residents' votes, a repeat vote is rejected, the result at the moment of the deadline (ADR 0100)
+    - `board.test.ts` — the "classifieds board" sphere (board/v0, ADR 0018), including a sale under a power of attorney (ADR 0098)
+    - `cinema.test.ts` — the "cinema" sphere (tickets/v0, ADR 0016)
+    - `clinic.test.ts` — the "clinic visit" sphere (clinic/v0, ADR 0015)
+    - `exchange.test.ts` — the "currency exchange" sphere (ADR 0087, profile exchange/v0)
+    - `bank.test.ts` — payment from an issuer account (ADR 0102): a purchase with an empty wallet, the bank issues what is missing at the moment of the lock; the shop cashes out its revenue to the account; not enough in the account — no payment; the gateway for AI — set the bank, top up, cash out with the person's confirmation
+    - `credit.test.ts` — the "secured loan" sphere (ADR 0101, profile credit/v0): repayment on schedule, seizure of the collateral when overdue
+    - `utility.test.ts` — the "utilities" sphere (ADR 0103, profile utility/v0): the tariff and the meter verification come only from the regulator and the laboratory, payment by meter, a new tariff, verification expired — the standard rate, termination with the debt taken from the deposit
+    - `repair.test.ts` — the "repairs and dry cleaning" sphere (ADR 0108, profile repair/v0): consent and refusal after inspection, not collected, an inflated amount — a dispute, not returned — the item's value goes to the customer
+    - `parking.test.ts` — the "parking" sphere (ADR 0109, profile parking/v0): a bill by tariff, no-show, cheating with the mark and the amount, exit without confirmation, overstaying
+    - `food.test.ts` — the "food delivery" sphere (ADR 0038, profile food/v0)
+    - `fund.test.ts` — the "fundraising" sphere (ADR 0089, profile fund/v0)
+    - `gov.test.ts` — the "government services" sphere (ADR 0039, profile gov/v0)
+    - `health.test.ts` — the "pharmacy and health card" sphere (ADR 0014)
+    - `hire.test.ts` — the "hiring" sphere (ADR 0040, profile hire/v0)
+    - `keys.test.ts` — key rotation (spec 01 §Key rotation, ADR 0022)
+    - `lease.test.ts` — the "home lease" sphere (ADR 0037, profile lease/v0)
+    - `media.test.ts` — the "digital subscriptions" sphere (media/v0, ADR 0017)
+    - `news.test.ts` — the "news" sphere (news/v0, ADR 0020)
+    - `power.test.ts` — power of attorney: a purchase for the principal, a foreign sphere, revocation in the network, payment from the principal's funds, through the AI gateway (ADR 0096, 0097)
+    - `property.test.ts` — the "transfer of title" sphere (ADR 0078, profile property/v0)
+    - `rental.test.ts` — the "rental" sphere (ADR 0013, profile rental/v0)
+    - `search-pass.test.ts` — search subscription (spec 03 §Search subscription, ADR 0055, 0066)
+    - `spheres.test.ts` — spheres in the gateway
+    - `stay.test.ts` — the "hotels" sphere (ADR 0077, profile stay/v0)
+    - `stocks.test.ts` — the "securities" sphere (ADR 0091–0094)
+    - `storage.test.ts` — storage (spec 13, ADR 0032)
+    - `taxi.test.ts` — the "taxi" sphere (ADR 0012, profile taxi/v0)
+    - `telecom.test.ts` — the "telecom" sphere (ADR 0075, profile telecom/v0)
+    - `tours.test.ts` — the "group tours" sphere (ADR 0088, profile tours/v0)
+    - `works.test.ts` — the "contract works" sphere (ADR 0036, profile works/v0)
 
 ```bash
 bun install
-bun test        # сроки оплаты ускорены; доказательства с нулевым разглашением строятся по-настоящему
+bun test        # payment time limits are shortened; zero-knowledge proofs are built for real
 ```
 
-## Локальная сеть: каждый участник — свой процесс
+## Local network: each participant is its own process
 
 ```bash
-bun run local           # первый раз: создаёт данные и проходит всю настройку
-bun run local --fresh   # начать с чистых данных
+bun run local           # first time: creates the data and goes through the whole setup
+bun run local --fresh   # start with clean data
 ```
 
-Каждый участник запускается **своей командной строкой из своего репозитория**, как у
-настоящих организаций: аккредитор, верификатор, узел сети Accord, арбитр, страховщик, индексатор, магазин,
-служба доставки, шлюз. Первый запуск проходит всю настройку их же командами:
-- аккредитация верификатора;
-- паспорта магазина и доставки;
-- публикация каталога и регистрация;
-- подтверждение резерва эмитента и выпуск ¤RUB в закрытые кошельки командами `accord-chain`;
-- депозит арбитра в сети и его аккредитация;
-- личность покупателя в шлюзе, его зона и адрес, 10 000 ₽ в закрытом кошельке.
+Each participant is started **by its own command line from its own repository**, as real
+organizations would do it: the accreditor, verifier, Accord network node, arbiter, insurer, indexer, shop,
+delivery service, gateway. The first run goes through the whole setup with their own commands:
+- accreditation of the verifier;
+- passports of the shop and the delivery service;
+- catalog publication and registration;
+- the issuer's reserve attestation and issue of ¤RUB to shielded wallets with `accord-chain` commands;
+- the arbiter's stake in the network and its accreditation;
+- the buyer's identity in the gateway, their zone and address, 10,000 ₽ in a shielded wallet.
 
-Такси (ADR 0012) — в той же сети: реестр такси и медпункт, индексатор такси, две машины с водителями
-на смене (медосмотр и смена — заново при каждом запуске). Шлюз умеет такси (`taxi_order`, `taxi_book`,
-`taxi_report`). Посадка — встреча устройств по ближнему каналу (ADR 0026), согласие — на вашей странице
-подтверждений; из командной строки её нет. Водитель отмечает поездку командой
-`accord-node/examples/taxi/car-cli.ts` (`arrived`, `dropped`). Проверка поездки через процессы:
-`bun src/try-taxi.ts` при поднятой сети.
+The taxi (ADR 0012) is in the same network: a taxi registry and a medical station, a taxi indexer, two cars with drivers
+on shift (the medical check and the shift are redone at every start). The gateway supports taxis (`taxi_order`, `taxi_book`,
+`taxi_report`). Boarding is a meeting of devices over the near channel (ADR 0026), consent is given on your confirmation
+page; it is not available from the command line. The driver marks the ride with
+`accord-node/examples/taxi/car-cli.ts` (`arrived`, `dropped`). To check a ride across processes:
+`bun src/try-taxi.ts` with the network up.
 
-Аренда байков и машин (ADR 0013) — там же: реестр транспорта, индексатор проката, прокат Phuket Wheels (скутер,
-машина) и частник Сомчай (скутер). Шлюз умеет аренду (`rental_prepare`, `rental_act`, `rental_report`); акты выдачи
-и возврата человек подписывает на своей странице. Арендодатель составляет акты командой
-`accord-node/examples/rental/owner-cli.ts` (`act-handover`, `act-return`); саму выдачу и приём — встречу устройств по
-ближнему каналу под подписанный акт (ADR 0026) — командная строка не проводит. Проверка аренды через процессы:
-`bun src/try-rental.ts` (до подписи акта выдачи).
+Bike and car rental (ADR 0013) is there too: a vehicle registry, a rental indexer, the rental company Phuket Wheels (a scooter,
+a car) and the private owner Somchai (a scooter). The gateway supports rentals (`rental_prepare`, `rental_act`, `rental_report`);
+the person signs the handover and return acts on their page. The owner draws up the acts with
+`accord-node/examples/rental/owner-cli.ts` (`act-handover`, `act-return`); the handover and return themselves — a meeting of
+devices over the near channel under a signed act (ADR 0026) — are not done by the command line. To check a rental across processes:
+`bun src/try-rental.ts` (up to signing the handover act).
 
-После этого печатаются ссылка для ИИ-агента и ваша личная ссылка на подтверждения.
-PID процессов — в `.pids/local.pids`, журналы — в `local-data/logs`. Ctrl+C
-останавливает всё. Повторный запуск поднимает ту же сеть с теми же данными.
+After that, the link for the AI agent and your personal confirmation link are printed.
+Process PIDs are in `.pids/local.pids`, logs in `local-data/logs`. Ctrl+C
+stops everything. The next run brings up the same network with the same data.
 
-## Потрогать руками (всё в одном процессе)
+## Try it by hand (everything in one process)
 
 ```bash
-bun run demo    # мир на портах 7100–7800, данные в ./data; печатает команды для пробы
+bun run demo    # the world on ports 7100–7800, data in ./data; prints commands to try
 ```
 
-Эмитент мира — банк (порт 7800, ADR 0102): у покупателя, человека за шлюзом, магазинов и службы
-доставки открыты счета. Не хватает денег в кошельке — банк в момент блокировки оплаты выпускает
-недостающее и списывает со счёта; кошелёк ИИ-агента за шлюзом пуст, он платит только со счёта
-человека. Вывести остаток кошелька на счёт — `cash-out` агента (команда напечатана). Движения по
-счетам демонстрация печатает в момент изменения. Счета живут в памяти процесса: после перезапуска
-открываются заново.
+The world's issuer is a bank (port 7800, ADR 0102): the buyer, the person behind the gateway, the shops and the delivery
+service have accounts. When the wallet is short of money, the bank issues the missing amount at the moment the payment is locked
+and debits the account; the wallet of the AI agent behind the gateway is empty, it pays only from the person's
+account. To move the wallet's remainder to the account, use the agent's `cash-out` (the command is printed). The demonstration
+prints account movements at the moment of change. The accounts live in process memory: after a restart
+they are opened anew.
 
-Демонстрация работает на обычных сроках оплаты (3 дня на подтверждение, 2 дня на передачу
-в доставку), поэтому довести заказ до выплаты нужно командами `fact` — они напечатаны.
-Это долгий процесс в переднем плане, останавливается Ctrl+C.
+The demonstration uses the normal payment time limits (3 days to confirm, 2 days to hand over
+for delivery), so an order has to be brought to payout with `fact` commands — they are printed.
+It is a long-running foreground process; stop it with Ctrl+C.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
+systems; the license includes a patent grant from contributors.

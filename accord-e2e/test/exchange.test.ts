@@ -1,7 +1,7 @@
-// Сквозные сценарии сферы «обмен валют» (ADR 0087, профиль exchange/v0): поиск пары, лицензия обменника, лучший
-// курс из котировок, обмен в одной сделке двух валют — обе строки освобождаются разом, когда залог обменника
-// доказанно отвечает скрытому условию плана (валюта и сумма), без действий клиента;
-// неверный залог или его нет — к сроку всё назад; перезапуск обменника; обменник не котирует больше, чем может выдать.
+// End-to-end scenarios of the "currency exchange" sphere (ADR 0087, profile exchange/v0): search for a pair, the exchanger's license, the best
+// rate among the quotes, exchange in one deal of two currencies — both lines are released together when the exchanger's deposit
+// provably meets the hidden condition of the plan (currency and amount), with no action by the client;
+// a wrong deposit or none — everything back at the deadline; exchanger restart; the exchanger does not quote more than it can pay out.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import type { Agent, Hit } from '../../accord-agent/src/index.ts';
@@ -22,7 +22,7 @@ async function pairs(give: string, get: string): Promise<Hit[]> {
   return hits;
 }
 const hitOf = async (x: Exchanger) => (await pairs('EUR', 'THB')).find(h => h.author === x.did)!;
-/** Обменник, который вносит не то, что в котировке (без доказательства условия — с ним не построить), или ничего. */
+/** An exchanger that deposits something other than the quote says (without a proof of the condition — it cannot be built) or nothing. */
 const cheat = (out: (t: ExchangeQuoteTerms) => Money | null) => (node: Exchanger['node'], opts: Exchanger['opts']) =>
   new (class extends Exchanger {
     protected override putDeposit(id: HashId, t: ExchangeQuoteTerms, to: ShieldedAddress) {
@@ -36,23 +36,23 @@ beforeAll(async () => {
   siam = await w.addExchanger('Siam Exchange', { pairs: [EUR_THB(38_200_000)], funds: { THB: 5_000_000 }, deposit_ms: 60_000 });
   patong = await w.addExchanger('Patong Money', { pairs: [EUR_THB(38_600_000)], funds: { THB: 5_000_000 }, deposit_ms: 60_000 });
   beach = await w.addExchanger('Beach FX', { pairs: [EUR_THB(40_000_000)], funds: { THB: 5_000_000 }, deposit_ms: 60_000, licensed: false });
-  lena = await w.addClient('Лена', { EUR: 200_000 });
+  lena = await w.addClient('Lena', { EUR: 200_000 });
 }, 300_000);
 afterAll(() => { w?.stop(); });
 
-describe('обмен валют', () => {
-  test('пара найдена у трёх; без лицензии — не меняем; лучший курс; обе строки — разом по залогу обменника', async () => {
+describe('currency exchange', () => {
+  test('the pair is found at three; no license — no exchange; the best rate; both lines released together on the exchanger\'s deposit', async () => {
     const hits = await pairs('EUR', 'THB');
     expect(hits.map(h => h.author).sort()).toEqual([siam.did, patong.did, beach.did].sort());
     const give = { amount: 20_000, currency: 'EUR' };
-    await expect(quoteExchange(lena, await hitOf(beach), { give, get: 'THB' })).rejects.toThrow('лицензии');
+    await expect(quoteExchange(lena, await hitOf(beach), { give, get: 'THB' })).rejects.toThrow('license');
     const cs: CheckedExchange[] = [];
     for (const x of [siam, patong]) cs.push(await quoteExchange(lena, await hitOf(x), { give, get: 'THB' }));
     const best = bestExchange(cs)!;
     expect(best.exchanger).toBe(patong.did);
     expect(best.terms.get).toEqual({ amount: 772_000, currency: 'THB' });      // 200 € × 38,6 = 7 720 ฿
-    // меньше, чем хочет клиент, агент не меняет
-    await expect(quoteExchange(lena, await hitOf(siam), { give, get: 'THB', min_get: 770_000 })).rejects.toThrow('меньше');
+    // the agent does not exchange for less than the client wants
+    await expect(quoteExchange(lena, await hitOf(siam), { give, get: 'THB', min_get: 770_000 })).rejects.toThrow('less than');
     const m0 = bal(lena), x0 = xbal(patong);
     const { done } = await exchange(lena, best, { chain: w.chain });
     expect(await done).toEqual({ result: 'exchanged', got: { amount: 772_000, currency: 'THB' } });
@@ -62,7 +62,7 @@ describe('обмен валют', () => {
     expect(xbal(patong)).toEqual({ EUR: x0.EUR + 20_000, THB: x0.THB - 772_000 });
   });
 
-  test('обменник внёс меньше — залог не отвечает условию плана: сеть не освобождает, к сроку каждому его внесённое назад', async () => {
+  test('the exchanger deposited less — the deposit does not meet the plan condition: the network does not release, at the deadline each gets their deposit back', async () => {
     const short = await w.addExchanger('Karon Cash', { pairs: [EUR_THB(39_000_000)], funds: { THB: 5_000_000 }, deposit_ms: 15_000,
       make: cheat(t => ({ amount: t.get.amount - 10_000, currency: t.get.currency })) });
     const m0 = bal(lena), x0 = xbal(short);
@@ -70,29 +70,29 @@ describe('обмен валют', () => {
     const { done } = await exchange(lena, c, { chain: w.chain });
     const out = await done;
     expect(out.result).toBe('refunded');
-    expect(out.result === 'refunded' && out.reason).toContain('вместо 390000 THB');
+    expect(out.result === 'refunded' && out.reason).toContain('instead of 390000 THB');
     await lena.party!.wallet.waitBalance('EUR', m0.EUR);
     await short.node.party!.wallet.waitBalance('THB', x0.THB);
     expect(bal(lena)).toEqual(m0);
     expect(xbal(short)).toEqual(x0);
   });
 
-  test('обменник не внёс залог к сроку — всё назад', async () => {
+  test('the exchanger did not deposit by the deadline — everything back', async () => {
     const silent = await w.addExchanger('Kata Change', { pairs: [EUR_THB(39_500_000)], funds: { THB: 5_000_000 }, deposit_ms: 15_000, make: cheat(() => null) });
     const m0 = bal(lena);
     const c = await quoteExchange(lena, await hitOf(silent), { give: { amount: 10_000, currency: 'EUR' }, get: 'THB' });
     const { done } = await exchange(lena, c, { chain: w.chain });
-    expect(await done).toEqual({ result: 'refunded', reason: 'залог обменника не пришёл к сроку' });
+    expect(await done).toEqual({ result: 'refunded', reason: 'the exchanger\'s deposit did not arrive in time' });
     await lena.party!.wallet.waitBalance('EUR', m0.EUR);
     expect(bal(lena)).toEqual(m0);
   });
 
-  test('обменник не котирует больше, чем может выдать', async () => {
-    // у Siam 50 000 ฿; 2 000 € × 38,2 = 76 400 ฿ — больше, чем есть
-    await expect(quoteExchange(lena, await hitOf(siam), { give: { amount: 200_000, currency: 'EUR' }, get: 'THB' })).rejects.toThrow('не можем выдать');
+  test('the exchanger does not quote more than it can pay out', async () => {
+    // Siam has 50 000 ฿; 2 000 € × 38.2 = 76 400 ฿ — more than it has
+    await expect(quoteExchange(lena, await hitOf(siam), { give: { amount: 200_000, currency: 'EUR' }, get: 'THB' })).rejects.toThrow('cannot pay out');
   });
 
-  test('перезапуск обменника: оплата пришла без него — после подключения залог и обмен', async () => {
+  test('exchanger restart: the payment arrived while it was down — after connecting, the deposit and the exchange', async () => {
     const c = await quoteExchange(lena, await hitOf(siam), { give: { amount: 5_000, currency: 'EUR' }, get: 'THB' });
     const x0 = xbal(siam);
     siam.node.stopWatching();

@@ -1,5 +1,5 @@
-// Мир «кино» (ADR 0016): мир торговли + реестр удостоверений (паспорт человека с якорем в сфере events),
-// индексатор мероприятий, кинотеатр-узел и зрители со своими агентами.
+// The "cinema" world (ADR 0016): the commerce world + a registry of identity documents (a person's passport with an anchor in the events sphere),
+// an events indexer, a cinema node and viewers with their own agents.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, TrustFeed, generateKeyPair, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -17,7 +17,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 export interface CinemaWorld extends World {
   idRegistry: Verifier; idRegistryUrl: string; eventsIndexer: { ix: Indexer; url: string };
   cinema: Cinema; cinemaOrg: Org; minute_ms: number;
-  /** Зритель: паспорт человека с якорем (по номеру документа), индексатор мероприятий, сеть, деньги. */
+  /** A viewer: a person's passport with an anchor (by document number), the events indexer, the network, money. */
   viewer(name: string, docNumber: string, funds: number): Promise<Agent>;
 }
 
@@ -29,7 +29,7 @@ export async function startCinemaWorld(o: { dir: string; minute_ms?: number }): 
   const d = (n: string) => join(o.dir, n);
   const idRegistry = await Verifier.init(d('id-registry'), idRegistryPolicy());
   const rs = verServe(idRegistry, 0); stops.push(rs);
-  await idRegistry.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Реестр удостоверений', kinds: ['person'], url: url(rs), contact: 'id@registry.example' });
+  await idRegistry.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Registry of identity documents', kinds: ['person'], url: url(rs), contact: 'id@registry.example' });
   const acc = idRegistry.awaitAccreditation();
   await w.accreditor.approve(w.accreditor.applications().find(a => a.verifier === idRegistry.did)!.id);
   await acc;
@@ -46,7 +46,7 @@ export async function startCinemaWorld(o: { dir: string; minute_ms?: number }): 
     return { behavior: cinema.behavior(), extra: cinema.handlers() };
   });
   const bound = await cinemaOrg.node.bindPassport();
-  if (!bound.ok) throw new Error(`паспорт кинотеатра не привязан: ${bound.error}`);
+  if (!bound.ok) throw new Error(`cinema passport not bound: ${bound.error}`);
   await cinemaOrg.node.fetchSchemas(ix.did, url(is));
   await cinema.publish(ix.did);
   await cinemaOrg.node.register(ix.did, data.disclose);

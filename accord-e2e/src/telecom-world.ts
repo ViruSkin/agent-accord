@@ -1,5 +1,5 @@
-// Мир сферы «связь» (ADR 0075): аккредитор, реестр абонентов и операторов, сеть Accord, арбитр, индексатор тарифов,
-// операторы (с лицензией связи и без), абоненты.
+// The world of the "telecom" sphere (ADR 0075): an accreditor, a registry of subscribers and operators, an Accord network, an arbiter, a plan indexer,
+// operators (with and without a telecom license), subscribers.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, selectDisclosures, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -29,10 +29,10 @@ export interface TelecomWorld {
   registry: Verifier; accreditor: Accreditor; indexer: { ix: Indexer; url: string };
   arbiter: { a: Arbiter; url: string }; arbiters: ArbiterChoice;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  /** Оператор с тарифами; licensed: false — без лицензии связи в паспорте. */
+  /** An operator with plans; licensed: false — no telecom license in the passport. */
   addOperator(name: string, o: { country: string; plans: TelecomPlan[]; licensed?: boolean; kind?: 'mobile' | 'home' }): Promise<Operator>;
   addSubscriber(name: string, funds: number): Promise<Agent>;
-  /** Экстренная служба участков (agency: emergency); fake — организация без этого утверждения. Подключается ко всем операторам. */
+  /** The emergency service for areas (agency: emergency); fake — an organization without this claim. Connects to all operators. */
   addEmergency(name: string, areas: string[], fake?: boolean): Promise<EmergencyDesk>;
   stop(): void;
 }
@@ -47,7 +47,7 @@ export async function startTelecomWorld(o: { dir: string; timing: Omit<TelecomTi
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), telecomRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр абонентов и операторов связи', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of telecom subscribers and operators', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -65,15 +65,15 @@ export async function startTelecomWorld(o: { dir: string; timing: Omit<TelecomTi
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд по связи', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 10_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Telecom Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 10_000_000, fee: 20_000 }, { upto: null, fee: 50_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));
   await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
-  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Третейский суд по связи' });
+  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Telecom Arbitration Court' });
   const ad = arbiter.awaitAccreditation();
   await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter.did)!.id);
   await ad;

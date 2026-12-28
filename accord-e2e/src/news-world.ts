@@ -1,6 +1,6 @@
-// Мир «новости» (ADR 0020): мир торговли (аккредитор, удостоверяющий центр, сеть) + реестр удостоверений (паспорт человека
-// с якорем сферы news), производитель камер (паспорта устройств), индексатор новостей со своими правилами, редакции — узлы организаций, проверяющая организация и
-// люди со своими шлюзами. Источник может работать и без индексатора: человек подписывается на его журнал напрямую.
+// The "news" world (ADR 0020): the commerce world (accreditor, verification center, network) + a registry of identity documents (a person's passport
+// with an anchor for the news sphere), a camera manufacturer (device passports), a news indexer with its own rules, newsrooms — organization nodes, a checking organization and
+// people with their own gateways. A source can also work without an indexer: a person subscribes to its journal directly.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, recordId, generateKeyPair, applyForCredential, awaitCredential, selectDisclosures, type Did, type SignedRecord, type KeyPair, type Credential, type Disclosure } from '../../accord-core/src/index.ts';
@@ -21,27 +21,27 @@ import { startWorld, REPO, CUR, type World } from './world.ts';
 type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
-/** Центр города мира и точки рядом и далеко (широта/долгота × 10⁶). */
+/** The city center of the world and points near and far (latitude/longitude × 10⁶). */
 export const CITY = { lat_e6: 55_750_000, lon_e6: 37_620_000 };
-export const NEAR = { lat_e6: 55_759_000, lon_e6: 37_620_000 };     // ~1 км
-export const FAR = { lat_e6: 55_950_000, lon_e6: 37_620_000 };      // ~22 км
+export const NEAR = { lat_e6: 55_759_000, lon_e6: 37_620_000 };     // ~1 km
+export const FAR = { lat_e6: 55_950_000, lon_e6: 37_620_000 };      // ~22 km
 
 export interface Reader { name: string; gw: Gateway; url: string; srv: Awaited<ReturnType<typeof startGateway>> }
 export interface Source { node: Node; url: string; room: Newsroom }
-/** Камера (телефон) человека: свой ключ и паспорт устройства от производителя. */
+/** A person's camera (phone): its own key and a device passport from the manufacturer. */
 export interface Camera { keys: KeyPair; passport: { credential: Credential; disclosures: Disclosure[] } }
 export interface NewsWorld extends World {
   news: Indexer; newsUrl: string; desk: NewsDesk;
-  /** Редакция: узел организации с паспортом, зарегистрирован у индексатора новостей. Тот же номер — та же организация. */
-  /** paid — редакция продаёт платные материалы (покупка навсегда, ADR 0017). */
+  /** A newsroom: an organization node with a passport, registered with the news indexer. The same number means the same organization. */
+  /** paid — the newsroom sells paid stories (a permanent purchase, ADR 0017). */
   source(name: string, legalName: string, regNumber: string, o?: { paid?: boolean }): Promise<Source>;
-  /** Человек со шлюзом: паспорт по номеру документа, индексатор новостей подключён, зона — центр города. */
+  /** A person with a gateway: a passport by document number, the news indexer connected, the zone is the city center. */
   reader(name: string, docNumber: string, funds?: number): Promise<Reader>;
-  /** Дождаться, что индексатор принял запись узла (квитанция приходит потоком). */
+  /** Wait until the indexer has accepted a node's record (the receipt arrives by stream). */
   accepted(node: Node, record: Promise<SignedRecord>): Promise<SignedRecord>;
-  /** Производитель устройств — верификатор, аккредитованный на паспорта устройств. */
+  /** The device manufacturer is a verifier accredited for device passports. */
   maker: Verifier;
-  /** Новая камера с паспортом устройства (показывает производителя и модель). */
+  /** A new camera with a device passport (shows the manufacturer and the model). */
   camera(model: string): Promise<Camera>;
 }
 
@@ -53,14 +53,14 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
   const d = (n: string) => join(o.dir, n);
   const idRegistry = await Verifier.init(d('id-registry'), idRegistryPolicy());
   const rs = verServe(idRegistry, 0); stops.push(rs);
-  await idRegistry.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Реестр удостоверений', kinds: ['person'], url: url(rs), contact: 'id@registry.example' });
+  await idRegistry.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Registry of identity documents', kinds: ['person'], url: url(rs), contact: 'id@registry.example' });
   const acc = idRegistry.awaitAccreditation();
   await w.accreditor.approve(w.accreditor.applications().find(a => a.verifier === idRegistry.did)!.id);
   await acc;
 
-  const maker = await Verifier.init(d('device-maker'), deviceMakerPolicy('Пример-Оптика'));
+  const maker = await Verifier.init(d('device-maker'), deviceMakerPolicy('Example Optics'));
   const ms = verServe(maker, 0); stops.push(ms);
-  await maker.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Производитель камер', kinds: ['device'], url: url(ms), contact: 'devices@maker.example' });
+  await maker.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Camera manufacturer', kinds: ['device'], url: url(ms), contact: 'devices@maker.example' });
   const macc = maker.awaitAccreditation();
   await w.accreditor.approve(w.accreditor.applications().find(a => a.verifier === maker.did)!.id);
   await macc;
@@ -69,7 +69,7 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
     const keys = generateKeyPair();
     const a = await applyForCredential(new HttpChannel(url(ms)), keys, maker.did, { kind: 'device', claims: { model, serial: `S-${++serial}` } });
     const r = a.credential ? a : await awaitCredential(url(ms), keys, maker.did, a.id);
-    if (!r.credential || !r.disclosures) throw new Error(`паспорт устройства не выдан: ${r.reason ?? r.status}`);
+    if (!r.credential || !r.disclosures) throw new Error(`device passport not issued: ${r.reason ?? r.status}`);
     return { keys, passport: { credential: r.credential, disclosures: selectDisclosures(r.disclosures, ['maker', 'model']) } };
   };
 
@@ -77,7 +77,7 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
   o.tune?.(file);
   const ix = await initNewsIndexer(d('news'), { accreditors: { [w.accreditor.did]: w.accreditorUrl }, chains: w.trustedChains });
   const party = await Party.open({ dir: d('news/chain'), keys: ix.keys, url: w.chain.url, chain: w.chain.chain });
-  await w.mint(party.address, 100_000); await party.wallet.waitBalance(CUR, 100_000);   // индексатору — на плату арбитру, если откроет спор
+  await w.mint(party.address, 100_000); await party.wallet.waitBalance(CUR, 100_000);   // for the indexer — to pay the arbiter if it opens a dispute
   const desk = new NewsDesk(ix, file.rules, { party, chains: [w.chain.did] });
   ix.usePolicy(desk.policy());
   const is = await ixServe(ix, 0, '127.0.0.1', { extra: desk.handlers() }); stops.push(is);
@@ -99,7 +99,7 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
   return Object.assign(w, {
     news: ix, newsUrl: url(is), desk, accepted, maker, camera,
     async source(name: string, legalName: string, regNumber: string, so: { paid?: boolean } = {}) {
-      const claims = { legal_name: legalName, registration_number: regNumber, address: 'г. Пример' };
+      const claims = { legal_name: legalName, registration_number: regNumber, address: 'Exampleville' };
       let shop: MediaService | undefined;
       let room!: Newsroom;
       const org = await w.org(`news-${name}`, claims, n => {
@@ -108,7 +108,7 @@ export async function startNewsWorld(o: { dir: string; tune?: (f: NewsFile) => v
         return { ...(shop ? { behavior: shop.behavior() } : {}), extra: { ...(shop?.handlers() ?? {}), ...room.handlers() } };
       });
       await org.node.fetchSchemas(ix.did, url(is));
-      await room.card({ name: legalName, about: 'Новости города', zone: CITY, lang: ['ru'] });
+      await room.card({ name: legalName, about: 'City news', zone: CITY, lang: ['en'] });
       await org.node.register(ix.did, NEWSROOM_DISCLOSE);
       const s = { node: org.node, url: org.url, room };
       sources.push(s);

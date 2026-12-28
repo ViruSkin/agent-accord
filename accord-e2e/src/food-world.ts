@@ -1,5 +1,5 @@
-// Мир сферы «еда с доставкой» (ADR 0038): аккредитор, реестр кухонь и курьеров, сеть Accord, индексатор еды, кухни с
-// меню, курьеры, покупатели. Арбитра в v0 нет.
+// The world of the "food delivery" sphere (ADR 0038): an accreditor, a registry of kitchens and couriers, an Accord network, a food indexer, kitchens with
+// menus, couriers, buyers. There is no arbiter in v0.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -43,7 +43,7 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), foodRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр кухонь и курьеров', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of kitchens and couriers', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -61,7 +61,7 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
   const feed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true });
   await feed.start(); feeds.push(feed);
@@ -96,7 +96,7 @@ export async function startFoodWorld(o: { dir: string }): Promise<FoodWorld> {
       parties.push(await node.connectChain(chain));
       await node.fetchSchemas(ix.did, url(is));
       await publishCourier(cr, ix.did, name);
-      // залог скидки за опоздание — из своих денег курьера
+      // the deposit for the late delivery discount comes from the courier's own money
       if (c.late_fee) { await mint(node.payTo(), 1_000_00); await node.party!.wallet.waitBalance(CUR, 1_000_00); }
       await node.register(ix.did, ['human']);
       return cr;

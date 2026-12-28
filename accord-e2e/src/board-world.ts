@@ -1,6 +1,6 @@
-// Мир «доска объявлений» (ADR 0018): мир торговли + реестр удостоверений (паспорт человека с якорем сферы board),
-// площадка объявлений (индексатор со своими правилами и залогом) и люди со своими шлюзами: каждый может и продавать,
-// и покупать — своего узла людям не нужно.
+// The "classifieds board" world (ADR 0018): the commerce world + a registry of identity documents (a person's passport with an anchor
+// for the board sphere), a classifieds board (an indexer with its own rules and bond) and people with their own gateways: everyone can
+// both sell and buy — people don't need a node of their own.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -20,7 +20,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 export interface Person { name: string; gw: Gateway; url: string; srv: Awaited<ReturnType<typeof startGateway>> }
 export interface BoardWorld extends World {
   board: Board; boardUrl: string; boardRef: { did: Did; url: string };
-  /** Человек со шлюзом: паспорт по номеру документа (один номер — один якорь), площадка подключена, деньги. */
+  /** A person with a gateway: a passport by document number (one number — one anchor), the board connected, money. */
   person(name: string, docNumber: string, funds: number): Promise<Person>;
 }
 
@@ -31,7 +31,7 @@ export async function startBoardWorld(o: { dir: string; tune?: (f: BoardFile) =>
   const d = (n: string) => join(o.dir, n);
   const idRegistry = await Verifier.init(d('id-registry'), idRegistryPolicy());
   const rs = verServe(idRegistry, 0); stops.push(rs);
-  await idRegistry.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Реестр удостоверений', kinds: ['person'], url: url(rs), contact: 'id@registry.example' });
+  await idRegistry.applyForAccreditation(new HttpChannel(w.accreditorUrl), w.accreditor.did, w.accreditorUrl, { name: 'Registry of identity documents', kinds: ['person'], url: url(rs), contact: 'id@registry.example' });
   const acc = idRegistry.awaitAccreditation();
   await w.accreditor.approve(w.accreditor.applications().find(a => a.verifier === idRegistry.did)!.id);
   await acc;
@@ -41,7 +41,7 @@ export async function startBoardWorld(o: { dir: string; tune?: (f: BoardFile) =>
   const ix = await Indexer.init(d('board'), [schema as never], { accreditors: { [w.accreditor.did]: w.accreditorUrl }, require_credential: ['person', 'organization'], required_claims: [], chains: w.trustedChains });
   const party = await Party.open({ dir: d('board/chain'), keys: ix.keys, url: w.chain.url, chain: w.chain.chain });
   const board = new Board(ix, party, file.rules, { chains: [w.chain.did] });
-  await w.mint(party.address, 100_000); await party.wallet.waitBalance(CUR, 100_000);   // площадке — на плату арбитру, если откроет спор
+  await w.mint(party.address, 100_000); await party.wallet.waitBalance(CUR, 100_000);   // for the board — to pay the arbiter if it opens a dispute
   await board.use();
   const is = await ixServe(ix, 0, '127.0.0.1', { extra: board.handlers() }); stops.push(is);
   const stop = w.stop;
@@ -49,7 +49,7 @@ export async function startBoardWorld(o: { dir: string; tune?: (f: BoardFile) =>
     board, boardUrl: url(is), boardRef: { did: ix.did, url: url(is) },
     async person(name: string, docNumber: string, funds: number) {
       const gw = await Gateway.init(d(`person-${name}`));
-      gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);             // кому доверять: арбитров залога человек берёт у своих аккредиторов
+      gw.agent.addAccreditor(w.accreditor.did, w.accreditorUrl);             // whom to trust: a person takes the deposit arbiters from their own accreditors
       await gw.agent.applyCredential(idRegistry.did, url(rs), { name, document: { country: 'RU', number: docNumber } });
       await gw.agent.awaitCredential();
       await gw.agent.addIndexer(ix.did, url(is));

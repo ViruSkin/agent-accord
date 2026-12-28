@@ -1,5 +1,5 @@
-// Мир «цифровые подписки» (ADR 0017): мир торговли + индексатор цифровых сервисов, три сервиса на одном фреймворке —
-// онлайн-кино, музыка, канал автора — и люди со своими агентами. Сутки в мире короткие (day_ms).
+// The "digital subscriptions" world (ADR 0017): the commerce world + an indexer of digital services, three services on one framework —
+// an online cinema, music, an author's channel — and people with their own agents. A day in this world is short (day_ms).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Did, Json } from '../../accord-core/src/index.ts';
@@ -14,7 +14,7 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 export interface MediaWorld extends World {
   day_ms: number; mediaIndexer: { ix: Indexer; url: string };
   svc: Record<'video' | 'music' | 'channel', { s: MediaService; org: Org; ref: { did: Did; url: string } }>;
-  /** passport — человек с паспортом (нужен, чтобы подписать доверенность). */
+  /** passport — a person with a passport (needed to sign a power of attorney). */
   person(name: string, funds: number, o?: { passport?: boolean }): Promise<Agent>;
 }
 
@@ -33,7 +33,7 @@ export async function startMediaWorld(o: { dir: string; day_ms?: number; tune?: 
     let s!: MediaService;
     const org = await w.org(`media-${k}`, data.organization_claims, n => { s = new MediaService(n, data, { chains: [w.chain.did], day_ms, ...(k === 'video' ? {} : { trust: w.trustView }) }); return { behavior: s.behavior(), extra: s.handlers() }; });
     const bound = await org.node.bindPassport();
-    if (!bound.ok) throw new Error(`паспорт сервиса не привязан: ${bound.error}`);
+    if (!bound.ok) throw new Error(`service passport not bound: ${bound.error}`);
     await org.node.fetchSchemas(ix.did, url(is));
     await s.publish(ix.did);
     await org.node.register(ix.did, data.disclose);

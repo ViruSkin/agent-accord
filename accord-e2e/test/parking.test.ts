@@ -1,5 +1,5 @@
-// Сквозные сценарии «парковка» (parking/v0, ADR 0109): место держат сделкой, въезд и выезд — встречи у ворот, счёт по
-// тарифу считают обе стороны; чужую отметку, завышенный счёт и подменённую сумму устройство водителя не подтверждает.
+// End-to-end "parking" scenarios (parking/v0, ADR 0109): a deal holds the space, entry and exit are meetings at the gate, both sides
+// calculate the bill by the tariff; the driver's device does not confirm someone else's mark, an inflated bill or a substituted amount.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { proximityPair, type Did, type HashId } from '../../accord-core/src/index.ts';
@@ -48,18 +48,18 @@ async function gate(id: HashId, kind: Mark['kind']) {
   expect(r.ok).toBe(true);
 }
 
-test('тариф: бесплатные минуты, начатый шаг, предел за сутки', () => {
+test('tariff: free minutes, started step, daily cap', () => {
   const t: Tariff = { currency: CUR, free_ms: 15, step_ms: 60, per_step: 40, day_ms: 1_440, day_max: 300 };
   expect([15, 16, 60, 61, 700, 1_440, 1_441, 3_000].map(m => feeOf(t, m))).toEqual([0, 40, 40, 80, 300, 300, 340, 680]);
 });
 
-describe('парковка', () => {
-  test('въехал и выехал: заплатил ровно по тарифу, лишнее — сразу назад; место занято и освободилось', async () => {
-    await expect(quote(10_000)).rejects.toThrow('дороже');
+describe('parking', () => {
+  test('entered and left: paid exactly by the tariff, the excess came back at once; the space was taken and freed', async () => {
+    await expect(quote(10_000)).rejects.toThrow('more than');
     const { id, a0, p0 } = await book();
-    await expect(quote()).rejects.toThrow('мест нет');
+    await expect(quote()).rejects.toThrow('no spaces');
     await gate(id, 'entry');
-    lot.tariff = { ...tariff, per_step: 9_000 };                        // новый тариф — не для тех, кто уже стоит
+    lot.tariff = { ...tariff, per_step: 9_000 };                        // the new tariff is not for those already parked
     await sleep(2_200);
     await gate(id, 'exit');
     lot.tariff = tariff;
@@ -69,14 +69,14 @@ describe('парковка', () => {
     expect(lot.free).toBe(1);
   });
 
-  test('не приехал к сроку — всё назад, место свободно', async () => {
+  test('did not arrive by the deadline — everything back, the space is free', async () => {
     const { id, a0, p0 } = await book();
     await until(them(), () => !!them().deal(id)?.closed);
     await Promise.all([waitBal(me(), a0), waitBal(them(), p0)]);
     expect(lot.free).toBe(1);
   });
 
-  test('завышенный счёт и подменённую сумму телефон не подтверждает; честный — подтверждает', async () => {
+  test('the phone does not confirm an inflated bill or a substituted amount; it confirms an honest one', async () => {
     const { id, a0, p0 } = await book();
     await gate(id, 'entry');
     const honest = lot.mark.bind(lot);
@@ -88,20 +88,20 @@ describe('парковка', () => {
       expect(g.status).toBe('rejected');
       expect(String((d as PromiseRejectedResult).reason)).toContain(why);
     };
-    await cheat(m => ({ ...m, fee: CAP, sum: commitAmount(CAP) }), 'счёт не сходится');
-    await cheat(m => ({ ...m, sum: commitAmount(CAP) }), 'не та сумма');
-    await cheat(m => ({ ...m, since: new Date(Date.parse(m.since!) - 5_000).toISOString() }), 'не наше время въезда');
-    // подписали честную отметку, а в факт кладут хеш другой суммы — не принимает сеть
+    await cheat(m => ({ ...m, fee: CAP, sum: commitAmount(CAP) }), 'the bill does not add up');
+    await cheat(m => ({ ...m, sum: commitAmount(CAP) }), 'not the one in the bill');
+    await cheat(m => ({ ...m, since: new Date(Date.parse(m.since!) - 5_000).toISOString() }), 'does not have our entry time');
+    // an honest mark was signed, but the fact carries the hash of another amount — the network does not accept it
     const m = lot.mark(id, 'exit'), [door, phone] = proximityPair();
     const [cosign] = await Promise.all([lot.node.meet(id, door, { with: 'driver', role: 'parking', about: markHash(m) }), atGate(w.agent, id, 'exit', phone)]);
     const forged = await lot.node.fact(id, 'left', { about: markHash(m), act: markId(m), cosign: cosign as never }, 'parking', { fee: { value: CAP, to: [w.agent.did, lot.did], commit: commitAmount(CAP) } });
-    expect(forged.error).toContain('не покрывает суммы');
+    expect(forged.error).toContain('does not cover the amounts');
     await gate(id, 'exit');
     const fee = lot.stay(id)!.exit!.fee!;
     await Promise.all([waitBal(me(), a0 - fee), waitBal(them(), p0 + fee)]);
   });
 
-  test('телефон сел: выезд без подтверждения — счёт верный, человеку сказали, деньги — через срок возражения', async () => {
+  test('the phone died: exit without confirmation — the bill is correct, the person was told, the money moves after the objection period', async () => {
     const { id, a0, p0 } = await book();
     await gate(id, 'entry');
     expect((await lot.leftUnconfirmed(id)).ok).toBe(true);
@@ -110,7 +110,7 @@ describe('парковка', () => {
     expect(notices.filter(n => n.id === id).map(n => n.kind)).toEqual(['left_unconfirmed']);
   });
 
-  test('простоял дольше разрешённого: человеку сказали заранее, парковке — предел, не больше', async () => {
+  test('stayed longer than allowed: the person was told in advance, the parking gets the cap, no more', async () => {
     const { id, a0, p0 } = await book();
     await gate(id, 'entry');
     await Promise.all([waitBal(me(), a0 - CAP), waitBal(them(), p0 + CAP)]);

@@ -1,5 +1,5 @@
-// Сквозные сценарии «ремонт вещей и химчистка» (repair/v0, ADR 0108): чужая вещь у мастерской под её залог, цена после
-// осмотра — решает заказчик, готово — агент сверяет сумму по событию; завышение — спор, не вернули — ценность вещи.
+// End-to-end "repairs and dry cleaning" scenarios (repair/v0, ADR 0108): someone else's item is with the workshop under its deposit, the price after
+// inspection is decided by the client, on "ready" the agent checks the amount on the event; overcharging — a dispute, not returned — the item's value.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(240_000);
 import { proximityPair, type HashId, type Did } from '../../accord-core/src/index.ts';
@@ -32,7 +32,7 @@ afterAll(() => { off?.(); w?.stop(); });
 
 const me = () => w.agent.party!, them = () => shop.node.party!;
 const quote = (item: string, value = 400_000, work = 'new sole') => quoteRepair(w.agent, { did: shop.did as Did, url }, { item, work, value, max: 200_000, arbiters: w.buyerArbiters });
-/** Договор и передача вещи; остатки — до договора. */
+/** The contract and handing over the item; balances are before the contract. */
 async function handOver(item: string, short: Partial<typeof timing> = {}) {
   Object.assign(timing, roomy, short);
   await Promise.all([me().idle(), them().idle()]);
@@ -61,16 +61,16 @@ async function takeHome(id: HashId) {
 }
 const noticed = (id: HashId, kind: RepairNotice['kind']) => new Promise<RepairNotice>(r => { const f = () => { const n = notices.find(x => x.id === id && x.kind === kind); if (n) { waiting.delete(f); r(n); } }; waiting.add(f); f(); });
 
-describe('ремонт вещей', () => {
-  test('отказы до договора: дороже, чем готов человек; за такую вещь не отвечают; такого не делают', async () => {
-    await expect(quoteRepair(w.agent, { did: shop.did, url }, { item: 'boots', work: 'new sole', value: 100_000, max: 50_000, arbiters: w.buyerArbiters })).rejects.toThrow('дороже');
-    await expect(quote('diamond bag', 9_000_000)).rejects.toThrow('не отвечаем');
-    await expect(quote('boots', 100_000, 'gold plating')).rejects.toThrow('не делаем');
+describe('repairs', () => {
+  test('refusals before the contract: more than the person is ready to pay; the workshop is not liable for such an item; does not do such work', async () => {
+    await expect(quoteRepair(w.agent, { did: shop.did, url }, { item: 'boots', work: 'new sole', value: 100_000, max: 50_000, arbiters: w.buyerArbiters })).rejects.toThrow('more than');
+    await expect(quote('diamond bag', 9_000_000)).rejects.toThrow('liable');
+    await expect(quote('boots', 100_000, 'gold plating')).rejects.toThrow('do not do');
   });
 
-  test('согласились на цену после осмотра: мастерской — она, остаток предела и залог за вещь — назад сразу', async () => {
+  test('agreed to the price after inspection: the workshop gets it, the rest of the limit and the deposit for the item come back at once', async () => {
     const { id, a0, s0 } = await handOver('leather boots');
-    await expect(shop.estimate(id, { work: 'all new', price: 160_000, ready_by: '2027-01-05' })).rejects.toThrow('дороже предела');
+    await expect(shop.estimate(id, { work: 'all new', price: 160_000, ready_by: '2027-01-05' })).rejects.toThrow('above the limit');
     await agree(id, 90_000, true);
     expect((await shop.ready(id)).ok).toBe(true);
     await noticed(id, 'ready');
@@ -79,7 +79,7 @@ describe('ремонт вещей', () => {
     await Promise.all([waitBal(me(), a0 - 90_000), waitBal(them(), s0 + 90_000)]);
   });
 
-  test('отказался от цены: вещь назад, плата только за осмотр; промолчал после возврата — расчёт через срок', async () => {
+  test('declined the price: the item is back, payment only for the inspection; stayed silent after the return — settlement after the period', async () => {
     const { id, a0, s0 } = await handOver('old suitcase');
     await agree(id, 140_000, false);
     expect((await shop.ready(id)).ok).toBe(true);
@@ -87,7 +87,7 @@ describe('ремонт вещей', () => {
     await Promise.all([waitBal(me(), a0 - 10_000), waitBal(them(), s0 + 10_000)]);
   });
 
-  test('готово, а вещь не забирают: работа оплачена через срок, залог мастерской свободен', async () => {
+  test('ready, but the item is not picked up: the work is paid after the period, the workshop\'s deposit is released', async () => {
     const { id, a0, s0 } = await handOver('umbrella', { pickup_ms: 5_000 });
     await agree(id, 30_000, true);
     expect((await shop.ready(id)).ok).toBe(true);
@@ -95,20 +95,20 @@ describe('ремонт вещей', () => {
   });
 });
 
-describe('обман и потеря', () => {
-  test('«готово» с завышенной суммой — агент спорит в тот же миг; арбитр назначает согласованную, платит мастерская', async () => {
+describe('cheating and loss', () => {
+  test('"ready" with an inflated amount — the agent disputes at that very moment; the arbiter awards the agreed one, the workshop pays', async () => {
     const { id, q, a0, s0 } = await handOver('silk dress');
     await agree(id, 50_000, true);
     await shop.node.fact(id, 'ready', {}, 'workshop', { price: { value: 150_000, to: [w.agent.did, shop.did], commit: commitAmount(150_000) } });
-    expect((await noticed(id, 'overcharge')).reason).toBe('мастерская назвала 150000, согласовано 50000');
+    expect((await noticed(id, 'overcharge')).reason).toBe('the workshop named 150000, agreed 50000');
     const arb = w.arbiters.find(x => x.a.did === q.arbiter.did)!.a;
-    expect((await arb.rule(id, { amounts: { price: 50_000, value: 0 }, forfeit: ['workshop'], reason: 'смета и согласие в сети — 50 000' })).ok).toBe(true);
+    expect((await arb.rule(id, { amounts: { price: 50_000, value: 0 }, forfeit: ['workshop'], reason: 'the estimate and the consent in the network — 50 000' })).ok).toBe(true);
     await Promise.all([waitBal(me(), a0 - 50_000), waitBal(them(), s0 + 50_000 - q.arbiter.fee)]);
   });
 
-  test('не вернули к сроку: ценность вещи — заказчику, за работу не платят', async () => {
+  test('not returned by the deadline: the item\'s value goes to the client, the work is not paid', async () => {
     const { id, a0, s0 } = await handOver('camera', { return_ms: 60_000 });
-    await noticed(id, 'lost');                                          // разовый триггер сети в срок
+    await noticed(id, 'lost');                                          // a one-shot trigger of the network at the deadline
     await Promise.all([waitBal(me(), a0 + 400_000), waitBal(them(), s0 - 400_000)]);
   });
 });

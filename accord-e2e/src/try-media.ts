@@ -1,6 +1,6 @@
-// Проверка подписок в локальной сети (bun run local уже поднята): ИИ по MCP подписывает человека на онлайн-кино,
-// включает фильм, берёт новинку напрокат, подписывает на канал; автор публикует пост — ИИ его читает; отписка.
-// Запуск: bun src/try-media.ts
+// Check of subscriptions in the local network (bun run local is already up): the AI subscribes the person to an online cinema over MCP,
+// plays a film, rents a new release, subscribes to a channel; the author publishes a post — the AI reads it; unsubscribing.
+// Run: bun src/try-media.ts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -26,19 +26,19 @@ const approve = async (id: string) => {
 const search = async (type: string, path: string, value: string) => (await call('accord_search', { schema: 'media', type, filters: [{ path, op: 'eq', value }] })).hits[0];
 const video = await search('media.service', 'kind', 'video');
 const sub = await call('media_subscribe', { hit: video.id, plan: 'base' });
-console.log(`ИИ: ${sub.title ?? ''} ${JSON.stringify(sub.summary)}`);
-console.log(`подписка: ${JSON.stringify(await approve(sub.confirmation))}`);
-console.log(`смотрим: ${JSON.stringify(await call('media_play', { hit: (await search('media.item', 'code', 'f-river')).id }))}`);
+console.log(`AI: ${sub.title ?? ''} ${JSON.stringify(sub.summary)}`);
+console.log(`subscription: ${JSON.stringify(await approve(sub.confirmation))}`);
+console.log(`watching: ${JSON.stringify(await call('media_play', { hit: (await search('media.item', 'code', 'f-river')).id }))}`);
 const fresh = await search('media.item', 'code', 'f-new');
-console.log(`прокат: ${JSON.stringify(await approve((await call('media_buy', { hit: fresh.id })).confirmation))}`);
-console.log(`смотрим новинку: ${JSON.stringify(await call('media_play', { hit: fresh.id }))}`);
+console.log(`rental: ${JSON.stringify(await approve((await call('media_buy', { hit: fresh.id })).confirmation))}`);
+console.log(`watching the new release: ${JSON.stringify(await call('media_play', { hit: fresh.id }))}`);
 const channel = await search('media.service', 'kind', 'channel');
 await approve((await call('media_subscribe', { hit: channel.id, plan: 'channel' })).confirmation);
-const p = Bun.spawn(['bun', 'examples/media/media-cli.ts', 'post', 'Привет подписчикам из локальной сети', '--data', join(D, 'media-channel')], { cwd: join(ROOT, 'accord-node'), stdout: 'pipe', stderr: 'pipe' });
+const p = Bun.spawn(['bun', 'examples/media/media-cli.ts', 'post', 'Hello to subscribers from the local network', '--data', join(D, 'media-channel')], { cwd: join(ROOT, 'accord-node'), stdout: 'pipe', stderr: 'pipe' });
 console.log((await new Response(p.stdout).text()).trim(), (await new Response(p.stderr).text()).trim());
-console.log(`канал: ${JSON.stringify(await call('media_posts', { hit: channel.id }))}`);
+console.log(`channel: ${JSON.stringify(await call('media_posts', { hit: channel.id }))}`);
 await approve((await call('media_cancel', { hit: video.id })).confirmation);
 await approve((await call('media_cancel', { hit: channel.id })).confirmation);
-console.log(`мои доступы: ${JSON.stringify(await call('media_list'))}`);
+console.log(`my access: ${JSON.stringify(await call('media_list'))}`);
 await mcp.close();
 process.exit(0);

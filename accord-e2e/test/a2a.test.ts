@@ -1,6 +1,6 @@
-// Внешний агент по протоколу A2A v1.0: карточка агента, навыки, задачи с потоком событий.
+// An external agent over the A2A v1.0 protocol: agent card, skills, tasks with an event stream.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
-// доказательства с нулевым разглашением строятся секундами: всем сценариям — с запасом
+// zero-knowledge proofs take seconds to build: all scenarios get a margin
 setDefaultTimeout(120_000);
 import { ClientFactory, ClientFactoryOptions, JsonRpcTransportFactory } from '@a2a-js/sdk/client';
 import { Role, TaskState, type Part, type StreamResponse } from '@a2a-js/sdk';
@@ -21,7 +21,7 @@ const request = (parts: Part[]) => ({ tenant: '', configuration: undefined, meta
 const partData = (parts: Part[] = []) => parts.map(p => p.content).find(c => c?.$case === 'data')?.value;
 const partText = (parts: Part[] = []) => parts.map(p => p.content).filter(c => c?.$case === 'text').map(c => c!.value).join(' ');
 
-/** Вызвать навык потоком: возвращает все артефакты и последний статус. onEvent — реакция по ходу. */
+/** Call a skill as a stream: returns all artifacts and the last status. onEvent is a reaction along the way. */
 async function skill(tool: string, args: Record<string, unknown>, onEvent?: (e: StreamResponse) => Promise<void> | void) {
   const artifacts: Record<string, unknown>[] = [];
   let last: TaskState | undefined, lastText = '', taskId = '';
@@ -41,29 +41,29 @@ beforeAll(async () => {
   srv = await startGateway(gw, { port: 0, chain: w.chain, extraTools: commerceTools({ chain: w.chain, arbiters: w.buyerArbiters }) });
   await w.mint(gw.agent.payTo(), 500_000);
   await gw.agent.party!.wallet.waitBalance(CUR, 500_000);
-  // по одной ссылке: карточка агента (открыта); вызовы — с ключом, который выдал человек
-  const key = gw.addClient('A2A-агент').token;
+  // by a single link: the agent card (public); calls use a key issued by the person
+  const key = gw.addClient('A2A agent').token;
   const authFetch: typeof fetch = ((input: string | URL | Request, init: RequestInit = {}) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers).entries()), authorization: `Bearer ${key}` } })) as typeof fetch;
   client = await new ClientFactory(ClientFactoryOptions.createFrom(ClientFactoryOptions.default, { transports: [new JsonRpcTransportFactory({ fetchImpl: authFetch })] })).createFromUrl(srv.url);
 }, 120_000);
 afterAll(() => { srv?.stop(true); w?.stop(); });
 
-describe('ИИ-агент через A2A', () => {
-  test('карточка агента по стандартному адресу: навыки, поток, адрес JSON-RPC', async () => {
+describe('AI agent over A2A', () => {
+  test('agent card at the standard address: skills, streaming, JSON-RPC address', async () => {
     const card = await (await fetch(srv.agentCardUrl)).json() as { skills: { id: string }[]; capabilities: { streaming: boolean }; supportedInterfaces: { url: string; protocolVersion: string }[]; securitySchemes: Record<string, unknown> };
-    expect(JSON.stringify(card.securitySchemes)).toContain('Bearer');   // карточка говорит, что нужен ключ
+    expect(JSON.stringify(card.securitySchemes)).toContain('Bearer');   // the card says a key is needed
     expect(card.capabilities.streaming).toBe(true);
     expect(card.supportedInterfaces[0]!.protocolVersion).toBe('1.0');
     expect(card.skills.map(s => s.id)).toEqual(expect.arrayContaining(['accord_search', 'commerce_prepare_purchase', 'accord_watch']));
   });
 
-  test('текстом шлюз не понимает — отвечает, как вызывать навыки', async () => {
-    const r = await client.sendMessage(request([text('купи краски')])) as { parts?: Part[]; status?: unknown };
-    expect(r.status).toBeUndefined();                 // ответ — сообщение, а не задача
+  test('the gateway does not understand free text — it answers how to call the skills', async () => {
+    const r = await client.sendMessage(request([text('buy some paint')])) as { parts?: Part[]; status?: unknown };
+    expect(r.status).toBeUndefined();                 // the answer is a message, not a task
     expect(partText(r.parts)).toContain('tool');
   });
 
-  test('индексатор по ссылке, поиск, покупка: задача ждёт человека, после подтверждения — сделка и оплата', async () => {
+  test('indexer by link, search, purchase: the task waits for the person; after confirmation — the deal and the payment', async () => {
     const add = await skill('accord_add_indexer', { url: w.indexers[0]!.url });
     expect(add.last).toBe(TaskState.TASK_STATE_COMPLETED);
     const found = await skill('accord_search', { schema: 'goods', type: 'commerce.listing', group: 'variant', filters: [{ path: 'category', op: 'eq', value: 'paint.interior' }, { path: 'variants.attributes.volume', op: 'range', min: 2000 }] });
@@ -72,8 +72,8 @@ describe('ИИ-агент через A2A', () => {
 
     let asked = false;
     const buy = await skill('commerce_prepare_purchase', { hit: hit.id, quantity: 1 }, async e => {
-      // как только задача сообщила «ждёт подтверждения человека» — человек подтверждает у себя в шлюзе
-      if (!asked && e.payload?.$case === 'statusUpdate' && partText(e.payload.value.status?.message?.parts).includes('ждёт подтверждения')) {
+      // as soon as the task reports "waiting for the person's confirmation", the person confirms in their gateway
+      if (!asked && e.payload?.$case === 'statusUpdate' && partText(e.payload.value.status?.message?.parts).includes('waiting for the person\'s confirmation')) {
         asked = true;
         const pending = gw.confirmations().find(c => c.status === 'pending')!;
         const form = new FormData(); form.set('id', pending.id); form.set('decision', 'yes');
@@ -84,9 +84,9 @@ describe('ИИ-агент через A2A', () => {
     expect(buy.last).toBe(TaskState.TASK_STATE_COMPLETED);
     const action = buy.artifacts.find(a => a.name === 'action')!.value as { ok: boolean; agreementId: string; escrow: { height: number } };
     expect(action.ok).toBe(true);
-    expect(action.escrow.height).toBeGreaterThan(0);                     // оплата заблокирована в сети
+    expect(action.escrow.height).toBeGreaterThan(0);                     // the payment is locked in the network
 
-    // поток событий по сделкам: курьер доставил — событие приходит в задачу accord_watch сразу
+    // event stream for deals: the courier delivered — the event reaches the accord_watch task at once
     let watchTask = '';
     const watch = skill('accord_watch', { after: gw.lastSeq() }, async e => {
       if (e.payload?.$case === 'task') { watchTask = e.payload.value.id; await w.carrier.node.fact(action.agreementId as never, 'delivered'); }
@@ -102,7 +102,7 @@ describe('ИИ-агент через A2A', () => {
 });
 
 describe('/accord.md', () => {
-  test('инструкция обычным текстом для любого агента', async () => {
+  test('plain-text instructions for any agent', async () => {
     const md = await (await fetch(srv.docUrl)).text();
     expect(md).toContain('/mcp');
     expect(md).toContain('agent-card.json');

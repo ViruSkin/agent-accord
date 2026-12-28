@@ -1,13 +1,13 @@
-// Сквозные сценарии сферы «переход права» (ADR 0078, профиль property/v0): поиск объявлений, документ о собственности
-// и свежая выписка реестра, обременение, полная цена с пошлиной и сбором; машина — передача встречей и регистрация
-// сразу, деньги продавцу по факту реестра, старый документ отозван, новый у покупателя; квартира — арест до
-// регистрации (отказ — всё назад), передача ключей без акта (покупатель не заявил — деньги продавцу), реестр не успел;
-// спор о передаче — решает арбитр; предварительный договор с задатком (ADR 0079): остаток к сроку, не внёс — задаток
-// продавцу, продавец передумал — задаток вдвое; вещь в залоге у банка (ADR 0080): долг гасится из цены, залог снимается
-// той же регистрацией; отказ реестра — банку ничего, залог остаётся; покупка в кредит (ADR 0081): часть цены вносит
-// банк покупателя, его залог ставится той же регистрацией; погашение по графику (ADR 0082): агент платит сам в момент
-// платежа, погашен — залог снят; просрочка у банка, досрочно — остаток без процентов; обращение взыскания (ADR 0083):
-// ордер суда, банк продаёт вещь, из цены — долг банку, остаток — бывшему владельцу; рассрочка продавца (ADR 0085).
+// End-to-end scenarios of the "title transfer" sphere (ADR 0078, profile property/v0): searching listings, the title document
+// and a fresh registry statement, an encumbrance, the full price with duty and fee; a car — handed over at a meeting and registered
+// at once, money to the seller on the registry's fact, the old document revoked, the buyer has the new one; an apartment — an arrest before
+// registration (refusal — everything back), keys handed over without an act (the buyer did not object — money to the seller), the registry was late;
+// a dispute about the handover is ruled by the arbiter; a preliminary agreement with earnest money (ADR 0079): the balance by the deadline, not paid — the earnest money
+// goes to the seller, the seller changed their mind — the earnest money doubled; an item pledged to a bank (ADR 0080): the debt is repaid from the price, the pledge is lifted
+// by the same registration; the registry refused — nothing to the bank, the pledge stays; buying on credit (ADR 0081): part of the price is paid by
+// the buyer's bank, its pledge is set by the same registration; repayment on schedule (ADR 0082): the agent pays by itself at the moment
+// of the installment, repaid — the pledge is lifted; the bank sees an overdue one, early repayment — the balance without interest; foreclosure (ADR 0083):
+// a court order, the bank sells the item, from the price — the debt to the bank, the rest to the former owner; seller installments (ADR 0085).
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(180_000);
 import { proximityPair, generateKeyPair, type HashId } from '../../accord-core/src/index.ts';
@@ -39,10 +39,10 @@ const quiet = () => Promise.all([me.party!, somsak.node.party!, motors.node.part
 async function find(property: string, q: QueryTemplate = all, author?: string): Promise<Hit> {
   const { hits } = await me.searchEverywhere(q);
   const h = hits.find(x => (x.record.body as { property: string }).property === property && (x.author === (author ?? x.author)) && x.author !== crook.did);
-  if (!h) throw new Error(`объявление ${property} не найдено`);
+  if (!h) throw new Error(`listing ${property} not found`);
   return h;
 }
-/** Купить и дождаться, когда реестр будет готов (всё внесено, заявка продавца есть). */
+/** Buy and wait until the registry is ready (everything is paid in, the seller's application is there). */
 async function buyReady(property: string) {
   await quiet();
   const c = await quoteProperty(me, await find(property), { arbiters: w.arbiters });
@@ -58,33 +58,33 @@ beforeAll(async () => {
   w = await startPropertyWorld({ dir: new URL('../.test-data/property/', import.meta.url).pathname, timing });
   const car = (o: Partial<Omit<Listing, 'title' | 'price'>> & { property: string; description: string; price: number }): Omit<Listing, 'title'> =>
     ({ kind: 'vehicle', location: at(1_000, 1_000), ...o, price: money(o.price) });
-  somsak = await w.addSeller('Сомсак', { kind: 'person', registry: 'transport', items: [
-    car({ property: 'VIN-MR0FZ29G301234567', description: 'Toyota Hilux Revo 2.4, белый', price: 52_000_000, make: 'Toyota', model: 'Hilux Revo', year: 2021, mileage_km: 48_000 })] });
+  somsak = await w.addSeller('Somsak', { kind: 'person', registry: 'transport', items: [
+    car({ property: 'VIN-MR0FZ29G301234567', description: 'Toyota Hilux Revo 2.4, white', price: 52_000_000, make: 'Toyota', model: 'Hilux Revo', year: 2021, mileage_km: 48_000 })] });
   motors = await w.addSeller('Phuket Motors', { kind: 'company', registry: 'transport', items: [
-    car({ property: 'VIN-MLHJC9110N5100001', description: 'Honda PCX 160, серый', price: 8_900_000, make: 'Honda', model: 'PCX 160', year: 2022, mileage_km: 6_100, location: at(-2_000, 500) }),
-    car({ property: 'VIN-MH3SG4610P0200002', description: 'Yamaha NMAX 155, чёрный', price: 9_500_000, make: 'Yamaha', model: 'NMAX', year: 2023, mileage_km: 2_300, location: at(-2_000, 500) })] });
-  const flat = (n: number) => ({ property: `CHANOTE-83-0${n}`, kind: 'realty' as const, description: `Кондоминиум Kata Hills, кв. ${n}0${n}, 42 м²`, price: money(380_000_000), location: at(-8_000, -9_000), area_m2: 42 });
+    car({ property: 'VIN-MLHJC9110N5100001', description: 'Honda PCX 160, grey', price: 8_900_000, make: 'Honda', model: 'PCX 160', year: 2022, mileage_km: 6_100, location: at(-2_000, 500) }),
+    car({ property: 'VIN-MH3SG4610P0200002', description: 'Yamaha NMAX 155, black', price: 9_500_000, make: 'Yamaha', model: 'NMAX', year: 2023, mileage_km: 2_300, location: at(-2_000, 500) })] });
+  const flat = (n: number) => ({ property: `CHANOTE-83-0${n}`, kind: 'realty' as const, description: `Kata Hills condominium, apt ${n}0${n}, 42 m²`, price: money(380_000_000), location: at(-8_000, -9_000), area_m2: 42 });
   estate = await w.addSeller('Andaman Estate', { kind: 'company', registry: 'land', items: [flat(1), flat(2), flat(3)] });
-  // мошенник: показывает документ Сомсака на свою «такую же» машину
-  crook = await w.addSeller('Перекуп', { kind: 'person', registry: 'transport', titleFrom: somsak, items: [
-    car({ property: 'VIN-MR0FZ29G301234567', description: 'Toyota Hilux Revo 2.4, белый, срочно', price: 30_000_000, make: 'Toyota', model: 'Hilux Revo', year: 2021, mileage_km: 48_000 })] });
-  // продаёт и по предварительному договору: задаток 10 %, остаток — через 12 с, встречный задаток — за 5 с
+  // a fraudster: shows Somsak's document for their own car "just like it"
+  crook = await w.addSeller('Reseller', { kind: 'person', registry: 'transport', titleFrom: somsak, items: [
+    car({ property: 'VIN-MR0FZ29G301234567', description: 'Toyota Hilux Revo 2.4, white, urgent', price: 30_000_000, make: 'Toyota', model: 'Hilux Revo', year: 2021, mileage_km: 48_000 })] });
+  // also sells under a preliminary agreement: earnest money 10%, the balance in 12 s, the counter-earnest within 5 s
   kata = await w.addSeller('Kata Cars', { kind: 'company', registry: 'transport', earnest: EARNEST, funds: 30_000_000, items: [
-    car({ property: 'VIN-JTEBU3FJ605000001', description: 'Toyota Fortuner 2.8, серый', price: 98_000_000, make: 'Toyota', model: 'Fortuner', year: 2022, mileage_km: 31_000, location: at(3_000, -1_000) }),
-    car({ property: 'VIN-MMBJJKL10NH000002', description: 'Mitsubishi Pajero Sport, белый', price: 87_000_000, make: 'Mitsubishi', model: 'Pajero Sport', year: 2021, mileage_km: 55_000, location: at(3_000, -1_000) }),
-    car({ property: 'VIN-MPATFS86JMT000003', description: 'Isuzu MU-X 1.9, чёрный', price: 79_000_000, make: 'Isuzu', model: 'MU-X', year: 2021, mileage_km: 62_000, location: at(3_000, -1_000) })] });
-  // продавец, у которого байк и квартира в залоге у банка
-  rawai = await w.addSeller('Нок', { kind: 'person', registry: 'transport', items: [
-    car({ property: 'VIN-MLHJF5210K5000009', description: 'Honda ADV 150, красный', price: 6_500_000, make: 'Honda', model: 'ADV 150', year: 2019, mileage_km: 21_000, location: at(500, 2_000) })] });
-  // кредит: до 80 % цены, 3 платежа раз в 4 с, 1 % за период на остаток, просрочка — через 4 с после срока (платёж с доказательством в сети идёт секунды)
+    car({ property: 'VIN-JTEBU3FJ605000001', description: 'Toyota Fortuner 2.8, grey', price: 98_000_000, make: 'Toyota', model: 'Fortuner', year: 2022, mileage_km: 31_000, location: at(3_000, -1_000) }),
+    car({ property: 'VIN-MMBJJKL10NH000002', description: 'Mitsubishi Pajero Sport, white', price: 87_000_000, make: 'Mitsubishi', model: 'Pajero Sport', year: 2021, mileage_km: 55_000, location: at(3_000, -1_000) }),
+    car({ property: 'VIN-MPATFS86JMT000003', description: 'Isuzu MU-X 1.9, black', price: 79_000_000, make: 'Isuzu', model: 'MU-X', year: 2021, mileage_km: 62_000, location: at(3_000, -1_000) })] });
+  // a seller whose bike and apartment are pledged to a bank
+  rawai = await w.addSeller('Nok', { kind: 'person', registry: 'transport', items: [
+    car({ property: 'VIN-MLHJF5210K5000009', description: 'Honda ADV 150, red', price: 6_500_000, make: 'Honda', model: 'ADV 150', year: 2019, mileage_km: 21_000, location: at(500, 2_000) })] });
+  // credit: up to 80% of the price, 3 installments every 4 s, 1% per period on the balance, overdue 4 s after the deadline (a payment with a proof takes seconds in the network)
   bank = await w.addLender('Siam Commercial Bank', { credit: { ltv_bp: 8_000, installments: 3, rate_bp: 100, period_ms: 4_000, grace_ms: 4_000 }, funds: 100_000_000 });
-  w.pledge(bank, rawai, 'VIN-MLHJF5210K5000009', 4_200_000, 'кредит на байк, остаток долга');
-  me = await w.addBuyer('Ирина', 1_500_000_000);
+  w.pledge(bank, rawai, 'VIN-MLHJF5210K5000009', 4_200_000, 'bike loan, outstanding debt');
+  me = await w.addBuyer('Irina', 1_500_000_000);
 }, 300_000);
 afterAll(() => { if (me) stopCreditTimers(me); w?.stop(); });
 
-describe('переход права: поиск и проверки', () => {
-  test('машины от 2021 года рядом находятся; полная цена — цена, пошлина и сбор реестра', async () => {
+describe('title transfer: search and checks', () => {
+  test('cars from 2021 on nearby are found; the full price is the price, the duty and the registry fee', async () => {
     const q: QueryTemplate = { ...all, filters: [{ path: 'kind', op: 'eq', value: 'vehicle' }, { path: 'year', op: 'range', min: 2021 }] };
     const found = (await me.searchEverywhere(q)).hits.map(h => (h.record.body as { property: string }).property);
     expect(new Set(found)).toEqual(new Set(['VIN-MR0FZ29G301234567', 'VIN-MLHJC9110N5100001', 'VIN-MH3SG4610P0200002', 'VIN-JTEBU3FJ605000001', 'VIN-MMBJJKL10NH000002', 'VIN-MPATFS86JMT000003']));
@@ -95,23 +95,23 @@ describe('переход права: поиск и проверки', () => {
     expect(c.total.amount).toBe(52_000_000 + c.registry.terms.duty.amount + c.registry.terms.fee.amount);
   });
 
-  test('чужой документ о собственности — сделки нет', async () => {
+  test('someone else\'s title document — no deal', async () => {
     const hits = (await me.searchEverywhere(all)).hits.filter(h => h.author === crook.did);
     expect(hits.length).toBe(1);
-    await expect(quoteProperty(me, hits[0]!, { arbiters: w.arbiters })).rejects.toThrow('документ о собственности');
+    await expect(quoteProperty(me, hits[0]!, { arbiters: w.arbiters })).rejects.toThrow('title document');
   });
 
-  test('байк в залоге у банка: выписка показывает обременение — сделки нет; залог снят — можно', async () => {
+  test('a bike pledged to a bank: the statement shows the encumbrance — no deal; the pledge is lifted — go ahead', async () => {
     const bank = generateKeyPair().did;
-    w.transport.encumber('VIN-MLHJC9110N5100001', { kind: 'pledge', by: bank, note: 'автокредит, Krungthai' });
-    await expect(quoteProperty(me, await find('VIN-MLHJC9110N5100001'), { arbiters: w.arbiters })).rejects.toThrow('обременение: pledge');
+    w.transport.encumber('VIN-MLHJC9110N5100001', { kind: 'pledge', by: bank, note: 'car loan, Krungthai' });
+    await expect(quoteProperty(me, await find('VIN-MLHJC9110N5100001'), { arbiters: w.arbiters })).rejects.toThrow('encumbrance: pledge');
     w.transport.lift('VIN-MLHJC9110N5100001', 'pledge', bank);
     expect((await quoteProperty(me, await find('VIN-MLHJC9110N5100001'), { arbiters: w.arbiters })).total.currency).toBe(CUR);
   });
 });
 
-describe('переход права: машина', () => {
-  test('передача встречей под акт, регистрация сразу: цена продавцу, пошлина и сбор реестру, документ — у покупателя', async () => {
+describe('title transfer: a car', () => {
+  test('handover at a meeting under an act, registration at once: the price to the seller, duty and fee to the registry, the document to the buyer', async () => {
     await quiet();
     const m0 = bal(me.party!), s0 = bal(somsak.node.party!), r0 = bal(w.transport.node.party!);
     const c = await quoteProperty(me, await find('VIN-MR0FZ29G301234567'), { arbiters: w.arbiters });
@@ -119,15 +119,15 @@ describe('переход права: машина', () => {
     const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     const id = await buyProperty(me, c, { chain: w.chain });
     await reg;
-    // старый документ отозван в сети, в реестре владелец — покупатель
+    // the old document is revoked in the network, the registry has the buyer as the owner
     expect(await documentRevocation(w.chain.url, oldTitle)).toBeTruthy();
     expect(w.transport.record('VIN-MR0FZ29G301234567')!.owner).toBe(me.did);
     const title = await collectTitle(me, id);
     expect(title.document.holder).toBe(me.did);
-    // встреча: не тот объект — устройство не подпишет
-    const wrong = { ...somsak.handoverAct(id, { items: ['2 ключа'], photos: photos('x') }), property: 'VIN-OTHER' };
-    await expect(signHandover(me, id, wrong, proximityPair()[1])).rejects.toThrow('объект');
-    const act = somsak.handoverAct(id, { items: ['2 ключа', 'сервисная книжка'], photos: photos('hilux'), mileage_km: 48_120 });
+    // meeting: the wrong item — the device will not sign
+    const wrong = { ...somsak.handoverAct(id, { items: ['2 keys'], photos: photos('x') }), property: 'VIN-OTHER' };
+    await expect(signHandover(me, id, wrong, proximityPair()[1])).rejects.toThrow('act');
+    const act = somsak.handoverAct(id, { items: ['2 keys', 'service book'], photos: photos('hilux'), mileage_km: 48_120 });
     const [door, phone] = proximityPair();
     const c1 = closed(me.party!, id);
     const [r] = await Promise.all([somsak.handOver(id, act, door), signHandover(me, id, act, phone)]);
@@ -137,26 +137,26 @@ describe('переход права: машина', () => {
     await balanceIs(me.party!, m0 - c.total.amount);
     await balanceIs(somsak.node.party!, s0 + c.terms.price.amount);
     await balanceIs(w.transport.node.party!, r0 + rt.fee.amount + rt.duty.amount);
-    // продано: второй раз не продать
+    // sold: it cannot be sold a second time
     await expect(quoteProperty(me, await find('VIN-MR0FZ29G301234567').catch(() => ({ author: somsak.did, url: null } as unknown as Hit)), { arbiters: w.arbiters })).rejects.toThrow();
   });
 });
 
-describe('переход права: спор о передаче', () => {
-  test('байк записан, но привезли не таким, как в объявлении: покупатель не подписал акт, арбитр снизил цену — суд платит продавец', async () => {
+describe('title transfer: a dispute about the handover', () => {
+  test('the bike is registered, but what was brought is not as listed: the buyer did not sign the act, the arbiter lowered the price — the seller pays the arbitration', async () => {
     await quiet();
     const m0 = bal(me.party!), s0 = bal(motors.node.party!), a0 = bal(w.arbiter.a.node.party!);
     const c = await quoteProperty(me, await find('VIN-MH3SG4610P0200002'), { arbiters: w.arbiters });
     const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     const id = await buyProperty(me, c, { chain: w.chain });
     await reg;
-    // в акте — царапины и пробег больше, чем в объявлении: покупатель встречу не подтверждает, а спорит до срока передачи
-    motors.handoverAct(id, { items: ['1 ключ'], photos: photos('nmax-scratched'), mileage_km: 9_800 });
-    expect((await disputeSale(me, id, 'пробег 9 800 вместо 2 300, царапины на облицовке — на фото акта')).status).toBe('open');
+    // the act shows scratches and a higher mileage than the listing: the buyer does not confirm the meeting but disputes before the handover deadline
+    motors.handoverAct(id, { items: ['1 key'], photos: photos('nmax-scratched'), mileage_km: 9_800 });
+    expect((await disputeSale(me, id, 'mileage 9,800 instead of 2,300, scratches on the fairing — see the photo in the act')).status).toBe('open');
     const cut = 1_500_000, rt = c.registry.terms;
     const done = closed(me.party!, id);
     expect((await w.arbiter.a.rule(id, { amounts: { price: c.terms.price.amount - cut, fee: rt.fee.amount, duty: rt.duty.amount }, forfeit: ['seller'],
-      reason: 'байк не соответствует объявлению: пробег и облицовка; цена снижена на ремонт и пробег' })).ok).toBe(true);
+      reason: 'the bike does not match the listing: mileage and fairing; the price is lowered for the repair and the mileage' })).ok).toBe(true);
     await done;
     await balanceIs(w.arbiter.a.node.party!, a0 + c.arbiter.fee);
     await balanceIs(motors.node.party!, s0 + c.terms.price.amount - cut - c.arbiter.fee);
@@ -165,8 +165,8 @@ describe('переход права: спор о передаче', () => {
   });
 });
 
-describe('переход права: предварительный договор и задаток (ADR 0079)', () => {
-  /** Предварительный договор: задаток заблокирован, продавец внёс встречный задаток. */
+describe('title transfer: preliminary agreement and earnest money (ADR 0079)', () => {
+  /** A preliminary agreement: the earnest money is locked, the seller has put up the counter-earnest. */
   async function preliminary(property: string) {
     await quiet();
     const c = await quoteProperty(me, await find(property), { arbiters: w.arbiters, preliminary: true });
@@ -178,15 +178,15 @@ describe('переход права: предварительный догово
     return { c, id, E: c.terms.earnest!.amount };
   }
 
-  test('задаток сейчас, остаток к сроку, затем регистрация и передача — продавцу вся цена, задаток в счёт цены', async () => {
-    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
+  test('earnest money now, the balance by the deadline, then registration and handover — the seller gets the whole price, the earnest money counts towards it', async () => {
+    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // the tail of settlements — before measuring
     const m0 = bal(me.party!), s0 = bal(kata.node.party!);
     const { c, id, E } = await preliminary('VIN-JTEBU3FJ605000001');
     await balanceIs(me.party!, m0 - E);
     const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     await payRest(me, id);
     await reg;
-    const act = kata.handoverAct(id, { items: ['2 ключа', 'книжка'], photos: photos('fortuner'), mileage_km: 31_050 });
+    const act = kata.handoverAct(id, { items: ['2 keys', 'service book'], photos: photos('fortuner'), mileage_km: 31_050 });
     const [door, phone] = proximityPair();
     const done = closed(me.party!, id);
     const [r] = await Promise.all([kata.handOver(id, act, door), signHandover(me, id, act, phone)]);
@@ -197,8 +197,8 @@ describe('переход права: предварительный догово
     expect(w.transport.record('VIN-JTEBU3FJ605000001')!.owner).toBe(me.did);
   });
 
-  test('покупатель не внёс остаток к сроку — задаток продавцу, встречный задаток вернулся', async () => {
-    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
+  test('the buyer did not pay the balance by the deadline — the earnest money goes to the seller, the counter-earnest came back', async () => {
+    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // the tail of settlements — before measuring
     const m0 = bal(me.party!), s0 = bal(kata.node.party!);
     const { id, E } = await preliminary('VIN-MMBJJKL10NH000002');
     await closed(me.party!, id);
@@ -206,41 +206,41 @@ describe('переход права: предварительный догово
     await balanceIs(kata.node.party!, s0 + E);
   });
 
-  test('продавец передумал до оплаты остатка — покупателю задаток вдвое', async () => {
-    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
+  test('the seller changed their mind before the balance was paid — the buyer gets the earnest money doubled', async () => {
+    await Promise.all([me.party!, kata.node.party!].map(p => p.idle()));    // the tail of settlements — before measuring
     const m0 = bal(me.party!), s0 = bal(kata.node.party!);
     const { id, E } = await preliminary('VIN-MPATFS86JMT000003');
     const done = closed(me.party!, id);
-    expect((await kata.withdraw(id, 'нашёлся покупатель дороже')).ok).toBe(true);
+    expect((await kata.withdraw(id, 'found a buyer who pays more')).ok).toBe(true);
     await done;
     await balanceIs(me.party!, m0 + E);
     await balanceIs(kata.node.party!, s0 - E);
-    // после отказа отказаться ещё раз покупателю уже нечего
-    await expect(withdrawSale(me, id, 'поздно')).rejects.toThrow();
+    // after the withdrawal the buyer has nothing left to withdraw from
+    await expect(withdrawSale(me, id, 'too late')).rejects.toThrow();
   });
 });
 
-describe('переход права: квартира (реестр проверяет человеком)', () => {
-  test('арест после сделки, до регистрации: реестр отказал — покупателю всё назад', async () => {
-    await Promise.all([me.party!, estate.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
+describe('title transfer: an apartment (the registry checks by a human)', () => {
+  test('an arrest after the deal, before registration: the registry refused — the buyer gets everything back', async () => {
+    await Promise.all([me.party!, estate.node.party!].map(p => p.idle()));    // the tail of settlements — before measuring
     const m0 = bal(me.party!), s0 = bal(estate.node.party!);
     const { id } = await buyReady('CHANOTE-83-01');
-    w.land.encumber('CHANOTE-83-01', { kind: 'arrest', by: generateKeyPair().did, note: 'ордер суда по делу о долгах застройщика' });
+    w.land.encumber('CHANOTE-83-01', { kind: 'arrest', by: generateKeyPair().did, note: 'court order in a case about the developer\'s debts' });
     const c = closed(me.party!, id);
-    expect((await w.land.register(id)).ok).toBe(true);    // факт refused
+    expect((await w.land.register(id)).ok).toBe(true);    // the fact refused
     await c;
     await balanceIs(me.party!, m0);
     await balanceIs(estate.node.party!, s0);
     expect(w.land.record('CHANOTE-83-01')!.owner).toBe(estate.did);
   });
 
-  test('зарегистрировано, ключи отданы без акта, покупатель к сроку передачи не заявил — цена продавцу', async () => {
-    await quiet();                                                     // хвост расчётов прошлого теста — до замера
+  test('registered, keys handed over without an act, the buyer did not object by the handover deadline — the price goes to the seller', async () => {
+    await quiet();                                                     // the tail of the previous test's settlements — before measuring
     const m0 = bal(me.party!), s0 = bal(estate.node.party!), r0 = bal(w.land.node.party!);
     const { c, id } = await buyReady('CHANOTE-83-02');
     const reg = when(me.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     expect((await w.land.register(id)).ok).toBe(true);
-    await reg;                                                         // факт дошёл до агента — документ можно забирать
+    await reg;                                                         // the fact has reached the agent — the document can be collected
     expect((await collectTitle(me, id)).document.holder).toBe(me.did);
     await closed(me.party!, id);
     await balanceIs(me.party!, m0 - c.total.amount);
@@ -248,7 +248,7 @@ describe('переход права: квартира (реестр провер
     await balanceIs(w.land.node.party!, r0 + c.registry.terms.fee.amount + c.registry.terms.duty.amount);
   });
 
-  test('реестр не записал к своему сроку — всё назад само', async () => {
+  test('the registry did not register by its deadline — everything comes back by itself', async () => {
     await quiet();
     const m0 = bal(me.party!), s0 = bal(estate.node.party!);
     const { id } = await buyReady('CHANOTE-83-03');
@@ -258,8 +258,8 @@ describe('переход права: квартира (реестр провер
   });
 });
 
-describe('переход права: вещь в залоге у банка (ADR 0080)', () => {
-  test('байк в кредите: долг банку из цены, остаток продавцу; залог снят той же регистрацией', async () => {
+describe('title transfer: an item pledged to a bank (ADR 0080)', () => {
+  test('a bike on credit: the debt to the bank from the price, the rest to the seller; the pledge is lifted by the same registration', async () => {
     await Promise.all([me.party!, rawai.node.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
     const m0 = bal(me.party!), s0 = bal(rawai.node.party!), b0 = bal(bank.node.party!);
     const c = await quoteProperty(me, await find('VIN-MLHJF5210K5000009'), { arbiters: w.arbiters });
@@ -271,8 +271,8 @@ describe('переход права: вещь в залоге у банка (ADR
     expect(w.transport.record('VIN-MLHJF5210K5000009')!.owner).toBe(me.did);
     expect(w.transport.record('VIN-MLHJF5210K5000009')!.encumbrances).toEqual([]);
     expect(bank.loan('VIN-MLHJF5210K5000009')!.repaid).toBe(id);
-    await balanceIs(bank.node.party!, b0 + 4_200_000);                // банку — по факту реестра, не дожидаясь передачи
-    const act = rawai.handoverAct(id, { items: ['ключ', 'книжка'], photos: photos('adv') });
+    await balanceIs(bank.node.party!, b0 + 4_200_000);                // to the bank — on the registry's fact, without waiting for the handover
+    const act = rawai.handoverAct(id, { items: ['key', 'service book'], photos: photos('adv') });
     const [door, phone] = proximityPair();
     const done = closed(me.party!, id);
     await Promise.all([rawai.handOver(id, act, door), signHandover(me, id, act, phone)]);
@@ -281,19 +281,19 @@ describe('переход права: вещь в залоге у банка (ADR
     await balanceIs(rawai.node.party!, s0 + 6_500_000 - 4_200_000);
   });
 
-  test('квартира в ипотеке, до регистрации — арест: отказ реестра, всё назад, банку ничего, залог остаётся', async () => {
+  test('a mortgaged apartment, an arrest before registration: the registry refuses, everything back, nothing to the bank, the pledge stays', async () => {
     const homes = await w.addSeller('Rawai Homes', { kind: 'company', registry: 'land', items: [
-      { property: 'CHANOTE-83-77', kind: 'realty', description: 'Таунхаус Rawai, 96 м²', price: money(250_000_000), location: at(-6_000, 4_000), area_m2: 96 }] });
-    w.pledge(bank, homes, 'CHANOTE-83-77', 180_000_000, 'ипотека');
+      { property: 'CHANOTE-83-77', kind: 'realty', description: 'Rawai townhouse, 96 m²', price: money(250_000_000), location: at(-6_000, 4_000), area_m2: 96 }] });
+    w.pledge(bank, homes, 'CHANOTE-83-77', 180_000_000, 'mortgage');
     await Promise.all([me.party!, homes.node.party!, bank.node.party!, w.land.node.party!].map(p => p.idle()));
     const m0 = bal(me.party!), b0 = bal(bank.node.party!);
     const c = await quoteProperty(me, await find('CHANOTE-83-77'), { arbiters: w.arbiters });
     let ready!: (id: HashId) => void; const r = new Promise<HashId>(x => { ready = x; });
     const off = w.land.onReady(id => ready(id));
     const id = await buyProperty(me, c, { chain: w.chain });
-    expect(await r).toBe(id);                                         // готово только после факта банка payoff_locked
+    expect(await r).toBe(id);                                         // ready only after the bank's fact payoff_locked
     off();
-    w.land.encumber('CHANOTE-83-77', { kind: 'arrest', by: generateKeyPair().did, note: 'ордер суда по долгу продавца' });
+    w.land.encumber('CHANOTE-83-77', { kind: 'arrest', by: generateKeyPair().did, note: 'court order for the seller\'s debt' });
     const done = closed(me.party!, id);
     expect((await w.land.register(id))!.ok).toBe(true);
     await done;
@@ -307,10 +307,10 @@ describe('переход права: вещь в залоге у банка (ADR
 
 const credit = (amount: number, lender = bank) => ({ bank: lender.did, url: w.lenderUrl(lender), amount });
 const loanRepaid = (property: string, lender = bank) => new Promise<void>(r => lender.onRepaid(p => { if (p === property) r(); }));
-/** Купить машину в кредит у нового продавца и дождаться регистрации. */
+/** Buy a car on credit from a new seller and wait for registration. */
 async function buyOnCredit(name: string, vin: string, price: number, loan: number, lender = bank) {
   const s = await w.addSeller(name, { kind: 'company', registry: 'transport', items: [
-    { property: vin, kind: 'vehicle', description: `${name}: машина`, price: money(price), location: at(1_500, -500), year: 2019 }] });
+    { property: vin, kind: 'vehicle', description: `${name}: car`, price: money(price), location: at(1_500, -500), year: 2019 }] });
   await Promise.all([me.party!, s.node.party!, lender.node.party!, w.transport.node.party!].map(p => p.idle()));
   const c = await quoteProperty(me, await find(vin), { arbiters: w.arbiters, credit: credit(loan, lender) });
   const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
@@ -319,10 +319,10 @@ async function buyOnCredit(name: string, vin: string, price: number, loan: numbe
   return { s, c, id };
 }
 
-describe('переход права: покупка в кредит (ADR 0081)', () => {
-  test('машина в кредит: банк вносит 80 % цены, покупатель — остальное; регистрация ставит залог банка', async () => {
+describe('title transfer: buying on credit (ADR 0081)', () => {
+  test('a car on credit: the bank pays 80% of the price, the buyer the rest; registration sets the bank\'s pledge', async () => {
     const chalong = await w.addSeller('Chalong Auto', { kind: 'company', registry: 'transport', items: [
-      { property: 'VIN-MRHGM6650LP000010', kind: 'vehicle', description: 'Honda City 1.0 Turbo, синий', price: money(12_000_000), location: at(1_500, -500), make: 'Honda', model: 'City', year: 2020, mileage_km: 40_000 }] });
+      { property: 'VIN-MRHGM6650LP000010', kind: 'vehicle', description: 'Honda City 1.0 Turbo, blue', price: money(12_000_000), location: at(1_500, -500), make: 'Honda', model: 'City', year: 2020, mileage_km: 40_000 }] });
     await expect(quoteProperty(me, await find('VIN-MRHGM6650LP000010'), { arbiters: w.arbiters, credit: credit(10_800_000) })).rejects.toThrow('80%');
     await Promise.all([me.party!, chalong.node.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
     const m0 = bal(me.party!), s0 = bal(chalong.node.party!), b0 = bal(bank.node.party!);
@@ -334,7 +334,7 @@ describe('переход права: покупка в кредит (ADR 0081)',
     expect(rec.owner).toBe(me.did);
     expect(rec.encumbrances.map(e => [e.kind, e.by])).toEqual([['pledge', bank.did]]);
     expect(bank.loan('VIN-MRHGM6650LP000010')!.borrower).toBe(me.did);
-    const act = chalong.handoverAct(id, { items: ['2 ключа'], photos: photos('city') });
+    const act = chalong.handoverAct(id, { items: ['2 keys'], photos: photos('city') });
     const [door, phone] = proximityPair();
     const done = closed(me.party!, id);
     await Promise.all([chalong.handOver(id, act, door), signHandover(me, id, act, phone)]);
@@ -345,15 +345,15 @@ describe('переход права: покупка в кредит (ADR 0081)',
   });
 });
 
-describe('переход права: погашение кредита по графику (ADR 0082)', () => {
-  test('агент платит сам в момент каждого платежа; последний — банк снимает залог', async () => {
-    // отсрочка длиннее, чем у общего банка: проверяется, что агент платит сам, а не скорость доказательств под нагрузкой
+describe('title transfer: repaying the credit on schedule (ADR 0082)', () => {
+  test('the agent pays by itself at the moment of each installment; after the last one the bank lifts the pledge', async () => {
+    // the grace period is longer than the shared bank's: we check that the agent pays by itself, not the speed of proofs under load
     const patient = await w.addLender('Kasikorn Bank', { credit: { ltv_bp: 8_000, installments: 3, rate_bp: 100, period_ms: 4_000, grace_ms: 60_000 }, funds: 100_000_000 });
     const { c, id } = await buyOnCredit('Patong Cars', 'VIN-MNTBB7A90L0000021', 10_000_000, 6_000_000, patient);
     const sched = c.credit!.terms.schedule;
     expect(sched.principal).toEqual([2_000_000, 2_000_000, 2_000_000]);
-    expect(sched.amounts).toEqual([2_060_000, 2_040_000, 2_020_000]);   // 1 % на остаток долга
-    await Promise.all([me.party!, patient.node.party!].map(p => p.idle()));    // хвост расчётов — до замера
+    expect(sched.amounts).toEqual([2_060_000, 2_040_000, 2_020_000]);   // 1% on the outstanding debt
+    await Promise.all([me.party!, patient.node.party!].map(p => p.idle()));    // the tail of settlements — before measuring
     const m0 = bal(me.party!), b0 = bal(patient.node.party!);
     const repaid = loanRepaid('VIN-MNTBB7A90L0000021', patient);
     const problems: string[] = []; onCreditProblem(p => problems.push(p.reason));
@@ -366,15 +366,15 @@ describe('переход права: погашение кредита по гр
     await balanceIs(patient.node.party!, b0 + 6_120_000);
   });
 
-  test('без автоплатежа: платёж просрочен — банк видит сразу; досрочно — остаток долга без процентов, залог снят', async () => {
+  test('without autopay: an installment is overdue — the bank sees it at once; early — the outstanding debt without interest, the pledge is lifted', async () => {
     const { id } = await buyOnCredit('Karon Motors', 'VIN-MR2K29F30L0000022', 8_000_000, 6_000_000);
     const overdue = new Promise<number>(r => bank.onOverdue(o => { if (o.property === 'VIN-MR2K29F30L0000022') r(o.k); }));
     startCredit(me, id, { autopay: false });
     expect(await overdue).toBe(0);
-    // не по порядку банк не берёт
-    await expect(payInstallment(me, id, 1)).rejects.toThrow('платить нужно платёж 1');
+    // the bank does not take them out of order
+    await expect(payInstallment(me, id, 1)).rejects.toThrow('the payment due is payment 1');
     await payInstallment(me, id, 0);
-    await Promise.all([me.party!].map(p => p.idle()));    // хвост расчётов — до замера
+    await Promise.all([me.party!].map(p => p.idle()));    // the tail of settlements — before measuring
     const m0 = bal(me.party!);
     const repaid = loanRepaid('VIN-MR2K29F30L0000022');
     await payInstallment(me, id, 'rest');
@@ -385,20 +385,20 @@ describe('переход права: погашение кредита по гр
   });
 });
 
-describe('переход права: обращение взыскания (ADR 0083)', () => {
-  test('просрочка — ордер суда — банк продаёт: долг банку, остаток бывшему владельцу, вещь — новому покупателю', async () => {
+describe('title transfer: foreclosure (ADR 0083)', () => {
+  test('overdue — court order — the bank sells: the debt to the bank, the rest to the former owner, the item to the new buyer', async () => {
     const VIN = 'VIN-MHFJW8EM0L0000023';
     const { id } = await buyOnCredit('Kathu Trucks', VIN, 9_000_000, 6_000_000);
     const overdue = new Promise<number>(r => bank.onOverdue(o => { if (o.property === VIN) r(o.k); }));
     startCredit(me, id, { autopay: false });
     expect(await overdue).toBe(0);
-    const order = (issuer: ReturnType<typeof generateKeyPair>) => signWarrant(issuer, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'просрочка по кредиту, решение суда', ttlMs: 86_400_000 });
-    // ордер не от суда, которому подчиняется реестр, — не исполняется
+    const order = (issuer: ReturnType<typeof generateKeyPair>) => signWarrant(issuer, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'overdue credit, court ruling', ttlMs: 86_400_000 });
+    // an order not from the court the registry answers to is not executed
     await expect(bank.foreclose(VIN, order(generateKeyPair()) as never, { price: 7_500_000 })).rejects.toThrow();
     await bank.foreclose(VIN, order(w.court) as never, { price: 7_500_000 });
     expect(w.transport.record(VIN)!.encumbrances.map(e => e.kind).sort()).toEqual(['foreclosure', 'pledge']);
-    // владелец сам продать уже не может: в выписке взыскание
-    const ann = await w.addBuyer('Анна', 100_000_000);
+    // the owner can no longer sell it themselves: the statement shows the foreclosure
+    const ann = await w.addBuyer('Anna', 100_000_000);
     await Promise.all([me.party!, ann.party!, bank.node.party!, w.transport.node.party!].map(p => p.idle()));
     const m0 = bal(me.party!), a0 = bal(ann.party!), b0 = bal(bank.node.party!);
     const c = await quoteForeclosure(ann, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] });
@@ -411,21 +411,21 @@ describe('переход права: обращение взыскания (ADR 
     expect(rec.encumbrances).toEqual([]);
     expect(bank.loan(VIN)!.foreclosed).toBe(sid);
     await balanceIs(bank.node.party!, b0 + 6_000_000);
-    await balanceIs(me.party!, m0 + 1_500_000);                        // остаток цены — бывшему владельцу
+    await balanceIs(me.party!, m0 + 1_500_000);                        // the rest of the price — to the former owner
     await balanceIs(ann.party!, a0 - c.total.amount);
   });
 });
 
-describe('переход права: торги при взыскании (ADR 0084)', () => {
-  test('закрытые ставки: выигрывает наибольшая раскрытая; нераскрывший теряет задаток; победитель выкупает по своей цене', async () => {
+describe('title transfer: foreclosure auction (ADR 0084)', () => {
+  test('sealed bids: the highest opened one wins; whoever does not open loses the bid deposit; the winner buys at their own price', async () => {
     const VIN = 'VIN-MPATFR86JLT000024';
     const { id } = await buyOnCredit('Rawai Trucks', VIN, 9_000_000, 6_000_000);
     const overdue = new Promise<number>(r => bank.onOverdue(o => { if (o.property === VIN) r(o.k); }));
     startCredit(me, id, { autopay: false });
     await overdue;
-    // участники — до открытия лота: паспорт выдаётся не мгновенно, а приём ставок ограничен
-    const [bob, carl, dave] = await Promise.all(['Боб', 'Карл', 'Дейв'].map(n => w.addBuyer(n, 50_000_000)));
-    const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'просрочка по кредиту', ttlMs: 86_400_000 });
+    // the participants — before the lot opens: a passport is not issued instantly, and bidding time is limited
+    const [bob, carl, dave] = await Promise.all(['Bob', 'Carl', 'Dave'].map(n => w.addBuyer(n, 50_000_000)));
+    const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: bank.did } }, reason: 'overdue credit', ttlMs: 86_400_000 });
     const lot = (await bank.foreclose(VIN, warrant as never, { auction: { deposit: 500_000, close_ms: 20_000, reveal_ms: 6_000, pay_ms: 60_000, min_price: 7_000_000 } }))!;
     await Promise.all([me, bob, carl, dave].map(a => a!.party!.idle()).concat([bank.node.party!.idle()]));
     const m0 = bal(me.party!), b0 = bal(bank.node.party!), [bob0, carl0, dave0] = [bob, carl, dave].map(a => bal(a!.party!));
@@ -433,23 +433,23 @@ describe('переход права: торги при взыскании (ADR 0
     const settled = new Promise<void>(r => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) r(); }));
     const result = new Promise<unknown>(r => bank.auction.onResult(r));
     const bid = async (a: Agent, amount: number, reveal = true) => placeBid(a, await quoteLot(a, { organizer: bank.did, url: w.lenderUrl(bank), lot }), { amount, chain: w.chain, arbiters: w.arbiters, reveal });
-    await expect(bid(bob!, 6_500_000)).rejects.toThrow('не меньше');
+    await expect(bid(bob!, 6_500_000)).rejects.toThrow('at least');
     const [bobBid, carlBid] = [await bid(bob!, 8_500_000), await bid(carl!, 7_800_000)];
-    await bid(dave!, 9_000_000, false);                                 // самая высокая, но не раскрыта
+    await bid(dave!, 9_000_000, false);                                 // the highest, but not opened
     await result;
     await settled;
     expect(outcomes.get(bobBid)).toMatchObject({ ok: true, won: true, price: 8_500_000 });
     expect(outcomes.get(carlBid)).toMatchObject({ ok: true, won: false });
-    // проигравший не выкупит: котировку получает только победитель
-    await expect(quoteForeclosure(carl!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] })).rejects.toThrow('выиграл другой');
+    // a loser cannot buy: only the winner gets a quote
+    await expect(quoteForeclosure(carl!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did] })).rejects.toThrow('another bidder won');
     const c = await quoteForeclosure(bob!, { bank: bank.did, url: w.lenderUrl(bank), property: VIN, courts: [w.court.did], credit: 500_000 });
     expect(c.terms.price.amount).toBe(8_500_000);
-    expect(c.total.amount - c.registry.terms.fee.amount - c.registry.terms.duty.amount).toBe(8_000_000);   // задаток зачтён в долг
+    expect(c.total.amount - c.registry.terms.fee.amount - c.registry.terms.duty.amount).toBe(8_000_000);   // the bid deposit is credited towards the debt
     const reg = when(bob!.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     await buyForeclosure(bob!, c, { chain: w.chain });
     await reg;
     expect(w.transport.record(VIN)!.owner).toBe(bob!.did);
-    await balanceIs(bob!.party!, bob0 - c.total.amount - 500_000);     // задаток ушёл банку в счёт цены
+    await balanceIs(bob!.party!, bob0 - c.total.amount - 500_000);     // the bid deposit went to the bank as part of the price
     await balanceIs(carl!.party!, carl0);
     await balanceIs(dave!.party!, dave0 - 500_000);
     await balanceIs(bank.node.party!, b0 + 6_000_000 + 500_000);
@@ -458,12 +458,12 @@ describe('переход права: торги при взыскании (ADR 0
   });
 });
 
-describe('переход права: рассрочка от продавца (ADR 0085)', () => {
-  test('первый взнос сразу, остаток продавцу по графику; залог у продавца до последнего платежа', async () => {
+describe('title transfer: seller installments (ADR 0085)', () => {
+  test('the down payment at once, the balance to the seller on schedule; the seller holds the pledge until the last installment', async () => {
     const VIN = 'VIN-MLHKF1130M5000025';
     const nai = await w.addSeller('Nai Harn Motors', { kind: 'company', registry: 'transport', installments: { down_bp: 3_000, installments: 3, rate_bp: 100, period_ms: 8_000, grace_ms: 8_000 }, items: [
-      { property: VIN, kind: 'vehicle', description: 'Honda Click 160, белый', price: money(3_000_000), location: at(800, 800), year: 2019 }] });
-    await expect(quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_500_000 })).rejects.toThrow('первый взнос');
+      { property: VIN, kind: 'vehicle', description: 'Honda Click 160, white', price: money(3_000_000), location: at(800, 800), year: 2019 }] });
+    await expect(quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_500_000 })).rejects.toThrow('down payment');
     await Promise.all([me.party!, nai.node.party!, w.transport.node.party!].map(p => p.idle()));
     const m0 = bal(me.party!), s0 = bal(nai.node.party!);
     const c = await quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_000_000 });
@@ -472,10 +472,10 @@ describe('переход права: рассрочка от продавца (A
     const id = await buyProperty(me, c, { chain: w.chain });
     await reg;
     expect(w.transport.record(VIN)!.encumbrances.map(e => [e.kind, e.by])).toEqual([['pledge', nai.did]]);
-    // график — от регистрации: агент начинает платить сразу
+    // the schedule counts from registration: the agent starts paying at once
     const repaid = new Promise<void>(r => nai.desk.onRepaid(p => { if (p === VIN) r(); }));
     startCredit(me, id, { autopay: true });
-    const act = nai.handoverAct(id, { items: ['ключ'], photos: photos('click') });
+    const act = nai.handoverAct(id, { items: ['key'], photos: photos('click') });
     const [door, phone] = proximityPair();
     await Promise.all([nai.handOver(id, act, door), signHandover(me, id, act, phone)]);
     await closed(me.party!, id);
@@ -486,23 +486,23 @@ describe('переход права: рассрочка от продавца (A
     await balanceIs(nai.node.party!, s0 + 1_000_000 + paidTotal);
   });
 
-  test('просрочка — продавец сам обращает взыскание по ордеру суда и продаёт с торгов: долг ему, остаток владельцу', async () => {
+  test('overdue — the seller itself forecloses by court order and sells at auction: the debt to it, the rest to the owner', async () => {
     const VIN = 'VIN-MLHKF1130M5000026';
     const kata = await w.addSeller('Kata Scooters', { kind: 'company', registry: 'transport', installments: { down_bp: 3_000, installments: 3, rate_bp: 100, period_ms: 3_000, grace_ms: 2_000 }, items: [
-      { property: VIN, kind: 'vehicle', description: 'Yamaha NMAX, серый', price: money(3_000_000), location: at(810, 800), year: 2021 }] });
+      { property: VIN, kind: 'vehicle', description: 'Yamaha NMAX, grey', price: money(3_000_000), location: at(810, 800), year: 2021 }] });
     const c = await quoteProperty(me, await find(VIN), { arbiters: w.arbiters, installments: 2_000_000 });
     const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
     const id = await buyProperty(me, c, { chain: w.chain });
     await reg;
     const overdue = new Promise<number>(r => kata.desk.onOverdue(o => { if (o.property === VIN) r(o.k); }));
-    startCredit(me, id, { autopay: false });                           // покупатель не платит
-    const act = kata.handoverAct(id, { items: ['ключ'], photos: photos('nmax') });
+    startCredit(me, id, { autopay: false });                           // the buyer does not pay
+    const act = kata.handoverAct(id, { items: ['key'], photos: photos('nmax') });
     const [door, phone] = proximityPair();
     await Promise.all([kata.handOver(id, act, door), signHandover(me, id, act, phone)]);
     await closed(me.party!, id);
     await overdue;
-    const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: kata.did } }, reason: 'просрочка по рассрочке', ttlMs: 86_400_000 });
-    const [eric, fred] = await Promise.all(['Эрик', 'Фред'].map(n => w.addBuyer(n, 10_000_000)));   // до открытия лота
+    const warrant = signWarrant(w.court, { to: w.transport.did, scope: { order: { action: 'foreclose', object: VIN, for: kata.did } }, reason: 'overdue installments', ttlMs: 86_400_000 });
+    const [eric, fred] = await Promise.all(['Eric', 'Fred'].map(n => w.addBuyer(n, 10_000_000)));   // before the lot opens
     const lot = (await kata.desk.foreclose(VIN, warrant as never, { auction: { deposit: 100_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000 } }))!;
     expect(w.transport.record(VIN)!.encumbrances.map(e => e.kind).sort()).toEqual(['foreclosure', 'pledge']);
     await Promise.all([me, eric, fred].map(a => a!.party!.idle()).concat([kata.node.party!.idle()]));
@@ -511,13 +511,13 @@ describe('переход права: рассрочка от продавца (A
     const settled = new Promise<void>(r => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) r(); }));
     const url = w.sellerUrl(kata);
     const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: kata.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
-    await expect(bid(eric!, 1_500_000)).rejects.toThrow('не меньше');  // не ниже долга
+    await expect(bid(eric!, 1_500_000)).rejects.toThrow('at least');  // not below the debt
     const ericBid = await bid(eric!, 2_600_000); await bid(fred!, 2_300_000);
     await settled;
     expect(outcomes.get(ericBid)).toMatchObject({ ok: true, won: true, price: 2_600_000 });
     const q = await quoteForeclosure(eric!, { bank: kata.did, url, property: VIN, courts: [w.court.did], credit: 100_000 });
     const reg2 = when(eric!.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');
-    // реестр не на связи с сетью, пока покупатель вносит залог: доказанную сумму он узнаёт из снимка после подключения
+    // the registry is disconnected from the network while the buyer puts up the deposit: it learns the proven amount from the snapshot after connecting
     w.transport.node.stopWatching();
     const fid = await buyForeclosure(eric!, q, { chain: w.chain });
     await eric!.party!.idle();
@@ -534,11 +534,11 @@ describe('переход права: рассрочка от продавца (A
   });
 });
 
-describe('перезапуск продавца', () => {
-  test('покупатель оплатил, пока продавец был не на связи с сетью: после подключения — гарантия, заявка в реестр, регистрация', async () => {
+describe('seller restart', () => {
+  test('the buyer paid while the seller was disconnected from the network: after connecting — the guarantee, the application to the registry, registration', async () => {
     const PROP = 'VIN-MLHKF1130M5000031';
     const tuk = await w.addSeller('Tuk Garage', { kind: 'company', registry: 'transport', items: [
-      { property: PROP, kind: 'vehicle', location: phuket, description: 'Honda Click 125, красный', price: { amount: 5_500_000, currency: CUR }, make: 'Honda', model: 'Click 125', year: 2022, mileage_km: 9_000 }] });
+      { property: PROP, kind: 'vehicle', location: phuket, description: 'Honda Click 125, red', price: { amount: 5_500_000, currency: CUR }, make: 'Honda', model: 'Click 125', year: 2022, mileage_km: 9_000 }] });
     const c = await quoteProperty(me, await find(PROP), { arbiters: w.arbiters });
     tuk.node.stopWatching();
     const reg = when(me.party!, e => e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'registered');

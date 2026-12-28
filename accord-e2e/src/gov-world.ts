@@ -1,5 +1,5 @@
-// Мир сферы «госуслуги» (ADR 0039): аккредитор, государственный реестр граждан и ведомств, сеть Accord, индексатор
-// госуслуг, ведомства с услугами, граждане и проверяющие (банк, площадка). Арбитра нет: обжалование — позже.
+// The world of the "government services" sphere (ADR 0039): an accreditor, a state registry of citizens and agencies, an Accord network, an indexer
+// of government services, agencies with services, citizens and checkers (a bank, a platform). There is no arbiter: appeals come later.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -29,9 +29,9 @@ export interface GovWorld {
   indexer: { ix: Indexer; url: string };
   mint(to: ShieldedAddress, amount: number): Promise<void>;
   addAgency(name: string, o: { kind: string; services: GovService[]; compose: Compose; auto?: boolean; court?: Court }): Promise<Agency>;
-  /** Суд, где обжалуют отказы ведомств (ADR 0046). */
+  /** The court where agency refusals are appealed (ADR 0046). */
   addCourt(name: string, rules: AppealRules): Promise<Court>;
-  /** Гражданин (funds > 0) или проверяющий (банк, площадка — без денег, но с подпиской на сеть). */
+  /** A citizen (funds > 0) or a checker (a bank, a platform — without money but subscribed to the network). */
   addPerson(name: string, funds: number): Promise<Agent>;
   stop(): void;
 }
@@ -46,7 +46,7 @@ export async function startGovWorld(o: { dir: string }): Promise<GovWorld> {
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), govRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Государственный реестр', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'State registry', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -64,7 +64,7 @@ export async function startGovWorld(o: { dir: string }): Promise<GovWorld> {
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   parties.push(issuer);
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
 
   const feed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true });
   await feed.start(); feeds.push(feed);

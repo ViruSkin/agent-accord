@@ -1,5 +1,5 @@
-// Мир сферы «ценные бумаги» (ADR 0091–0093): аккредитор, реестр площадок и инвесторов, сеть Accord с деньгами (эмитент)
-// и бумагами (депозитарий), арбитр, индексатор бумаг, площадка сведения заявок, инвесторы с деньгами и бумагами.
+// The world of the "securities" sphere (ADR 0091–0093): an accreditor, a registry of venues and investors, an Accord network with money (an issuer)
+// and securities (a depository), an arbiter, a securities indexer, a call auction venue, investors with money and securities.
 import { rmSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, generateKeyPair, TrustFeed, type Did, type Json } from '../../accord-core/src/index.ts';
@@ -25,11 +25,11 @@ export interface StocksWorld {
   dir: string; chain: { did: Did; url: string; chain: string };
   arbiter: { a: Arbiter; url: string }; arbiters: { trusted: { did: Did; url: string }[] };
   indexer: { ix: Indexer; url: string };
-  /** Сеть, которой верят (для справок о закрытии). */
+  /** The trusted network (for closure certificates). */
   trusted: { chain: Did; validators: Did[] }[];
   addVenue(name: string, o: Omit<VenueOptions, 'chains' | 'arbiters'> & { listings: { asset: string; name: string }[]; licensed?: boolean;
     make?: (node: Node, opts: VenueOptions) => Venue }): Promise<{ venue: Venue; url: string; crash(): void; restart(): Promise<Venue> }>;
-  /** Инвестор с деньгами и бумагами (бумаги выпускает депозитарий под запись в реестре). */
+  /** An investor with money and securities (the depository issues securities against an entry in the register). */
   addInvestor(name: string, o: { money?: number; shares?: Record<string, number> }): Promise<Agent>;
   stop(): void;
 }
@@ -44,7 +44,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
   const as = accServe(accreditor, 0); stops.push(as);
   const registry = await Verifier.init(d('registry'), stocksRegistryPolicy());
   const rs = verServe(registry, 0); stops.push(rs);
-  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Реестр площадок и инвесторов', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
+  await registry.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Registry of venues and investors', kinds: ['person', 'organization'], url: url(rs), contact: 'claims@registry.example' });
   const accd = registry.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accd;
@@ -60,7 +60,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
   const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
   const rv = await ChainClient.connect(chain.url, reserveVerifier, chain.chain);
   await rv.must('reserve.attest', { issuer: issuerKeys.did, currency: CUR, amount: 1_000_000_000_00, until: t0 + YEAR });
-  // запись в реестре депозитария: бумаги на его счёте номинального держателя
+  // an entry in the depository's register: securities in its nominee account
   for (const a of o.assets) await rv.must('reserve.attest', { issuer: depositoryKeys.did, currency: a, amount: 1_000_000, until: t0 + YEAR });
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
@@ -68,17 +68,17 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
   parties.push(issuer, depository);
   const give = async (p: Party, amount: number, asset: string) => {
     const r = await (asset === CUR ? issuer : depository).wallet.mintTo(p.address, amount, asset);
-    if (!r.ok) throw new Error(`выпуск ${asset}: ${r.error}`);
+    if (!r.ok) throw new Error(`minting ${asset}: ${r.error}`);
     await p.wallet.waitBalance(asset, amount);
   };
 
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: 100_000, currency: CUR } });
-  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Третейский суд по сделкам с ценными бумагами', tariff: { currency: CUR, brackets: [{ upto: null, fee: 1_000 }] } });
+  const arbiter = await Arbiter.init(d('arbiter'), { name: 'Securities Arbitration Court', tariff: { currency: CUR, brackets: [{ upto: null, fee: 1_000 }] } });
   const ars = arbiterServe(arbiter, 0); stops.push(ars);
   arbiter.node.setConfig({ public_url: url(ars) });
   parties.push(await arbiter.node.connectChain(chain));
   await issuer.client.must('issue', { to: arbiter.did, currency: CUR, amount: 100_000 });
-  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Третейский суд по сделкам с ценными бумагами' });
+  await arbiter.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: 100_000, currency: CUR, name: 'Securities Arbitration Court' });
   const ad = arbiter.awaitAccreditation();
   await accreditor.approve(accreditor.applications().find(p => p.verifier === arbiter.did)!.id);
   await ad;
@@ -100,7 +100,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[] }): Pr
       const vo: VenueOptions = { ...(process.env.STOCKS_LOG ? { log: (s: string) => console.error(`[${name}] ${s}`) } : {}), ...rest, chains: [chain.did], arbiters: [arbiter.did] };
       const v = make ? make(node, vo) : new Venue(node, vo);
       venues.push(v);
-      // поведение узла — через ссылку на текущую площадку: перезапуск подменяет площадку, не узел
+      // the node's behavior goes through a reference to the current venue: a restart replaces the venue, not the node
       const ref = { v };
       const proxy = Object.fromEntries(Object.entries(v.behavior()).map(([k, f]) => [k, typeof f === 'function' ? (...a: unknown[]) => (ref.v.behavior() as unknown as Record<string, (...x: unknown[]) => unknown>)[k]!(...a) : f])) as unknown as ReturnType<Venue['behavior']>;
       const s = nodeServe(node, 0, '127.0.0.1', { behavior: proxy }); stops.push(s);

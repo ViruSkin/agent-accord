@@ -1,7 +1,7 @@
-// «Мир» Accord: все участники из соседних репозиториев, поднятые в одном процессе.
-// Репозитории должны лежать рядом: ../accord-core, ../accord-chain, ../accord-accreditor, ../accord-verifier, ../accord-indexer, ../accord-node, ../accord-agent,
-// ../accord-arbiter, ../accord-insurer. Деньги — валюта Accord ¤RUB (каталоги примеров в рублях) в сети Accord (один валидатор),
-// выпускает эмитент мира.
+// The Accord "world": all participants from the sibling repositories, brought up in one process.
+// The repositories must be side by side: ../accord-core, ../accord-chain, ../accord-accreditor, ../accord-verifier, ../accord-indexer, ../accord-node, ../accord-agent,
+// ../accord-arbiter, ../accord-insurer. The money is the Accord currency ¤RUB (the example catalogs are in rubles) in an Accord network (one validator),
+// issued by the world's issuer.
 export const CUR = 'RUB';
 import { rmSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,15 +35,15 @@ const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
 export interface WorldOptions {
   dir: string;
-  /** Фиксированные порты (для ручной работы). По умолчанию — свободные. */
+  /** Fixed ports (for manual work). Free ones by default. */
   ports?: Partial<Record<'accreditor' | 'verifier' | 'chain' | 'indexer' | 'indexer2' | 'shop' | 'shop2' | 'carrier' | 'arbiter' | 'arbiter2' | 'insurer', number>>;
-  /** Сроки оплаты (ускоренные для тестов). */
+  /** Payment time limits (shortened for tests). */
   policy?: PlanPolicy;
-  /** Второй индексатор и второй магазин (только у первого индексатора). */
+  /** A second indexer and a second shop (only at the first indexer). */
   second?: boolean;
-  /** Сколько денег выдать покупателю (¤THB, в сатангах). */
+  /** How much money to give the buyer (¤THB, in satang). */
   buyerFunds?: number;
-  /** Органы аудита в генезисе (суд, налоговая, центральный банк — два из трёх). По умолчанию есть; false — сеть без них. */
+  /** Auditors in the genesis (court, tax authority, central bank — two of three). Present by default; false — a network without them. */
   audit?: boolean;
 }
 
@@ -53,50 +53,50 @@ export interface World {
   dir: string;
   accreditor: Accreditor; accreditorUrl: string;
   verifier: Verifier; verifierUrl: string;
-  /** Сеть Accord: did сети (в соглашениях), узел, имя; сам узел-валидатор. */
+  /** The Accord network: the network's did (in agreements), node, name; the validator node itself. */
   chain: { did: Did; url: string; chain: string }; chainNode: ChainNode;
-  /** Сети, чьим справкам о закрытии доверяют (для отзывов). */
+  /** Networks whose closure certificates are trusted (for reviews). */
   trustedChains: { chain: Did; validators: Did[] }[];
-  /** Эмитент мира: выпускает ¤THB в закрытые кошельки (mint) и на открытые счета (issue). */
+  /** The world's issuer: issues ¤THB to shielded wallets (mint) and to open accounts (issue). */
   issuer: Party;
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  /** Выпуск на открытый счёт и открытый баланс (депозиты арбитров у аккредитора — открытые). */
+  /** Issue to an open account and the open balance (arbiters' stakes with the accreditor are open). */
   issue(to: Did, amount: number): Promise<void>;
   openBal(did: Did): number;
   indexers: { ix: Indexer; url: string }[];
   shop: Org; shop2: Org | null; carrier: Org;
-  /** Два арбитра, которым доверяют все: конкретный выбирается жребием. */
+  /** Two arbiters trusted by everyone: the specific one is drawn by lot. */
   arbiters: { a: Arbiter; url: string }[];
-  /** Тарифы арбитров: первый — 2% (20–2000 ₽), второй — дорогой: не меньше 1500 ₽, выше потолков сторон (1000 ₽). */
+  /** Arbiter tariffs: the first — 2% (20–2000 ₽), the second — expensive: at least 1500 ₽, above the parties' caps (1000 ₽). */
   arbiterTariffs: ArbiterTariff[];
-  /** Правила магазина и доставки об арбитрах — можно менять на ходу в тестах. */
+  /** The shop's and the carrier's rules about arbiters — can be changed on the fly in tests. */
   shopArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
   carrierArbiterPolicy: { arbiters: Did[]; require_arbiter: boolean };
-  /** Выбор арбитров покупателем: все, кого сейчас аккредитовал аккредитор (подписка). */
+  /** The buyer's choice of arbiters: everyone currently accredited by the accreditor (a subscription). */
   buyerArbiters: ArbiterChoice;
-  /** Депозит арбитра у аккредитора. */
+  /** The arbiter's stake with the accreditor. */
   arbiterStake: number;
   insurer: { i: Insurer; url: string };
-  /** Магазин страхует груз у страховщика (true) или нет. По умолчанию — нет. */
+  /** Whether the shop insures the parcel with the insurer (true) or not. Not by default. */
   setShopInsurance(on: boolean): void;
-  /** Изменение картины доверия у любой из сторон (событие подписки на аккредитора). */
+  /** A change in the trust view of any party (an event of the subscription to the accreditor). */
   onTrustChange(fn: () => void): () => void;
   agent: Agent;
   policy: PlanPolicy;
   shopData: ShopFile; carrierData: CarrierFile;
-  /** Выдать паспорт: последняя заявка у верификатора одобряется. */
+  /** Issue a passport: the latest application at the verifier is approved. */
   approveLast(): Promise<void>;
-  /** Закрытый баланс стороны (¤RUB). */
+  /** A party's shielded balance (¤RUB). */
   bal(p: Party | null): number;
-  /** Аккредитовать участника в самой сети (операцией аккредитора сети): например, верификатора — чтобы паспорта его выдачи давали лимит. */
+  /** Accredit a participant in the network itself (by a transaction of the network's accreditor): for example, a verifier — so that passports it issues give a limit. */
   accreditChain(subject: Did, roles: string[]): Promise<void>;
-  /** Организация с паспортом нотариуса мира: узел, сервер с поведением, сеть. */
+  /** An organization with a passport from the world's notary: a node, a server with behavior, the network. */
   org(name: string, claims: Record<string, Json>, behaviorOf: (n: Node) => Parameters<typeof nodeServe>[3]): Promise<Org>;
-  /** Органы аудита: суд (выдаёт ордера), налоговая, центральный банк. Пусто — сеть без аудита. */
+  /** Auditors: a court (issues warrants), a tax authority, a central bank. Empty — a network without audit. */
   auditors: { a: Auditor; url: string }[];
-  /** Органы второй юрисдикции (TH): суд и налоговая, валюта ¤THB. */
+  /** Auditors of the second jurisdiction (TH): a court and a tax authority, currency ¤THB. */
   auditorsTH: { a: Auditor; url: string }[];
-  /** Картина доверия с верификаторами (паспорта организаций, например таможни). */
+  /** A trust view with verifiers (passports of organizations, for example customs). */
   trustView(): import('../../accord-core/src/index.ts').TrustView;
   stop(): void;
 }
@@ -109,30 +109,30 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   const policy = o.policy ?? { confirm_ms: 3 * 86_400_000, handover_ms: 2 * 86_400_000 };
   const d = (n: string) => join(o.dir, n);
 
-  // аккредитор и верификатор
-  // аккредитор «в роли государства» и верификатор-«нотариус» — примеры из их репозиториев
+  // the accreditor and the verifier
+  // the accreditor "in the role of the state" and the "notary" verifier are examples from their repositories
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, P.accreditor ?? 0); stops.push(as);
   const verifier = await Verifier.init(d('verifier'), notaryPolicy);
   const vs = verServe(verifier, P.verifier ?? 0); stops.push(vs);
-  await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Удостоверяющий центр №1', kinds: ['person', 'organization'], url: url(vs), contact: 'claims@uc1.example' });
-  const accDecision = verifier.awaitAccreditation();          // решение придёт само
+  await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Verification Center No. 1', kinds: ['person', 'organization'], url: url(vs), contact: 'claims@uc1.example' });
+  const accDecision = verifier.awaitAccreditation();          // the decision will arrive by itself
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accDecision;
   const approveLast = async () => { await verifier.approve(verifier.applications().at(-1)!.id); };
 
-  // сеть Accord: один валидатор; аккредитор сети, эмитент и верификатор резерва — в генезисе
+  // the Accord network: one validator; the network's accreditor, issuer and reserve verifier are in the genesis
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
-  // органы аудита юрисдикции: каждая закрытая операция несёт копию, открыть её могут два из трёх вместе, по ордеру суда
-  const auditors = o.audit === false ? [] : await Promise.all([['court', 'Суд'], ['tax', 'Налоговая'], ['cbank', 'Центральный банк']].map(([k, name]) => Auditor.init(d(`audit-${k}`), { name: name! })));
-  // вторая юрисдикция в той же сети (spec 11 §Юрисдикции): её суд и налоговая, её валюта — ¤THB
+  // the jurisdiction's auditors: every shielded transaction carries a copy that two of the three can open together, by a court warrant
+  const auditors = o.audit === false ? [] : await Promise.all([['court', 'Court'], ['tax', 'Tax Authority'], ['cbank', 'Central Bank']].map(([k, name]) => Auditor.init(d(`audit-${k}`), { name: name! })));
+  // a second jurisdiction in the same network (spec 11 §Jurisdictions): its court and tax authority, its currency — ¤THB
   const auditorsTH = o.audit === false ? [] : await Promise.all([['th-court', 'Thai Court'], ['th-revenue', 'Thai Revenue Department']].map(([k, name]) => Auditor.init(d(`audit-${k}`), { name: name! })));
   const auditUrls: string[] = [], auditUrlsTH: string[] = [];
-  // органы поднимаются до генезиса: их адреса — в генезисе, по ним кошельки получают ключи метки
+  // the auditors come up before the genesis: their addresses are in the genesis, wallets use them to get the tag keys
   for (const a of auditors) { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrls.push(url(s)); }
   for (const a of auditorsTH) { const s = nodeServe(a.node, 0, '127.0.0.1', { extra: a.handlers() }); stops.push(s); auditUrlsTH.push(url(s)); }
-  const member = (a: Auditor, u: string) => ({ did: a.did, name: a.node.config().name ?? 'орган', keyset: a.keys.keyset, url: u });
+  const member = (a: Auditor, u: string) => ({ did: a.did, name: a.node.config().name ?? 'auditor', keyset: a.keys.keyset, url: u });
   const genesis: Genesis = { v: 0, chain: 'accord-e2e', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
     accreditations: [{ subject: validator.did, roles: ['validator'], until: t0 + YEAR }, { subject: issuerKeys.did, roles: ['issuer'], until: t0 + YEAR }, { subject: reserveVerifier.did, roles: ['verifier'], until: t0 + YEAR }],
     params: DEFAULT_PARAMS,
@@ -142,10 +142,10 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     ] } } : {}) };
   const chainNode = new ChainNode({ dir: d('chain'), genesis, keys: validator, port: P.chain ?? 0, timeouts: { propose: 2000, vote: 800, step: 200 } });
   const chain = { did: chainId.did, url: chainNode.url, chain: genesis.chain };
-  /** Кому доверяем справки о закрытии: сеть мира и её валидатор. */
+  /** Whose closure certificates we trust: the world's network and its validator. */
   const trustedChains = [{ chain: chainId.did, validators: [validator.did] }];
   for (const a of auditors) {
-    a.setCourts([auditors[0]!.did]);             // ордера выдаёт суд
+    a.setCourts([auditors[0]!.did]);             // warrants are issued by the court
     a.useChain(chain.url);
   }
   for (const a of auditorsTH) { a.setCourts([auditorsTH[0]!.did]); a.useChain(chain.url); }
@@ -154,28 +154,28 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   const parties: Party[] = [issuer];
-  /** Выпустить ¤THB в закрытый кошелёк. */
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
-  /** Выпустить ¤THB на открытый счёт (депозит арбитра у аккредитора — открытая операция). */
+  /** Issue ¤THB to a shielded wallet. */
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, CUR); if (!r.ok) throw new Error(`mint: ${r.error}`); };
+  /** Issue ¤THB to an open account (the arbiter's stake with the accreditor is an open transaction). */
   const issue = async (to: Did, amount: number) => { await issuer.client.must('issue', { to, currency: CUR, amount }); };
 
-  // арбитр: тоже организация с паспортом
-  // тарифы — корзины по сумме сделки: плата одна на корзину; у второго даже нижняя корзина выше потолков сторон
+  // the arbiter: also an organization with a passport
+  // tariffs are brackets by deal amount: one fee per bracket; the second arbiter's lowest bracket is already above the parties' caps
   const arbiterTariffs: ArbiterTariff[] = [
     { currency: CUR, brackets: [{ upto: 100_000, fee: 2_000 }, { upto: 1_000_000, fee: 15_000 }, { upto: 10_000_000, fee: 80_000 }, { upto: null, fee: 200_000 }] },
     { currency: CUR, brackets: [{ upto: 10_000_000, fee: 150_000 }, { upto: null, fee: 500_000 }] },
   ];
   const arbitersList: { a: Arbiter; url: string }[] = [];
   for (const [i, port] of [[1, P.arbiter], [2, P.arbiter2]] as [number, number | undefined][]) {
-    const a = await Arbiter.init(d(`arbiter${i}`), { name: `Третейский арбитр №${i}`, tariff: arbiterTariffs[i - 1]! });
+    const a = await Arbiter.init(d(`arbiter${i}`), { name: `Arbiter No. ${i}`, tariff: arbiterTariffs[i - 1]! });
     const s = arbiterServe(a, port ?? 0); stops.push(s);
     a.node.setConfig({ public_url: url(s) });
     parties.push(await a.node.connectChain(chain));
     arbitersList.push({ a, url: url(s) });
   }
-  // страховщик груза: тариф 1% от покрытия, 10–1000 ₽; капитал для залогов покрытия
-  const insurer = await Insurer.init(d('insurer'), { name: 'Страховщик грузов', tariff: { bp: 100, min: 1000, max: 100_000, currency: CUR }, max_coverage: 1_000_000 });
-  // доверенные арбитры страховщика — по журналу аккредитора (заполняется ниже, по подписке)
+  // the cargo insurer: tariff 1% of coverage, 10–1000 ₽; capital for coverage deposits
+  const insurer = await Insurer.init(d('insurer'), { name: 'Cargo Insurer', tariff: { bp: 100, min: 1000, max: 100_000, currency: CUR }, max_coverage: 1_000_000 });
+  // the insurer's trusted arbiters come from the accreditor's journal (filled in below, by subscription)
   const insurerArbiters: Did[] = [];
   const insS = insurerServe(insurer, P.insurer ?? 0, '127.0.0.1', { arbiters: insurerArbiters }); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS) });
@@ -183,24 +183,24 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   await mint(insurer.node.payTo(), 3_000_000);
   const insuranceChoice: InsuranceChoice = { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 50_000 } };
 
-  // аккредитация арбитров: депозит-гарантия в сети Accord в пользу аккредитора (открытая операция), заявка, одобрение
+  // accreditation of arbiters: a stake in the Accord network in favor of the accreditor (an open transaction), an application, approval
   const arbiterStake = 500_000;
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: arbiterStake, currency: CUR } });
   for (const x of arbitersList) {
     await issue(x.a.did, arbiterStake);
-    await x.a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: arbiterStake, currency: CUR, name: x.a.node.config().name ?? 'арбитр' });
+    await x.a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake: arbiterStake, currency: CUR, name: x.a.node.config().name ?? 'arbiter' });
     const decision = x.a.awaitAccreditation();
     await accreditor.approve(accreditor.applications().find(p => p.verifier === x.a.did)!.id);
     await decision;
   }
-  // стороны берут арбитров из журнала аккредитора: аккредитован — в списке, отозван — сразу выпал
+  // the parties take arbiters from the accreditor's journal: accredited — on the list, revoked — dropped at once
   const feedFor = async (keys: KeyPair) => { const f = new TrustFeed(keys, { [accreditor.did]: url(as) }); await f.start(); feeds.push(f); return f; };
   const feeds: TrustFeed[] = [];
-  // объекты правил передаются по ссылке: тесты могут переключать require_arbiter
+  // rule objects are passed by reference: tests can switch require_arbiter
   const shopArbiterPolicy = { arbiters: [] as Did[], require_arbiter: false };
   const carrierArbiterPolicy = { arbiters: [] as Did[], require_arbiter: false };
 
-  // индексаторы товаров
+  // the goods indexers
   const schema = json<Json>(join(REPO('accord-indexer'), 'examples/goods-indexer/schema.json'));
   const indexers: World['indexers'] = [];
   for (const [i, port] of [[1, P.indexer], ...(o.second ? [[2, P.indexer2]] : [])] as [number, number | undefined][]) {
@@ -215,35 +215,35 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     node.setConfig({ public_url: url(server), chain: { url: chain.url, chain: chain.chain } });
     parties.push(await node.connectChain(chain));
     await node.applyCredential(verifier.did, url(vs), claims);
-    const decision = node.awaitCredential();                 // паспорт придёт сам
+    const decision = node.awaitCredential();                 // the passport will arrive by itself
     await approveLast();
     await decision;
     return { node, url: url(server), server };
   }
 
-  // магазин — у всех индексаторов
+  // the shop — at all indexers
   const tmpKeys = (await import('../../accord-core/src/index.ts')).generateKeyPair();
   followAccreditedArbiters(await feedFor(tmpKeys), shopArbiterPolicy.arbiters);
   followAccreditedArbiters(await feedFor(tmpKeys), carrierArbiterPolicy.arbiters);
   followAccreditedArbiters(await feedFor(tmpKeys), insurerArbiters);
   const shopData = json<ShopFile>(join(REPO('accord-node'), 'examples/shop/shop.json'));
-  // первый магазин отдаёт и доставкой, и самовывозом; правила арбитров — общие с прототипа (тесты переключают require_arbiter)
+  // the first shop offers both delivery and pickup; the arbiter rules are shared with the prototype (tests switch require_arbiter)
   const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 } });
-  // продаёт и за границу (ADR 0048): отправляет в Таиланд и Казахстан только с выпуском таможни
+  // it also sells abroad (ADR 0048): ships to Thailand and Kazakhstan only with a customs release
   const trustFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await trustFeed.start(); feeds.push(trustFeed);
   const shop = await org('shop', P.shop, shopData.organization_claims, n => ({ behavior: shopBehavior(n, shopOpts), extra: exportHandlers(n, { origin: 'RU', ship_to: ['TH', 'KZ'], view: () => trustFeed.view }) }));
   await shop.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCatalog(shop.node, indexers[0]!.ix.did, 'goods', shopData);
   for (const x of indexers) { await shop.node.fetchSchemas(x.ix.did, x.url); await shop.node.register(x.ix.did, shopData.disclose); }
 
-  // второй магазин — другой город, дешевле, только у первого индексатора
+  // the second shop — another city, cheaper, only at the first indexer
   let shop2: Org | null = null;
   if (o.second) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const s2 = structuredClone(shopData) as any;
-    s2.organization_claims = { ...s2.organization_claims, legal_name: 'ООО «Второй-Пример»' };
-    s2.shop = { ...s2.shop, name: 'Второй-Пример' };
-    s2.locations = [{ code: 'st', name: 'Точка', kind: 'store', address: 'другой город', geo: { lat_e6: 59_930_000, lon_e6: 30_360_000 } }];
+    s2.organization_claims = { ...s2.organization_claims, legal_name: 'Second Example LLC' };
+    s2.shop = { ...s2.shop, name: 'Second Example' };
+    s2.locations = [{ code: 'st', name: 'Store', kind: 'store', address: 'another city', geo: { lat_e6: 59_930_000, lon_e6: 30_360_000 } }];
     for (const l of s2.listings) for (const v of l.variants) { v.price.amount = Math.round(v.price.amount * 0.9); v.stock = [{ location: 'st', quantity: 100_000 }]; }
     shop2 = await org('shop2', P.shop2, s2.organization_claims, n => ({ behavior: shopBehavior(n, Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })) }));
     await shop2.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
@@ -251,28 +251,28 @@ export async function startWorld(o: WorldOptions): Promise<World> {
     await shop2.node.register(indexers[0]!.ix.did, s2.disclose);
   }
 
-  // служба доставки
+  // the delivery service
   const carrierData = json<CarrierFile>(join(REPO('accord-node'), 'examples/carrier/carrier.json'));
   const carrier = await org('carrier', P.carrier, carrierData.organization_claims, n => ({ behavior: carrierBehavior(n, carrierData, Object.assign(carrierArbiterPolicy, { chains: [chain.did], policy })) }));
   await carrier.node.fetchSchemas(indexers[0]!.ix.did, indexers[0]!.url);
   await publishCard(carrier.node, indexers[0]!.ix.did, carrierData);
   for (const x of indexers) { await carrier.node.fetchSchemas(x.ix.did, x.url); await carrier.node.register(x.ix.did, carrierData.disclose); }
 
-  // у магазина и доставки — деньги на залоги (плата арбитру, страховой взнос)
+  // the shop and the carrier have money for deposits (the arbiter's fee, the insurance premium)
   await mint(shop.node.payTo(), 1_000_000);
   await mint(carrier.node.payTo(), 1_000_000);
   if (shop2) await mint(shop2.node.payTo(), 1_000_000);
 
-  // агент покупателя: паспорт человека, индексаторы, деньги
+  // the buyer's agent: a person's passport, indexers, money
   const agent = await Agent.init(d('me'));
-  await agent.applyCredential(verifier.did, url(vs), { name: 'Тест Тестов', birth_date: '1990-01-01' });
+  await agent.applyCredential(verifier.did, url(vs), { name: 'Test Testov', birth_date: '1990-01-01' });
   const personDecision = agent.awaitCredential();
   await approveLast();
   await personDecision;
   for (const x of indexers) await agent.addIndexer(x.ix.did, x.url);
   parties.push(await agent.connectChain(chain));
   await mint(agent.payTo(), o.buyerFunds ?? 1_000_000);
-  // дождаться, пока все увидят свои деньги (по событиям сети)
+  // wait until everyone sees their money (by network events)
   await Promise.all([[agent.party!, o.buyerFunds ?? 1_000_000], [shop.node.party!, 1_000_000], [carrier.node.party!, 1_000_000], [insurer.node.party!, 3_000_000]].map(([p, m]) => (p as Party).wallet.waitBalance(CUR, m as number)));
   const buyerFeed = await feedFor(agent.keys);
   const buyerArbiters: ArbiterChoice = { get trusted() { return buyerFeed.arbiters(); } };

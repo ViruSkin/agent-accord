@@ -1,6 +1,6 @@
-// Сквозные сценарии сферы «аренда жилья» (ADR 0037, профиль lease/v0): поиск, право сдавать по документу о
-// собственности, договор с первым месяцем и залогом, акты заселения и выезда со встречей жильца, регулярная оплата —
-// агент платит сам разовым триггером в день оплаты, долг при выезде — из залога по акту, «не заселили», спор об ущербе.
+// End-to-end scenarios of the "home rental" sphere (ADR 0037, profile lease/v0): search, the right to let by a title
+// document, a contract with the first month and a deposit, check-in and move-out acts with a meeting with the tenant, regular payment —
+// the agent pays by itself with a one-shot trigger on the payment day, debt at move-out — from the deposit by the act, "not let in", a damage dispute.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { proximityPair, type HashId, type MeetingToken, type ProximityLink } from '../../accord-core/src/index.ts';
@@ -29,13 +29,13 @@ async function find(unit: string): Promise<Hit> {
   const { hits } = await me.searchEverywhere({ schema: 'lease', type: 'lease.unit', filters: [], near: { ...near, radius_m: 20_000 } });
   return hits.find(h => (h.record.body as { unit: string }).unit === unit)!;
 }
-/** Встреча под акт по ближнему каналу: устройство хозяина вызывает, устройство жильца подтверждает только проверенный акт. */
+/** A meeting under an act over the near channel: the landlord's device calls, the tenant's device confirms only a verified act. */
 async function meetAct(host: (l: ProximityLink) => Promise<{ ok: boolean }>, tenant: (l: ProximityLink) => Promise<MeetingToken | null>) {
   const [door, phone] = proximityPair();
   const [r] = await Promise.all([host(door), tenant(phone)]);
   return r;
 }
-/** Договор и заселение: хозяин внёс гарантию платы арбитру, жилец подписал акт заселения. */
+/** Contract and check-in: the landlord put up the guarantee of the arbiter's fee, the tenant signed the check-in act. */
 async function leaseAndMoveIn(l: Landlord, unit: string, months: number, autopay = true) {
   await quiet();
   const q = await quoteLease(me, await find(unit), { months, arbiters: w.arbiters });
@@ -49,15 +49,15 @@ async function leaseAndMoveIn(l: Landlord, unit: string, months: number, autopay
 
 beforeAll(async () => {
   w = await startLeaseWorld({ dir: new URL('../.test-data/lease/', import.meta.url).pathname, timing });
-  somchai = await w.addLandlord('Сомчай', { kind: 'private', units: [
+  somchai = await w.addLandlord('Somchai', { kind: 'private', units: [
     { id: 'PKT-KATA-12A', kind: 'apartment', rooms: 1, area_m2: 38, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_891_000, lon_e6: 98_301_000 }, furnished: true }] });
   homes = await w.addLandlord('Andaman Homes', { kind: 'company', units: [
     { id: 'PKT-RAWAI-H7', kind: 'house', rooms: 3, area_m2: 120, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_895_000, lon_e6: 98_305_000 }, furnished: false },
     { id: 'PKT-CHALONG-R2', kind: 'room', rooms: 1, area_m2: 18, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_896_000, lon_e6: 98_306_000 }, furnished: true }] });
-  // сдаёт чужую квартиру: показывает документ о собственности Сомчая
-  crook = await w.addLandlord('Ловкач', { kind: 'private', titleFrom: somchai, units: [
+  // lets someone else's apartment: shows Somchai's title document
+  crook = await w.addLandlord('Trickster', { kind: 'private', titleFrom: somchai, units: [
     { id: 'PKT-KATA-12B', kind: 'apartment', rooms: 1, area_m2: 38, rent: { amount: 900_000, currency: CUR }, deposit: { amount: 300_000, currency: CUR }, location: { lat_e6: 7_891_000, lon_e6: 98_301_000 }, furnished: true }] });
-  // досрочный выезд: предупредить за два месяца, без предупреждения — неустойка три месяца
+  // early move-out: two months' notice, without notice — a penalty of three months
   patong = await w.addLandlord('Patong Suites', { kind: 'company', early_exit: { notice_ms: 2 * timing.period_ms, penalty_months: 3 }, units: [
     { id: 'PKT-PATONG-5', kind: 'apartment', rooms: 1, area_m2: 40, rent: { amount: RENT, currency: CUR }, deposit: { amount: 6_000_000, currency: CUR }, location: { lat_e6: 7_893_000, lon_e6: 98_302_000 }, furnished: true },
     { id: 'PKT-PATONG-6', kind: 'apartment', rooms: 1, area_m2: 40, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_893_500, lon_e6: 98_302_500 }, furnished: true }] });
@@ -65,23 +65,23 @@ beforeAll(async () => {
 }, 240_000);
 afterAll(() => { if (me) stopTimers(me); w?.stop(); });
 
-describe('1. поиск и право сдавать', () => {
-  test('жильё рядом — у частника и у агентства', async () => {
+describe('1. search and the right to let', () => {
+  test('homes nearby — from a private landlord and from an agency', async () => {
     const { hits } = await me.searchEverywhere({ schema: 'lease', type: 'lease.unit', filters: [{ path: 'furnished', op: 'eq', value: true }], near: { ...near, radius_m: 20_000 } });
     expect(hits.map(h => (h.record.body as { unit: string }).unit).sort()).toEqual(['PKT-CHALONG-R2', 'PKT-KATA-12A', 'PKT-KATA-12B', 'PKT-PATONG-5', 'PKT-PATONG-6']);
   });
-  test('чужой документ о собственности — агент договор не заключает', async () => {
-    await expect(quoteLease(me, await find('PKT-KATA-12B'), { months: 3, arbiters: w.arbiters })).rejects.toThrow('право сдавать не подтверждено');
+  test('someone else\'s title document — the agent does not conclude the contract', async () => {
+    await expect(quoteLease(me, await find('PKT-KATA-12B'), { months: 3, arbiters: w.arbiters })).rejects.toThrow('the right to let is not confirmed');
   });
 });
 
-describe('2. регулярная оплата', () => {
-  test('3 месяца: агент сам платит каждый месяц в день оплаты, выезд без долга — залог вернулся', async () => {
+describe('2. regular payment', () => {
+  test('3 months: the agent pays every month by itself on the payment day, move-out without debt — the deposit came back', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(somchai.node.party!);
     const { q, id } = await leaseAndMoveIn(somchai, 'PKT-KATA-12A', 3);
     expect(q.address).toBe('Phuket, PKT-KATA-12A');
-    // месяцы 2 и 3 — без человека: разовые триггеры по сроку из договора
+    // months 2 and 3 — without a person: one-shot triggers at the contract's deadlines
     await balanceIs(somchai.node.party!, l0 + 3 * RENT - q.arbiter.fee);
     expect(somchai.paid(id)).toEqual([0, 1, 2]);
     expect(lease(me, id)!.paid).toEqual([0, 1, 2]);
@@ -90,30 +90,30 @@ describe('2. регулярная оплата', () => {
     const c = closed(me.party!, id);
     expect((await meetAct(x => somchai.checkOut(id, act, x), x => signMoveout(me, id, act, 'PKT-KATA-12A', x))).ok).toBe(true);
     await c;
-    await balanceIs(somchai.node.party!, l0 + 3 * RENT);   // гарантия арбитру вернулась
-    await balanceIs(me.party!, p0 - 3 * RENT);             // залог вернулся
+    await balanceIs(somchai.node.party!, l0 + 3 * RENT);   // the guarantee for the arbiter came back
+    await balanceIs(me.party!, p0 - 3 * RENT);             // the deposit came back
   });
 
-  test('человек отключил автоплатёж и съехал во втором месяце: долг за месяц — из залога по акту', async () => {
+  test('the person turned autopay off and moved out in the second month: the debt for the month — from the deposit by the act', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(homes.node.party!);
     const { id } = await leaseAndMoveIn(homes, 'PKT-RAWAI-H7', 3);
     stopAutopay(me, id);
-    await new Promise(r => setTimeout(r, timing.period_ms + 1_500));   // начался второй месяц, никто не заплатил
+    await new Promise(r => setTimeout(r, timing.period_ms + 1_500));   // the second month has started, nobody has paid
     expect(homes.paid(id)).toEqual([0]);
     const act = homes.moveoutAct(id, { photos: photos('outH7'), meters, keys: 3 });
     expect([act.months_due, act.months_paid, act.debt]).toEqual([2, 1, RENT]);
     const c = closed(me.party!, id);
     expect((await meetAct(x => homes.checkOut(id, act, x), x => signMoveout(me, id, act, 'PKT-RAWAI-H7', x))).ok).toBe(true);
-    await expect(payMonth(me, id, 2)).rejects.toThrow('закончен');
+    await expect(payMonth(me, id, 2)).rejects.toThrow('has ended');
     await c;
     await balanceIs(homes.node.party!, l0 + 2 * RENT);
     await balanceIs(me.party!, p0 - 2 * RENT);
   });
 });
 
-describe('3. сроки и спор', () => {
-  test('хозяин не заселил в срок — первый месяц и залог вернулись', async () => {
+describe('3. deadlines and a dispute', () => {
+  test('the landlord did not let the tenant in on time — the first month and the deposit came back', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(homes.node.party!);
     const q = await quoteLease(me, await find('PKT-CHALONG-R2'), { months: 2, arbiters: w.arbiters });
@@ -123,15 +123,15 @@ describe('3. сроки и спор', () => {
     await balanceIs(homes.node.party!, l0);
   });
 
-  test('ущерб в акте выезда, жилец не согласен: акт не подписан, арбитр решил — залог жильцу, суд платит хозяин', async () => {
+  test('damage in the move-out act, the tenant disagrees: the act is not signed, the arbiter ruled — the deposit to the tenant, the landlord pays the arbitration', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(homes.node.party!), a0 = bal(w.arbiter.a.node.party!);
     const { q, id } = await leaseAndMoveIn(homes, 'PKT-CHALONG-R2', 1);
-    const act = homes.moveoutAct(id, { photos: photos('outR2'), meters, keys: 1, damage: 500_000, damage_note: 'пятно на диване' });
-    expect(() => checkMoveout(me, id, act, 'PKT-CHALONG-R2')).toThrow('ущерб');
-    expect((await disputeLease(me, id, 'пятно есть на фото акта заселения')).status).toBe('open');
+    const act = homes.moveoutAct(id, { photos: photos('outR2'), meters, keys: 1, damage: 500_000, damage_note: 'stain on the sofa' });
+    expect(() => checkMoveout(me, id, act, 'PKT-CHALONG-R2')).toThrow('damage');
+    expect((await disputeLease(me, id, 'the stain is in the photo of the check-in act')).status).toBe('open');
     const c = closed(me.party!, id);
-    expect((await w.arbiter.a.rule(id, { amounts: { rent: RENT, deposit: 0 }, forfeit: ['landlord'], reason: 'пятно было при заселении: фото акта' })).ok).toBe(true);
+    expect((await w.arbiter.a.rule(id, { amounts: { rent: RENT, deposit: 0 }, forfeit: ['landlord'], reason: 'the stain was there at check-in: photo in the act' })).ok).toBe(true);
     await c;
     await balanceIs(w.arbiter.a.node.party!, a0 + q.arbiter.fee);
     await balanceIs(homes.node.party!, l0 + RENT - q.arbiter.fee);
@@ -139,8 +139,8 @@ describe('3. сроки и спор', () => {
   });
 });
 
-describe('4. досрочный выезд и продление', () => {
-  /** Выезд сразу после заселения: акт по правилам из котировки, агент сам пересчитывает долг. */
+describe('4. early move-out and renewal', () => {
+  /** Move-out right after check-in: the act follows the rules from the quote, the agent recalculates the debt itself. */
   async function moveOutNow(id: HashId, unit: string) {
     const act = patong.moveoutAct(id, { photos: photos('out' + unit), meters, keys: 2 });
     const c = closed(me.party!, id);
@@ -149,7 +149,7 @@ describe('4. досрочный выезд и продление', () => {
     return act;
   }
 
-  test('съехал без предупреждения в первый месяц договора на 4: неустойка 3 месяца из залога', async () => {
+  test('moved out without notice in the first month of a 4-month contract: a penalty of 3 months from the deposit', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(patong.node.party!);
     const { q, id } = await leaseAndMoveIn(patong, 'PKT-PATONG-5', 4, false);
@@ -160,13 +160,13 @@ describe('4. досрочный выезд и продление', () => {
     await balanceIs(me.party!, p0 - 4 * RENT);
   });
 
-  test('предупредил заранее: платит только до конца срока предупреждения — меньше неустойки', async () => {
+  test('gave notice in advance: pays only until the end of the notice period — less than the penalty', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(patong.node.party!);
     const { id } = await leaseAndMoveIn(patong, 'PKT-PATONG-5', 4, false);
     const heard = when(patong.node.party!, e => e.escrow === id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'notice');
-    await giveNotice(me, id, 'переезжаю в Бангкок');
-    await heard;                                                 // хозяин узнал о предупреждении сразу
+    await giveNotice(me, id, 'moving to Bangkok');
+    await heard;                                                 // the landlord learned about the notice at once
     const act = await moveOutNow(id, 'PKT-PATONG-5');
     expect(act.months_due).toBeGreaterThanOrEqual(2);
     expect(act.months_due).toBeLessThan(4);
@@ -174,25 +174,25 @@ describe('4. досрочный выезд и продление', () => {
     await balanceIs(me.party!, p0 - act.months_due! * RENT);
   });
 
-  test('продление по новой цене: новый договор с конца прежнего, смена — одна встреча (выезд по старому, заселение по новому)', async () => {
+  test('renewal at a new price: a new contract from the end of the old one, the change is one meeting (move-out under the old one, check-in under the new one)', async () => {
     await quiet();
     const p0 = bal(me.party!), l0 = bal(patong.node.party!);
     const { id } = await leaseAndMoveIn(patong, 'PKT-PATONG-6', 1, false);
-    patong.units.get('PKT-PATONG-6')!.rent = { amount: 1_600_000, currency: CUR };   // хозяин поднял цену
+    patong.units.get('PKT-PATONG-6')!.rent = { amount: 1_600_000, currency: CUR };   // the landlord raised the price
     const r = await quoteRenewal(me, id, { months: 1, arbiters: w.arbiters });
     expect(r.price.rent.amount).toBe(1_600_000);
     expect(Date.parse(r.terms.from)).toBe(Date.parse(lease(me, id)!.from) + timing.period_ms);
     const g = when(patong.node.party!, e => e.kind === 'deposit' && e.change.role === 'landlord' && e.escrow !== id);
     const nid = await signLease(me, r, { chain: w.chain, autopay: false });
     await g;
-    // в день смены: акт выезда по прежнему договору (долга нет) и акт заселения по новому
+    // on the day of the change: a move-out act under the old contract (no debt) and a check-in act under the new one
     const out = patong.moveoutAct(id, { photos: photos('renew-out'), meters, keys: 2 });
     expect(out.debt).toBe(0);
     const c = closed(me.party!, id);
     expect((await meetAct(x => patong.checkOut(id, out, x), x => signMoveout(me, id, out, 'PKT-PATONG-6', x))).ok).toBe(true);
     const inn = patong.checkinAct(nid, { photos: photos('renew-in'), meters, keys: 2 });
     expect((await meetAct(x => patong.checkIn(nid, inn, x), x => signCheckin(me, nid, inn, 'PKT-PATONG-6', x))).ok).toBe(true);
-    await c;                                                     // прежний залог вернулся по сроку претензии
+    await c;                                                     // the old deposit came back at the end of the claim period
     await expect(quoteRenewal(me, id, { months: 1, arbiters: w.arbiters })).rejects.toThrow();
     const out2 = patong.moveoutAct(nid, { photos: photos('renew-out2'), meters, keys: 2 });
     const c2 = closed(me.party!, nid);
@@ -203,29 +203,29 @@ describe('4. досрочный выезд и продление', () => {
   });
 });
 
-describe('торги на право аренды (ADR 0084)', () => {
-  test('ставка — цена месяца: договор только с победителем по его цене, задаток зачтён в первый месяц, проигравшему — назад', async () => {
+describe('auction for the right to rent (ADR 0084)', () => {
+  test('the bid is the price of a month: a contract only with the winner at their price, the bid deposit is credited towards the first month, the loser gets it back', async () => {
     const UNIT = 'PKT-KAMALA-3';
     const kamala = await w.addLandlord('Kamala Villas', { kind: 'company', units: [
       { id: UNIT, kind: 'house', rooms: 2, area_m2: 90, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_894_000, lon_e6: 98_303_000 }, furnished: true }] });
-    const [ann, bob] = await Promise.all([w.addTenant('auction-ann', 20_000_000), w.addTenant('auction-bob', 20_000_000)]);   // до открытия лота
+    const [ann, bob] = await Promise.all([w.addTenant('auction-ann', 20_000_000), w.addTenant('auction-bob', 20_000_000)]);   // before the lot opens
     const lot = await kamala.startAuction(UNIT, { months: 2, min_rent: RENT, deposit: 200_000, close_ms: 15_000, reveal_ms: 5_000, pay_ms: 60_000, indexer: w.indexer.ix.did });
     const hit = await find(UNIT);
     expect((hit.record.body as { auction?: { lot: string; months: number } }).auction).toMatchObject({ lot, months: 2 });
-    // до итога договор не заключить
-    await expect(quoteLease(ann, hit, { months: 2, arbiters: w.arbiters })).rejects.toThrow('с торгов');
+    // no contract can be concluded before the result
+    await expect(quoteLease(ann, hit, { months: 2, arbiters: w.arbiters })).rejects.toThrow('by auction');
     await Promise.all([ann.party!, bob.party!, kamala.node.party!].map(p => p.idle()));
     const [a0, b0] = [bal(ann.party!), bal(bob.party!)];
     const outcomes = new Map<string, BidOutcome>();
     const done = new Promise<void>(r => onBidOutcome(o => { outcomes.set(o.deal, o); if (outcomes.size === 2) r(); }));
     const url = hit.url!;
     const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: kamala.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
-    await expect(bid(ann, RENT - 1)).rejects.toThrow('не меньше');
+    await expect(bid(ann, RENT - 1)).rejects.toThrow('at least');
     const annBid = await bid(ann, 1_800_000), bobBid = await bid(bob, 1_650_000);
     await done;
     expect(outcomes.get(annBid)).toMatchObject({ ok: true, won: true, price: 1_800_000 });
     expect(outcomes.get(bobBid)).toMatchObject({ ok: true, won: false });
-    await expect(quoteLease(bob, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_650_000, credit: 200_000 } })).rejects.toThrow('выиграл другой');
+    await expect(quoteLease(bob, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_650_000, credit: 200_000 } })).rejects.toThrow('another bidder won');
     const q = await quoteLease(ann, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_800_000, credit: 200_000 } });
     expect(q.price.rent.amount).toBe(1_800_000);
     const g = when(kamala.node.party!, e => e.kind === 'deposit' && e.change.role === 'landlord');
@@ -236,7 +236,7 @@ describe('торги на право аренды (ADR 0084)', () => {
     const [r] = await Promise.all([kamala.checkIn(id, act, door), signCheckin(ann, id, act, UNIT, phone)]);
     expect(r.ok).toBe(true);
     await balanceIs(bob.party!, b0);
-    // первый месяц — ставка целиком: 1 600 000 при заключении + 200 000 задатка; залог за жильё — в эскроу
+    // the first month is the whole bid: 1,600,000 at conclusion + 200,000 of the bid deposit; the deposit for the home is in escrow
     await balanceIs(ann.party!, a0 - 1_800_000 - DEPOSIT);
     await kamala.node.party!.wallet.waitUntil(() => !!kamala.auction.state(lot)?.credited);
     expect(kamala.auction.state(lot)).toMatchObject({ bought: true, credited: true });
@@ -244,8 +244,8 @@ describe('торги на право аренды (ADR 0084)', () => {
   });
 });
 
-describe('резерв торгов (ADR 0084)', () => {
-  test('победитель не выкупил к сроку: его задаток — организатору, лот — следующему по его ставке, задаток резерва зачтён', async () => {
+describe('auction reserve (ADR 0084)', () => {
+  test('the winner did not buy by the deadline: their bid deposit goes to the organizer, the lot to the next one at their bid, the reserve\'s bid deposit is credited', async () => {
     const UNIT = 'PKT-NAIHARN-5';
     const naiharn = await w.addLandlord('Nai Harn Residence', { kind: 'company', units: [
       { id: UNIT, kind: 'apartment', rooms: 2, area_m2: 70, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_778_000, lon_e6: 98_305_000 }, furnished: true }] });
@@ -265,10 +265,10 @@ describe('резерв торгов (ADR 0084)', () => {
     expect(outcomes.get(annBid)![0]).toMatchObject({ ok: true, won: true, price: 1_800_000 });
     expect(outcomes.get(bobBid)![0]).toMatchObject({ ok: true, won: false, reserve: 1 });
     expect(outcomes.get(catBid)![0]).toMatchObject({ ok: true, won: false });
-    await balanceIs(cat.party!, c0);                                   // не в резерве — задаток назад сразу
-    // резерв договор не заключит, пока лот у победителя
-    await expect(quoteLease(bob, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_650_000, credit: 200_000 } })).rejects.toThrow('выиграл другой');
-    // Аня передумала: срок выкупа вышел — лот предложен Бобу по его ставке, агент сверил порядок итога
+    await balanceIs(cat.party!, c0);                                   // not in the reserve — the bid deposit is back at once
+    // the reserve cannot conclude a contract while the winner has the lot
+    await expect(quoteLease(bob, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_650_000, credit: 200_000 } })).rejects.toThrow('another bidder won');
+    // Ann changed her mind: the purchase deadline passed — the lot is offered to Bob at his bid, the agent checked the order in the result
     await count(4);
     expect(outcomes.get(bobBid)![1]).toMatchObject({ ok: true, won: true, price: 1_650_000 });
     await balanceIs(ann.party!, a0 - 200_000);
@@ -289,8 +289,8 @@ describe('резерв торгов (ADR 0084)', () => {
   });
 });
 
-describe('перезапуск организатора торгов (ADR 0084)', () => {
-  test('организатор лежал, пока шли раскрытия: после подъёма — раскрытия из сети, итог сразу; повтор отметок агенту не мешает', async () => {
+describe('auction organizer restart (ADR 0084)', () => {
+  test('the organizer was down during the openings: after coming up — the openings from the network, the result at once; repeated marks do not bother the agent', async () => {
     const UNIT = 'PKT-RAWAI-2';
     const rawai = await w.addLandlord('Rawai Homes', { kind: 'company', units: [
       { id: UNIT, kind: 'apartment', rooms: 1, area_m2: 40, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_776_000, lon_e6: 98_325_000 }, furnished: true }] });
@@ -304,16 +304,16 @@ describe('перезапуск организатора торгов (ADR 0084)'
     const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: rawai.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
     let annBid = '', bobBid = '';
     annBid = await bid(ann, 1_750_000); bobBid = await bid(bob, 1_700_000);
-    // организатор упал: триггер итога пропал, события сделок торгов никто не разбирает
+    // the organizer went down: the result trigger is gone, nobody handles the events of the auction deals
     const live = rawai.auction;
     live.stop();
     (rawai as unknown as { auction: unknown }).auction = { isDeal: (id: string) => live.isDeal(id), escrow: async () => {}, stop() {} };
     const party = rawai.node.party!;
     await new Promise<void>(r => { const check = () => { if ([annBid, bobBid].every(id => (party.deal(id)?.facts ?? []).some(f => f.event === 'reveal'))) r(); }; party.on(check); check(); });
-    expect(Object.values(live.state(lot)!.bids).every(b => b.amount === undefined)).toBe(true);   // раскрытий организатор не видел
+    expect(Object.values(live.state(lot)!.bids).every(b => b.amount === undefined)).toBe(true);   // the organizer has not seen the openings
     await Bun.sleep(Math.max(0, Date.parse(live.state(lot)!.lot.closes_at) + 5_000 + 1_000 - Date.now()));
     expect(outcomes).toHaveLength(0);
-    // поднялся: тот же хозяин, та же папка
+    // came up: the same landlord, the same folder
     const fresh = new Auctioneer(nodeAuctionHost(rawai.node), { chains: [w.chain.did], arbiters: rawai.opts.arbiters });
     (rawai as unknown as { auction: Auctioneer }).auction = fresh;
     await fresh.resume();
@@ -321,7 +321,7 @@ describe('перезапуск организатора торгов (ADR 0084)'
     expect(outcomes.find(o => o.deal === annBid)).toMatchObject({ ok: true, won: true, price: 1_750_000 });
     expect(outcomes.find(o => o.deal === bobBid)).toMatchObject({ ok: true, won: false });
     await balanceIs(bob.party!, b0);
-    // участник после перезапуска перечитывает факты сделки — уже разобранные отметки не повторяются
+    // after a restart the participant rereads the facts of the deal — marks already handled are not repeated
     resumeBids(ann);
     expect(outcomes).toHaveLength(2);
     for (const a of [ann, bob]) { stopBidTimers(a); stopTimers(a); }
@@ -329,8 +329,8 @@ describe('перезапуск организатора торгов (ADR 0084)'
   });
 });
 
-describe('перезапуск хозяина жилья посреди выкупа (ADR 0084)', () => {
-  test('договор с победителем оплачен, пока узел был не на связи: после подключения — снимок сделок, выкуп отмечен, резерву лот не предлагается', async () => {
+describe('landlord restart in the middle of the purchase (ADR 0084)', () => {
+  test('the contract with the winner was paid while the node was disconnected: after connecting — a snapshot of the deals, the purchase is marked, the lot is not offered to the reserve', async () => {
     const UNIT = 'PKT-KARON-9';
     const karon = await w.addLandlord('Karon Living', { kind: 'company', units: [
       { id: UNIT, kind: 'apartment', rooms: 1, area_m2: 42, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_845_000, lon_e6: 98_294_000 }, furnished: true }] });
@@ -345,21 +345,21 @@ describe('перезапуск хозяина жилья посреди выку
     await done;
     expect(outcomes.find(o => o.deal === bobBid)).toMatchObject({ ok: true, reserve: 1 });
     const q = await quoteLease(ann, hit, { months: 2, arbiters: w.arbiters, auction: { lot, price: 1_700_000, credit: 200_000 } });
-    // узел хозяина потерял связь с сетью: оплату Ани он не увидит
+    // the landlord's node lost its connection to the network: it will not see Ann's payment
     karon.node.stopWatching();
     const id = await signLease(ann, q, { chain: w.chain, autopay: false });
     await ann.party!.idle();
     expect(karon.auction.state(lot)?.bought).toBeFalsy();
-    // снова на связи: снимок открытых сделок — оплата первого месяца, выкуп отмечен, гарантия арбитру внесена один раз
+    // connected again: a snapshot of open deals — the first month is paid, the purchase is marked, the guarantee for the arbiter is put up once
     const party = await karon.node.connectChain(w.chain);
     const guarantees = (p: typeof party) => (p.deal(id)?.lines ?? []).filter(l => l?.payout === 2 && l.funder === 'landlord');
     await new Promise<void>(r => { const check = () => { if (karon.auction.state(lot)?.bought && guarantees(party).length) r(); }; party.on(check); check(); });
-    // второй снимок (ещё одно подключение) ничего не повторяет
+    // a second snapshot (one more connection) repeats nothing
     karon.node.stopWatching();
     const again = await karon.node.connectChain(w.chain);
     await Bun.sleep(1_000); await again.idle();
     expect(guarantees(again)).toHaveLength(1);
-    // срок выкупа победителя прошёл — резерву ничего не предложено
+    // the winner's purchase deadline has passed — nothing was offered to the reserve
     const lapse = Date.parse(karon.auction.state(lot)!.lot.closes_at) + 5_000 + 30_000 + 2_000;
     await Bun.sleep(Math.max(0, lapse - Date.now()));
     expect(karon.auction.state(lot)?.offer).toBeUndefined();
@@ -369,12 +369,12 @@ describe('перезапуск хозяина жилья посреди выку
   }, 180_000);
 });
 
-describe('спор по итогу торгов (ADR 0084)', () => {
-  test('организатор отметил выигравшим не того: агент видит по подписанному итогу, арбитр по фактам сети — задаток назад, арбитру платит организатор', async () => {
+describe('a dispute about the auction result (ADR 0084)', () => {
+  test('the organizer marked the wrong one as the winner: the agent sees it from the signed result, the arbiter from the network\'s facts — the bid deposit comes back, the organizer pays the arbiter', async () => {
     const UNIT = 'PKT-SURIN-8';
     const surin = await w.addLandlord('Surin Homes', { kind: 'company', units: [
       { id: UNIT, kind: 'apartment', rooms: 1, area_m2: 45, rent: { amount: RENT, currency: CUR }, deposit: { amount: DEPOSIT, currency: CUR }, location: { lat_e6: 7_897_000, lon_e6: 98_307_000 }, furnished: true }] });
-    // нечестный организатор: итог подписан честно, а отметки won и lost он меняет местами (через своего хозяина)
+    // a dishonest organizer: the result is signed honestly, but it swaps the marks won and lost (through its own landlord)
     const honest = nodeAuctionHost(surin.node);
     const swapped = new Auctioneer({ ...honest, get did() { return honest.did; }, fact: (id, event, data, role) => honest.fact(id, event === 'won' ? 'lost' : event === 'lost' ? 'won' : event, data, role) },
       { chains: [w.chain.did], arbiters: surin.opts.arbiters });
@@ -389,17 +389,17 @@ describe('спор по итогу торгов (ADR 0084)', () => {
     const bid = async (a: Agent, amount: number) => placeBid(a, await quoteLot(a, { organizer: surin.did, url, lot }), { amount, chain: w.chain, arbiters: w.arbiters });
     const annBid = await bid(ann, 1_900_000), bobBid = await bid(bob, 1_600_000);
     await done;
-    // агенты сверили подписанный итог: отметки не сходятся
-    expect(outcomes.get(bobBid)).toMatchObject({ ok: false, errors: [expect.stringContaining('отметил «won»')] });
+    // the agents checked the signed result: the marks do not match
+    expect(outcomes.get(bobBid)).toMatchObject({ ok: false, errors: [expect.stringContaining('marked "won"')] });
     expect(outcomes.get(annBid)).toMatchObject({ ok: false });
-    // Бобу грозит потеря задатка («выиграл и не взял»): спор до срока выкупа
-    await disputeBid(bob, bobBid, 'организатор отметил меня победителем, а по его же итогу выиграла другая ставка');
+    // Bob is about to lose the bid deposit ("won and did not buy"): a dispute before the purchase deadline
+    await disputeBid(bob, bobBid, 'the organizer marked me as the winner, but by its own result another bid won');
     const arb = w.arbiter.a;
     await arb.node.party!.wallet.waitUntil(() => (arb.node.party!.deal(bobBid)?.facts ?? []).some(f => f.event === 'disputed'));
     const offer = arb.node.deals().deal(bobBid)!.agreement.offer;
     const findings = auctionFindings({ organizer: surin.did, lot, deal: bobBid, commit: (offer.terms as { commit: string }).commit, facts: arb.node.party!.deal(bobBid)!.facts as unknown as BidFact[] });
-    expect(findings.join(' ')).toMatch(/отметил «won», а по его же итогу ставка проиграла/);
-    await surin.node.party!.wallet.waitUntil(() => surin.node.party!.myLines(bobBid).some(l => l.payout === 1));   // гарантия организатора внесена
+    expect(findings.join(' ')).toMatch(/marked "won", but by its own result the bid lost/);
+    await surin.node.party!.wallet.waitUntil(() => surin.node.party!.myLines(bobBid).some(l => l.payout === 1));   // the organizer's guarantee is put up
     await arb.rule(bobBid, { amounts: { deposit: 0 }, forfeit: ['organizer'], reason: findings.join('; ') });
     const fee = arbiterFee(offer);
     await balanceIs(bob.party!, b0);
