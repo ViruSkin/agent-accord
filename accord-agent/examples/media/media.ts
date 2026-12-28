@@ -1,9 +1,10 @@
 // Subscriptions and purchases at a person's agent (profile media/v0, ADR 0017): a subscription with consent "renew until cancelled, at no
 // more than X" — the agent renews it itself at the end of the period (a one-shot trigger at the contract deadline, not polling), a price rise is
 // a question for the person; cancellation; buying forever and renting; watching with a holder proof; private channel posts.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { factBy } from '../../../accord-chain/src/index.ts';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { unseal, request, createEnvelope, HttpChannel, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument, type Quote } from 'accord-core';
+import { unseal, request, createEnvelope, HttpChannel, fetchLog, holderProofFromQr, decryptWithKey, isKeyed, type Did, type Json, type HashId, type HeldDocument, type Quote, writeJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, ACCESS_TYPE, MT_PLAY, MT_KEY, mediaPlan, type MediaQuoteTerms, type AccessFields, type Money } from './profile.ts';
 
@@ -13,7 +14,7 @@ interface Sub { service: Service; plan: string; max: number; active: boolean; un
 
 const subsFile = (a: Agent) => join(a.dir, 'media-subscriptions.json');
 const subs = (a: Agent): Record<string, Sub> => existsSync(subsFile(a)) ? JSON.parse(readFileSync(subsFile(a), 'utf8')) as Record<string, Sub> : {};
-const saveSubs = (a: Agent, s: Record<string, Sub>) => writeFileSync(subsFile(a), JSON.stringify(s, null, 2));
+const saveSubs = (a: Agent, s: Record<string, Sub>) => writeJson(subsFile(a), s);
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 /** What to do when it cannot be renewed automatically (the price rose, the service refused): ask the person. */
 const listeners = new Set<(e: { service: Did; plan: string; reason: string; price?: Money }) => void>();
@@ -57,7 +58,7 @@ async function buy(agent: Agent, svc: Service, what: { plan: string } | { item: 
   const res = await agent.deals.propose({ profile: PROFILE, roles: { buyer: agent.did, provider: svc.did }, terms, quotes: [quote], urls: { [svc.did]: svc.url }, ...(o.principals ? { principals: o.principals } : {}) });
   if (!res.ok) throw new Error(`the service did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  const issued = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'issued') { off(); r(); } }); });
+  const issued = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && factBy(e, 'issued', 'provider')) { off(); r(); } }); });
   const f = o.allowance ? await agent.payFromAllowance(o.allowance, res.id, [{ payout: 0, cap: price.amount, to: t.pay_to }]) : await agent.deals.fund(res.id, [{ cap: price.amount, to: t.pay_to }]);
   if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   await issued;
@@ -143,7 +144,7 @@ export async function readPosts(agent: Agent, svc: Service): Promise<{ at: strin
       try {
         const res = await request(new HttpChannel(svc.url), agent.keys, createEnvelope(agent.keys, { to: svc.did, type: MT_KEY, body: { epoch: b.epoch, proof: holderProofFromQr(agent.holderCode(h.document.id, agent.did)) as unknown as Json } }), MT_KEY);
         keys[kid] = ((await agent.unsealForHolder((res.body as { key: unknown }).key, h.document.holder)) as { key: string }).key;
-        writeFileSync(kf, JSON.stringify(keys), { mode: 0o600 });
+        writeJson(kf, keys);
         break;
       } catch { /* this subscription does not cover the period */ }
     }

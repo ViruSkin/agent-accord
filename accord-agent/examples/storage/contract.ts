@@ -52,7 +52,7 @@ export async function hireStorage(agent: Agent, st: Peer, bytes: Uint8Array, o: 
   const proofs = new Map<string, PossessionProof>(), done = new Set<number>();
   const check = async (k: number) => {
     if (done.has(k)) return;
-    const fact = party.deal(res.id)?.facts.find(x => x.event === ev('held', k));
+    const fact = party.deal(res.id)?.facts.find(x => x.event === ev('held', k) && x.role === 'storage');
     const h = (fact?.data as { proof?: string } | undefined)?.proof;
     const p = h ? proofs.get(h) : undefined;
     if (!p) return;

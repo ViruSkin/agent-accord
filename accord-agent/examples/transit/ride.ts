@@ -1,8 +1,8 @@
 // City transport at the passenger's agent (profile transit/v0, ADR 0114). The agent checks that the day's key is the one everybody has, keeps the blind
 // tokens, shows one per ride, returns the rest at the end of the day and accepts only a bill it has worked out itself.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, commonArbiters, createEnvelope, HttpChannel, openDispute, openTokens, rememberKeySet, request, requestTokens, verifyEnvelope, type ArbiterFeeCap, type Did, type Fact, type HashId, type Json, type Quote, type Token, type TokenAnswer, type TokenRequest } from 'accord-core';
+import { arbiterQuoteFee, commonArbiters, createEnvelope, HttpChannel, openDispute, openTokens, rememberKeySet, request, requestTokens, verifyEnvelope, type ArbiterFeeCap, type Did, type Fact, type HashId, type Json, type Quote, type Token, type TokenAnswer, type TokenRequest, writeJson } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, RT, DEFAULT_FEE_CAP, billOf, dayOk, drawArbiter, transitPlan, type Closing, type Day, type TransitQuoteTerms } from './profile.ts';
@@ -15,7 +15,7 @@ interface MyDay { day: Day; url: string; network: Did; req?: TokenRequest; token
 
 const file = (a: Agent) => join(a.dir, 'transit.json');
 const all = (a: Agent): Record<string, MyDay> => existsSync(file(a)) ? JSON.parse(readFileSync(file(a), 'utf8')) as Record<string, MyDay> : {};
-const save = (a: Agent, id: string, d: MyDay) => writeFileSync(file(a), JSON.stringify({ ...all(a), [id]: d }) + '\n', { mode: 0o600 });
+const save = (a: Agent, id: string, d: MyDay) => writeJson(file(a), { ...all(a), [id]: d });
 const dayOf = (a: Agent, id: string): MyDay => { const d = all(a)[id]; if (!d) throw new Error('no such day'); return d; };
 
 /** Buy a day: the daily maximum is locked, the tokens are asked for as soon as the network of the city sees the payment. max — the most the person pays per day. */

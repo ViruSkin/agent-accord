@@ -82,7 +82,7 @@ const DOMAIN = { usage: 'accord/telecom-usage/v0\n', ack: 'accord/telecom-ack/v0
 type Signed<T> = T & { sig: string };
 const bytesOf = (domain: string, o: object) => concat(utf8(domain), canonicalBytes(Object.fromEntries(Object.entries(o).filter(([k, v]) => k !== 'sig' && v !== undefined)) as Json));
 const signWith = <T extends object>(keys: KeyPair, domain: string, o: T): Signed<T> => ({ ...o, sig: toB64u(signBytes(keys, bytesOf(domain, o))) });
-const sigOk = (signer: Did, domain: string, o: { sig?: unknown }) => { try { return typeof o.sig === 'string' && verifyBytes(signer, fromB64u(o.sig), bytesOf(domain, o)); } catch { return false; } };
+const sigOk = (signer: Did, domain: string, o: { sig?: unknown; at?: string }, at = o.at) => { try { return typeof o.sig === 'string' && verifyBytes(signer, fromB64u(o.sig), bytesOf(domain, o), at === undefined ? { live: true } : { at }); } catch { return false; } };
 
 /** Usage record: a portion of traffic amount (bytes), the running total for the period, prev — hash of the previous record (chain). */
 export interface UsageRecord { agreement: string; period: number; seq: number; amount: number; total: number; prev: string | null; at: string }
@@ -132,7 +132,7 @@ export function measurementErrors(m: Measurement, o: { probe: Did; device: Did; 
 /** The device's "no connection — connection back" notes for an outage the operator does not admit (an argument for the arbiter). */
 export interface Down { agreement: string; from: string; to: string }
 export const signDown = (keys: KeyPair, d: Down) => signWith(keys, DOMAIN.down, d);
-export const downOk = (device: Did, d: Signed<Down>) => sigOk(device, DOMAIN.down, d);
+export const downOk = (device: Did, d: Signed<Down>) => sigOk(device, DOMAIN.down, d, d.to);
 
 /** An outage of areas: a record in the operator's journal (without subscribers). to = null — still going on. */
 export interface Outage { id: string; areas: string[]; from: string; to: string | null }
@@ -234,6 +234,7 @@ export function checkArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number 
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });

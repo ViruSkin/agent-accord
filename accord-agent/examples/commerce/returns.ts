@@ -34,6 +34,10 @@ export async function startReturn(agent: Agent, shop: { did: Did; url: string },
 
 /** Hand the goods back at the counter: the phone calls a meeting with the shop's terminal; its signature goes into our `handed_back` fact. */
 export async function handBack(agent: Agent, id: HashId, link: ProximityLink) {
+  // not before the money is there: the refund from the shop's quote is locked in the network for us
+  const q = agent.deals.agreement(id)?.offer.quotes[0];
+  const refund = q ? await unseal((q.terms as { refund: unknown }).refund as never, agent.keys) as unknown as Money : null;
+  if (!refund || !agent.party?.myLines(id).some(l => l.payout === 0 && l.state === 'locked' && l.opening!.recipient.owner === agent.payTo().owner && l.opening!.currency === refund.currency && l.opening!.cap >= refund.amount)) throw new Error('the shop has not locked the refund: do not give the goods back yet');
   const cosign = await agent.meet(id, link, { with: 'seller', role: 'buyer' }) as unknown as Json;
   return agent.deals.fact(id, 'handed_back', { cosign }, 'buyer');
 }

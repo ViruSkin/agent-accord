@@ -2,7 +2,7 @@
 // the network group in the quote; a booking is a separate deal, and the money stays in it until the decision. The group outcome comes from the network: reached —
 // the trip takes place and the guide is paid at the meeting on site; not reached — everything comes back by itself. Until the decision you can change your mind.
 import type { Did, Json, Quote, HashId, ProximityLink } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Agent, Hit } from '../../src/agent.ts';
 import { PROFILE, tourPlan, type TourQuoteTerms, type Money } from './profile.ts';
 
@@ -46,7 +46,7 @@ export async function bookTrip(agent: Agent, c: CheckedTrip, o: { chain: ChainRe
   const outcome = new Promise<TripOutcome>(resolve => {
     const off = agent.onDeals((e: DealEvent) => {
       if (e.escrow !== id) return;
-      if (e.kind === 'fact' && (e.change.fact as { event?: string; role?: string } | null)?.event === 'cancel') cancelled = true;
+      if (factBy(e, 'cancel', 'tourist')) cancelled = true;
       if (e.kind === 'group') { off(); const n = Number(e.change.count); resolve(e.change.outcome === 'reached' ? { result: 'reached', count: n } : { result: 'refunded', reason: `the group did not fill up: ${n} of ${t.trip.min}` }); }
       else if (e.kind === 'closed' && (e.change.closure as { refunded?: boolean } | null)?.refunded) { off(); resolve({ result: 'refunded', reason: cancelled ? 'withdrawn before the decision' : 'the guide cancelled the trip' }); }
     }, { replay: true });

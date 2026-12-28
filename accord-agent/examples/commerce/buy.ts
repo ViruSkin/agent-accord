@@ -42,6 +42,20 @@ async function open<T>(x: unknown, keys: KeyPair): Promise<T> {
   return await unseal(x, keys) as T;
 }
 
+/**
+ * The shop's quote against what we asked for and the shop's own signed listing: one item, this variant and quantity, no dearer
+ * than published, the amounts add up. The quote is sealed, so nobody but us would notice another item or price in it.
+ */
+export function checkGoods(goods: GoodsPart, listing: Body, variant: number, quantity: number): void {
+  const l = listing as unknown as { product_code: string; sale_unit: string; measure?: { tolerance_pct?: number }; variants: { sku: string; price: Money }[] }, v = l.variants[variant]!;
+  const it = (goods.items ?? [])[0] as unknown as { product_code: string; sku: string; quantity: number; unit_price: Money; total: Money; max_total: Money } | undefined;
+  if (!it || goods.items.length !== 1 || it.product_code !== l.product_code || it.sku !== v.sku || it.quantity !== quantity) throw new Error('the shop quoted something other than what we asked for');
+  const cur = v.price.currency, price = it.unit_price?.amount, weight = l.sale_unit === 'weight';
+  if (!Number.isSafeInteger(price) || price < 0 || price > v.price.amount || [it.unit_price, it.total, it.max_total, goods.goods_total, goods.goods_max_total].some(m => m?.currency !== cur)) throw new Error('the price in the quote is not the one in the listing');
+  const total = weight ? Math.ceil(price * quantity / 1000) : price * quantity, max = weight ? Math.ceil(total * (100 + (l.measure?.tolerance_pct ?? 0)) / 100) : total;
+  if (it.total.amount !== total || goods.goods_total.amount !== total || it.max_total.amount !== goods.goods_max_total.amount || !(goods.goods_max_total.amount >= total && goods.goods_max_total.amount <= max)) throw new Error('the amounts in the quote do not add up');
+}
+
 export interface ArbiterChoice {
   trusted: { did: Did; url: string }[];
   require?: boolean;
@@ -63,6 +77,7 @@ export async function quotePurchase(agent: Agent, input: { hit: Hit; variant: nu
   const sq = await agent.deals.requestQuote(hit.author, hit.url, { items: [{ product_code: lb.product_code as string, sku: variant.sku, quantity: input.quantity }], ...(input.documents ? { documents: input.documents as unknown as Json } : {}) });
   const st = sq.terms as Body;
   const goods = await open<GoodsPart>(st.goods, agent.keys);            // contents and prices are sealed to us
+  checkGoods(goods, lb, input.variant, input.quantity);
   const from = st.ship_from as Body;
   const parcel = st.parcel as unknown as { weight_g: number; max_side_mm: number; fragile: boolean; storage: string };
   const filters = [
@@ -148,6 +163,7 @@ async function quotePickup(agent: Agent, input: Parameters<typeof quotePurchase>
   const st = sq.terms as Body;
   if (st.fulfillment !== 'pickup' || !st.pickup_at) throw new Error('the shop did not offer pickup');
   const goods = await open<GoodsPart>(st.goods, agent.keys);
+  checkGoods(goods, lb, input.variant, input.quantity);
   const at = st.pickup_at as Body;
   const dist = Math.round(distanceM(at.geo as unknown as Geo, input.zone));
   if (dist > (input.pickupRadiusM ?? 15_000)) throw new Error(`pickup location "${at.name}" is too far: ${(dist / 1000).toFixed(1)} km`);
@@ -309,6 +325,8 @@ export interface BuyInput {
   pickupRadiusM?: number;
   /** Documents for items sold against a document (a prescription, etc.): only the required fields. */
   documents?: DocumentPresentation[];
+  /** The most the purchase may cost with delivery (in the smallest units of the shop's currency): nobody looks at the price before the payment here. */
+  max_total?: number;
   log?: (s: string) => void;
 }
 
@@ -326,10 +344,12 @@ export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
   const reasons: string[] = [];
   for (const hit of options) {
     const title = (hit.record.body as Body).title;
-    try { pq = await quotePurchase(agent, { hit, variant: hit.variants[0]!, quantity: input.quantity, zone: input.zone, schema: input.query.schema, arbiters: input.arbiters,
+    try { const x = await quotePurchase(agent, { hit, variant: hit.variants[0]!, quantity: input.quantity, zone: input.zone, schema: input.query.schema, arbiters: input.arbiters,
       ...(input.service ? { service: input.service } : {}), ...(input.carrierRadiusM ? { carrierRadiusM: input.carrierRadiusM } : {}),
       ...(input.fulfillment ? { fulfillment: input.fulfillment } : {}), ...(input.pickupRadiusM ? { pickupRadiusM: input.pickupRadiusM } : {}),
-      ...(input.documents ? { documents: input.documents } : {}), log }); break; }
+      ...(input.documents ? { documents: input.documents } : {}), log });
+      if (input.max_total !== undefined && x.summary.total_max.amount > input.max_total) throw new Error(`costs up to ${x.summary.total_max.amount} ${x.summary.total_max.currency}, the limit is ${input.max_total}`);
+      pq = x; break; }
     catch (e) { reasons.push(`${title}: ${(e as Error).message}`); log(`${title} at ${hit.author.slice(0, 20)}…: ${(e as Error).message} — trying the next one`); }
   }
   if (!pq) throw new Error(`${input.fulfillment === 'pickup' ? 'no variant with pickup near you' : 'no variant with delivery to your zone'} (${reasons.join('; ')})`);
@@ -346,14 +366,14 @@ export async function buy(agent: Agent, input: BuyInput): Promise<BuyResult> {
 if (import.meta.main) {
   const { parseArgs } = await import('node:util');
   const { readFileSync } = await import('node:fs');
-  const { values: o } = parseArgs({ options: { data: { type: 'string' }, query: { type: 'string' }, quantity: { type: 'string' }, order: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, arbiter: { type: 'string' } } });
+  const { values: o } = parseArgs({ options: { data: { type: 'string' }, query: { type: 'string' }, quantity: { type: 'string' }, order: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, arbiter: { type: 'string' }, max: { type: 'string' } } });
   if (!o.chain?.includes('=') || !o['chain-id'] || !o.arbiter?.includes('=')) { console.error('required: --chain <network did>=<node url> --chain-id <network name> and --arbiter <did>=<url>'); process.exit(2); }
   const arb = { did: o.arbiter.slice(0, o.arbiter.indexOf('=')) as Did, url: o.arbiter.slice(o.arbiter.indexOf('=') + 1) };
   const chain = { did: o.chain.slice(0, o.chain.indexOf('=')) as Did, url: o.chain.slice(o.chain.indexOf('=') + 1), chain: o['chain-id'] };
   const order = JSON.parse(readFileSync(o.order ?? new URL('./order.json', import.meta.url).pathname, 'utf8')) as { zone: Geo; address: Body };
   const agent = await Agent.open(o.data ?? 'data/me');
   const query = JSON.parse(readFileSync(o.query ?? new URL('../queries/paint-large.json', import.meta.url).pathname, 'utf8')) as QueryTemplate;
-  const r = await buy(agent, { query, quantity: Number(o.quantity ?? 1), zone: order.zone, address: order.address, chain, arbiters: { trusted: [arb] }, log: console.log });
+  const r = await buy(agent, { query, quantity: Number(o.quantity ?? 1), zone: order.zone, address: order.address, chain, arbiters: { trusted: [arb] }, ...(o.max ? { max_total: Number(o.max) } : {}), log: console.log });
   agent.disconnectChain();
   console.log(r.ok ? `agreement concluded: ${r.agreementId}` : `no agreement: ${JSON.stringify(r.refusals)}`);
   console.log(JSON.stringify(r.summary, null, 2));

@@ -1,10 +1,10 @@
 // Own node list: shops, carriers and other nodes that the person added directly, without an indexer.
 // The agent itself verifies the node's passport, subscribes to its journal and to the trust journals (passport revocation is seen at once),
 // and searches the record copies with the same matching it uses to verify indexer responses. spec: 03, 09
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  discover, fetchLog, subscribeLog, requestPresentation, fetchParticipantSchemas, TrustFeed, matchRecord, authorDistance, hitDistance, inZone, queryErrors, recordKey, recordId,
+  discover, fetchLog, subscribeLog, requestPresentation, fetchParticipantSchemas, TrustFeed, matchRecord, authorDistance, hitDistance, inZone, queryErrors, recordKey, recordId, writeJson, writeFileAtomic, parseTime,
   type Channel, type Did, type Json, type KeyPair, type LogHead, type LogSubscription, type IndexerSchema, type SearchQuery, type SignedRecord, type RecordId,
 } from 'accord-core';
 import type { Hit, QueryTemplate, SearchOutcome } from './agent.ts';
@@ -41,13 +41,13 @@ export class OwnNodes {
 
   list(): OwnNode[] { return readdirSync(this.p.nodes).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(this.p.nodes, f), 'utf8')) as OwnNode); }
   get(did: Did): OwnNode | null { return existsSync(this.nPath(did)) ? JSON.parse(readFileSync(this.nPath(did), 'utf8')) as OwnNode : null; }
-  private save(n: OwnNode) { writeFileSync(this.nPath(n.did), JSON.stringify(n, null, 2) + '\n'); }
+  private save(n: OwnNode) { writeJson(this.nPath(n.did), n); }
 
   schemas(): IndexerSchema[] { return existsSync(this.p.schemas) ? JSON.parse(readFileSync(this.p.schemas, 'utf8')) as IndexerSchema[] : []; }
   private addSchemas(list: IndexerSchema[]) {
     const all = this.schemas();
     for (const s of list) if (!all.some(x => x.id === s.id)) all.push(s);
-    writeFileSync(this.p.schemas, JSON.stringify(all, null, 2) + '\n');
+    writeJson(this.p.schemas, all);
   }
   /** Schema by id or by name (the last one added with this name). */
   schema(ref: string): IndexerSchema | null { const l = this.schemas(); return l.find(s => s.id === ref) ?? l.filter(s => s.name === ref).at(-1) ?? null; }
@@ -108,13 +108,15 @@ export class OwnNodes {
     const n = this.get(did);
     if (!n) return;
     const schemas = new Map(this.schemas().map(s => [s.id, s.body]));
+    let add = '';
     for (const r of records) {
       if (r.visibility !== 'public' || r.schema === null) continue;
       const s = schemas.get(r.schema as RecordId);
       if (!s) continue;
       const copy: Copy = { record: r, id: recordId(r), schema: r.schema as RecordId, key: recordKey(s, r.type, r.body) };
-      appendFileSync(this.cPath(did), JSON.stringify(copy) + '\n');
+      add += JSON.stringify(copy) + '\n';
     }
+    if (add) appendFileSync(this.cPath(did), add, { mode: 0o600 });
     if (head) this.save({ ...n, head });
     if (records.length) for (const fn of this.changeListeners) { try { fn(did); } catch { /* */ } }
   }
@@ -126,7 +128,8 @@ export class OwnNodes {
       keep: 'always',
       ...(n.head ? { anchor: n.head } : {}),
       onRecords: recs => { if (recs.length) this.ingest(did, recs, sub.head()); },
-      onError: e => this.drop(did, `journal history diverged: ${e.message}`),
+      // only another history is a reason to drop the node; after a broken or expired message the subscription is made again on the next use
+      onError: e => { if (/does not continue the known history|foreign records/.test(e.message)) this.drop(did, `journal history diverged: ${e.message}`); },
       onClose: () => this.subs.delete(did),
     });
     this.subs.set(did, sub);
@@ -152,16 +155,22 @@ export class OwnNodes {
     }
   }
 
+  private readonly read = new Map<Did, { stamp: string; copies: Copy[] }>();
   /** Current records of the node: for types with a key, the latest per key. */
   current(did: Did): Copy[] {
-    if (!existsSync(this.cPath(did))) return [];
-    const byKey = new Map<string, Copy>(), out: Copy[] = [];
-    for (const l of readFileSync(this.cPath(did), 'utf8').split('\n')) {
-      if (!l) continue;
-      const c = JSON.parse(l) as Copy;
-      if (c.key === null) out.push(c); else byKey.set(`${c.record.type} ${c.key}`, c);
-    }
-    return [...out, ...byKey.values()].sort((a, b) => a.record.seq - b.record.seq);
+    const f = this.cPath(did);
+    if (!existsSync(f)) return [];
+    const stampOf = () => { const s = statSync(f); return `${s.size} ${s.mtimeMs}`; };
+    const stamp = stampOf(), have = this.read.get(did);
+    if (have?.stamp === stamp) return have.copies;
+    const latest = new Map<string, Copy>(), lines = readFileSync(f, 'utf8').split('\n').filter(l => l);
+    for (const l of lines) { const c = JSON.parse(l) as Copy; latest.set(c.key === null ? c.id : `${c.record.type} ${c.key}`, c); }
+    const copies = [...latest.values()].sort((a, b) => a.record.seq - b.record.seq);
+    // superseded copies are of no use: once they are most of the file, it is rewritten
+    const compact = lines.length > 200 && lines.length > 2 * copies.length;
+    if (compact) writeFileAtomic(f, copies.map(c => JSON.stringify(c) + '\n').join(''));
+    this.read.set(did, { stamp: compact ? stampOf() : stamp, copies });
+    return copies;
   }
 
   /** Search the own list with the same matching used to verify indexer responses. source — the agent's did. */
@@ -173,7 +182,9 @@ export class OwnNodes {
     if (e.length) throw new Error(`the query does not fit schema ${schema.name}: ${e.join('; ')}`);
     const hits: Hit[] = [];
     for (const n of this.list()) {
-      if (n.dropped || (this.trust && this.trust.credentialProblem(n.credential as never))) continue;
+      // without the trust feed revocations are not visible, but the term of the passport is
+      if (n.dropped || (this.trust ? this.trust.credentialProblem(n.credential as never) : !((parseTime(n.credential.expires_at) ?? 0) > Date.now()))) continue;
+      if (this.trust && !this.subs.has(n.did)) void this.follow(n.did);
       const cur = this.current(n.did).filter(c => c.schema === schema.id).map(c => c.record);
       const byAuthor = authorDistance(schema.body, query, cur);
       if (query.near && query.near.on !== 'record' && !inZone(query, byAuthor)) continue;

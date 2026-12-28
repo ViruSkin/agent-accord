@@ -2,9 +2,9 @@
 // regulator, a meter verified by a laboratory, a deposit and an arbiter drawn by lot. At the end of each period the agent itself, by a one-shot
 // trigger rather than polling, takes a reading from the meter, calculates the bill by the tariff and pays only that. The end of the
 // meter verification is a one-shot trigger: the person is told at once. The end of the contract is a last reading and a reconciliation of the debt.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, commonArbiters, presentDocument, request, createEnvelope, HttpChannel, openDispute, type Did, type Json, type Quote, type HashId, type HeldDocument, type ArbiterFeeCap } from 'accord-core';
+import { arbiterQuoteFee, commonArbiters, presentDocument, request, createEnvelope, HttpChannel, openDispute, type Did, type Json, type Quote, type HashId, type HeldDocument, type ArbiterFeeCap, writeJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, METER_FIELDS, utilityPlan, periodPlan, drawArbiter, checkTariff, checkMeter, billOf, nextBase, renewBase, finalDebt, depositOf,
   started, periodEnd, type Resource, type Reading, type Tariff, type SupplierQuoteTerms, type PeriodQuoteTerms, type Money } from './profile.ts';
@@ -57,7 +57,7 @@ export interface Utility {
 }
 const file = (a: Agent) => join(a.dir, 'utilities.json');
 const all = (a: Agent): Record<string, Utility> => existsSync(file(a)) ? JSON.parse(readFileSync(file(a), 'utf8')) : {};
-const saveAll = (a: Agent, x: Record<string, Utility>) => writeFileSync(file(a), JSON.stringify(x, null, 2));
+const saveAll = (a: Agent, x: Record<string, Utility>) => writeJson(file(a), x);
 export const utility = (a: Agent, id: HashId): Utility | null => all(a)[id] ?? null;
 const update = (a: Agent, id: HashId, f: (u: Utility) => Utility) => { const x = all(a); if (x[id]) { x[id] = f(x[id]!); saveAll(a, x); } };
 

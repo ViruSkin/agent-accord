@@ -4,9 +4,9 @@
 // of closing. On "filled" the agent itself checks the result, the fills and the settlement deals and moves the cover there (ADR 0094):
 // the buyer — the money to the seller (opens the settlement deal), the seller — the securities as a deposit with a hidden condition.
 import { verifyCredentialBundle, verifyCallResult, orderCommit, commonArbiters, arbiterQuoteFee, openDispute, sendEvidence, HttpChannel, toB64u,
-  type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult } from 'accord-core';
+  type Did, type Json, type Quote, type HashId, type CallOrder, type CallResult, writeJson, atTime } from 'accord-core';
 import { encryptFor, type DealEvent } from '../../../accord-chain/src/index.ts';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, VENUE_CLAIM, SETTLE_PAYOUT, ORDER_PAYOUT, legErrors, orderPlan, coverOf, settleId, settleSalt, settleCommit, settlePlan, settleKeys, movesOf, samePlan,
@@ -22,12 +22,12 @@ export type OrderOutcome = { result: 'unfilled'; price: number | null } | { resu
 interface OrderRec { id: HashId; venue: Did; terms: PeriodTerms; order: CallOrder; salt: string; commit: string; reveal_ms: number; ref: string; sref: string; reveal: boolean; settle: boolean }
 const ordersFile = (a: Agent) => join(a.dir, 'stocks-orders.json');
 const loadOrders = (a: Agent): Record<string, OrderRec> => existsSync(ordersFile(a)) ? JSON.parse(readFileSync(ordersFile(a), 'utf8')) : {};
-const saveOrder = (a: Agent, r: OrderRec) => writeFileSync(ordersFile(a), JSON.stringify({ ...loadOrders(a), [r.id]: r }, null, 2) + '\n');
+const saveOrder = (a: Agent, r: OrderRec) => writeJson(ordersFile(a), { ...loadOrders(a), [r.id]: r });
 /** What the agent is running now: triggers, subscriptions, orders. */
-const running = new WeakMap<Agent, { timers: Set<ReturnType<typeof setTimeout>>; offs: Set<() => void>; ids: Set<string> }>();
+const running = new WeakMap<Agent, { timers: Set<() => void>; offs: Set<() => void>; ids: Set<string> }>();
 const rt = (a: Agent) => { let r = running.get(a); if (!r) running.set(a, r = { timers: new Set(), offs: new Set(), ids: new Set() }); return r; };
 /** Stop running orders (as when the agent shuts down): triggers and subscriptions are removed. */
-export function stopOrders(a: Agent) { const r = running.get(a); if (!r) return; for (const t of r.timers) clearTimeout(t); for (const off of r.offs) off(); running.delete(a); }
+export function stopOrders(a: Agent) { const r = running.get(a); if (!r) return; for (const cancel of r.timers) cancel(); for (const off of r.offs) off(); running.delete(a); }
 /** After a restart: continue the orders from the file (reveal, move, dispute — by the network snapshot). Outcomes by order id. */
 export function resumeOrders(a: Agent): Record<string, Promise<OrderOutcome>> {
   const out: Record<string, Promise<OrderOutcome>> = {};
@@ -92,7 +92,7 @@ function follow(agent: Agent, rec: OrderRec): Promise<OrderOutcome> {
   const o = { order: rec.order, settle: rec.settle };
   const c = { venue: rec.venue };
   const R = rt(agent); R.ids.add(id);
-  const later = (ms: number, fn: () => void) => { const h = setTimeout(() => { R.timers.delete(h); fn(); }, Math.max(0, ms)); R.timers.add(h); };
+  const later = (ms: number, fn: () => void) => { const cancel = atTime(Date.now() + ms, () => { R.timers.delete(cancel); fn(); }); R.timers.add(cancel); };
   party.bind(rec.ref, id);
   const facts = () => party.deal(id)?.facts ?? [];
 
@@ -104,7 +104,7 @@ function follow(agent: Agent, rec: OrderRec): Promise<OrderOutcome> {
     && all.slice(i + 1).every(x => x?.payout !== ORDER_PAYOUT.venue));
   const guard = async () => {
     const d = party.deal(id);
-    if (!d || d.closed || d.facts.some(x => (x.event === 'settled' || x.event === 'disputed') && x.role !== 'arbiter')) return;
+    if (!d || d.closed || d.facts.some(x => (x.event === 'settled' && x.role === 'venue') || (x.event === 'disputed' && x.role === 'investor'))) return;
     if (!legs.every(l => { const s = party.deal(l.settle); return !!s?.closed && !(s.closure as { refunded?: boolean } | null)?.refunded; })) return;
     const certs = await Promise.all(legs.map(l => party.closureCert(l.settle)));
     disputed = true;
@@ -132,7 +132,7 @@ function follow(agent: Agent, rec: OrderRec): Promise<OrderOutcome> {
     const on = (e: DealEvent) => {
       if (e.escrow === id) {
         const f = e.change.fact as { event?: string; role?: string; data?: { result?: unknown; legs?: Leg[]; moves?: Move[] } } | undefined;
-        if (e.kind === 'fact' && f?.role === 'venue' && (f.event === 'filled' || f.event === 'unfilled')) {
+        if (e.kind === 'fact' && f?.role === 'venue' && !result && !contested && (f.event === 'filled' || f.event === 'unfilled')) {
           const v = verifyCallResult(f.data?.result, { organizer: c.venue, market: t.market, mine: { deal: id, commit, order: o.order } });
           let errs = !v.ok ? v.errors : f.event === 'unfilled' ? (v.mine?.qty ? ['by the result the order was filled, but the venue marked "unfilled"'] : [])
             : legErrors(t.market, (v as { result: CallResult }).result, id, f.data?.legs ?? [], v.mine?.fills ?? []);

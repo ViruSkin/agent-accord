@@ -2,6 +2,7 @@
 // get a pass to a one-time key and search with that key. The whole deal is run by a one-time identity, the same key:
 // the quote, the offer, the deal key and the one-time payer wallet. The indexer learns neither the person's did nor their
 // address; the money reaches the one-time wallet by a shielded transfer, and the operation limit is by the person's passport, anonymously.
+import { factBy } from '../../../accord-chain/src/index.ts';
 import { join } from 'node:path';
 import { request, createEnvelope, HttpChannel, verifySearchPass, MT_INDEXER_PRICING, MT_INDEXER_PRICING_LIST, MT_INDEXER_PASS, MT_INDEXER_PASS_ISSUED,
   type Did, type Json, type HashId, type Pricing, type SearchPass } from 'accord-core';
@@ -46,7 +47,7 @@ export async function buySearchPass(agent: Agent, ix: Peer, plan: string, o: { c
     await pp.wallet.waitBalance(t.plan.price.currency, t.plan.price.amount);
     const outcome = new Promise<'issued' | 'refund'>(r => { const off = pp.on(e => {
       if (e.escrow !== res.id) return;
-      if (e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'issued') { off(); r('issued'); }
+      if (factBy(e, 'issued', 'indexer')) { off(); r('issued'); }
       if (e.kind === 'refundable') { off(); r('refund'); }
     }); });
     const f = await deals.fund(res.id, [{ cap: t.plan.price.amount, to: t.pay_to }]);

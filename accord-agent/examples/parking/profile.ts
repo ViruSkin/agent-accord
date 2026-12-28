@@ -56,6 +56,8 @@ export const markHash = (m: Mark): string => m.sum ? sumsAbout(markId(m), { fee:
 export interface QuoteTerms {
   lot: string; tariff: Tariff; plan: PlanParams; cap: number;
   arbiters: Did[]; arbiter_fee_cap: ArbiterFeeCap; require_arbiter: true; deal_key: Did; pay_to: ShieldedAddress;
+  /** Until when the payment must be in the network: later the reserve is given up. */
+  pay_by?: string;
 }
 export interface ParkingPayment { mode: 'chain-escrow'; chain: Did; chain_url: string; currency: string; plan: PlanPublic; keys: Record<string, Did>; pay_to: Record<string, ShieldedAddress> }
 
@@ -73,6 +75,7 @@ export function checkArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number 
   for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
     const v = verifyQuote(q, { to: offer.author });
     if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
     fees.set(q.issuer, arbiterQuoteFee(q));
   }
   const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });

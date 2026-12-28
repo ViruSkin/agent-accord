@@ -4,7 +4,7 @@
 // a venue, an employer): checking signatures and revocation at the moment of presentation, and an event if the document is revoked later.
 import { seal, selectDisclosures, verifyCredentialBundle, verifyDocumentPresentation, statusTag, documentDigest,
   type Did, type Json, type Quote, type HashId, type HeldDocument, type DocumentPresentation, type Document } from 'accord-core';
-import { documentRevocation } from '../../../accord-chain/src/index.ts';
+import { documentRevocation, type ChainSource } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { request, createEnvelope, HttpChannel } from 'accord-core';
 import { PROFILE, AGENCY_CLAIM, COURT, govPlan, type CourtQuoteTerms, type AgencyQuoteTerms, type Money, type Requirement } from './profile.ts';
@@ -90,12 +90,12 @@ export function onRevoked(agent: Agent, docs: () => Document[], fn: (d: Document
  * The checker (a bank, a venue, an employer): the document is shown by its holder, signed by the right agency, valid and not
  * revoked, according to the network at the moment of presentation. Returns the fields the holder has shown.
  */
-export async function checkPresented(agent: Agent, p: DocumentPresentation, holder: Did, req: { type: string; agency: string; chainUrl: string }): Promise<{ fields: Record<string, Json>; document: Document }> {
+export async function checkPresented(agent: Agent, p: DocumentPresentation, holder: Did, req: { type: string; agency: string; chain: ChainSource }): Promise<{ fields: Record<string, Json>; document: Document }> {
   const v = verifyDocumentPresentation(p, holder, (await agent.trust()).view);
   if (!v.ok) throw new Error(`document: ${v.errors.join('; ')}`);
   if (v.document.type !== req.type) throw new Error('wrong document');
   if (!v.signers.some(s => s.kind === 'organization' && s.claims[AGENCY_CLAIM] === req.agency)) throw new Error(`the document is not signed by agency ${req.agency}`);
-  const r = await documentRevocation(req.chainUrl, v.document);
+  const r = await documentRevocation(req.chain, v.document);
   if (r) throw new Error('the document has been revoked');
   return { fields: v.fields, document: v.document };
 }

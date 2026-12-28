@@ -1,6 +1,7 @@
 // Customs at the buyer's agent (ADR 0048): collect and verify the shop's invoice, calculate the duty itself by the public
 // tariff, pay it into escrow to the customs of the destination country, receive the release and show it to the shop.
 import { request, createEnvelope, HttpChannel, unseal, isSealed, verifyCredentialBundle, documentDigest, type Did, type Json, type HashId, type HeldDocument } from 'accord-core';
+import { factBy } from '../../../accord-chain/src/index.ts';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, CUSTOMS_CLAIM, INVOICE_FIELDS, RELEASE_FIELDS, dutyOf, customsPlan, type InvoiceFields, type CustomsQuoteTerms } from '../customs/profile.ts';
 
@@ -14,7 +15,7 @@ export async function fetchInvoice(agent: Agent, shop: Place, id: HashId): Promi
   if (!isSealed(s)) throw new Error('the invoice must be sealed to us');
   const h = await unseal(s, agent.keys) as unknown as HeldDocument;
   if (h.document.holder !== agent.did || h.document.sigs[0]?.by !== shop.did) throw new Error('the invoice is not from this shop or not issued to us');
-  agent.documents.add([h]);
+  if (!agent.documents.add([h]) && !agent.documents.get(h.document.id)) throw new Error('the fields are not from this invoice');
   if (agent.documents.present(h.document.id, ['order']).disclosures.find(d => d.name === 'order')?.value !== id) throw new Error('the invoice is for another order');
   return h;
 }
@@ -51,7 +52,7 @@ export async function clearCustoms(agent: Agent, customs: Place, invoice: HeldDo
       keys: { importer: me, customs: t.deal_key }, pay_to: { importer: agent.payTo(), customs: t.pay_to } } } as unknown as Json });
   if (!res.ok) throw new Error(`customs did not accept the declaration: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
-  const cleared = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && e.kind === 'fact' && (e.change.fact as { event?: string }).event === 'cleared') { off(); r(); } }); });
+  const cleared = new Promise<void>(r => { const off = agent.party!.on(e => { if (e.escrow === res.id && factBy(e, 'cleared', 'customs')) { off(); r(); } }); });
   const f = await agent.deals.fund(res.id, [{ cap: duty, to: t.pay_to }]);
   if (!f.ok) throw new Error(`the duty was not locked: ${f.error}`);
   await cleared;

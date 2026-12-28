@@ -206,7 +206,7 @@ export async function driverReputation(agent: Agent, r: CheckedRide, trustedChai
  * ok — confirm ("ok"), otherwise a dispute.
  */
 export function checkFare(agent: Agent, id: HashId, r: CheckedRide, o: { policy?: TaxiPolicy; track?: Geo[] } = {}): { ok: boolean; fare: number | null; expected: number } {
-  const facts = agent.party?.deal(id)?.facts ?? [];
+  const facts = (agent.party?.deal(id)?.facts ?? []).filter(f => f.role === 'car');
   const dropped = facts.find(f => f.event === 'dropped'), arrived = facts.find(f => f.event === 'arrived'), met = facts.find(f => f.event === 'met');
   const cm = (dropped?.data as { fare?: unknown } | null)?.fare;
   const fare = typeof cm === 'string' ? agent.party!.amount(cm)?.value ?? null : null;

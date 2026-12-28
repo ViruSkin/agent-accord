@@ -1,8 +1,8 @@
 // A loan at the borrower's agent (profile credit/v0, ADR 0101): the lender's quote with a passport and a license, a check of
 // the schedule and the plan, locking the collateral. The agent pays the installments itself by a one-shot trigger before each due date (not by polling):
 // exactly the amounts from the schedule, into the same deal. The network releases the loan amount, the installments to the lender and the collateral return.
-import { verifyCredentialBundle, type Did, type Json, type Quote, type HashId } from 'accord-core';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { verifyCredentialBundle, type Did, type Json, type Quote, type HashId, writeJson, atTime } from 'accord-core';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent } from '../../src/agent.ts';
 import { PROFILE, LENDER_CLAIM, PAYOUT, MAX_INSTALLMENTS, creditPlan, commitsOf, installmentsOf, type Money, type CreditQuoteTerms } from './profile.ts';
@@ -31,8 +31,8 @@ export async function quoteCredit(agent: Agent, lender: { did: Did; url: string 
 interface Saved { id: HashId; currency: string; schedule: CreditQuoteTerms['schedule']; salts: string[]; pay_to: CreditQuoteTerms['pay_to']; paid: number[]; autopay: boolean }
 const file = (a: Agent) => join(a.dir, 'credits.json');
 const load = (a: Agent): Record<string, Saved> => existsSync(file(a)) ? JSON.parse(readFileSync(file(a), 'utf8')) : {};
-const save = (a: Agent, x: Record<string, Saved>) => writeFileSync(file(a), JSON.stringify(x, null, 2));
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const save = (a: Agent, x: Record<string, Saved>) => writeJson(file(a), x);
+const timers = new Map<string, () => void>();
 
 /** Pay installment k (amount and salt come from the schedule). Repeating is harmless: a paid installment is not paid again. */
 export async function payInstallment(agent: Agent, id: HashId, k: number) {
@@ -53,11 +53,11 @@ export function scheduleInstallments(agent: Agent, id: HashId, margin_ms = 0) {
     const key = `${agent.did}|${id}|${k}`;
     if (c.paid.includes(k) || timers.has(key)) return;
     const at = d.funded_at! + (k + 1) * c.schedule.period_ms - margin_ms;
-    timers.set(key, setTimeout(() => { timers.delete(key); void payInstallment(agent, id, k).catch(() => {}); }, Math.max(0, at - Date.now())));
+    timers.set(key, atTime(at, () => { timers.delete(key); void payInstallment(agent, id, k).catch(() => {}); }));
   });
 }
 /** Stop the triggers (the agent is shutting down). */
-export function stopCredits(agent: Agent) { for (const [k, t] of timers) if (k.startsWith(`${agent.did}|`)) { clearTimeout(t); timers.delete(k); } }
+export function stopCredits(agent: Agent) { for (const [k, cancel] of timers) if (k.startsWith(`${agent.did}|`)) { cancel(); timers.delete(k); } }
 
 /**
  * Take a loan: agreement, locking the collateral. autopay — the agent pays the installments itself (margin_ms before the due date); done — the outcome
@@ -89,7 +89,7 @@ export async function takeCredit(agent: Agent, c: CheckedCredit, o: { chain: Cha
   if (!f.ok) throw new Error(`the collateral was not locked: ${f.error}`);
   return { id, done };
 }
-const stopFor = (agent: Agent, id: string) => { for (const [k, t] of timers) if (k.startsWith(`${agent.did}|${id}|`)) { clearTimeout(t); timers.delete(k); } };
+const stopFor = (agent: Agent, id: string) => { for (const [k, cancel] of timers) if (k.startsWith(`${agent.did}|${id}|`)) { cancel(); timers.delete(k); } };
 /** After an agent restart: installment triggers for all open loans. */
 export function resumeCredits(agent: Agent, margin_ms = 0) { for (const id of Object.keys(load(agent))) scheduleInstallments(agent, id as HashId, margin_ms); }
 export type { Money };
