@@ -4,10 +4,10 @@
 // An auditor is an organisation, so it is built on the node framework (accord-node): journal, passport, server.
 import { join } from 'node:path';
 import {
-  replyTo, AccordError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_TAGKEY, auditTagKey, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED, readJson, writeJson,
+  replyTo, AccordError, verifyWarrant, verifyEnvelope, openAuditShare, seal, recordId, MT_AUDIT_DISCLOSE, MT_AUDIT_TAGKEY, auditTagKey, networkSetOf, MT_AUDIT_SHARES, RT_AUDIT_DISCLOSED, readJson, writeJson,
   type Did, type Json, type MessageHandler, type Warrant,
 } from 'accord-core';
-import { auditCopies, auditContext } from '../../accord-chain/src/index.ts';
+import { auditCopies, auditContext, ChainClient } from '../../accord-chain/src/index.ts';
 import { Node } from '../../accord-node/src/index.ts';
 import { inScope } from './disclose.ts';
 
@@ -46,9 +46,9 @@ export class Auditor {
     if (from !== w.to) throw new AccordError('forbidden', 'shares are given only to whoever the warrant names');
     // warrants to remove or to order something are not for auditors
     if (w.scope.escrow === undefined && !w.scope.txs && !w.scope.person) throw new AccordError('forbidden', 'the warrant is not for a disclosure: scope escrow, txs or person is required');
-    // search by person: only this person's tag key; who is being searched for is not written to the journal (everyone can see it) — only the warrant
+    // search by person: only this person's tag keys, of all our key sets — earlier operations stay findable; who is being searched for is not written to the journal (everyone can see it) — only the warrant
     if (w.scope.person) {
-      const tagkey = await seal({ key: auditTagKey(this.keys, w.scope.person) }, [w.to]) as unknown as Json;
+      const tagkey = await seal({ keys: this.tagKeysOf(w.scope.person) }, [w.to]) as unknown as Json;
       const record = await this.node.log.append({ type: RT_AUDIT_DISCLOSED, body: { warrant: v.id, issuer: w.issuer, to: w.to, txs: [], search: true, at: new Date().toISOString() } as unknown as Json });
       return { shares: [], record: recordId(record), tagkey };
     }
@@ -63,6 +63,25 @@ export class Auditor {
     return { shares, record: recordId(record) };
   }
 
+  private tagKeysOf(person: Did): string[] { return Array.from({ length: this.keys.gen + 1 }, (_, set) => auditTagKey(this.keys, person, set)); }
+
+  /**
+   * Rotate the keys (same did) and tell the network. From then on wallets seal copies for the new set and take new tag keys; copies and tags made
+   * earlier still open under a warrant: the former secrets stay with the auditor.
+   */
+  async rotateKeys(o: { nextPath?: string; afterPath?: string; leaked?: boolean } = {}) {
+    const r = await this.node.rotateKeys(o);
+    if (this.chainUrl) await this.announceKeys();
+    return r;
+  }
+  /** Tell the network about our rotations it has not recorded yet. A server does it on starting: the keys may have been rotated while it was off. */
+  async announceKeys(): Promise<void> {
+    if (!this.chainUrl || !this.keys.gen) return;
+    const { chain } = await (await fetch(new URL('/status', this.chainUrl))).json() as { chain: string };
+    const c = await ChainClient.connect(this.chainUrl, this.keys, chain);
+    try { if (networkSetOf(this.did) < this.keys.gen) await c.must('keys.rotate', {}); } finally { c.close(); }
+  }
+
   /** Disclosures recorded in the auditor's journal. */
   async disclosures() { return (await this.node.log.list()).filter(r => r.type === RT_AUDIT_DISCLOSED).map(r => r.body as unknown as { warrant: string; issuer: Did; to: Did; txs: string[]; at: string }); }
 
@@ -71,7 +90,10 @@ export class Auditor {
       // the tag key goes only to the person themselves (did from the envelope signature), sealed for them
       [MT_AUDIT_TAGKEY]: async env => {
         if (!verifyEnvelope(env).ok) throw new AccordError('forbidden', 'the envelope failed verification');
-        return replyTo(this.keys, env, { type: MT_AUDIT_TAGKEY, body: { sealed: await seal({ key: auditTagKey(this.keys, env.from) }, [env.from]) } as unknown as Json });
+        // which of our key sets the network has recorded is known to the wallet
+        const set = (env.body as { set?: unknown } | null)?.set;
+        if (!Number.isSafeInteger(set) || (set as number) < 0 || (set as number) > this.keys.gen) throw new AccordError('bad_request', '{ set } — the number of our key set');
+        return replyTo(this.keys, env, { type: MT_AUDIT_TAGKEY, body: { sealed: await seal({ key: auditTagKey(this.keys, env.from, set as number) }, [env.from]) } as unknown as Json });
       },
       [MT_AUDIT_DISCLOSE]: async env => {
         // the requester's key set is needed to seal the shares for them: it is in the envelope signature

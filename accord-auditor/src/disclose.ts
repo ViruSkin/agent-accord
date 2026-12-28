@@ -56,13 +56,13 @@ export async function searchPerson(keys: KeyPair, members: { did: Did; url: stri
   // the jurisdiction whose auditors are named
   const j = cfg?.jurisdictions.find(x => members.length && members.every(m => x.members.some(y => y.did === m.did)));
   if (!j) throw new Error('the auditors do not belong to one jurisdiction of the network');
-  const given: Record<number, string> = {}, refused: { did: Did; error: string }[] = [];
+  const given: Record<number, string[]> = {}, refused: { did: Did; error: string }[] = [];
   await Promise.all(members.map(async m => {
     try {
       const res = await request(new HttpChannel(m.url), keys, createEnvelope(keys, { to: m.did, type: MT_AUDIT_DISCLOSE, body: { warrant } as never }), MT_AUDIT_SHARES);
       const s = (res.body as { tagkey?: unknown }).tagkey;
       const i = j.members.findIndex(x => x.did === m.did);
-      if (i >= 0 && isSealed(s)) given[i] = ((await unseal(s, keys)) as { key: string }).key;
+      if (i >= 0 && isSealed(s)) given[i] = ((await unseal(s, keys)) as { keys: string[] }).keys;
     } catch (e) { refused.push({ did: m.did, error: (e as Error).message }); }
   }));
   const find = tagFinder(given, j.members.length, j.k);

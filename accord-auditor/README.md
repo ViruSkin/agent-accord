@@ -10,6 +10,8 @@ two-of-three threshold.
   transactions), why, whom to give the shares to and until when. The shares are sealed for whoever the warrant names.
 - **Every disclosure is in the auditor's journal** (`audit.disclosed`): under whose warrant, to whom, which transactions. Everyone
   can see how many times copies were opened.
+- **Keys can be rotated.** `keys rotate`, then restart `serve`: it tells the network, and wallets take new keys from the auditor.
+  Earlier transactions still open and are found under a warrant.
 - **A false copy shows.** After opening a copy, the recipient recomputes the transaction's commitments from its numbers and
   checks them against the network.
 
