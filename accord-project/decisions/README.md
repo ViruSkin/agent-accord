@@ -144,3 +144,4 @@ A log of architectural decisions. One file, one decision: `NNNN-short-name.md`.
 - [0124. The "state payments" sphere: benefits in money or in shares](0124-domain-benefits.md) — accepted
 - [0125. The "booking a master" sphere](0125-domain-appointment.md) — accepted
 - [0126. Job board: anonymous cards and invitations](0126-job-board.md) — accepted
+- [0127. Joint purse: several people act as one party](0127-joint-purse.md) — accepted

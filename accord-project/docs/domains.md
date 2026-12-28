@@ -47,6 +47,7 @@ All are at profile version v0 and implemented with end-to-end scenarios.
 | Wages | `payroll/v0` | pay locked at the start of the period and released by the clock, tax at the payout, a part in shares at the auction price | [ADR 0123](../decisions/0123-domain-payroll.md) |
 | State payments | `benefits/v0` | the right by a document, one payment per person, a payment in money or in shares, a public total | [ADR 0124](../decisions/0124-domain-benefits.md) |
 | Booking a master | `appointment/v0` | free times, a move released by both sides, a replaced master | [ADR 0125](../decisions/0125-domain-appointment.md) |
+| Family | no profile of its own | a joint purse: common money by rules, votes, children's pocket money, a common refrigerator, leaving with a share | [ADR 0127](../decisions/0127-joint-purse.md) |
 | Group tours | `tours/v0` | a network group with a threshold by count, payment by attendance | [ADR 0088](../decisions/0088-domain-tours.md) |
 | Fundraising | `fund/v0` | a network group by amount, a pooled deal, hidden move of contributions | [ADR 0089](../decisions/0089-domain-fund.md), [ADR 0094](../decisions/0094-line-move.md), [ADR 0095](../decisions/0095-hidden-move.md) |
 | Securities | `stocks/v0` | a depository, call auction, coverage by line move | [ADR 0091](../decisions/0091-securities.md), [ADR 0092](../decisions/0092-call-auction.md), [ADR 0093](../decisions/0093-domain-stocks.md), [ADR 0094](../decisions/0094-line-move.md) |
