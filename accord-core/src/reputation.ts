@@ -40,6 +40,8 @@ export interface ChainClosure {
   settled_by_agreement: boolean;
   /** Whose deposits went to pay the arbiter — the losing roles (from the ruling). */
   forfeit: string[];
+  /** Losing roles that had not secured what they were ruled to pay (a claim, spec 06 §Claim). */
+  unpaid?: string[];
   closed_at: number;
 }
 /** Certificate: the closing and signatures of the network's validators. */
@@ -86,6 +88,8 @@ export interface ReviewBody {
   link: Quote | Offer | DealKeyBinding;
   /** The author was a party to the deal: a signature with the key of its role in this deal. */
   author_proof: { role: string; sig: string };
+  /** A review of the respondent of a claim: the quote of the arbiter that ruled (spec 07 §Lost claims). */
+  arbiter?: Quote;
   /** Person tag (spec 07 §Person's vote): one person — one vote about a participant. Verified by network-aware code (accord-chain). */
   person?: Json;
 }
@@ -111,6 +115,15 @@ export function linkedRoleKey(link: unknown, subject: Did, role: string, agreeme
   return isDid(k) ? k : null;
 }
 
+/** The role of the side a claim is made against (spec 06 §Claim). It does not sign the claim, so the review must show that it had agreed to the arbiter. */
+export const RESPONDENT_ROLE = 'respondent';
+function claimErrors(b: ReviewBody, cl: ChainClosure): string[] {
+  const q = verifyQuote(b.arbiter), theirs = (b.link as { terms?: { arbiters?: unknown } } | null)?.terms?.arbiters;
+  if (!cl.ruled) return ['a claim without a ruling says nothing about the respondent'];
+  if (!q.ok || q.quote.profile !== 'arbiter/v0' || (q.quote.terms as { deal_key?: unknown } | null)?.deal_key !== cl.keys.arbiter) return ['arbiter: the quote of the arbiter that ruled'];
+  return Array.isArray(theirs) && theirs.includes(q.quote.issuer) ? [] : ['the respondent did not agree to this arbiter'];
+}
+
 /**
  * Verification of a review: the author's signature; the certificate is signed by validators of a trusted network and is
  * about the same deal; the one being reviewed linked itself to the key of this role; the author is a party to this deal
@@ -131,6 +144,7 @@ export function verifyReview(r: unknown, trusted: TrustedChain[] = []): { ok: tr
   const key = linkedRoleKey(b.link, b.subject, b.role, b.agreement);
   if (!key || cl.keys[b.role] !== key) return { ok: false, errors: ['the subject did not hold this role in this deal'] };
   if (rec.author === b.subject) return { ok: false, errors: ['a review about oneself'] };
+  if (b.role === RESPONDENT_ROLE) { const e = claimErrors(b, cl); if (e.length) return { ok: false, errors: e }; }
   const ak = cl.keys[b.author_proof.role];
   let sig: Uint8Array;
   try { sig = fromB64u(b.author_proof.sig); } catch { return { ok: false, errors: ['author: signature'] }; }
@@ -153,6 +167,8 @@ export interface Reputation {
   disputed: number;
   refunded: number;
   ruled: number;
+  /** Claims after closed deals that were ruled on (spec 07 §Lost claims): how many, lost by the participant, lost and not paid. */
+  claims: { ruled: number; lost: number; unpaid: number };
   /** For an arbiter: the share of ruled cases where no provider (seller/carrier) lost. 1 — always for the provider, 0 — always against. */
   arbiter_executor_share: number | null;
   by_role: Record<string, { deals: number; rating: number }>;
@@ -187,7 +203,9 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
     const prev = latest.get(key);
     if (!prev || later(v.review, prev.rec)) latest.set(key, { rec: v.review, body: v.body, closure: v.closure });
   }
-  const list = [...latest.values()];
+  const all = [...latest.values()], list = all.filter(x => x.body.role !== RESPONDENT_ROLE);
+  // a claim is not one more deal with a rating: what counts is the ruling
+  const claims = [...new Map(all.filter(x => x.body.role === RESPONDENT_ROLE).map(x => [x.body.agreement, x.closure])).values()], lost = claims.filter(c => c.forfeit.includes(RESPONDENT_ROLE));
   const deals = new Map<string, { c: ChainClosure; role: string }>();
   for (const x of list) deals.set(x.body.agreement, { c: x.closure, role: x.body.role });
   const closures = [...deals.values()];
@@ -219,7 +237,7 @@ export function computeReputation(subject: Did, reviews: unknown[], opts: { trus
     rating: list.length ? Math.round(list.reduce((s, x) => s + x.body.rating, 0) / list.length * 100) / 100 : null,
     disputed: share(c => c.disputed), refunded: share(c => c.refunded), ruled: share(c => c.ruled),
     arbiter_executor_share: execWins.length ? Math.round(execWins.reduce((s, x) => s + x, 0) / execWins.length * 100) / 100 : null,
-    by_role,
+    by_role, claims: { ruled: claims.length, lost: lost.length, unpaid: lost.filter(c => c.unpaid?.includes(RESPONDENT_ROLE)).length },
     ...(opts.circle ? { circle: circleOf(list.map(x => ({ rec: x.rec, rating: x.body.rating })), opts.circle) } : {}),
     ...(opts.hidden ? { hidden: hiddenOf(reviews, subjects, opts.hidden, later) } : {}),
   };
@@ -286,10 +304,10 @@ import type { Log } from './log.ts';
  * Write a review to one's own journal. cert — the network's closure certificate; link — how the one being reviewed
  * linked itself to the role key (its quote or offer); authorKey — our key of our role in the deal.
  */
-export async function writeReview(log: Log, input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer; author: { role: string; key: KeyPair }; person?: Json }): Promise<SignedRecord> {
+export async function writeReview(log: Log, input: { cert: ClosureCert; role: string; subject: Did; rating: number; text: string; link: Quote | Offer; author: { role: string; key: KeyPair }; person?: Json; arbiter?: Quote }): Promise<SignedRecord> {
   const agreement = input.cert.closure.agreement;
   const sig = toB64u(signBytes(input.author.key, authorBytes({ agreement, author: log.author, subject: input.subject, role: input.role })));
-  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link: input.link, author_proof: { role: input.author.role, sig }, ...(input.person ? { person: input.person } : {}) } as unknown as Json;
+  const body = { subject: input.subject, role: input.role, agreement, rating: input.rating, text: input.text, closure: input.cert, link: input.link, author_proof: { role: input.author.role, sig }, ...(input.person ? { person: input.person } : {}), ...(input.arbiter ? { arbiter: input.arbiter } : {}) } as unknown as Json;
   return log.append({ type: RT_REVIEW, body });
 }
 
