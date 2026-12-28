@@ -13,6 +13,7 @@
 - **Breaking:** envelopes live for no more than an hour (spec 10); the claim of a redemption is bound to its holder, `issuer.cashout` is sealed (spec 12);
   passports and claims travel sealed, the reputation anchor is a VOPRF with a proof (spec 09).
 - A deal opened in the network under the agreed plan is concluded; quotes may carry `pay_by` (spec 04); what a party checks before it acts (spec 05).
+- **Breaking:** a deal key commits to a next set; the key given to a staff member is replaced when the assignment is withdrawn (spec 01, 12, ADR 0119): `keys.rotate { escrow }`, `key` in `staff.assign` carries the history.
 - The free share of search is per passport, by an anonymous proof (spec 03, ADR 0118): `indexer.free`. `verifier.user_credential.issued` is sealed (spec 14).
 - An agreement cannot be concluded later than 10 minutes after the offer expires (spec 04). An accreditation must be in force now, not only at
   the time of issue (spec 09). A stake serves one arbiter application (spec 06). Mirror bytes count toward the quota (spec 13).

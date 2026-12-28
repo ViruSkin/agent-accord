@@ -315,7 +315,7 @@ const issuesAsset = (s: State, did: string, c: string, at: number) => hasRole(s,
 /** Key rotations of one participant the network keeps: each signature carries them all. */
 export const MAX_ROTATIONS = 64;
 /** The result of an anonymous operation and of operations of shielded deals (signed by one-time keys) goes to everyone. */
-export const resultForAll = (tx: Tx): boolean => !!(tx.body as { rl?: unknown } | null)?.rl
+export const resultForAll = (tx: Tx): boolean => !!(tx.body as { rl?: unknown } | null)?.rl || (tx.type === 'keys.rotate' && !!(tx.body as { escrow?: unknown } | null)?.escrow)
   || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type === 'vote.cast'));
 
 export class Machine {
@@ -416,6 +416,11 @@ export class Machine {
         || unhex(p!.terms) !== escrowField(hashId({ plan: e.plan, keys: e.keys } as unknown as Json)) || !isFieldHex(p?.nf) || this.s.pool.nullifiers[p!.nf] || !this.proofOk(id)) return false;
       if (!dry) e.ops++;
       return true;
+    }
+    // a role key is replaced (a staff member was removed): only the owner of the next secret can do it, so it goes even when the allowance has been used up
+    if (tx.type === 'keys.rotate') {
+      const d = (tx.body as { escrow?: unknown } | null)?.escrow, e = typeof d === 'string' ? this.s.pescrows[d] : undefined;
+      return !!e && Object.values(e.keys).includes(tx.from) && (sigRotations(fromB64u(tx.sig)) ?? []).length > (this.s.key_rotations?.[tx.from] ?? []).length;
     }
     if (tx.type !== 'shield.escrow.fact' && tx.type !== 'shield.escrow.claim' && tx.type !== 'shield.escrow.deposit' && tx.type !== 'review.ticket') return false;
     const b = tx.body as { escrow?: unknown; fact?: { agreement?: unknown } } | null;

@@ -295,7 +295,7 @@ export class Node {
     this.party = p;
     p.on(e => {
       if (e.kind === 'closed' && e.change.closure) this.saveClosure(e.change.closure as unknown as Closure);
-      if (e.kind === 'closed') this.release(e.escrow);
+      if (e.kind === 'closed') void this.release(e.escrow);
       for (const fn of this.escrowListeners.keys()) this.deliver(fn, e);
     });
     for (const d of this.deals().deals()) {
@@ -471,13 +471,16 @@ export class Node {
     if (this.staff().some(s => s.did === did)) return;
     this.setConfig({ staff: [...this.staff(), { did, ...(name ? { name } : {}) }] });
   }
-  /** Remove a staff member: all their assignments are withdrawn, the stream is closed. Issued keys of open deals stay on the device —
-   *  that is why the node sees each fact of its deals in the network at once and can open a dispute. */
-  removeStaff(did: Did): void {
-    for (const [escrow, d] of Object.entries(this.duties())) if (d.staff === did) this.release(escrow);
+  /**
+   * Remove a staff member: all their assignments are withdrawn, the stream is closed, the keys of their open deals are replaced. Resolves when
+   * the network has confirmed that: from then on their device signs nothing. leaked — the device was stolen.
+   */
+  async removeStaff(did: Did, o: { leaked?: boolean } = {}): Promise<void> {
+    const rolled = Object.entries(this.duties()).filter(([, d]) => d.staff === did).map(([escrow]) => this.release(escrow, o));
     this.setConfig({ staff: this.staff().filter(s => s.did !== did) });
     for (const s of this.staffSinks.get(did) ?? []) s('accord.error', { code: 'forbidden', message: 'the staff member was removed' });
     this.staffSinks.delete(did);
+    await Promise.all(rolled);
   }
   /** Assignments: deal id → to whom. */
   duties(): Record<string, StaffDuty> { const f = Node.paths(this.dir).duties; return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; }
@@ -487,13 +490,13 @@ export class Node {
   private async assignmentOf(escrow: string, d: StaffDuty) {
     const deal = this.deals().deal(escrow as HashId)!;
     const peers = ((deal.agreement.offer.terms as { payment?: { keys?: Record<string, Did> } } | null)?.payment?.keys) ?? {};
-    return staffAssignment(d.staff, { escrow, role: d.role, seed: this.chain().dealSeed(escrow), peers, ...(d.task !== undefined ? { task: d.task } : {}) });
+    return staffAssignment(d.staff, { escrow, role: d.role, secret: this.chain().dealSecret(escrow), peers, ...(d.task !== undefined ? { task: d.task } : {}) });
   }
 
   /**
    * Assign a deal to a staff member: their device gets the key of our role in this deal at once (sealed for it) and
    * signs the meeting and facts with it. The staff member does not have the organization's key; the deal key works only for this deal and
-   * is withdrawn when it closes. Reassigning withdraws it from the previous one (the issued key stays with them until the deal closes).
+   * is withdrawn when it closes. Reassigning replaces the key: the previous staff member's device can sign no more.
    */
   async assign(agreementId: HashId, staff: Did, o: { role?: string; task?: Json } = {}): Promise<void> {
     if (!this.staff().some(s => s.did === staff)) throw new Error('this is not our staff member');
@@ -504,20 +507,25 @@ export class Node {
     const role = o.role ?? (my.length === 1 ? my[0]! : undefined);
     if (!role || !my.includes(role)) throw new Error(`specify the role: ${my.join(', ')}`);
     const all = this.duties(), prev = all[agreementId];
-    if (prev && prev.staff !== staff) this.release(agreementId);
+    if (prev && prev.staff !== staff) void this.release(agreementId);
     const duty: StaffDuty = { staff, role, at: new Date().toISOString(), ...(o.task !== undefined ? { task: o.task } : {}) };
     this.saveDuties({ ...this.duties(), [agreementId]: duty });
     const a = await this.assignmentOf(agreementId, duty);
     for (const s of this.staffSinks.get(staff) ?? []) s(MT_STAFF_ASSIGN, { tasks: [a] } as unknown as Json);
   }
 
-  /** Withdraw an assignment (the deal is closed or reassigned): the staff member's device erases the key. */
-  release(escrow: string): void {
+  /**
+   * Withdraw an assignment: the staff member's device erases the key. If the deal is still open, the key is also replaced, so nothing depends on
+   * whether the device obeyed. Resolves when the network has confirmed.
+   */
+  async release(escrow: string, o: { leaked?: boolean } = {}): Promise<void> {
     const all = this.duties(), d = all[escrow];
     if (!d) return;
+    const open = this.party?.deal(escrow), rolled = open && !open.closed ? this.party!.rollKey(escrow, o) : null;
     delete all[escrow];
     this.saveDuties(all);
     for (const s of this.staffSinks.get(d.staff) ?? []) s(MT_STAFF_RELEASE, { escrow });
+    await rolled;
   }
 
   /** Node streams: a staff member's device gets assignments at the moment they are made. */

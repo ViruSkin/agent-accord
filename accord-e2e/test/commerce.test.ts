@@ -1033,9 +1033,20 @@ describe('staff member of an organization (spec 01 §Organization staff, ADR 006
     const phoneOfCourier = watchStaffTasks(w.carrier.url, courier, node.did, { onAssign: t => onAssign(t), onRelease: e => onRelease(e) });
     await phoneOfCourier.ready;
     await w.shop.node.fact(id, 'handed_over');
+    // first it was given to another courier, who was then dismissed: the key they were given opens nothing any more
+    const former = generateKeyPair();
+    node.addStaff(former.did, 'former courier');
+    const theirs = new Promise<StaffTask>(res => { const s = watchStaffTasks(w.carrier.url, former, node.did, { onAssign: t => { res(t); }, onClose: () => s.close() }); });
+    await node.assign(id, former.did);
+    const old = await theirs;
+    await node.removeStaff(former.did);
+    const fc = await ChainClient.connect(w.chain.url, former, w.chain.chain);
+    try { expect(await sendFact(fc, old.key, { escrow: id, role: 'carrier', event: 'returned' })).toMatchObject({ ok: false }); } finally { fc.close(); }
     await node.assign(id, courier.did, { task: { note: 'entrance 2' } });
     const t = await got;
     expect(t.role).toBe('carrier');
+    expect(t.key.did).toBe(old.key.did);                                   // the party to the deal is the same, the key set is new
+    expect(t.key.gen).toBe(1);
     expect(t.key.did).not.toBe(node.did);                                  // the key of the deal, not the key of the organization
     expect(t.task).toEqual({ note: 'entrance 2' });
     // a second device of the same staff member (or a reconnection) gets the active assignments at once

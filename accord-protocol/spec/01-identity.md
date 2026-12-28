@@ -131,8 +131,9 @@ everything. The protocol does not transfer the right to sign to another did (§D
   itself would. Verifying parties need nothing new: the signature is the same as that of a party to the deal.
 - **A staff member** is a device did in the node's private list. The device subscribes with the `staff.watch` stream
   (the envelope is signed by its key); the node MUST refuse a did that is not on the list.
-- `staff.assign { tasks: [{ escrow, role, key, peers, task? }] }` — assignments. `key` is the secret of the role key (32
-  bytes, base64url), sealed for the staff member's did (section 02 §Private records); `peers` are the deal's role keys;
+- `staff.assign { tasks: [{ escrow, role, key, peers, task? }] }` — assignments. `key` is `{ seed, next, inception, rotations }`:
+  the present secret of the role key (32 bytes, base64url) and its public history, sealed for the staff member's did (section 02 §Private
+  records). The secret of the next set MUST NOT be sent; `peers` are the deal's role keys;
   `task` is the task for the staff member, in a format set by the organization. On subscription the node MUST
   immediately send all active assignments, and new ones at the moment they are issued. The device MUST check that the
   key from the secret matches `peers[role]`, otherwise the assignment is discarded.
@@ -140,8 +141,11 @@ everything. The protocol does not transfer the right to sign to another did (§D
   staff member was removed. The device MUST erase the key.
 - The staff member submits a fact to the network over their own connection: the transaction is signed with the role key
   (section 12), and there are no hidden amounts in such a fact. Facts with hidden amounts are submitted by the node.
-- **Risk.** An issued key cannot be revoked: it is the key of the deal. A stolen device gives only the open assignments
-  on it, and only within the role. The node receives every fact of its deals from the network at the moment it is
+- **Taking a key back (ADR 0119).** A role key is made with a commitment to a next set, like any key (§Key rotation). When an assignment in an
+  open deal is withdrawn, the organization MUST replace the key: `keys.rotate { escrow }` (section 12). The did in the deal stays the same; from
+  that block on the network accepts nothing signed by the former secret, whether or not the device has erased it. The next secret MUST NOT be
+  derivable from the present one.
+- **Risk.** Until that block the former device can still sign, only in its open assignments and only within the role. The node receives every fact of its deals from the network at the moment it is
   recorded (section 12) and can open a dispute. Which staff member handled the deal is known only to the organization.
 
 ## Device agents (v0, ADR 0110)

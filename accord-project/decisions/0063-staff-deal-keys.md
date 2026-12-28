@@ -27,7 +27,7 @@ passport. ADR 0030 already decided that the protocol does not transfer signing r
 ## Consequences
 - A courier's stolen phone gives away only the open assignments on it, and only within the role. The organization's key
   is not there.
-- An issued key cannot be revoked: it is the deal's key. The node sees every fact of its deals the moment it is written
+- An issued key cannot be revoked: it is the deal's key (changed by [0119](0119-replacing-a-role-key.md): it is replaced). The node sees every fact of its deals the moment it is written
   to the network and can open a dispute.
 - Only the organization knows which employee handled the deal. The buyer sees the role, not the person.
 - The organization's keys do not have to be split or issued with restrictions: the key model (ADR 0019, 0022) does not
