@@ -30,4 +30,5 @@ Each sphere is a folder `<name>/` with a description of the profile according to
 | [repair](repair/README.md) | Repair of belongings and dry cleaning: the workshop's deposit for the declared value of the item, the price after inspection within the price limit | draft v0, implemented |
 | [parking](parking/README.md) | Parking: entry and exit are meetings, the bill at the tariff from the quote | draft v0, implemented |
 | [travel](travel/README.md) | Flights, trains, coaches: lateness by the stations' common facts, compensation from the carrier's deposit, connections between carriers | draft v0, implemented |
+| [parcel](parcel/README.md) | Post, couriers, parcel lockers: hand-overs are meetings under an act, the holder answers for the declared value | draft v0, implemented |
 | [search-pass](search-pass/README.md) | A search subscription at an indexer: payment for a period, unlinkable (a common core profile) | draft v0, implemented |
