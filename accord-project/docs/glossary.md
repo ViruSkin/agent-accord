@@ -432,6 +432,29 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Operator | A metro or a bus company: its gates take a token per ride and do not know the passenger. |
 | Daily maximum | The most a passenger pays per day, however many rides and whichever operators. |
 
+## Sphere "Wages" (payroll)
+
+| Term | Definition |
+|---|---|
+| Pay period | A month or another span the pay is counted for: its own deal under the contract, locked at the start. |
+| Payday | The end of the period: the network releases the pay by its clock. |
+| Pay in shares | A part of the pay the worker chose to take in shares, at the price of a signed auction result. |
+| Severance | What the employer adds to the last pay if it was the one who ended the work. |
+
+## Sphere "State payments" (benefits)
+
+| Term | Definition |
+|---|---|
+| Program | What the state pays, to whom and how often: the unit (a currency or a security), the amount, the period, the document that gives the right. |
+| Public total | A record of the agency after a period: how many payments and how much, without people. |
+
+## Sphere "Booking a master" (appointment)
+
+| Term | Definition |
+|---|---|
+| Free time | A start at which the whole visit fits into the shift of a master who does all the services. |
+| Move | A new booking in place of the old one: once the new one is secured, both sides release the old and its money goes back. |
+
 ## Sphere "Utilities" (utility)
 
 | Term | Definition |
