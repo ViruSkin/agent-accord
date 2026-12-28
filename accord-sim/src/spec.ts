@@ -35,7 +35,9 @@ export interface CarrierSpec {
 }
 export interface BuyerSpec { id: string; name: string; birth_date: string; district: string; zone: Geo;
   address: { street: string; house: string; flat: string; postal_code: string; recipient: string; phone: string }; address_line: string; funds: number }
-export interface WorldSpec { seed: number; today: string; currency: string; city: { name: string; center: Geo }; shops: ShopSpec[]; carriers: CarrierSpec[]; buyers: BuyerSpec[] }
+export interface WorldSpec { seed: number; today: string; currency: string; city: { name: string; center: Geo }; shops: ShopSpec[]; carriers: CarrierSpec[]; buyers: BuyerSpec[];
+  /** A person whose refrigerator and car order by themselves. */
+  household: BuyerSpec }
 
 /** Shop location: a building (shopping centre) or a house number on a real street of the area. */
 interface Branch { name: string; area: string; road: string; building?: string; hours: string; kind?: Location['kind'] }
@@ -125,12 +127,15 @@ export function generateWorld(opts: { seed?: number; today?: Date } = {}): World
   });
   const used = new Set<string>();
   const uniqueName = () => { for (;;) { const n = personName(r); if (!used.has(n)) { used.add(n); return n; } } };
-  const buyers: BuyerSpec[] = Array.from({ length: 12 }, (_, i) => {
+  const person = (id: string): BuyerSpec => {
     const name = uniqueName(), area: Area = r.pick(AREAS.filter(a => a.residential));
     const a = addressIn(r, area);
-    return { id: 'buyer' + (i + 1), name, birth_date: r.f.date.birthdate({ min: 18, max: 75, mode: 'age' }).toISOString().slice(0, 10), district: area.name, zone: a.geo,
+    return { id, name, birth_date: r.f.date.birthdate({ min: 18, max: 75, mode: 'age' }).toISOString().slice(0, 10), district: area.name, zone: a.geo,
       address: { street: a.street, house: a.house, flat: a.flat, postal_code: a.postal_code, recipient: name, phone: phoneTH(r) }, address_line: a.line,
       funds: r.int(3, 15) * 10_000_00 };   // 30 000 – 150 000 ฿
-  });
-  return { seed, today: today.toISOString().slice(0, 10), currency: PHUKET.currency, city: { name: PHUKET.name, center }, shops, carriers: carriers(r, center), buyers };
+  };
+  const buyers = Array.from({ length: 12 }, (_, i) => person('buyer' + (i + 1)));
+  const list = carriers(r, center);
+  const household = { ...person('household'), funds: 200_000_00 };
+  return { seed, today: today.toISOString().slice(0, 10), currency: PHUKET.currency, city: { name: PHUKET.name, center }, shops, carriers: list, buyers, household };
 }

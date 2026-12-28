@@ -1,11 +1,12 @@
 // World director: buyer bots with different needs, and stories that sometimes do not go to plan.
 // Shops, couriers and arbiters react to events of the Accord network and to cases immediately, by subscription, with a
 // human-like pause (pauses set the pace of the story; they are not timer-based state checks).
-import { openDispute, HttpChannel, proximityPair, type Did, type HashId, type Json } from 'accord-core';
+import { openDispute, HttpChannel, proximityPair, type Did, type HashId, type Json, type MeetingToken, type ProximityLink } from 'accord-core';
 import type { DealEvent, PlanPublic } from '../../accord-chain/src/index.ts';
 import { quotePurchase, executePurchase, disputeDeposit } from '../../accord-agent/examples/commerce/buy.ts';
 import type { QueryTemplate } from '../../accord-agent/src/index.ts';
 import type { SimWorld, SimBuyer } from './world.ts';
+import { HouseholdLife } from './household.ts';
 import { makeRand, type Rand } from './random.ts';
 
 /** How the deal will go. */
@@ -26,7 +27,7 @@ export interface DirectorOptions {
 }
 
 /** The story of a deal and its amounts (hidden on the network — the director remembers them from the quotes). */
-interface Plan { story: Story; buyer: SimBuyer; title: string; goods: number; delivery: number }
+export interface Plan { story: Story; /** null — a device agent bought it. */ buyer: SimBuyer | null; title: string; goods: number; delivery: number; meet(link: ProximityLink): Promise<MeetingToken | null> }
 /** A deal fact from a network event. */
 const factOf = (e: DealEvent) => e.kind === 'fact' ? e.change.fact as { event: string; role: string; data: Record<string, Json> } | null : null;
 interface Need { label: string; schema: 'goods' | 'food'; query: (r: Rand) => QueryTemplate['filters']; quantity: (r: Rand) => number; big?: boolean }
@@ -48,6 +49,8 @@ const DEFAULT_MIX: Record<Story, number> = { happy: 60, silent: 12, wrong_item: 
 export class Director {
   readonly plans = new Map<HashId, Plan>();
   readonly outcomes: { id: HashId; story: Story; state: string; title: string }[] = [];
+  readonly home: HouseholdLife;
+  private handed = new Set<HashId>();
   private r: Rand;
   private speed: number;
   private mix: Record<Story, number>;
@@ -62,6 +65,7 @@ export class Director {
     this.mix = { ...DEFAULT_MIX, ...o.mix };
     this.log = o.log ?? (() => {});
     this.wireShops(); this.wireCarriers(); this.wireArbiters(); this.wireBuyers();
+    this.home = new HouseholdLife(w.household, this, makeRand((o.seed ?? 7) + 1), (a, b) => this.pause(a, b), this.log);
   }
 
   /** A human pause: from min to max seconds, sped up. */
@@ -69,11 +73,24 @@ export class Director {
   private plan(id: HashId) { return this.plans.get(id); }
   onClosed(fn: (o: Director['outcomes'][number]) => void) { this.closedListeners.add(fn); return () => this.closedListeners.delete(fn); }
 
+  /** The shop packs and hands the order over, once. */
+  private handOver(s: SimWorld['shops'][number], id: HashId) {
+    if (this.handed.has(id)) return;
+    this.handed.add(id);
+    void this.pause(2, 6).then(() => s.node.fact(id, 'handed_over').catch(() => {}));
+  }
+  /** A deal somebody else concluded (a device agent): it goes on like the others. */
+  adopt(id: HashId, p: Plan) {
+    this.plans.set(id, p);
+    const s = this.w.shops.find(x => x.node.party?.deal(id));
+    if (s) this.handOver(s, id);
+  }
+
   // ---------- shops: pack and hand over, agree to a settlement ----------
   private wireShops() {
     for (const s of this.w.shops) this.stops.push(s.node.onEscrow(e => {
       const f = factOf(e), p = this.plan(e.escrow as HashId);
-      if (e.kind === 'opened' && p) void this.pause(2, 6).then(() => s.node.fact(e.escrow as HashId, 'handed_over').catch(() => {}));
+      if (e.kind === 'opened' && p) this.handOver(s, e.escrow as HashId);
       if (f?.event === 'settlement' && f.role === 'buyer' && p)
         void this.pause(2, 5).then(() => s.node.fact(e.escrow as HashId, 'settlement', f.data).catch(() => {}));
     }));
@@ -132,7 +149,7 @@ export class Director {
 
   private async deliver(node: SimWorld['carriers'][number]['node'], id: HashId, p: Plan) {
     const [door, phone] = proximityPair();
-    const [cosign] = await Promise.all([node.meet(id, door, { with: 'buyer' }), p.buyer.agent.answerMeeting(phone, r => r.escrow === id)]);
+    const [cosign] = await Promise.all([node.meet(id, door, { with: 'buyer' }), p.meet(phone)]);
     await node.fact(id, 'delivered', { cosign: cosign as unknown as Json });
   }
 
@@ -194,7 +211,7 @@ export class Director {
           const r = await executePurchase(b.agent, pq, { address: b.spec.address, zone: b.spec.zone, chain: this.w.chain, policy: this.w.policy });
           if (!r.ok) continue;
           const id = r.agreementId as HashId;
-          this.plans.set(id, { story, buyer: b, title: pq.summary.title, goods: pq.summary.goods_max.amount, delivery: pq.carrier?.price.amount ?? 0 });
+          this.plans.set(id, { story, buyer: b, title: pq.summary.title, goods: pq.summary.goods_max.amount, delivery: pq.carrier?.price.amount ?? 0, meet: link => b.agent.answerMeeting(link, r => r.escrow === id) });
           this.log(`${b.spec.name} bought ${pq.summary.title} [${story}]`);
           return id;
         } catch { /* no delivery or out of stock — look at the next one */ }
@@ -208,6 +225,7 @@ export class Director {
   async run(o: { purchases?: number; revokeArbiterAfter?: number } = {}) {
     this.running = true;
     let made = 0, revoked = false;
+    this.home.run();
     const loop = async (b: SimBuyer) => {
       await this.pause(0, 8);
       while (this.running && (o.purchases === undefined || made < o.purchases)) {
@@ -228,5 +246,5 @@ export class Director {
     this.log(`accreditation revoked: ${arb.a.node.config().name}`);
   }
 
-  stop() { this.running = false; for (const s of this.stops) s(); }
+  stop() { this.running = false; this.home.stop(); for (const s of this.stops) s(); }
 }

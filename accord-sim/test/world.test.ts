@@ -32,7 +32,7 @@ describe('world', () => {
     expect(roles.filter(r => r === 'shop').length).toBe(6);
     expect(roles.filter(r => r === 'carrier').length).toBe(8);
     expect(roles.filter(r => r === 'indexer').length).toBe(2);
-    expect(roles.filter(r => r === 'buyer').length).toBe(12);
+    expect(roles.filter(r => r === 'buyer').length).toBe(13);               // twelve shoppers and the person with a refrigerator and a car
     expect(roles.filter(r => r === 'issuer').length).toBe(1);                 // the world's bank: accounts of all participants
     expect(w.buyers.every(b => b.agent.party!.wallet.balance(w.spec.currency) === 0 && w.balance(b.agent.did) > 0)).toBe(true);
   });
