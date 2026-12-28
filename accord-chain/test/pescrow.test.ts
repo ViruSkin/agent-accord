@@ -57,7 +57,8 @@ describe('shielded escrow: claimed by whoever is entitled', () => {
     // on the network: neither amounts nor people's dids
     const e = nodes[2]!.state.pescrows[d.id]!;
     const text = JSON.stringify(e);
-    for (const x of [alice.did, shop.did, courier.did, '150000', '8000']) expect(text.includes(x)).toBe(false);
+    for (const x of [alice.did, shop.did, courier.did]) expect(text.includes(x)).toBe(false);
+    for (const x of ['150000', '8000']) expect(text).not.toMatch(new RegExp(`(?<![\\w-])${x}(?![\\w-])`));   // as a value, not as digits of a random string
 
     // the shop picked ฿1 420 worth (the amount is hidden in the fact) and handed it over; the courier delivered; the buyer is silent
     const amt = commitAmount(1_420_00);

@@ -96,7 +96,7 @@ export async function startStocksWorld(o: { dir: string; assets: string[]; tax_b
   if (auditors.length) {
     treasury = await Party.open({ dir: d('treasury'), keys: generateKeyPair(), url: chain.url, chain: chain.chain }); parties.push(treasury);
     const c = await ChainClient.connect(chain.url, auditors[1]!.keys, chain.chain);
-    await c.must('tax.rate', { currency: CUR, bp: o.tax_bp!, treasury: treasury.address } as never); c.close();
+    await c.must('tax.rate', { currency: CUR, bp: o.tax_bp!, treasury: await treasury.treasury([CUR]) } as never); c.close();
   }
   const give = async (p: Party, amount: number, asset: string) => {
     const r = await (asset === CUR ? issuer : depository).wallet.mintTo(p.address, amount, asset);

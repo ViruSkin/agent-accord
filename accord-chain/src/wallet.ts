@@ -5,7 +5,8 @@ import { searchScope, searchPersonMessage } from './search-person.ts';
 import { makeAuditTag, networkSetOf, type TagKey, MT_AUDIT_TAGKEY, request, createEnvelope, HttpChannel, unseal, isSealed, type AuditTag, concat, utf8, generateKeyPair, fromB64u, toB64u, viewPair, type ViewPair, sealForAudit, rememberKeySet, type AuditSealed, type Did, type HashId, type Json, type KeyPair, type Credential, type Disclosure } from 'accord-core';
 import { MemberTree } from './members.ts';
 import type { PoolOutput } from './state.ts';
-import { PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
+import { openTax, sealTax, taxPair, type TaxPair } from './taxseal.ts';
+import { FR, PURSE_MOVE, baseOf, viewKeyOf, authOf, addressField, lineBlind, purseRho, purseSeen, purseValue, lineRho, lineSeen, lineValue, assetField, DEPTH, fieldOf, hex, merklePath, noteCommitment, nullifierOf, ownerOf, proveWith, unhex, ZEROS, lineCommitment, amountCommitment, condCommitment, escrowField, transferPublic, type CircuitName, lockPublic, claimPublic, claimTaxPublic, taxTable, taxCommitment, taxOf, type ClaimTaxInputs, ratePublic, movePublic, type MoveInputs, moveOutPublic, moveCommit, moveLeaf, moveNullifier, type MoveOutInputs, memberLeaf, secretHashOf, rateNullifier, personNullifier, personPublic, voteScope, voteMessage, EPOCH_MS, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, type PersonInputs, purseOwner, purseLockPublic, pursePayPublic, limitCommitment, PURSE_MERGE } from './zk.ts';
 import { purseAct, type PurseVote } from './purse.ts';
 import { proofBinding, signTx, rateMessage, type Tx } from './tx.ts';
 import { DEFAULT_PARAMS, type TaxRate } from './state.ts';
@@ -80,12 +81,31 @@ export class Wallet {
   private heir: Wallet | null = null;
   /** Notes that stayed with the members of a purse, in order: ours are among them. Kept for purses only. */
   private keptLog: PoolOutput[] = [];
+  /** Taxes withheld in deals: ours are among them if we are a treasury (ADR 0134). */
+  private taxLog: PoolOutput[] = [];
+  private treasury: { pair: TaxPair; currencies: Set<string> } | null = null;
+  /** The key for the network's rate table: taxes are sealed for it. */
+  get taxKey(): string { return this.taxPair().pub; }
+  private taxPair(): TaxPair { return this.treasury?.pair ?? taxPair(this.seed); }
+  /** We are the treasury for these currencies: open what has been and will be sealed for us. */
+  collectTaxes(currencies: string[]): Promise<void> {
+    this.treasury = { pair: this.taxPair(), currencies: new Set([...this.treasury?.currencies ?? [], ...currencies]) };
+    return this.queue = this.queue.then(() => this.openTaxes(this.taxLog)).catch(() => {});
+  }
+  private openTaxes(outputs: PoolOutput[]) {
+    if (!this.treasury) return;
+    for (const o of outputs) {
+      const s = o.seen as { v: string; tax: string; line: string }, r = openTax(this.treasury.pair, s.tax, s.v, s.line);
+      if (r && r.value > 0n && r.value <= BigInt(Number.MAX_SAFE_INTEGER)) for (const c of this.treasury.currencies) this.keep(o, Number(r.value), c, r.rho);
+    }
+  }
   /** The hash of the common secret of a purse's members (spec 12 §Assembly). */
   get base(): string { return hex(baseOf(this.sk)); }
   private queue: Promise<void> = Promise.resolve();
   private waiters = new Set<() => void>();
   /** Anonymous limit: the participant's secret, their limit per minute, the list's leaves and the operation counter by minute. */
   readonly secret: bigint;
+  private readonly seed: Uint8Array;
   private quota = 0;
   /** The same person's other wallet: the passport stays enrolled as it was, the operations of a minute are counted together. */
   enrolledAs(w: Wallet) { this.quota = w.quota; this.used = w.used; }
@@ -109,6 +129,7 @@ export class Wallet {
     readonly will: string | null = null) {
     const seed = seat ?? [...keys.previous, keys.secretKey][gen];
     if (!seed) throw new Error(`the owner has no key set ${gen}`);
+    this.seed = seed;
     // the spending key is derived from the Accord key: one key per person for both signatures and the shielded wallet
     this.sk = spendingKey(seed);
     this.nk = viewKeyOf(this.sk);
@@ -234,6 +255,8 @@ export class Wallet {
     // nullifiers come last: whoever waits for a spend will also see the new notes of the same block
     for (const nf of nullifiers) this.spent.add(nf);
     for (const n of this.notes.values()) n.spent = this.spent.has(n.nf);
+    const taxes = outputs.filter(o => o.seen && 'tax' in o.seen);
+    this.taxLog.push(...taxes); this.openTaxes(taxes);
     if (this.purse) { const kept = outputs.filter(o => o.seen && 'nf' in o.seen); this.keptLog.push(...kept); this.recompute(kept); }
   }
   /**
@@ -262,7 +285,7 @@ export class Wallet {
   /** Our part of a deal's line claimed by whoever it was: computed from the opening of the line. */
   learn(o: PoolOutput, op: LineOpening): Promise<void> {
     const run = this.queue.then(() => {
-      if (!o.seen || !('line' in o.seen) || o.seen.line !== op.cm) return;
+      if (!o.seen || !('side' in o.seen) || o.seen.line !== op.cm) return;
       const { v, side } = o.seen, value = lineValue(v, op.blind, op.cm, side);
       if (value) this.keep(o, value, op.currency, lineRho(op.blind, op.cm, side));
     });
@@ -711,7 +734,7 @@ export class Wallet {
     let pay = op.cap;
     if (o.mode === 0 && o.src) pay = Math.min(op.cap, o.src.value);
     if (o.mode === 1) pay = 0;
-    const rest = op.cap - pay, rhoPay = o.drawn ? rand() : lineRho(op.blind, op.cm, 1), rhoRest = lineRho(op.blind, op.cm, 2), rhoTax = rand();
+    const rest = op.cap - pay, rhoPay = o.drawn ? rand() : lineRho(op.blind, op.cm, 1), rhoRest = lineRho(op.blind, op.cm, 2);
     const rate = o.tax?.find(r => r.currency === op.currency);
     const tax = o.tax && rate ? taxOf(pay, rate.bp) : 0;
     const net = pay - tax;
@@ -726,22 +749,22 @@ export class Wallet {
     };
     const treasury = rate ? { did: rate.treasury, owner: rate.owner } : null;
     let circuit: CircuitName = 'claim', witness: Record<string, unknown> = priv, publicOf = (b: string) => claimPublic(pub, b), inputs: ClaimInputs | ClaimTaxInputs = pub;
-    if (o.tax) {
+    // the tax note is sealed for the treasury inside the proof (ADR 0134); a currency without a rate — for the first treasury, with a zero
+    const sealed = o.tax ? sealTax((rate ?? o.tax[0])?.key ?? taxPair(crypto.getRandomValues(new Uint8Array(32))).pub, op.cm) : null;
+    if (o.tax && sealed) {
       const t = taxTable(o.tax);
-      const tp: ClaimTaxInputs = { ...pub, tax_cm: hex(taxCommitment(o.tax)), cm_tax: hex(noteCommitment(BigInt(tax), asset, treasury ? unhex(treasury.owner) : 0n, rhoTax)) };
-      circuit = 'claimtax'; witness = { ...priv, tax_assets: t.assets.map(hex), tax_bps: t.bps.map(String), tax_owners: t.owners.map(hex), rho_tax: hex(rhoTax), tax_cm: tp.tax_cm, cm_tax: tp.cm_tax }; publicOf = b => claimTaxPublic(tp, b);
+      const tp: ClaimTaxInputs = { ...pub, tax_cm: hex(taxCommitment(o.tax)), cm_tax: hex(noteCommitment(BigInt(tax), asset, treasury ? unhex(treasury.owner) : 0n, sealed.rho)), tax_ct: sealed.cm, tax_seen: hex((BigInt(tax) + sealed.mask) % FR) };
+      circuit = 'claimtax'; witness = { ...priv, tax_assets: t.assets.map(hex), tax_bps: t.bps.map(String), tax_owners: t.owners.map(hex), tax_keys: t.keys.map(hex), ...sealed.witness, tax_cm: tp.tax_cm, cm_tax: tp.cm_tax, tax_ct: tp.tax_ct, tax_seen: tp.tax_seen }; publicOf = b => claimTaxPublic(tp, b);
       inputs = tp;
     }
     // the payout of a seat: the note is for the drawn one alone — everyone in the deal can read what is encrypted for the seat, and without rho nobody can spend it
     const payee = this.seat ? this.keys.did : op.recipient.did;
     const notes = [await encryptNote({ value: net, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, this.seat ? payee : this.noteTo(op.recipient)),
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, this.noteTo(op.payer))];
-    // the tax note goes to the treasury (its wallet will open it); with no tax (a refund, the currency is not in the table) it is a zero note to oneself
-    if (o.tax) notes.push(await encryptNote({ value: tax, currency: op.currency, rho: hex(rhoTax), owner: treasury?.owner ?? hex(0n) }, treasury?.did ?? this.keys.did));
     const audit = await this.auditOf({ v: 0, kind: 'claim', by: this.keys.did, currency: op.currency, escrow: op.escrow,
       pay: { to: payee, owner: op.recipient.owner, value: net, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) },
-      ...(o.tax ? { tax: { to: treasury?.did ?? this.keys.did, owner: treasury?.owner ?? hex(0n), value: tax, rho: hex(rhoTax) } } : {}) });
-    const body = await this.proven(circuit, 'shield.escrow.claim', signer, witness, publicOf, { escrow: op.escrow, line: o.line, inputs, notes, ...audit });
+      ...(sealed ? { tax: { to: treasury?.did ?? this.keys.did, owner: treasury?.owner ?? hex(0n), value: tax, rho: hex(sealed.rho) } } : {}) });
+    const body = await this.proven(circuit, 'shield.escrow.claim', signer, witness, publicOf, { escrow: op.escrow, line: o.line, inputs, notes, ...(sealed ? { sealed: sealed.seal } : {}), ...audit });
     return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: body as unknown as Json }));
   }
 
@@ -763,7 +786,7 @@ export class Wallet {
       const o = outputs[seen.next]!, n = o.note ? await decryptNote(o.note, view) : null;
       try { if (n && n.owner === hex(owner)) { seen.currencies.add(n.currency); add(o, n.value, n.currency, unhex(n.rho)); continue; } } catch { continue; }
       // the rest or a refund of a deal the owner paid for: the note may have been made by the other side
-      if (o.seen && 'line' in o.seen && o.seen.side === 2) for (let k = 0; k < 5; k++) {
+      if (o.seen && 'side' in o.seen && o.seen.side === 2) for (let k = 0; k < 5; k++) {
         const blind = hex(lineBlind(nk, unhex(o.seen.escrow), o.seen.payout, k)), value = lineValue(o.seen.v, blind, o.seen.line, 2);
         if (value) for (const c of seen.currencies) add(o, value, c, lineRho(blind, o.seen.line, 2));
       }

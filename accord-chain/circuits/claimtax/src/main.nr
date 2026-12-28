@@ -2,6 +2,10 @@
 // a part of the payout at the rate for the line's currency from the network's rate table (tax_cm is its hash, a public input); it goes to the jurisdiction's
 // treasury as a separate note (cm_tax). The currency, amount and recipient stay hidden; the network cannot be given
 // someone else's rate — the table is in the hash. If the currency is not in the table, the tax is zero. A refund (mode = 1) is not taxed.
+// The tax note is sealed for the treasury here, in the proof (ADR 0134): the encryption of ML-KEM-1024 without compression plus a
+// Diffie–Hellman on the embedded curve. The note's randomness and the mask of the amount come from what is sealed, so the treasury always finds its note.
+use std::embedded_curve_ops::{EmbeddedCurvePoint, EmbeddedCurveScalar, fixed_base_scalar_mul, multi_scalar_mul};
+
 global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
@@ -12,6 +16,16 @@ global TAG_AMOUNT: Field = 6;
 global TAG_RHO: Field = 18;
 global TAG_SEEN: Field = 19;
 global TAG_TAX: Field = 15;
+global TAG_TAXKEY: Field = 25;
+global TAG_TAXCT: Field = 26;
+global TAG_TAXARG: Field = 27;
+global TAG_TAXSEAL: Field = 28;
+global TAG_TAXNOTE: Field = 29;
+/// ML-KEM-1024: the degree, the rank, the modulus, the value of a message bit.
+global N: u32 = 256;
+global K: u32 = 4;
+global Q: Field = 3329;
+global HALF: Field = 1665;
 /// Rows in the rate table.
 global T: u32 = 8;
 
@@ -41,6 +55,133 @@ fn note(value: u64, asset: Field, owner: Field, rho: Field) -> Field {
     hash([value as Field, asset, owner, rho], TAG_NOTE)
 }
 
+global TWO: Field = 2;
+
+/// Numbers of B bits, P in a field element. They are range-checked here: otherwise different numbers could give the same element.
+fn pack<let M: u32, let W: u32, let P: u32, let B: u32>(xs: [Field; M]) -> [Field; W] {
+    let mut out = [0; W];
+    let shift = TWO.pow_32(B as Field);
+    for w in 0..W {
+        let mut v = 0;
+        for k in 0..P {
+            let i = w * P + (P - 1 - k);
+            if i < M {
+                xs[i].assert_max_bit_size::<B>();
+                v = v * shift + xs[i];
+            }
+        }
+        out[w] = v;
+    }
+    out
+}
+
+/// The polynomial number `at` of the list at the point x.
+fn eval<let M: u32>(ps: [Field; M], at: u32, x: Field) -> Field {
+    let mut v = 0;
+    for k in 0..N {
+        v = v * x + ps[at * N + N - 1 - k];
+    }
+    v
+}
+
+/// What the sealing says to the treasury. `ct` is the encryption of `msg` under the key: checked as an identity of polynomials at a point that
+/// depends on everything in it. u_i = Σ_j M_ij·r_j + e_i, v = Σ_j t_j·r_j + e_4 + 1665·msg modulo (x^256 + 1, 3329).
+fn seal(
+    key: [Field; (K + K * K) * N],
+    key_cm: Field,
+    peer: EmbeddedCurvePoint,
+    msg: [bool; N],
+    small: [Field; (2 * K + 1) * N],
+    quot: [Field; (K + 1) * N],
+    high: [Field; (K + 1) * N],
+    ct: [Field; (K + 1) * N],
+    esk_lo: Field,
+    esk_hi: Field,
+    line_cm: Field,
+    tax_ct: Field,
+) -> Field {
+    // a point other than zero: the scalar is below the order of the curve
+    esk_lo.assert_max_bit_size::<128>();
+    esk_hi.assert_max_bit_size::<125>();
+    assert(esk_lo + esk_hi != 0);
+    let scalar = EmbeddedCurveScalar::new(esk_lo, esk_hi);
+    let epk = fixed_base_scalar_mul(scalar);
+    let shared = multi_scalar_mul([peer], [scalar]);
+
+    let packed_ct: [Field; 61] = pack::<_, 61, 21, 12>(ct);
+    let mut c = [0; 63];
+    for i in 0..61 {
+        c[i] = packed_ct[i];
+    }
+    c[61] = epk.x;
+    c[62] = epk.y;
+    assert(hash(c, TAG_TAXCT) == tax_ct);
+
+    let mut lo = 0;
+    let mut hi = 0;
+    for k in 0..128 {
+        lo = lo * 2 + msg[127 - k] as Field;
+        hi = hi * 2 + msg[255 - k] as Field;
+    }
+
+    // the noise is −2…2, the quotients are below 2^12, the upper halves of the products below 2^23 in absolute value
+    let mut small_up = small;
+    for i in 0..(2 * K + 1) * N {
+        let x = small[i] + 2;
+        small_up[i] = x;
+        assert(x * (x - 1) * (x - 2) * (x - 3) * (x - 4) == 0);
+    }
+    let mut quot_up = quot;
+    let mut high_up = high;
+    for i in 0..(K + 1) * N {
+        quot_up[i] = quot[i] + 4096;
+        high_up[i] = high[i] + 8388608;
+    }
+    let a: [Field; 28] = pack::<_, 28, 84, 3>(small_up);
+    let b: [Field; 68] = pack::<_, 68, 19, 13>(quot_up);
+    let d: [Field; 128] = pack::<_, 128, 10, 24>(high_up);
+    let mut arg = [0; 228];
+    arg[0] = tax_ct;
+    arg[1] = key_cm;
+    arg[2] = lo;
+    arg[3] = hi;
+    for i in 0..28 {
+        arg[4 + i] = a[i];
+    }
+    for i in 0..68 {
+        arg[32 + i] = b[i];
+    }
+    for i in 0..128 {
+        arg[100 + i] = d[i];
+    }
+    let x = hash(arg, TAG_TAXARG);
+
+    let mut fold = x;
+    for _ in 0..8 {
+        fold = fold * fold;
+    }
+    let mut r = [0; K];
+    for j in 0..K {
+        r[j] = eval(small, j, x);
+    }
+    let mut message = 0;
+    for k in 0..N {
+        message = message * x + msg[N - 1 - k] as Field;
+    }
+    for i in 0..K + 1 {
+        let row = if i < K { K + i * K } else { 0 };
+        let mut sum = eval(small, K + i, x) - eval(ct, i, x) - Q * eval(quot, i, x) - (fold + 1) * eval(high, i, x);
+        for j in 0..K {
+            sum += eval(key, row + j, x) * r[j];
+        }
+        if i == K {
+            sum += HALF * message;
+        }
+        assert(sum == 0);
+    }
+    hash([lo, hi, shared.x, shared.y, line_cm, tax_ct], TAG_TAXSEAL)
+}
+
 fn main(
     cap: u64,
     asset: Field,
@@ -54,7 +195,17 @@ fn main(
     tax_assets: [Field; T],
     tax_bps: [u64; T],
     tax_owners: [Field; T],
-    rho_tax: Field,
+    tax_keys: [Field; T],
+    key: [Field; (K + K * K) * N],
+    key_x: Field,
+    key_y: Field,
+    msg: [bool; N],
+    small: [Field; (2 * K + 1) * N],
+    quot: [Field; (K + 1) * N],
+    high: [Field; (K + 1) * N],
+    ct: [Field; (K + 1) * N],
+    esk_lo: Field,
+    esk_hi: Field,
     escrow: pub Field,
     index: pub Field,
     line_cm: pub Field,
@@ -64,6 +215,8 @@ fn main(
     cm_rest: pub Field,
     tax_cm: pub Field,
     cm_tax: pub Field,
+    tax_ct: pub Field,
+    tax_seen: pub Field,
     drawn: pub Field,
     pay_seen: pub Field,
     rest_seen: pub Field,
@@ -82,26 +235,42 @@ fn main(
         pay = 0;
     }
     let rest: u64 = cap - pay;
-    // the rate table is the one on the network: (currency, rate in basis points, treasury owner) × T
-    let mut flat: [Field; 3 * T] = [0; 3 * T];
+    // the rate table is the one on the network: (currency, rate in basis points, treasury owner, treasury key) × T
+    let mut flat: [Field; 4 * T] = [0; 4 * T];
     for j in 0..T {
-        flat[3 * j] = tax_assets[j];
-        flat[3 * j + 1] = tax_bps[j] as Field;
-        flat[3 * j + 2] = tax_owners[j];
+        flat[4 * j] = tax_assets[j];
+        flat[4 * j + 1] = tax_bps[j] as Field;
+        flat[4 * j + 2] = tax_owners[j];
+        flat[4 * j + 3] = tax_keys[j];
     }
     assert(hash(flat, TAG_TAX) == tax_cm);
     let mut bp: u64 = 0;
     let mut treasury: Field = 0;
+    // a currency without a rate: sealed for the first treasury, so that nobody sees the difference; it reads a zero
+    let mut sealed_for: Field = tax_keys[0];
     for j in 0..T {
         if tax_assets[j] == asset {
             bp = tax_bps[j];
             treasury = tax_owners[j];
+            sealed_for = tax_keys[j];
         }
     }
     assert(bp <= 10000);
     let tax: u64 = ((pay as u128) * (bp as u128) / 10000) as u64;
     assert(note(pay - tax, asset, recipient, rho_pay) == cm_pay);
-    assert(note(tax, asset, treasury, rho_tax) == cm_tax);
+    let packed_key: [Field; 244] = pack::<_, 244, 21, 12>(key);
+    let mut k = [0; 246];
+    for i in 0..244 {
+        k[i] = packed_key[i];
+    }
+    k[244] = key_x;
+    k[245] = key_y;
+    let key_cm = hash(k, TAG_TAXKEY);
+    // while there are no rates at all there is nobody to seal for
+    assert((key_cm == sealed_for) | (sealed_for == 0));
+    let secret = seal(key, key_cm, EmbeddedCurvePoint::new(key_x, key_y), msg, small, quot, high, ct, esk_lo, esk_hi, line_cm, tax_ct);
+    assert(note(tax, asset, treasury, hash([secret, 1], TAG_TAXNOTE)) == cm_tax);
+    assert(tax_seen == tax as Field + hash([secret, 2], TAG_TAXNOTE));
     assert(note(rest, asset, payer, rho_rest) == cm_rest);
     // Whoever knows the line may claim it, so the notes are fixed by the line and not by the claimant: each side computes its own from the opening,
     // whatever is in the encrypted part. Only the payout of a role filled by lot keeps a rho of its own (drawn): its key is known to the parties.

@@ -337,6 +337,11 @@ is added to `s[j mod 3]`, the permutation is applied after every third and after
 | ADDRESS | 22 | note owner: `H([nk, H([sk], AUTH), will])` |
 | WILL | 23 | the heirs of a will (§Will) |
 | BLIND | 24 | the blind of a line one puts in: `H([nk, escrow, payout, k])` |
+| TAXKEY | 25 | a treasury's key (§Tax in deal) |
+| TAXCT | 26 | the ciphertext of a tax sealing |
+| TAXARG | 27 | the point where the sealing is checked |
+| TAXSEAL | 28 | the secret of a sealing |
+| TAXNOTE | 29 | the randomness of a tax note (1) and the mask of its amount (2) |
 
 Bytes to field: `fieldOf(b)` = SHA-256(b) as a big-endian integer modulo Fr. The currency `asset` is the bytes of the
 ISO 4217 code as a big-endian integer. The deal `escrow` is `fieldOf(UTF-8 id)`. A field element in
@@ -552,7 +557,7 @@ Money of several participants that is spent only by votes. The network counts th
   `pursepay` has one more public input, `to`: the owner for a move, `0` otherwise.
 - **What stays with the members** — the change, and in a merge and a move the whole of the notes spent as one note — has `rho = H(sk, nf[0], nf[1]; RHO)` (tag 18), and the public input `seen` is its
   amount + `H(sk, nf[0], nf[1]; SEEN)` (tag 19) modulo the field (ADR 0132). A member's wallet MUST compute this note itself and not depend on the encrypted part.
-- In the event `pool` such notes carry `seen`: `{ v, nf }` for a purse, `{ v, line, side, escrow, payout }` for a line of a deal.
+- In the event `pool` such notes carry `seen`: `{ v, nf }` for a purse, `{ v, line, side, escrow, payout }` for a line of a deal, `{ v, line, tax }` for withheld tax (§Tax in deal).
 - **A vote** is `{ by, sig }` — a signature of a voting key over `"accord/purse-vote/v1\n"` ‖ JCS({ chain, purse, n, act }); `n` is how many
   times the terms have changed, so votes given under former terms do not count. `act` is one of:
   - `{ act: "lock", escrow, terms, line_cm, line_index }` — on opening; `terms` is the hash of `{ plan, keys }`; for a deposit
@@ -604,16 +609,25 @@ the address. It belongs to ordinary wallets; joint purses go by their own rules.
 
 ## Tax in deal (ADR 0099)
 Tax is withheld at the moment of payout, not from a report.
-- **Rate.** `tax.rate { currency, bp, treasury: { did, owner } }` — from an authority of a jurisdiction with `tax: true`
+- **Rate.** `tax.rate { currency, bp, treasury: { did, owner, key } }` — from an authority of a jurisdiction with `tax: true`
   (section 11 §Auditors) whose jurisdiction includes the currency; `bp` — 0…10000 basis points; `treasury` — the
-  treasury's shielded address. A new rate for a currency replaces the previous one; the table has at most 8 currencies. The
+  treasury's shielded address and its key for sealings. A new rate for a currency replaces the previous one; the table has at most 8 currencies. The
   table is in the state root (`["tax"]`) and available by the `/tax` request.
 - **A taxable payout** is `payouts[i].tax: true` in the plan. The recipient MUST claim its line with the `claimtax` circuit:
   added to the public inputs of `claim` are `tax_cm` — the hash of the current rate table (Poseidon2, tag 15, over the rows
-  `(currency, bp, treasury owner)`, empty ones are zeros) — and `cm_tax` — the tax note. The circuit takes the rate for the
+  `(currency, bp, treasury owner, key_cm)`, empty ones are zeros), `cm_tax` — the tax note, `tax_ct` and `tax_seen` (below). The circuit takes the rate for the
   line's currency (zero if there is none), tax = ⌊payout × bp / 10000⌋: the recipient gets the payout less the tax, the
-  treasury gets the tax as a separate note; a refund (mode 1) is not taxed. The transaction carries three notes (`notes[3]`),
+  treasury gets the tax as a separate note; a refund (mode 1) is not taxed. The transaction carries two encrypted notes and `sealed` — the third note sealed for the treasury,
   and the audit copy includes the tax too.
+- **The treasury's key** (ADR 0134): base64url of an ML-KEM-1024 encapsulation key (1568 bytes, FIPS 203) ‖ a point `P` of Grumpkin (x, y — 32 bytes each, big-endian). The network MUST refuse a key with a coefficient
+  not below q = 3329, a point off the curve or zero. `key_cm = H([k₀…k₂₄₃, P.x, P.y], TAXKEY)`, where `k` are the coefficients of t₀…t₃ and then of M₀₀, M₀₁, …, M₃₃ (`M_ij` = Â[j][i] after the inverse transform), 12 bits each, 21 in an element, the first one the lowest.
+- **The sealing** is the encryption K-PKE of FIPS 203 without `Compress`, modulo (x²⁵⁶ + 1, q): `u_i = Σ_j M_ij·r_j + e_i`, `v = Σ_j t_j·r_j + e₄ + 1665·m`, the coefficients of `r` and `e` are −2…2, `m` — 256 random bits; and
+  `E = d·G`, `S = d·P`, `d` — a random number, 0 < d < 2²⁵³. `sealed` — base64url of u₀…u₃, v (12 bits per coefficient, `ByteEncode₁₂`) ‖ E. `tax_ct = H([c₀…c₆₀, E.x, E.y], TAXCT)` with the coefficients packed as above.
+  `k = H([m_lo, m_hi, S.x, S.y, line_cm, tax_ct], TAXSEAL)`, the two halves of `m` 128 bits each, the lowest bit first; the note's `rho = H([k, 1], TAXNOTE)`, `tax_seen` = tax + `H([k, 2], TAXNOTE)` modulo the field.
+  All of this is proven by the circuit. Any other sealing has no proof, so the treasury can always read and spend its note.
+- A currency without a rate is sealed for the first row of the table, with a zero. While the table is empty the key is arbitrary.
+- The network MUST compute `tax_ct` from `sealed` itself and refuse bytes that are not a sealing (length, a coefficient not below q, a point off the curve). In the event `pool` the tax note has no encrypted part and carries `seen: { v: tax_seen, line, tax: sealed }`.
+- **The treasury's wallet** MUST try every such note, and after being away — all it has missed; the note is its own if the commitment matches for one of its currencies.
 - The network MUST reject a claim of a taxable line with a different `tax_cm` (not the current table) and a claim of a
   non-taxable one with tax fields. If the rate changed before the claim, the recipient fetches the table again (by a
   one-time request, not by polling).
@@ -829,7 +843,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["doc_revoked", tag, who]` | the time a document was revoked (by the network's clock) |
 | `["pool"]` | `{ size, frontier, root, supply }` — the note tree |
 | `["ballot", id]` | a ballot: `{ organizer, title, options, opened_at, close_at, tally, nfs, closed }` |
-| `["tax"]` | the rates of tax in a deal `[{ currency, bp, owner, treasury, by, at }]`; while there are no rates there is no leaf |
+| `["tax"]` | the rates of tax in a deal `[{ currency, bp, owner, key_cm, key, treasury, by, at }]`; while there are no rates there is no leaf |
 | `["pool_root", root]` | `true` — a root the note tree has had |
 | `["nullifier", nullifier]` | `true` |
 | `["ticket_tree", participant]` | `{ size, root }` — the review ticket tree (§Review tickets) |

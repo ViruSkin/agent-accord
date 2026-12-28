@@ -60,7 +60,7 @@ An operation is a record signed by a participant, `{ v, chain, from, type, body,
 | `shield.escrow.open`, `.deposit`, `.fact`, `.claim` | the deal's role keys | shielded escrow |
 | `shield.escrow.move` / `shield.move.out` | a role key in the destination deal / a one-time key | line move / hidden move |
 | `shield.escrow.spend` | a role key in the destination deal | spending by power of attorney: the line is spent by its recipient |
-| `tax.rate` | the jurisdiction's tax authority | the rate of tax in a deal for a currency, and the treasury (ADR 0099); the recipient claims a taxable payout with the `claimtax` circuit |
+| `tax.rate` | the jurisdiction's tax authority | the rate of tax in a deal for a currency, and the treasury (ADR 0099); the recipient claims a taxable payout with the `claimtax` circuit, which also checks that the treasury can read its note ([src/taxseal.ts](src/taxseal.ts), ADR 0134); `Party.treasury(currencies)` gives the treasury's address and key |
 | `vote.open` / `vote.cast` | organizer / one-time key | secret ballot: a vote with a passport tag (the `person` circuit), the result at the deadline (ADR 0100) |
 | `group.open`, `group.join`, `group.sum` | the group's organizer | threshold groups |
 | `fact.post` | anyone | a common fact that many deals refer to (ADR 0112) |
