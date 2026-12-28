@@ -31,7 +31,7 @@ const items = (s: State): Item[] => stateLeaves(s).map(leaf => ({ path: keyPath(
 /** The state fields that are laid out into leaves. A new field without a rule is an error: the root must not miss it. */
 const FIELDS = ['chain', 'audit', 'audits', 'ledger', 'height', 'time', 'last', 'params', 'accreditors', 'accreditations', 'passports', 'revoked', 'buckets',
   'seen', 'balances', 'issuers', 'reserves', 'redemptions', 'escrows', 'stakes', 'equivocations', 'pescrows', 'members', 'enrolled', 'rate', 'uses', 'holdings', 'doc_revoked', 'pool',
-  'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed', 'successions', 'key_rotations', 'groups', 'hidden_lines', 'tax', 'ballots'];
+  'ticket_trees', 'ticket_leaves', 'ticket_roots', 'ticketed', 'successions', 'key_rotations', 'groups', 'hidden_lines', 'tax', 'ballots', 'posted'];
 
 /**
  * Leaf containers (spec 12 §State root, the table): where in the state the values are and under what kind of key.
@@ -41,7 +41,7 @@ interface Container { path: string[]; kind: string; depth: 1 | 2; array?: true; 
 const MAP1: [string, string][] = [['accreditations', 'accreditation'], ['passports', 'passport'], ['revoked', 'revoked'], ['buckets', 'bucket'], ['seen', 'seen'],
   ['redemptions', 'redemption'], ['escrows', 'escrow'], ['stakes', 'stake'], ['equivocations', 'equivocation'], ['pescrows', 'pescrow'], ['audits', 'audit_copy'],
   ['enrolled', 'enrolled'], ['uses', 'use'], ['holdings', 'holding'], ['ticket_trees', 'ticket_tree'], ['ticketed', 'ticketed'], ['successions', 'succession'], ['key_rotations', 'key_rotation'], ['groups', 'group'], ['hidden_lines', 'hidden_line'], ['ballots', 'ballot']];
-const MAP2: [string, string][] = [['balances', 'balance'], ['issuers', 'issuer'], ['reserves', 'reserve'], ['rate', 'rate'], ['doc_revoked', 'doc_revoked'], ['ticket_leaves', 'ticket'], ['ticket_roots', 'ticket_root']];
+const MAP2: [string, string][] = [['balances', 'balance'], ['issuers', 'issuer'], ['reserves', 'reserve'], ['rate', 'rate'], ['doc_revoked', 'doc_revoked'], ['ticket_leaves', 'ticket'], ['ticket_roots', 'ticket_root'], ['posted', 'posted']];
 const CONTAINERS: Container[] = [
   ...MAP1.map(([f, kind]) => ({ path: [f], kind, depth: 1 as const })),
   ...MAP2.map(([f, kind]) => ({ path: [f], kind, depth: 2 as const })),

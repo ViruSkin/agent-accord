@@ -22,6 +22,7 @@ export type TxType =
   | 'review.ticket'                                   // a party to a closed deal: a hidden review ticket (ADR 0064)
   | 'group.open' | 'group.join'                       // threshold group: the organizer opens it and admits deals (ADR 0088)
   | 'group.sum'                                       // group by amount: a proof that "contributions are not below the target" (ADR 0089)
+  | 'fact.post'                                       // a common fact that many deals refer to (ADR 0112)
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'
   | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim' | 'shield.escrow.move' | 'shield.escrow.spend' | 'shield.move.out'
   | 'tax.rate'    // a jurisdiction's tax rate for a currency (ADR 0099)

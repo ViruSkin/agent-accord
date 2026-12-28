@@ -3,7 +3,7 @@
 // time is only the network clock (block time), no Date.now() and no randomness.
 import {
   verifyAgreement, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
-   planTotal, verifyFact, evalCond, groupRefs, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
+   planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotationTimes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'accord-core';
@@ -191,6 +191,8 @@ export interface State {
    * at least min — reached, otherwise failed. The field appears with the first group.
    */
   groups?: Record<string, Group>;
+  /** Common facts (spec 12 §Common facts, ADR 0112): who posted → topic → values. Posted once, never changed. */
+  posted?: Record<string, Record<string, PostedFact>>;
   /** The list of participants with a passport for the anonymous limit: a tree of leaves H(H(secret), quota). */
   /**
    * All leaves are stored: when a passport is revoked or expires, its leaf is zeroed, the root is recomputed,
@@ -250,7 +252,9 @@ export type ChainEvent =
   /** A document revocation — to all subscribers: the event holds only the tag (only someone who has the document recognizes it) and who revoked it. */
   | { kind: 'document'; tag: string; state: 'revoked'; by: Did; to: Did[]; all: true }
   /** The result of a ballot at the deadline — to everyone (ADR 0100). */
-  | { kind: 'ballot'; ballot: string; title: string; options: string[]; tally: number[]; to: Did[]; all: true };
+  | { kind: 'ballot'; ballot: string; title: string; options: string[]; tally: number[]; to: Did[]; all: true }
+  /** A common fact — to everyone (ADR 0112). */
+  | { kind: 'posted'; by: Did; topic: string; values: Record<string, number>; to: Did[]; all: true };
 
 export class TxError extends Error { constructor(readonly code: string, msg: string) { super(msg); } }
 const fail = (code: string, msg: string): never => { throw new TxError(code, msg); };
@@ -819,6 +823,7 @@ export class Machine {
         return;
       }
       case 'shield.escrow.open': return this.audited(tx, id, () => this.openP(tx, id));
+      case 'fact.post': return this.postFact(tx);
       case 'group.open': return this.openGroup(tx);
       case 'group.join': return this.joinGroup(tx);
       case 'group.sum': return this.sumGroup(tx, id);
@@ -1323,6 +1328,24 @@ export class Machine {
    * A payout from deposits is made by one line: the deposit of the role from forfeit_from (the losing one), otherwise the first one made;
    * the payout's other lines are refunded to those who put them in.
    */
+  // ---------- common facts (spec 12 §Common facts, ADR 0112) ----------
+  /** Posted once: a correction would change what has already been paid by it. Every deal that refers to it is settled in the same block. */
+  private postFact(tx: Tx) {
+    const b = tx.body as { topic?: unknown; values?: unknown };
+    if (typeof b.topic !== 'string' || !HASH_ID_RE.test(b.topic)) fail('bad_request', 'topic: id');
+    const topic = b.topic as string, es = b.values && typeof b.values === 'object' && !Array.isArray(b.values) ? Object.entries(b.values) : null;
+    if (!es || es.length > 8 || es.some(([k, v]) => !/^[a-z][a-z0-9_]{0,31}$/.test(k) || !Number.isSafeInteger(v) || (v as number) < 0)) fail('bad_request', 'values: up to 8 whole numbers ≥ 0 by name');
+    const mine = (this.s.posted ??= {})[tx.from] ??= {};
+    if (mine[topic]) fail('conflict', 'this fact is already posted');
+    const values = Object.fromEntries(es!) as Record<string, number>;
+    mine[topic] = { values, at: this.time };
+    this.emit({ kind: 'posted', by: tx.from, topic, values, to: [], all: true });
+    const refers = (p: { refund_all: unknown; payouts: { release: unknown; cancel?: unknown }[] }) => [p.refund_all, ...p.payouts.flatMap(x => [x.release, x.cancel])].some(c => postedRefs(c as Cond | undefined).some(r => r.by === tx.from && r.topic === topic));
+    for (const e of Object.values(this.s.escrows)) if (e.state === 'locked' && refers(e.plan)) this.evaluate(e);
+    for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked' && refers(e.plan)) { this.changeP(e, { kind: 'posted', by: tx.from, topic, values }); this.evaluateP(e); }
+  }
+  private posted = (by: Did, topic: string): PostedFact | null => this.s.posted?.[by]?.[topic] ?? null;
+
   // ---------- threshold groups (spec 12 §Groups, ADR 0088) ----------
   private openGroup(tx: Tx) {
     const b = tx.body as { group?: unknown; min?: unknown; max?: unknown; decide_at?: unknown; target?: unknown; currency?: unknown };
@@ -1408,13 +1431,13 @@ export class Machine {
   evaluateP(e: PEscrow) {
     if (e.state !== 'locked') return;
     const now = this.time, deps = e.deposits.map(d => ({ role: d.role, amount: d.amount, ...(d.cond ? { cond: d.cond } : {}) })), groups = this.groupsFor(e);
-    if (!Object.values(e.done).includes('released') && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, deps, groups)) {
+    if (!Object.values(e.done).includes('released') && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, deps, groups, this.posted)) {
       e.plan.payouts.forEach((_, i) => { if (!e.done[i]) e.done[i] = 'refunded'; });
     } else {
       e.plan.payouts.forEach((po, i) => {
         if (e.done[i]) return;
-        if (evalCond(po.release, e.facts, e.funded_at, now, deps, groups)) e.done[i] = 'released';
-        else if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, deps, groups)) e.done[i] = 'cancelled';
+        if (evalCond(po.release, e.facts, e.funded_at, now, deps, groups, this.posted)) e.done[i] = 'released';
+        else if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, deps, groups, this.posted)) e.done[i] = 'cancelled';
       });
     }
     const forfeit = e.plan.forfeit_from ? forfeitedRoles(e.plan as unknown as EscrowPlan, e.facts) : [];
@@ -1571,7 +1594,7 @@ export class Machine {
     if (e.state !== 'locked') return;
     const now = this.time, roles = e.agreement.offer.roles, c = e.plan.currency;
     const depositsTotal = e.deposits.reduce((s, d) => s + d.amount, 0);
-    if (Object.keys(e.paid).length === 0 && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, e.deposits)) {
+    if (Object.keys(e.paid).length === 0 && evalCond(e.plan.refund_all, e.facts, e.funded_at, now, e.deposits, {}, this.posted)) {
       this.closeOut(e, e.locked + depositsTotal, []);
       e.state = 'refunded'; e.closure = this.closure(e);
       this.change(e, { kind: 'closed', state: e.state });
@@ -1580,8 +1603,8 @@ export class Machine {
     const paidSum = () => Object.values(e.paid).reduce((s, x) => s + x.amount, 0);
     e.plan.payouts.forEach((po, i) => {
       if (e.paid[i] || e.cancelled[i] !== undefined) return;
-      if (!evalCond(po.release, e.facts, e.funded_at, now, e.deposits)) {
-        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, e.deposits)) { e.cancelled[i] = now; this.change(e, { kind: 'cancelled', role: po.to }); }
+      if (!evalCond(po.release, e.facts, e.funded_at, now, e.deposits, {}, this.posted)) {
+        if (po.cancel && evalCond(po.cancel, e.facts, e.funded_at, now, e.deposits, {}, this.posted)) { e.cancelled[i] = now; this.change(e, { kind: 'cancelled', role: po.to }); }
         return;
       }
       let amount = Math.min(payoutAmount(po, e.facts), e.locked + depositsTotal - paidSum());
@@ -1623,6 +1646,7 @@ export function nextDeadline(s: State): number | null {
     else if ('after' in c) { const f = e.facts.find(x => x.fact.event === c.after.fact && x.fact.role === c.after.by); if (f) consider(f.received_at + c.after.ms); }
     else if ('deadline' in c) consider(e.funded_at + c.deadline.ms);
     else if ('time' in c) consider(c.time.at);
+    else if ('posted' in c) { const f = s.posted?.[c.posted.by]?.[c.posted.topic]; if (f && c.posted.ms) consider(f.at + c.posted.ms); }
   };
   for (const g of Object.values(s.groups ?? {})) if (g.outcome === null) consider(g.decide_at);
   // a ballot is closed by a one-shot trigger at the deadline (ADR 0100)
