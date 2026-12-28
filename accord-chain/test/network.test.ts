@@ -56,6 +56,17 @@ describe('a network of four nodes', () => {
     expect(r.error).toContain('tag');
   });
 
+  test('links between nodes broke without a restart — the nodes dial each other again and the network goes on', async () => {
+    const socks = (n: ChainNode) => (n as unknown as { peers: Map<string, { close(): void }> }).peers;
+    const h = Math.max(...nodes.map(n => n.height));
+    for (const n of nodes) for (const p of [...socks(n).values()]) p.close();
+    const issuer = await connect(W.issuerA, 2), dan = generateKeyPair();
+    const res = await issuer.must('issue', { to: dan.did, currency: 'THB', amount: 3_00 });
+    expect(res.height).toBeGreaterThan(h);
+    await Promise.all(nodes.map(n => reach(n, res.height)));
+    expect(same()).toBe(true);
+  });
+
   test('transferable document: only the current holder transfers it, and no more than allowed', async () => {
     const [issuer, k0, k1, k2] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const tag = 'sha256:' + 'ab'.repeat(32);

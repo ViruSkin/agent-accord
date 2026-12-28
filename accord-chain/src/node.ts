@@ -3,7 +3,7 @@
 // whoever starts later will connect to us. There are no timer-based retries.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair } from 'accord-core';
+import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair, closeOnSilence, reconnectPause, WS_IDLE_S } from 'accord-core';
 import { genesisState, keyHistoryOf, nextDeadline, validatorsOf, type ChainEvent, type Genesis, type State } from './state.ts';
 import { stateProof, type StateKey } from './merkle.ts';
 import { blockId, blockHeader, buildBlock, commitOk, verifyBlock, type Block, type Commit, type Executed, type Vote } from './block.ts';
@@ -163,7 +163,9 @@ export class ChainNode {
   get height() { return this.state.height; }
   onBlock(fn: (b: Block, ev: ChainEvent[], results: Executed['results']) => void) { this.blockListeners.add(fn); return () => this.blockListeners.delete(fn); }
 
+  private stopped = false;
   stop() {
+    this.stopped = true;
     this.consensus.stop();
     if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
     for (const s of this.peers.values()) try { s.close(); } catch { /* */ }
@@ -266,13 +268,18 @@ export class ChainNode {
   private broadcast(m: P2P) { const s = JSON.stringify(m); for (const p of this.peers.values()) try { p.send(s); } catch { /* */ } }
   private hello(): P2P { return { t: 'hello', did: this.did, height: this.state.height }; }
 
-  private dial(p: Peer) {
+  /** A link that broke is dialled again at once, then with a growing pause; missed blocks come after the hello. */
+  private dial(p: Peer, attempt = 0, again = false) {
+    if (this.stopped) return;
     const u = new URL('/p2p', p.url); u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
     let ws: WebSocket;
     try { ws = new WebSocket(u.toString()); } catch { return; }
-    ws.onopen = () => ws.send(JSON.stringify(this.hello()));
+    let up = false;
+    closeOnSilence(ws);
+    ws.onopen = () => { up = true; ws.send(JSON.stringify(this.hello())); };
     ws.onmessage = ev => this.onPeer(ws as unknown as Sock, String(ev.data));
-    ws.onclose = () => { for (const [d, s] of this.peers) if (s === (ws as unknown as Sock)) this.peers.delete(d); };
+    ws.onclose = () => { for (const [d, s] of this.peers) if (s === (ws as unknown as Sock)) this.peers.delete(d);
+      if (up || again) setTimeout(() => this.dial(p, up ? 0 : attempt + 1, true), reconnectPause(up ? 0 : attempt + 1)); };
     ws.onerror = () => { /* the node is not running yet — it will connect to us itself */ };
   }
 
@@ -450,6 +457,7 @@ export class ChainNode {
         return new Response('not found', { status: 404 });
       },
       websocket: {
+        idleTimeout: WS_IDLE_S,
         open(ws) { if (ws.data.kind === 'p2p') ws.send(JSON.stringify(node.hello())); },
         message(ws, msg) {
           if (ws.data.kind === 'p2p') { node.onPeer(ws as unknown as Sock, String(msg)); return; }

@@ -1,5 +1,5 @@
 // Network client: signs operations, sends them to a node and learns the result by subscription — without polling.
-import { useTag, holdingTag, statusTag, type AuditTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'accord-core';
+import { closeOnSilence, reconnectPause, useTag, holdingTag, statusTag, type AuditTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'accord-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
 import { blockId, commitOk, type Block, type BlockHeader, type Commit } from './block.ts';
@@ -145,6 +145,7 @@ export class ChainClient {
    */
   private keep(ws: WebSocket) {
     this.ws = ws;
+    closeOnSilence(ws);
     ws.onerror = () => {};
     ws.onmessage = ev => { this.receive(String(ev.data)); };
     ws.onclose = () => { if (!this.closed) this.reconnect(0); };
@@ -158,7 +159,7 @@ export class ChainClient {
     ws.onopen = () => ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain) as Record<string, Json>), since }));
     ws.onmessage = ev => { if (this.receive(String(ev.data)) === 'snapshot') { ok = true; this.keep(ws); } };
     // the node is unavailable — the next attempt comes after a growing pause (this restores the connection, it does not check the state)
-    ws.onclose = () => { if (!ok && !this.closed) setTimeout(() => this.reconnect(attempt + 1), Math.min(5000, 200 * 2 ** attempt)); };
+    ws.onclose = () => { if (!ok && !this.closed) setTimeout(() => this.reconnect(attempt + 1), reconnectPause(attempt + 1)); };
     ws.onerror = () => {};
   }
 
