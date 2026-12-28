@@ -1,17 +1,17 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { generateKeyPair, createOffer, HttpChannel, request, createEnvelope, unseal, arbiterQuoteRequest, MT_AGREEMENT_PROPOSE, MT_QUOTE_REQUEST, MT_QUOTE, type Quote, type Did } from 'accord-core';
-import { ChainNode, DEFAULT_PARAMS, shutdownZk, type PlanPublic } from '../../accord-chain/src/index.ts';
+import { ChainNode, bindGenesis, DEFAULT_PARAMS, shutdownZk, type PlanPublic } from '../../accord-chain/src/index.ts';
 import { Arbiter, startServer } from '../src/index.ts';
 
 const dir = new URL('../.test-data/arb/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true });
 const chainKeys = { v: generateKeyPair(), acc: generateKeyPair(), id: generateKeyPair() };
 const t0 = Date.now();
-const chainNode = new ChainNode({ dir: dir + 'chain', genesis: { v: 0, chain: 't', ledger: chainKeys.id.did, time: t0, accreditors: [chainKeys.acc.did],
-  accreditations: [{ subject: chainKeys.v.did, roles: ['validator'], until: t0 + 86_400_000 }], params: DEFAULT_PARAMS }, keys: chainKeys.v, port: 0 });
+const chainNode = new ChainNode({ dir: dir + 'chain', genesis: bindGenesis({ v: 0, chain: 't', ledger: chainKeys.id.did, time: t0, accreditors: [chainKeys.acc.did],
+  accreditations: [{ subject: chainKeys.v.did, roles: ['validator'], until: t0 + 86_400_000 }], params: DEFAULT_PARAMS }), keys: chainKeys.v, port: 0 });
 const arb = await Arbiter.init(dir + 'arbiter', { tariff: { currency: 'XTS', brackets: [{ upto: 5000, fee: 100 }, { upto: 50_000, fee: 500 }, { upto: null, fee: 10_000 }] } });
-await arb.node.connectChain({ url: chainNode.url, chain: 't' });
+await arb.node.connectChain({ url: chainNode.url, chain: chainNode.state.chain });
 const srv = startServer(arb, 0);
 afterAll(async () => { srv.stop(true); arb.node.stopWatching(); chainNode.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
 const ch = new HttpChannel(`http://127.0.0.1:${srv.port}`);

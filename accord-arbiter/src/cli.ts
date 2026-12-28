@@ -19,17 +19,18 @@ Usage: bun run cli <command> [options]    data: --data <folder> or ACCORD_DATA (
                                            agreeing to be the arbiter, receiving statements and evidence;
                                            --trust — whose passports to trust in deals by power of attorney
   cases                                    cases
-  keys rotate [--next <file>] [--after <file>]   rotate the keys (same did): the rotation record goes into the journal
+  keys rotate [--next <file>] [--after <file>] [--leaked]   rotate the keys (same did): the rotation record goes into the journal
   show <deal-id>                         the whole case and deal: terms, facts, statements, evidence
-  rule <deal-id> --pay seller=<amount>,carrier=<amount> [--forfeit buyer|seller] --reason <text>
+  rule <deal-id> --pay seller=<amount>,carrier=<amount> [--forfeit buyer|seller] [--unpaid] --reason <text>
                                            issue a ruling: amounts in minor units (unspecified ones — 0);
                                            --forfeit — whose deposit to withhold (the loser pays the arbiter);
+                                           --unpaid — rule although nobody has deposited the fee;
                                            the rest is returned. The ledger pays out at once.
 `;
 const { values: o, positionals: [cmd, arg] } = parseArgs({ allowPositionals: true, options: {
   trust: { type: 'string', multiple: true },
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, 
-  pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'public-url': { type: 'string' }, name: { type: 'string' }, next: { type: 'string' }, after: { type: 'string' }, leaked: { type: 'boolean' }, 
+  pay: { type: 'string' }, accreditor: { type: 'string' }, ledger: { type: 'string' }, stake: { type: 'string' }, reason: { type: 'string' }, unpaid: { type: 'boolean' }, forfeit: { type: 'string' }, bracket: { type: 'string', multiple: true }, currency: { type: 'string' } } });
 /** --bracket 100000:2000 → { upto: 100000, fee: 2000 }; --bracket :80000 → { upto: null, fee: 80000 }. */
 const bracket = (s: string) => { const [u, f] = s.split(':'); if (f === undefined || !/^\d+$/.test(f) || (u !== '' && !/^\d+$/.test(u!))) throw new Error(`--bracket <up to amount>:<fee>, got "${s}"`); return { upto: u === '' ? null : Number(u), fee: Number(f) }; };
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
@@ -65,10 +66,10 @@ try {
       break;
     }
     case 'keys': {
-      if (arg !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>]');
+      if (arg !== 'rotate') throw new Error('keys rotate [--next <file>] [--after <file>] [--leaked]  (--leaked: the current secret may be stolen)');
       const n = (await Arbiter.open(dir)).node, ch = n.config().chain;
       if (ch) await n.connectChain(ch);
-      const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}) });
+      const r = await n.rotateKeys({ ...(o.next ? { nextPath: o.next } : {}), ...(o.after ? { afterPath: o.after } : {}), ...(o.leaked ? { leaked: true } : {}) });
       console.log(`keys rotated: set ${r.rotation.n}, same did (${n.did}). New next-key secret — move it off this machine.`);
       process.exit(0);
     }
@@ -86,7 +87,7 @@ try {
       const c = a.node.config().chain;
       if (!c) throw new Error('the arbiter is not connected to the network: accord-node chain --url … --id …');
       await a.node.connectChain(c);
-      const v = await a.rule(arg as HashId, { amounts, reason: o.reason, ...(o.forfeit ? { forfeit: o.forfeit.split(',') } : {}) });
+      const v = await a.rule(arg as HashId, { amounts, reason: o.reason, ...(o.unpaid ? { unpaid: true } : {}), ...(o.forfeit ? { forfeit: o.forfeit.split(',') } : {}) });
       a.node.stopWatching();
       console.log(`ruling issued (block ${v.height}); the parties will claim their lines themselves`);
       process.exit(0);
