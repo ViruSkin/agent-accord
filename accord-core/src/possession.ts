@@ -4,7 +4,7 @@
 // the due time), which nobody knows before that time. The owner does not need the file for the check — only the root
 // from the receipt.
 import { sha256 } from '@noble/hashes/sha2.js';
-import { canonicalBytes, type Json } from './canonical.ts';
+import { canonicalBytes, canonicalString, type Json } from './canonical.ts';
 import { isDid, signBytes, verifyBytes, type Did, type KeyPair } from './identity.ts';
 import { concat, fromB64u, toB64u, utf8 } from './bytes.ts';
 import type { HashId } from './canonical.ts';
@@ -81,7 +81,7 @@ export function possessionErrors(raw: unknown, expect: { storage: Did; owner: Di
   if (p.storage !== expect.storage || p.blob !== expect.blob || p.root !== expect.root || p.size !== expect.size) e.push('wrong file, root or storage');
   if (p.owner !== expect.owner) e.push('the proof of storage is for another owner');
   if (p.check !== expect.check) e.push('wrong due time');
-  if (JSON.stringify(p.beacon) !== JSON.stringify(expect.beacon)) e.push('the beacon is not the one the network gave for this due time');
+  if (canonicalString(p.beacon as unknown as Json) !== canonicalString(expect.beacon as unknown as Json)) e.push('the beacon is not the one the network gave for this due time');
   if (e.length) return e;
   let ok = false;
   try { ok = verifyBytes(p.storage, fromB64u(p.sig), proofBytes(p), { at: p.check }); } catch { /* */ }

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { generateKeyPair, orderCommit, clearingPrice, clearCall, signCallResult, verifyCallResult, type CallOrder, type RevealedOrder } from '../src/index.ts';
+import { canonicalString, type Json, generateKeyPair, orderCommit, clearingPrice, clearCall, signCallResult, verifyCallResult, type CallOrder, type RevealedOrder } from '../src/index.ts';
 
 const market = 'TEST-2026-12-16T10:00';
 const mk = (deal: string, order: CallOrder, salt = deal + '-salt'): RevealedOrder => ({ deal, commit: orderCommit({ market, ...order, salt }), order, salt });
@@ -34,6 +34,8 @@ test('result: signature, recomputation, own order', () => {
   const v = verifyCallResult(res, { organizer: k.did, market, mine: { deal: 'b1', commit: orders[0]!.commit, order: orders[0]!.order! } });
   expect(v.ok && v.mine).toEqual({ qty: 4, fills: [{ buy: 'b1', sell: 's1', qty: 4 }] });
   expect(v.ok && v.result.price).toBe(100);
+  // after a message or a sealed value the fields come in the canonical order: the same result
+  expect(verifyCallResult(JSON.parse(canonicalString(res as unknown as Json)), { organizer: k.did, market, mine: { deal: 'b1', commit: orders[0]!.commit, order: orders[0]!.order! } }).ok).toBe(true);
   expect(verifyCallResult(res, { organizer: other.did, market }).ok).toBe(false);
   // the venue substituted the price and signed again — the recomputation does not match
   const bad = signCallResult(k, { market, asset: 'US0378331005', currency: 'THB', orders });
