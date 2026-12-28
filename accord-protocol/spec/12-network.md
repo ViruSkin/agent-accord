@@ -374,7 +374,9 @@ one-time wallet:
 The network does not distinguish such a wallet from any other.
 - **After a leak.** The wallet's keys are derived from the first key set and do not change with a planned rotation. If the secret
   may have been stolen, the owner MUST move the money to an address derived from the new set: a rotation alone does not close the
-  former wallet. Lines of open deals are bound to the former address and are paid out there first.
+  former wallet. Lines of open deals are bound to the former address: what is paid out there
+  is to be passed on at once. Whoever holds the stolen secret can try to be faster; a refund or a payout that has not come yet is the only
+  thing left within their reach.
 
 ## Shielded escrow
 "Claimed by whoever is entitled": the network sees the plan's conditions and the roles' one-time keys, but neither amounts

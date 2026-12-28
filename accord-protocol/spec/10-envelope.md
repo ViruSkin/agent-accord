@@ -138,6 +138,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `indexer.admission` → `indexer.admission_rules` | 03 | Admission rules for records |
 | `indexer.pricing` → `indexer.pricing.list` | 03 | Pricing of the search subscription |
 | `indexer.pass` → `indexer.pass.issued` | 03 | A search pass to its holder (signed with the `holder` key) |
+| `indexer.free` → `indexer.pass.issued` | 03 | This hour's free share for a person: `{ person }` — an anonymous proof of a passport (ADR 0118) |
 | `indexer.register` → `indexer.receipt` | 03 | Registration with an indexer, signed receipt |
 | `indexer.watch` (subscription) | 03 | A participant gets events about its records from the indexer (receipts) |
 | `indexer.search` → `indexer.results` | 03 | Search, signed response |
@@ -154,7 +155,7 @@ Spheres add their own types (with the sphere's prefix); the core does not know t
 | `verifier.copies` → `verifier.copies.issued` | 09 | Copy batch of a passport to the holder's one-time keys |
 | `accreditor.apply` → `accreditor.application`; `accreditor.watch` (subscription) | 09, 06 | Application for accreditation (verifier, arbiter) and the decision on it |
 | `accord.credential.request` → `accord.credential.present` | 09 | Request for and presentation of a passport |
-| `verifier.user_credential` → `verifier.user_credential.issued` | 14 | A user credential to the key of the person's device: `{ credential, device }` → `{ user_credential }` |
+| `verifier.user_credential` → `verifier.user_credential.issued` | 14 | A user credential to the key of the person's device: `{ credential, device }` → `{ sealed: { user_credential }` |
 | `ap2.surface.watch` (stream: `ap2.surface.hello`, then `ap2.surface.request`), `ap2.surface.answer` → `ap2.surface.answered` | 14 | The person's device at the gateway: delegation requests and signed mandates |
 | `accreditor.anchor` → `accreditor.anchor_value` | 09 | Reputation anchor by document: `{ sphere, blinded }` → `{ evaluated }`, blindly (OPRF) |
 | `accord.document.fetch` → `accord.documents` | 09 | A holder collects its documents |
