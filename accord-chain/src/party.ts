@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { keyPairFromSeed, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, type TxResult } from './client.ts';
-import { Wallet, commitAmount, type LineOpening, type ShieldedAddress } from './wallet.ts';
+import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
@@ -300,14 +300,15 @@ export class Party {
 
   /**
    * Факт сделки, подписанный ключом роли. amounts — скрытые суммы: в данные кладётся хеш, открытие
-   * шифруется для тех, кому сумма нужна (получателю и плательщику).
+   * шифруется для тех, кому сумма нужна (получателю и плательщику). commit — хеш, который уже показали другой стороне в акте.
    */
-  async fact(escrow: string, role: string, event: string, data: Record<string, Json> = {}, amounts: Record<string, { value: number; to: Did[] }> = {}): Promise<TxResult> {
+  async fact(escrow: string, role: string, event: string, data: Record<string, Json> = {}, amounts: Record<string, { value: number; to: Did[]; commit?: SumOpening }> = {}): Promise<TxResult> {
     const key = this.keyFor(escrow);
     const openings: Record<string, NoteCipher[]> = {};
     const d = { ...data };
     for (const [field, a] of Object.entries(amounts)) {
-      const c = commitAmount(a.value);
+      const c = a.commit ?? commitAmount(a.value);
+      if (c.value !== a.value) throw new Error(`${field}: хеш — другой суммы`);
       d[field] = c.cm;
       this.saved.amounts[c.cm] = { value: c.value, blind: c.blind };
       openings[field] = await Promise.all([...new Set(a.to)].map(to => encryptFor({ cm: c.cm, value: c.value, blind: c.blind }, to)));

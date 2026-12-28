@@ -21,7 +21,14 @@ export interface ShieldedAddress { did: Did; owner: string }
 export interface LineOpening { escrow: string; index: number; cap: number; currency: string; blind: string; recipient: ShieldedAddress; payer: ShieldedAddress; cm: string }
 
 /** Скрытая сумма для факта (amount_from): в факт кладётся cm, открытие — сторонам сделки. */
-export function commitAmount(value: number): { cm: string; value: number; blind: string } {
+/** Открытие скрытой суммы: значение и случайное число к её хешу. */
+export interface SumOpening { cm: string; value: number; blind: string }
+/** Хеш открывается именно этой суммой (проверка до подписи акта, ADR 0107). */
+export function sumOpens(o: unknown, value: number): o is SumOpening {
+  const x = o as SumOpening;
+  try { return !!x && x.value === value && x.cm === hex(amountCommitment(BigInt(value), unhex(x.blind))); } catch { return false; }
+}
+export function commitAmount(value: number): SumOpening {
   const blind = fieldOf(crypto.getRandomValues(new Uint8Array(32)));
   return { cm: hex(amountCommitment(BigInt(value), blind)), value, blind: hex(blind) };
 }

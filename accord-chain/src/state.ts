@@ -3,7 +3,7 @@
 // время — только часы сети (время блока), никаких Date.now() и случайностей.
 import {
   verifyAgreement, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
-   planTotal, verifyFact, evalCond, groupRefs, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, rolesOf, isDid, hashId,
+   planTotal, verifyFact, evalCond, groupRefs, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
   credentialSigningBytes, disclosureDigest, fromB64u, verifyBytes, sigRotationTimes, meetingErrors, linkedRoleKey, auditSealedErrors, auditTagErrors, type AuditTag, type AuditSealed, type KeySet,
   type Did, type HashId, type Json, type Agreement, type EscrowPlan, type ReceivedFact, type Cond, type EscrowChange, type Credential, type Disclosure,
 } from 'accord-core';
@@ -1203,6 +1203,8 @@ export class Machine {
     if (cosign !== undefined) {
       const role = typeof cosign?.role === 'string' ? cosign.role : '';
       if (role === f!.role) fail('bad_request', 'встречу подтверждает другая сторона');
+      const sums = cosignedSumsErrors(e!.plan as unknown as EscrowPlan, f!);
+      if (sums.length) fail('bad_request', sums.join('; '));
       const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, since: e!.funded_at, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
@@ -1489,6 +1491,8 @@ export class Machine {
     if (cosign !== undefined) {
       const role = typeof cosign?.role === 'string' ? cosign.role : '';
       if (role === ff.role) fail('bad_request', 'встречу подтверждает другая сторона');
+      const sums = cosignedSumsErrors(e!.plan, ff);
+      if (sums.length) fail('bad_request', sums.join('; '));
       const errs = meetingErrors(cosign, { key: e!.agreement.offer.roles[role] as Did | undefined, escrow: e!.id, now: this.time, since: e!.funded_at, about: (ff.data as { about?: unknown } | null)?.about, peer: ff.party });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
