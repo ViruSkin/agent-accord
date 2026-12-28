@@ -33,21 +33,21 @@ authors as one card.
 
 ## Deposit
 Profile bond/v0 (../bond, ADR 0021): `what: { listing: code }`, the term is `listing_ms`, the arbiter's fee ceiling is
-`arbiter_fee_max`. Complaints about a listing go to the board; the board opens the dispute with its own deposit for the
+set by the board. Complaints about a listing go to the board; the board opens the dispute with its own deposit for the
 arbiter. If the author is at fault, the deposit goes to the board and the listing is no longer shown: there is no
 deposit behind it.
 
 ## Deal
 The seller's quote for a listing: `{ what: { listing, title, price }, deal, deal_key, pay_to, times: { meet_ms,
-confirm_ms }, arbiters?, arbiter_fee_max? }`.
+confirm_ms }, arbiters?, arbiter_fee_cap? }`.
 - `direct` — only a signed arrangement, settlement outside the network.
 - `safe` — the buyer locks the price. The payout to the seller happens on the buyer's `received`, or on the seller's
   `handed` with the buyer's signature (a meeting proof over the near channel: the seller's phone challenges, the buyer's
   phone answers; `near: true`, ADR 0012, 0026) followed by `confirm_ms` without `disputed`, or on an amicable settlement
   `settlement`. A full refund happens if by `meet_ms` there is neither `handed` with a proof nor `received`.
-- The arbiter of a safe deal is drawn by lot (`pickArbiter`, seed `sale|<seller quote id>`) from the common arbiters
+- The arbiter of a safe deal is drawn by the network after a dispute (spec 06) from the common arbiters
   whose fee is not above the ceilings of both parties (by default, a tenth of the price); the quotes of all common ones
-  are in `arbiter_quotes`, the seller MUST check the draw. A dispute is the buyer's `disputed`: the payout by deadline
+  are in `arbiter_quotes`, the seller MUST check the lot. A dispute is the buyer's `disputed`: the payout by deadline
   stops, the buyer deposits the arbiter's fee, and the seller deposits its own on seeing the dispute. The ruling
   `ruling`: `seller` — how much the seller gets (the remainder goes to the buyer), `forfeit` — whose deposit pays the
   arbiter.

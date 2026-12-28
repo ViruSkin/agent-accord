@@ -28,7 +28,7 @@ the network; the ledger simulator (`accord-ledger`) is no longer used. Decisions
    - the delivery price — for the buyer and the courier;
    - the address — for the courier;
    - `payment = { mode: 'chain-escrow', chain, chain_url, currency, plan (without amounts), keys, pay_to }`.
-6. **The arbiter drawn by lot** is eligible if its fee does not exceed the `max` ceilings of all parties. Each party
+6. **An arbiter in the lot** is eligible if its fee does not exceed the `max` ceilings of all parties. Each party
    can check this without knowing the deal amount. Known leak: with a "percentage of the amount" tariff
    the deal amount can be estimated from the fee.
 7. **Amounts in facts** ("collected for", shares in a decision, an amicable settlement) are hashes; the openings are

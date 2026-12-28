@@ -157,9 +157,9 @@ describe('hotels: damage dispute', () => {
     expect((await w.arbiter.a.rule(id, { amounts: { stay_0: q.price.total.amount, bond: 0, overstay: 0, damage }, forfeit: ['guest'],
       reason: 'the lamp is already damaged in the check-in photos; the stain, by the check-out photos — carpet cleaning' })).ok).toBe(true);
     await c;
-    await balanceIs(w.arbiter.a.node.party!, a0 + q.arbiter.fee);
+    await balanceIs(w.arbiter.a.node.party!, a0 + q.arbiter.fee.amount);
     await balanceIs(bay.node.party!, h0 + q.price.total.amount + damage);
-    await balanceIs(me.party!, m0 - q.price.total.amount - damage - q.arbiter.fee);
+    await balanceIs(me.party!, m0 - q.price.total.amount - damage - q.arbiter.fee.amount);
   });
 });
 

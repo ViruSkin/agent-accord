@@ -26,8 +26,8 @@ Remove the middleman and give agents a common environment.
    side signs an offer, the other signs an acceptance. That is the agreement.
 4. **Fulfillment by facts.** Money or access to private data is released only on
    signed fulfillment facts.
-5. **Arbitration is chosen in advance.** If the parties disagree, the dispute is decided by the arbiter
-   named in the agreement.
+5. **Arbitration is agreed in advance.** The agreement names the arbiters all parties accept; if they disagree,
+   the network draws one of them, and that arbiter decides.
 6. **Reputation is computed locally.** It is made up of participants' signed claims
    about each other, tied to real deals, and each agent computes it
    itself by its own rules.

@@ -7,7 +7,7 @@
 // records the bank's pledge at the same registration; after it the credit is on the buyer — the item can be resold with a payoff.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote, writeJson, atTime, reconnectPause } from 'accord-core';
+import { AccordError, AUCTION_PROFILE, verifyQuote, selectDisclosures, request, createEnvelope, HttpChannel, type Did, type Json, type HashId, type Quote, writeJson, atTime, reconnectPause, withoutSeat } from 'accord-core';
 import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
@@ -107,7 +107,7 @@ export class Lender {
         const p = (offer.terms as Record<string, Json>).payment as unknown as SalePayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if (p.currency !== lt.payoff.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the debt');
-        if (!samePlan(p.plan, salePlan(st, rt, !!offer.roles.creditor))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (!samePlan(withoutSeat(p.plan), salePlan(st, rt, !!offer.roles.creditor))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.lender !== lt.deal_key || JSON.stringify(p.pay_to?.lender) !== JSON.stringify(lt.pay_to)) throw new AccordError('forbidden', 'the bank key and address must be from the quote');
       },
       replay: true,
@@ -175,7 +175,7 @@ export class Lender {
     const p = (offer.terms as Record<string, Json>).payment as unknown as SalePayment | undefined;
     if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
     if (p.currency !== ct.amount.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the quotes');
-    if (!samePlan(p.plan, salePlan(st!, rt!, true))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+    if (!samePlan(withoutSeat(p.plan), salePlan(st!, rt!, true))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
     if (p.keys?.creditor !== ct.deal_key || JSON.stringify(p.pay_to?.creditor) !== JSON.stringify(ct.pay_to) || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(st!.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
   }
   /** The deal is open — deposit the credit on the seller's line; the transfer is recorded — the credit is on the buyer, the item is pledged to us. */

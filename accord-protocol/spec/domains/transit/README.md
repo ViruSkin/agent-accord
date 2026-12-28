@@ -6,7 +6,7 @@ network and a gate), `accord-agent/examples/transit/` (passenger), scenarios —
 ## Roles
 - `passenger` — the payer.
 - `network` — the city network: issues tokens, marks used ones, sends the bill. Not to be confused with the Accord Network.
-- `arbiter` — mandatory, drawn by lot from the common ones.
+- `arbiter` — mandatory, drawn by the network from the common ones after a dispute (spec 06); not a role of the agreement.
 
 An **operator** (metro, bus company) is not a role: its gates collect tokens.
 

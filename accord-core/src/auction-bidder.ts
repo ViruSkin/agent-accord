@@ -5,11 +5,11 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { toB64u } from './bytes.ts';
-import { commonArbiters, arbiterQuoteFee, openDispute } from './arbitration.ts';
-import { HttpChannel } from './http.ts';
+import { commonArbiters, buildSeat, offerSeat, seatParts, withSeat } from './arbitration.ts';
 import type { Did, KeyPair } from './identity.ts';
 import type { Json, HashId } from './canonical.ts';
 import type { Quote } from './quote.ts';
+import type { ArbiterCase } from './arbitration.ts';
 import type { DealClient } from './deal-client.ts';
 import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, bidCommit, bidFits, ruleOf, verifyAuctionResult, expectedMark, reserveOfferErrors, type AuctionLot, type AuctionResult } from './auction.ts';
 
@@ -29,6 +29,10 @@ export interface BidderHost {
   client: DealClient;
   dealKey(ref: string): Did;
   payTo(): Json;
+  /** The shielded address of the arbiter's seat. */
+  seatAddress(seat: KeyPair): Json;
+  /** Hand the case to the arbiter the network has drawn. */
+  dispute(id: HashId, reason: string): Promise<ArbiterCase>;
   /** Link the deal in the network with our deal key. */
   bind(ref: string, escrow: string): void;
   /** Events of our deals in the network. */
@@ -56,26 +60,26 @@ export class Bidder {
   }
 
   /**
-   * Bid: a deal with the organizer and an arbiter (the first common trusted one), with only the commitment in the
+   * Bid: a deal with the organizer and the seat of the common arbiters (up to 16), with only the commitment in the
    * terms; the bid deposit is locked. reveal: false — do not reveal (this checks that an unrevealed deposit is lost).
    */
   async place(c: CheckedLot, o: { amount: number; chain: { did: Did; url: string }; arbiters: { trusted: { did: Did; url: string }[] }; reveal?: boolean }): Promise<HashId> {
     const lot = c.terms.lot;
     if (!bidFits(ruleOf(lot), o.amount)) throw new Error(lot.reverse ? `the bid must be from ${lot.min_price} to ${lot.max_price}` : `the bid must be at least ${lot.min_price}`);
-    const arb = commonArbiters(c.terms.arbiters, o.arbiters.trusted.map(a => a.did))[0];
-    if (!arb) throw new Error('no common arbiter with the organizer');
-    const aUrl = o.arbiters.trusted.find(a => a.did === arb)!.url;
-    const aq = await this.host.client.requestArbiterQuote(arb, aUrl, AUCTION_PROFILE, { amount: lot.deposit, currency: lot.currency });
-    const at = aq.terms as unknown as { deal_key: Did; pay_to: Json };
+    const common = commonArbiters(c.terms.arbiters, o.arbiters.trusted.map(a => a.did));
+    if (!common.length) throw new Error('no common arbiter with the organizer');
+    const urls = Object.fromEntries(o.arbiters.trusted.filter(a => common.includes(a.did)).map(a => [a.did, a.url]));
+    const quotes = await Promise.all(common.map(d => this.host.client.requestArbiterQuote(d, urls[d]!, AUCTION_PROFILE, { amount: lot.deposit, currency: lot.currency })));
+    const seat = buildSeat(quotes, k => this.host.seatAddress(k), urls), parts = seatParts(seat);
     const salt = toB64u(crypto.getRandomValues(new Uint8Array(32)));
     const commit = bidCommit({ lot: lot.lot, amount: o.amount, salt });
     const reveal_ms = Date.parse(lot.closes_at) - Date.now() + lot.reveal_ms;
     const ref = `bid:${c.quote.id}`;
-    const res = await this.host.client.propose({ profile: AUCTION_PROFILE, roles: { bidder: this.host.did, organizer: c.organizer, arbiter: arb },
-      terms: { lot: lot.lot, commit, reveal_ms, arbiter_url: aUrl, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: lot.currency,
-        plan: bidPlan({ reveal_ms, pay_ms: lot.pay_ms, ...(lot.reserve ? { reserve: lot.reserve } : {}) }), keys: { bidder: this.host.dealKey(ref), organizer: c.terms.deal_key, arbiter: at.deal_key },
-        pay_to: { bidder: this.host.payTo(), organizer: c.terms.pay_to, arbiter: at.pay_to } } } as unknown as Json,
-      quotes: [c.quote, aq], urls: { [c.organizer]: c.url, [arb]: aUrl } });
+    const res = await this.host.client.propose({ profile: AUCTION_PROFILE, roles: { bidder: this.host.did, organizer: c.organizer },
+      terms: { lot: lot.lot, commit, reveal_ms, arbiter_quotes: quotes, arbiter_urls: urls, payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: lot.currency,
+        plan: withSeat(bidPlan({ reveal_ms, pay_ms: lot.pay_ms, ...(lot.reserve ? { reserve: lot.reserve } : {}) }), seat), keys: { bidder: this.host.dealKey(ref), organizer: c.terms.deal_key, ...parts.keys },
+        pay_to: { bidder: this.host.payTo(), organizer: c.terms.pay_to, ...parts.pay_to } } } as unknown as Json,
+      quotes: [c.quote], urls: { [c.organizer]: c.url } });
     if (!res.ok) throw new Error(`bid not accepted: ${res.refusals.map(x => x.reason).join('; ')}`);
     this.host.bind(ref, res.id);
     const f = await this.host.client.fund(res.id, [{ cap: lot.deposit, to: c.terms.pay_to as never }]) as { ok: boolean; error?: string | null };
@@ -142,15 +146,13 @@ export class Bidder {
    */
   async dispute(id: HashId, reason: string) {
     const a = this.host.client.agreement(id);
-    const arb = a?.offer.roles.arbiter;
-    if (!a || a.offer.profile !== AUCTION_PROFILE || !arb) throw new Error('no such bid');
-    const t = a.offer.terms as { arbiter_url: string; payment: { pay_to: Record<string, Json> } };
-    const fee = arbiterQuoteFee(a.offer.quotes.find(q => q.issuer === arb)!);
+    const seat = a?.offer.profile === AUCTION_PROFILE ? offerSeat(a.offer, k => this.host.seatAddress(k)) : null;
+    if (!seat) throw new Error('no such bid');
     const f = await this.host.client.fact(id, 'disputed', { reason }, 'bidder') as { ok: boolean; error?: string | null };
     if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-    const d = await this.host.client.deposit(id, [{ payout: BID_PAYOUT.arbiter, cap: fee, to: t.payment.pay_to.arbiter as never }], 'bidder') as { ok: boolean; error?: string | null };
+    const d = await this.host.client.deposit(id, [{ payout: BID_PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to as never }], 'bidder') as { ok: boolean; error?: string | null };
     if (!d.ok) throw new Error(`arbiter fee not paid in: ${d.error}`);
-    return openDispute(new HttpChannel(t.arbiter_url), this.host.keys, arb, id, reason);
+    return this.host.dispute(id, reason);
   }
 
   /** A won and verified bid for a lot (for the contractor's quote in reverse auctions). */

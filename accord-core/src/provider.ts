@@ -48,7 +48,10 @@ export interface DealBehavior<E = unknown> {
 }
 
 export type DealStatus = 'accepted' | 'concluded';
-export interface StoredDeal { id: HashId; status: DealStatus; agreement: Agreement; updated_at: string }
+/** drawn — we are not a party to the agreement: the network has drawn us for this role (spec 06 §Dispute). */
+export interface StoredDeal { id: HashId; status: DealStatus; agreement: Agreement; updated_at: string; drawn?: { role: string; key: Did } }
+/** Our roles in a stored deal: from the agreement or the one we were drawn for. */
+export const dealRoles = (d: StoredDeal, me: Did): string[] => { const r = rolesOf(d.agreement.offer, me); return r.length || !d.drawn ? r : [d.drawn.role]; };
 
 const fname = (id: string) => id.replace(':', '-');
 
@@ -78,17 +81,36 @@ export class ProviderDeals {
    * expect their terms. Call on connecting to the network, before the snapshot of deals (Party.open prepare); a repeat
    * is harmless.
    */
-  bindAll(p: DealKeys | null = this.partyOf()) {
+  bindAll(p: DealKeys | null = this.partyOf(), deals = this.deals()) {
     if (!p) return;
-    for (const d of this.deals()) {
+    for (const d of deals) {
       const pay = (d.agreement.offer.terms as { payment?: { plan?: Json; keys?: Record<string, Did>; currency?: string } } | null)?.payment;
       if (!pay?.keys) continue;
       for (const r of rolesOf(d.agreement.offer, this.keys.did)) if (pay.keys[r]) p.bindKey(pay.keys[r]!, d.id);
+      if (d.drawn) p.bindKey(d.drawn.key, d.id);
       if (pay.plan !== undefined) p.expectTerms?.(d.id, { plan: pay.plan, keys: pay.keys, ...(typeof pay.currency === 'string' ? { currency: pay.currency } : {}) });
     }
   }
   /** The agreement a quote is already part of, or null. */
   private usedBy(quoteId: string): string | null { const p = join(this.qDir, `${quoteId}.used`); return existsSync(p) ? readFileSync(p, 'utf8').trim() : null; }
+  /**
+   * The network has drawn us for a role of a deal we did not sign (spec 06 §Dispute): keep the concluded agreement, bind the key from our
+   * quote and expect the deal's terms. One quote — one deal here too.
+   */
+  adopt(agreement: Agreement, quote: Quote, drawn: { role: string; key: Did }): StoredDeal {
+    const v = verifyAgreement(agreement);
+    if (!v.ok || !v.complete) throw new AccordError('bad_request', v.ok ? 'not all parties have signed' : v.errors.join('; '));
+    const have = this.deal(v.id);
+    if (have) return have;
+    const stored = this.quote(quote.id), used = this.usedBy(quote.id);
+    if (!stored || stored.sig !== quote.sig) throw new AccordError('forbidden', `quote ${quote.id} was not issued by us`);
+    if (used && used !== v.id) throw new AccordError('conflict', `quote ${quote.id} is already part of another agreement`);
+    writeFileAtomic(join(this.qDir, `${quote.id}.used`), v.id + '\n');
+    const d: StoredDeal = { id: v.id, status: 'concluded', agreement, updated_at: new Date().toISOString(), drawn };
+    this.save(d);
+    this.bindAll(this.partyOf(), [d]);
+    return d;
+  }
   /** Quotes being accepted right now (there is a wait between the check and the write). */
   private claiming = new Map<string, string>();
   private save(d: StoredDeal) { writeJson(join(this.aDir, `${fname(d.id)}.json`), d); }

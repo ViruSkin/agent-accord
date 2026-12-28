@@ -1,5 +1,6 @@
 // Auctions at the agent (ADR 0084): the organizer and the participant are shared, from the core; the agent is their host (keys, folder, deals, network).
 import { AUCTION_PROFILE, Auctioneer, Bidder, type AuctionOptions, type AuctionDealEvent, type BidOutcome, type CheckedLot, type MyBid, type Did, type HashId } from 'accord-core';
+import { addressOf } from '../../accord-chain/src/index.ts';
 import type { Agent } from './agent.ts';
 
 /**
@@ -10,7 +11,7 @@ export function agentAuctioneer(agent: Agent, opts: AuctionOptions): Auctioneer 
   if (!agent.party) throw new Error('the agent is not connected to the Accord Network');
   const a = new Auctioneer({
     get did() { return agent.did; }, keys: agent.keys, dir: agent.dir,
-    dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never,
+    dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never, seatAddress: k => addressOf(k) as never,
     deal: id => agent.provided().deal(id as HashId), fundedAt: id => agent.party?.deal(id)?.funded_at,
     fact: (id, event, data, role) => agent.party!.fact(id, role, event, data),
     deposit: (id, role, currency, lines) => agent.party!.deposit(id, role, currency, lines as never),
@@ -35,7 +36,7 @@ function bidder(agent: Agent): Bidder {
   if (!agent.party) throw new Error('the agent is not connected to the Accord Network');
   const party = agent.party;
   b = new Bidder({ get did() { return agent.did; }, dir: agent.dir, keys: agent.keys, get client() { return agent.deals; },
-    dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never, bind: (ref, id) => agent.party!.bind(ref, id), on: fn => agent.onDeals(fn as never, { replay: true }),
+    dealKey: ref => agent.dealKey(ref), payTo: () => agent.payTo() as never, seatAddress: k => addressOf(k) as never, dispute: (id, reason) => agent.openDispute(id, reason), bind: (ref, id) => agent.party!.bind(ref, id), on: fn => agent.onDeals(fn as never, { replay: true }),
     facts: id => agent.party?.deal(id)?.facts as never });
   b.onOutcome(o => { for (const fn of listeners) fn(o); });
   bidders.set(agent, b);

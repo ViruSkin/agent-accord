@@ -483,7 +483,7 @@ export class Storage {
   private proofsFile() { return join(this.dir, 'possession-proofs.jsonl'); }
   /** Proofs for a file — of all owners or of one (owner). */
   proofs(blob: string, owner?: Did): PossessionProof[] { return existsSync(this.proofsFile()) ? readFileSync(this.proofsFile(), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as PossessionProof).filter(p => p.blob === blob && (!owner || p.owner === owner)) : []; }
-  /** Where to get the network beacon: the id of the first block no earlier than the deadline (waits for such a block). Connect it and the deadlines are armed. */
+  /** Where to get the network beacon: the random number of the first block no earlier than the deadline (waits for such a block). Connect it and the deadlines are armed. */
   useBeacon(fn: (at: number) => Promise<Beacon>) {
     this.beacon = fn;
     for (const [blob, hs] of Object.entries(this.holdings())) for (const owner of Object.keys(hs)) this.arm(owner as Did, blob);

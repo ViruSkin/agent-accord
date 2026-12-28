@@ -1,20 +1,21 @@
-// A client ordering works (ADR 0036, profile works/v0): the contractor's estimate with a permit check, an arbiter drawn by lot, payment for the stages in
+// A client ordering works (ADR 0036, profile works/v0): the contractor's estimate with a permit check, an arbiters' lot, payment for the stages in
 // network escrow, a check of the act and the result files before accepting a stage, stopping the work, a dispute over a stage. Long works
 // (more than 4 stages): the whole sum is locked at once; the continuation is a separate deal, and the line is moved there (ADR 0094).
-import { seal, unseal, arbiterQuoteFee, commonArbiters, openDispute, verifyCredentialBundle, request, createEnvelope, HttpChannel, fromB64u,
-  type Did, type Json, type Quote, type HashId, type ArbiterFeeCap, type MeetingToken, type ProximityLink } from 'accord-core';
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
+import { seal, unseal, verifyCredentialBundle, request, createEnvelope, HttpChannel, fromB64u,
+  type Did, type Json, type Quote, type HashId, type MeetingToken, type ProximityLink, seatParts, withSeat } from 'accord-core';
 import type { Agent } from '../../src/index.ts';
-import { PROFILE, MAX_STAGES, LONG_HEAD, nextMax, continueTerms, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, drawArbiter, actHash, fileOk, ev, pricesOk,
+import { PROFILE, MAX_STAGES, LONG_HEAD, nextMax, continueTerms, PERMIT, DEFAULT_FEE_CAP, contractPlan, arbiterPayout, earnestOk, stageLines, sameArbiters, actHash, fileOk, ev, pricesOk,
   type Trade, type Act, type Money, type ContractorQuoteTerms, type PricePart } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 export interface CheckedWorks {
   contractor: Did; url: string; quote: Quote; terms: ContractorQuoteTerms; price: PricePart; claims: Record<string, Json>;
-  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  arbiter: ArbiterSeat; lot: LotTerms;
 }
 
-/** The contractor's estimate: stages, prices (sealed to us), the contractor's passport with a permit; the arbiter is drawn by lot from the common ones. */
+/** The contractor's estimate: stages, prices (sealed to us), the contractor's passport with a permit; the network draws the arbiter from the common ones if there is a dispute. */
 export async function quoteWorks(agent: Agent, c: { author: Did; url: string | null }, o: { trade: Trade; job: string; arbiters: ArbiterChoice; change_of?: HashId; continues?: HashId; preliminary?: boolean; tender?: { lot: string; price: number } }): Promise<CheckedWorks> {
   if (!c.url) throw new Error("the contractor's address is unknown");
   const pid = o.change_of ?? o.continues, parent = pid ? agent.deals.agreement(pid) : null;
@@ -36,19 +37,10 @@ export async function quoteWorks(agent: Agent, c: { author: Did; url: string | n
   if (o.tender && price.total.amount !== o.tender.price) throw new Error('the estimate total is not the price of the winning bid');
   if (!!o.preliminary !== !!t.earnest || !earnestOk(t, price)) throw new Error(o.preliminary ? 'the contractor did not offer a preliminary agreement with clear earnest money' : 'earnest money was not requested');
   for (const ss of [t.stages, t.next ?? []]) for (let k = 1; k < ss.length; k++) if (ss[k]!.due_ms <= ss[k - 1]!.due_ms) throw new Error('the stage deadlines must increase');
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [];
-  for (const d of commonArbiters(t.arbiters, mine)) {
-    const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, price.total)); } catch { /* unavailable — go on without it */ }
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q, price.total.amount)] as const));
-  // a change order and a continuation go to the same arbiter as the main work
-  const pick = parent ? (fees.has(parent.offer.roles.arbiter!) ? parent.offer.roles.arbiter! : null) : drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id }).pick;
-  if (!pick) throw new Error('no common arbiter has a suitable fee: the work is impossible without an arbiter');
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, price.total, o.arbiters, [t, ...sameArbiters(parent?.offer)], DEFAULT_FEE_CAP);   // a change order and a continuation: from the arbiters of the main work
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee: the work is impossible without an arbiter');
   return { contractor: c.author, url: c.url, quote, terms: t, price, claims: v.claims,
-    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
-    arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 
 /** Order: an agreement by the stage plan, payment for all stages is locked in network escrow at once. */
@@ -95,16 +87,16 @@ export async function continueWorks(agent: Agent, id: HashId, o: { arbiters: Arb
 async function proposeWorks(agent: Agent, w: CheckedWorks, o: { chain: ChainRef }): Promise<{ id: HashId; ref: string; payment: { plan: unknown; keys: Record<string, Did> } }> {
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   const ref = `works:${w.quote.id}`;
-  const at = w.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: ContractorQuoteTerms['pay_to'] };
+  const seat = seatParts(w.arbiter);
   const terms = {
     trade: w.terms.trade, job: w.terms.job, contractor_url: w.url, ...(w.terms.change_of ? { change_of: w.terms.change_of } : {}), ...(w.terms.continues ? { continues: w.terms.continues } : {}),
     prices: await seal(w.price as unknown as Json, [agent.did, w.contractor]),
-    arbiter_pool: w.arbiter_pool, arbiter_quotes: w.arbiter_quotes as unknown as Json, arbiter_fee_cap: w.arbiter_fee_cap as unknown as Json, arbiter_url: w.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: w.price.total.currency, plan: contractPlan(w.terms, w.price.total.amount),
-      keys: { client: agent.dealKey(ref), contractor: w.terms.deal_key, arbiter: at.deal_key }, pay_to: { client: agent.payTo(), contractor: w.terms.pay_to, arbiter: at.pay_to } },
+    ...w.lot,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: w.price.total.currency, plan: withSeat(contractPlan(w.terms, w.price.total.amount), w.arbiter),
+      keys: { client: agent.dealKey(ref), contractor: w.terms.deal_key, ...seat.keys }, pay_to: { client: agent.payTo(), contractor: w.terms.pay_to, ...seat.pay_to } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { client: agent.did, contractor: w.contractor, arbiter: w.arbiter.did }, terms,
-    quotes: [w.quote, w.arbiter.quote], urls: { [w.contractor]: w.url, [w.arbiter.did]: w.arbiter.url } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { client: agent.did, contractor: w.contractor }, terms,
+    quotes: [w.quote], urls: { [w.contractor]: w.url } });
   if (!res.ok) throw new Error(`the contractor did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const pay = (terms as unknown as { payment: { plan: unknown; keys: Record<string, Did> } }).payment;
@@ -186,16 +178,13 @@ export async function stopWorks(agent: Agent, id: HashId, reason: string) {
 export async function disputeWorks(agent: Agent, id: HashId, reason: string) {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such order');
-  const t = a.offer.terms as Record<string, Json>, arb = a.offer.roles.arbiter!;
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
-  const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
-  const pay = (t.payment as unknown as { pay_to: Record<string, ContractorQuoteTerms['pay_to']> });
+  const seat = agent.arbiterSeat(id)!;
   const ct = a.offer.quotes.find(x => x.issuer === a.offer.roles.contractor)!.terms as unknown as ContractorQuoteTerms;
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: arbiterPayout(ct), cap: fee, to: pay.pay_to.arbiter! }], 'client');
+  const d = await agent.deals.deposit(id, [{ payout: arbiterPayout(ct), cap: seat.fee.amount, to: seat.pay_to }], 'client');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 /** A claim within the warranty period: the retention is frozen, and the contractor must fix the defect within fix_ms, otherwise it comes back to us. */

@@ -5,8 +5,8 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, AUCTION_PROFILE, verifyQuote, presentDocument, selectDisclosures, request, createEnvelope, HttpChannel,
-  type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type ProximityLink, type HeldDocument, writeJson, offerId } from 'accord-core';
-import { factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
+  type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type ProximityLink, type HeldDocument, writeJson, offerId, withoutSeat } from 'accord-core';
+import { seatOf, factBy, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { Lender } from './lender-service.ts';
@@ -132,8 +132,8 @@ export class Seller {
         }
         let plan;
         try { plan = salePlan(qt, rt, !!offer.roles.creditor); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, plan)) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.seller !== qt.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter || !p.pay_to?.buyer) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), plan)) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.seller !== qt.deal_key || JSON.stringify(p.pay_to?.seller) !== JSON.stringify(qt.pay_to) || !p.pay_to?.buyer) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (this.reserved()[qt.property]) throw new AccordError('conflict', 'a deal for this object is already in progress');
         this.reserve(qt.property, { deal: offerId(offer), until: acceptedUntil(offer) });
       },
@@ -165,9 +165,8 @@ export class Seller {
         const loan = (cq?.terms as unknown as CreditQuoteTerms | undefined)?.amount.amount ?? 0;
         const lq = qt.payoff ? offer.quotes.find(x => x.issuer === qt.payoff!.lender) : undefined;
         const payoff = (lq?.terms as unknown as LenderQuoteTerms | undefined)?.payoff.amount ?? 0;
-        const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-        const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const guarantee = { payout: LINE.arbiter, cap: fee, to: p.pay_to.arbiter! };
+        const seat = seatOf(offer)!;
+        const guarantee = { payout: LINE.arbiter, cap: seat.fee.amount, to: seat.pay_to };
         // preliminary agreement: the earnest money arrived — deposit the counter-earnest and the guarantee of the arbiter's fee
         if (qt.earnest && e.line.payout === EL.earnest) {
           if (this.node.hasLine(e.escrow, LINE.arbiter, 'seller')) return;

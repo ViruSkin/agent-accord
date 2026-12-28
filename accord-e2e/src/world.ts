@@ -67,7 +67,7 @@ export interface World {
   openBal(did: Did): number;
   indexers: { ix: Indexer; url: string }[];
   shop: Org; shop2: Org | null; carrier: Org;
-  /** Two arbiters trusted by everyone: the specific one is drawn by lot. */
+  /** Two arbiters trusted by everyone: the network draws the specific one after a dispute. */
   arbiters: { a: Arbiter; url: string }[];
   /** Arbiter tariffs: the first — 2% (20–2000 ₽), the second — expensive: at least 1500 ₽, above the parties' caps (1000 ₽). */
   arbiterTariffs: ArbiterTariff[];
@@ -232,7 +232,6 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   // the first shop offers both delivery and pickup; the arbiter rules are shared with the prototype (tests switch require_arbiter)
   let view!: () => import('../../accord-core/src/index.ts').TrustView;
   const trust = () => view();
-  for (const x of arbitersList) x.a.trust = trust;
   const shopOpts = Object.assign(Object.create(Object.assign(shopArbiterPolicy, { chains: [chain.did], policy })), { fulfillment: ['delivery', 'pickup'], returns: { days: 14, bring_ms: 8000 }, trust });
   // it also sells abroad (ADR 0048): ships to Thailand and Kazakhstan only with a customs release
   const trustFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await trustFeed.start(); feeds.push(trustFeed);

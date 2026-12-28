@@ -13,7 +13,7 @@ import type { Envelope } from './envelope.ts';
 import type { Offer } from './agreement.ts';
 import type { Quote } from './quote.ts';
 import type { StoredDeal } from './provider.ts';
-import { arbiterQuoteFee } from './arbitration.ts';
+import { offerSeat, verifySeat, withoutSeat } from './arbitration.ts';
 import { AUCTION_PROFILE, BID_PAYOUT, bidPlan, signAuctionResult, ruleOf, auctionOrder, expectedMark, type AuctionLot, type AuctionResult, type AuctionBid } from './auction.ts';
 
 /** Deal event in the network — what the organizer needs. */
@@ -23,6 +23,8 @@ export interface AuctionHost {
   did: Did; keys: KeyPair; dir: string;
   dealKey(ref: string): Did;
   payTo(): { owner: string } & Record<string, unknown>;
+  /** The shielded address of the arbiter's seat. */
+  seatAddress(seat: KeyPair): Json;
   /** Our deal by id (the stored agreement). */
   deal(id: string): StoredDeal | null | undefined;
   /** Time the deal was locked in the network. */
@@ -179,7 +181,12 @@ export class Auctioneer {
   }
   async accept(offer: Offer, ctx: { roles: string[]; myQuotes: Quote[] }) {
     if (ctx.roles.length !== 1 || ctx.roles[0] !== 'organizer') throw new AccordError('forbidden', 'we are the organizer in an auction');
-    if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,bidder,organizer' || !this.opts.arbiters.includes(offer.roles.arbiter!)) throw new AccordError('forbidden', 'roles: bidder, organizer and our arbiter');
+    if (Object.keys(offer.roles).sort().join(',') !== 'bidder,organizer') throw new AccordError('forbidden', 'roles: bidder and organizer');
+    try {
+      // whoever the lot falls on, it is one of ours
+      const seat = offerSeat(offer, k => this.host.seatAddress(k));
+      if (!seat || !verifySeat(offer, seat.candidates.map(c => c.did).filter(d => this.opts.arbiters.includes(d)), k => this.host.seatAddress(k))) throw new Error('no arbiter');
+    } catch (e) { throw new AccordError('forbidden', `the arbiter: ${(e as Error).message}`); }
     const q = ctx.myQuotes[0];
     if (!q) throw new AccordError('forbidden', 'our quote is missing');
     const lq = q.terms as unknown as LotQuoteTerms, t = offer.terms as unknown as BidTerms;
@@ -190,7 +197,7 @@ export class Auctioneer {
     // reveal period from locking — closing plus the reveal window (with clock tolerance)
     if (Math.abs(t.reveal_ms - (left + s.lot.reveal_ms)) > (this.opts.tolerance_ms ?? 5_000)) throw new AccordError('forbidden', 'the reveal period does not match the auction closing');
     const p = t.payment;
-    if (!p || !this.opts.chains.includes(p.chain) || p.currency !== s.lot.currency || !same(p.plan, bidPlan({ reveal_ms: t.reveal_ms, pay_ms: s.lot.pay_ms, ...(s.lot.reserve ? { reserve: s.lot.reserve } : {}) }))) throw new AccordError('forbidden', `the plan must follow the profile ${AUCTION_PROFILE}`);
+    if (!p || !this.opts.chains.includes(p.chain) || p.currency !== s.lot.currency || !same(withoutSeat(p.plan as object), bidPlan({ reveal_ms: t.reveal_ms, pay_ms: s.lot.pay_ms, ...(s.lot.reserve ? { reserve: s.lot.reserve } : {}) }))) throw new AccordError('forbidden', `the plan must follow the profile ${AUCTION_PROFILE}`);
     if (p.keys?.organizer !== lq.deal_key || !same(p.pay_to?.organizer, lq.pay_to)) throw new AccordError('forbidden', 'the organizer key and address must be from the quote');
     if (Object.values(s.bids).some(b => b.commit === t.commit)) throw new AccordError('conflict', 'this bid already exists');
   }
@@ -216,9 +223,9 @@ export class Auctioneer {
     // explanation is the result in the network
     if (e.kind === 'fact' && f?.event === 'disputed' && f.role === 'bidder' && !this.state(t.lot)!.disputes?.includes(e.escrow)) {
       this.save({ ...this.state(t.lot)!, disputes: [...(this.state(t.lot)!.disputes ?? []), e.escrow] });
-      const offer = d.agreement.offer, arb = offer.roles.arbiter!;
+      const offer = d.agreement.offer, seat = offerSeat(offer, k => this.host.seatAddress(k))!;
       const p = (offer.terms as unknown as { payment: { currency: string; pay_to: Record<string, Json> } }).payment;
-      const r = await this.host.deposit(e.escrow, 'organizer', p.currency, [{ payout: BID_PAYOUT.arbiter, cap: arbiterQuoteFee(offer.quotes.find(q => q.issuer === arb)!), to: p.pay_to.arbiter! }]);
+      const r = await this.host.deposit(e.escrow, 'organizer', p.currency, [{ payout: BID_PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]);
       this.opts.log?.(`auction ${t.lot}: dispute over bid ${e.escrow}, arbiter guarantee ${r.ok ? 'paid in' : `not paid in: ${r.error}`}`);
     }
   }

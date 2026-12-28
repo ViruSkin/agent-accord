@@ -12,7 +12,7 @@ indexer, the live part by the presence stream (§Presence).
 |---|---|---|
 | `passenger` | A person | Agent |
 | `car` | A car. The owner is the driver (self-employed) or a fleet | The car's node |
-| `arbiter` | An arbiter — the "court" for disputes about the ride; common to the parties, drawn by lot | The arbiter's node (`accord-arbiter`) |
+| `arbiter` | An arbiter — the "court" for disputes about the ride; common to the parties, drawn by the network after a dispute; not a role of the agreement | The arbiter's node (`accord-arbiter`) |
 
 The driver is not a role of the agreement but a **shift** (§Shift): who is driving the car now.
 
@@ -106,8 +106,8 @@ The car keeps a persistent connection (section 10, WebSocket) to the taxi indexe
   as in `commerce/v1`.
 - **Arbiter.** In the quote the car names the arbiters it accepts (`arbiters`) and the fee ceiling (`arbiter_fee_cap`).
   The passenger takes those in common with their own list and their fee quotes for this price; eligible are those whose
-  fee is not greater than the ceilings of both parties; the choice is by lot over `request|car quote id`. The quotes of
-  all common arbiters are attached to the agreement — the car checks the draw itself.
+  fee is not greater than the ceilings of both parties; they make up the lot (spec 06). The quotes of
+  all common arbiters are attached to the agreement — the car checks the lot itself.
 - With an arbiter, the ruling `ruling` releases any payout: the amounts come from the ruling's fields `car`, `late_fee`,
   `no_show_fee` (not specified — not paid). The arbiter's fee comes from the deposits: the car posts the guarantee at
   once, the passenger when opening a dispute (`disputed`). The loser pays (`forfeit`), the others' deposits are

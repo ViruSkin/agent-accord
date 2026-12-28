@@ -1,12 +1,10 @@
 // Example of a taxi node — a car (ADR 0012, profile taxi/v0). Keeps its presence at the taxi indexer over a socket,
 // responds to nearby ride requests (tariff or haggling), gives a quote with the driver's shift and the car passport,
 // accepts only by the profile's plan, makes the penalty deposit, reports "arrived", "boarding" (a meeting with the passenger's phone over the near channel), "dropped off".
-import {
-  offerId, seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AccordError, selectDisclosures, distanceM,
-  type Did, type Json, type Offer, type StreamSubscription, type HashId, type StreamHandler, type ArbiterFeeCap, type Quote,
-type MeetingToken, type ProximityLink, atTime
-} from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { withoutSeat, offerId, seal, unseal, subscribeStream, request, createEnvelope, HttpChannel, AccordError, selectDisclosures, distanceM,
+  type Did, type Json, type Offer, type StreamSubscription, type HashId, type StreamHandler, type ArbiterFeeCap,
+type MeetingToken, type ProximityLink, atTime } from 'accord-core';
+import { seatOf, type ArbiterSeat, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PAYOUT, DEFAULT_POLICY, DEFAULT_FEE_CAP, PROFILE, feesOf, cellOf, taxiPlan, samePlan, checkRideArbiter, tariffPrice, waitCap, waitCharge, fareCap, METER_CAP_BP,
@@ -38,13 +36,6 @@ export interface CarOptions {
   /** The meter overcounts (basis points) — for scenarios. */
   meter_bias_bp?: number;
   log?: (s: string) => void;
-}
-
-/** The arbiter's fee for the ride — from their quote in the agreement; null — without an arbiter. */
-export function arbiterFee(offer: Offer): number | null {
-  const arb = offer.roles.arbiter;
-  const q = arb ? ((offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[] | undefined)?.find(x => x.issuer === arb) : undefined;
-  return q ? ((q.terms as Record<string, Json>).fee as unknown as Money).amount : null;
 }
 
 /** What the car discloses about itself in a quote: from the vehicle passport. */
@@ -183,17 +174,16 @@ export class Car {
       accept: async (offer: Offer, ctx) => {
         if (!ctx.roles.includes('car') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the car in a ride');
         const roles = Object.keys(offer.roles).sort().join(',');
-        if (roles !== 'car,passenger' && roles !== 'arbiter,car,passenger') throw new AccordError('forbidden', 'the roles in a ride are passenger, car and, optionally, arbiter');
+        if (roles !== 'car,passenger') throw new AccordError('forbidden', 'the roles in a ride are passenger and car');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as CarQuoteTerms;
         const p = (offer.terms as { payment?: TaxiPayment } | null)?.payment;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted Accord network');
         if (p.currency !== this.opts.tariff.currency) throw new AccordError('forbidden', 'not our currency');
-        let fee: number | null;
-        try { fee = checkRideArbiter(offer, q, { arbiters: this.opts.arbiters ?? [], ...(this.opts.require_arbiter ? { require: true } : {}) }); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (fee !== null && (!p.keys?.arbiter || !p.pay_to?.arbiter)) throw new AccordError('forbidden', 'the arbiter key or address is missing');
-        if (!samePlan(p.plan, taxiPlan({ eta_s: qt.eta_s, policy, arbiter: fee !== null, ...(qt.paid_wait_ms ? { paid_wait_ms: qt.paid_wait_ms } : {}), ...(qt.meter ? { meter: true } : {}) }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        let seat: ArbiterSeat | null;
+        try { seat = checkRideArbiter(offer, q, { arbiters: this.opts.arbiters ?? [], ...(this.opts.require_arbiter ? { require: true } : {}) }); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
+        if (!samePlan(withoutSeat(p.plan), taxiPlan({ eta_s: qt.eta_s, policy, arbiter: !!seat, ...(qt.paid_wait_ms ? { paid_wait_ms: qt.paid_wait_ms } : {}), ...(qt.meter ? { meter: true } : {}) }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.car !== qt.deal_key || JSON.stringify(p.pay_to?.car) !== JSON.stringify(qt.pay_to) || !p.keys?.passenger || !p.pay_to?.passenger) throw new AccordError('forbidden', 'keys and addresses must be from the quote');
         if (this.status !== 'free' && !qt.at) throw new AccordError('conflict', 'the car is already busy');
       },
@@ -224,8 +214,8 @@ export class Car {
           // the fare is locked for us exactly at the quoted price — then we make the penalty deposit and drive
           if (!fare || e.line.opening.cap !== fareCap(fare)) { this.log(`the fare line for ${e.escrow} is wrong — not driving`); return; }
           // the car's deposits: a penalty for the passenger and, if the ride has an arbiter, a guarantee of their fee (the loser pays)
-          const fee = arbiterFee(d.agreement.offer);
-          const lines = [{ payout: PAYOUT.late, cap: feesOf(fare.price.amount).late_fee, to: p.pay_to.passenger! }, ...(fee !== null && p.pay_to.arbiter ? [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter }] : [])];
+          const seat = seatOf(d.agreement.offer);
+          const lines = [{ payout: PAYOUT.late, cap: feesOf(fare.price.amount).late_fee, to: p.pay_to.passenger! }, ...(seat ? [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }] : [])];
           const r = await this.node.deposit(e.escrow as HashId, 'car', p.currency, lines).catch(err => ({ ok: false, error: (err as Error).message }));
           this.log(r.ok ? `payment for ${e.escrow} locked, penalty deposit made — driving` : `penalty deposit not made: ${(r as { error?: string }).error}`);
         }

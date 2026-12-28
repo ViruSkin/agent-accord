@@ -21,7 +21,7 @@ export interface DealLine { index: number; payout: number; funder: string; cm: s
   /** The line has left by a hidden move (ADR 0095): the leaf in the note tree, its number, deadline, destination (commit). */
   hidden?: { leaf: string; pool_index: number; until: number; commit: string } }
 export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null;
-  /** The roles' deposits: the lower bound of the amount proven to the network (the amount itself is hidden). */ deposits?: { role: string; min: number }[]; /** The time of the lock (the plan's deadlines are counted from it). */ funded_at?: number }
+  /** The key drawn for the role of plan.draw (ADR 0122). */ drawn?: Did; /** The roles' deposits: the lower bound of the amount proven to the network (the amount itself is hidden). */ deposits?: { role: string; min: number }[]; /** The time of the lock (the plan's deadlines are counted from it). */ funded_at?: number }
 /** A deal event for the party's application: a change on the network and, if it is about a line, the line itself. */
 export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine;
   /** For a fact: no such fact (event and role) has been in this deal before. The network accepts any event name from any role, also again. */
@@ -56,6 +56,8 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   announce?: Record<string, true>;
   /** The did of a key by its reference: to find a key without deriving all of them. */
   dids?: Record<string, Did>;
+  /** Roles we were drawn for (ADR 0122): deal → the seat's secret, its payouts come to a wallet of that secret. */
+  seats?: Record<string, string>;
   /** Which key set the wallet's spending key comes from (moveWallet). */
   wallet_gen?: number;
   /** Deals we know to be closed: on startup we do not ask for their outcome. */
@@ -81,7 +83,7 @@ export class Party {
   private former: Wallet[] = [];
   /** Whether an address owner is us: the present address or a former one (deals opened before the wallet moved). */
   owns(owner: string | undefined): boolean { return owner !== undefined && !!this.walletOf(owner); }
-  private walletOf(owner: string): Wallet | undefined { return [this.current, ...this.former].find(w => w.address.owner === owner); }
+  private walletOf(owner: string): Wallet | undefined { return [this.current, ...this.former, ...[...this.seats.values()].map(s => s.wallet)].find(w => w.address.owner === owner); }
 
   /**
    * Payment from a bank account (spec 12 §Issuer account, ADR 0102): what the wallet lacks for a lock or
@@ -116,19 +118,66 @@ export class Party {
     await wallet.attach(client);
     // former addresses: lines of deals opened before a move, a payment by an old quote, an interrupted move
     for (let gen = 0; gen < wallet.gen; gen++) { const w = new Wallet(o.keys, null, gen); await w.attach(client); p.former.push(w); }
-    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; funded_at: number; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[] }[]) {
-      p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) })) as never });
-      s.facts.forEach(f => p.enqueue(s.id, { kind: 'fact', fact: f.fact as never, openings: {} }));
-      (s.deposits ?? []).forEach(d => p.enqueue(s.id, { kind: 'deposit', role: d.role, min: d.amount, lines: [] }));
-      s.lines.forEach((l, index) => { if (l.state !== 'locked') p.enqueue(s.id, { kind: l.state, index, cm: l.cm, src_cm: l.src_cm }); });
-    }
+    for (const [escrow, secret] of Object.entries(p.saved.seats ?? {})) await p.sit(escrow, fromB64u(secret));
+    for (const s of client.pescrows as PEscrow[]) p.load(s);
     await p.queue;
     await p.recoverHidden();
     await p.recoverClosed();
     // someone may have paid to a former address, or the move was interrupted
     for (const w of p.former) void p.passOn(w);
+    for (const [escrow, s] of p.seats) if (!p.deals.has(escrow)) void p.passOn(s.wallet).then(() => { if (p.closed) return; delete p.saved.seats?.[escrow]; p.persist(); });
     for (const escrow of Object.keys(p.saved.announce ?? {})) void p.announceKey(escrow);
     return p;
+  }
+
+  /** An open deal as the network has it — as the events that led to it. */
+  private load(s: PEscrow) { for (const ch of this.eventsOf(s)) this.enqueue(s.id, ch); }
+  private eventsOf(s: PEscrow): Record<string, Json>[] {
+    return [{ kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) })) as never },
+      ...s.facts.map(f => ({ kind: 'fact', fact: f.fact as never, openings: {} })),
+      ...(s.drawn ? [{ kind: 'drawn', role: s.plan.draw!.role, key: s.drawn }] : []),
+      ...s.deposits.map(d => ({ kind: 'deposit', role: d.role, min: d.amount, lines: [] })),
+      ...s.lines.flatMap((l, index) => l.state !== 'locked' ? [{ kind: l.state as string, index, cm: l.cm, src_cm: l.src_cm }] : [])];
+  }
+
+  // ---------- a role filled by lot (spec 12 §Drawing a role, ADR 0122) ----------
+  private seats = new Map<string, { keys: KeyPair; wallet: Wallet }>();
+  private async sit(escrow: string, secret: Uint8Array) {
+    const w = new Wallet(this.keys, this.wallet, 0, secret);
+    await w.attach(this.client);
+    this.seats.set(escrow, { keys: keyPairFromSeed(secret), wallet: w });
+  }
+  /** The key drawn for a role: at once if it is known, otherwise when the network draws it (a one-shot limit on waiting). */
+  drawn(escrow: string, role: string, ms = 60_000): Promise<Did> {
+    const now = () => { const d = this.deals.get(escrow); return d?.plan.draw?.role === role ? d.drawn : undefined; };
+    const got = now();
+    if (got) return Promise.resolve(got);
+    return new Promise((resolve, reject) => {
+      const end = (fn: () => void) => { off(); clearTimeout(t); fn(); };
+      const off = this.on(e => { const k = e.escrow === escrow ? now() : undefined; if (k) end(() => resolve(k)); });
+      const t = setTimeout(() => end(() => reject(new Error(`the network has not drawn the role ${role}: is there a dispute in this deal?`))), ms);
+    });
+  }
+  /**
+   * We are the drawn one: from the agreement we now know the deal, its terms (expectTerms) and our key in it (bindKey) — both called before this.
+   * seat — the secret of the role's seat: with it the lines of our payout are read and paid. The deal is taken anew, as the network has it proven.
+   */
+  async takeSeat(escrow: string, seat: KeyPair): Promise<void> {
+    if (this.seats.has(escrow)) return;
+    const want = this.saved.expect?.[escrow];
+    // in the queue of events: nothing that comes meanwhile is lost
+    const run = this.queue.then(async () => {
+      const e = await this.client.proven(['pescrow', escrow]) as unknown as PEscrow | null;
+      if (!e) throw new Error('there is no such deal on the network');
+      if (want === undefined || canonicalString({ plan: e.plan, keys: e.keys } as unknown as Json) !== want) throw new Error('the deal on the network is not under this agreement');
+      if (!e.drawn || e.drawn !== this.keyFor(escrow).did) throw new Error('the lot has not fallen on us in this deal');
+      await this.sit(escrow, seat.secretKey);
+      (this.saved.seats ??= {})[escrow] = toB64u(seat.secretKey); this.persist();
+      this.deals.delete(escrow); this.proofs.set(escrow, e);
+      for (const ch of this.eventsOf(e)) await this.apply(escrow, ch);
+    });
+    this.queue = run.catch(() => {});
+    await run;
   }
 
   /**
@@ -182,6 +231,7 @@ export class Party {
       const ev = (kind: string, change: Record<string, Json>, line?: DealLine) => { try { fn({ escrow: d.id, kind, change, ...(line ? { line } : {}) } as DealEvent); } catch { /* */ } };
       ev('opened', { kind: 'opened', plan: d.plan as unknown as Json, keys: d.keys as unknown as Json });
       for (const l of d.lines) if (l?.opening && !l.wrong) ev('line', { kind: 'line' }, l);
+      if (d.drawn) ev('drawn', { kind: 'drawn', role: d.plan.draw!.role, key: d.drawn });
       d.facts.forEach((f, i) => { try { fn({ escrow: d.id, kind: 'fact', change: { kind: 'fact', fact: f as unknown as Json }, first: isFirst(d.facts, i) }); } catch { /* */ } });
       for (const x of d.deposits ?? []) ev('deposit', { kind: 'deposit', role: x.role, min: x.min, lines: [] });
       for (const l of d.lines) if (l && l.state !== 'locked') ev(l.state, { kind: l.state, index: l.index, cm: l.cm, src_cm: l.src_cm }, l);
@@ -518,6 +568,7 @@ export class Party {
       if (!lines.every(l => { const x = e.lines[l.index]; return !!x && (l.cm === undefined || x.cm === l.cm) && (l.payout === undefined || x.payout === l.payout) && (l.funder === undefined || x.funder === l.funder); })) return false;
       switch (ch.kind) {
         case 'opened': return same(e.plan, ch.plan) && same(e.keys, ch.keys) && (ch.funded_at === undefined || ch.funded_at === e.funded_at);
+        case 'drawn': return e.drawn === ch.key;
         case 'fact': return e.facts.some(x => same(x.fact, ch.fact));
         case 'deposit': return e.deposits.some(x => x.role === ch.role && x.amount === ch.min && (ch.cond === undefined || x.cond === ch.cond));
         case 'released': case 'refundable': case 'claimed': {
@@ -559,7 +610,8 @@ export class Party {
         // the opening goes to the recipient; to the payer when the line was not created by them (spending by power of attorney, ADR 0097)
         for (const c of [l.opening, l.payer_opening]) {
           if (op || !c) continue;
-          const x = await decryptFor<LineOpening>(c, this.keys);
+          const seat = this.seats.get(escrow);
+          const x = await decryptFor<LineOpening>(c, this.keys) ?? (seat ? await decryptFor<LineOpening>(c, seat.keys) : null);
           if (x && x.cm === l.cm && x.index === l.payout && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); }
         }
         // while we were waiting for the decryption, the result of our own operation may have saved this line's opening
@@ -597,6 +649,7 @@ export class Party {
       }
       return;
     }
+    else if (kind === 'drawn') d.drawn = ch.key as Did;
     else if (kind === 'deposit') { await addLines(ch.lines as never); (d.deposits ??= []).push({ role: String(ch.role), min: Number(ch.min ?? 0) }); }
     else if (kind === 'fact') {
       const f = ch.fact as unknown as Fact;

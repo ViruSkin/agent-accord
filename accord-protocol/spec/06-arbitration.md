@@ -4,17 +4,14 @@
 How a dispute under an agreement is resolved if the parties disagree.
 
 ## The arbiter in the agreement (v0)
-- The arbiter is a participant with the role `arbiter` in the agreement. It is named **in advance**, in the
-  offer. The arbiter MUST sign an acceptance, like any party.
+- **No arbiter is named in an agreement.** The agreement holds the **lot** — the arbiters all parties agree to. If a dispute opens, the network
+  draws one of them (section 12 §Drawing a role, ADR 0122). `offer.roles` MUST NOT contain `arbiter`.
 - **An arbiter is optional.** The protocol does not require one. Whether to require one is each party's
   own rule. Without an arbiter a dispute is closed only by an amicable settlement (05, condition `agree`).
-- **Choice — from the common ones, by lot.** Each party states which arbiters it accepts
-  (the shop and the carrier in their quotes, the buyer in the terms). The arbiter MUST be among those common
-  to all. The specific one is drawn by lot, which any party can verify: the list
-  is sorted, the index is the first 6 bytes of SHA-256(seed) modulo the length, and the seed is data of the deal
-  (for example, the quote ids). No party can pick a convenient arbiter for a deal,
-  and an expensive one is screened out by the caps.
-  A party for which the arbiter was not chosen by lot MUST refuse.
+- **Each party states its arbiters**: the performing parties in their quotes (`arbiters`, `arbiter_fee_cap`), the author of the offer in the terms
+  (`arbiter_pool`, `arbiter_fee_cap`).
+- **An arbiter's quote** (profile `arbiter/v0`) is given to the author of the offer: `{ fee, total, tariff, deal_key, url }` (`total` is sealed). It is a promise to judge this
+  deal if the draw falls on it. An arbiter signs no agreements.
 - **The arbiter's fee follows its tariff, by brackets.** The fee in the quote is open: all parties see it
   in order to repeat the screening. So the tariff is not a percentage of the amount (that would reveal the amount
   itself) but **brackets** by deal amount (ADR 0024):
@@ -34,25 +31,35 @@ How a dispute under an agreement is resolved if the parties disagree.
   (`cancel`) and no one pays anything.
 - **Each party has a cap.** A party states how much it is willing to pay the arbiter: no more than
   a share of the deal amount and no more than a sum (`arbiter_fee_cap: { bp, max }`).
-- **Screening before the draw.** The lot is drawn only among the common arbiters whose fee fits the
-  caps of **all** parties. So that any party can repeat the screening, the offer includes
-  the signed quotes of **all** common arbiters. Without the quote of even one common arbiter,
-  a party MUST refuse.
-- An arbiter SHOULD accept only if its ruling can really change the
-  payouts: in the payment plan (05) every payout can be released by the arbiter's ruling, among other things.
+- **Who is in the lot.** The common arbiters whose fee fits the caps of **all** parties; if there are more than 16, the first 16 by did. So that any party
+  can repeat the screening, the terms include `arbiter_quotes`, the signed quotes of **all** common arbiters, and `arbiter_urls`. Without the quote
+  of even one common arbiter a party MUST refuse. A quote without a valid fee, deal key or the currency of the payment takes its author out of the lot.
+  Nobody is eligible — the deal has no arbiter.
+- **The seat.** While nobody holds the role, its place in `terms.payment` is held by keys that every party can derive: the seed is
+  SHA-256(`"accord/arbiter-seat/v0\n"` ‖ JCS([the SHA-256 of JCS of each whole quote in the lot, as `sha256:…`, ordered by the did of the arbiter])). `keys.arbiter` is the did of the seat, `pay_to.arbiter` is
+  its shielded address, `plan.draw` is `{ role: "arbiter", keys }` — the sorted `deal_key`s from the quotes in the lot. The seat's keys are known to all
+  parties, so they MUST NOT be accepted under anything; the network does not accept them (section 12).
+- **A party MUST refuse** an offer if the lot is not exactly the eligible arbiters, if the seat does not follow from their quotes, if a quote was not given
+  to the author or had expired when the offer was made, if an arbiter in the lot is itself a party to the deal, or if one of them is not on the party's list.
+- **The fee in the plan** is the highest one in the lot: the deposits are made before it is known who is drawn.
+- **Deals that continue a deal** (a change order, a continuation): their lot MUST be within the lot of the main deal.
+- The lot SHOULD be used only in a plan where the ruling can really change the payouts: every payout (05) can be released by the arbiter's
+  ruling, among other things.
 
 ## Dispute (v0)
 1. A party signs a fact per the sphere profile (for example, `disputed`): the automatic
-   payout by deadline stops.
+   payout by deadline stops. With this fact the network draws the arbiter in the next block and tells the parties (`drawn`, section 12).
 2. The one who opened the dispute makes a **deposit** — the arbiter's fee (a deposit into the deal's escrow:
    `shield.escrow.deposit`, or `escrow.deposit` for open escrow, section 12). To contest it, the other party also makes
    a deposit.
-3. A party sends the arbiter `arbiter.dispute` `{ agreement, statement, data? }`. The response is the case
-   (`arbiter.case`).
+3. A party finds the drawn arbiter by its key among the quotes of the lot and sends it `arbiter.dispute` `{ agreement, deal, statement, data? }`, where
+   `deal` is the whole signed agreement: the arbiter has not seen it before. The arbiter MUST check the agreement, that its own quote is in the lot and that the
+   network drew its key. The response is the case (`arbiter.case`).
 4. The parties send explanations and evidence: `arbiter.evidence` `{ agreement, text, data? }`.
    The arbiter MUST NOT admit outsiders to the case. It accepts evidence only while the dispute is open, limits its size
    and keeps the signed envelopes.
-5. The arbiter receives all signed facts of the deal from the ledger by subscription, like any party.
+5. The arbiter receives all signed facts of the deal from the ledger by subscription, like any party,
+   from the moment it has taken the case.
 6. A party can follow the case with the stream `arbiter.watch` `{ agreement }`.
 
 ## Ruling (v0)
@@ -70,8 +77,8 @@ How a dispute under an agreement is resolved if the parties disagree.
 - An arbiter SHOULD NOT rule until its fee is deposited: afterwards there is nothing to take it from.
 - **A capsule that does not open.** If the terms sealed for the arbiter do not open, a party shows the content key; `commit`
   (section 04 §Private terms) proves that these are the signed terms.
-- **Choosing by lot** spreads the cases; it does not protect from collusion, since a party can try offers. The protection is the
-  list of arbiters both parties trust.
+- **Why after the dispute.** The money is locked by then and the number is not known to the parties, so a deal cannot be made anew until a convenient
+  arbiter comes up. A party SHOULD keep a list of several arbiters: a lot of one is no draw.
 - A ruling is final: a second ruling in the same case is NOT ALLOWED — the network rejects a second `ruling` fact
   from the same role (`conflict`).
 - The network applies the ruling at the moment it is received, and the parties learn of it by subscription.
@@ -109,12 +116,12 @@ How a dispute under an agreement is resolved if the parties disagree.
   - the indemnity goes only to the insured;
   - the indemnity is released only by a fact of an independent party — not the insurer itself and not the insured (for
     example, by an arbiter's ruling);
-  - that arbiter is on the insurer's trusted list (kept by subscription to the accreditors' journals), and only it
+  - every arbiter in the lot is on the insurer's trusted list (kept by subscription to the accreditors' journals), and only the drawn one
     assigns the amount of the indemnity (`amount_from`);
   - the premium payout has no `cancel` and is always made when the indemnity is made;
   - the plan has the arbiter's fee paid from the parties' deposits (`from_deposits`, or `from_deposit` of another role),
     not from the insurer's deposit.
 - The insurer MUST deposit the coverage only after the insured has deposited a premium of at least the quoted one and a
   deposit for the arbiter's fee has been made; it learns of this through its subscription to the deal, without polling.
-- The insurer MUST NOT be the arbiter in the same deal: it has an interest in paying less.
+- The insurer MUST NOT be in the arbiters' lot of the same deal: it has an interest in paying less.
 - For how this works in commerce, see `spec/domains/commerce/README.md`.

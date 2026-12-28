@@ -12,6 +12,7 @@ import { decryptNote, encryptNote, encryptFor, type NoteCipher } from './notes.t
 import type { TxType } from './tx.ts';
 import { auditConfig, type ChainClient, type TxResult } from './client.ts';
 import type { AuditConfig, Jurisdiction } from './state.ts';
+import { spendingKey } from './seat.ts';
 import { auditCms, auditContext, type AuditPayload } from './audit.ts';
 
 /** Shielded address: a did (to encrypt the note) and the note owner (a field element). Passed to the payer directly. */
@@ -67,11 +68,12 @@ export class Wallet {
    * operation limit by passport and the audit copies are the owner's (by in the copy is their did).
    * gen — which key set of the owner the spending key comes from: after a leak the money moves to an address of a newer set (sweep, spec 12 §Shielded wallets).
    */
-  constructor(readonly keys: KeyPair, private readonly of: Wallet | null = null, readonly gen = 0) {
-    const seed = [...keys.previous, keys.secretKey][gen];
+  /** seat — the wallet of a role filled by lot (ADR 0122): its spending key comes from the seat's secret, the notes in it are encrypted for us. */
+  constructor(readonly keys: KeyPair, private readonly of: Wallet | null = null, readonly gen = 0, private readonly seat: Uint8Array | null = null) {
+    const seed = seat ?? [...keys.previous, keys.secretKey][gen];
     if (!seed) throw new Error(`the owner has no key set ${gen}`);
     // the spending key is derived from the Accord key: one key per person for both signatures and the shielded wallet
-    this.sk = fieldOf(sha256(concat(seed, utf8('accord/shielded/sk/v0'))));
+    this.sk = spendingKey(seed);
     this.owner = ownerOf(this.sk);
     // the secret of the passport list does not move money: it stays with the passport enrolled under it
     this.secret = of ? of.secret : fieldOf(sha256(concat(keys.origin ?? keys.secretKey, utf8('accord/member/v0'))));
@@ -604,12 +606,14 @@ export class Wallet {
       circuit = 'claimtax'; witness = { ...priv, tax_assets: t.assets.map(hex), tax_bps: t.bps.map(String), tax_owners: t.owners.map(hex), rho_tax: hex(rhoTax), tax_cm: tp.tax_cm, cm_tax: tp.cm_tax }; publicOf = b => claimTaxPublic(tp, b);
       inputs = tp;
     }
-    const notes = [await encryptNote({ value: net, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, op.recipient.did),
+    // the payout of a seat: the note is for the drawn one alone — everyone in the deal can read what is encrypted for the seat, and without rho nobody can spend it
+    const payee = this.seat ? this.keys.did : op.recipient.did;
+    const notes = [await encryptNote({ value: net, currency: op.currency, rho: hex(rhoPay), owner: op.recipient.owner }, payee),
       await encryptNote({ value: rest, currency: op.currency, rho: hex(rhoRest), owner: op.payer.owner }, op.payer.did)];
     // the tax note goes to the treasury (its wallet will open it); with no tax (a refund, the currency is not in the table) it is a zero note to oneself
     if (o.tax) notes.push(await encryptNote({ value: tax, currency: op.currency, rho: hex(rhoTax), owner: treasury?.owner ?? hex(0n) }, treasury?.did ?? this.keys.did));
     const audit = await this.auditOf({ v: 0, kind: 'claim', by: this.keys.did, currency: op.currency, escrow: op.escrow,
-      pay: { to: op.recipient.did, owner: op.recipient.owner, value: net, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) },
+      pay: { to: payee, owner: op.recipient.owner, value: net, rho: hex(rhoPay) }, rest: { to: op.payer.did, owner: op.payer.owner, value: rest, rho: hex(rhoRest) },
       ...(o.tax ? { tax: { to: treasury?.did ?? this.keys.did, owner: treasury?.owner ?? hex(0n), value: tax, rho: hex(rhoTax) } } : {}) });
     const body = await this.proven(circuit, 'shield.escrow.claim', signer, witness, publicOf, { escrow: op.escrow, line: o.line, inputs, notes, ...audit });
     return client.sendTx(signTx(signer, { chain: client.chain, type: 'shield.escrow.claim', body: body as unknown as Json }));

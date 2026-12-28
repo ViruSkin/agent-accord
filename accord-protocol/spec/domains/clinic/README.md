@@ -4,7 +4,7 @@ ADR 0015. Implementation: `accord-node/examples/clinic/` (clinic), `accord-agent
 `accord-insurer/examples/health/` (insurer), scenarios — `accord-e2e/test/clinic.test.ts`.
 
 ## Roles
-`patient`, `clinic`, `arbiter` (mandatory, drawn by lot from the common ones with the seed `clinic|<clinic quote id>`),
+`patient`, `clinic`, `arbiter` (mandatory, drawn by the network from the common ones after a dispute, spec 06; not a role of the agreement),
 `insurer` — if the insurer pays.
 
 ## Catalog

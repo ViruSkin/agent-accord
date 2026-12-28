@@ -4,12 +4,12 @@
 // At the reception — a meeting with the patient's phone over the near channel; after the visit — a health card record (a holder document, ADR 0014).
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, AccordError, seal, unseal, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type Quote, type ArbiterFeeCap, type ProximityLink, writeJson } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { AccordError, seal, unseal, verifyQuote, keyPairFromSeed, fromHex, type Did, type Json, type HashId, type ArbiterFeeCap, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { checkLot, seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import type { Clinic, Doctor } from './clinic-service.ts';
-import { PROFILE, DEFAULT_FEE_CAP, clinicPlan, planParams, samePlan, payoutIndex, drawArbiter, arbiterSeed,
+import { PROFILE, DEFAULT_FEE_CAP, clinicPlan, planParams, samePlan, payoutIndex,
   type ClinicRules, type ClinicQuoteTerms, type ClinicPayment, type PricePart, type SharePart, type Money } from './profile.ts';
 
 export interface ServiceSpec { code: string; title: string; category: string; specialty: string; price: Money; duration_min: number; doctors: string[] }
@@ -91,7 +91,7 @@ export class ClinicDesk {
         if (Object.keys(offer.roles).sort().join(',') !== want) throw new AccordError('forbidden', `the roles in a visit: ${want}`);
         const p = t.payment as unknown as ClinicPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted network');
-        if (!samePlan(p.plan, clinicPlan({ ...qt.plan, insured }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (!samePlan(withoutSeat(p.plan), clinicPlan({ ...qt.plan, insured }))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
         if (p.keys?.clinic !== qt.deal_key || JSON.stringify(p.pay_to?.clinic) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'the clinic key and address must be from our quote');
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         if (p.currency !== price.price.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
@@ -104,16 +104,8 @@ export class ClinicDesk {
           if (share.insured.currency !== p.currency || share.patient.currency !== p.currency || share.insured.amount < 0 || share.patient.amount < 0
             || share.insured.amount + share.patient.amount !== price.price.amount) throw new AccordError('forbidden', 'the insurer\'s and the patient\'s shares do not equal the price');
         }
-        // an arbiter is required: drawn by lot among the common ones with a suitable fee, quotes of all common ones are attached
-        const fees = new Map<Did, number>();
-        for (const aq of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-          if (!verifyQuote(aq, { to: offer.author }).ok) continue;
-          if (fees.has(aq.issuer)) throw new AccordError('forbidden', 'two quotes from one arbiter');
-          fees.set(aq.issuer, arbiterQuoteFee(aq));
-        }
-        const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(q.id) });
-        if (pool.some(d => !fees.has(d))) throw new AccordError('forbidden', 'quotes from all common arbiters are required');
-        if (!pick || offer.roles.arbiter !== pick) throw new AccordError('forbidden', 'the arbiter must be drawn by lot among the common ones');
+        // an arbiter is required: the lot is among all the common ones with a suitable fee
+        if (!checkLot(offer, [qt], this.opts.arbiters, DEFAULT_FEE_CAP)) throw new AccordError('forbidden', 'we do not take visits without an arbiter, and there is no suitable common one');
         const from = Date.parse(qt.at), to = from + qt.service.duration_min * this.minute;
         if (!this.free(qt.doctor.id, from, to)) throw new AccordError('conflict', 'this time is already taken');
         this.book({ doctor: qt.doctor.id, from, to, quote: q.id, until: acceptedUntil(offer) });
@@ -142,9 +134,8 @@ export class ClinicDesk {
         const paid = got(ix.patient), reserve = got(ix.no_show);
         if ((paid === undefined && share > 0) || reserve === undefined) return;
         if ((paid ?? 0) !== share || reserve !== price.no_show_fee.amount) { this.opts.log?.(`the payment for ${e.escrow} is wrong — no visit`); return; }
-        const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-        const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const r = await this.node.deposit(e.escrow as HashId, 'clinic', p.currency, [{ payout: ix.penalty, cap: price.penalty.amount, to: p.pay_to.patient! }, { payout: ix.arbiter, cap: fee, to: p.pay_to.arbiter! }])
+        const seat = seatOf(offer)!;
+        const r = await this.node.deposit(e.escrow as HashId, 'clinic', p.currency, [{ payout: ix.penalty, cap: price.penalty.amount, to: p.pay_to.patient! }, { payout: ix.arbiter, cap: seat.fee.amount, to: seat.pay_to }])
           .catch(err => ({ ok: false, error: (err as Error).message }));
         this.opts.log?.(r.ok ? `appointment ${e.escrow} paid: penalty and arbiter guarantee deposited` : `deposits not made: ${(r as { error?: string }).error}`);
       },

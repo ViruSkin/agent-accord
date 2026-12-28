@@ -2,7 +2,7 @@
 // Writes accord-protocol/test-vectors/v0/chain.json. Run: bun run gen-vectors
 import { keyPairFromSeed, fromHex, toHex, createOffer, acceptOffer, signFact, utf8, type KeyPair, type Json, type HashId } from 'accord-core';
 import { stateProof, stateLeaves, leafHash, keyPath, bindGenesis, DEFAULT_PARAMS, genesisState, buildBlock, stateHash, blockId, signTx, txId, hash, hex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
-  fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
+  drawKey, fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, type Genesis, type Tx, type Block } from '../src/index.ts';
 
 const out = new URL('../../accord-protocol/test-vectors/v0/chain.json', import.meta.url);
 const seed = (n: number) => fromHex(n.toString(16).padStart(2, '0').repeat(32));
@@ -49,7 +49,7 @@ const plan_blocks: { name: string; time: number; txs: Tx[]; expect_codes: (strin
 let s = genesisState(g);
 const blocks: { name: string; block: Block; results: { id: HashId; ok: boolean; code: string | null }[]; state_hash: HashId; balances: unknown; refused: { tx: Tx; code: string | null }[] }[] = [];
 for (const b of plan_blocks) {
-  const { block, exec } = buildBlock(s, b.txs, b.time, v1!.did);
+  const { block, exec } = buildBlock(s, b.txs, b.time, v1!);
   blocks.push({ name: b.name, block, results: exec.results.filter(r => !r.refused).map(r => ({ id: r.id, ok: r.ok, code: r.code })), state_hash: block.state, balances: exec.state.balances,
     // never in a block: an operation that is not admitted leaves no trace
     refused: exec.results.filter(r => r.refused).map(r => ({ tx: b.txs.find(t => txId(t) === r.id)!, code: r.code })) });
@@ -83,6 +83,8 @@ await Bun.write(out, JSON.stringify({
       { name: 'no such account (absence)', proof: stateProof(s, ['balance', stranger!.did, 'RUB']) },
     ],
   },
+  // the lot (§Drawing a role): keys, the block's random number, the deal → the drawn key
+  draws: [blocks[0]!.block.random, blocks.at(-1)!.block.random].map(random => { const keys = [alice!.did, bob!.did, stranger!.did]; return { keys, random, escrow: id, drawn: drawKey(keys, random, id) }; }),
   hash: {
     poseidon2_sponge: [{ xs: ['0x01', '0x02', '0x03'].map(x => f(BigInt(x))), tag: 1, out: f(hash([1n, 2n, 3n], 1n)) },
       { xs: [f(5n)], tag: 4, out: f(hash([5n], 4n)) }, { xs: [1n, 2n, 3n, 4n, 5n].map(f), tag: 5, out: f(hash([1n, 2n, 3n, 4n, 5n], 5n)) }],

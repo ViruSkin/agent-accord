@@ -6,7 +6,7 @@ scenarios — `accord-e2e/test/repair.test.ts`.
 ## Roles
 - `customer` — the customer (a person through an agent), the payer.
 - `workshop` — a workshop or a dry cleaner (a node), answers for the item with a deposit.
-- `arbiter` — mandatory, drawn by lot from the common ones.
+- `arbiter` — mandatory, drawn by the network from the common ones after a dispute (spec 06); not a role of the agreement.
 
 ## Quote
 Request `{ item, work, value }`: the item, what to do, its declared value. Response: `item, work, limit` (the price

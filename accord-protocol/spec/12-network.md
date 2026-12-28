@@ -90,7 +90,7 @@ code — is part of executing the block.
 An amount is an integer > 0 in minimal units; a currency is an ISO 4217 code (three capital letters).
 
 ## Block
-`{ v: 0, chain, height, time, prev, proposer, txs, state }`. The **block header** is the same object with `txs` replaced by
+`{ v: 0, chain, height, time, prev, proposer, reveal, next, random, txs, state }`. The **block header** is the same object with `txs` replaced by
 the hash (JCS) of the list of transactions; the **block id** is the hash (JCS) of the header (ADR 0064). A state leaf proof
 carries the header, not the block: the block's transactions do not travel with it.
 - `height` — the previous one + 1; `prev` — the id of the previous block (`null` for the first).
@@ -98,9 +98,11 @@ carries the header, not the block: the block's transactions do not travel with i
   proposal whose time lags behind its own clock by more than 10 s: otherwise the proposer would hold back deadlines and let
   through what has expired. Blocks already decided or locked are not subject to this.
 - A block holds no more than 2000 transactions and 8 MiB; it does not contain two transactions with the same signature.
+- `proposer` MUST be a current validator; `reveal`, `next`, `random` — §Random number.
 - `state` — the state root after the block (§State root). A node MUST execute the block itself and compare the root.
 
 **Block execution** at block time `T`:
+0. The proposer's turn: the new random number and its next commitment (§Random number).
 1. Beginning: forget accepted transactions with an expiry ≤ T; forget anonymous limit tags older than the previous minute and
    list roots that stopped being current before the previous minute; remove from the anonymous limit list passports with an
    expiry ≤ T; recompute the conditions of all unsettled escrows (open and shielded) at time T, so that deadlines from
@@ -120,6 +122,7 @@ The Tendermint algorithm ("The latest gossip on BFT consensus", 2018) with equal
 - **The proposer** at height h in round r is `validators[(h + r) mod n]`.
 - **A proposal** is `{ v: 0, chain, height, round, valid_round, block, proposer, sig }`, signed over
   `"accord/proposal/v0\n"` ‖ JCS({ v, chain, height, round, valid_round, block: block id, proposer }).
+  For a new block (`valid_round` = −1) the block's `proposer` MUST be the proposer of the round: nobody opens a secret out of turn.
 - **A vote** is `{ v: 0, chain, kind: prevote | precommit, height, round, block | null, validator, sig }`, signed over
   `"accord/vote/v0\n"` ‖ JCS(without `sig`).
 - **A quorum** is `⌊2n/3⌋ + 1`; "at least one honest" is `⌊(n − 1)/3⌋ + 1`.
@@ -394,7 +397,7 @@ nor people; it only marks which line can be claimed.
   locking, `Σ cap ≥ total_min`; if `cond ≠ 0` — `cond = H([min, asset, salt], COND)` and `Σ cap ≥ min` (a hidden deposit
   condition: the currency of the lines and the minimum amount; `min` and `salt` are private, ADR 0087).
 - `shield.escrow.open { escrow, plan, keys, proof, inputs, notes[1], openings }` — `plan` is the open part of the
-  plan without amounts `{ payer, payouts[1..8], refund_all, forfeit_from?, dispute_event?, settlement_event? }`,
+  plan without amounts `{ payer, payouts[1..8], refund_all, forfeit_from?, dispute_event?, settlement_event?, draw? }`,
   a payout is `{ to, release, cancel?, amount_from?, from_deposit?, from_deposits? }`; `keys` are the role keys. The plan
   MUST pass the checks of section 05; the sender is the payer's key; the payer locks exactly its own payouts
   (without `from_deposit` and `from_deposits`). There must be no other escrow for the deal.
@@ -421,7 +424,19 @@ nor people; it only marks which line can be claimed.
   `src_cm` are as marked by the network; both notes are appended to the tree; a line is claimed once. With `mode = 0` the
   network remembers `pay = cm_pay` in the line — the recipient's payout note (section 11 §Turnover report).
 - **Closing:** all lines are claimed and every payout is resolved → the closure certificate (section 07, v1) — roles by
-  their deal keys, without amounts. Validators sign it and send out the signatures (`closure_sig`).
+  their deal keys, without amounts; a role under `draw` — the drawn key, or absent if there was no draw. Validators sign it and send out the signatures (`closure_sig`).
+
+## Drawing a role (ADR 0122)
+A role MAY be left open in a shielded escrow until a dispute: `draw: { role, keys }` in the plan, `keys` — from 1 to 16 different deal keys of the candidates.
+- The role MUST be in `keys` of the escrow (its key there is only a seat, section 06) and MUST NOT be the payer; no candidate's key may be a key of another role. The plan MUST have
+  `dispute_event`; a payout to this role has no `move`, and no payout is `from_deposit` of it.
+- **Until the draw** nobody holds the role: a fact, a deposit or a review ticket under it is refused, the seat's key included.
+- **The request** is an accepted fact `dispute_event`, or a payout to the role becoming due. The draw happens at the start of the **next** block, before its deadlines are applied: the
+  proposer of the block with the dispute already knows the number of its own block.
+- **The choice:** the keys are sorted; the index is SHA-256(`"accord/draw/v0\n"` ‖ JCS({ random, escrow })), as a big-endian number, modulo their count; `random` is the number of the
+  block of the draw (§Random number).
+- The event is `{ kind: "drawn", role, key }`. From then on the key acts for the role like any role key. A role is drawn once.
+- **The payout** (`mode = 0`) of a line to this role is claimed only by the drawn key: the owner of the line is the seat, whose secret all parties can derive.
 
 ## Line move (ADR 0094)
 - A payout of a plan MAY have `move: { fact, by }`. After such a fact by the role `by`, the payer of this payout's line
@@ -630,15 +645,31 @@ fact does not move money) MUST carry `body.audit` — copies by jurisdiction, se
 `body.audit_tag` — tags (section 11). The network checks the structure of the copy and stores it with the transaction's open
 commitments (`cm`), so that the auditors, having opened the copy, can check it against the transaction.
 
+## Random number
+Every block carries a number that its contents do not affect (ADR 0121). It is mixed from secrets the validators committed to in advance.
+- **A commitment** to a secret (32 bytes, base64url) is `"sha256:"` + hex SHA-256(`"accord/turn-commit/v0\n"` ‖ the 32 bytes). The state keeps
+  one for each validator that has proposed a block: `["turn", did]`.
+- **A block** holds `reveal` — the secret its proposer committed to, `null` if there is no commitment yet — and `next`, the commitment to the
+  proposer's next secret. A block whose `reveal` does not match the commitment is not valid.
+- **The number** is `random` = `"sha256:"` + hex SHA-256(`"accord/random/v0\n"` ‖ JCS({ prev, height, reveal })), where `prev` is the number of the
+  previous block; before the first block it is the same hash of JCS({ chain }).
+- A secret MUST be unpredictable and MUST NOT be shown before its block. It SHOULD be derived from the validator's key set and the count of its turns:
+  HMAC-SHA-256 with the key SHA-256(`"accord/turn-secret/v0\n"` ‖ the set's secret) over `chain ‖ "\n" ‖ n`. A restarted validator then opens the right
+  one; after a key rotation the secret of the former set is still opened.
+- **Who knows it when.** The proposer of a block learns the number just before the others. So whatever depends on a number MUST be settled in a block
+  before the one that brings it.
+- Limits: a proposer MAY stay silent and lose its turn; the number then comes from the next validator, and the lost turn is visible (the round in the
+  decision). Validators whose turns follow one another and who act together know the numbers of their own blocks beforehand.
+
 ## Beacon
-A source of randomness for "due date" checks (section 13 §Proof of storage): **the beacon of time T** is the id of the first
+A source of randomness for "due date" checks (section 13 §Proof of storage): **the beacon of time T** is the `random` of the first
 decided block with a time not earlier than T. Before T nobody knows it, after T it is the same for everyone.
 - `GET /beacon?at=T` → `{ prev, block, commit }`: the block, its decision and the previous block; `wait=1` — wait for such a
   block (the response comes at the moment of the decision, not by polling). If there is no block yet — 404.
 - Check: the decision is signed by a quorum of validators and refers to the block; `block.time` ≥ T; `block.prev` is the id of
   `prev`, and `prev.time` < T (the block is the first after the time).
-- Limits: blocks are made when there are transactions; the beacon of a time appears with the first block after it. Validators in
-  collusion could pick a block; this is the same trust boundary as for the whole network state.
+- Limits: blocks are made when there are transactions; the beacon of a time appears with the first block after it. The rest is
+  as for the random number.
 
 ## Node and participants
 - `POST /tx` — accept a transaction into the queue (and send it to the other nodes).
@@ -683,6 +714,8 @@ how an implementation stores data, and it makes it possible to prove a single le
 |---|---|
 | `["config"]` | `{ chain, ledger, params, accreditors, audit }` — from genesis |
 | `["head"]` | `{ height, time, validators }` after the block (the block id is not part of the root) |
+| `["random"]` | the random number after the block (§Random number) |
+| `["turn", did]` | `{ n, commit }` — how many secrets a validator has opened and its commitment to the next one |
 | `["accreditation", did]` | `{ roles, until, by }` |
 | `["passport", did]` | `{ key, issuer, kind, limit, expires }` — the bound passport |
 | `["revoked", issuer#id]` | `true` |
@@ -695,7 +728,7 @@ how an implementation stores data, and it makes it possible to prove a single le
 | `["escrow", id]` | open escrow: agreement, plan, payer, lock, facts, payouts, deposits, outcome, certificate |
 | `["stake", id]` | `{ id, party, beneficiary, amount, currency, purpose, at, state }` |
 | `["equivocation", "validator:height:round:step"]` | `{ validator, height, round, kind, at, by, slashed }` |
-| `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance |
+| `["pescrow", id]` | shielded escrow: plan without amounts, role keys, facts, lines, deposits, outcomes, certificate, transaction allowance; `drawing: true` — a draw is due in the next block, `drawn` — the key it fell on |
 | `["audit_copy", transaction id]` | the audit copy (section 11) |
 | `["member", number]` | a leaf of the anonymous limit list |
 | `["members"]` | `{ root, roots }` — the valid roots of the list, sorted as hex strings |

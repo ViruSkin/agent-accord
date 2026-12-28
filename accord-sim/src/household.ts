@@ -118,7 +118,7 @@ export class HouseholdLife {
     const n = await fridge.until(id);
     if (n.state !== 'done') { this.log(`refrigerator, ${what}: ${n.state} — ${n.reason}`); return null; }
     this.log(`refrigerator bought ${n.title}`);
-    const deal = n.agreement as HashId, judged = !!fridge.agent.deals.agreement(deal)?.offer.roles.arbiter;
+    const deal = n.agreement as HashId, judged = !!fridge.agent.arbiterSeat(deal);
     const how = judged ? story ?? (this.r.chance(0.2) ? 'lost' : 'silent') : 'silent';
     this.d.adopt(deal, { story: how, buyer: null, title: n.title!, goods: 0, delivery: 0, meet: link => fridge.answerMeeting(link) });
     // nothing came: the person tells their agent, the refrigerator stops the payout and opens a dispute

@@ -1,9 +1,9 @@
 // Profile works/v0 (accord-protocol/spec/domains/works): works in stages — a home repairer, remote work. Payment plan by
 // stages (spec 05 §Stages), stage act, permits by type of work, arbiter draw. The same for both sides: copies in
 // accord-node/examples/works and accord-agent/examples/works. ADR 0036
-import { type HashId, arbiterQuoteFee, hashId, withEarnest, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u, blobId,
+import { type HashId, hashId, withEarnest, canonicalBytes, toB64u, blobId,
   type Did, type Json, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure } from 'accord-core';
-import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { checkLot, seatOf, type ArbiterSeat, type ArbiterRules, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'works/v0';
 /** The payer locks their payouts in one operation — up to 4 lines (spec 12 §Shielded escrow): up to 4 stages. */
@@ -179,29 +179,11 @@ export function pricesOk(p: PricePart, stages: Stage[], next?: Stage[]): boolean
 // ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, pick: pickArbiter(eligible, input.seed) };
-}
-/** The contractor checks the arbiter: quotes of all common ones are attached, the one given by the lot is chosen (in a change order — the arbiter of the main deal). */
-export function checkWorksArbiter(offer: Offer, myQuote: Quote, mine: Did[], parentArbiter?: Did): number {
-  const t = offer.terms as Record<string, Json>, qt = myQuote.terms as unknown as ContractorQuoteTerms;
-  const fees = new Map<Did, number>();
-  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-    const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
-    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
-    fees.set(q.issuer, arbiterQuoteFee(q));
-  }
-  if (parentArbiter) {
-    if (offer.roles.arbiter !== parentArbiter || !fees.has(parentArbiter)) throw new Error('in a change order the arbiter is the same as in the main deal, with their quote');
-    return fees.get(parentArbiter)!;
-  }
-  const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
-  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
-  if (!pick) throw new Error('we do not work without an arbiter, and there is no suitable common one');
-  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
-  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
-  return fees.get(pick)!;
+/** A change order and a continuation are judged by the arbiters of the main deal: one more list the lot must fit into. */
+export const sameArbiters = (parent: Offer | undefined): ArbiterRules[] => { const seat = parent && seatOf(parent); return seat ? [{ arbiters: seat.candidates.map(c => c.did), arbiter_fee_cap: { bp: 10_000, max: Number.MAX_SAFE_INTEGER } }] : []; };
+/** The contractor checks the arbiter: the lot is among all the common ones with a suitable fee (in a change order, among those of the main deal). */
+export function checkWorksArbiter(offer: Offer, myQuote: Quote, mine: Did[], parent?: Offer): ArbiterSeat {
+  const seat = checkLot(offer, [myQuote.terms as unknown as ArbiterRules, ...sameArbiters(parent)], mine, DEFAULT_FEE_CAP);
+  if (!seat) throw new Error('we do not work without an arbiter, and there is no suitable common one');
+  return seat;
 }

@@ -22,6 +22,8 @@ const route = { distance_m: 5_000, duration_s: 900 };
 const fast = { speed_mps: 1_000, min_eta_s: 20 };
 
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
+/** The role's own money is in the deal: already there or as soon as it arrives. */
+const deposited = (p: Party, id: string, role: string) => (p.deal(id)?.lines ?? []).some(l => l?.funder === role) ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'deposit' && e.change.role === role);
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
 async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
@@ -298,12 +300,12 @@ describe('7. arbiter — a court for ride disputes', () => {
     r.close();
     const car = comfort, b = byCar(r.list, comfort);
     const checked = await quoteRide(me, b, w.arbiters);
-    expect(checked.arbiter?.did).toBe(w.arbiter.a.did);
-    const fee = checked.arbiter!.fee;
+    expect(checked.arbiter?.candidates.map(c => c.did)).toEqual([w.arbiter.a.did]);
+    const fee = checked.arbiter!.fee.amount;
     expect(fee).toBe(tariffFee(TAXI_ARBITER_TARIFF, b.price.amount)!);   // the bracket of the ride price
     const p0 = bal(me.party!), c0 = bal(car.node.party!), a0 = bal(w.arbiter.a.node.party!);
     const id = await bookRide(me, checked, { chain: w.chain, pickup: home, dropoff: office, route, policy });
-    await when(car.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'car');   // the penalty and the guarantee of the arbiter's fee
+    await deposited(car.node.party!, id, 'car');   // the penalty and the guarantee of the arbiter's fee
     await car.arrived(id);
     await boardNear(car, me, id);
     await car.dropped(id);

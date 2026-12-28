@@ -1,6 +1,6 @@
 // Example: the "purchase with delivery or pickup" tool (profile commerce/v1) for AI agents through the gateway. Payment is a private escrow on the Accord network.
 import { z } from 'zod';
-import { openDispute, HttpChannel, type Json, type Did, type HashId, type DocumentPresentation } from 'accord-core';
+import { type Json, type Did, type HashId, type DocumentPresentation } from 'accord-core';
 import { quotePurchase, executePurchase, disputeDeposit, type ArbiterChoice, type ChainRef } from '../../../accord-agent/examples/commerce/buy.ts';
 import type { PlanPolicy } from '../../../accord-agent/examples/commerce/plan.ts';
 import type { Gateway } from '../../src/gateway.ts';
@@ -9,7 +9,7 @@ import { askHuman, payeeOf, type HitBook, type Tool, type Sphere } from '../../s
 export interface CommerceOptions {
   /** Accord network: the network's did, node, name. */
   chain: ChainRef;
-  /** Arbiters the person trusts; the specific one is drawn by lot from those shared with the other parties. */
+  /** Arbiters the person trusts; after a dispute the network draws one from those shared with the other parties. */
   arbiters: ArbiterChoice;
   schema?: string;
   policy?: PlanPolicy;
@@ -45,7 +45,7 @@ export function commerceTools(o: CommerceOptions) {
       const pq = await quotePurchase(gw.agent, { hit, variant, ...(documents ? { documents } : {}), quantity: Number(x.quantity), zone: owner.zone, schema: o.schema ?? 'goods', arbiters: o.arbiters, ...(x.service ? { service: x.service as 'standard' } : {}), ...(pickup ? { fulfillment: 'pickup' as const } : {}) });
       const s = pq.summary;
       const details = { seller: gw.who(hit.author), item: s.title, sku: s.sku, quantity: s.quantity, fulfillment: s.fulfillment, ship_from: s.ship_from, ...(s.pickup_at ? { pickup_at: s.pickup_at, pickup_distance_m: s.pickup_distance_m } : {}), goods_max: s.goods_max, delivery: s.delivery, total_max: s.total_max, eta_hours: s.eta_hours, reserved_until: s.reserved_until,
-        arbiter: s.arbiter, arbiter_fee_if_dispute: s.arbiter_fee,
+        arbiters: s.arbiters, arbiter_fee_if_dispute: s.arbiter_fee,
         // the shop insured the cargo: the buyer does not pay for that; if the cargo is lost, the insurer pays the shop
         cargo_insured_by_seller: s.insured } as unknown as Json;
       const c = gw.requestConfirmation(`Pay: ${s.title} × ${s.quantity}, up to ${s.total_max.amount / 100} ${s.total_max.currency}`, details, async () => {
@@ -64,18 +64,15 @@ export function commerceTools(o: CommerceOptions) {
       const id = String(x.agreement) as HashId;
       const a = gw.agent.deals.agreement(id);
       if (!a) throw new Error('no such deal');
-      const fee = a.offer.roles.arbiter ? (a.offer.quotes.find(q => q.issuer === a.offer.roles.arbiter)?.terms as { fee?: { amount: number; currency: string } } | undefined)?.fee : undefined, fee0 = fee?.amount ?? 0;
+      const fee = gw.agent.arbiterSeat(id)?.fee, fee0 = fee?.amount ?? 0;
       // a dispute stops the payout and places a deposit from the person's money — only with their confirmation
       return askHuman(gw, `Open a dispute about deal ${id.slice(0, 18)}…${fee0 ? ` (deposit ${fee0 / 100} ${fee!.currency} — it returns if you are right)` : ''}`, { agreement: id, reason: String(x.reason), deposit: fee0 }, async () => {
-      const arb = a.offer.roles.arbiter;
-      const url = (a.offer.terms as { arbiter_url?: string }).arbiter_url;
       const e = await gw.agent.deals.fact(id, 'disputed', { reason: String(x.reason) });
       if (!e.ok) throw new Error(e.error ?? 'the network did not accept the dispute');
-      if (!arb || !url) return { payment: 'locked', arbiter: null, next: 'The deal has no arbiter: the automatic payout is stopped, agree with the shop and the carrier — commerce_settle.' } as unknown as Json;
-      const fee = ((a.offer.quotes.find(q => q.issuer === arb)?.terms as { fee?: { amount: number } } | undefined)?.fee?.amount) ?? 0;
-      if (fee > 0) { const d = await disputeDeposit(gw.agent, id); if (!d.ok) throw new Error(`the deposit was not placed: ${d.error}`); }   // deposit: the arbiter's fee, the losing party pays
-      const c = await openDispute(new HttpChannel(url), gw.agent.keys, arb, id, String(x.reason));
-      return { payment: 'locked', case: c.status, arbiter: arb, deposit: fee, next: 'The arbiter\'s ruling will arrive as an event. If the person is right, the deposit returns.' } as unknown as Json;
+      if (!fee) return { payment: 'locked', arbiter: null, next: 'The deal has no arbiter: the automatic payout is stopped, agree with the shop and the carrier — commerce_settle.' } as unknown as Json;
+      if (fee0 > 0) { const d = await disputeDeposit(gw.agent, id); if (!d.ok) throw new Error(`the deposit was not placed: ${d.error}`); }   // deposit: the arbiter's fee, the losing party pays
+      const c = await gw.agent.openDispute(id, String(x.reason));   // the network has drawn the arbiter
+      return { payment: 'locked', case: c.status, arbiter: (await gw.agent.drawnArbiter(id)).did, deposit: fee0, next: 'The arbiter\'s ruling will arrive as an event. If the person is right, the deposit returns.' } as unknown as Json;
       });
     },
   }, {

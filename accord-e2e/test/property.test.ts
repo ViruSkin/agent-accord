@@ -158,8 +158,8 @@ describe('title transfer: a dispute about the handover', () => {
     expect((await w.arbiter.a.rule(id, { amounts: { price: c.terms.price.amount - cut, fee: rt.fee.amount, duty: rt.duty.amount }, forfeit: ['seller'],
       reason: 'the bike does not match the listing: mileage and fairing; the price is lowered for the repair and the mileage' })).ok).toBe(true);
     await done;
-    await balanceIs(w.arbiter.a.node.party!, a0 + c.arbiter.fee);
-    await balanceIs(motors.node.party!, s0 + c.terms.price.amount - cut - c.arbiter.fee);
+    await balanceIs(w.arbiter.a.node.party!, a0 + c.arbiter.fee.amount);
+    await balanceIs(motors.node.party!, s0 + c.terms.price.amount - cut - c.arbiter.fee.amount);
     await balanceIs(me.party!, m0 - c.total.amount + cut);
     expect(w.transport.record('VIN-MH3SG4610P0200002')!.owner).toBe(me.did);
   });

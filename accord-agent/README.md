@@ -39,7 +39,7 @@ A shop or a carrier the person already knows is kept by the agent in its **own n
 
 ## Rental
 [examples/rental](examples/rental/rent.ts) — renting a motorbike or a car (profile `rental/v0`, ADR 0013): a quote with a check of the
-vehicle's passport, an arbiter drawn by lot, a booking with a deposit, acts signed by a meeting over the near channel for a verified act (the agent recalculates the charge and the surcharge itself), a dispute.
+vehicle's passport, an arbiters' lot, a booking with a deposit, acts signed by a meeting over the near channel for a verified act (the agent recalculates the charge and the surcharge itself), a dispute.
 
 ## Taxi
 [examples/taxi](examples/taxi/ride.ts) — a ride (profile `taxi/v0`, ADR 0012): a ride request to a taxi indexer, car responses as a stream,

@@ -4,7 +4,7 @@ import { Node } from '../../accord-node/src/index.ts';
 import type { Arbiter } from './arbiter.ts';
 
 /**
- * Arbiter service: deals (agreeing to be the arbiter), receiving statements and evidence, the case stream.
+ * Arbiter service: quotes (promises to judge), receiving statements and evidence, the case stream.
  * The service learns of rulings made on the command line (another process) by a file system notification.
  */
 export function startServer(a: Arbiter, port: number, hostname = '127.0.0.1') {

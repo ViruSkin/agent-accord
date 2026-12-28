@@ -121,8 +121,8 @@ Older clients (2025) also work.
   description.
 - **Sphere tools** are in [examples/](examples/). An example is `commerce_prepare_purchase`:
   quotes from the shop and the carrier, then a confirmation request to the person. After the confirmation
-  the gateway itself concludes the agreement (buyer, shop, carrier, arbiter) and locks
-  the payment. The arbiter is drawn by lot from those shared with the shop and the carrier whose fee fits within
+  the gateway itself concludes the agreement (buyer, shop, carrier) and locks
+  the payment. In a dispute the network draws the arbiter from those shared with the shop and the carrier whose fee fits within
   the caps of all parties (`--accreditor` — whose arbiter accreditations the person trusts). `commerce_dispute` opens a dispute: a fact to the network, a deposit (the arbiter's fee)
   and a statement to the arbiter; the ruling arrives as an event. `commerce_settle` is a settlement.
 - **Taxi** — [examples/taxi](examples/taxi/ride.ts), enabled with `serve --taxi-indexer <did>=<url>`:

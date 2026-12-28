@@ -22,6 +22,8 @@ afterAll(() => w?.stop());
 const me = () => w.agent.party!, clinic = () => w.clinic.node.party!, ins = () => w.healthInsurerOrg.node.party!;
 const quiet = () => Promise.all([me(), clinic(), ins(), ...w.arbiters.map(x => x.a.node.party!)].map(p => p.idle()));
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
+/** The role's own money is in the deal: already there or as soon as it arrives. */
+const deposited = (p: Party, id: string, role: string) => (p.deal(id)?.lines ?? []).some(l => l?.funder === role) ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'deposit' && e.change.role === role);
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 /** The front desk calls for a meeting over the near channel, the patient's phone confirms "arrived". */
 async function checkIn(id: HashId) {
@@ -171,7 +173,7 @@ describe('clinic visit', () => {
       expect(prep.summary.insurer_pays.amount).toBe(240_000);
       expect(prep.summary.you_pay.amount).toBe(60_000);
       const id = (await confirm(prep.confirmation)).agreement as HashId;
-      await when(clinic(), e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'clinic');
+      await deposited(clinic(), id, 'clinic');
       // the front desk calls the person's phone over the near channel; consent is on the person's page
       const nearby = async (start: (link: ReturnType<typeof proximityPair>[0]) => Promise<{ ok: boolean }>, agreement: HashId) => {
         const [desk, phone] = proximityPair();

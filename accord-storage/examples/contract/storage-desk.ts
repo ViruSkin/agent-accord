@@ -2,14 +2,12 @@
 // deadlines and agrees only to its own plan and the arbiter lot; when the owner has locked the payment, it makes its own deposit;
 // having made a proof by a deadline, it reports it as the fact held_k with the proof's hash (the payout for that deadline). All driven by network events.
 import { join } from 'node:path';
-import { AccordError, ProviderDeals, verifyQuote, pickArbiter, MAX_BLOB_BYTES, type Did, type Json, type HashId, type Quote, type MessageHandler, type DealBehavior, type PossessionProof } from 'accord-core';
+import { AccordError, ProviderDeals, withoutSeat, MAX_BLOB_BYTES, type Did, type Json, type HashId, type MessageHandler, type DealBehavior, type PossessionProof } from 'accord-core';
 import type { Storage } from '../../src/index.ts';
-import type { Party, DealEvent, ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { checkLot, type Party, type DealEvent, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 import { STORAGE_PROFILE, MAX_CHECKS, PAYOUT, ev, proofHash, storagePlan, samePlan, type Money, type StorageQuoteTerms } from '../../../accord-agent/examples/storage/profile.ts';
 
 type Payment = { mode?: string; chain?: Did; currency?: string; plan?: unknown; keys?: Record<string, Did>; pay_to?: Record<string, ShieldedAddress> };
-const feeOf = (q: Quote) => ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
-export const storageSeed = (quote: string) => `storage|${quote}`;
 
 export interface StorageDeskOptions { chains: Did[]; price_per_check: Money; stake: Money; arbiters: Did[]; arbiter_fee_max: number; log?: (s: string) => void }
 
@@ -59,22 +57,19 @@ export class StorageDesk {
         if (typeof b.blob !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(b.blob) || !Number.isSafeInteger(b.size) || (b.size as number) > MAX_BLOB_BYTES || !ints(b.checks_ms)
           || !Number.isSafeInteger(b.window_ms) || !Number.isSafeInteger(b.review_ms)) throw new AccordError('bad_request', `{ blob, size, checks_ms: up to ${MAX_CHECKS} deadlines from locking, window_ms, review_ms }`);
         const terms: StorageQuoteTerms = { blob: b.blob, size: b.size as number, checks_ms: b.checks_ms as number[], window_ms: b.window_ms as number, review_ms: b.review_ms as number,
-          price_per_check: this.o.price_per_check, stake: this.o.stake, arbiters: this.o.arbiters, arbiter_fee_max: this.o.arbiter_fee_max,
+          price_per_check: this.o.price_per_check, stake: this.o.stake, arbiters: this.o.arbiters, arbiter_fee_cap: { bp: 10_000, max: this.o.arbiter_fee_max },
           deal_key: this.party.dealKey(`storage:${env.id}`).did, pay_to: this.party.address };
         return { profile: STORAGE_PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, { roles, myQuotes }) => {
-        if (JSON.stringify(roles) !== '["storage"]' || myQuotes.length !== 1 || offer.roles.owner !== offer.author) throw new AccordError('forbidden', 'roles owner, storage, arbiter and our quote are required');
+        if (JSON.stringify(roles) !== '["storage"]' || myQuotes.length !== 1 || offer.roles.owner !== offer.author) throw new AccordError('forbidden', 'roles owner, storage and our quote are required');
         const q = myQuotes[0]!, t = q.terms as unknown as StorageQuoteTerms;
-        const ot = offer.terms as { storage?: unknown; arbiter_quotes?: unknown; payment?: Payment };
+        const ot = offer.terms as { storage?: unknown; payment?: Payment };
         if (JSON.stringify(ot.storage) !== JSON.stringify({ blob: t.blob, size: t.size })) throw new AccordError('forbidden', 'the file is not from our quote');
         const p = ot.payment;
         if (p?.mode !== 'chain-escrow' || !this.o.chains.includes(p.chain as Did) || p.currency !== t.price_per_check.currency) throw new AccordError('forbidden', 'payment must go through a trusted network, in our currency');
-        if (!samePlan(p.plan, storagePlan(t)) || p.keys?.storage !== t.deal_key || JSON.stringify(p.pay_to?.storage) !== JSON.stringify(t.pay_to)) throw new AccordError('forbidden', 'the storage\'s plan, key or address is not ours');
-        const fees = new Map<Did, number>();
-        for (const aq of (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[]) { const v = verifyQuote(aq, { to: offer.author }); if (v.ok && t.arbiters.includes(aq.issuer)) fees.set(aq.issuer, feeOf(aq)); }
-        const pick = pickArbiter([...fees].filter(([, f]) => f <= t.arbiter_fee_max).map(([d]) => d), storageSeed(q.id));
-        if (!pick || offer.roles.arbiter !== pick || !offer.quotes.some(x => x.issuer === pick)) throw new AccordError('forbidden', 'the arbiter must be drawn by lot from the common ones');
+        if (!samePlan(withoutSeat(p.plan as object), storagePlan(t)) || p.keys?.storage !== t.deal_key || JSON.stringify(p.pay_to?.storage) !== JSON.stringify(t.pay_to)) throw new AccordError('forbidden', 'the storage\'s plan, key or address is not ours');
+        if (!checkLot(offer, [t], t.arbiters, t.arbiter_fee_cap)) throw new AccordError('forbidden', 'we do not store without an arbiter in common');
       },
     };
   }

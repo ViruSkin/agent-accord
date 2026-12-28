@@ -1,19 +1,20 @@
 // Utilities at the subscriber's agent (profile utility/v0, ADR 0103): a contract for a metering point — the tariff only from the
-// regulator, a meter verified by a laboratory, a deposit and an arbiter drawn by lot. At the end of each period the agent itself, by a one-shot
+// regulator, a meter verified by a laboratory, a deposit and an arbiters' lot. At the end of each period the agent itself, by a one-shot
 // trigger rather than polling, takes a reading from the meter, calculates the bill by the tariff and pays only that. The end of the
 // meter verification is a one-shot trigger: the person is told at once. The end of the contract is a last reading and a reconciliation of the debt.
+import { gatherLot, type ArbiterSeat, type LotTerms, type TrustedArbiters } from '../../../accord-chain/src/index.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { arbiterQuoteFee, commonArbiters, presentDocument, request, createEnvelope, HttpChannel, openDispute, type Did, type Json, type Quote, type HashId, type HeldDocument, type ArbiterFeeCap, writeJson } from 'accord-core';
+import { presentDocument, request, createEnvelope, HttpChannel, type Did, type Json, type Quote, type HashId, type HeldDocument, writeJson, seatParts, withSeat } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, METER_FIELDS, utilityPlan, periodPlan, drawArbiter, checkTariff, checkMeter, billOf, nextBase, renewBase, finalDebt, depositOf,
+import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, METER_FIELDS, utilityPlan, periodPlan, checkTariff, checkMeter, billOf, nextBase, renewBase, finalDebt, depositOf,
   started, periodEnd, type Resource, type Reading, type Tariff, type SupplierQuoteTerms, type PeriodQuoteTerms, type Money } from './profile.ts';
 
 export interface ChainRef { did: Did; url: string; chain: string }
-export interface ArbiterChoice { trusted: { did: Did; url: string }[]; fee_cap?: ArbiterFeeCap }
+export type ArbiterChoice = TrustedArbiters;
 export interface CheckedUtility {
   supplier: Did; url: string; quote: Quote; terms: SupplierQuoteTerms; tariff: Tariff; meter: HeldDocument;
-  arbiter: { did: Did; url: string; quote: Quote; fee: number }; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  arbiter: ArbiterSeat; lot: LotTerms;
 }
 /** The home meter: the agent takes readings from it (the device signs them itself). */
 export type MeterDevice = { did: Did; read(): Reading };
@@ -30,18 +31,10 @@ export async function quoteUtility(agent: Agent, supplier: { did: Did; url: stri
   if (!tr.ok) throw new Error(`the tariff is not confirmed: ${tr.errors.join('; ')}`);
   if (t.point !== o.point || t.meter !== o.device.did || t.until !== m.meter.until || JSON.stringify(t.base) !== JSON.stringify(reading)) throw new Error('the quote is not for our metering point, meter or reading');
   if (t.deposit.amount !== depositOf(tr.tariff) || t.deposit.currency !== tr.tariff.currency) throw new Error('the deposit does not follow the tariff');
-  const mine = o.arbiters.trusted.map(a => a.did), myCap = o.arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const arbiter_quotes: Quote[] = [];
-  for (const d of commonArbiters(t.arbiters, mine)) {
-    const a = o.arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, t.deposit)); } catch { /* */ }
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
-  const { pick } = drawArbiter({ lists: [t.arbiters, mine], caps: [t.arbiter_fee_cap, myCap], fees, seed: quote.id });
-  if (!pick) throw new Error('no common arbiter has a suitable fee: a contract is impossible without an arbiter');
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, t.deposit, o.arbiters, [t], DEFAULT_FEE_CAP);
+  if (!arbiter) throw new Error('no common arbiter has a suitable fee: a contract is impossible without an arbiter');
   return { supplier: supplier.did, url: supplier.url, quote, terms: t, tariff: tr.tariff, meter: o.meter,
-    arbiter: { did: pick, url: o.arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! },
-    arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+    arbiter, lot };
 }
 
 // ---------- contracts kept by the agent ----------
@@ -76,15 +69,15 @@ export async function signUtility(agent: Agent, u: CheckedUtility, o: { chain: C
   await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
   attachMeter(agent, o.device);
   const ref = `utility:${u.quote.id}`, t = u.terms;
-  const at = u.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: SupplierQuoteTerms['pay_to'] };
+  const seat = seatParts(u.arbiter);
   const terms = {
     point: t.point, resource: t.resource, zone: t.zone, from: t.from, supplier_url: u.url,
-    arbiter_pool: u.arbiter_pool, arbiter_quotes: u.arbiter_quotes as unknown as Json, arbiter_fee_cap: u.arbiter_fee_cap as unknown as Json, arbiter_url: u.arbiter.url,
-    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.deposit.currency, plan: utilityPlan(t.timing),
-      keys: { subscriber: agent.dealKey(ref), supplier: t.deal_key, arbiter: at.deal_key }, pay_to: { subscriber: agent.payTo(), supplier: t.pay_to, arbiter: at.pay_to } },
+    ...u.lot,
+    payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.deposit.currency, plan: withSeat(utilityPlan(t.timing), u.arbiter),
+      keys: { subscriber: agent.dealKey(ref), supplier: t.deal_key, ...seat.keys }, pay_to: { subscriber: agent.payTo(), supplier: t.pay_to, ...seat.pay_to } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, supplier: u.supplier, arbiter: u.arbiter.did }, terms,
-    quotes: [u.quote, u.arbiter.quote], urls: { [u.supplier]: u.url, [u.arbiter.did]: u.arbiter.url } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { subscriber: agent.did, supplier: u.supplier }, terms,
+    quotes: [u.quote], urls: { [u.supplier]: u.url } });
   if (!res.ok) throw new Error(`the supplier did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: t.deposit.amount, to: t.pay_to }]);
@@ -196,13 +189,10 @@ export async function closeUtility(agent: Agent, id: HashId): Promise<{ debt: nu
 export async function disputeUtility(agent: Agent, id: HashId, reason: string) {
   const a = agent.deals.agreement(id);
   if (!a) throw new Error('no such contract');
-  const t = a.offer.terms as Record<string, Json>, arb = a.offer.roles.arbiter!;
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
-  const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
-  const pay = (t.payment as unknown as { pay_to: Record<string, SupplierQuoteTerms['pay_to']> }).pay_to;
+  const seat = agent.arbiterSeat(id)!;
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: fee, to: pay.arbiter! }], 'subscriber');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'subscriber');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }

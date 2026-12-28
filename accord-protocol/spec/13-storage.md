@@ -103,8 +103,8 @@ randomness is the network beacon, which no one knows before the deadline.
   checking.
 - **Deadlines.** `storage.put` MAY carry `checks` — the dates of the proofs (up to 1000); the storage signs them in the
   receipt.
-- **Challenge.** For a deadline T the beacon is the id of the first network block with a time no earlier than T (section
-  12 §Beacon). Chunk numbers: for j = 0, 1, … take SHA-256(`"accord/possession/v1\n"` ‖ `network|beacon|root|T|j`), the
+- **Challenge.** For a deadline T the beacon is the random number of the first network block with a time no earlier than T
+  (section 12 §Beacon). Chunk numbers: for j = 0, 1, … take SHA-256(`"accord/possession/v1\n"` ‖ `network|beacon|root|T|j`), the
   first 4 bytes as u32 BE modulo the number of chunks, until k = 64 distinct ones (or all the chunks) are collected.
   There is one beacon per deadline — a convenient one cannot be picked.
 - **The proof** is `{ v: 1, storage, owner, blob, root, size, check, beacon, chunks: [{ i, data, path }], sig }`,
@@ -133,12 +133,12 @@ randomness is the network beacon, which no one knows before the deadline.
   down, and a participant cannot be shut off by an arrangement with one storage.
 
 ## Storage contract (profile storage/v0, ADR 0058)
-An agreement (section 04) with the roles `owner` (pays), `storage`, `arbiter`; the proof deadlines are stages (section
+An agreement (section 04) with the roles `owner` (pays), `storage` and an arbiters' lot (section 06); the proof deadlines are stages (section
 05 §Stages).
 - **The storage's quote.** The request is `{ blob, size, checks_ms, window_ms, review_ms }`: the proof deadlines from
   the payment lock (up to 4), the window after a deadline, the period for the owner's check. The terms are the same plus
-  `price_per_check`, `stake` (the storage's deposit), `arbiters`, `arbiter_fee_max`, `deal_key`, `pay_to`. The arbiter
-  is drawn by lot among the common ones (seed `storage|<quote id>`), and the storage MUST verify the draw.
+  `price_per_check`, `stake` (the storage's deposit), `arbiters`, `arbiter_fee_cap`, `deal_key`, `pay_to`. The storage
+  MUST check the lot and refuses without a common arbiter.
 - **The plan.** For each deadline k there is a payout `price_per_check` to the storage:
   - it is released by the owner's fact `accepted_k` or by the check period elapsing after the storage's `held_k` without
     a dispute;

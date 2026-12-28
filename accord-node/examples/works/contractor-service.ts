@@ -1,12 +1,12 @@
 // Example of a contractor node (ADR 0036, profile works/v0): a home repairer or a remote contractor. An estimate by stages
-// on request, work permits in the passport, acceptance only by the profile's plan with an arbiter drawn by lot, a guarantee of the arbiter's
+// on request, work permits in the passport, acceptance only by the profile's plan with an arbiters' lot, a guarantee of the arbiter's
 // fee, an act for each stage with photos or files, stage delivery, stopping the work. Long works (more than 4 stages):
 // the first deal holds a continuation line, the client moves it into the continuation deal, which we name with the fact
 // continue (ADR 0094) — the whole amount is locked from the start.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { seal, unseal, offerId, AccordError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, writeJson } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { seal, unseal, offerId, AccordError, replyTo, toB64u, blobId, selectDisclosures, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap, type MessageHandler, type ProximityLink, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeBidder } from '../../src/auction.ts';
@@ -139,7 +139,7 @@ export class Contractor {
       },
       accept: async (offer, ctx) => {
         if (!ctx.roles.includes('contractor') || ctx.roles.length !== 1) throw new AccordError('forbidden', 'we are only the contractor in this deal');
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,client,contractor') throw new AccordError('forbidden', 'roles: client, contractor and arbiter');
+        if (Object.keys(offer.roles).sort().join(',') !== 'client,contractor') throw new AccordError('forbidden', 'roles: client and contractor');
         const q = ctx.myQuotes[0];
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as ContractorQuoteTerms;
@@ -148,12 +148,12 @@ export class Contractor {
         if (((offer.terms as Record<string, Json>).change_of ?? null) !== (qt.change_of ?? null)) throw new AccordError('forbidden', 'the change order must be for the work in our quote');
         if (((offer.terms as Record<string, Json>).continues ?? null) !== (qt.continues ?? null)) throw new AccordError('forbidden', 'the continuation must be of the work in our quote');
         const parentId = qt.change_of ?? qt.continues;
-        const parentArb = parentId ? this.node.deals().deal(parentId)?.agreement.offer.roles.arbiter : undefined;
-        try { checkWorksArbiter(offer, q, this.opts.arbiters, parentArb); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
+        const parent = parentId ? this.node.deals().deal(parentId)?.agreement.offer : undefined;
+        try { checkWorksArbiter(offer, q, this.opts.arbiters, parent); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
         const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
         if (p.currency !== price.total.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
-        if (!earnestOk(qt, price) || !samePlan(p.plan, contractPlan(qt, price.total.amount))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!earnestOk(qt, price) || !samePlan(withoutSeat(p.plan), contractPlan(qt, price.total.amount))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.contractor !== qt.deal_key || JSON.stringify(p.pay_to?.contractor) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
       },
       // the continuation of long works is concluded — name it in the first deal: the client moves the continuation line there
       concluded: async a => {
@@ -174,8 +174,8 @@ export class Contractor {
         const k = e.line.payout;
         const price = await unseal(qt.prices as never, this.node.keys) as unknown as PricePart;
         const A = arbiterPayout(qt), E = qt.earnest?.amount ?? 0;
-        const aq = ((offer.terms as Record<string, Json>).arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-        const guarantee = { payout: A, cap: ((aq.terms as Record<string, Json>).fee as unknown as Money).amount, to: p.pay_to.arbiter! };
+        const seat = seatOf(offer)!;
+        const guarantee = { payout: A, cap: seat.fee.amount, to: seat.pay_to };
         // preliminary agreement: the earnest money arrived — the counter-earnest and the guarantee of the arbiter's fee
         if (qt.earnest && k === A + 1) {
           if (this.node.hasLine(e.escrow, A, 'contractor')) return;
@@ -200,7 +200,7 @@ export class Contractor {
     };
   }
 
-  /** Estimate of the continuation of long works: stages and prices from the first deal (not new ones), the same arbiter. */
+  /** Estimate of the continuation of long works: stages and prices from the first deal (not new ones), the same arbiters. */
   private async continueQuote(reqId: string, from: Did, continues: unknown) {
     const pd = typeof continues === 'string' ? this.node.deals().deal(continues as HashId) : null;
     if (!pd || pd.agreement.offer.profile !== PROFILE || pd.agreement.offer.roles.client !== from) throw new AccordError('forbidden', 'we have no such work with you');

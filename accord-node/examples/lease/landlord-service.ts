@@ -1,12 +1,12 @@
 // Example of a landlord node (ADR 0037, profile lease/v0): a flat or a house by the month. An agreement quote with a title
-// document, a check of the tenant's passport, acceptance only by the profile's plan with an arbiter drawn by lot, a guarantee of the arbiter's
+// document, a check of the tenant's passport, acceptance only by the profile's plan with an arbiters' lot, a guarantee of the arbiter's
 // fee, check-in and move-out acts with a meeting of the tenant, monthly payments — each a separate deal under the agreement.
 // The landlord charges nothing by itself: the tenant's agent pays, and the debt at move-out comes from the deposit by the act signed by the tenant.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { seal, unseal, AccordError, AUCTION_PROFILE, type Auctioneer, verifyCredentialBundle, replyTo, presentDocument, type Did, type Json, type HashId, type TrustFeed, type ArbiterFeeCap,
-  type Quote, type MessageHandler, type ProximityLink, type HeldDocument, writeJson } from 'accord-core';
-import { commitAmount, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
+  type Quote, type MessageHandler, type ProximityLink, type HeldDocument, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, commitAmount, type DealEvent, factBy } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { nodeAuctioneer } from '../../src/auction.ts';
@@ -139,12 +139,12 @@ export class Landlord {
           return;
         }
         const qt = q.terms as unknown as LandlordQuoteTerms;
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,landlord,tenant') throw new AccordError('forbidden', 'the roles in a lease are tenant, landlord and arbiter');
+        if (Object.keys(offer.roles).sort().join(',') !== 'landlord,tenant') throw new AccordError('forbidden', 'the roles in a lease are tenant and landlord');
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;
         if (p.currency !== price.rent.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the price');
         try { checkLeaseArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, leasePlan(qt.months, qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.landlord !== qt.deal_key || JSON.stringify(p.pay_to?.landlord) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), leasePlan(qt.months, qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.landlord !== qt.deal_key || JSON.stringify(p.pay_to?.landlord) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         // the tenant is a person with a passport; the passport is sealed for us and goes nowhere else
         const cred = await unseal(t.tenant_credential as never, this.node.keys).catch(() => null) as unknown as BundleT | null;
         if (!this.opts.trust) throw new AccordError('forbidden', 'we have no way to check the tenant\'s passport');
@@ -192,9 +192,8 @@ export class Landlord {
         // repeat (snapshot after connecting): the agreement is already recorded — do not overwrite it, do not deposit the guarantee twice
         if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { unit: qt.unit, tenant: offer.roles.tenant!, from: qt.from, months: qt.months, rent: price.rent.amount, paid: [0] });
         if (this.node.hasLine(e.escrow, PAYOUT.arbiter, 'landlord')) return;
-        const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-        const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-        const r = await this.node.deposit(e.escrow as HashId, 'landlord', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+        const seat = seatOf(offer)!;
+        const r = await this.node.deposit(e.escrow as HashId, 'landlord', p.currency, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
         this.opts.log?.(r.ok ? `agreement for ${qt.unit} paid, arbiter guarantee deposited` : `guarantee not deposited: ${(r as { error?: string }).error}`);
       },
     };

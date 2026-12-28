@@ -16,7 +16,7 @@ export function rentalTools(o: RentalOptions) {
   const rentals = new Map<string, CheckedRental>();
   return (gw: Gateway, book: HitBook): Tool[] => [{
     name: 'rental_prepare', title: 'Prepare a rental',
-    description: 'For a find from accord_search (schema rental, type rental.vehicle): the owner\'s quote for the dates — price per day, total, deposit; the gateway checks the vehicle\'s passport (plate, category, owner) and draws the arbiter by lot. The person confirms the payment and the deposit; the deposit returns by itself after the return. A licence of the right category is required (A — scooters and motorcycles, B — cars).',
+    description: 'For a find from accord_search (schema rental, type rental.vehicle): the owner\'s quote for the dates — price per day, total, deposit; the gateway checks the vehicle\'s passport (plate, category, owner) and puts together the arbiters\' lot. The person confirms the payment and the deposit; the deposit returns by itself after the return. A licence of the right category is required (A — scooters and motorcycles, B — cars).',
     input: z.object({ hit: z.string().describe('number of the find, for example h2'), days: z.number().int().min(1).max(60), from: z.string().optional().describe('start of the rental, ISO time; now by default') }),
     async run(x) {
       const hit = book.get(String(x.hit));

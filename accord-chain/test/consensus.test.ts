@@ -6,7 +6,7 @@ import { blockId, signProposal, signVote, type Block } from '../src/block.ts';
 
 const keys = Array.from({ length: 4 }, () => generateKeyPair()).sort((a, b) => a.did < b.did ? -1 : 1);
 const dids = keys.map(k => k.did);
-const block = (n: number, height = 1): Block => ({ v: 0, chain: 'x', height, time: n, prev: null, proposer: dids[height % 4]!, txs: [], state: 'sha256:' + String(n).repeat(64).slice(0, 64) }) as unknown as Block;
+const block = (n: number, height = 1, round = 0): Block => ({ v: 0, chain: 'x', height, time: n, prev: null, proposer: dids[(height + round) % 4]!, txs: [], state: 'sha256:' + String(n).repeat(64).slice(0, 64) }) as unknown as Block;
 const node = (me: number, memory: ConsensusMemory | null = null, height = 1) => {
   const out: ConsensusMsg[] = []; const saved: ConsensusMemory[] = []; let built = 0;
   const c = new Consensus({ keys: keys[me]!, chain: 'x', validators: () => dids, build: () => block(++built + (memory ? 5 : 0), height), valid: () => true,
@@ -35,7 +35,7 @@ describe('validator memory', () => {
     expect(a.saved.at(-1)!.lockedRound).toBe(0);
     const b = node(0, a.saved.at(-1)!);
     b.c.receive(vote(2, 'prevote', null, 1)); b.c.receive(vote(3, 'prevote', null, 1));   // the network moved to round 1
-    b.c.receive(proposal(block(2), 1)); b.c.stop();
+    b.c.receive(proposal(block(2, 1, 1), 1)); b.c.stop();
     expect(b.votes().filter(v => v.round === 1 && v.kind === 'prevote').map(v => v.block)).toEqual([null]);
   });
 

@@ -1,13 +1,13 @@
 // Classifieds board at a person's agent (board/v0, ADR 0018). The person is the listing's author and the seller: they need no
 // node of their own, their agent (gateway) handles quotes and agreements. The buyer is also a person with their own agent.
-import { factBy } from '../../../accord-chain/src/index.ts';
-import { AccordError, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink, writeJson, readJson } from 'accord-core';
+import { gatherLot, checkLot, seatOf, type ArbiterSeat, factBy } from '../../../accord-chain/src/index.ts';
+import { seatParts, withSeat, withoutSeat, type ArbiterFeeCap, AccordError, verifyOffer, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink, writeJson, readJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { agentAuctioneer } from '../../src/auction.ts';
 import { AUCTION_PROFILE, type Auctioneer } from 'accord-core';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PROFILE, SCHEMA, LISTING, salePlan, DEFAULT_SALE, SALE_PAYOUT, saleSeed, saleFeeMax, haggle, type Listing, type DealMode, type SaleQuoteTerms, type SaleTimes, type Money, type HaggleRule, type BargainAnswer } from './profile.ts';
+import { PROFILE, SCHEMA, LISTING, salePlan, DEFAULT_SALE, SALE_PAYOUT, saleFeeMax, haggle, type Listing, type DealMode, type SaleQuoteTerms, type SaleTimes, type Money, type HaggleRule, type BargainAnswer } from './profile.ts';
 import { bondTerms, postBond, withdrawBond, bondEvidence } from '../bond/bond.ts';
 import type { BondQuoteTerms } from '../bond/profile.ts';
 
@@ -110,14 +110,15 @@ export async function startAuction(agent: Agent, board: Peer, code: string, o: {
 
 /** Arbiters the person trusts: accredited by the person's accreditors. */
 const myArbiters = async (agent: Agent) => (await agent.trust()).arbiters().map(a => ({ did: a.did, url: a.url }));
-const feeOf = (q: Quote) => ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
 type SalePayment = { mode?: string; chain?: Did; currency?: string; plan?: unknown; keys?: Record<string, string>; pay_to?: Record<string, unknown> };
 
+/** The cap when a side names none: such a side does not accept an arbiter at all. */
+const SALE_FEE_CAP: ArbiterFeeCap = { bp: 0, max: 0 };
 /** How long the seller keeps the item for a buyer who has not paid yet. */
 const PAY_MS = 30 * 60_000;
 /**
  * Behaviour of a seller agent: a quote for the own active listing (price, kind of deal, deadlines, own arbiters) and
- * acceptance only of what it quoted itself. A safe deal is paid only through a trusted network, the arbiter is drawn by lot
+ * acceptance only of what it quoted itself. A safe deal is paid only through a trusted network, the network draws the arbiter if there is a dispute
  * from the common ones. If the buyer opens a dispute, the seller's agent at once puts up its arbiter fee as a deposit (if it loses, it pays).
  * If the buyer names their own price, the agent haggles by itself under the person's rule (haggle): it accepts anything not below the floor, otherwise
  * makes a counter-price; the person learns of every proposal (onOffer).
@@ -170,11 +171,10 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       const f = factBy(e, 'disputed', 'buyer');
       if (!f) return;
       const d = mySales(agent).find(x => x.id === e.escrow);
-      if (!d || !d.agreement.offer.roles.arbiter) return;
-      const offer = d.agreement.offer, p = (offer.terms as { payment: SalePayment }).payment;
+      if (!d || !seatOf(d.agreement.offer)) return;
+      const seat = seatOf(d.agreement.offer)!, offer = d.agreement.offer, p = (offer.terms as { payment: SalePayment }).payment;
       if ((agent.party?.deal(e.escrow)?.lines ?? []).some(l => l?.payout === SALE_PAYOUT.arbiter && l.funder === 'seller')) return;   // already put up (and a replay)
-      const aq = offer.quotes.find(q => q.issuer === offer.roles.arbiter)!;
-      const r = await agent.party!.deposit(e.escrow, 'seller', p.currency!, [{ payout: SALE_PAYOUT.arbiter, cap: feeOf(aq), to: p.pay_to!.arbiter as never }]).catch(err => ({ ok: false, error: (err as Error).message }));
+      const r = await agent.party!.deposit(e.escrow, 'seller', p.currency!, [{ payout: SALE_PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
       if (!r.ok) console.error(`arbiter fee for ${e.escrow} was not put up: ${r.error}`);
       o.onDispute?.({ id: e.escrow as HashId, reason: String((f.data as { reason?: string } | null)?.reason ?? '') });
     }, { replay: true });
@@ -213,7 +213,7 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       }
       const fo = saleFor(agent, l.code);
       if (fo && !agent.powerFor(fo.principal, PROFILE, 'seller')) throw new AccordError('forbidden', 'the power of attorney for this sale has expired or was revoked');
-      const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(price.amount), pay_by: new Date(Date.now() + PAY_MS).toISOString() } : {};
+      const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_cap: { bp: 1_000, max: saleFeeMax(price.amount) }, pay_by: new Date(Date.now() + PAY_MS).toISOString() } : {};
       const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price, ...(lot ? { auction: lot, credit: credit! } : {}) }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? (fo?.pay_to ?? agent.payTo()) : null, times, ...safe, ...(bargain ? { bargain } : {}), ...(fo ? { for: fo.principal } : {}) };
       return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
     },
@@ -222,21 +222,14 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       const { roles, myQuotes } = ctx;
       if (!same(roles, ['seller']) || myQuotes.length !== 1) throw new AccordError('forbidden', 'our quote is required and we are the seller');
       const q = myQuotes[0]!, t = q.terms as unknown as SaleQuoteTerms;
-      const ot = offer.terms as { what?: unknown; deal?: unknown; arbiter_quotes?: unknown; payment?: SalePayment };
+      const ot = offer.terms as { what?: unknown; deal?: unknown; payment?: SalePayment };
       if (!same(ot.what, t.what) || ot.deal !== t.deal) throw new AccordError('forbidden', 'the terms do not match the quote');
       if (t.deal === 'safe') {
         const p = ot.payment;
         if (p?.mode !== 'chain-escrow' || !o.chains.includes(p.chain as Did) || p.currency !== t.what.price.currency) throw new AccordError('forbidden', 'payment must go through a trusted network, in the currency of the price');
-        if (!same(p.plan, salePlan(t.times)) || p.keys?.seller !== t.deal_key || !same(p.pay_to?.seller, t.pay_to)) throw new AccordError('forbidden', "the plan, the key or the seller's address is not ours");
-        // the arbiter is drawn by lot from ours whose quotes the buyer attached and whose fee is not above our cap
-        const fees = new Map<Did, number>();
-        for (const aq of (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[]) {
-          if (!verifyQuote(aq, { to: offer.author }).ok || !(t.arbiters ?? []).includes(aq.issuer)) continue;
-          if (fees.has(aq.issuer)) throw new AccordError('forbidden', 'two quotes from one arbiter');
-          fees.set(aq.issuer, arbiterQuoteFee(aq));
-        }
-        const pick = pickArbiter([...fees].filter(([, f]) => f <= (t.arbiter_fee_max ?? 0)).map(([d]) => d), saleSeed(q.id));
-        if (!pick || offer.roles.arbiter !== pick || offer.quotes.filter(x => x.issuer === pick).length !== 1 || arbiterQuoteFee(offer.quotes.find(x => x.issuer === pick)!) !== fees.get(pick)) throw new AccordError('forbidden', 'the arbiter must be drawn by lot from the common ones');
+        if (!same(withoutSeat(p.plan as object), salePlan(t.times)) || p.keys?.seller !== t.deal_key || !same(p.pay_to?.seller, t.pay_to)) throw new AccordError('forbidden', "the plan, the key or the seller's address is not ours");
+        // the lot is among ours that the buyer trusts too, whose fee is not above our cap
+        if (!checkLot(offer, [t], t.arbiters ?? [], SALE_FEE_CAP)) throw new AccordError('forbidden', 'a safe deal is impossible without an arbiter in common');
         // the last step, with no waiting after the check: of two buyers at once only one gets the item
         const id = offerId(offer), other = takenBy(t.what.listing);
         if (other && other !== id) throw new AccordError('conflict', 'the item is being bought or has been sold');
@@ -289,42 +282,36 @@ export async function quoteListing(agent: Agent, seller: Peer, code: string, dea
 
 /**
  * Buy: an agreement with the seller. Safe deal — the price is locked in escrow until the meeting; the arbiter in case of a dispute is
- * drawn by lot from those common with the seller, with a fee within both parties' caps (each puts it up as a deposit only if there is a dispute).
+ * drawn by the network from those common with the seller, with a fee within both parties' caps (each puts it up as a deposit only if there is a dispute).
  */
-export async function buyListing(agent: Agent, seller: Peer, q: { quote: Quote; terms: SaleQuoteTerms }, o: { chain: ChainRef; arbiterFeeMax?: number }): Promise<{ id: HashId; price: Money; deal: DealMode; arbiter: Did | null; arbiter_fee: number | null }> {
+export async function buyListing(agent: Agent, seller: Peer, q: { quote: Quote; terms: SaleQuoteTerms }, o: { chain: ChainRef; arbiterFeeMax?: number }): Promise<{ id: HashId; price: Money; deal: DealMode; arbiters: Did[] | null; arbiter_fee: number | null }> {
   const t = q.terms;
   const ref = `board-buy:${q.quote.id}`;
   let terms: Json = { what: t.what as unknown as Json, deal: t.deal };
   const roles: Record<string, Did> = { buyer: agent.did, seller: seller.did };
-  const quotes: Quote[] = [q.quote];
   const urls: Record<string, string> = { [seller.did]: seller.url };
-  let fee: number | null = null;
+  let seat: ArbiterSeat | null = null;
   if (t.deal === 'safe') {
     await agent.connectChain({ url: o.chain.url, chain: o.chain.chain });
-    const mine = await myArbiters(agent);
-    const aqs: Quote[] = [];
-    for (const d of commonArbiters((t.arbiters ?? []) as Did[], mine.map(a => a.did))) {
-      try { aqs.push(await agent.deals.requestArbiterQuote(d, mine.find(a => a.did === d)!.url, PROFILE, t.what.price)); } catch { /* unavailable — not in the draw */ }
-    }
-    const cap = Math.min(t.arbiter_fee_max ?? 0, o.arbiterFeeMax ?? saleFeeMax(t.what.price.amount));
-    const pick = pickArbiter(aqs.filter(x => arbiterQuoteFee(x) <= cap).map(x => x.issuer), saleSeed(q.quote.id));
-    if (!pick) throw new Error('no arbiter in common with the seller has a suitable fee: a safe deal is impossible without an arbiter');
-    const aq = aqs.find(x => x.issuer === pick)!, at = aq.terms as unknown as { deal_key: Did; pay_to: unknown };
-    roles.arbiter = pick; quotes.push(aq); urls[pick] = mine.find(a => a.did === pick)!.url; fee = feeOf(aq);
-    terms = { ...(terms as Record<string, Json>), arbiter_quotes: aqs as unknown as Json, arbiter_url: urls[pick]!,
-      payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.what.price.currency, plan: salePlan(t.times),
-        keys: { buyer: agent.dealKey(ref), seller: t.deal_key, arbiter: at.deal_key }, pay_to: { buyer: agent.payTo(), seller: t.pay_to, arbiter: at.pay_to } } } as unknown as Json;
+    const max = Math.min(t.arbiter_fee_cap?.max ?? 0, o.arbiterFeeMax ?? saleFeeMax(t.what.price.amount));
+    const g = await gatherLot(agent.deals, PROFILE, t.what.price, { trusted: await myArbiters(agent), fee_cap: { bp: 1_000, max } }, [t], SALE_FEE_CAP);
+    seat = g.seat;
+    if (!seat) throw new Error('no arbiter in common with the seller has a suitable fee: a safe deal is impossible without an arbiter');
+    const parts = seatParts(seat);
+    terms = { ...(terms as Record<string, Json>), ...g.terms,
+      payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: t.what.price.currency, plan: withSeat(salePlan(t.times), seat),
+        keys: { buyer: agent.dealKey(ref), seller: t.deal_key, ...parts.keys }, pay_to: { buyer: agent.payTo(), seller: t.pay_to, ...parts.pay_to } } } as unknown as Json;
   }
   // the seller sells for a principal: check the power of attorney in their acceptance and that it comes from the one named in the quote
   const pw = t.for ? { powers: await agent.powerCheck(), expectPrincipals: { [seller.did]: t.for as Did } } : {};
-  const res = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes, urls, ...pw });
+  const res = await agent.deals.propose({ profile: PROFILE, roles, terms, quotes: [q.quote], urls, ...pw });
   if (!res.ok) throw new Error(`the seller did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   if (t.deal === 'safe') {
     agent.party!.bind(ref, res.id);
     const f = await agent.deals.fund(res.id, [{ cap: t.what.price.amount, to: t.pay_to! }]);
     if (!f.ok) throw new Error(`the payment was not locked: ${f.error}`);
   }
-  return { id: res.id, price: t.what.price, deal: t.deal, arbiter: roles.arbiter ?? null, arbiter_fee: fee };
+  return { id: res.id, price: t.what.price, deal: t.deal, arbiters: seat?.candidates.map(c => c.did) ?? null, arbiter_fee: seat?.fee.amount ?? null };
 }
 
 /**
@@ -332,22 +319,17 @@ export async function buyListing(agent: Agent, seller: Peer, q: { quote: Quote; 
  * the deposit is the arbiter fee (the loser pays), a statement goes to the arbiter. The seller puts up their own fee themselves.
  */
 export async function disputeSale(agent: Agent, id: HashId, reason: string) {
-  const a = agent.deals.agreement(id);
-  if (!a?.offer.roles.arbiter) throw new Error('no such safe deal with an arbiter');
-  const t = a.offer.terms as Record<string, Json>, arb = a.offer.roles.arbiter;
-  const fee = feeOf(a.offer.quotes.find(x => x.issuer === arb)!);
-  const pay = (t.payment as unknown as { pay_to: Record<string, unknown> }).pay_to;
+  const seat = agent.deals.agreement(id) ? agent.arbiterSeat(id) : null;
+  if (!seat) throw new Error('no such safe deal with an arbiter');
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: SALE_PAYOUT.arbiter, cap: fee, to: pay.arbiter as never }], 'buyer');
+  const d = await agent.deals.deposit(id, [{ payout: SALE_PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'buyer');
   if (!d.ok) throw new Error(`the arbiter fee was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(String(t.arbiter_url)), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 /** A party's explanations to the arbiter in a dispute over the deal (seller or buyer). */
 export async function saleEvidence(agent: Agent, id: HashId, text: string) {
-  const a = agent.deals.agreement(id) ?? agent.provided().deal(id)?.agreement;
-  const arb = a?.offer.roles.arbiter;
-  if (!arb) throw new Error('the deal has no arbiter');
-  return bondEvidence(agent, { did: arb, url: String((a!.offer.terms as Record<string, Json>).arbiter_url) }, id, text);
+  const a = await agent.drawnArbiter(id);
+  return bondEvidence(agent, { did: a.did, url: a.url! }, id, text);
 }

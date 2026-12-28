@@ -4,15 +4,14 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  AccordError, ProviderDeals, verifyQuote, pickArbiter, replyTo, request, createEnvelope, HttpChannel, MT_ARBITER_DISPUTE, MT_ARBITER_CASE,
-  type Did, type Json, type HashId, type Quote, type DealBehavior, type MessageHandler,
+  AccordError, ProviderDeals, replyTo, withoutSeat,
+  type Did, type Json, type HashId, type DealBehavior, type MessageHandler,
 } from 'accord-core';
 import type { Indexer } from '../../src/index.ts';
-import type { Party, DealEvent } from '../../../accord-chain/src/index.ts';
-import { BOND_PROFILE, BOND_PAYOUT, MT_BOND_COMPLAINT, MT_BOND_COMPLAINT_OK, bondPlan, bondSeed, type BondRules, type BondQuoteTerms, type Complaint, type Money } from '../../../accord-agent/examples/bond/profile.ts';
+import { checkLot, disputeWithDrawn, seatOf, type Party, type DealEvent } from '../../../accord-chain/src/index.ts';
+import { BOND_PROFILE, BOND_PAYOUT, MT_BOND_COMPLAINT, MT_BOND_COMPLAINT_OK, bondPlan, type BondRules, type BondQuoteTerms, type Complaint } from '../../../accord-agent/examples/bond/profile.ts';
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const feeOf = (q: Quote) => ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
 type Payment = { mode?: string; chain?: Did; currency?: string; plan?: unknown; keys?: Record<string, Did>; pay_to?: Record<string, unknown> };
 
 export interface BondDeskOptions {
@@ -85,15 +84,12 @@ export class BondDesk {
     const d = this.deals.deal(id);
     if (!d) throw new Error('no such bond deal of ours');
     const offer = d.agreement.offer, p = (offer.terms as { payment: Payment }).payment;
-    const aq = offer.quotes.find(q => q.issuer === offer.roles.arbiter)!;
-    const dep = await this.party.deposit(id, 'host', p.currency!, [{ payout: BOND_PAYOUT.arbiter, cap: feeOf(aq), to: p.pay_to!.arbiter as never }]);
+    const seat = seatOf(offer)!;
+    const dep = await this.party.deposit(id, 'host', p.currency!, [{ payout: BOND_PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]);
     if (!dep.ok) throw new Error(`the arbiter's fee was not deposited: ${dep.error}`);
     const f = await this.party.fact(id, 'host', 'disputed', { complaint: c.id });
     if (!f.ok) throw new Error(`the network did not accept the dispute: ${f.error}`);
-    const arb = (await this.ix.trustView()).arbiterAccreditation(offer.roles.arbiter!);
-    if (!arb) throw new Error('the arbiter is no longer accredited');
-    await request(new HttpChannel(arb.url), this.ix.keys, createEnvelope(this.ix.keys, { to: offer.roles.arbiter!, type: MT_ARBITER_DISPUTE,
-      body: { agreement: id, statement, data: { complaint: c } as unknown as Json } }), MT_ARBITER_CASE);
+    await disputeWithDrawn(this.party, this.ix.keys, d.agreement, statement, { complaint: c } as unknown as Json);
     this.saveComplaint({ ...c, status: 'disputed' });
   }
 
@@ -116,25 +112,20 @@ export class BondDesk {
         const bad = this.o.what?.(what, env.from);
         if (bad) throw new AccordError('forbidden', bad);
         const arbiters = (await this.ix.trustView()).accreditedArbiters().map(a => a.did);
-        const terms: BondQuoteTerms = { what: what as Json, deposit: this.rules.deposit, term_ms: this.rules.term_ms, arbiters, arbiter_fee_max: this.rules.arbiter_fee_max,
+        const terms: BondQuoteTerms = { what: what as Json, deposit: this.rules.deposit, term_ms: this.rules.term_ms, arbiters, arbiter_fee_cap: { bp: 10_000, max: this.rules.arbiter_fee_max },
           deal_key: this.party.dealKey(`bond:${env.id}`).did, pay_to: this.party.address, ...(this.o.rules !== undefined ? { rules: this.o.rules } : {}) };
         return { profile: BOND_PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
       },
       accept: async (offer, { roles, myQuotes }) => {
         if (!same(roles, ['host']) || myQuotes.length !== 1 || offer.roles.author !== offer.author) throw new AccordError('forbidden', 'our quote is required; the author is the one who makes the offer');
         const q = myQuotes[0]!, t = q.terms as unknown as BondQuoteTerms;
-        const ot = offer.terms as { what?: unknown; arbiter_quotes?: unknown; payment?: Payment };
+        const ot = offer.terms as { what?: unknown; payment?: Payment };
         if (!same(ot.what, { bond: t.what })) throw new AccordError('forbidden', 'what the bond is for does not match our quote');
         const p = ot.payment;
         if (p?.mode !== 'chain-escrow' || !this.o.chains.includes(p.chain as Did) || p.currency !== t.deposit.currency) throw new AccordError('forbidden', 'the bond must go through a trusted network, in the venue\'s currency');
-        if (!same(p.plan, bondPlan(t.term_ms)) || p.keys?.host !== t.deal_key || !same(p.pay_to?.host, t.pay_to)) throw new AccordError('forbidden', 'the venue\'s plan, key or address is not ours');
-        // the arbiter is drawn by lot among ours whose quotes the author attached and whose fee is within our cap
-        const quotes = (Array.isArray(ot.arbiter_quotes) ? ot.arbiter_quotes : []) as Quote[];
-        const fees = new Map<Did, number>();
-        for (const aq of quotes) { const v = verifyQuote(aq, { to: offer.author }); if (v.ok && t.arbiters.includes(aq.issuer)) fees.set(aq.issuer, feeOf(aq)); }
-        const pick = pickArbiter([...fees].filter(([, f]) => f <= t.arbiter_fee_max).map(([d]) => d), bondSeed(q.id));
-        if (!pick || offer.roles.arbiter !== pick) throw new AccordError('forbidden', 'the arbiter must be drawn by lot from the common ones');
-        if (!offer.quotes.some(x => x.issuer === pick)) throw new AccordError('forbidden', 'no quote from the chosen arbiter');
+        if (!same(withoutSeat(p.plan as object), bondPlan(t.term_ms)) || p.keys?.host !== t.deal_key || !same(p.pay_to?.host, t.pay_to)) throw new AccordError('forbidden', 'the venue\'s plan, key or address is not ours');
+        // the lot is among ours that the author trusts too, whose fee is within our cap
+        if (!checkLot(offer, [t], t.arbiters, t.arbiter_fee_cap)) throw new AccordError('forbidden', 'we do not take a bond without an arbiter in common');
       },
     };
   }

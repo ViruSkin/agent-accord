@@ -11,8 +11,10 @@ export const ARBITER_ROLE = 'arbiter';
 
 import { request } from './http.ts';
 import { createEnvelope, type Channel } from './envelope.ts';
-import type { Did, KeyPair } from './identity.ts';
-import type { HashId, Json } from './canonical.ts';
+import { isDid, keyPairFromSeed, type Did, type KeyPair } from './identity.ts';
+import { canonicalBytes, canonicalString, hashId, type HashId, type Json } from './canonical.ts';
+import { verifyQuote, type Quote } from './quote.ts';
+import { offerId, partiesOf, type Agreement, type Offer } from './agreement.ts';
 
 export interface ArbiterCase {
   agreement: HashId;
@@ -24,16 +26,16 @@ export interface ArbiterCase {
   ruling: Json | null;
 }
 
-/** Open a dispute with the arbiter: the party's statement. */
-export const openDispute = async (ch: Channel, keys: KeyPair, arbiter: Did, agreement: HashId, statement: string, data: Json = null) =>
-  (await request(ch, keys, createEnvelope(keys, { to: arbiter, type: MT_ARBITER_DISPUTE, body: { agreement, statement, data } }), MT_ARBITER_CASE)).body as unknown as ArbiterCase;
+/** Open a dispute with the arbiter drawn for the deal: the party's statement and the agreement itself — the arbiter has not seen it before. */
+export const openDispute = async (ch: Channel, keys: KeyPair, arbiter: Did, deal: Agreement, statement: string, data: Json = null) =>
+  (await request(ch, keys, createEnvelope(keys, { to: arbiter, type: MT_ARBITER_DISPUTE, body: { agreement: offerId(deal.offer), deal, statement, data } as unknown as Json }), MT_ARBITER_CASE)).body as unknown as ArbiterCase;
 
 /** Send the arbiter evidence or an explanation in the case. */
 export const sendEvidence = async (ch: Channel, keys: KeyPair, arbiter: Did, agreement: HashId, text: string, data: Json = null) =>
   (await request(ch, keys, createEnvelope(keys, { to: arbiter, type: MT_ARBITER_EVIDENCE, body: { agreement, text, data } }), MT_ARBITER_CASE)).body as unknown as ArbiterCase;
 
 import { sha256 } from '@noble/hashes/sha2.js';
-import { utf8 } from './bytes.ts';
+import { utf8, concat } from './bytes.ts';
 import { seal, unseal, type Sealed } from './sealed.ts';
 
 export interface DealTotal { amount: number; currency: string }
@@ -55,19 +57,95 @@ export async function arbiterRequestTotal(body: unknown, keys: KeyPair): Promise
   return t;
 }
 
+// ---------- the arbiter's seat (spec 06 §The arbiter in the agreement, ADR 0122) ----------
+
+/** One of the arbiters all parties agree to: its quote is the promise to judge if the lot falls on it. */
+export interface ArbiterCandidate { did: Did; key: Did; url: string | null }
 /**
- * Choosing an arbiter from the common list "by lot", in a way any party can verify:
- * the list is sorted, the index is the first 6 bytes of SHA-256(seed) modulo the length. The seed is deal data
- * (for example, quote ids). The lot spreads cases among arbiters; it does not protect from a party that asks for quotes again and
- * again until it likes the result. What protects is the list itself: each party puts there only arbiters it trusts (spec 06).
+ * The arbiter's place in a deal while nobody holds it. The payment plan names the seat's key and payout address; who takes the place the
+ * network decides by lot after a dispute. keys — the seat's own keys: all who have the candidates' quotes can derive them, so they sign nothing;
+ * the network gives the payout only to the drawn one.
  */
-export function pickArbiter(pool: Did[], seed: string): Did | null {
-  const uniq = [...new Set(pool)].sort();
-  if (!uniq.length) return null;
-  const h = sha256(utf8(seed));
-  let n = 0;
-  for (let i = 0; i < 6; i++) n = n * 256 + h[i]!;
-  return uniq[n % uniq.length]!;
+export interface ArbiterSeat<A = Json> { keys: KeyPair; did: Did; pay_to: A; /** The highest fee among the candidates: the deposit in a dispute. */ fee: DealTotal; draw: { role: string; keys: Did[] }; candidates: ArbiterCandidate[] }
+
+/** The most arbiters in one lot: of more common ones the first by did are taken, the same for all parties. */
+export const MAX_LOT = 16;
+const SEAT = utf8('accord/arbiter-seat/v0\n');
+interface ArbiterTerms { fee?: DealTotal; deal_key?: unknown; url?: unknown }
+
+/** The seat of the arbiters whose quotes are given (all with a suitable fee). address — the shielded address of a key pair. */
+export function buildSeat<A>(quotes: Quote[], address: (seat: KeyPair) => A, urls: Record<Did, string> = {}): ArbiterSeat<A> {
+  if (!quotes.length) throw new Error('no arbiter is suitable');
+  const sorted = [...quotes].sort((x, y) => x.issuer < y.issuer ? -1 : 1).slice(0, MAX_LOT);
+  if (new Set(sorted.map(q => q.issuer)).size !== sorted.length) throw new Error('two quotes from one arbiter');
+  const terms = sorted.map(q => q.terms as unknown as ArbiterTerms), currency = terms[0]!.fee?.currency;
+  const fees = sorted.map(q => arbiterQuoteFee(q));
+  if (typeof currency !== 'string' || terms.some(t => t.fee?.currency !== currency || !isDid(t.deal_key)) || fees.some(f => !Number.isSafeInteger(f))) throw new Error('arbiter quotes: a fee in one currency and a deal key are needed');
+  const keys = keyPairFromSeed(sha256(concat(SEAT, canonicalBytes(sorted.map(q => hashId(q as unknown as Json))))));
+  const candidates = sorted.map((q, i) => ({ did: q.issuer, key: terms[i]!.deal_key as Did, url: typeof terms[i]!.url === 'string' ? terms[i]!.url as string : urls[q.issuer] ?? null }));   // the address signed by the arbiter itself comes first
+  return { keys, did: keys.did, pay_to: address(keys), fee: { amount: Math.max(...fees), currency }, draw: { role: ARBITER_ROLE, keys: candidates.map(c => c.key).sort() }, candidates };
+}
+
+interface SeatTerms { arbiter_quotes?: Quote[]; arbiter_urls?: Record<Did, string>; payment?: { currency?: string; keys?: Record<string, Did>; pay_to?: Record<string, unknown>; plan?: { draw?: { role?: string; keys?: Did[] } } } }
+const same = (x: unknown, y: unknown) => canonicalString((x ?? null) as Json) === canonicalString((y ?? null) as Json);
+
+/** The arbiter's seat in an agreement; null — the deal has no arbiter. The quotes are in terms.arbiter_quotes, who of them is in the lot — in the plan. */
+export function offerSeat<A>(offer: Offer, address: (seat: KeyPair) => A): ArbiterSeat<A> | null {
+  const t = offer.terms as unknown as SeatTerms | null, draw = t?.payment?.plan?.draw;
+  if (!draw) return null;
+  const quotes = (Array.isArray(t!.arbiter_quotes) ? t!.arbiter_quotes : []).filter(q => (draw.keys ?? []).includes((q?.terms as unknown as ArbiterTerms | null)?.deal_key as Did));
+  const seat = buildSeat(quotes, address, t!.arbiter_urls ?? {});
+  if (!same(draw, seat.draw) || t!.payment!.keys?.[ARBITER_ROLE] !== seat.did || !same(t!.payment!.pay_to?.[ARBITER_ROLE], seat.pay_to) || t!.payment!.currency !== seat.fee.currency)
+    throw new Error('the arbiter\'s seat in the payment does not match the arbiters\' quotes');
+  return seat;
+}
+
+/**
+ * A party's check of the arbiter in an offer: the lot is among exactly the eligible ones (the common ones with a suitable fee: the party has
+ * filtered them itself), their quotes are genuine, given to the author and valid at the time of the offer. Nobody eligible — there must be no seat.
+ */
+export function verifySeat<A>(offer: Offer, eligible: readonly Did[], address: (seat: KeyPair) => A): ArbiterSeat<A> | null {
+  const seat = offerSeat(offer, address);
+  if (ARBITER_ROLE in offer.roles) throw new Error('nobody holds the arbiter\'s role before a dispute');
+  const pay = (offer.terms as unknown as SeatTerms | null)?.payment;
+  if (!seat) {
+    if (eligible.length) throw new Error('the arbiter must be drawn by the network from the common ones with a suitable fee');
+    if (pay?.keys?.[ARBITER_ROLE] !== undefined) throw new Error('there is no suitable common arbiter: the deal goes without one');
+    return null;
+  }
+  if (!same(seat.candidates.map(c => c.did), [...new Set(eligible)].sort().slice(0, MAX_LOT))) throw new Error('the lot must be among all the common arbiters with a suitable fee, and only them');
+  if (seat.candidates.some(c => partiesOf(offer).includes(c.did))) throw new Error('a party to the deal cannot be its arbiter');
+  for (const q of (offer.terms as unknown as SeatTerms).arbiter_quotes!.filter(q => seat.candidates.some(c => c.did === q.issuer))) {
+    const v = verifyQuote(q, { to: offer.author });
+    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
+    if (q.profile !== ARBITER_PROFILE || Date.parse(q.expires_at) < Date.parse(offer.created_at)) throw new Error('an arbiter quote is not for this or has expired');
+  }
+  return seat;
+}
+/** The quote of the arbiter drawn for a deal by its key: for a review it links the arbiter to the key (spec 07). */
+export const drawnQuote = (offer: Offer, key: Did | undefined): Quote | null =>
+  ((offer.terms as unknown as SeatTerms | null)?.arbiter_quotes ?? []).find(q => key !== undefined && (q.terms as unknown as ArbiterTerms | null)?.deal_key === key) ?? null;
+/** Profile of an arbiter's quote. */
+export const ARBITER_PROFILE = 'arbiter/v0';
+
+/** A payment plan with the arbiter's seat, and the profile's plan inside it: a party compares the rest with its own (the lot is checked by verifySeat). */
+export const withSeat = <P extends object>(plan: P, seat: { draw: { role: string; keys: Did[] } } | null): P => seat ? { ...plan, draw: seat.draw } : plan;
+export const withoutSeat = <P extends object>(plan: P): P => { const { draw: _, ...rest } = (plan ?? {}) as P & { draw?: unknown }; return rest as P; };
+/** The parties of a deal the drawn arbiter's keys and payout are named by: what goes into payment.keys and payment.pay_to. */
+export const seatParts = <A>(seat: ArbiterSeat<A> | null) => ({ keys: (seat ? { [ARBITER_ROLE]: seat.did } : {}) as Record<string, Did>, pay_to: (seat ? { [ARBITER_ROLE]: seat.pay_to } : {}) as Record<string, A> });
+
+/**
+ * Who takes part in the lot: the common ones whose fee is within the absolute cap of every party. Quotes of all the common ones are needed,
+ * otherwise nobody can tell that a suitable one was not left out.
+ */
+export function eligibleArbiters(o: { lists: Did[][]; caps: ArbiterFeeCap[]; quotes: Quote[]; total?: number; currency?: string }): { pool: Did[]; missing: Did[]; eligible: Did[] } {
+  const pool = [...new Set(commonArbiters(...o.lists))], fees = new Map<Did, number>();
+  for (const q of o.quotes) {
+    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
+    const t = q.terms as unknown as ArbiterTerms | null, usable = isDid(t?.deal_key) && (o.currency === undefined || t!.fee?.currency === o.currency);
+    fees.set(q.issuer, usable ? arbiterQuoteFee(q, o.total) : Infinity);   // a bad quote takes only its author out of the lot, not the whole lot
+  }
+  return { pool, missing: pool.filter(d => !fees.has(d)), eligible: pool.filter(d => fees.has(d) && o.caps.every(c => fees.get(d)! <= c.max)) };
 }
 
 /** Common arbiters: those present in all lists. */

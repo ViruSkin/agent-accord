@@ -1,6 +1,7 @@
 // The state of the Accord network and its deterministic transitions. ADR 0009, spec 05
 // The same set of blocks gives the same state on any node: only integers,
 // time is only the network clock (block time), no Date.now() and no randomness.
+import { genesisRandom, nextRandom, type Commitment, type Turn, drawKey } from './random.ts';
 import {
   verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
@@ -127,6 +128,11 @@ export interface PlanPublic {
   forfeit_from?: AmountSource;
   dispute_event?: string;
   settlement_event?: string;
+  /**
+   * A role filled by lot only when a dispute is raised (spec 12 §Drawing a role, ADR 0122): keys — the deal keys of the candidates. Until
+   * then nobody holds the role; its key in `keys` is only a seat, known to all the parties, and signs nothing.
+   */
+  draw?: { role: string; keys: Did[] };
 }
 export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
 /** opening — the line's opening encrypted for the recipient (who is not named); it is carried by the lock or deposit operation. */
@@ -153,7 +159,16 @@ export interface PEscrow {
   closure: Json | null;
   /** How many operations the role keys have already made in this deal. */
   ops: number;
+  /** The role of plan.draw: asked for by a dispute, to be drawn in the next block; then the key it went to. */
+  drawing?: true;
+  drawn?: Did;
 }
+/** The key that acts for a role: of a role filled by lot — the drawn one, and nobody before that. */
+export const roleKeyOf = (e: Pick<PEscrow, 'plan' | 'keys' | 'drawn'>, role: string): Did | undefined => e.plan.draw?.role === role ? e.drawn : Object.hasOwn(e.keys, role) ? e.keys[role] : undefined;
+/** The keys that may act in the deal now: role → key. */
+export const activeKeys = (e: Pick<PEscrow, 'plan' | 'keys' | 'drawn'>): Record<string, Did> =>
+  Object.fromEntries(Object.keys(e.keys).flatMap(r => { const k = roleKeyOf(e, r); return k ? [[r, k]] : []; }));
+export const MAX_CANDIDATES = 16;
 
 /** The operation allowance of the one-time keys of one shielded deal: facts, deposits, claiming lines. */
 export const PESCROW_OPS = 32;
@@ -168,6 +183,9 @@ export interface State {
   chain: string;
   /** Participants' key rotations known to the network: did → each rotation in order: its id, the time of the block that recorded it, whether the previous secrets are stolen (spec 12 §Key rotation). */
   key_rotations?: Record<Did, Anchored[]>;
+  /** The network's random number after the last block (spec 12 §Random number) and the validators' commitments it is made of. */
+  random: HashId;
+  turns?: Record<Did, Commitment>;
   audit?: AuditConfig | null;
   /** Audit copies of shielded operations: operation id → copy. */
   audits?: Record<string, AuditCopy>;
@@ -276,7 +294,7 @@ const fail = (code: string, msg: string): never => { throw new TxError(code, msg
 export function genesisState(g: Genesis): State {
   const accreditations: State['accreditations'] = {};
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
-  return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
+  return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, random: genesisRandom(g.chain), params: g.params, accreditors: [...g.accreditors],
     accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, equivocations: {}, pescrows: {},
     members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: 0 } }, enrolled: {}, rate: {}, uses: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
@@ -422,13 +440,13 @@ export class Machine {
     // a role key is replaced (a staff member was removed): only the owner of the next secret can do it, so it goes even when the allowance has been used up
     if (tx.type === 'keys.rotate') {
       const d = (tx.body as { escrow?: unknown } | null)?.escrow, e = typeof d === 'string' ? this.s.pescrows[d] : undefined;
-      return !!e && Object.values(e.keys).includes(tx.from) && (sigRotations(fromB64u(tx.sig)) ?? []).length > (this.s.key_rotations?.[tx.from] ?? []).length;
+      return !!e && Object.values(activeKeys(e)).includes(tx.from) && (sigRotations(fromB64u(tx.sig)) ?? []).length > (this.s.key_rotations?.[tx.from] ?? []).length;
     }
     if (tx.type !== 'shield.escrow.fact' && tx.type !== 'shield.escrow.claim' && tx.type !== 'shield.escrow.deposit' && tx.type !== 'review.ticket') return false;
     const b = tx.body as { escrow?: unknown; fact?: { agreement?: unknown } } | null;
     const deal = tx.type === 'shield.escrow.fact' ? b?.fact?.agreement : b?.escrow;
     const e = typeof deal === 'string' ? this.s.pescrows[deal] : undefined;
-    if (!e || !Object.values(e.keys).includes(tx.from) || e.ops >= PESCROW_OPS) return false;
+    if (!e || !Object.values(activeKeys(e)).includes(tx.from) || e.ops >= PESCROW_OPS) return false;
     if (!dry) e.ops++;
     return true;
   }
@@ -487,6 +505,11 @@ export class Machine {
   }
 
   // ---------- block ----------
+  /** The proposer's turn in the random number: its secret is mixed in, its next commitment is recorded. */
+  turn(t: Turn, height: number) {
+    this.s.random = nextRandom(this.s.random, height, t.reveal);
+    (this.s.turns ??= {})[t.proposer] = { n: (this.s.turns[t.proposer]?.n ?? 0) + 1, commit: t.next };
+  }
   /** Beginning of a block: forget expired operations, apply escrow deadlines by the block time. */
   begin() {
     for (const [id, exp] of Object.entries(this.s.seen)) if (exp <= this.time) delete this.s.seen[id];
@@ -505,7 +528,7 @@ export class Machine {
       bl.closed = true;
       this.emit({ kind: 'ballot', ballot: id, title: bl.title, options: bl.options, tally: bl.tally, to: [bl.organizer], all: true });
     }
-    for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') this.evaluateP(e);
+    for (const e of Object.values(this.s.pescrows)) if (e.state === 'locked') { this.drawP(e); this.evaluateP(e); }
   }
 
   /**
@@ -696,9 +719,9 @@ export class Machine {
         if (!e) fail('not_found', 'no such shielded escrow');
         if (e!.state !== 'closed') fail('conflict', 'the deal is not closed yet');
         const role = b.role, srole = b.subject_role, subject = b.subject;
-        if (typeof role !== 'string' || e!.keys[role] !== from) fail('forbidden', 'the ticket is not signed with this role\'s key');
-        if (typeof srole !== 'string' || srole === role || !e!.keys[srole]) fail('bad_request', 'subject_role: another role of this deal');
-        if (!isDid(subject) || linkedRoleKey(b.link, subject, srole as string, e!.id, this.hist) !== e!.keys[srole as string]) fail('forbidden', 'the subject of the review is not linked to this role\'s key');
+        if (typeof role !== 'string' || roleKeyOf(e!, role) !== from) fail('forbidden', 'the ticket is not signed with this role\'s key');
+        if (typeof srole !== 'string' || srole === role || !roleKeyOf(e!, srole)) fail('bad_request', 'subject_role: another role of this deal');
+        if (!isDid(subject) || linkedRoleKey(b.link, subject, srole as string, e!.id, this.hist) !== roleKeyOf(e!, srole as string)) fail('forbidden', 'the subject of the review is not linked to this role\'s key');
         if (!isFieldHex(b.secret_hash)) fail('bad_request', 'secret_hash: a field element');
         const tk = `${e!.id} ${role}`;
         if (this.s.ticketed?.[tk] !== undefined) fail('conflict', 'this role already has a ticket for the deal');
@@ -1045,7 +1068,7 @@ export class Machine {
     this.emit({ kind: 'pool', outputs, nullifiers: [...nfs], to: [], all: true });
   }
   private changeP(e: PEscrow, change: Record<string, unknown>) {
-    this.emit({ kind: 'pescrow', id: e.id, change: change as Record<string, Json>, to: [...new Set(Object.values(e.keys))], all: true });
+    this.emit({ kind: 'pescrow', id: e.id, change: change as Record<string, Json>, to: [...new Set(Object.values(activeKeys(e)))], all: true });
   }
 
   /** Check the proof that lines are locked and accept them. The common part of opening and deposit. */
@@ -1096,6 +1119,13 @@ export class Machine {
     const refs = planGroups(plan);
     if (refs.length > 1) fail('bad_request', 'the plan refers to more than one group');
     for (const g of refs) { const x = this.s.groups?.[g]; if (!x) fail('not_found', 'no such group'); if (x!.outcome !== null || x!.decide_at <= this.time) fail('conflict', 'the group is already decided'); }
+    if (plan.draw !== undefined) {
+      const d = plan.draw, mine = Object.values(keys);
+      if (!d || typeof d.role !== 'string' || !Object.hasOwn(keys, d.role) || d.role === plan.payer || !Array.isArray(d.keys) || d.keys.length < 1 || d.keys.length > MAX_CANDIDATES
+        || !d.keys.every(isDid) || new Set(d.keys).size !== d.keys.length || d.keys.some(k => mine.includes(k))) fail('bad_request', `draw: { role, keys } — a role of this deal other than the payer, from 1 to ${MAX_CANDIDATES} different keys of the candidates`);
+      if (typeof plan.dispute_event !== 'string') fail('bad_request', 'draw: the plan needs dispute_event');
+      if (plan.payouts.some(p => (p.to === d.role && p.move) || p.from_deposit === d.role)) fail('bad_request', 'draw: a payout to the drawn role cannot be moved, and the role backs nothing');
+    }
     // on opening, the payer locks their own payouts; payouts from deposits (including the payer's own deposit) are put in later as a deposit
     return plan.payouts.map((_, i) => i).filter(i => !plan.payouts[i]!.from_deposit && !plan.payouts[i]!.from_deposits && !plan.payouts[i]!.pool);
   }
@@ -1171,7 +1201,7 @@ export class Machine {
       if (!termsOk(hashId({ plan: dst!.plan, keys: dst!.keys } as unknown as Json))) fail('forbidden', 'the destination deal is not the one named by the fact');
       // without a role — a deposit into payouts from anyone's deposits (a pooled deal): the right comes from the source deal's fact
       if (b.role === undefined) funder = '*';
-      else { if (typeof b.role !== 'string' || dst!.keys[b.role] !== tx.from) fail('forbidden', 'a deposit is made by the key of its role'); funder = b.role as string; }
+      else { if (typeof b.role !== 'string' || roleKeyOf(dst!, b.role) !== tx.from) fail('forbidden', 'a deposit is made by the key of its role'); funder = b.role as string; }
     }
     const plan = opening ? b.plan as PlanPublic : dst!.plan;
     const used = p.line_index.filter(x => x !== NO_LINE);
@@ -1234,7 +1264,7 @@ export class Machine {
     const e = typeof b.escrow === 'string' ? this.s.pescrows[b.escrow] : undefined;
     if (!e) fail('not_found', 'no such shielded escrow');
     if (e!.state !== 'locked') fail('conflict', 'the deal is closed');
-    if (typeof b.role !== 'string' || e!.keys[b.role] !== tx.from) fail('forbidden', 'a deposit is made by the key of its role');
+    if (typeof b.role !== 'string' || roleKeyOf(e!, b.role) !== tx.from) fail('forbidden', 'a deposit is made by the key of its role');
     const { lines, min, cond } = this.lockLines(tx, id, e!, b.role as string, e!.lines, used => { if (!used.length) fail('bad_request', 'a deposit without lines'); });
     const from = e!.lines.length;
     e!.lines.push(...lines);
@@ -1255,7 +1285,7 @@ export class Machine {
     if (typeof op !== 'object' || op === null || Array.isArray(op) || !Object.values(op).every(v => Array.isArray(v) && v.length <= 16 && v.every(isNoteCipher))) fail('bad_request', 'openings: { field: [ciphertext] }');
     if (!e || !f) fail('not_found', 'no such shielded escrow');
     if (e!.state !== 'locked') fail('conflict', 'the deal is closed');
-    if (typeof f!.role !== 'string' || e!.keys[f!.role] !== f!.party) fail('forbidden', 'the fact is not signed with this role\'s key');
+    if (typeof f!.role !== 'string' || roleKeyOf(e!, f!.role) !== f!.party) fail('forbidden', 'the fact is not signed with this role\'s key');
     let sig: Uint8Array = new Uint8Array();
     try { sig = fromB64u(f!.sig); } catch { fail('bad_request', 'sig'); }
     if (!verifyBytes(f!.party, sig, factSigningBytes(f!), { live: true, history: keyHistoryOf(this.s, f!.party) })) fail('bad_request', 'the fact\'s signature does not match');
@@ -1271,14 +1301,25 @@ export class Machine {
       if (role === f!.role) fail('bad_request', 'a meeting is confirmed by the other party');
       const sums = cosignedSumsErrors(e!.plan as unknown as EscrowPlan, f!);
       if (sums.length) fail('bad_request', sums.join('; '));
-      const errs = meetingErrors(cosign, { key: e!.keys[role], escrow: e!.id, now: this.time, since: e!.funded_at, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party, ...this.hist });
+      const errs = meetingErrors(cosign, { key: roleKeyOf(e!, role), escrow: e!.id, now: this.time, since: e!.funded_at, about: (f!.data as { about?: unknown } | null)?.about, peer: f!.party, ...this.hist });
       if (errs.length) fail('bad_request', errs.join('; '));
     }
     const hide = this.hiddenMoves(e!, f!);
     e!.facts.push({ fact: f!, received_at: this.time });
     this.changeP(e!, { kind: 'fact', fact: f, openings: op });
     if (hide) this.hideLines(e!, hide.payouts, hide.commit, hide.until);
+    // the lot is drawn in the next block: whoever made this one already knows its random number
+    if (e!.plan.draw && !e!.drawn && f!.event === e!.plan.dispute_event) e!.drawing = true;
     this.evaluateP(e!);
+  }
+
+  /** Fill the role of plan.draw by lot with the random number of this block, if the previous one asked for it (spec 12 §Drawing a role). */
+  private drawP(e: PEscrow) {
+    if (!e.drawing) return;
+    delete e.drawing;
+    const { role, keys } = e.plan.draw!;
+    e.drawn = drawKey(keys, this.s.random, e.id);
+    this.changeP(e, { kind: 'drawn', role, key: e.drawn });
   }
 
   /** The fact of a hidden move (ADR 0095): which payouts it takes out of the deal and where to (commit). An error comes before the fact is accepted. */
@@ -1354,6 +1395,8 @@ export class Machine {
     if (line!.state === 'released') { if (p.mode !== 0 || p.src_cm !== line!.src_cm) fail('bad_request', 'the payout is not according to the conditions'); }
     else if (line!.state === 'refundable') { if (p.mode !== 1) fail('bad_request', 'the line is refunded to whoever put it in'); }
     else fail('conflict', line!.state === 'claimed' ? 'the line is already claimed' : 'the line\'s conditions are not met yet');
+    // the recipient of a payout to the drawn role is the seat, whose secret all the parties know: only the drawn one may take it
+    if (p.mode === 0 && e!.plan.draw?.role === e!.plan.payouts[line!.payout]!.to && tx.from !== e!.drawn) fail('forbidden', 'the payout of a role filled by lot is claimed with the drawn key');
     if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
     this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], b.notes as NoteCipher[]);
     line!.state = 'claimed'; line!.at = this.time; line!.pay = p.mode === 0 ? p.cm_pay : null;
@@ -1369,7 +1412,7 @@ export class Machine {
     const forfeit = (ruling?.fact.data as { forfeit?: unknown } | null)?.forfeit;
     const settlers = new Set(e.facts.filter(f => f.fact.event === e.plan.settlement_event).map(f => f.fact.role));
     // the closure certificate (spec 07): the roles are one-time keys, there are no amounts; validators sign it
-    e.closure = { v: 1, chain: this.s.ledger, agreement: e.id, keys: e.keys, refunded: Object.values(e.done).every(x => x === 'refunded'),
+    e.closure = { v: 1, chain: this.s.ledger, agreement: e.id, keys: activeKeys(e), refunded: Object.values(e.done).every(x => x === 'refunded'),
       disputed: has(e.plan.dispute_event), ruled: !!ruling, settled_by_agreement: !!e.plan.settlement_event && settlers.size >= 2,
       forfeit: Array.isArray(forfeit) ? forfeit.filter((x): x is string => typeof x === 'string') : [], closed_at: this.time } as unknown as Json;
     this.changeP(e, { kind: 'closed', closure: e.closure });
@@ -1381,6 +1424,7 @@ export class Machine {
 
   private mark(e: PEscrow, l: PLine, mode: 0 | 1, src = hex(0n)) {
     l.state = mode === 0 ? 'released' : 'refundable'; l.mode = mode; l.at = this.time; if (mode === 0) l.src_cm = src;
+    if (mode === 0 && !e.drawn && e.plan.draw?.role === e.plan.payouts[l.payout]!.to) e.drawing = true;   // a payout with nobody to take it: fill the role
     this.changeP(e, { kind: mode === 0 ? 'released' : 'refundable', index: e.lines.indexOf(l), cm: l.cm, src_cm: l.src_cm });
   }
 
@@ -1721,6 +1765,7 @@ export function nextDeadline(s: State): number | null {
   }
   for (const e of Object.values(s.pescrows)) {
     if (e.state !== 'locked') continue;
+    if (e.drawing) consider(s.time + 1);     // a lot waits for the next block
     if (!Object.values(e.done).includes('released')) visit(e.plan.refund_all, e as unknown as Escrow);
     e.plan.payouts.forEach((po, i) => { if (!e.done[i]) { visit(po.release, e as unknown as Escrow); if (po.cancel) visit(po.cancel, e as unknown as Escrow); } });
   }

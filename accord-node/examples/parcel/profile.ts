@@ -2,9 +2,9 @@
 // parcel locker. Every hand-over is a meeting under an act (seal, weight, defects). The declared value is answered for by the deposit of whoever holds the
 // parcel: handed it on — free of it, did not in time — it goes to the sender. A locker is a holder like the others, only a device.
 // The same for both sides: copies in accord-node/examples/parcel and accord-agent/examples/parcel.
-import { arbiterQuoteFee, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, hashId, toB64u,
-  type Cond, type Did, type Fact, type Json, type Offer, type Quote, type ArbiterFeeCap } from 'accord-core';
-import type { PlanPublic, ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { canonicalBytes, hashId, toB64u,
+  type Cond, type Did, type Fact, type Json, type Offer, type ArbiterFeeCap } from 'accord-core';
+import { checkLot, type ArbiterSeat, type ArbiterRules, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'parcel/v0';
 export const MAX_LEGS = 3;
@@ -74,26 +74,10 @@ export interface ParcelTerms { parcel: { weight_g: number; value: number }; plan
 // ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, pick: pickArbiter(eligible, input.seed) };
-}
-/** Common to the sender and all the legs; the seed is the quote of the first leg. */
-export function checkArbiter(offer: Offer, mine: Did[]): number {
-  const t = offer.terms as Record<string, Json>, legs = Object.keys(offer.roles).filter(r => r.startsWith('leg_')).sort();
-  const quotes = legs.map(r => offer.quotes.find(q => q.issuer === offer.roles[r])!), qts = quotes.map(q => q.terms as unknown as LegQuoteTerms);
-  const fees = new Map<Did, number>();
-  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-    const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
-    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
-    fees.set(q.issuer, arbiterQuoteFee(q));
-  }
-  const { pool, pick } = drawArbiter({ lists: [...qts.map(q => q.arbiters), (t.arbiter_pool ?? []) as Did[]], caps: [...qts.map(q => q.arbiter_fee_cap), (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: quotes[0]!.id });
-  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
-  if (!pick) throw new Error('we do not work without an arbiter, and there is no suitable common one');
-  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
-  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
-  return fees.get(pick)!;
+/** The lot is among the arbiters common to the sender and all the legs. */
+export function checkArbiter(offer: Offer, mine: Did[]): ArbiterSeat {
+  const legs = Object.keys(offer.roles).filter(r => r.startsWith('leg_')).sort();
+  const seat = checkLot(offer, legs.map(r => offer.quotes.find(q => q.issuer === offer.roles[r])!.terms as unknown as ArbiterRules), mine, DEFAULT_FEE_CAP);
+  if (!seat) throw new Error('we do not work without an arbiter, and there is no suitable common one');
+  return seat;
 }

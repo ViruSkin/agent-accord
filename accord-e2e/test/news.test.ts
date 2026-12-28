@@ -1,6 +1,7 @@
 // End-to-end "news" scenarios (news/v0, ADR 0020): sources are newsrooms with their own journals; a person subscribes to
 // a source directly and to a topic with a query to the indexer; one event from different sources is one card with the number
 // of independent confirmations; corrections are visible as history; comments, reactions and checks are core responses to someone else's record.
+import { drawnArbiter } from '../../accord-chain/src/index.ts';
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { recordId, RESPONSES_SCHEMA_NAME, RT_CHECK, fileHash, signCapture, captureToken, type Json, type RecordId, type SignedRecord } from '../../accord-core/src/index.ts';
@@ -311,7 +312,7 @@ describe('news', () => {
     const c = await complainNews(r.gw.agent, hit, { text: 'It is dry at this place, the photo is from last year', evidence: ['https://example.org/webcam'] });
     expect(c.bond).toBe(b.id);
     await w.desk.bonds!.dispute(c.id, 'A reader\'s complaint: the fact is false');
-    const did = w.desk.bonds!.deals.deal(b.id)!.agreement.offer.roles.arbiter!;
+    const { did } = await drawnArbiter(w.desk.bonds!.party, w.desk.bonds!.deals.deal(b.id)!.agreement.offer);
     const arb = w.arbiters.find(x => x.a.did === did)!;
     const ruled = new Promise<{ forfeited: boolean }>(res => { const off = w.desk.bonds!.onRuling(x => { off(); res(x); }); });
     await arb.a.rule(b.id, { amounts: { host: 50_000 }, forfeit: ['author'], reason: 'the photo is from another year, the place is dry' });

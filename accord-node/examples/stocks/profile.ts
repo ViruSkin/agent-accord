@@ -4,12 +4,14 @@
 // moves (ADR 0094) straight into the settlement deal of each fill, "delivery versus payment": the buyer — money to the seller,
 // the seller — securities as a deposit with a hidden condition (ADR 0087); both payouts at once. Not moved — a penalty from the cover.
 // The same for both sides: copies in accord-node/examples/stocks and accord-agent/examples/stocks.
-import { canonicalBytes, toB64u, hashId, verifyClosureCert, verifyCallResult, orderCommit, type Did, type Json, type Cond, type Fill, type CallResult, type CallOrder, type TrustedChain } from 'accord-core';
+import { type ArbiterFeeCap, canonicalBytes, toB64u, hashId, verifyClosureCert, verifyCallResult, orderCommit, type Did, type Json, type Cond, type Fill, type CallResult, type CallOrder, type TrustedChain } from 'accord-core';
 import { condCommitment, assetField, bindField, hex, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'stocks/v0';
 /** Registry claim in the venue's passport: a market operator license. */
 export const VENUE_CLAIM = 'venue_license';
+/** Default cap on the arbiter's fee for an order. */
+export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 10_000, max: 100_000 };
 /** Order payout numbers: 0 — the cover (penalty to the venue, move into settlement), 1 — the arbiter's fee. */
 export const ORDER_PAYOUT = { venue: 0, arbiter: 1 } as const;
 /** Settlement payout numbers: 0 — money to the seller (the buyer's line), 1 — securities to the buyer (the seller's deposit). */

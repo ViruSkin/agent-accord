@@ -19,7 +19,7 @@ eSIM only: the profile has no plastic SIM card.
 |---|---|---|
 | `subscriber` | Subscriber: a person | Agent; the subscriber's device (phone, router) keeps its own meter |
 | `operator` | Operator: a mobile operator or a provider | The operator's node |
-| `arbiter` | Arbiter — mandatory in the contract, common to the parties, drawn by lot | The arbiter's node |
+| `arbiter` | Arbiter — mandatory in the contract, common to the parties, drawn by the network after a dispute (spec 06); not a role of the agreement | The arbiter's node |
 
 ## Passports and documents
 - **Operator** — an organization passport with the claim `telecom_license` from the registry of its jurisdiction. The
@@ -66,7 +66,7 @@ eSIM only: the profile has no plastic SIM card.
 
    The subscriber's agent MUST check that the fee and prices are not higher, and the speed and guarantee not lower, than
    in the catalog, and that the operator's license is from the registry.
-2. **Agreement**: roles `subscriber`, `operator`, `arbiter` (by lot). The terms contain `device` (the device key), the
+2. **Agreement**: roles `subscriber`, `operator`, with an arbiters' lot. The terms contain `device` (the device key), the
    **overage cap** `cap` (with packages; not more than `max_cap`; set by the person), the passport. The subscriber locks
    the fee of the first period and makes its deposit, the operator makes the deposit for compensation and posts the
    guarantee of the arbiter's fee.

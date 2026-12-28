@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { keyPairFromSeed, fromHex, utf8, toHex as toHexU } from 'accord-core';
 import { verifyStateProof, stateLeaves, leafHash, keyPath, genesisState, verifyBlock, stateHash, blockId, txErrors, txId, hash, hex, unhex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
-  fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, txProofOk, needsProof, shutdownZk } from '../src/index.ts';
+  drawKey, fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, txProofOk, needsProof, shutdownZk } from '../src/index.ts';
 
 const path = process.env.ACCORD_CHAIN_VECTORS ?? fileURLToPath(new URL('../../accord-protocol/test-vectors/v0/chain.json', import.meta.url));
 const v = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
@@ -45,6 +45,7 @@ describe.skipIf(!v)('Accord network reference examples', () => {
   });
 
   test('the Poseidon2 hash and derivatives', () => {
+    for (const d of v.draws) expect(drawKey([...d.keys].reverse(), d.random, d.escrow)).toBe(d.drawn);
     const h = v.hash;
     for (const c of h.poseidon2_sponge) expect(hex(hash(c.xs.map(unhex), BigInt(c.tag)))).toBe(c.out);
     expect(hex(fieldOf(utf8(h.field_of.utf8)))).toBe(h.field_of.out);

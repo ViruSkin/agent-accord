@@ -15,6 +15,8 @@ export * from './merkle.ts';
 export * from './equivocation.ts';
 export * from './turnover.ts';
 export * from './beacon.ts';
+export * from './random.ts';
 export * from './review-person.ts';
 export * from './search-person.ts';
 export * from './review-hidden.ts';
+export * from './seat.ts';

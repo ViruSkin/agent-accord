@@ -4,7 +4,7 @@
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
 import { proximityPair, type HashId, type MeetingToken, type ProximityLink } from '../../accord-core/src/index.ts';
-import type { Party, DealEvent } from '../../accord-chain/src/index.ts';
+import { seatOf, type Party, type DealEvent } from '../../accord-chain/src/index.ts';
 import type { Agent, Hit } from '../../accord-agent/src/index.ts';
 import type { Landlord } from '../../accord-node/examples/lease/landlord-service.ts';
 import { quoteLease, signLease, signCheckin, signMoveout, checkMoveout, stopAutopay, payMonth, disputeLease, lease, stopTimers, giveNotice, quoteRenewal } from '../../accord-agent/examples/lease/lease.ts';
@@ -82,7 +82,7 @@ describe('2. regular payment', () => {
     const { q, id } = await leaseAndMoveIn(somchai, 'PKT-KATA-12A', 3);
     expect(q.address).toBe('Phuket, PKT-KATA-12A');
     // months 2 and 3 — without a person: one-shot triggers at the contract's deadlines
-    await balanceIs(somchai.node.party!, l0 + 3 * RENT - q.arbiter.fee);
+    await balanceIs(somchai.node.party!, l0 + 3 * RENT - q.arbiter.fee.amount);
     expect(somchai.paid(id)).toEqual([0, 1, 2]);
     expect(lease(me, id)!.paid).toEqual([0, 1, 2]);
     const act = somchai.moveoutAct(id, { photos: photos('out12A'), meters, keys: 2 });
@@ -133,8 +133,8 @@ describe('3. deadlines and a dispute', () => {
     const c = closed(me.party!, id);
     expect((await w.arbiter.a.rule(id, { amounts: { rent: RENT, deposit: 0 }, forfeit: ['landlord'], reason: 'the stain was there at check-in: photo in the act' })).ok).toBe(true);
     await c;
-    await balanceIs(w.arbiter.a.node.party!, a0 + q.arbiter.fee);
-    await balanceIs(homes.node.party!, l0 + RENT - q.arbiter.fee);
+    await balanceIs(w.arbiter.a.node.party!, a0 + q.arbiter.fee.amount);
+    await balanceIs(homes.node.party!, l0 + RENT - q.arbiter.fee.amount);
     await balanceIs(me.party!, p0 - RENT);
   });
 });
@@ -401,7 +401,7 @@ describe('a dispute about the auction result (ADR 0084)', () => {
     expect(findings.join(' ')).toMatch(/marked "won", but by its own result the bid lost/);
     await surin.node.party!.wallet.waitUntil(() => surin.node.party!.myLines(bobBid).some(l => l.payout === 1));   // the organizer's guarantee is put up
     await arb.rule(bobBid, { amounts: { deposit: 0 }, forfeit: ['organizer'], reason: findings.join('; ') });
-    const fee = arbiterFee(offer);
+    const fee = seatOf(offer)!.fee.amount;
     await balanceIs(bob.party!, b0);
     await balanceIs(ann.party!, a0);
     await balanceIs(surin.node.party!, s0 - fee);
@@ -410,4 +410,3 @@ describe('a dispute about the auction result (ADR 0084)', () => {
     surin.stop(); swapped.stop();
   });
 });
-const arbiterFee = (offer: { roles: Record<string, string>; quotes: { issuer: string; terms: unknown }[] }) => (offer.quotes.find(q => q.issuer === offer.roles.arbiter)!.terms as { fee: { amount: number } }).fee.amount;

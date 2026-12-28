@@ -2,9 +2,9 @@
 // arrived, and how late, is said by the stations — one common fact in the network for everybody on board; the carrier says nothing about
 // it. Compensation for lateness and cancellation is the carrier's deposit in the deal, a missed connection returns the fare of the next leg.
 // The same for both sides: copies in accord-node/examples/travel and accord-agent/examples/travel.
-import { arbiterQuoteFee, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, hashId, postedTopic, toB64u,
+import { canonicalBytes, hashId, postedTopic, toB64u,
   type Cond, type Credential, type Did, type Disclosure, type Json, type Offer, type Quote, type ArbiterFeeCap } from 'accord-core';
-import { hex, condCommitment, assetField, unhex, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
+import { checkLot, type ArbiterRules, type ArbiterSeat, hex, condCommitment, assetField, unhex, type PlanPublic, type ShieldedAddress } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'travel/v0';
 export const MAX_TIERS = 3;
@@ -92,24 +92,9 @@ export interface TravelPayment { mode: 'chain-escrow'; chain: Did; chain_url: st
 // ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, pick: pickArbiter(eligible, input.seed) };
-}
-export function checkArbiter(offer: Offer, myQuote: Quote, mine: Did[]): number {
-  const t = offer.terms as Record<string, Json>, qt = myQuote.terms as unknown as TravelQuoteTerms;
-  const fees = new Map<Did, number>();
-  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-    const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
-    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
-    fees.set(q.issuer, arbiterQuoteFee(q));
-  }
-  const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: myQuote.id });
-  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
-  if (!pick) throw new Error('we do not work without an arbiter, and there is no suitable common one');
-  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
-  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
-  return fees.get(pick)!;
+/** The other side checks the arbiter: the lot is among all the common ones with a suitable fee; the network draws one of them if there is a dispute. */
+export function checkArbiter(offer: Offer, myQuote: Quote, mine: Did[]): ArbiterSeat {
+  const seat = checkLot(offer, [myQuote.terms as unknown as ArbiterRules], mine, DEFAULT_FEE_CAP);
+  if (!seat) throw new Error('we do not work without an arbiter, and there is no suitable common one');
+  return seat;
 }

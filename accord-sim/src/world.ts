@@ -204,7 +204,6 @@ export async function startSimWorld(spec: WorldSpec, o: {
   // powers of attorney: whose passports the parties trust when someone acts for a principal
   const powerFeed = new TrustFeed(generateKeyPair(), { [accreditor.did]: url(as) }, { verifiers: true }); await powerFeed.start(); feeds.push(powerFeed);
   const trust = () => powerFeed.view;
-  for (const x of arbiters) x.a.trust = trust;
 
   const shops: SimWorld['shops'] = [];
   for (const s of spec.shops) {

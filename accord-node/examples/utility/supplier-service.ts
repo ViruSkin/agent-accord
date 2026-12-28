@@ -1,11 +1,11 @@
 // Example of a utility supplier node (ADR 0103, profile utility/v0): an agreement for a metering point with the subscriber's deposit
-// and an arbiter drawn by lot, the subscriber's meter by its verification document, the price only by the regulated tariff. Each period
+// and an arbiters' lot, the subscriber's meter by its verification document, the price only by the regulated tariff. Each period
 // the subscriber's agent brings a reading signed by the meter; the supplier calculates the bill by the tariff itself and accepts the payment.
 // It charges nothing by itself. The end is an act with the debt by the final reading; the debt comes from the deposit.
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, presentDocument, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type HeldDocument, type TrustView, writeJson } from 'accord-core';
-import type { DealEvent } from '../../../accord-chain/src/index.ts';
+import { AccordError, replyTo, presentDocument, type Did, type Json, type HashId, type ArbiterFeeCap, type MessageHandler, type HeldDocument, type TrustView, writeJson, withoutSeat } from 'accord-core';
+import { seatOf, type DealEvent } from '../../../accord-chain/src/index.ts';
 import { payBy, acceptedUntil, type Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
 import { PROFILE, PAYOUT, MT, DEFAULT_FEE_CAP, TARIFF_FIELDS, utilityPlan, periodPlan, samePlan, checkArbiter, checkTariff, checkMeter, readingOk, billOf, nextBase, renewBase,
@@ -104,11 +104,11 @@ export class UtilitySupplier {
           return;
         }
         const qt = q.terms as unknown as SupplierQuoteTerms;
-        if (Object.keys(offer.roles).sort().join(',') !== 'arbiter,subscriber,supplier') throw new AccordError('forbidden', 'the roles in the agreement are subscriber, supplier and arbiter');
+        if (Object.keys(offer.roles).sort().join(',') !== 'subscriber,supplier') throw new AccordError('forbidden', 'the roles in the agreement are subscriber and supplier');
         if (p.currency !== qt.deposit.currency) throw new AccordError('forbidden', 'the payment must be in the currency of the tariff');
         try { checkArbiter(offer, q, this.opts.arbiters); } catch (e) { throw new AccordError('forbidden', (e as Error).message); }
-        if (!samePlan(p.plan, utilityPlan(qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
-        if (p.keys?.supplier !== qt.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(qt.pay_to) || !p.keys?.arbiter || !p.pay_to?.arbiter) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
+        if (!samePlan(withoutSeat(p.plan), utilityPlan(qt.timing))) throw new AccordError('forbidden', `the payment plan does not follow profile ${PROFILE}`);
+        if (p.keys?.supplier !== qt.deal_key || JSON.stringify(p.pay_to?.supplier) !== JSON.stringify(qt.pay_to)) throw new AccordError('forbidden', 'keys and addresses must be from the quotes');
         if (this.busy()[qt.point]) throw new AccordError('conflict', 'the point already has an agreement');
         this.take(qt.point, { quote: q.id, until: acceptedUntil(offer) });
       },
@@ -141,9 +141,8 @@ export class UtilitySupplier {
         if (e.line!.opening!.cap !== qt.deposit.amount) { this.opts.log?.(`the deposit for ${e.escrow} is wrong — not connecting`); return; }
         if (!this.contract(e.escrow)) this.save(e.escrow, { point: qt.point, subscriber: offer.roles.subscriber!, from: qt.from, meter: qt.meter, until: qt.until, base: qt.base, paid: [] });
         if (!this.node.hasLine(e.escrow, PAYOUT.arbiter, 'supplier')) {
-          const aq = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === offer.roles.arbiter)!;
-          const fee = ((aq.terms as Record<string, Json>).fee as unknown as Money).amount;
-          const r = await this.node.deposit(e.escrow as HashId, 'supplier', p.currency, [{ payout: PAYOUT.arbiter, cap: fee, to: p.pay_to.arbiter! }]).catch(err => ({ ok: false, error: (err as Error).message }));
+          const seat = seatOf(offer)!;
+          const r = await this.node.deposit(e.escrow as HashId, 'supplier', p.currency, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }]).catch(err => ({ ok: false, error: (err as Error).message }));
           if (!r.ok) { this.opts.log?.(`arbiter guarantee not deposited: ${(r as { error?: string }).error}`); return; }
         }
         if (!this.node.hasFact(e.escrow, 'connected', 'supplier')) {

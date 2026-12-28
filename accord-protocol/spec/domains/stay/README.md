@@ -15,7 +15,7 @@ handovers (ADR 0076), the key is a document (section 09).
 |---|---|---|
 | `guest` | Guest: a person | Agent; the guest's device confirms meetings and opens the door |
 | `host` | Host: a hotel or a private individual | The host's node |
-| `arbiter` | Arbiter — mandatory, common to the parties, drawn by lot | The arbiter's node |
+| `arbiter` | Arbiter — mandatory, common to the parties, drawn by the network after a dispute (spec 06); not a role of the agreement | The arbiter's node |
 
 ## Passports and documents
 - **The right to accept guests** — one of two, in the quote:
@@ -49,7 +49,7 @@ Only the host knows the free dates.
    - `credential` (and `title` for a private individual), `requires.fields`, arbiters and the ceiling, `deal_key`,
    `pay_to`. The guest's agent MUST check the host's right, the sum of the price lines, and that `deposit` is greater
    than `night`.
-2. **Agreement**: roles `guest`, `host`, `arbiter` (by lot). The guest locks the lines for the stay (one per step) and
+2. **Agreement**: roles `guest`, `host`, with an arbiters' lot. The guest locks the lines for the stay (one per step) and
    makes the deposit in two lines: one night (for overstaying) and the rest (for damage). The host checks the plan, the
    price of the lines and the passport, and posts the **host bond** `bond` (not less than one night) and the guarantee of
    the arbiter's fee.

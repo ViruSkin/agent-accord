@@ -101,9 +101,9 @@ describe('cheating and loss', () => {
     await agree(id, 50_000, true);
     await shop.node.fact(id, 'ready', {}, 'workshop', { price: { value: 150_000, to: [w.agent.did, shop.did], commit: commitAmount(150_000) } });
     expect((await noticed(id, 'overcharge')).reason).toBe('the workshop named 150000, agreed 50000');
-    const arb = w.arbiters.find(x => x.a.did === q.arbiter.did)!.a;
+    const drawn = await w.agent.drawnArbiter(id), arb = w.arbiters.find(x => x.a.did === drawn.did)!.a;
     expect((await arb.rule(id, { amounts: { price: 50_000, value: 0 }, forfeit: ['workshop'], reason: 'the estimate and the consent in the network — 50 000' })).ok).toBe(true);
-    await Promise.all([waitBal(me(), a0 - 50_000), waitBal(them(), s0 + 50_000 - q.arbiter.fee)]);
+    await Promise.all([waitBal(me(), a0 - 50_000), waitBal(them(), s0 + 50_000 - q.arbiter.fee.amount)]);
   });
 
   test('not returned by the deadline: the item\'s value goes to the client, the work is not paid', async () => {

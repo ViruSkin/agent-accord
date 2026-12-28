@@ -25,7 +25,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Order cancellation | The buyer's `cancel` fact before the order is handed to the carrier or the buyer: the network returns the money at once (ADR 0041). | ✅ |
 | Purchase return | A separate deal in which the shop pays: money to the buyer once the shop's terminal has confirmed at the counter that the goods were taken back (ADR 0041). | ✅ |
 | Warranty retention | A part of the price of the last stage of work that waits for the end of the warranty: no claim — it goes to the contractor, an unremedied claim — to the client (ADR 0042). | ✅ |
-| Change order | A change to the work along the way: a separate deal that refers to the main one and has the same arbiter (ADR 0042). | ✅ |
+| Change order | A change to the work along the way: a separate deal that refers to the main one and has the same arbiters' lot (ADR 0042). | ✅ |
 | Long works | Work of more than 4 stages: the whole amount is locked at once — three stages and a continuation line; the continuation is its own deal, into which the line is moved on the contractor's `continue` fact (line move, ADR 0094). |
 | Lease renewal | A new lease agreement starting at the end of the previous term; the price is the current one (ADR 0042). | ✅ |
 | Rental extension | Renting a vehicle beyond the booking by a joint fact of the parties, within the limits from the quote; the extra days are paid from the deposit (ADR 0043). | ✅ |
@@ -50,7 +50,8 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Block header | A network block with a hash in place of its transactions; the block id is the hash of the header, and a state leaf proof carries the header without the transactions (ADR 0064). | ✅ |
 | Admission rules | An indexer's public rules for accepting records: limits per person by anchor, a bond (ADR 0054). | ✅ |
 | Search pass | A right to search during a paid period, signed by the indexer; issued to a one-time key of the agent (ADR 0055). | ✅ |
-| Network beacon | The id of the first network block not earlier than a given time: randomness that nobody knows before that time (ADR 0056). | ✅ |
+| Network random number | A number in every block, mixed from secrets the validators committed to in advance: the contents of a block do not affect it (ADR 0121). | ✅ |
+| Network beacon | The random number of the first network block not earlier than a given time: nobody knows it before that time (ADR 0056, 0121). | ✅ |
 | Proof of storage | Chunks of a file chosen by the beacon of the due time, with paths to the root from the storage's receipt (ADR 0056). | ✅ |
 | Storage contract | An agreement between a file's owner and a storage: for each proof date there is a separate payout, released by the `held_k` fact by that date; no proof — the money goes to the owner (ADR 0058). | ✅ |
 | Trust circle | People a person has chosen themselves: the agent gives their reviews more weight; it recognizes an anonymous review by one of them from a private mark in that person's journal (ADR 0059). | ✅ |
@@ -169,7 +170,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Classifieds board | An indexer (or node) with its own rules for accepting and showing listings: limits by anchor, a bond, duplicates of an object (ADR 0018). | ✅ |
 | Listing | An author's record about what they sell or offer; it lives in their journal, the board keeps a copy (ADR 0018). | ✅ |
 | Listing deposit | A bond to a board (bond/v0) for a listing: while it is locked, the listing is active; it is returned by itself and can be lost only by an arbiter's decision on a complaint (ADR 0018, 0021). | ✅ |
-| Bond | An author's money in a deal with a board and an arbiter, covering the author's records; it is returned by itself, and on a complaint and dispute the arbiter can award it to the board (ADR 0021). | ✅ |
+| Bond | An author's money in a deal with a board, covering the author's records; it is returned by itself, and on a complaint and dispute the arbiter can award it to the board (ADR 0021). | ✅ |
 | Complaint | A message to a board about a record covered by a bond: what is wrong, and the evidence; the dispute with the arbiter is opened by the board with its own deposit (ADR 0021). | ✅ |
 | Haggling | The buyer's price in a quote request and the seller's reply by quote: accepted, a counter-price or a final price; the seller decides how to haggle (in the example — a threshold the person sets for their AI, ADR 0018). | ✅ |
 | Witness bond | A bond to a board that an eyewitness may choose to post: the limit on facts is higher, and for a false fact the bond is lost by an arbiter's decision (ADR 0020, 0021). | ✅ |
@@ -197,12 +198,14 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Accreditor | An organization that keeps the register of accredited verifiers and holds their stakes. The protocol allows several; whom to trust is decided by each agent and indexer. In the concept there is one, in the role of the state. | ✅ |
 | Accreditation registry | A list of verifiers with their stakes and status, signed by the accreditor. | ✅ |
 | Stake | A verifier's funds in the Accord ledger, posted for accreditation. They can be seized for abuse. | ✅ |
-| Arbiter | A party to the agreement, named in advance, that resolves a dispute. Its decision is a signed fact on which the ledger pays out. | ✅ |
+| Arbiter | Resolves a dispute under an agreement: drawn by the network from the lot when the dispute opens. Its decision is a signed fact on which the network pays out (ADR 0122). | ✅ |
 | Ruling | The arbiter's `ruling` fulfillment fact: how much to pay each role; the remainder goes to the payer. Final. | ✅ |
 | Deposit | A party's money put into an open deal (for example, the arbiter's fee in a dispute). Returned unless withheld by a ruling. | ✅ |
 | Settlement (amicable) | All parties have signed the same "we split it like this" — payout at once, without the arbiter. | ✅ |
 | Fee bracket | A range of deal amounts with one arbiter fee. An open fee reveals only the bracket, not the amount; the bounds are no narrower than ×2 (ADR 0024). | ✅ |
-| Arbiter draw | Choosing an arbiter by lot from those common to the parties, by a hash of the deal data: verifiable and impossible to rig. | ✅ |
+| Arbiter draw | The network's choice of an arbiter from the lot, by the random number of the block after the dispute (ADR 0121, 0122). | ✅ |
+| Arbiters' lot | The arbiters common to the parties whose fee is within every party's cap: named in the agreement, one of them is drawn if there is a dispute (ADR 0122). | ✅ |
+| Arbiter's seat | The place of the arbiter in a payment plan while nobody holds it: a key and a payout address derived from the arbiters' quotes; it signs nothing (ADR 0122). | ✅ |
 | Case | A dispute over a specific deal before an arbiter: the statement, the parties' evidence, the ruling. | ✅ |
 | Insurer | A party to a deal that takes on another party's risk for a premium. The obligation is backed by its deposit in escrow; indemnity is paid on a fact from an independent party (the arbiter's ruling). | ✅ |
 | Attribute set | A description of a category's attributes in an indexer schema: which exist, of what type and within what bounds, which are required. | ✅ |

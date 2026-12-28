@@ -1,8 +1,8 @@
 // Profile rental/v0 (accord-protocol/spec/domains/rental): payment plan, handover and return acts, vehicle passport,
 // arbiter draw. The same for both sides: copies in accord-node/examples/rental and accord-agent/examples/rental. ADR 0013
-import { arbiterQuoteFee, hashId, sumsAbout, verifyCredentialBundle, commonArbiters, pickArbiter, verifyQuote, canonicalBytes, toB64u,
+import { hashId, sumsAbout, verifyCredentialBundle, canonicalBytes, toB64u,
   type Did, type Json, type TrustView, type Offer, type Quote, type ArbiterFeeCap, type Credential, type Disclosure } from 'accord-core';
-import type { PlanPublic, ShieldedAddress, SumOpening } from '../../../accord-chain/src/index.ts';
+import { checkLot, type ArbiterRules, type ArbiterSeat, type PlanPublic, type ShieldedAddress, type SumOpening } from '../../../accord-chain/src/index.ts';
 
 export const PROFILE = 'rental/v0';
 /** Plan payouts: payment for the days to the owner, from the renter's deposit to the owner (surcharge, no return, damage), the arbiter's fee. */
@@ -99,26 +99,9 @@ export interface RentalPayment { mode: 'chain-escrow'; chain: Did; chain_url: st
 // ---------- arbiter (required) ----------
 
 export const DEFAULT_FEE_CAP: ArbiterFeeCap = { bp: 1_000, max: 100_000 };
-export const arbiterSeed = (plate: string, ownerQuote: string) => `${plate}|${ownerQuote}`;
-export function drawArbiter(input: { lists: Did[][]; caps: ArbiterFeeCap[]; fees: Map<Did, number>; seed: string }): { pool: Did[]; pick: Did | null } {
-  const pool = commonArbiters(...input.lists);
-  const eligible = pool.filter(d => input.fees.has(d) && input.caps.every(c => input.fees.get(d)! <= c.max));
-  return { pool, pick: pickArbiter(eligible, input.seed) };
-}
-/** The owner checks the arbiter: quotes of all common ones are attached, the one given by the lot is chosen. Returns the fee. */
-export function checkRentalArbiter(offer: Offer, ownerQuote: Quote, mine: Did[]): number {
-  const t = offer.terms as Record<string, Json>, qt = ownerQuote.terms as unknown as OwnerQuoteTerms;
-  const fees = new Map<Did, number>();
-  for (const q of (t.arbiter_quotes ?? []) as unknown as Quote[]) {
-    const v = verifyQuote(q, { to: offer.author });
-    if (!v.ok) throw new Error(`arbiter quote: ${v.errors.join('; ')}`);
-    if (fees.has(q.issuer)) throw new Error('two quotes from one arbiter');
-    fees.set(q.issuer, arbiterQuoteFee(q));
-  }
-  const { pool, pick } = drawArbiter({ lists: [qt.arbiters, (t.arbiter_pool ?? []) as Did[]], caps: [qt.arbiter_fee_cap, (t.arbiter_fee_cap ?? DEFAULT_FEE_CAP) as unknown as ArbiterFeeCap], fees, seed: arbiterSeed(qt.plate, ownerQuote.id) });
-  if (pool.some(d => !fees.has(d))) throw new Error('quotes from all common arbiters are required');
-  if (!pick) throw new Error('we do not rent out without an arbiter, and there is no suitable common one');
-  if (offer.roles.arbiter !== pick) throw new Error('the arbiter must be drawn by lot among the common ones');
-  if (!mine.includes(pick)) throw new Error('the arbiter is not on our list');
-  return fees.get(pick)!;
+/** The other side checks the arbiter: the lot is among all the common ones with a suitable fee; the network draws one of them if there is a dispute. */
+export function checkRentalArbiter(offer: Offer, ownerQuote: Quote, mine: Did[]): ArbiterSeat {
+  const seat = checkLot(offer, [ownerQuote.terms as unknown as ArbiterRules], mine, DEFAULT_FEE_CAP);
+  if (!seat) throw new Error('we do not rent out without an arbiter, and there is no suitable common one');
+  return seat;
 }

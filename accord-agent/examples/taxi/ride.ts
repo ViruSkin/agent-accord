@@ -1,12 +1,11 @@
 // A taxi ride at the passenger's agent (profile taxi/v0, ADR 0012): a ride request to a taxi indexer, car responses as a
 // stream, a check of the car and the driver's shift, a booking with payment and a no-show deposit, boarding over the near channel, reputation by anchor.
-import {
-  arbiterQuoteFee, seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, verifyReview, computeReputation, commonArbiters, openDispute,
+import { gatherLot, type ArbiterSeat, type LotTerms } from '../../../accord-chain/src/index.ts';
+import { seatParts, withSeat, seal, unseal, subscribeStream, verifyEnvelope, request, createEnvelope, HttpChannel, verifyReview, computeReputation,
   MT_INDEXER_REVIEWS, MT_INDEXER_REVIEW_LIST,
-  type Did, type Json, type Quote, type HashId, type TrustedChain, type Reputation, type SignedRecord, type StreamSubscription, type ArbiterFeeCap,
-} from 'accord-core';
+  type Did, type Json, type Quote, type HashId, type TrustedChain, type Reputation, type SignedRecord, type StreamSubscription, type ArbiterFeeCap } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
-import { PROFILE, PAYOUT, DEFAULT_POLICY, DEFAULT_FEE_CAP, feesOf, roughOf, taxiPlan, checkShift, checkVehicle, drawArbiter, arbiterSeed, tariffPrice, waitCap, waitCharge, fareCap, odometer, METER_CAP_BP, METER_TOLERANCE_BP,
+import { PROFILE, PAYOUT, DEFAULT_POLICY, DEFAULT_FEE_CAP, feesOf, roughOf, taxiPlan, checkShift, checkVehicle, tariffPrice, waitCap, waitCharge, fareCap, odometer, METER_CAP_BP, METER_TOLERANCE_BP,
   type TaxiPolicy, type Geo, type Money, type CarQuoteTerms, type FareT } from './profile.ts';
 
 /** Arbiters the person trusts (from the journals of the person's accreditors) and the person's fee cap. */
@@ -55,8 +54,8 @@ export function orderRide(agent: Agent, o: RideOrder, onBid: (b: RideBid) => voi
 export interface CheckedRide {
   fare: FareT;
   bid: RideBid; quote: Quote; terms: CarQuoteTerms; vehicle: Record<string, Json>; car_anchor: string; driver_anchor: string | null;
-  /** The arbiter of the ride by lot (or null) and everything the car needs to verify the draw. */
-  arbiter: { did: Did; url: string; quote: Quote; fee: number } | null; arbiter_pool: Did[]; arbiter_quotes: Quote[]; arbiter_fee_cap: ArbiterFeeCap;
+  /** The arbiter's seat of the ride (or null) and everything the car needs to check the lot. */
+  arbiter: ArbiterSeat | null; lot: LotTerms;
 }
 
 /** A quote from the chosen car and its check: the car's passport, the driver's shift (unless self-driving), the same price. */
@@ -78,19 +77,10 @@ export async function quoteRide(agent: Agent, bid: RideBid, arbiters: ArbiterCho
   const cap = (t.meter ? Math.ceil(fare.price.amount * METER_CAP_BP / 10_000) : fare.price.amount) + (fare.wait ? waitCap(fare.wait) : 0);
   if (fareCap(fare) !== cap || !!fare.wait !== !!t.paid_wait_ms || (fare.wait && fare.wait.max_ms !== t.paid_wait_ms) || !!t.meter !== !!fare.tariff) throw new Error('the payment cap or the waiting terms do not add up');
   if (t.meter && (fare.tariff!.currency !== fare.price.currency || tariffPrice(fare.tariff!, bid.distance_m) !== fare.price.amount)) throw new Error('the estimate does not follow the meter tariff');
-  // the arbiter is like a court: common to both parties, a fee within both parties' caps, chosen by lot
-  const mine = arbiters.trusted.map(a => a.did), myCap = arbiters.fee_cap ?? DEFAULT_FEE_CAP;
-  const pool = commonArbiters(t.arbiters ?? [], mine);
-  const arbiter_quotes: Quote[] = [];
-  for (const d of pool) {
-    const a = arbiters.trusted.find(x => x.did === d)!;
-    try { arbiter_quotes.push(await agent.deals.requestArbiterQuote(a.did, a.url, PROFILE, fare.price)); } catch { /* the arbiter did not answer — go on without it */ }
-  }
-  const fees = new Map(arbiter_quotes.map(q => [q.issuer, arbiterQuoteFee(q)] as const));
-  const { pick } = drawArbiter({ lists: [t.arbiters ?? [], mine], caps: [t.arbiter_fee_cap ?? DEFAULT_FEE_CAP, myCap], fees, seed: arbiterSeed(t.request, quote.id) });
-  if (!pick && (arbiters.require || t.require_arbiter)) throw new Error('there is no suitable common arbiter, and the ride is impossible without one');
-  const arbiter = pick ? { did: pick, url: arbiters.trusted.find(x => x.did === pick)!.url, quote: arbiter_quotes.find(q => q.issuer === pick)!, fee: fees.get(pick)! } : null;
-  return { fare, bid, quote, terms: t, vehicle: veh.claims, car_anchor: veh.anchor, driver_anchor: driver, arbiter, arbiter_pool: mine, arbiter_quotes, arbiter_fee_cap: myCap };
+  // the arbiter is like a court: common to both parties, a fee within both parties' caps; who it is, the network draws if there is a dispute
+  const { seat: arbiter, terms: lot } = await gatherLot(agent.deals, PROFILE, fare.price, arbiters, [t], DEFAULT_FEE_CAP);
+  if (!arbiter && (arbiters.require || t.require_arbiter)) throw new Error('there is no suitable common arbiter, and the ride is impossible without one');
+  return { fare, bid, quote, terms: t, vehicle: veh.claims, car_anchor: veh.anchor, driver_anchor: driver, arbiter, lot };
 }
 
 /** Booking: an agreement (exact addresses only for the car), payment for the ride and a deposit in case of a no-show. */
@@ -99,18 +89,18 @@ export async function bookRide(agent: Agent, r: CheckedRide, o: { chain: ChainRe
   const ref = `ride:${r.quote.id}`;
   const me = agent.dealKey(ref);
   const price = r.bid.price;
-  const ac = r.arbiter ? r.arbiter.quote.terms as unknown as { deal_key: Did; pay_to: CarQuoteTerms['pay_to'] } : null;
+  const seat = seatParts(r.arbiter);
   const terms = {
     request: r.bid.request, eta_s: r.terms.eta_s, route: o.route, car_url: r.bid.url,
-    arbiter_pool: r.arbiter_pool, arbiter_quotes: r.arbiter_quotes as unknown as Json, arbiter_fee_cap: r.arbiter_fee_cap as unknown as Json, ...(r.arbiter ? { arbiter_url: r.arbiter.url } : {}),
+    ...r.lot,
     pickup: await seal(o.pickup as unknown as Json, [r.bid.car]), dropoff: await seal(o.dropoff as unknown as Json, [r.bid.car]),
     fare: await seal({ price } as unknown as Json, [agent.did, r.bid.car]),
     payment: { mode: 'chain-escrow', chain: o.chain.did, chain_url: o.chain.url, currency: price.currency,
-      plan: taxiPlan({ eta_s: r.terms.eta_s, policy: o.policy ?? DEFAULT_POLICY, arbiter: !!r.arbiter, ...(r.terms.paid_wait_ms ? { paid_wait_ms: r.terms.paid_wait_ms } : {}), ...(r.terms.meter ? { meter: true } : {}) }),
-      keys: { passenger: me, car: r.terms.deal_key, ...(ac ? { arbiter: ac.deal_key } : {}) }, pay_to: { passenger: agent.payTo(), car: r.terms.pay_to, ...(ac ? { arbiter: ac.pay_to } : {}) } },
+      plan: withSeat(taxiPlan({ eta_s: r.terms.eta_s, policy: o.policy ?? DEFAULT_POLICY, arbiter: !!r.arbiter, ...(r.terms.paid_wait_ms ? { paid_wait_ms: r.terms.paid_wait_ms } : {}), ...(r.terms.meter ? { meter: true } : {}) }), r.arbiter),
+      keys: { passenger: me, car: r.terms.deal_key, ...seat.keys }, pay_to: { passenger: agent.payTo(), car: r.terms.pay_to, ...seat.pay_to } },
   } as unknown as Json;
-  const res = await agent.deals.propose({ profile: PROFILE, roles: { passenger: agent.did, car: r.bid.car, ...(r.arbiter ? { arbiter: r.arbiter.did } : {}) }, terms,
-    quotes: [r.quote, ...(r.arbiter ? [r.arbiter.quote] : [])], urls: { [r.bid.car]: r.bid.url, ...(r.arbiter ? { [r.arbiter.did]: r.arbiter.url } : {}) } });
+  const res = await agent.deals.propose({ profile: PROFILE, roles: { passenger: agent.did, car: r.bid.car }, terms,
+    quotes: [r.quote], urls: { [r.bid.car]: r.bid.url } });
   if (!res.ok) throw new Error(`the car did not accept: ${res.refusals.map(x => x.reason).join('; ')}`);
   agent.party!.bind(ref, res.id);
   const f = await agent.deals.fund(res.id, [{ cap: fareCap(r.fare), to: r.terms.pay_to }]);
@@ -149,19 +139,14 @@ export async function carReputation(agent: Agent, r: CheckedRide, trustedChains:
  * (the loser pays; if the passenger is right, the deposit comes back), and a statement goes to the arbiter. The ruling arrives as a network event.
  */
 export async function disputeRide(agent: Agent, id: HashId, reason: string) {
-  const a = agent.deals.agreement(id);
-  if (!a) throw new Error('no such ride');
-  const arb = a.offer.roles.arbiter;
-  const t = a.offer.terms as Record<string, Json>;
-  if (!arb || typeof t.arbiter_url !== 'string') throw new Error('the ride has no arbiter');
-  const q = (t.arbiter_quotes as unknown as Quote[]).find(x => x.issuer === arb)!;
-  const fee = ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
-  const pay = ((t.payment as Record<string, Json>).pay_to as unknown as Record<string, CarQuoteTerms['pay_to']>);
+  if (!agent.deals.agreement(id)) throw new Error('no such ride');
+  const seat = agent.arbiterSeat(id);
+  if (!seat) throw new Error('the ride has no arbiter');
   const f = await agent.deals.fact(id, 'disputed', { reason });
   if (!f.ok) throw new Error(f.error ?? 'the network did not accept the dispute');
-  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: fee, to: pay.arbiter! }], 'passenger');
+  const d = await agent.deals.deposit(id, [{ payout: PAYOUT.arbiter, cap: seat.fee.amount, to: seat.pay_to }], 'passenger');
   if (!d.ok) throw new Error(`the deposit was not put up: ${d.error}`);
-  return openDispute(new HttpChannel(t.arbiter_url), agent.keys, arb, id, reason);
+  return agent.openDispute(id, reason);
 }
 
 /** Where the car is: a stream from the car itself, as it moves; only for the passenger of this ride. */

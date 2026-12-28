@@ -99,8 +99,8 @@ describe('parcels', () => {
     await toLocker(id);
     expect((await notice(id, 'damaged')).text).toContain('leg_1');
     expect((await actsOf(w.agent, id, 1)).in!.defects).toEqual(['the seal is broken']);
-    const arb = w.arbiters.find(x => x.a.did === w.agent.deals.agreement(id)!.offer.roles.arbiter)!.a;
     expect((await disputeParcel(w.agent, id, 'handed over sealed, the courier passed it on open')).status).toBe('open');
+    const drawn = await w.agent.drawnArbiter(id), arb = w.arbiters.find(x => x.a.did === drawn.did)!.a;
     expect((await arb.rule(id, { amounts: { fare_1: 0, fare_2: 10_000, value_1: 150_000, value_2: 0 }, forfeit: ['leg_1'], reason: 'by the acts the seal broke in the hands of the courier' })).ok).toBe(true);
     await Promise.all([waitBal(me(), b.me - 10_000 + 150_000), waitBal(l(), b.l + 10_000)]);
     expect(bal(c())).toBeLessThan(b.c - 150_000);

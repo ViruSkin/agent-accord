@@ -1,5 +1,5 @@
 // End-to-end scenarios of the "rental" sphere (ADR 0013, profile rental/v0): search at a rental indexer, a booking with checks
-// of the renter's license and the vehicle's passport, an arbiter by lot, handover and return acts signed by the renter, payment
+// of the renter's license and the vehicle's passport, an arbiters' lot, handover and return acts signed by the renter, payment
 // by actual days, overtime from the deposit, non-return, "not handed over", a damage claim and the arbiter's ruling.
 import { describe, expect, test, beforeAll, afterAll, setDefaultTimeout } from 'bun:test';
 setDefaultTimeout(120_000);
@@ -16,6 +16,8 @@ const timing = { day_ms: 6_000, handover_grace_ms: 15_000, return_grace_ms: 6_00
 const phuket = { lat_e6: 7_890_000, lon_e6: 98_300_000 };
 let w: RentalWorld, me: Agent, somchai: RentalOwner, wheels: RentalOwner, kata: RentalOwner;
 const when = (p: Party, pred: (e: DealEvent) => boolean) => new Promise<DealEvent>(r => { const off = p.on(e => { if (pred(e)) { off(); r(e); } }); });
+/** The role's own money is in the deal: already there or as soon as it arrives. */
+const deposited = (p: Party, id: string, role: string) => (p.deal(id)?.lines ?? []).some(l => l?.funder === role) ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'deposit' && e.change.role === role);
 const closed = (p: Party, id: string) => p.deal(id)?.closed ? Promise.resolve(null) : when(p, e => e.escrow === id && e.kind === 'closed');
 const bal = (p: Party) => p.wallet.balance(CUR);
 async function balanceIs(p: Party, v: number, ms = 120_000) { await Promise.race([p.wallet.waitUntil(() => bal(p) === v), new Promise(r => setTimeout(r, ms))]); expect(bal(p)).toBe(v); }
@@ -42,7 +44,7 @@ async function rentAndTake(owner: RentalOwner, plate: string, days: number) {
   await quiet();
   const r = await quoteRental(me, await find(plate), { from: new Date(), days, arbiters: w.arbiters });
   const id = await bookRental(me, r, { chain: w.chain });
-  await when(owner.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'owner');   // guarantee of the arbiter's fee
+  await deposited(owner.node.party!, id, 'owner');   // guarantee of the arbiter's fee
   const act = owner.handoverAct(id, { photos: photos('out' + plate), odometer_km: 12_340, fuel_pct: 100 });
   expect((await meetAct(l => owner.handOver(id, act, l), l => signHandover(me, id, act, r, l))).ok).toBe(true);
   return { r, id, handover: act };
@@ -74,7 +76,7 @@ describe('2. rental', () => {
     await quiet();
     const p0 = bal(me.party!), s0 = bal(somchai.node.party!);
     const { r, id, handover } = await rentAndTake(somchai, 'ภก 1001', 2);
-    expect(r.arbiter.did).toBe(w.arbiter.a.did);
+    expect(r.arbiter.candidates.map(c => c.did)).toEqual([w.arbiter.a.did]);
     expect(r.unit.keeper).toBe(somchai.did);
     const act = somchai.returnAct(id, { photos: photos('in1001'), odometer_km: 12_410, fuel_pct: 60 });
     expect(act.days_used).toBe(1);
@@ -161,7 +163,7 @@ describe('4. arbiter', () => {
     const c = closed(me.party!, id);
     expect((await w.arbiter.a.rule(id, { amounts: { rent: 35_000, deposit: 0 }, forfeit: ['owner'], reason: 'the damage was there before the rental: photos of the handover act' })).ok).toBe(true);
     await c;
-    const fee = r.arbiter.fee;
+    const fee = r.arbiter.fee.amount;
     await balanceIs(w.arbiter.a.node.party!, a0 + fee);
     await balanceIs(wheels.node.party!, o0 + 35_000 - fee);       // payment for the day, minus the arbiter's fee — from the owner's own guarantee
     await balanceIs(me.party!, p0 - 35_000);                      // the deposit and the dispute deposit came back
@@ -193,7 +195,7 @@ describe('5. AI through the gateway', () => {
       const prep = await run('rental_prepare', { hit: h, days: 2 });
       expect(prep.summary.deposit.amount).toBe(300_000);
       const id = (await confirm(prep.confirmation)).agreement as HashId;
-      await when(somchai.node.party!, e => e.escrow === id && e.kind === 'deposit' && e.change.role === 'owner');
+      await deposited(somchai.node.party!, id, 'owner');
       // handover: the owner drew up the act, the AI shows it, the person signs
       somchai.handoverAct(id, { photos: photos('gw-out'), odometer_km: 20_000, fuel_pct: 100 });
       const a1 = await run('rental_act', { agreement: id });
