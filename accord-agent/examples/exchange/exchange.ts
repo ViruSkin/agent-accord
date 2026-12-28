@@ -58,7 +58,7 @@ export async function exchange(agent: Agent, c: CheckedExchange, o: { chain: Cha
     const off = agent.onDeals((e: DealEvent) => {
       if (e.escrow !== id) return;
       // our own line, to explain the outcome; the network releases it by the hidden condition, not the agent
-      if (e.kind === 'line' && e.line?.payout === PAYOUT.client && e.line.opening?.recipient.owner === agent.payTo().owner) {
+      if (e.kind === 'line' && e.line?.payout === PAYOUT.client && e.line.opening && agent.paysUs(e.line.opening.recipient.owner)) {
         const op = e.line.opening;
         if (op.currency !== t.get.currency || op.cap < t.get.amount) seen = `the exchanger deposited ${op.cap} ${op.currency} instead of ${t.get.amount} ${t.get.currency}`;
       }

@@ -89,7 +89,7 @@ export class Carrier {
         if (!t) return;
         // refunded before the departure — the seat is on sale again
         if (e.kind === 'unpaid' || (e.kind === 'closed' && !this.node.hasFact(e.escrow, 'boarded', 'carrier'))) { const { [e.escrow]: _, ...rest } = this.sold(); this.save(rest); }
-        if (e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner) await this.secure(e.escrow as HashId, t, e.line.opening.cap);
+        if (e.kind === 'line' && e.line?.payout === 0 && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) await this.secure(e.escrow as HashId, t, e.line.opening.cap);
       },
     };
   }

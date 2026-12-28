@@ -86,7 +86,7 @@ export class Kitchen {
         const q = offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
         const role = myRole(offer.roles, this.did)[0]!, part = Number(role.slice('kitchen_'.length)) - 1;
-        if (e.kind === 'line' && e.line?.payout === part && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === part && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           const price = await unseal((q.terms as unknown as KitchenQuoteTerms).price as never, this.node.keys) as unknown as KitchenPrice;
           if (e.line.opening.cap !== price.total.amount) { this.opts.log?.(`order ${e.escrow}: wrong amount — not confirming`); return; }
           if (!this.dealFile(e.escrow)) this.saveDeal(e.escrow, { role, part, items: (q.terms as unknown as KitchenQuoteTerms).items, total: price.total.amount, started: false });

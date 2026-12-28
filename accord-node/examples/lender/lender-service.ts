@@ -61,7 +61,7 @@ export class Lender {
         if (p.keys?.lender !== t.deal_key || !p.pay_to?.borrower) throw new AccordError('forbidden', 'the lender key must be from our quote and the borrower address must be in the payment');
       },
       escrow: async (e: DealEvent) => {
-        if (e.kind !== 'line' || e.line?.payout !== PAYOUT.collateral || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || e.line?.payout !== PAYOUT.collateral || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const d = this.node.deals().deal(e.escrow as HashId);
         const q = d?.agreement.offer.quotes.find(x => x.issuer === this.did);
         if (!d || !q) return;

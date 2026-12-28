@@ -103,6 +103,8 @@ export interface SaleQuoteTerms {
   arbiters?: string[]; arbiter_fee_max?: number;
   /** A quote in answer to a proposed price: what.price — the price after haggling. */
   bargain?: Bargain;
+  /** Safe deal: until when the payment must be in the network (spec 04 §Message exchange): later the item is on sale again. */
+  pay_by?: string;
   /**
    * The seller is a representative (spec 04 §Deal by power of attorney): the item belongs to the principal, their did; the power of attorney comes in the
    * seller's acceptance, the money goes to the principal's address (pay_to).

@@ -109,13 +109,13 @@ export class RentalOwner {
         const offer = d.agreement.offer, p = (offer.terms as unknown as { payment: RentalPayment }).payment;
         const myQuote = offer.quotes.find(x => x.issuer === this.did);
         // the renter's deposit that came to us (including the additional payment for an extension)
-        if (e.kind === 'line' && e.line?.payout === PAYOUT.deposit && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === PAYOUT.deposit && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           const f = this.dealFile(e.escrow) ?? ({} as DealFile);
           // counted over all the lines: a repeated event adds nothing
-          this.saveDeal(e.escrow, { ...f, deposit_seen: this.node.party!.myLines(e.escrow).filter(l => l.payout === PAYOUT.deposit && l.opening!.recipient.owner === this.node.payTo().owner).reduce((s, l) => s + l.opening!.cap, 0) });
+          this.saveDeal(e.escrow, { ...f, deposit_seen: this.node.party!.myLines(e.escrow).filter(l => l.payout === PAYOUT.deposit && this.node.paysUs(l.opening!.recipient.owner)).reduce((s, l) => s + l.opening!.cap, 0) });
         }
         if (myQuote && (e.kind === 'closed' || e.kind === 'unpaid' || factBy(e, 'returned', 'owner'))) this.release(myQuote.id);
-        if (e.kind === 'line' && e.line?.payout === PAYOUT.rent && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === PAYOUT.rent && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           const q = offer.quotes.find(x => x.issuer === this.did)!;
           const qt = q.terms as unknown as OwnerQuoteTerms;
           const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;

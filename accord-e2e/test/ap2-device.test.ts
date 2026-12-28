@@ -124,7 +124,7 @@ describe('mandates from a user credential', () => {
     const c = gw.requestConfirmation(title, {}, async () => ({ ok: true }), undefined, pay(amount));
     const p = await gw.ap2.checkout(c.id);
     const ck = await closeMandate(chains.checkout_mandate, key, { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash }, gw.did, p.nonce);
-    const pm = await closeMandate(chains.payment_mandate, key, { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: { id: 'accord', type: 'accord.money', description: 'issuers\' money in the Accord network (escrow)' } }, gw.did, p.nonce);
+    const pm = await closeMandate(chains.payment_mandate, key, { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: { id: 'accord', type: 'accord.money', description: 'issuers\' money on the Accord network (escrow)' } }, gw.did, p.nonce);
     const from = gw.lastSeq();
     return { c, from, out: await gw.ap2.pay(c.id, ck, pm) as { status: string; error?: string; error_description?: string } };
   }

@@ -139,7 +139,7 @@ export class Host {
         const qt = q.terms as unknown as HostQuoteTerms;
         // a guest who has checked in no longer frees the room by a cancellation
         if (e.kind === 'closed' || e.kind === 'unpaid' || factBy(e, 'walked', 'host') || factBy(e, 'checked_out', 'host') || (factBy(e, 'cancel', 'guest') && !this.node.hasFact(e.escrow, 'checked_in', 'host'))) this.release(q.id);
-        if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || e.line?.payout !== 0 || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const P = payoutsOf(stayLines(1, qt.cancel).length);
         if (this.node.hasLine(e.escrow, P.bond, 'host')) return;
         const price = await unseal(qt.price as never, this.node.keys) as unknown as PricePart;

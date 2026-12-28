@@ -160,7 +160,7 @@ export class Ap2 {
     const ck: ClosedCheckoutMandate = { vct: VCT.checkout, checkout_jwt: p.checkout_jwt, checkout_hash: p.checkout_hash };
     const pm: ClosedPaymentMandate = { vct: VCT.payment, transaction_id: p.checkout_hash, payee: p.payment.payee, payment_amount: p.payment.amount, payment_instrument: INSTRUMENT };
     const c = this.gw.confirmation(id)!;
-    const summary = [`payee: ${this.gw.who(p.payment.payee.id as Did, p.payment.payee.name)}`, `amount: ${p.payment.amount.amount} (${p.payment.amount.currency}, in minor units)`, ...p.payment.items.map(i => `${i.title} × ${i.quantity}`)];
+    const summary = [`payee: ${this.gw.who(p.payment.payee.id as Did)}`, `amount: ${p.payment.amount.amount} (${p.payment.amount.currency}, in minor units)`, ...p.payment.items.map(i => `${i.title} × ${i.quantity}`)];
     return this.delegate('closed', id, [ck as unknown as Record<string, unknown>, pm as unknown as Record<string, unknown>], c.title, summary);
   }
 
@@ -217,7 +217,7 @@ export class Ap2 {
     const iat = now(), exp = iat + Math.round(ttl * 3600);
     const co: OpenCheckoutMandate = { vct: VCT.checkoutOpen, constraints: cc, cnf: { jwk }, iat, exp };
     const po0: OpenPaymentMandate = { vct: VCT.paymentOpen, constraints: pc, cnf: { jwk }, iat, exp, payment_instrument: INSTRUMENT };
-    const summary = [...describeOpen(co, po0, m => this.gw.who(m.id as Did, m.name)), ...(cc.some(c => c.type === 'checkout.allowed_merchants') ? [] : ['from any merchant']), `valid until ${new Date(exp * 1000).toISOString()}`];
+    const summary = [...describeOpen(co, po0, m => this.gw.who(m.id as Did)), ...(cc.some(c => c.type === 'checkout.allowed_merchants') ? [] : ['from any merchant']), `valid until ${new Date(exp * 1000).toISOString()}`];
     const title = input.title ? String(input.title).slice(0, 120) : 'Purchases without your confirmation';
     if (this.device()) {
       // the person's device signs the mandates under its user credential; the gateway only passes them on and verifies

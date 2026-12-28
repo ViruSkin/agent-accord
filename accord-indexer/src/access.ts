@@ -3,14 +3,18 @@
 // How to take payment is up to the indexer (example — a deal through network escrow: examples/search-pass).
 import { join } from 'node:path';
 import {
-  readJson, writeJson, parseTime, signSearchPass, pricingErrors, replyTo, AccordError, RT_PRICING, MT_INDEXER_PRICING, MT_INDEXER_PRICING_LIST, MT_INDEXER_PASS, MT_INDEXER_PASS_ISSUED,
+  readJson, writeJson, parseTime, signSearchPass, pricingErrors, replyTo, AccordError, RT_PRICING, MT_INDEXER_PRICING, MT_INDEXER_PRICING_LIST, MT_INDEXER_PASS, MT_INDEXER_PASS_ISSUED, MT_INDEXER_FREE, FREE_PLAN,
   type Did, type Json, type MessageHandler, type Pricing, type SearchPass, type SearchPlan,
 } from 'accord-core';
+import { verifySearchPerson, searchHour, SEARCH_HOUR_MS, type SearchPerson } from '../../accord-chain/src/search-person.ts';
 import type { Indexer, SearchGrant } from './indexer.ts';
 
 /** ref — what the pass was issued for (a deal): the same one does not give a second pass. */
 interface Held { pass: SearchPass; used: number; ref?: string }
-/** Free searches per hour for everyone together: a new key costs nothing, so the quota per key alone limits no one. */
+/**
+ * Free searches per hour for all those who have not shown a passport, together: a new key costs nothing, so a quota per key limits no one.
+ * If somebody uses this up, people with a passport do not suffer: their share is counted apart (ADR 0118).
+ */
 export const FREE_TOTAL_PER_HOUR = 10_000;
 /** Passes that ended longer ago than this are forgotten. */
 const KEEP_ENDED_MS = 30 * 86_400_000;
@@ -73,9 +77,32 @@ export class SearchAccess {
     return mine.length ? 'the pass has expired or its searches have run out — a subscription is required' : 'search requires a subscription: plans — indexer.pricing';
   }
 
+  private get tagsFile() { return join(this.ix.dir, 'free-tags.json'); }
+  private tags(hour: number): string[] { const t = readJson<{ hour: number; nfs: string[] }>(this.tagsFile, { hour, nfs: [] }); return t.hour === hour ? t.nfs : []; }
+  /** The free share of this hour for the person behind a one-time key: whose passport it is, is not visible. */
+  async freePass(holder: Did, person: SearchPerson | undefined, now = Date.now()): Promise<SearchPass> {
+    const lim = this.pricing.free_per_hour, hour = searchHour(now);
+    if (!lim) throw new AccordError('forbidden', 'there are no free searches here');
+    const v = await verifySearchPerson(person, { indexer: this.ix.did, hour, holder, validators: (this.ix.config.chains ?? []).map(c => c.validators), taken: nf => this.tags(hour).includes(nf) });
+    if ('error' in v) throw new AccordError('forbidden', v.error);
+    // checked again: another request with the same tag may have come during the check
+    const nfs = this.tags(hour);
+    if (nfs.includes(v.nf)) throw new AccordError('forbidden', 'the free share of this hour has already been given');
+    writeJson(this.tagsFile, { hour, nfs: [...nfs, v.nf] });
+    const pass = signSearchPass(this.ix.keys, { holder, plan: FREE_PLAN, from: new Date(now).toISOString(), until: new Date((hour + 1) * SEARCH_HOUR_MS).toISOString(), searches: lim });
+    const h = this.held();
+    for (const [k, list] of Object.entries(h)) { const keep = list.filter(x => x.pass.plan !== FREE_PLAN || Date.parse(x.pass.until) > now); if (keep.length) h[k] = keep; else delete h[k]; }
+    h[holder] = [...h[holder] ?? [], { pass, used: 0 }]; this.save(h);
+    return pass;
+  }
+
   handlers(): Record<string, MessageHandler> {
     return {
       [MT_INDEXER_PRICING]: async env => replyTo(this.ix.keys, env, { type: MT_INDEXER_PRICING_LIST, body: this.pricing as unknown as Json }),
+      [MT_INDEXER_FREE]: async env => {
+        const pass = await this.freePass(env.from, (env.body as { person?: SearchPerson } | null)?.person);
+        return replyTo(this.ix.keys, env, { type: MT_INDEXER_PASS_ISSUED, body: { pass, used: 0 } as unknown as Json });
+      },
       [MT_INDEXER_PASS]: async env => {
         const x = this.held()[env.from]?.at(-1);
         if (!x) throw new AccordError('not_found', 'there is no pass for this key');

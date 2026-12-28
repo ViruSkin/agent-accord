@@ -91,7 +91,7 @@ export async function startGateway(gw: Gateway, o: GatewayServerOptions) {
       else await gw.decide(String(f.get('id')), f.get('decision') === 'yes').catch(() => {});
       return new Response(null, { status: 303, headers: { location: '/confirm', 'cache-control': 'no-store' } });
     }
-    const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${esc(p.status)}${p.payment ? `<p>Paid to: ${esc(gw.who(p.payment.payee.id as Did, p.payment.payee.name))}</p>` : ''}<pre style="white-space:pre-wrap">${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' && p.device ? '<p>Confirm on your device.</p>' : ''}${p.status === 'pending' && !p.device ? `
+    const rows = gw.confirmations().reverse().map(p => `<li><b>${esc(p.title)}</b> — ${esc(p.status)}${p.payment ? `<p>Paid to: ${esc(gw.who(p.payment.payee.id as Did))}</p>` : ''}<pre style="white-space:pre-wrap">${esc(JSON.stringify(p.details, null, 2))}</pre>${p.status === 'pending' && p.device ? '<p>Confirm on your device.</p>' : ''}${p.status === 'pending' && !p.device ? `
       <form method="post"><input type="hidden" name="id" value="${esc(p.id)}"><button name="decision" value="yes">Confirm</button> <button name="decision" value="no">Decline</button></form>` : ''}</li>`).join('');
     return new Response(`<!doctype html><meta charset="utf-8"><title>Accord — confirmations</title><body style="font-family:sans-serif;max-width:720px;margin:2em auto">
       <h1>Confirmations</h1><p>Actions an AI agent has prepared in your name.</p><ul>${rows || '<li>none</li>'}</ul>${devicesSection(gw)}${mandatesSection(gw)}${actsSection(gw)}${(o.ownerSections ?? []).map(f => f(gw)).join('')}</body>`, { headers: PAGE_HEADERS });

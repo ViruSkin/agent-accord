@@ -185,12 +185,11 @@ export class Gateway {
   }
   /**
    * A participant in words for a confirmation: the name from a passport the gateway has verified, and always the did, which is what
-   * actually gets the money. claimed — a name from the AI or from an offer: shown as unverified, otherwise a familiar name could cover another did.
+   * actually gets the money. A name from the AI or from an offer is not shown at all: even with a warning, a familiar name covers another did.
    */
-  who(did: Did, claimed?: string): string {
+  who(did: Did): string {
     const own = isDid(did) ? this.agent.nodes.get(did) : null, name = this.names.get(did) ?? (own && !own.dropped ? own.claims.legal_name : undefined);
-    if (typeof name === 'string') return `${name} (${did})`;
-    return `${did} (${claimed && claimed !== did ? `it is called "${claimed}", which is not verified` : 'the name is not known'})`;
+    return typeof name === 'string' ? `${name} (${did})` : `${did} (the name is not verified: check who this is before you agree)`;
   }
 
   /** Connect to the Accord network: events of the person's deals and their shielded balance go into the inbox immediately. */

@@ -162,7 +162,9 @@ export const MT_VERIFIER_USER_CREDENTIAL_ISSUED = 'verifier.user_credential.issu
  */
 export async function requestUserCredential(ch: Channel, keys: KeyPair, verifier: Did, input: { credential: Credential; device: Did }, view?: TrustView): Promise<string> {
   const r = await request(ch, keys, createEnvelope(keys, { to: verifier, type: MT_VERIFIER_USER_CREDENTIAL, body: input as unknown as Json }), MT_VERIFIER_USER_CREDENTIAL_ISSUED);
-  const sd = (r.body as { user_credential?: unknown } | null)?.user_credential;
+  const box = (r.body as { sealed?: Sealed } | null)?.sealed;
+  if (!box) throw new Error('the verifier did not issue a credential');
+  const sd = (await unseal(box, keys) as { user_credential?: unknown } | null)?.user_credential;
   if (typeof sd !== 'string') throw new Error('the verifier did not issue a credential');
   const anyView = { accreditationFor: () => ({}), isCredentialRevoked: () => false } as unknown as TrustView;
   const v = verifyUserCredential(sd, view ?? anyView);

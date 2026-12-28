@@ -309,9 +309,15 @@ results are not for sale.
   many searches there are in the period (null — uncounted). The holder obtains the pass with the request `indexer.pass`
   → `indexer.pass.issued`, signed with the `holder` key.
 - **A search with a pass** is signed with the `holder` key. The indexer admits a search if the sender has a valid
-  pass with searches left or has not exhausted the free hourly quota (`free_per_hour`, per sender; the indexer SHOULD also have
-  one for all free searches together, since a new key costs nothing); otherwise it
-  refuses with `payment_required`. Each page is one search.
+  pass with searches left; otherwise it refuses with `payment_required`. Each page is one search.
+- **The free share is for a person** (ADR 0118). `free_per_hour` is given once an hour per passport: `indexer.free { person }` →
+  `indexer.pass.issued` with a pass of the plan `free` until the end of the hour (hours are counted from the Unix epoch). `person = { proof,
+  inputs, members }` as in section 07 §Person's vote, with `scope = 2^43 +` the first 40 bits of SHA-256(`"accord/search-person/v1\n"` ‖
+  indexer ‖ `"\n"` ‖ hour) and `msg` from the same line with `"\n"` ‖ the sender's key added. The indexer MUST refuse a tag already seen this
+  hour, a proof for another key and a list not confirmed by a network it trusts. It does not learn whose passport it is, and tags of different
+  hours and indexers cannot be linked.
+- An indexer MAY also admit those who have shown no passport, up to `free_per_hour` per key; it MUST then have one limit for all of them
+  together, since a new key costs nothing. This limit MUST NOT touch the share of those with a passport.
 - Results MUST NOT depend on whether the requester pays: the completeness and order rules (§Indexer honesty) are the
   same, and the response is verified in the same way.
 - An indexer MUST NOT charge for registration or for a place in the results: the request sets the order, and the agent

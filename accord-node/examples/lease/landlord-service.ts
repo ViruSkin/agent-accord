@@ -169,7 +169,7 @@ export class Landlord {
         const offer = d.agreement.offer, t = offer.terms as Record<string, Json>, p = t.payment as unknown as LeasePayment;
         const q = offer.quotes.find(x => x.issuer === this.did);
         if (!q) return;
-        const mine = e.kind === 'line' && e.line?.payout === PAYOUT.rent && e.line.opening?.recipient.owner === this.node.payTo().owner;
+        const mine = e.kind === 'line' && e.line?.payout === PAYOUT.rent && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner);
         if (typeof t.lease === 'string') {
           // monthly payment: mark it in the agreement
           if (!mine) return;

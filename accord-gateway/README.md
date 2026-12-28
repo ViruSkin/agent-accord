@@ -40,7 +40,7 @@ AI agent ──MCP / A2A / text──► accord-gateway ──Accord protocol─
 - **The personal link works once and for 15 minutes.** `serve` prints it, `bun run cli link` makes a new one. It opens a session in the
   browser (a cookie that scripts and other sites cannot use, for 7 days), so the secret is never in the address of the page. To end all sessions,
   delete `owner-token` and restart the gateway.
-- **The person sees who gets the money:** the did and the name from the passport the gateway has verified. A name the AI gives is shown as not verified.
+- **The person sees who gets the money:** the did and the name from the passport the gateway has verified. A name given by the AI or by an offer is not shown: the page says that the name is not verified.
 - **An unanswered request expires after 24 hours**, the same as a refusal (`confirmation.expired`).
 - **AI connections do not see each other's requests** and their results; events about deals, the account and devices are common.
 

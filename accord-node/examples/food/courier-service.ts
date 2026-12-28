@@ -72,7 +72,7 @@ export class Courier {
         const d = this.node.deals().deal(e.escrow as HashId);
         if (!d || d.agreement.offer.roles.courier !== this.did) return;
         const offer = d.agreement.offer, k = kitchensIn(offer.roles);
-        if (e.kind === 'line' && e.line?.payout === k && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === k && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           const q = offer.quotes.find(x => x.issuer === this.did)!;
           const price = await unseal((q.terms as unknown as CourierQuoteTerms).price as never, this.node.keys) as unknown as Money;
           if (e.line.opening.cap !== price.amount) { this.opts.log?.(`order ${e.escrow}: wrong amount — not taking it`); return; }

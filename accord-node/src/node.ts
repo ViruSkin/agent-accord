@@ -364,12 +364,14 @@ export class Node {
     const party = this.party;
     return rotateParticipantKeys(Node.paths(this.dir).keys, this.keys, this.log, { ...o, ...(party ? { announce: async () => {
       await party.client.must('keys.rotate', {});
-      // the former secret opens the former wallet too; with open deals the money is moved by hand once they are closed
+      // the former secret opens the former wallet too
       if (o.leaked) await party.moveWallet().catch(e => console.error(`the wallet has not been moved to the new keys: ${(e as Error).message}`));
     } } : {}) });
   }
   /** The node's shielded payout address (stated in quotes). */
   payTo(): ShieldedAddress { return this.chain().address; }
+  /** Whether a line's recipient is us: our payout address, or the former one of a deal opened before the wallet moved. */
+  paysUs(owner: string | undefined): boolean { return this.chain().owns(owner); }
 
   /** Bind the node's passport to the account in the network: operations count towards the passport's limit (an organization's is larger). */
   async bindPassport(): Promise<TxResult> {

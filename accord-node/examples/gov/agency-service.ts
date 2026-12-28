@@ -112,7 +112,7 @@ export class Agency {
           await this.issue(e.escrow as HashId).catch(err => this.opts.log?.(`issue by the court's ruling: ${(err as Error).message}`));
           return;
         }
-        if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner)) return;
+        if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner))) return;
         const fee = (this.node.deals().deal(e.escrow as HashId)?.agreement.offer.quotes.find(x => x.issuer === this.did)?.terms as unknown as AgencyQuoteTerms | undefined)?.fee;
         if (!fee || !c || issued) return;
         const s = this.opts.services.find(x => x.code === c.service)!;

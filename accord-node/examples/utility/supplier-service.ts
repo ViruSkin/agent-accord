@@ -128,7 +128,7 @@ export class UtilitySupplier {
           const pt = (q.terms as unknown as SupplierQuoteTerms).point, all = this.busy();
           if (all[pt]?.quote === q.id) { delete all[pt]; writeJson(this.busyFile(), all); }
         }
-        if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening?.recipient.owner === this.node.payTo().owner)) return;
+        if (!(e.kind === 'line' && e.line?.payout === 0 && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner))) return;
         if (typeof t.utility === 'string') {
           // period payment: the bill is from our quote; the accepted reading is the start of the next period
           const pq = q.terms as unknown as PeriodQuoteTerms, c = this.contract(t.utility);

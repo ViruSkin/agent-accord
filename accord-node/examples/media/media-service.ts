@@ -81,7 +81,7 @@ export class MediaService {
       },
       replay: true,
       escrow: async (e: DealEvent) => {
-        if (e.kind !== 'line' || e.line?.payout !== 0 || e.line.opening?.recipient.owner !== this.node.payTo().owner) return;
+        if (e.kind !== 'line' || e.line?.payout !== 0 || !e.line.opening || !this.node.paysUs(e.line.opening.recipient.owner)) return;
         const d = this.node.deals().deal(e.escrow as HashId);
         const q = d?.agreement.offer.quotes.find(x => x.issuer === this.did);
         if (!d || !q) return;

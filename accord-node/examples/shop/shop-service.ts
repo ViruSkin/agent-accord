@@ -210,7 +210,7 @@ export function shopBehavior(node: Node, opts: ShopOptions): DealBehavior & { re
       }
       // a line opening arrived: the shop checks that the amount locked for it is the one in the quote,
       // and only then makes the deposits (arbiter's fee, insurance premium) — by itself, without requests
-      if (e.kind !== 'line' || !e.line?.opening || e.line.opening.recipient.owner !== node.payTo().owner) return;
+      if (e.kind !== 'line' || !e.line?.opening || !node.paysUs(e.line.opening.recipient.owner)) return;
       const d = d0, t = d.agreement.offer.terms as Body, p = t.payment as unknown as ChainPayment;
       const goods = await openPart<GoodsPart>(t.goods, node.keys);
       const pickup = fulfillmentOf(d.agreement.offer) === 'pickup';

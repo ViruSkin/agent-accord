@@ -220,7 +220,7 @@ export class Car {
         const p = (d.agreement.offer.terms as unknown as { payment: TaxiPayment }).payment;
         const q = d.agreement.offer.quotes.find(x => x.issuer === this.did);
         const fare = q ? (await unseal((q.terms as unknown as CarQuoteTerms).fare as never, this.node.keys).catch(() => null)) as FareT | null : null;
-        if (e.kind === 'line' && e.line?.payout === PAYOUT.fare && e.line.opening?.recipient.owner === this.node.payTo().owner) {
+        if (e.kind === 'line' && e.line?.payout === PAYOUT.fare && e.line.opening && this.node.paysUs(e.line.opening.recipient.owner)) {
           // the fare is locked for us exactly at the quoted price — then we make the penalty deposit and drive
           if (!fare || e.line.opening.cap !== fareCap(fare)) { this.log(`the fare line for ${e.escrow} is wrong — not driving`); return; }
           // the car's deposits: a penalty for the passenger and, if the ride has an arbiter, a guarantee of their fee (the loser pays)
