@@ -1,6 +1,6 @@
 import { describe, expect, test, afterAll } from 'bun:test';
 import { rmSync, mkdirSync } from 'node:fs';
-import { generateKeyPair, Log, MemoryLogStorage, FileLogStorage, serveParticipant, subscribeLog, type SignedRecord } from '../src/index.ts';
+import { closeOnSilence, subscribeStream, generateKeyPair, Log, MemoryLogStorage, FileLogStorage, serveParticipant, subscribeLog, type SignedRecord } from '../src/index.ts';
 
 const dir = new URL('../.test-data/ws/', import.meta.url).pathname;
 rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
@@ -87,5 +87,52 @@ describe('journal subscription over WebSocket', () => {
     await sub.ready;
     expect(got.map(r => r.body)).toEqual([2]);
     sub.close();
+  });
+});
+
+describe('a held subscription', () => {
+  test('the server went away and came back: the journal continues with what was missed, an event stream subscribes again', async () => {
+    const k = generateKeyPair(), me = generateKeyPair();
+    const log = await Log.open(k, new MemoryLogStorage());
+    let n = 0;
+    const streams = { 'demo.watch': (_e: unknown, send: (t: string, b: number) => void) => { send('demo.state', ++n); } } as never;
+    const start = (port: number) => serveParticipant({ keys: k, handlers: {}, log, port, streams });
+    let srv = start(0); const port = srv.port!, url = `http://127.0.0.1:${port}`;
+    const col = collector(), seen: string[] = [];
+    let again!: () => void; const back = new Promise<void>(r => { again = r; });
+    const a = subscribeLog(url, me, k.did, { keep: true, onRecords: col.push, onClose: () => seen.push('closed') });
+    const b = subscribeStream(url, me, k.did, 'demo.watch', null, { keep: true, onEvent: e => seen.push(String(e.body)), onDown: () => seen.push('down'), onUp: () => { if (n > 1) again(); } });
+    await Promise.all([a.ready, b.ready]);
+    srv.stop(true);
+    await log.append({ type: 'demo.note', body: 'while away' });
+    srv = start(port); stops.push(srv);
+    await Promise.all([col.until(1), back]);
+    expect(col.got[0]!.body).toBe('while away');
+    expect(seen).toEqual(['1', 'down', '2']);
+    a.close(); b.close();
+  });
+
+  test('refused by the other side — no more attempts; offline from the start — gets through when it appears', async () => {
+    const k = generateKeyPair(), me = generateKeyPair();
+    let tries = 0;
+    const streams = { 'demo.no': () => { tries++; throw new Error('no'); }, 'demo.yes': (_e: unknown, send: (t: string, b: null) => void) => { send('demo.state', null); } } as never;
+    const probe = Bun.serve({ port: 0, fetch: () => new Response('') }); const port = probe.port!; await probe.stop(true);
+    let got!: () => void; const event = new Promise<void>(r => { got = r; });
+    const c = subscribeStream(`http://127.0.0.1:${port}`, me, k.did, 'demo.yes', null, { keep: 'always', onEvent: () => got() });
+    await expect(c.ready).rejects.toThrow('closed');
+    const srv = serveParticipant({ keys: k, handlers: {}, port, streams }); stops.push(srv);
+    await event; c.close();
+    let end!: () => void; const ended = new Promise<void>(r => { end = r; });
+    subscribeStream(`http://127.0.0.1:${port}`, me, k.did, 'demo.no', null, { keep: 'always', onEvent: () => {}, onClose: () => end() });
+    await ended;
+    expect(tries).toBe(1);
+  });
+
+  test('silence: the other side stopped answering without closing the connection', async () => {
+    const srv = Bun.serve({ port: 0, fetch: (r, s) => s.upgrade(r) ? undefined : new Response(''), websocket: { open(ws) { ws.ping(); }, message() {} } });
+    const ws = new WebSocket(`ws://127.0.0.1:${srv.port}`);
+    closeOnSilence(ws, 200);
+    await new Promise(r => { ws.onclose = r; });
+    await srv.stop(true);
   });
 });

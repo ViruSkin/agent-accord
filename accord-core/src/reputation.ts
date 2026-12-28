@@ -320,6 +320,7 @@ import { subscribeStream, type StreamSubscription } from './ws.ts';
 /** Subscribe to reviews about a participant at an indexer: past ones at once, new ones by event. Verifying is up to the subscriber. */
 export function watchReviews(url: string, keys: KeyPair, indexer: Did, subject: Did, onReviews: (r: SignedRecord[]) => void, o: { onClose?: () => void; onError?: (e: Error) => void } = {}): StreamSubscription {
   return subscribeStream(url, keys, indexer, MT_INDEXER_REVIEWS_WATCH, { subject }, {
+    keep: true,
     onEvent: env => { if (env.type === MT_INDEXER_REVIEWS_PUSH) onReviews(((env.body as { reviews?: SignedRecord[] } | null)?.reviews ?? [])); },
     ...(o.onClose ? { onClose: o.onClose } : {}), ...(o.onError ? { onError: o.onError } : {}),
   });
