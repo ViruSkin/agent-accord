@@ -84,7 +84,7 @@ export async function startHousehold(s: HouseholdSite): Promise<Household> {
     { name: 'delicacies', service: 'commerce', filters: [{ path: 'category', op: 'in', values: ['food.seafood', 'food.meat'] }], mode: 'ask' }] }, 5_000_00);
   const car = await thing('car', 'car', 'Car', [
     repairForDevice({ chain: s.chain, arbiters, workshops: [{ did: workshop.did, url: shopOrg.url }] }),
-    parkingForDevice({ chain: s.chain, arbiters, lots: [{ did: parking.did, url: lotOrg.url, lot: 'Central Phuket P1' }] })], { until, otherwise: 'ask', rules: [
+    parkingForDevice({ chain: s.chain, arbiters, lots: [{ did: parking.did, url: lotOrg.url, lot: 'Central Phuket P1' }], warn_ms: 20_000 })], { until, otherwise: 'ask', rules: [
     { name: 'parking', service: 'parking', mode: 'auto', max: m(300_00), limits: [{ per_ms: DAY, count: 500 }] },
     { name: 'small maintenance', service: 'repair', filters: [{ path: 'work', op: 'in', values: ['oil change', 'tyre rotation'] }], mode: 'auto', max: m(3_000_00), limits: [{ per_ms: DAY, count: 50 }] }] }, 20_000_00);
   return { spec: s.spec, gw, fridge, car, workshop, parking, stop: () => { fridge.stop(); car.stop(); srv.stop(true); gw.agent.close(); } };

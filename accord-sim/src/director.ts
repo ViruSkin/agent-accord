@@ -75,15 +75,15 @@ export class Director {
 
   /** The shop packs and hands the order over, once. */
   private handOver(s: SimWorld['shops'][number], id: HashId) {
-    if (this.handed.has(id)) return;
+    // every node hears of every deal on the network: only the shop of this one acts
+    if (this.handed.has(id) || !s.node.deals().deal(id)) return;
     this.handed.add(id);
     void this.pause(2, 6).then(() => s.node.fact(id, 'handed_over').catch(() => {}));
   }
   /** A deal somebody else concluded (a device agent): it goes on like the others. */
   adopt(id: HashId, p: Plan) {
     this.plans.set(id, p);
-    const s = this.w.shops.find(x => x.node.party?.deal(id));
-    if (s) this.handOver(s, id);
+    for (const s of this.w.shops) this.handOver(s, id);
   }
 
   // ---------- shops: pack and hand over, agree to a settlement ----------
@@ -102,7 +102,7 @@ export class Director {
       const f = factOf(e), p = this.plan(e.escrow as HashId);
       // at the door the courier calls the buyer's phone over the near channel and the buyer confirms the meeting (ADR 0026):
       // "delivered" carries the buyer's signature — it also triggers the payout at the deadline if the buyer stays silent
-      if (f?.event === 'handed_over' && p && p.story !== 'lost')
+      if (f?.event === 'handed_over' && p && p.story !== 'lost' && c.node.deals().deal(e.escrow as HashId))
         void this.pause(4, 10).then(() => this.deliver(c.node, e.escrow as HashId, p)).catch(e2 => this.log(`delivery: ${(e2 as Error).message}`));
       if (f?.event === 'settlement' && f.role === 'buyer' && p)
         void this.pause(2, 5).then(() => c.node.fact(e.escrow as HashId, 'settlement', f.data).catch(() => {}));
