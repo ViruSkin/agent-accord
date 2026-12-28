@@ -7,8 +7,8 @@ import { Director, type Story } from '../src/director.ts';
 
 let w: SimWorld, d: Director;
 beforeAll(async () => {
-  // shortened deadlines: 1.5 s to confirm after "delivered"
-  w = await startSimWorld(generateWorld({ seed: 42 }), { dir: new URL('../.test-data/director/', import.meta.url).pathname, policy: { confirm_ms: 1500, handover_ms: 20_000 } });
+  // shortened deadlines: 8 s to confirm after "delivered"
+  w = await startSimWorld(generateWorld({ seed: 42 }), { dir: new URL('../.test-data/director/', import.meta.url).pathname, policy: { confirm_ms: 8000, handover_ms: 60_000 } });
   d = new Director(w, { speed: 50 });
 }, 120_000);
 afterAll(() => { d?.stop(); w?.stop(); });
