@@ -178,5 +178,26 @@ nothing new. The owner's agent takes part only in the messages below; purchases 
 - The network guarantees the amount and the power of attorney guarantees the spheres and the term. Following the rules and
   protecting the key are the responsibility of the device's maker.
 
+## Joint purse (v0, ADR 0127)
+Several participants act as one party: common money on the network (section 12 §Joint purse) under a charter that every one of
+them has accepted. Counterparties need nothing new.
+- **The charter**: `{ name, members, rules, change, share }`. `members` — `{ name, did, url }`; on joining each adds `key` (a one-time
+  voting key of this purse) and `pay_to` (where their share is paid). `rules` — `{ name, of, votes, max?, per? }`; `change` — `{ of, votes }`;
+  `share` — what a member who leaves takes: `contributed` (in proportion to what they put in), `equal`, `none`.
+- **Messages** are `purse.message` `{ sealed }`, sealed for the recipient. `invite { ref, charter }` → `accept { ref, key, pay_to }` or
+  `decline`. When all have accepted, the one who proposed opens the purse and sends `ready { purse, charter, secret, entries }`. The agent MUST
+  check that the terms on the network are exactly those of the charter and that the charter is the one its person accepted.
+- **A question.** `ask { id, purse, kind, title, acts, until, agreement? }` → `vote { ask, votes | null, reason? }`. An agent MUST open every hash it
+  votes for, MUST refuse if the openings do not match, and MUST show the person the parties and the recipients from the signed agreement
+  or say that there is none. `withdrawn` — the question is no longer needed. The person's own agent votes for what they themselves ask.
+- **The account book.** `entry { entry, openings? }` — who put in or spent how much and on what; `openings` let the others claim refunds.
+- **Leaving.** `leaving` asks the others. One of them leads: a new purse without the member, then one question with all the acts — the
+  terms of the former purse for winding it up, the share, the rest to the new purse. `ready { replaces, winding }` gives those who stay the
+  payments with their votes: any of them can finish. They MUST NOT move the money of the former purse before these payments are made; what comes
+  back later goes on to the new purse. If two members lead at once, the smaller did leads.
+- A change of members or rules without anyone leaving keeps the purse and its secret; a new member sees the money from the beginning.
+- **Delivery.** A message to a member who is offline waits with the sender; `hello { url }` on coming online asks for what has been waiting.
+  There is no polling.
+
 ## Open questions
 None.
