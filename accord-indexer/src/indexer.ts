@@ -95,6 +95,9 @@ const REVIEWS_PORTION = 512 * 1024;
 const FOLLOW_PAUSE_MAX_MS = 60_000;
 const lines = (xs: unknown[]) => xs.map(x => JSON.stringify(x) + '\n').join('');
 
+/** From how many copies of one participant the superseded ones are worth dropping. */
+const COMPACT_FROM = 200;
+
 export class Indexer {
   private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, readonly config: IndexerConfig, private readonly channel: ChannelFactory) {}
 
@@ -190,8 +193,21 @@ export class Indexer {
       const f = this.cPath(did);
       x = { all: existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as StoredCopy) : [], current: null };
       if (x.all.length || this.participant(did)) this.kept.set(did, x);
+      this.compact(did, x);
     }
     return x;
+  }
+  /**
+   * Leave only what is in force, once superseded versions make up most of the file. They are not needed even to prove a fork: each record holds
+   * the hash of the previous one, so a history that diverged earlier also differs in the later records we keep.
+   */
+  private compact(did: Did, x: { all: StoredCopy[]; current: StoredCopy[] | null }) {
+    if (x.all.length <= COMPACT_FROM) return;
+    const byKey = new Map(x.all.filter(c => c.key !== null).map(c => [`${c.record.type} ${c.key}`, c]));
+    const keep = x.all.filter(c => c.key === null || byKey.get(`${c.record.type} ${c.key}`) === c);
+    if (x.all.length <= 2 * keep.length) return;
+    writeFileAtomic(this.cPath(did), lines(keep));
+    x.all = keep; x.current = null;
   }
   /** All accepted copies of a participant's records. */
   copies(did: Did): StoredCopy[] { return [...this.store(did).all]; }
@@ -201,6 +217,7 @@ export class Indexer {
     // the store may have just been read from the file, already with this copy
     if (x.all.at(-1)?.id !== c.id) x.all.push(c);
     x.current = null;
+    this.compact(did, x);
   }
 
   /** Active objects: for types with a key — the latest record by key. */
