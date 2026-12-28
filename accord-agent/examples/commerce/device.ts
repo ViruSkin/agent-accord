@@ -1,12 +1,15 @@
 // Goods with delivery for a device agent (ADR 0110): it states what it needs, the cheapest suitable offer is found and bought
 // for the owner. The owner's rules are checked against the shop's signed listing.
-import { matchRecord, type Filter, type Json } from 'accord-core';
+import { matchRecord, type Fact, type Filter, type HashId, type Json } from 'accord-core';
 import type { Hit } from '../../src/index.ts';
 import type { DeviceService } from '../../src/device.ts';
+import { disputeKit } from '../dispute.ts';
+import { arbiterPayout } from './plan.ts';
 import { quotePurchase, executePurchase, type ChainRef } from './buy.ts';
 
 /** So many of the cheapest finds are asked for a full quote with delivery. */
 const QUOTES = 3;
+const MAX_DELAY = 2 ** 31 - 1;
 
 /** want: { filters: conditions of the search, text?, quantity }. */
 export const goodsForDevice = (o: { chain: ChainRef; arbiters: Parameters<typeof quotePurchase>[1]['arbiters']; policy?: Parameters<typeof executePurchase>[2]['policy']; schema?: string }): DeviceService => ({
@@ -34,5 +37,25 @@ export const goodsForDevice = (o: { chain: ChainRef; arbiters: Parameters<typeof
         return { agreement: r.agreementId };
       },
     };
+  },
+  dispute: disputeKit('buyer', o => arbiterPayout((o.terms as { fulfillment?: string }).fulfillment === 'pickup' ? 'pickup' : 'delivery')),
+  // handed to the carrier but not here by the promised time: one trigger at that moment tells the owner
+  start({ agent, context }, mine) {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const drop = (id: string) => { clearTimeout(timers.get(id)); timers.delete(id); };
+    agent.onDeals(e => {
+      const f = e.kind === 'fact' ? e.change.fact as unknown as Fact : null;
+      if (e.kind === 'closed' || (f?.event === 'delivered' && f.role === 'carrier')) return drop(e.escrow);
+      if (f?.event !== 'handed_over' || f.role !== 'seller' || timers.has(e.escrow) || !mine(e.escrow)) return;
+      const eta = Number((agent.deals.agreement(e.escrow as HashId)?.offer.terms as { delivery?: { eta_hours?: unknown } } | undefined)?.delivery?.eta_hours);
+      if (!Number.isFinite(eta)) return;
+      const due = Date.parse(f.at) + eta * 3_600_000;
+      const arm = () => { const left = due - Date.now(); timers.set(e.escrow, setTimeout(() => {
+        if (left > MAX_DELAY) return arm();
+        drop(e.escrow);
+        try { context().notice('the delivery is late: report a problem if it does not come', { agreement: e.escrow, promised: new Date(due).toISOString() }); } catch { /* no owner now */ }
+      }, Math.max(0, Math.min(left, MAX_DELAY)))); };
+      arm();
+    }, { replay: true });
   },
 });

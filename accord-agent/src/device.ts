@@ -5,8 +5,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AccordError, HttpChannel, createEnvelope, handleLogGet, isSealed, replyTo, request, serveParticipant, toB64u, unseal, decideNeed, MT_LOG_GET,
-  MT_DEVICE_PAIR, MT_DEVICE_GRANT, MT_DEVICE_WATCH, MT_DEVICE_STATUS, MT_DEVICE_ANSWER, MT_DEVICE_HELLO,
-  type DeviceNeed, type DeviceOffer, type DevicePolicy, type DeviceQuestion, type DeviceSpend, type DeviceStatus, type NeedStatus,
+  MT_DEVICE_PAIR, MT_DEVICE_GRANT, MT_DEVICE_WATCH, MT_DEVICE_STATUS, MT_DEVICE_ANSWER, MT_DEVICE_HELLO, MT_DEVICE_PROBLEM,
+  type DeviceMoney, type DeviceNeed, type DeviceOffer, type DevicePolicy, type DeviceQuestion, type DeviceSpend, type DeviceStatus, type NeedStatus,
   type Did, type Json, type MeetingToken, type MessageHandler, type ProximityLink, type StreamHandler } from 'accord-core';
 import { Agent, type PowerKit } from './agent.ts';
 
@@ -24,7 +24,18 @@ export interface PreparedOffer extends DeviceOffer {
   run(pay: OnBehalf): Promise<{ agreement: string }>;
 }
 /** What a service of the device works with. ask — a question to the owner that is not about money. */
-export interface DeviceContext { agent: Agent; principal: Did; place: DevicePlace; ask(title: string, details: Json): Promise<boolean>; notice(title: string, details: Json): void }
+export interface DeviceContext { agent: Agent; principal: Did; place: DevicePlace; ask(title: string, details: Json): Promise<boolean>; notice(title: string, details: Json): void;
+  /** Something is wrong with this deal of ours: stop the payout and ask the owner about a dispute. */
+  problem(agreement: string, reason: string): Promise<void> }
+/** How a dispute goes in a sphere with an arbiter. */
+export interface DeviceDispute {
+  /** The arbiter's fee, the deposit of the one who disputes; null — the deal has no arbiter. */
+  fee(agent: Agent, agreement: string): DeviceMoney | null;
+  /** Stop the payouts: this costs nothing and does not wait for the owner. */
+  stop(agent: Agent, agreement: string, reason: string): Promise<void>;
+  /** Put up the deposit from the allowance and hand the case to the arbiter. */
+  open(agent: Agent, agreement: string, reason: string, allowance: string): Promise<void>;
+}
 /** What a device can order: one per sphere, from examples/. */
 export interface DeviceService {
   /** The sphere profile without a version. */
@@ -32,6 +43,7 @@ export interface DeviceService {
   prepare(x: DeviceContext, want: Record<string, Json>): Promise<PreparedOffer>;
   /** Sign this act of our deal at a meeting? */
   act?(x: DeviceContext, agreement: string, act: string): Promise<boolean>;
+  dispute?: DeviceDispute;
   /** Watch the network events of the device's deals. */
   start?(x: { agent: Agent; context(): DeviceContext }, mine: (agreement: string) => boolean): void;
 }
@@ -39,7 +51,9 @@ export interface DeviceService {
 interface Need extends NeedStatus { need: DeviceNeed; round: number }
 interface Saved {
   code: string; owner: { did: Did; url: string } | null; grant: (Omit<DeviceGrant, 'power'> & { closed?: true }) | null; refs: number;
-  spent: DeviceSpend[]; needs: Need[]; questions: DeviceQuestion[]; notices: NonNullable<DeviceStatus['notices']>; deals: { agreement: string; service: string }[];
+  spent: DeviceSpend[]; needs: Need[]; questions: DeviceQuestion[]; notices: NonNullable<DeviceStatus['notices']>; deals: { agreement: string; service: string; need: string }[];
+  /** Questions about a dispute, by question id. */
+  disputes: Record<string, { agreement: string; reason: string }>;
 }
 const KEEP_NEEDS = 200;
 const publicNeed = ({ need: _n, round: _r, ...s }: Need): NeedStatus => s;
@@ -58,7 +72,8 @@ export class Device {
 
   private constructor(readonly agent: Agent, services: DeviceService[]) {
     this.s = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) as Saved
-      : { code: toB64u(crypto.getRandomValues(new Uint8Array(16))), owner: null, grant: null, refs: 0, spent: [], needs: [], questions: [], notices: [], deals: [] };
+      : { code: toB64u(crypto.getRandomValues(new Uint8Array(16))), owner: null, grant: null, refs: 0, spent: [], needs: [], questions: [], notices: [], deals: [], disputes: {} };
+    this.s.disputes ??= {};
     for (const x of services) this.services.set(x.name, x);
     // cut off in the middle of an order: the outcome is not known, so the amount stays counted. Questions about needs live on
     for (const n of this.s.needs) if (n.state === 'working') Object.assign(n, { state: 'failed', reason: 'the device was restarted: state the need again' });
@@ -76,10 +91,11 @@ export class Device {
     this.off = p.on(e => {
       // the owner closed the allowance (or revoked the power of attorney — then it closes by itself): nothing more to spend
       if (e.kind === 'fact' && (e.change.fact as { event?: string } | null)?.event === 'close' && e.escrow === this.s.grant?.allowance) this.takenBack();
-      if (e.kind === 'closed') { this.s.deals = this.s.deals.filter(d => d.agreement !== e.escrow); this.save(); }
+      if (e.kind === 'closed') this.over(e.escrow, (e.change.closure as { refunded?: boolean } | null)?.refunded === true);
     });
     const g = this.s.grant;
     if (g && !g.closed && p.deal(g.allowance)?.closed) this.takenBack();
+    for (const d of [...this.s.deals]) if (p.deal(d.agreement)?.closed) this.over(d.agreement, (p.deal(d.agreement)!.closure as { refunded?: boolean } | null)?.refunded === true);
     for (const [name, x] of this.services) x.start?.({ agent: this.agent, context: () => this.context() }, id => this.s.deals.some(d => d.agreement === id && d.service === name));
     this.srv = serveParticipant({ keys: this.agent.keys, handlers: this.handlers(), streams: this.streams(), log: this.agent.log, port: o.port, hostname: o.hostname ?? '127.0.0.1' });
     await this.hello();
@@ -106,8 +122,49 @@ export class Device {
     const g = this.grant();
     return { agent: this.agent, principal: this.s.owner!.did, place: g.place,
       ask: (title, details) => new Promise(res => { const q: DeviceQuestion = { id: toB64u(crypto.getRandomValues(new Uint8Array(12))), title, why: 'the device cannot decide this itself', details }; this.yes.set(q.id, res); this.putQuestion(q); }),
-      notice: (title, details) => { const n = { at: new Date().toISOString(), title, details }; if (!this.tell({ notices: [n] })) { this.s.notices.push(n); this.save(); } } };
+      notice: (title, details) => this.notice(title, details),
+      problem: async (agreement, reason) => { const q = await this.raise(agreement, reason); if (q) this.tell({ questions: [q] }); } };
   }
+  private notice(title: string, details: Json) { const n = { at: new Date().toISOString(), title, details }; if (!this.tell({ notices: [n] })) { this.s.notices.push(n); this.save(); } }
+
+  // ---------- problems and disputes ----------
+
+  /** A deal of ours is over. The owner hears of it if it did not go the usual way. */
+  private over(agreement: string, refunded: boolean) {
+    const d = this.s.deals.find(x => x.agreement === agreement);
+    if (!d) return;
+    this.s.deals = this.s.deals.filter(x => x !== d);
+    const asked = Object.entries(this.s.disputes).filter(([, x]) => x.agreement === agreement).map(([id]) => id);
+    for (const id of asked) delete this.s.disputes[id];
+    this.s.questions = this.s.questions.filter(q => !asked.includes(q.id));
+    this.save();
+    const n = this.s.needs.find(x => x.id === d.need);
+    if (refunded) this.notice(`the order fell through, all the money came back: ${n?.title ?? d.service}`, { agreement });
+    else if (n?.problem) this.notice(`the disputed order is closed: ${n.title ?? d.service}`, { agreement });
+  }
+  private disputed(agreement: string) {
+    const d = this.s.deals.find(x => x.agreement === agreement), k = d && this.services.get(d.service)?.dispute;
+    if (!d) throw new Error('there is no such open order');
+    const fee = k?.fee(this.agent, agreement);
+    if (!k || !fee) throw new Error('this order has no arbiter: it can only be settled with the seller');
+    return { d, k, fee, title: this.s.needs.find(n => n.id === d.need)?.title ?? d.service };
+  }
+  /** Stop the payout at once — a term may be running — and prepare the question: a dispute costs the arbiter's fee. null — already asked or disputed. */
+  private async raise(agreement: string, reason: string): Promise<DeviceQuestion | null> {
+    const { d, k, fee, title } = this.disputed(agreement), n = this.s.needs.find(x => x.id === d.need);
+    if (n?.problem) { const [id] = Object.entries(this.s.disputes).find(([, x]) => x.agreement === agreement) ?? []; return this.s.questions.find(q => q.id === id) ?? null; }
+    await k.stop(this.agent, agreement, reason);
+    if (n) this.set(n, { problem: reason });
+    const id = `dispute:${toB64u(crypto.getRandomValues(new Uint8Array(12)))}`;
+    const q: DeviceQuestion = { id, need: d.need, title: `open a dispute: ${title}`, why: reason, amount: fee, pay: this.agent.allowanceKey(`device:q:${id}`) as unknown as { key: Did; pay_to: Json },
+      details: { agreement, note: 'The payout is stopped. The arbiter\'s fee is a deposit: it comes back if you are right.' } };
+    this.s.disputes[id] = { agreement, reason };
+    this.s.questions.push(q); this.save();
+    return q;
+  }
+  /** The device itself sees that something is wrong with an order (a sensor, a camera, a missing item). */
+  async problem(need: string, reason: string): Promise<void> { await this.context().problem(this.dealOf(need), reason); }
+  private dealOf(need: string): string { const d = this.s.deals.find(x => x.need === need); if (!d) throw new Error('there is no such open order'); return d.agreement; }
 
   // ---------- needs ----------
 
@@ -167,7 +224,7 @@ export class Device {
       const a = allowance(), left = this.agent.allowanceLeft(a);
       if (left < o.amount.amount) return false;
       const r = await o.run({ principal: this.s.owner!.did, allowance: a });
-      this.s.deals.push({ agreement: r.agreement, service: svc.name });
+      this.s.deals.push({ agreement: r.agreement, service: svc.name, need: n.id });
       this.set(n, { state: 'done', agreement: r.agreement });
       await this.seen(() => this.agent.allowanceLeft(a) !== left);
       return true;
@@ -187,6 +244,22 @@ export class Device {
     const y = this.yes.get(q.id);
     if (y) { this.yes.delete(q.id); y(b.ok === true); return; }
     const n = this.s.needs.find(x => x.id === q.need);
+    const dispute = this.s.disputes[q.id];
+    if (dispute) {
+      delete this.s.disputes[q.id]; this.save();
+      const outcome = (problem: string) => { if (n) this.set(n, { problem }); };
+      // the payout stays stopped: the owner can settle with the seller or raise the problem again
+      if (b.ok !== true) { if (n) { delete n.problem; this.set(n, {}); } return; }
+      const escrow = String(b.allowance);
+      this.agent.acceptAllowance(escrow, `device:q:${q.id}`, this.s.owner!.did);
+      const job = this.buying.then(async () => {
+        await this.seen(() => this.agent.allowanceLeft(escrow) >= q.amount!.amount);
+        await this.disputed(dispute.agreement).k.open(this.agent, dispute.agreement, dispute.reason, escrow);
+        outcome(`${dispute.reason} — the case is with the arbiter`);
+      }).catch(e => outcome(`${dispute.reason} — the dispute was not opened: ${(e as Error).message}`));
+      this.buying = job;
+      return;
+    }
     if (!n || n.state !== 'asked') return;
     if (b.ok !== true) return this.set(n, { state: 'refused', reason: 'the owner declined' });
     const escrow = String(b.allowance), svc = this.services.get(n.need.service)!;
@@ -241,6 +314,17 @@ export class Device {
         this.s.grant = g; this.save();
         await this.seen(() => this.agent.allowanceLeft(g.allowance) > 0);
         return replyTo(keys, env, { type: MT_DEVICE_GRANT, body: { ok: true } });
+      },
+      [MT_DEVICE_PROBLEM]: async env => {
+        this.owned(env.from);
+        const b = (env.body ?? {}) as { need?: unknown; reason?: unknown; confirm?: unknown };
+        if (typeof b.need !== 'string' || typeof b.reason !== 'string' || !b.reason) throw new AccordError('bad_request', '{ need, reason, confirm? }');
+        try {
+          const agreement = this.dealOf(b.need), { fee, title } = this.disputed(agreement);
+          // the question goes back in the reply: the owner has already decided
+          const question = b.confirm === true ? await this.raise(agreement, b.reason) : null;
+          return replyTo(keys, env, { type: MT_DEVICE_PROBLEM, body: { title, fee, question } as unknown as Json });
+        } catch (e) { throw new AccordError('conflict', (e as Error).message); }
       },
       [MT_DEVICE_ANSWER]: async env => {
         this.owned(env.from);

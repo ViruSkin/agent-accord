@@ -3,7 +3,8 @@
 // accepted at once. An act with new damage goes to the owner.
 import { factsMatch, type Did, type HashId, type Json } from 'accord-core';
 import { quoteRepair, orderRepair, fetchActs, fetchEstimate, decide, isCovered, watchRepairs, type ArbiterChoice, type ChainRef } from './repair.ts';
-import { actHash } from './profile.ts';
+import { actHash, PAYOUT } from './profile.ts';
+import { disputeKit } from '../dispute.ts';
 import type { DeviceService } from '../../src/device.ts';
 
 /** want: { item, work, value } — value is what the item is worth: the workshop deposits that much. */
@@ -30,13 +31,14 @@ export const repairForDevice = (o: { chain: ChainRef; arbiters: ArbiterChoice; w
     const fresh = pending.defects.filter(d => !handover?.defects.includes(d));
     return !fresh.length || ask('new damage in the return act', { agreement, new_damage: fresh, done: pending.done ?? null });
   },
+  dispute: disputeKit('customer', () => PAYOUT.arbiter),
   start(x, mine) {
-    const { agent } = x;
+    const { agent } = x, raised = new Set<string>();
     watchRepairs(agent, n => {
       if (!mine(n.id)) return;
       const tell = (title: string) => { try { x.context().notice(title, { agreement: n.id }); } catch { /* no owner now */ } };
       if (n.kind === 'estimate') void fetchEstimate(agent, n.id).then(e => decide(agent, n.id, e, true)).catch(e => tell(`the estimate was not accepted: ${(e as Error).message}`));
-      else tell(n.reason);
-    });
+      else if (n.kind !== 'overcharge' || !raised.has(n.id)) tell(n.reason);     // about a dispute the owner gets a question
+    }, async (id, reason) => { await x.context().problem(id, reason); raised.add(id); });
   },
 });

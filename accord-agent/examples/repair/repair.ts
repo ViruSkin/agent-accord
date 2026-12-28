@@ -128,9 +128,9 @@ export async function disputeRepair(agent: Agent, id: HashId, reason: string) {
 export type RepairNotice = { id: HashId; kind: 'estimate' | 'ready' | 'overcharge' | 'lost'; reason: string };
 /**
  * Watch orders by network events: an estimate goes to the person; on "ready" the sum is checked at that very moment and, if wrong, disputed at once
- * (without a dispute it would go to the workshop); the item's value came to us — the item is lost.
+ * (without a dispute it would go to the workshop; dispute — how, if not with own money); the item's value came to us — the item is lost.
  */
-export function watchRepairs(agent: Agent, tell: (n: RepairNotice) => void): () => void {
+export function watchRepairs(agent: Agent, tell: (n: RepairNotice) => void, dispute: (id: HashId, reason: string) => Promise<unknown> = (id, reason) => disputeRepair(agent, id, reason)): () => void {
   return agent.party!.on((e: DealEvent) => {
     const id = e.escrow as HashId;
     if (agent.deals.agreement(id)?.offer.profile !== PROFILE) return;
@@ -140,7 +140,7 @@ export function watchRepairs(agent: Agent, tell: (n: RepairNotice) => void): () 
     if (f.event === 'estimate') tell({ id, kind: 'estimate', reason: 'the workshop named a price after inspection' });
     if (f.event === 'ready') {
       const cm = String((f.data as { price?: unknown }).price), got = agent.party!.amount(cm)?.value;
-      const wrong = (reason: string) => disputeRepair(agent, id, reason).then(() => tell({ id, kind: 'overcharge', reason }), err => tell({ id, kind: 'overcharge', reason: `${reason}; the dispute was not opened: ${(err as Error).message}` }));
+      const wrong = (reason: string) => dispute(id, reason).then(() => tell({ id, kind: 'overcharge', reason }), err => tell({ id, kind: 'overcharge', reason: `${reason}; the dispute was not opened: ${(err as Error).message}` }));
       owed(agent, id).then(want => got === want ? tell({ id, kind: 'ready', reason: 'ready to be collected' }) : wrong(`the workshop named ${got ?? 'an amount hidden from us'}, agreed ${want}`), err => wrong((err as Error).message));
     }
   });
