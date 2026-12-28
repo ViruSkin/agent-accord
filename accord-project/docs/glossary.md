@@ -15,6 +15,7 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Allowance | An amount of the principal's money on the network in the representative's name: the representative spends it only by moving it into deals, refunds and the remainder go to the principal; the principal closes it (ADR 0097). | ✅ |
 | Joint purse | Common money of several people on the network: it is spent only by the votes its rules ask for, and no member can take it alone beyond them (ADR 0127). | ✅ |
 | Purse charter | What the members of a joint purse have agreed to: who spends how much and with how many votes, who changes the rules, what a member who leaves takes (ADR 0127). | ✅ |
+| Budget | A joint purse filled from another one by a plan: every period anew, the rest goes back; its people cannot spend more and do not see the parent purse (ADR 0129). | ✅ |
 | Device agent | An appliance, vehicle or bot that is a participant with its own key: it searches, agrees and pays by itself for its owner, under a power of attorney and from an allowance (ADR 0110). | ✅ |
 | Owner's rules | What a device agent buys without asking (with a ceiling per order and per period), what it asks about and what it never orders (ADR 0110). | ✅ |
 | Indexer | A database an agent turns to when searching for goods, services and so on. Holds copies of participants' public records. It is not a source of truth and can be replaced without loss. Not required for a deal (ADR 0011). | ✅ |
