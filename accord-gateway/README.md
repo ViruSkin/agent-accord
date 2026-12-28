@@ -88,6 +88,10 @@ Common money of a family, flatmates or a workplace ([src/purses.ts](src/purses.t
 `accord_purse_change` (new rules, an invitation), `accord_purse_budget_stop` (a budget is proposed with `budget` in `accord_purse_propose`, ADR 0129), `accord_purse_motion` (a proposal to an assembly, ADR 0130), `accord_purse_leave`; `purse` (and `for_principal` — in an enterprise's name, ADR 0128) in `commerce_prepare_purchase` and in `accord_device_grant`. The AI proposes, the person confirms; a question of another member appears as
 a confirmation too, with the recipients from the signed agreement. Event `purse.notice` — news of the members.
 
+## Will (ADR 0133)
+`accord_will`, `accord_will_make`, `accord_will_withdraw` ([src/will.ts](src/will.ts)): the person confirms each on their page. If the registry has recorded a death by mistake, the page asks the person whether they are alive, and goes on asking until the time to
+object is over; the AI cannot answer that. Events: `will.state`, `will.inherited`.
+
 ## MCP endpoint (`/mcp`, Streamable HTTP, specification 2026-07-28)
 SDK v2 (`@modelcontextprotocol/server`). No sessions: every request is served separately.
 Older clients (2025) also work.
