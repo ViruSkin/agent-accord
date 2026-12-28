@@ -57,14 +57,33 @@ describe('a network of four nodes', () => {
   });
 
   test('links between nodes broke without a restart — the nodes dial each other again and the network goes on', async () => {
-    const socks = (n: ChainNode) => (n as unknown as { peers: Map<string, { close(): void }> }).peers;
+    const socks = (n: ChainNode) => (n as unknown as { links: Map<{ close(): void }, unknown> }).links;
     const h = Math.max(...nodes.map(n => n.height));
-    for (const n of nodes) for (const p of [...socks(n).values()]) p.close();
+    for (const n of nodes) for (const p of [...socks(n).keys()]) p.close();
     const issuer = await connect(W.issuerA, 2), dan = generateKeyPair();
     const res = await issuer.must('issue', { to: dan.did, currency: 'THB', amount: 3_00 });
     expect(res.height).toBeGreaterThan(h);
     await Promise.all(nodes.map(n => reach(n, res.height)));
     expect(same()).toBe(true);
+  });
+
+  test('a stranger can neither take a validator\'s place nor start a height; an old answer does not fit another connection', async () => {
+    const n = nodes[0]!, links = () => [...(n as unknown as { links: Map<unknown, { did: string | null }> }).links.values()].map(l => l.did);
+    const u = n.url.replace('http', 'ws') + '/p2p', victim = W.nodes[1]!.did, height = n.height, before = links().filter(d => d === victim).length;
+    const step = () => (n as unknown as { consensus: { step: string } }).consensus.step;
+    const ws = new WebSocket(u), got: string[] = [];
+    await new Promise<void>(r => { ws.onmessage = ev => { got.push(String(ev.data)); r(); }; });
+    const c = (JSON.parse(got[0]!) as { c: string }).c;
+    // the victim's own hello for another connection
+    ws.send(JSON.stringify({ t: 'hello', did: victim, height: 1e9, c, sig: (nodes[1] as unknown as { hello(c: string): { sig: string } }).hello('A'.repeat(43)).sig }));
+    ws.send(JSON.stringify({ t: 'vote', v: signVote(generateKeyPair(), { chain: W.g.chain, kind: 'prevote', height: height + 1, round: 0, block: null }) }));
+    ws.send(JSON.stringify({ t: 'get_blocks', from: 1 }));
+    // the node answers our own challenge after everything sent above: by then it has processed it
+    await new Promise<void>(r => { ws.onmessage = ev => { if (String(ev.data).includes('"hello"')) r(); }; ws.send(JSON.stringify({ t: 'challenge', c: 'B'.repeat(43) })); });
+    expect(links().filter(d => d === victim).length).toBe(before);
+    expect(step()).toBe('idle');
+    expect(got.length).toBe(1);
+    ws.close();
   });
 
   test('transferable document: only the current holder transfers it, and no more than allowed', async () => {
@@ -91,11 +110,11 @@ describe('a network of four nodes', () => {
     const [ca, cs, cr] = [await connect(agency), await connect(stranger), await connect(relying, 1)];
     // a stranger's "revocation" with the same tag does not count: the stranger did not sign the document
     expect((await cs.send('document.revoke', documentRevokeBody(doc))).ok).toBe(true);
-    expect(await documentRevocation(nodes[0]!.url, doc)).toBeNull();
+    expect(await documentRevocation({ url: nodes[0]!.url, chain: W.g.chain }, doc)).toBeNull();
     const heard = new Promise<{ by: string }>(r => cr.on(e => { if (e.kind === 'document' && e.tag === statusTag(doc) && e.by === agency.did) r(e as never); }));
     expect((await ca.send('document.revoke', documentRevokeBody(doc))).ok).toBe(true);
     expect((await heard).by).toBe(agency.did);                       // the verifying party learned of it at the moment of revocation
-    expect((await documentRevocation(nodes[2]!.url, doc))?.by).toBe(agency.did);
+    expect((await documentRevocation(ca, doc))?.by).toBe(agency.did);
     expect((await ca.send('document.revoke', documentRevokeBody(doc))).error).toContain('already');
   });
 

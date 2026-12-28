@@ -1,45 +1,48 @@
 // Network client: signs operations, sends them to a node and learns the result by subscription — without polling.
-import { closeOnSilence, reconnectPause, useTag, holdingTag, statusTag, type AuditTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'accord-core';
+import { closeOnSilence, reconnectPause, anchorRotations, canonicalString, useTag, holdingTag, statusTag, type Anchored, type AuditTag, type Did, type HashId, type Json, type KeyPair, type UnsignedDocument } from 'accord-core';
 import { signTx, txId, type Tx, type TxType } from './tx.ts';
 import { signWatch } from './node.ts';
 import { blockId, commitOk, type Block, type BlockHeader, type Commit } from './block.ts';
 import { verifyStateProof, type StateKey, type StateProof } from './merkle.ts';
 import type { AccountView } from './views.ts';
-import type { AuditConfig, AuditCopy } from './state.ts';
+import { genesisBound, genesisState, validatorsOf, type AuditConfig, type AuditCopy, type Genesis } from './state.ts';
 
 export interface TxResult { id: HashId; ok: boolean; error: string | null; height: number }
 export type ClientEvent = Record<string, unknown> & { kind: string };
 
+/**
+ * Where a check asks the network: a client, or a node and the network's name. An answer about a document or a deal is taken only with a
+ * proof under the decision of the validators: the node itself is not trusted (spec 12 §Light check).
+ */
+export type ChainSource = Pick<ChainClient, 'proven'> | { url: string; chain: string };
+const read = (src: ChainSource, key: StateKey) => 'proven' in src ? src.proven(key) : trustOf(src.url, src.chain).then(t => provenState(src.url, key, t)).then(r => r.value);
+
 /** Which document use tags are already on the network: when and by whom. A one-time request to the node before a decision. */
-export async function documentUses(url: string, tags: HashId[]): Promise<Record<string, { at: number; by: Did } | null>> {
-  const u = new URL('/uses', url); u.searchParams.set('tags', tags.join(','));
-  const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) throw new Error(`network node: HTTP ${r.status}`);
-  return await r.json() as Record<string, { at: number; by: Did } | null>;
+export async function documentUses(src: ChainSource, tags: HashId[]): Promise<Record<string, { at: number; by: Did } | null>> {
+  return Object.fromEntries(await Promise.all(tags.map(async t => [t, await read(src, ['use', t])]))) as Record<string, { at: number; by: Did } | null>;
 }
 
 /**
  * How many times the document has been used and when the next use is possible (by the network clock). next = null — fully used.
  * The network will check it anyway: it does not accept a repeated tag or a use that is too early.
  */
-export async function documentUseState(url: string, doc: UnsignedDocument): Promise<{ used: number; count: number; next: number | null; ready_at: number }> {
+export async function documentUseState(src: ChainSource, doc: UnsignedDocument): Promise<{ used: number; count: number; next: number | null; ready_at: number }> {
   const count = doc.uses?.count ?? 0;
   if (!count) throw new Error('the document has no uses');
-  const tags = Array.from({ length: count }, (_, i) => useTag(doc, i));
-  const m = await documentUses(url, tags);
-  let used = 0;
-  while (used < count && m[tags[used]!]) used++;
-  if (used === count) return { used, count, next: null, ready_at: Number.POSITIVE_INFINITY };
-  return { used, count, next: used, ready_at: used === 0 ? 0 : m[tags[used - 1]!]!.at + doc.uses!.interval_ms };
+  // uses go in order: the first tag that is not there is the next use
+  let last: { at: number } | null = null;
+  for (let i = 0; i < count; i++) {
+    const u = (await documentUses(src, [useTag(doc, i)]))[useTag(doc, i)] ?? null;
+    if (!u) return { used: i, count, next: i, ready_at: last ? last.at + doc.uses!.interval_ms : 0 };
+    last = u;
+  }
+  return { used: count, count, next: null, ready_at: Number.POSITIVE_INFINITY };
 }
 
 /** Who holds a transferable document now: the holder's one-time key, the number of transfers and the maximum. null — not registered. */
 /** issuer — the issuing party (the document's signer): only its registration is in force; someone else's with the same tag does not count. */
-export async function documentHolding(url: string, doc: UnsignedDocument, issuer: Did): Promise<{ holder: Did; hops: number; max: number; issuer: Did; at: number } | null> {
-  const u = new URL('/holding', url); u.searchParams.set('tag', holdingTag(doc)); u.searchParams.set('issuer', issuer);
-  const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) throw new Error(`network node: HTTP ${r.status}`);
-  return await r.json() as { holder: Did; hops: number; max: number; issuer: Did; at: number } | null;
+export async function documentHolding(src: ChainSource, doc: UnsignedDocument, issuer: Did): Promise<{ holder: Did; hops: number; max: number; issuer: Did; at: number } | null> {
+  return await read(src, ['holding', `${issuer}#${holdingTag(doc)}`]) as { holder: Did; hops: number; max: number; issuer: Did; at: number } | null;
 }
 
 /**
@@ -47,13 +50,9 @@ export async function documentHolding(url: string, doc: UnsignedDocument, issuer
  * signers counts — someone else's entry with the same tag means nothing. A one-time request to the node at the moment of checking;
  * after that, the document event in the subscription, without polling.
  */
-export async function documentRevocation(url: string, doc: UnsignedDocument & { sigs: { by: Did }[] }): Promise<{ by: Did; at: number } | null> {
-  const u = new URL('/revocations', url); u.searchParams.set('tags', statusTag(doc));
-  const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
-  if (!r.ok) throw new Error(`network node: HTTP ${r.status}`);
-  const m = ((await r.json()) as Record<string, Record<string, number> | null>)[statusTag(doc)] ?? {};
-  const s = doc.sigs.map(x => x.by).find(by => m[by] !== undefined);
-  return s ? { by: s, at: m[s]! } : null;
+export async function documentRevocation(src: ChainSource, doc: UnsignedDocument & { sigs: { by: Did }[] }): Promise<{ by: Did; at: number } | null> {
+  for (const { by } of doc.sigs) { const at = await read(src, ['doc_revoked', statusTag(doc), by]); if (at !== null) return { by, at: at as number }; }
+  return null;
 }
 /** The body of a document.revoke operation. */
 export const documentRevokeBody = (doc: UnsignedDocument): Json => ({ tag: statusTag(doc) });
@@ -99,7 +98,9 @@ export class ChainClient {
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
   private closed = false;
-  private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket) {}
+  private constructor(readonly url: string, readonly keys: KeyPair, readonly chain: string, private ws: WebSocket, readonly trust: ChainTrust) {}
+  /** The value of a state leaf (null — there is none), proven under the decision of the validators. */
+  async proven(key: StateKey): Promise<Json | null> { return (await provenState(this.url, key, this.trust)).value; }
 
   get did(): Did { return this.keys.did; }
 
@@ -109,21 +110,24 @@ export class ChainClient {
   }
 
   /** Connect to a node and subscribe to one's own account. Ready when the account snapshot has arrived. */
-  static connect(url: string, keys: KeyPair, chain: string): Promise<ChainClient> {
+  static async connect(url: string, keys: KeyPair, chain: string): Promise<ChainClient> {
+    const trust = await trustOf(url, chain);
     const ws = ChainClient.socket(url);
-    const c = new ChainClient(url, keys, chain, ws);
+    const c = new ChainClient(url, keys, chain, ws, trust);
     return new Promise((resolve, reject) => {
-      ws.onopen = () => ws.send(JSON.stringify(signWatch(keys, chain)));
       ws.onerror = () => reject(new Error('the node is unavailable'));
       ws.onclose = () => reject(new Error('the node closed the subscription'));
-      ws.onmessage = ev => { if (c.receive(String(ev.data)) === 'snapshot') { c.keep(ws); resolve(c); } };
+      ws.onmessage = ev => { if (c.receive(String(ev.data), ws) === 'snapshot') { c.keep(ws); resolve(c); } };
     });
   }
 
   /** Parse a message from the node: a snapshot or a block's events. */
-  private receive(raw: string): 'snapshot' | 'events' {
-    const m = JSON.parse(raw) as { t: string; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[] };
+  private receive(raw: string, ws: WebSocket, since?: number): 'challenge' | 'snapshot' | 'events' {
+    const m = JSON.parse(raw) as { t: string; c?: string; keys?: Record<Did, Anchored[]>; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[] };
+    // the subscription is signed for this very connection
+    if (m.t === 'challenge') { ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain, String(m.c)) as Record<string, Json>), ...(since !== undefined ? { since } : {}) })); return 'challenge'; }
     if (m.t === 'snapshot') {
+      for (const [did, r] of Object.entries(m.keys ?? {})) anchorRotations(did as Did, r);
       // on reconnection the snapshot does not replace what has already been processed: the node will resend what was missed as block events
       if (!this.height) { if (m.pool) this.pool = m.pool; if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; this.height = m.height; }
       if (m.account) this.account = m.account;
@@ -132,6 +136,11 @@ export class ChainClient {
     this.height = Math.max(this.height, m.height);
     if (m.account) this.account = m.account;
     for (const e of m.events ?? []) {
+      // from now on the previous key set of this participant is not accepted here either
+      if (e.kind === 'keys') anchorRotations(e.did as Did, e.rotations as Anchored[]);
+      // the snapshot is kept up to date: a wallet attached later starts from the whole tree
+      if (e.kind === 'pool') { this.pool.outputs.push(...e.outputs as ChainClient['pool']['outputs']); this.pool.nullifiers.push(...e.nullifiers as string[]); }
+      if (e.kind === 'member') this.members.push({ index: e.index as number, leaf: e.leaf as string } as ChainClient['members'][number]);
       if (e.kind === 'tx') { const id = e.id as HashId; const w = this.waiting.get(id); if (w) { this.waiting.delete(id); w({ id, ok: e.ok as boolean, error: (e.error as string | null) ?? null, height: m.height }); } }
       // a subscriber does not break delivery: otherwise the message's other events (operation results) would be lost
       for (const fn of this.listeners) { try { fn(e, m.height); } catch (err) { console.error('a network client subscriber failed:', (err as Error).stack); } }
@@ -147,7 +156,7 @@ export class ChainClient {
     this.ws = ws;
     closeOnSilence(ws);
     ws.onerror = () => {};
-    ws.onmessage = ev => { this.receive(String(ev.data)); };
+    ws.onmessage = ev => { this.receive(String(ev.data), ws); };
     ws.onclose = () => { if (!this.closed) this.reconnect(0); };
   }
 
@@ -156,8 +165,7 @@ export class ChainClient {
     const since = this.height;
     const ws = ChainClient.socket(this.url);
     let ok = false;
-    ws.onopen = () => ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain) as Record<string, Json>), since }));
-    ws.onmessage = ev => { if (this.receive(String(ev.data)) === 'snapshot') { ok = true; this.keep(ws); } };
+    ws.onmessage = ev => { if (this.receive(String(ev.data), ws, since) === 'snapshot') { ok = true; this.keep(ws); } };
     // the node is unavailable — the next attempt comes after a growing pause (this restores the connection, it does not check the state)
     ws.onclose = () => { if (!ok && !this.closed) setTimeout(() => this.reconnect(attempt + 1), reconnectPause(attempt + 1)); };
     ws.onerror = () => {};
@@ -188,17 +196,51 @@ export class ChainClient {
   }
 }
 
+/** The validators a client trusts; height — the block that last confirmed the list. */
+export interface ChainTrust { chain: string; validators: Did[]; height?: number }
+const trusts = new Map<string, ChainTrust>();
 /**
- * Light check of a state leaf without trusting the node (spec 12 §State root): the decision on the block is signed
- * by a quorum of known validators, the root is from this block, the proof matches the root.
+ * Trust kept from an earlier run (or given by the settings): the validators and the height already seen. Without it a start is from the genesis,
+ * and if most of the validators have changed since then, their decisions cannot be tied to it.
  */
-export async function provenState(url: string, key: StateKey, trust: { chain: string; validators: Did[] }): Promise<{ height: number; value: Json | null }> {
+export function rememberTrust(t: ChainTrust) {
+  const k = trusts.get(t.chain);
+  if (!k) trusts.set(t.chain, { ...t, validators: [...t.validators] });
+  else if ((t.height ?? 0) > (k.height ?? 0)) { k.height = t.height!; k.validators = [...t.validators]; }
+}
+/**
+ * The initial trust: the genesis is taken from the node and checked against the network's name, which is bound to it. From then on the list of
+ * validators is updated by proofs under the decisions of those already known.
+ */
+export async function trustOf(url: string, chain: string): Promise<ChainTrust> {
+  const known = trusts.get(chain);
+  if (known) return known;
+  const r = await fetch(new URL('/genesis', url), { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  if (!r?.ok) throw new Error('the node is unavailable');
+  const g = await r.json() as Genesis;
+  if (g?.chain !== chain || !genesisBound(g)) throw new Error('the node is of another network: its genesis does not match the network name');
+  const t: ChainTrust = { chain, validators: validatorsOf(genesisState(g)), height: 0 };
+  trusts.set(chain, t);
+  return t;
+}
+
+/**
+ * Light check of a state leaf without trusting the node (spec 12 §Light check): the decision on the block is signed
+ * by a quorum of known validators, the root is from this block, the proof matches the root. A node can still answer with an older state,
+ * but not older than the one this trust has already seen: blocks come only when there is work, so the age of a block says nothing.
+ */
+export async function provenState(url: string, key: StateKey, trust: ChainTrust): Promise<{ height: number; value: Json | null }> {
   const u = new URL('/proof', url); u.searchParams.set('key', JSON.stringify(key));
+  const seen = trust.height ?? 0;
   const r = await fetch(u, { signal: AbortSignal.timeout(10_000) });
+  if (r.status === 404 && !seen) return { height: 0, value: null };                                   // there are no blocks yet
   if (!r.ok) throw new Error(`the node did not give a proof: ${r.status}`);
-  const a = await r.json() as { block: BlockHeader; commit: Commit; proof: StateProof };
+  const a = await r.json() as { block: BlockHeader; commit: Commit; proof: StateProof; head: StateProof };
   if (a.block?.chain !== trust.chain || blockId(a.block) !== a.commit?.block || a.commit.height !== a.block.height) throw new Error('the decision is not about this block');
   if (!commitOk(a.commit, trust.validators, trust.chain)) throw new Error('the block is not signed by a quorum of known validators');
-  if (JSON.stringify(a.proof?.key) !== JSON.stringify(key) || !verifyStateProof(a.block.state, a.proof)) throw new Error('the proof does not match the state root');
+  if (canonicalString(a.proof?.key as Json) !== canonicalString(key as Json) || !verifyStateProof(a.block.state, a.proof)) throw new Error('the proof does not match the state root');
+  if (a.block.height < seen) throw new Error(`the node answered with a state older (${a.block.height}) than the one already seen (${seen})`);
+  if (canonicalString(a.head?.key as Json) !== '["head"]' || !verifyStateProof(a.block.state, a.head)) throw new Error('the list of validators is not proven');
+  if (a.block.height > (trust.height ?? 0)) { trust.height = a.block.height; trust.validators = (a.head.value as { validators: Did[] }).validators; }
   return { height: a.block.height, value: a.proof.value };
 }

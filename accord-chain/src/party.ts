@@ -2,37 +2,56 @@
 // facts with hidden amounts. "Claimed by whoever is entitled": as soon as the network has marked a line
 // "to be paid out" (we are the recipient) or "to be refunded" (we put it in), the party claims it itself.
 // ADR 0009 item 21, ADR 0010.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPairFromSeed, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
-import { ChainClient, type TxResult } from './client.ts';
+import { keyPairFromSeed, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
+import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
 import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress } from './wallet.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
 import { hex, proveGroupSum } from './zk.ts';
-import type { LineState, PlanPublic, TaxRate } from './state.ts';
+import type { LineState, PEscrow, PlanPublic, TaxRate } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null;
+  /** The line is not what the agreement says (another currency or payout): it is not a payment under this deal, whatever its amount. */
+  wrong?: string | undefined;
   /** The line has left by a hidden move (ADR 0095): the leaf in the note tree, its number, deadline, destination (commit). */
   hidden?: { leaf: string; pool_index: number; until: number; commit: string } }
 export interface DealView { id: string; plan: PlanPublic; keys: Record<string, Did>; lines: DealLine[]; facts: Fact[]; closed: boolean; closure: Json | null;
   /** The roles' deposits: the lower bound of the amount proven to the network (the amount itself is hidden). */ deposits?: { role: string; min: number }[]; /** The time of the lock (the plan's deadlines are counted from it). */ funded_at?: number }
 /** A deal event for the party's application: a change on the network and, if it is about a line, the line itself. */
-export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine }
+export interface DealEvent { escrow: string; kind: string; change: Record<string, Json>; line?: DealLine;
+  /** For a fact: no such fact (event and role) has been in this deal before. The network accepts any event name from any role, also again. */
+  first?: boolean }
+/**
+ * The fact of this event if it is event by role and the first such in the deal; otherwise null. A party MUST NOT act on the name
+ * of a fact alone: any role of the deal can post a fact with any name (spec 05 §Facts), and only the plan checks who stated it.
+ */
+export function factBy(e: DealEvent, event: string, role: string | readonly string[]): Fact | null {
+  const f = e.kind === 'fact' ? e.change.fact as unknown as Fact : null;
+  return f && e.first && f.event === event && (typeof role === 'string' ? f.role === role : role.includes(f.role)) ? f : null;
+}
 
 const ZERO = hex(0n);
+const isFirst = (facts: Fact[], i: number) => !facts.slice(0, i).some(x => x.event === facts[i]!.event && x.role === facts[i]!.role);
 interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   /** The payment terms from the agreement (canonical { plan, keys }): the opening of the deal on the network is checked against them. */
-  expect?: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }>;
+  expect?: Record<string, string>;
+  /** The currency of the deal from the agreement: a line in another one is not a payment. */
+  currency?: Record<string, string>; openings: Record<string, LineOpening[]>; amounts: Record<string, { value: number; blind: string }>;
   /** Hidden review tickets: deal → secret and the subject (spec 07 §Hidden review). */
   tickets?: Record<string, { secret: string; subject: Did; role: string }>;
   /** Our lines taken out by a hidden move and not moved on yet: at the deadline — back to ourselves (survives a restart). */
   hidden?: Record<string, { escrow: string; opening: LineOpening; pool_index: number; until: number; commit: string }>;
   /** Lines whose leaf is already spent (moved on or taken back). */
   hidden_done?: Record<string, true>;
+  /** Which key set the wallet's spending key comes from (moveWallet). */
+  wallet_gen?: number;
   /** Deals we know to be closed: on startup we do not ask for their outcome. */
-  closed?: Record<string, true> }
+  closed?: Record<string, true>;
+  /** The network's validators and the height we have already seen proven: after a restart a node cannot show us an earlier state. */
+  trust?: ChainTrust }
 
 export class Party {
   private saved: Saved = { keys: {}, bind: {}, openings: {}, amounts: {} };
@@ -68,16 +87,18 @@ export class Party {
    */
   static async open(o: { dir: string; keys: KeyPair; url: string; chain: string; of?: Party; prepare?: (p: Party) => void }): Promise<Party> {
     mkdirSync(o.dir, { recursive: true });
-    const client = await ChainClient.connect(o.url, o.keys, o.chain);
-    const wallet = new Wallet(o.keys, o.of?.wallet ?? null);
-    const p = new Party(o.dir, o.keys, client, wallet);
     const f = join(o.dir, 'party.json');
-    if (existsSync(f)) p.saved = JSON.parse(readFileSync(f, 'utf8')) as Saved;
+    const saved = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Saved : null;
+    if (saved?.trust?.chain === o.chain) rememberTrust(saved.trust);
+    const client = await ChainClient.connect(o.url, o.keys, o.chain);
+    const wallet = new Wallet(o.keys, o.of?.wallet ?? null, saved?.wallet_gen ?? 0);
+    const p = new Party(o.dir, o.keys, client, wallet);
+    if (saved) p.saved = saved;
     o.prepare?.(p);
     client.on(e => { if (e.kind === 'pescrow') p.enqueue(e.id as string, e.change as Record<string, Json>); });
     await wallet.attach(client);
-    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[] }[]) {
-      p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) })) as never });
+    for (const s of client.pescrows as { id: string; plan: PlanPublic; keys: Record<string, Did>; funded_at: number; facts: { fact: Fact }[]; deposits?: { role: string; amount: number }[]; lines: { cm: string; payout: number; funder: string; state: LineState; src_cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[] }[]) {
+      p.enqueue(s.id, { kind: 'opened', plan: s.plan as never, keys: s.keys, funded_at: s.funded_at, lines: s.lines.map((l, index) => ({ index, payout: l.payout, funder: l.funder, cm: l.cm, opening: l.opening, ...(l.payer_opening ? { payer_opening: l.payer_opening } : {}) })) as never });
       s.facts.forEach(f => p.enqueue(s.id, { kind: 'fact', fact: f.fact as never, openings: {} }));
       (s.deposits ?? []).forEach(d => p.enqueue(s.id, { kind: 'deposit', role: d.role, min: d.amount, lines: [] }));
       s.lines.forEach((l, index) => { if (l.state !== 'locked') p.enqueue(s.id, { kind: l.state, index, cm: l.cm, src_cm: l.src_cm }); });
@@ -85,7 +106,29 @@ export class Party {
     await p.queue;
     await p.recoverHidden();
     await p.recoverClosed();
+    // someone may have paid to a former address, or the move was interrupted
+    for (let gen = 0; gen < wallet.gen; gen++) await p.sweepFrom(gen, wallet.address);
     return p;
+  }
+
+  private async sweepFrom(gen: number, to: ShieldedAddress) {
+    const old = new Wallet(this.keys, null, gen);
+    await old.attach(this.client);
+    await old.sweep(to);
+  }
+  /**
+   * After a key rotation: move the shielded wallet to an address of the current key set, so that the former secrets no longer spend the money
+   * (spec 12 §Shielded wallets). Lines of open deals are bound to the present address, so they have to be closed first. Afterwards the party is
+   * opened anew: its wallet is at the new address.
+   */
+  async moveWallet(): Promise<ShieldedAddress> {
+    const gen = this.keys.gen;
+    if (gen === this.wallet.gen) throw new Error('the wallet is already on the current key set: rotate the keys first');
+    if ([...this.deals.values()].some(d => !d.closed) || Object.keys(this.saved.hidden ?? {}).length) throw new Error('there are open deals: their lines are bound to the present address, close them first');
+    const next = new Wallet(this.keys, null, gen);
+    this.saved.wallet_gen = gen; this.persist();        // recorded first: an interrupted move is finished on the next opening
+    await this.wallet.sweep(next.address);
+    return next.address;
   }
 
   get did(): Did { return this.keys.did; }
@@ -100,8 +143,8 @@ export class Party {
       if (d.closed) continue;
       const ev = (kind: string, change: Record<string, Json>, line?: DealLine) => { try { fn({ escrow: d.id, kind, change, ...(line ? { line } : {}) } as DealEvent); } catch { /* */ } };
       ev('opened', { kind: 'opened', plan: d.plan as unknown as Json, keys: d.keys as unknown as Json });
-      for (const l of d.lines) if (l?.opening) ev('line', { kind: 'line' }, l);
-      for (const f of d.facts) ev('fact', { kind: 'fact', fact: f as unknown as Json });
+      for (const l of d.lines) if (l?.opening && !l.wrong) ev('line', { kind: 'line' }, l);
+      d.facts.forEach((f, i) => { try { fn({ escrow: d.id, kind: 'fact', change: { kind: 'fact', fact: f as unknown as Json }, first: isFirst(d.facts, i) }); } catch { /* */ } });
       for (const x of d.deposits ?? []) ev('deposit', { kind: 'deposit', role: x.role, min: x.min, lines: [] });
       for (const l of d.lines) if (l && l.state !== 'locked') ev(l.state, { kind: l.state, index: l.index, cm: l.cm, src_cm: l.src_cm }, l);
     }
@@ -110,11 +153,11 @@ export class Party {
   }
   deal(escrow: string): DealView | undefined { return this.deals.get(escrow); }
   /** Our lines in a deal: those where we are the recipient or that we put in. */
-  myLines(escrow: string): DealLine[] { return this.deals.get(escrow)?.lines.filter(l => l.opening) ?? []; }
+  myLines(escrow: string): DealLine[] { return this.deals.get(escrow)?.lines.filter(l => l.opening && !l.wrong) ?? []; }
   /** The opening of a hidden amount, if we know it. */
   amount(cm: string) { return this.saved.amounts[cm] ?? null; }
 
-  private persist() { writeFileSync(join(this.dir, 'party.json'), JSON.stringify(this.saved, null, 2) + '\n', { mode: 0o600 }); }
+  private persist() { this.saved.trust = this.client.trust; writeJson(join(this.dir, 'party.json'), this.saved); }
 
   // ---------- one-time deal keys ----------
   /** A deal key by reference (for example, a quote id): a new one or the one already given out. */
@@ -131,9 +174,10 @@ export class Party {
     return false;
   }
   /** The payment terms from the agreement: a deal opened on the network with a different plan or keys is not recognized by the party (spec 05 §Network). */
-  expectTerms(escrow: string, payment: { plan: Json; keys: Record<string, Did> }) {
+  expectTerms(escrow: string, payment: { plan: Json; keys: Record<string, Did>; currency?: string }) {
     const want = canonicalString({ plan: payment.plan, keys: payment.keys });
     (this.saved.expect ??= {})[escrow] = want;
+    if (payment.currency !== undefined) (this.saved.currency ??= {})[escrow] = payment.currency;
     this.persist();
     // the deal has already arrived from the network, and we have learned the terms only now: not under the agreement — forget it
     const d = this.deals.get(escrow);
@@ -141,6 +185,11 @@ export class Party {
       this.deals.delete(escrow);
       this.emit({ escrow, kind: 'mismatch', change: { kind: 'opened', plan: d.plan as unknown as Json, keys: d.keys as unknown as Json } });
     }
+  }
+  /** The hash hides the currency from the network, so the payer could lock the right number in another one: the party checks it (spec 05 §Network). */
+  private lineWrong(escrow: string, op: LineOpening): string | undefined {
+    const want = this.saved.currency?.[escrow];
+    return want !== undefined && op.currency !== want ? `the line is in ${op.currency}, and the deal is in ${want}` : undefined;
   }
   /** The secret of a deal's role key — to give it to a staff member's device (spec 01 §Organization staff). */
   dealSeed(escrow: string): string {
@@ -162,17 +211,20 @@ export class Party {
     await this.ensure(o.lines.reduce((s, l) => s + l.cap, 0), o.currency);
     const r = await this.wallet.lockEscrow(this.keyFor(escrow), { escrow, ...o });
     if (r.ok) this.keepOpenings(escrow, r.openings);
+    await this.caughtUp();
     return r;
   }
   /** The opening of our line (to pass to the recipient later, for example, when a bid is revealed). */
   opening(escrow: string, line: number): LineOpening | null { return this.deals.get(escrow)?.lines[line]?.opening ?? null; }
   /**
    * A line opening given to us later (not in the lock operation): check it against the line on the network and save it. A line
-   * that the network has already marked to be paid out is claimed.
+   * that the network has already marked to be paid out is claimed. The amount and the currency are for the caller to check: a line may be in
+   * something other than the deal's currency (securities against money).
    */
   learnOpening(escrow: string, op: LineOpening): boolean {
     const d = this.deals.get(escrow), l = d?.lines.find(x => x?.cm === op.cm);
     if (!d || !l || op.escrow !== escrow || !Wallet.checkOpening(op, l.cm)) return false;
+    if (op.index !== l.payout) return false;
     if (!l.opening) { l.opening = op; (this.saved.openings[escrow] ??= []).push(op); this.persist(); if (l.state !== 'locked' && l.state !== 'claimed') void this.autoClaim(d, l); }
     return true;
   }
@@ -182,6 +234,7 @@ export class Party {
     await this.ensure(lines.reduce((s, l) => s + l.cap, 0), currency);
     const r = await this.wallet.depositEscrow(this.keyFor(escrow), { escrow, role, currency, lines, ...(cond ? { cond } : {}) });
     if (r.ok) this.keepOpenings(escrow, r.openings);
+    await this.caughtUp();
     return r;
   }
   /**
@@ -193,6 +246,7 @@ export class Party {
     if (!l?.opening) throw new Error('we do not have the opening of this line');
     const r = await this.wallet.moveLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
     if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
+    await this.caughtUp();
     return r;
   }
   /**
@@ -205,6 +259,7 @@ export class Party {
     if (!l?.opening) throw new Error('we do not have the opening of this line');
     const r = await this.wallet.spendLine(this.keyFor(to.escrow), { from: { ...from, opening: l.opening }, to, lines, ...(cond ? { cond } : {}) });
     if (r.ok) { this.keepOpenings(to.escrow, r.openings); this.keepOpenings(from.escrow, [r.rem]); }
+    await this.caughtUp();
     return r;
   }
   /**
@@ -315,7 +370,9 @@ export class Party {
     }
     this.persist();
     const fact = signFact(key, { agreement: escrow as never, role, event, data: d as Json });
-    return this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'shield.escrow.fact', body: { fact, openings } as unknown as Json }));
+    const r = await this.client.sendTx(signTx(key, { chain: this.client.chain, type: 'shield.escrow.fact', body: { fact, openings } as unknown as Json }));
+    await this.caughtUp();
+    return r;
   }
 
   // ---------- common facts (spec 12 §Common facts, ADR 0112) ----------
@@ -373,15 +430,59 @@ export class Party {
   }
 
   // ---------- network events ----------
+  /** Everything the network has told us so far is proven and in our view: after our own operation the deal is already as the network has it. */
+  caughtUp(): Promise<void> { return this.queue; }
   private enqueue(escrow: string, ch: Record<string, Json>) {
     this.queue = this.queue.then(() => this.apply(escrow, ch)).catch(() => { /* a corrupted event does not break the party */ });
   }
 
-  private emit(e: DealEvent) { for (const fn of this.listeners) { try { fn(e); } catch { /* */ } } }
+  private emit(e: DealEvent) { for (const fn of this.listeners) { try { fn(e); } catch { /* */ } } this.wallet.wake(); }   // whoever waits for a deal's state is told after it has been proven
+
+  /** What the network has proven about a deal: refreshed when an event says more than it does. */
+  private proofs = new Map<string, PEscrow>();
+  /** The node is not trusted: what it says about our deal MUST be in the state signed by the validators. */
+  private async proveChange(escrow: string, ch: Record<string, Json>) {
+    const rank: Record<LineState, number> = { locked: 0, released: 1, refundable: 1, claimed: 2 };
+    const same = (a: unknown, b: unknown) => canonicalString(a as Json) === canonicalString(b as Json);
+    const holds = (e: PEscrow): boolean => {
+      const lines = (Array.isArray(ch.lines) ? ch.lines : []) as unknown as { index: number; payout?: number; funder?: string; cm?: string }[];
+      if (!lines.every(l => { const x = e.lines[l.index]; return !!x && (l.cm === undefined || x.cm === l.cm) && (l.payout === undefined || x.payout === l.payout) && (l.funder === undefined || x.funder === l.funder); })) return false;
+      switch (ch.kind) {
+        case 'opened': return same(e.plan, ch.plan) && same(e.keys, ch.keys) && (ch.funded_at === undefined || ch.funded_at === e.funded_at);
+        case 'fact': return e.facts.some(x => same(x.fact, ch.fact));
+        case 'deposit': return e.deposits.some(x => x.role === ch.role && x.amount === ch.min && (ch.cond === undefined || x.cond === ch.cond));
+        case 'released': case 'refundable': case 'claimed': {
+          const l = e.lines[ch.index as number];
+          return !!l && rank[l.state] >= rank[ch.kind] && (l.state !== ch.kind || ch.src_cm === undefined || l.src_cm === ch.src_cm);
+        }
+        case 'moved': return e.lines[ch.index as number]?.state === 'claimed';
+        case 'closed': return e.state === 'closed' && same(e.closure, ch.closure ?? null);
+        default: return true;
+      }
+    };
+    const had = this.proofs.get(escrow);
+    if (had && holds(had)) return;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const e = await this.client.proven(['pescrow', escrow]) as unknown as PEscrow | null;
+        if (e) { this.proofs.set(escrow, e); if (holds(e)) return; }
+        throw new Error(`the network state does not confirm the event ${String(ch.kind)} of the deal ${escrow}`);
+      } catch (e) {
+        if (attempt >= 2) { console.error((e as Error).message); this.emit({ escrow, kind: 'unproven', change: ch }); throw e; }
+        await new Promise(r => setTimeout(r, reconnectPause(attempt)));
+      }
+    }
+  }
+  /** Whether we are in this deal: only such deals are worth asking for a proof. */
+  private ours(escrow: string, keys: unknown): boolean {
+    return this.saved.bind[escrow] !== undefined || this.saved.expect?.[escrow] !== undefined || !!this.saved.openings[escrow]?.length || Object.values((keys ?? {}) as Record<string, Did>).includes(this.keys.did);
+  }
 
   private async apply(escrow: string, ch: Record<string, Json>) {
     let d = this.deals.get(escrow);
     const kind = ch.kind as string;
+    let proven = this.ours(escrow, d?.keys ?? ch.keys);
+    if (proven) await this.proveChange(escrow, ch);
     const addLines = async (raw: { index: number; payout: number; funder: string; cm: string; opening: NoteCipher | null; payer_opening?: NoteCipher | null }[]) => {
       for (const l of raw) {
         if (!d || d.lines[l.index]) continue;
@@ -390,11 +491,16 @@ export class Party {
         for (const c of [l.opening, l.payer_opening]) {
           if (op || !c) continue;
           const x = await decryptFor<LineOpening>(c, this.keys);
-          if (x && x.cm === l.cm && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); }
+          if (x && x.cm === l.cm && x.index === l.payout && Wallet.checkOpening(x, l.cm)) { op = x; (this.saved.openings[escrow] ??= []).push(x); this.persist(); }
         }
         // while we were waiting for the decryption, the result of our own operation may have saved this line's opening
         op ??= (this.saved.openings[escrow] ?? []).find(o => o.cm === l.cm) ?? null;
+        if (op && !proven) { await this.proveChange(escrow, ch); proven = true; }
         d.lines[l.index] = { index: l.index, payout: l.payout, funder: l.funder, cm: l.cm, state: 'locked', src_cm: ZERO, opening: op };
+        // a hidden condition named in the plan is proven to the network, currency included (ADR 0087); one that is not in the plan proves nothing
+        // what we put in ourselves we know (a cover in securities); a remainder of a moved line is in the currency of that line: the circuit keeps it
+        const wrong = op && kind !== 'moved' && op.payer.owner !== this.address.owner && !(typeof ch.cond === 'string' && canonicalString(d.plan as unknown as Json).includes(ch.cond)) ? this.lineWrong(escrow, op) : undefined;
+        if (wrong) { d.lines[l.index]!.wrong = wrong; this.emit({ escrow, kind: 'mismatch', change: ch, line: d.lines[l.index]! }); continue; }
         if (op) this.emit({ escrow, kind: 'line', change: ch, line: d.lines[l.index]! });
       }
     };
@@ -437,7 +543,8 @@ export class Party {
       if (l) { l.state = kind as LineState; if (typeof ch.src_cm === 'string') l.src_cm = ch.src_cm; }
       if (l && kind !== 'claimed') void this.autoClaim(d, l);
     } else if (kind === 'closed') { d.closed = true; d.closure = (ch.closure ?? null) as Json; (this.saved.closed ??= {})[escrow] = true; this.persist(); }
-    this.emit({ escrow, kind, change: ch, ...(typeof ch.index === 'number' && d.lines[ch.index] ? { line: d.lines[ch.index]! } : {}) });
+    const at = kind === 'fact' ? d.facts.findIndex(x => x.sig === (ch.fact as unknown as Fact).sig) : -1;
+    this.emit({ escrow, kind, change: ch, ...(at >= 0 ? { first: isFirst(d.facts, at) } : {}), ...(typeof ch.index === 'number' && d.lines[ch.index] ? { line: d.lines[ch.index]! } : {}) });
   }
 
   /**
@@ -463,7 +570,7 @@ export class Party {
     // a taxable payout (ADR 0099): the rate table comes from a one-time request to the network at the moment of the claim
     const taxed = !!d.plan.payouts[l.payout]?.tax;
     const run = async () => {
-      const tax = taxed ? await fetch(new URL('/tax', this.client.url)).then(r => r.json() as Promise<TaxRate[]>) : undefined;
+      const tax = taxed ? (await this.client.proven(['tax']) ?? []) as unknown as TaxRate[] : undefined;
       return this.wallet.claimLine(key, { opening: op, line: l.index, mode: mode!, ...(src ? { src } : {}), ...(tax ? { tax } : {}) });
     };
 

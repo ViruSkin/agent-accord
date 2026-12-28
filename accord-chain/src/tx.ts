@@ -47,6 +47,8 @@ export function signTx(keys: KeyPair, input: { chain: string; type: TxType; body
   return { ...u, sig: toB64u(signBytes(keys, bytes(u))) };
 }
 
+/** The largest operation: with the proofs, encrypted notes and audit copies of several jurisdictions. */
+export const MAX_TX_BYTES = 512 * 1024;
 export const txId = (t: Tx): HashId => hashId(t);
 
 /** The operation's hash without the limit proof — the limit proof (body.rl) is bound to it. */
@@ -80,6 +82,6 @@ export function txErrors(raw: unknown, chain: string, history?: VerifyBytesOptio
   if (t.body === undefined) return ['tx.body'];
   let sig: Uint8Array;
   try { sig = fromB64u(t.sig); } catch { return ['tx.sig']; }
-  try { if (!verifyBytes(t.from, sig, bytes(t), { at: new Date(t.at).toISOString(), ...(history ? { history, live: true } : {}) })) return ['tx: the signature does not match']; } catch { return ['tx: signature'] }
+  try { if (!verifyBytes(t.from, sig, bytes(t), { live: true, ...(history ? { history } : {}) })) return ['tx: the signature does not match']; } catch { return ['tx: signature'] }
   return [];
 }

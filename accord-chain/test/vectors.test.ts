@@ -25,6 +25,7 @@ describe.skipIf(!v)('Accord network reference examples', () => {
       expect([b.name, r.exec.results.map(x => ({ id: x.id, ok: x.ok, code: x.code }))]).toEqual([b.name, b.results]);
       expect(r.exec.results.map(x => x.id)).toEqual(b.block.txs.map(txId));
       expect(r.exec.state.balances).toEqual(b.balances);
+      for (const x of b.refused) expect([x.code, verifyBlock(s, { ...b.block, txs: [...b.block.txs, x.tx] }, b.block.time).ok]).toEqual([x.code, false]);
       s = r.exec.state;
     }
     // a substituted block does not pass: a different state
@@ -72,7 +73,7 @@ const run = existsSync(runPath) ? JSON.parse(readFileSync(runPath, 'utf8')) : nu
 
 describe.skipIf(!run)('Accord network reference examples: a live network (shielded wallets, escrow, equivocation)', () => {
   test('blocks are executed from genesis with the proofs checked: the results and roots match', async () => {
-    for (const k of run.keys) expect(keyPairFromSeed(fromHex(k.seed_hex)).did).toBe(k.did);
+    for (const k of run.keys) expect(keyPairFromSeed(fromHex(k.seed_hex), k.next_seed_hex ? { next: fromHex(k.next_seed_hex) } : {}).did).toBe(k.did);
     let s = genesisState(run.genesis);
     for (const b of run.blocks) {
       expect(blockId(b.block)).toBe(b.block_id);

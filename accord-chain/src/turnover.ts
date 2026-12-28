@@ -54,7 +54,7 @@ export async function verifyTurnoverReport(r: TurnoverReport, o: { chainUrl: str
   const errors: string[] = [];
   const { sig, ...body } = r;
   let sigOk = false;
-  try { sigOk = verifyBytes(r.org, fromB64u(sig), bytes(body)); } catch { sigOk = false; }
+  try { sigOk = verifyBytes(r.org, fromB64u(sig), bytes(body), { at: r.at }); } catch { sigOk = false; }
   if (!sigOk) return { ok: false, errors: ['the organization\'s signature does not match'] };
   if (r.chain !== o.trust.chain) errors.push('the report is about another network');
   const seen = new Set<string>();

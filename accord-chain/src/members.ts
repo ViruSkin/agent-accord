@@ -60,3 +60,5 @@ export function memberTreeOf(s: State, m: State['members']): MemberTree {
 export function keepMemberTree(s: State, t: MemberTree) { trees.set(s, t); }
 /** The new state is a copy of s: it takes the tree of s. */
 export function inheritMembers(next: State, s: State) { const t = trees.get(s); if (t) trees.set(next, t); }
+/** Remember the tree as it is; the returned function puts it back. */
+export function savedMembers(s: State): () => void { const t = trees.get(s); return () => { if (t) trees.set(s, t); else trees.delete(s); }; }

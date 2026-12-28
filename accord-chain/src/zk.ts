@@ -209,13 +209,23 @@ export const claimTaxPublic = (p: ClaimTaxInputs, binding: string): string[] => 
 
 /**
  * One proof engine per process: calls to it go one at a time (simultaneous calls
- * to the WASM engine from different parties in one process are unsafe).
+ * to the WASM engine from different parties in one process are unsafe). Proofs from blocks being decided go first (urgent):
+ * a flood of operations must not hold up the consensus.
  */
-let engine: Promise<unknown> = Promise.resolve();
-function serial<T>(fn: () => Promise<T>): Promise<T> {
-  const run = engine.then(fn, fn);
-  engine = run.catch(() => {});
-  return run;
+const waiting: { urgent: (() => Promise<void>)[]; usual: (() => Promise<void>)[] } = { urgent: [], usual: [] };
+let busy = false;
+/** How many calls wait for the engine. */
+export const proofQueue = (): number => waiting.urgent.length + waiting.usual.length;
+function serial<T>(fn: () => Promise<T>, urgent = false): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    waiting[urgent ? 'urgent' : 'usual'].push(() => fn().then(resolve, reject));
+    if (!busy) void drain();
+  });
+}
+async function drain() {
+  busy = true;
+  for (let job; (job = waiting.urgent.shift() ?? waiting.usual.shift());) await job();
+  busy = false;
 }
 
 /** Build a proof (in the wallet). */
@@ -229,8 +239,8 @@ export async function proveWith(n: CircuitName, witnessInputs: Record<string, un
 }
 
 /** Check a proof (at a network node). */
-export async function verifyWith(n: CircuitName, proof: string, publicList: string[]): Promise<boolean> {
-  try { const backend = await getBackend(n); return await serial(() => backend.verifyProof({ proof: fromB64u(proof), publicInputs: publicList }, OPTS)); }
+export async function verifyWith(n: CircuitName, proof: string, publicList: string[], urgent = false): Promise<boolean> {
+  try { const backend = await getBackend(n); return await serial(() => backend.verifyProof({ proof: fromB64u(proof), publicInputs: publicList }, OPTS), urgent); }
   catch { return false; }
 }
 
