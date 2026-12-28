@@ -1,4 +1,4 @@
-// Случайность с зерном: один и тот же seed — один и тот же мир.
+// Seeded randomness: the same seed gives the same world.
 import { Faker, en, base } from '@faker-js/faker';
 
 export type Rand = ReturnType<typeof makeRand>;
@@ -14,8 +14,8 @@ export function makeRand(seed: number) {
     picks: <T>(xs: readonly T[], min: number, max: number): T[] => f.helpers.arrayElements(xs as T[], { min: Math.min(min, xs.length), max: Math.min(max, xs.length) }),
     chance: (p: number) => f.number.float({ min: 0, max: 1 }) < p,
     /**
-     * Цена в центах «как в магазине»: до 100 — кратно 5 центам (3.20, 4.95),
-     * от 100 — целые доллары на …9 (129.00, 1299.00). Границы — в долларах.
+     * A shop-like price in cents: below 100 — a multiple of 5 cents (3.20, 4.95),
+     * from 100 — whole dollars ending in 9 (129.00, 1299.00). The bounds are in dollars.
      */
     price: (min: number, max: number) => {
       const c = int(Math.round(min * 100), Math.round(max * 100));
@@ -24,7 +24,7 @@ export function makeRand(seed: number) {
   };
 }
 
-/** Точка на расстоянии distanceM в направлении bearingDeg от центра (градусы × 10⁶). */
+/** A point distanceM away from the centre in the direction bearingDeg (degrees × 10⁶). */
 export function offset(c: { lat_e6: number; lon_e6: number }, distanceM: number, bearingDeg: number) {
   const R = 6_371_000, lat = c.lat_e6 / 1e6 * Math.PI / 180, b = bearingDeg * Math.PI / 180, d = distanceM / R;
   const lat2 = Math.asin(Math.sin(lat) * Math.cos(d) + Math.cos(lat) * Math.sin(d) * Math.cos(b));

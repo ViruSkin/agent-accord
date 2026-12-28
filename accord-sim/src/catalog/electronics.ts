@@ -1,5 +1,5 @@
-// Техника. Banana IT — смартфоны, ноутбуки, планшеты, аудио, аксессуары.
-// Бытовая техника (крупная — только грузовой доставкой) — в HomePro и Big C.
+// Electronics. Banana IT — smartphones, laptops, tablets, audio, accessories.
+// Home appliances (large ones by truck delivery only) are at HomePro and Big C.
 import type { Rand } from '../random.ts';
 import { code, pkg, thb, type Listing } from './types.ts';
 

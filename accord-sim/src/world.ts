@@ -1,5 +1,5 @@
-// Мир симуляции в одном процессе: вся инфраструктура, магазины и перевозчики из описания (spec.ts),
-// покупатели с паспортами и деньгами. Участники — настоящий код соседних репозиториев, общение — по HTTP.
+// The simulated world in one process: all the infrastructure, shops and carriers from the description (spec.ts),
+// buyers with passports and money. Participants are the real code of the neighbouring repositories and talk over HTTP.
 import { rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpChannel, TrustFeed, generateKeyPair, tapTo, tap, toB64u, type Did, type Json, type KeyPair, type Envelope } from 'accord-core';
@@ -26,21 +26,21 @@ type Stoppable = { stop(force?: boolean): void; port: number | undefined };
 const url = (s: Stoppable) => `http://127.0.0.1:${s.port}`;
 
 type Geo = { lat_e6: number; lon_e6: number };
-/** Что о себе показывает участник на экране наблюдателя (витрина, адрес, карточка доставки). */
+/** What a participant shows about itself on the observer's screen (storefront, address, carrier card). */
 export type Profile = Record<string, Json>;
 export interface Participant { id: string; role: string; name: string; did: Did; url: string; places?: { name: string; geo: Geo; kind: string }[]; zone?: { center: Geo; radius_m: number }; profile?: Profile }
 export interface SimOrg extends Participant { node: Node }
 export interface SimBuyer { id: string; spec: BuyerSpec; agent: Agent; arbiters: ArbiterChoice;
-  /** События сделок покупателя — сразу по подписке на сеть Accord. */
+  /** Events of the buyer's deals — immediately, by subscription to the Accord network. */
   onDeals(fn: (e: DealEvent) => void): () => void }
 export interface SimWorld {
   spec: WorldSpec;
   accreditor: Accreditor;
-  /** Сеть Accord мира: did сети (в соглашениях), адрес, имя; сам узел-валидатор. */
+  /** The world's Accord network: the network's did (used in agreements), address, name; the validator node itself. */
   chain: { did: Did; url: string; chain: string }; chainNode: ChainNode;
-  /** Выпустить деньги мира в закрытый кошелёк. */
+  /** Mint the world's money into a shielded wallet. */
   mint(to: ShieldedAddress, amount: number): Promise<void>;
-  /** Банк-эмитент мира: у каждого участника счёт в батах; с него — оплата в момент сделки (ADR 0102). */
+  /** The world's issuing bank: every participant has an account in baht and pays from it at the moment of a deal (ADR 0102). */
   bank: { issuer: Issuer; accounts: MemoryAccounts; ref: IssuerRef };
   indexers: { goods: { ix: Indexer; url: string }; food: { ix: Indexer; url: string } };
   shops: (SimOrg & { spec: ShopSpec })[];
@@ -48,24 +48,24 @@ export interface SimWorld {
   buyers: SimBuyer[];
   arbiters: { a: Arbiter; url: string }[];
   insurer: { i: Insurer; url: string };
-  /** Все участники: кто, в какой роли, did и адрес — для наблюдателя и сценариев. */
+  /** All participants: who, in what role, did and address — for the observer and the stories. */
   participants: Participant[];
   policy: PlanPolicy;
-  /** Деньги участника в валюте мира (центы): закрытый кошелёк и счёт в банке. */
+  /** A participant's money in the world's currency (cents): the shielded wallet and the bank account. */
   balance(did: Did): number;
-  /** Пополнить счёт участника в банке. */
+  /** Top up a participant's bank account. */
   topUp(did: Did, amount: number): Promise<void>;
   stop(): void;
 }
 
 export async function startSimWorld(spec: WorldSpec, o: {
   dir: string; policy?: PlanPolicy; insurance?: boolean; log?: (s: string) => void;
-  /** Хаб наблюдателя (ws://…/tap): копии всех сообщений и записей — туда. Только для демонстрации. */
+  /** Observer hub (ws://…/tap): copies of all messages and records go there. For demonstration only. */
   observer?: string;
-  /** Передать наблюдателю ключи участников, чтобы режим «бога» мог открыть запечатанное. По умолчанию — да. */
+  /** Give the observer the participants' keys so that "god mode" can open sealed content. Default: yes. */
   reveal?: boolean;
 }): Promise<SimWorld> {
-  // отвод включается до запуска участников: наблюдатель увидит и выдачу паспортов, и аккредитации
+  // the tap is switched on before the participants start: the observer also sees passports and accreditations being issued
   const tapConn = o.observer ? tapTo(o.observer, 'accord-sim') : null;
   const secrets = new Map<Did, KeyPair>();
   const log = o.log ?? (() => {});
@@ -78,7 +78,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const add = (p: Participant, keys?: KeyPair) => { participants.push(p); if (keys) secrets.set(p.did, keys); return p; };
   const cur = spec.currency;
 
-  // доверие: аккредитор «в роли государства», верификатор-«нотариус»
+  // trust: an accreditor "in the role of a state", a "notary" verifier
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, 0); stops.push(as);
   add({ id: 'accreditor', role: 'accreditor', name: 'National Accreditation Registry', did: accreditor.did, url: url(as) }, accreditor.keys);
@@ -89,9 +89,9 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const accDecision = verifier.awaitAccreditation();
   await accreditor.approve(accreditor.applications()[0]!.id);
   await accDecision;
-  log('доверие: аккредитор и верификатор');
+  log('trust: accreditor and verifier');
 
-  // деньги: сеть Accord — свой валидатор, эмитент валюты мира с подтверждённым резервом
+  // money: the Accord network — our own validator, an issuer of the world's currency with an attested reserve
   const [validator, chainAccreditor, chainId, issuerKeys, reserveVerifier] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
   const YEAR = 365 * 86_400_000, t0 = Date.now();
   const genesis: Genesis = { v: 0, chain: 'accord-sim', ledger: chainId.did, time: t0, accreditors: [chainAccreditor.did],
@@ -105,26 +105,26 @@ export async function startSimWorld(spec: WorldSpec, o: {
   rv.close();
   const issuer = await Party.open({ dir: d('issuer'), keys: issuerKeys, url: chain.url, chain: chain.chain });
   const parties = new Map<Did, Party>();
-  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, cur); if (!r.ok) throw new Error(`выпуск: ${r.error}`); };
-  // банк мира: эмитент со счетами клиентов; деньги участников — на счетах, в кошелёк выпускаются в момент оплаты
+  const mint = async (to: ShieldedAddress, amount: number) => { const r = await issuer.wallet.mintTo(to, amount, cur); if (!r.ok) throw new Error(`mint: ${r.error}`); };
+  // the world's bank: an issuer with client accounts; participants' money is in accounts and is minted into the wallet at the moment of payment
   const accounts = new MemoryAccounts();
   const bankIssuer = new Issuer(issuer, accounts, { currencies: [cur] });
   const bankS = issuerServe(bankIssuer, 0, '127.0.0.1', 'Andaman Bank'); stops.push(bankS);
   const bankRef: IssuerRef = { did: issuer.did, url: url(bankS) };
-  /** Открыть участнику счёт в банке и платить с него. */
+  /** Open a bank account for a participant and pay from it. */
   const fund = (p: Party, amount: number) => { accounts.open(p.keys.did, cur, amount); payFromAccount(p, bankRef); };
-  /** Участник в сети: его кошелёк — для баланса и пополнения; наблюдателю — события его сделок и баланс. */
+  /** A participant on the network: its wallet is for the balance and top-ups; the observer gets its deal events and balance. */
   const joined = (did: Did, p: Party) => { parties.set(did, p); if (tapConn) bridge(did, p); return p; };
   add({ id: 'chain', role: 'ledger', name: 'Accord network', did: chain.did, url: chain.url });
   add({ id: 'bank', role: 'issuer', name: 'Andaman Bank', did: issuer.did, url: bankRef.url });
 
-  // отвод наблюдателю: сеть идёт по своему соединению, мимо конвертов — мир сам пересказывает, что видит каждый
-  // участник: события его сделок и баланс (только для экрана демонстрации, вне протокола)
+  // tap for the observer: the network uses its own connection, bypassing envelopes, so the world itself relays what each
+  // participant sees: events of its deals and its balance (only for the demo screen, outside the protocol)
   const bridgeStops: (() => void)[] = [];
   const envId = () => toB64u(crypto.getRandomValues(new Uint8Array(16)));
   const say = (did: Did, type: string, body: Json) => tap({ seen_by: did, dir: 'in', channel: 'ws',
     envelope: { v: 0, id: envId(), from: chain.did, to: did, type, created_at: new Date().toISOString(), body } as unknown as Envelope });
-  // счёт в банке — учёт банка вне сети; экрану — остаток в момент изменения
+  // the bank account is the bank's own books, outside the network; the screen gets the balance at the moment of change
   if (tapConn) bridgeStops.push(accounts.listen((holder, c, balance) => { if (parties.has(holder)) say(holder, 'chain.bank', { did: holder, balances: { [c]: balance } }); }));
   function bridge(did: Did, p: Party) {
     bridgeStops.push(p.on(e => say(did, 'chain.deal', { escrow: e.escrow, kind: e.kind, change: e.change, ...(e.line ? { line: e.line as unknown as Json } : {}) } as Json)));
@@ -134,11 +134,11 @@ export async function startSimWorld(spec: WorldSpec, o: {
     bridgeStops.push(() => { on = false; });
   }
 
-  // арбитры (аккредитованы с депозитом) и страховщик
+  // arbiters (accredited with a stake) and the insurer
   const arbiters: SimWorld['arbiters'] = [];
   const stake = 5_000_000;   // 50 000 ฿
   accreditor.setConfig({ chain, arbiter_min_stake: { amount: stake, currency: cur } });
-  // тарифы — корзины по сумме сделки (плата одна на корзину и не выдаёт сумму)
+  // fees are brackets by deal amount (one fee per bracket, so it does not reveal the amount)
   const tariffs = [
     [{ upto: 500_000, fee: 10_000 }, { upto: 5_000_000, fee: 60_000 }, { upto: null, fee: 400_000 }],
     [{ upto: 500_000, fee: 15_000 }, { upto: 5_000_000, fee: 90_000 }, { upto: null, fee: 600_000 }],
@@ -149,7 +149,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     const s = arbiterServe(a, 0); stops.push(s);
     a.node.setConfig({ public_url: url(s), chain: { url: chain.url, chain: chain.chain } });
     joined(a.did, await a.node.connectChain(chain));
-    await issuer.client.must('issue', { to: a.did, currency: cur, amount: stake });   // депозит-гарантия — открытая операция
+    await issuer.client.must('issue', { to: a.did, currency: cur, amount: stake });   // the stake is an open transaction
     await a.applyForAccreditation({ accreditor: accreditor.did, url: url(as), stake, currency: cur, name });
     const dec = a.awaitAccreditation();
     await accreditor.approve(accreditor.applications().find(p => p.verifier === a.did)!.id);
@@ -158,15 +158,15 @@ export async function startSimWorld(spec: WorldSpec, o: {
     add({ id: `arbiter${i}`, role: 'arbiter', name, did: a.did, url: url(s) }, a.node.keys);
   }
   const insurer = await Insurer.init(d('insurer'), { name: 'Andaman Cargo Insurance', tariff: { bp: 100, min: 2_000, max: 300_000, currency: cur }, max_coverage: 100_000_000 });
-  // доверенные арбитры страховщика — по журналу аккредитора (заполняется по подписке, ниже)
+  // the arbiters the insurer trusts — from the accreditor's journal (filled by subscription, below)
   const insurerArbiters: Did[] = [];
   const insS = insurerServe(insurer, 0, '127.0.0.1', { arbiters: insurerArbiters }); stops.push(insS);
   insurer.node.setConfig({ public_url: url(insS), chain: { url: chain.url, chain: chain.chain } });
   await fund(joined(insurer.did, await insurer.node.connectChain(chain)), 500_000_000);
   add({ id: 'insurer', role: 'insurer', name: 'Andaman Cargo Insurance', did: insurer.did, url: url(insS) }, insurer.node.keys);
-  log('арбитры и страховщик');
+  log('arbiters and insurer');
 
-  // индексаторы: общий и продуктовый — со своими схемами
+  // indexers: a general one and a grocery one, each with its own schemas
   const schema = async (p: string) => (await Bun.file(join(REPO('accord-indexer'), p)).json()) as Json;
   const ixCfg = { accreditors: { [accreditor.did]: url(as) }, required_claims: ['organization', 'legal_name'], chains: trustedChains };
   const mkIx = async (id: string, name: string, sch: Json) => {
@@ -178,7 +178,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
   const indexers = { goods: await mkIx('indexer-goods', 'Goods Index', await schema('examples/goods-indexer/schema.json')),
     food: await mkIx('indexer-food', 'Food Index', await schema('examples/food-indexer/schema.json')) };
 
-  // организации: паспорт у верификатора, служба, деньги на залоги
+  // organisations: a passport from the verifier, a service, money for deposits
   const arbiterFeed = async (keys: KeyPair) => { const f = new TrustFeed(keys, { [accreditor.did]: url(as) }); await f.start(); feeds.push(f); return f; };
   const sharedFeed = await arbiterFeed(generateKeyPair());
   followAccreditedArbiters(sharedFeed, insurerArbiters);
@@ -190,12 +190,12 @@ export async function startSimWorld(spec: WorldSpec, o: {
     const dec = node.awaitCredential();
     await verifier.approve(verifier.applications().at(-1)!.id);
     await dec;
-    await fund(joined(node.did, await node.connectChain(chain)), 50_000_000);    // 500 000 ฿ на залоги; сделки — сразу по подписке
+    await fund(joined(node.did, await node.connectChain(chain)), 50_000_000);    // ฿500,000 for deposits; deals arrive immediately, by subscription
     const p = { id, role, name, did: node.did, url: url(server), node };
     add({ id, role, name, did: node.did, url: url(server), ...where }, node.keys);
     return p;
   }
-  const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 500_000 }, min_goods: 500_000 };   // страхуем заказы от 5 000 ฿
+  const insurance: InsuranceChoice | null = o.insurance === false ? null : { insurer: insurer.did, url: url(insS), premium_cap: { bp: 300, max: 500_000 }, min_goods: 500_000 };   // we insure orders from ฿5,000
 
   const shops: SimWorld['shops'] = [];
   for (const s of spec.shops) {
@@ -206,13 +206,13 @@ export async function startSimWorld(spec: WorldSpec, o: {
     for (const sch of s.schemas) {
       const ix = indexers[sch];
       await o2.node.fetchSchemas(ix.ix.did, ix.url);
-      // в продуктовый индекс — только продукты (у гипермаркета есть и техника)
+      // only groceries go to the grocery index (a hypermarket also sells appliances)
       const file = sch === 'food' ? { ...s, listings: s.listings.filter(l => l.category.startsWith('food.')) } : s;
       await publishCatalog(o2.node, ix.ix.did, sch, file as unknown as ShopFile);
       await o2.node.register(ix.ix.did, s.disclose);
     }
     shops.push({ ...o2, spec: s });
-    log(`магазин: ${s.shop.name} — ${s.listings.length} позиций`);
+    log(`shop: ${s.shop.name} — ${s.listings.length} listings`);
   }
   const carriers: SimWorld['carriers'] = [];
   for (const c of spec.carriers) {
@@ -228,10 +228,10 @@ export async function startSimWorld(spec: WorldSpec, o: {
       await o2.node.register(ix.ix.did, c.disclose);
     }
     carriers.push({ ...o2, spec: c });
-    log(`доставка: ${c.card.name}`);
+    log(`carrier: ${c.card.name}`);
   }
 
-  // покупатели: паспорт человека, оба индексатора, деньги
+  // buyers: a person's passport, both indexers, money
   const buyers: SimBuyer[] = [];
   for (const b of spec.buyers) {
     const agent = await Agent.init(d(b.id));
@@ -247,8 +247,8 @@ export async function startSimWorld(spec: WorldSpec, o: {
     buyers.push({ id: b.id, spec: b, agent, arbiters: { get trusted() { return feed.arbiters(); } }, onDeals: fn => agent.onDeals(fn, { replay: true }) });
     add({ id: b.id, role: 'buyer', name: b.name, did: agent.did, url: '', places: [{ name: `${b.address.house} ${b.address.street}`, geo: b.zone, kind: 'home' }], profile: { area: b.district, address: b.address_line, phone: b.address.phone } }, agent.keys);
   }
-  log(`покупатели: ${buyers.length}`);
-  // наблюдателю — кто есть кто и где (ключи — только если разрешено открывать запечатанное)
+  log(`buyers: ${buyers.length}`);
+  // for the observer: who is who and where (keys only if opening sealed content is allowed)
   tapConn?.send({ type: 'registry', registry: { world: { name: spec.city.name, center: spec.city.center, currency: spec.currency },
     participants: participants.map(p => ({ ...p, ...(o.reveal !== false && secrets.has(p.did) ? { secret: toB64u(secrets.get(p.did)!.secretKey) } : {}) })) } });
 
@@ -256,7 +256,7 @@ export async function startSimWorld(spec: WorldSpec, o: {
     spec, accreditor, chain, chainNode, mint, indexers, shops, carriers, buyers, arbiters, insurer: { i: insurer, url: url(insS) }, participants, policy,
     bank: { issuer: bankIssuer, accounts, ref: bankRef },
     balance: did => (parties.get(did)?.wallet.balance(cur) ?? 0) + (accounts.balance(did, cur) ?? 0),
-    topUp: async (did, amount) => { if (!parties.has(did)) throw new Error('участника нет в сети'); accounts.open(did, cur, amount); },
+    topUp: async (did, amount) => { if (!parties.has(did)) throw new Error('the participant is not on the network'); accounts.open(did, cur, amount); },
     stop: () => { for (const u of bridgeStops) u(); for (const b of buyers) b.agent.close(); for (const f of feeds) f.stop(); for (const s of stops) s.stop(true);
       for (const p of [issuer, ...parties.values()]) { try { p.close(); } catch { /* */ } } accreditor.disconnectChain(); chainNode.stop(); tapConn?.close(); },
   };

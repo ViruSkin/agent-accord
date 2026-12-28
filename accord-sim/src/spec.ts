@@ -1,7 +1,7 @@
-// Описание мира: магазины с каталогами и точками, перевозчики, покупатели. Чистые данные (JSON),
-// одинаковые при одном и том же seed. Поднимает мир — world.ts.
-// Город — Пхукет. Магазины и службы доставки — настоящие сети (для узнаваемости в демонстрации);
-// цены, остатки, реквизиты и люди — вымышленные, это не данные этих компаний.
+// World description: shops with catalogs and locations, carriers, buyers. Plain data (JSON),
+// identical for the same seed. world.ts brings the world up.
+// The city is Phuket. Shops and carriers are real chains (so the demo is recognisable);
+// prices, stock, company details and people are fictional and are not these companies' data.
 import type { Rand } from './random.ts';
 import { makeRand, offset } from './random.ts';
 import { PHUKET, AREAS, areaByName, addressIn, personName, phoneTH, regNo, type Area, type Geo } from './phuket.ts';
@@ -21,7 +21,7 @@ export interface ShopSpec {
   shop: { name: string; description: string; contacts: { phone: string; email: string }; delivery: { own: boolean; partners: string[] } };
   locations: Location[];
   listings: Listing[];
-  /** Под какие схемы публикуется каталог: общая goods и (для продуктов) food. */
+  /** Schemas the catalog is published under: the general goods and (for groceries) food. */
   schemas: ('goods' | 'food')[];
 }
 type Money = { amount: number; currency: string };
@@ -37,7 +37,7 @@ export interface BuyerSpec { id: string; name: string; birth_date: string; distr
   address: { street: string; house: string; flat: string; postal_code: string; recipient: string; phone: string }; address_line: string; funds: number }
 export interface WorldSpec { seed: number; today: string; currency: string; city: { name: string; center: Geo }; shops: ShopSpec[]; carriers: CarrierSpec[]; buyers: BuyerSpec[] }
 
-/** Точка магазина: здание (торговый центр) или номер дома на настоящей улице района. */
+/** Shop location: a building (shopping centre) or a house number on a real street of the area. */
 interface Branch { name: string; area: string; road: string; building?: string; hours: string; kind?: Location['kind'] }
 function branches(r: Rand, list: Branch[]): Location[] {
   return list.map((b, i) => {
@@ -48,7 +48,7 @@ function branches(r: Rand, list: Branch[]): Location[] {
   });
 }
 
-/** Остатки: по каждой точке — от нуля до запаса; весовые — в граммах. */
+/** Stock per location, from zero to the full reserve; goods sold by weight are in grams. */
 function stock(r: Rand, listings: Listing[], locs: Location[]) {
   for (const l of listings) for (const v of l.variants)
     v.stock = locs.map(loc => ({ location: loc.code, quantity: l.sale_unit === 'weight' ? r.int(5, 200) * 1000 : r.chance(0.12) ? 0 : r.int(1, loc.kind === 'warehouse' ? 200 : 40) }));
@@ -87,7 +87,7 @@ const SHOPS: ShopDef[] = [
     branches: [{ name: 'Banana IT Central Phuket', area: 'Wichit', road: 'Chalermprakiat Ror 9 Road', building: 'Central Phuket Festival', hours: MALL }, { name: 'Banana IT Jungceylon', area: 'Patong', road: 'Rat-U-Thit 200 Pee Road', building: 'Jungceylon', hours: 'Mo-Su 11:00-22:00' }], schemas: ['goods'] },
 ];
 
-/** Службы доставки: мотокурьеры (быстро, до 10–20 кг; LINE MAN — с термосумкой), посылочные (дёшево, к завтрашнему дню), грузовая (крупное). */
+/** Carriers: motorbike couriers (fast, up to 10–20 kg; LINE MAN has a cool bag), parcel services (cheap, next day), a truck service (large items). */
 function carriers(r: Rand, center: Geo): CarrierSpec[] {
   const m = (baht: number) => ({ amount: Math.round(baht * 100), currency: 'THB' });
   const island = { center, radius_m: 35_000 };

@@ -1,74 +1,74 @@
-# accord-sim — сгенерированный мир Accord
+# accord-sim — a generated Accord world
 
-Мир, похожий на настоящий: магазины разных видов с десятками позиций, перевозчики с разными
-возможностями, два индексатора, вся инфраструктура доверия и денег, покупатели. Для демонстраций
-и для наблюдателя (`accord-observer`, режим «бога»).
+A world that resembles the real one: shops of different kinds with dozens of listings, carriers with different
+capabilities, two indexers, the whole infrastructure of trust and money, and buyers. It is for demonstrations
+and for the observer (`accord-observer`, "god mode").
 
-Участники — настоящий код соседних репозиториев. Они общаются по HTTP и WebSocket, как в
-локальной сети.
+The participants are the real code of the neighbouring repositories. They talk over HTTP and WebSocket, as on a
+local network.
 
-## Что генерируется (`src/spec.ts`, `src/catalog/`, `src/phuket.ts`)
-Генерация с зерном: один и тот же `--seed` — один и тот же мир. Данные мира — на английском (для показа сообществу), цены — в батах (THB, в сатангах).
+## What is generated (`src/spec.ts`, `src/catalog/`, `src/phuket.ts`)
+Generation is seeded: the same `--seed` gives the same world. The world's data is in English (to show to the community), prices are in baht (THB, in satang).
 
-**Место — Пхукет.**
-- **Настоящее:**
-  - районы (Phuket Town, Patong, Kata, Karon, Rawai, Chalong, Kathu, Cherng Talay, Thalang…);
-  - улицы и почтовые индексы;
-  - адреса в тайском формате: `89/12 Moo 4, Chao Fah West Road, Chalong, Mueang Phuket, Phuket 83130`.
-- **Узнаваемые сети и службы доставки** — так демонстрацию проще понять. Цены, остатки, реквизиты, люди и все события вымышлены. Это не данные этих компаний, и на экране об этом сказано.
+**The place is Phuket.**
+- **Real:**
+  - areas (Phuket Town, Patong, Kata, Karon, Rawai, Chalong, Kathu, Cherng Talay, Thalang…);
+  - streets and postal codes;
+  - addresses in the Thai format: `89/12 Moo 4, Chao Fah West Road, Chalong, Mueang Phuket, Phuket 83130`.
+- **Recognisable chains and carriers** make the demo easier to follow. Prices, stock, company details, people and all events are fictional. This is not these companies' data, and the screen says so.
 
-| Кто | Что |
+| Who | What |
 |---|---|
-| 7-Eleven (5 точек, круглосуточно) | напитки, снеки, Mama, готовая еда CP (заморозка), молоко Meiji, хлеб, яйца. Доставка — за 4 часа (Grab или LINE MAN) |
-| Big C (2 точки) | продукты: фрукты и овощи на развес, мясо и креветки (холод), рис, соусы, масло; мелкая техника (рисоварка, чайник, вентилятор, микроволновка) |
-| Makro (2 точки) | опт: кола ящиком, вода упаковкой, Mama по 30, лоток яиц, рис 15 кг, масло 5 л, мясо и рыба на развес |
-| HomePro (2 точки и склад) | краски TOA и Beger (галлон и бак × цвет), лампы Philips, крепёж на развес, шланги, инструмент Bosch и Makita, техника Hitachi, Samsung, Sharp, Philips, Electrolux, мебель и текстиль |
-| Nike | кроссовки (размеры EU × цвет) и одежда (S–XXL × цвет) |
-| Banana IT (2 точки) | iPhone, Galaxy, Redmi, OPPO (память × цвет), MacBook, ASUS, Lenovo, Acer, iPad, AirPods, JBL, Sony, Logitech |
-| Доставка | Grab Express, LINE MAN (холод и заморозка), Flash Express, KEX Express, J&T Express, Thailand Post EMS, LEX TH, Lalamove (крупное, до 1 т). У каждой — свои тарифы, вес, габарит, хрупкое; покупатель берёт дешёвую из подходящих, поэтому разные посылки уезжают с разными службами |
-| Инфраструктура | аккредитор, верификатор, сеть Accord (свой валидатор), банк-эмитент ฿ с резервом (Andaman Bank, `accord-issuer`): у всех участников счета в батах, в кошелёк деньги выпускаются со счёта в момент оплаты (ADR 0102), 2 арбитра с депозитом (Andaman, Siam Trade), страховщик (Andaman Cargo Insurance, страхует заказы от 5 000 ฿) |
-| Покупатели | 12: тайцы и иностранцы, живущие на острове; адрес в районе; 30 000 – 150 000 ฿ на счёте в банке, кошелёк пуст |
+| 7-Eleven (5 locations, 24 hours) | drinks, snacks, Mama, CP ready meals (frozen), Meiji milk, bread, eggs. Delivery within 4 hours (Grab or LINE MAN) |
+| Big C (2 locations) | groceries: fruit and vegetables by weight, meat and prawns (chilled), rice, sauces, oil; small appliances (rice cooker, kettle, fan, microwave) |
+| Makro (2 locations) | wholesale: cola by the case, water by the pack, Mama in 30s, a tray of eggs, rice 15 kg, oil 5 l, meat and fish by weight |
+| HomePro (2 locations and a warehouse) | TOA and Beger paints (gallon and bucket × colour), Philips light bulbs, fasteners by weight, hoses, Bosch and Makita tools, Hitachi, Samsung, Sharp, Philips, Electrolux appliances, furniture and textiles |
+| Nike | trainers (EU sizes × colour) and clothing (S–XXL × colour) |
+| Banana IT (2 locations) | iPhone, Galaxy, Redmi, OPPO (storage × colour), MacBook, ASUS, Lenovo, Acer, iPad, AirPods, JBL, Sony, Logitech |
+| Delivery | Grab Express, LINE MAN (chilled and frozen), Flash Express, KEX Express, J&T Express, Thailand Post EMS, LEX TH, Lalamove (large items, up to 1 t). Each has its own rates, weight and size limits and fragile handling; the buyer takes the cheapest suitable one, so different parcels leave with different carriers |
+| Infrastructure | an accreditor, a verifier, the Accord network (its own validator), a ฿ issuing bank with a reserve (Andaman Bank, `accord-issuer`): every participant has an account in baht, and money is minted from the account into the wallet at the moment of payment (ADR 0102), 2 arbiters with a stake (Andaman, Siam Trade), an insurer (Andaman Cargo Insurance, insures orders from ฿5,000) |
+| Buyers | 12: Thais and foreigners living on the island; an address in an area; ฿30,000 – 150,000 in a bank account, the wallet is empty |
 
-## Жизнь мира: режиссёр и боты (`src/director.ts`)
+## Life of the world: the director and the bots (`src/director.ts`)
 
-**Покупатели-боты** с разными нуждами: продукты (и «без молока и глютена» через продуктовый
-индексатор), одежда нужного размера, обувь, гаджеты, кухонная и крупная техника, мебель, ремонт.
-Они смотрят выдачу, берут что понравилось (не обязательно самое дешёвое) и заключают сделку.
+**Buyer bots** have different needs: groceries (including "no milk, no gluten" through the grocery
+indexer), clothing in the right size, shoes, gadgets, kitchen and large appliances, furniture, home repairs.
+They look through the results, take what they like (not necessarily the cheapest) and make a deal.
 
-**Магазины, курьеры и арбитры** реагируют на события сети Accord и дел сразу по подписке, с паузой,
-похожей на человеческую:
-- магазин передаёт заказ курьеру;
-- курьер довозит;
-- арбитр решает спор.
+**Shops, couriers and arbiters** react to events of the Accord network and to cases immediately, by subscription, with a
+human-like pause:
+- the shop hands the order over to the courier;
+- the courier delivers it;
+- the arbiter resolves the dispute.
 
-Паузы — это темп сценария, а не проверка состояния по таймеру.
+The pauses set the pace of the story; they are not timer-based state checks.
 
-**Сценарии** — у каждой покупки своя история:
+**Stories** — every purchase has its own:
 
-| История | Как идёт |
+| Story | How it goes |
 |---|---|
-| happy (60%) | получил, выплаты, отзыв 4–5★ |
-| silent (12%) | покупатель молчит — выплата сама по сроку после «доставлено» со встречей у двери (разовый триггер сети) |
-| wrong_item (10%) | пришло не то — спор с залогом; арбитр: магазину ничего. Без арбитра (дешёвая покупка) — мировая |
-| lost (8%) | курьер потерял дорогую посылку — спор; покупателю всё назад, магазину возмещение от страховщика |
-| settlement (10%) | упаковка повреждена — мировая: магазину 70%, подписывают все трое |
+| happy (60%) | received, payouts, a 4–5★ review |
+| silent (12%) | the buyer is silent — the payout happens by itself when the time after "delivered" with a meeting at the door runs out (a one-shot trigger of the network) |
+| wrong_item (10%) | the wrong item arrived — a dispute with a deposit; the arbiter gives the shop nothing. Without an arbiter (a cheap purchase) — a settlement |
+| lost (8%) | the courier lost an expensive parcel — a dispute; the buyer gets everything back, the shop gets an indemnity from the insurer |
+| settlement (10%) | the packaging is damaged — a settlement: 70% to the shop, signed by all three |
 
-Ещё:
-- после 25 покупок аккредитор отзывает аккредитацию второго арбитра за предвзятость и изымает его депозит;
-- кончились деньги — бот получает «зарплату» на счёт в банке;
-- темп: каждый покупатель покупает раз в одну-полторы минуты (`--speed` ускоряет).
+Also:
+- after 25 purchases the accreditor revokes the second arbiter's accreditation for bias and seizes its stake;
+- when a bot runs out of money, it gets a "salary" into its bank account;
+- pace: each buyer makes a purchase every minute or minute and a half (`--speed` makes it faster).
 
-## Запуск
+## Running
 ```
 bun install
-bun run generate              # out/world.json и сводка по магазинам и доставке
-bun run world                 # поднять мир в одном процессе (Ctrl+C — остановить)
-bun run sim                   # всё сразу: хаб наблюдателя, мир, боты, экран → http://localhost:3000
-                              # PID мира и экрана — в .pids/sim.pids; остановка: Ctrl+C или kill <PID мира>
-bun run sim -- --speed 3      # быстрее; --no-web — без экрана; --duration 60 — остановиться через минуту
-bun test                      # генерация детерминирована, все каталоги проходят схемы; покупки разных категорий
+bun run generate              # out/world.json and a summary of shops and delivery
+bun run world                 # bring the world up in one process (Ctrl+C to stop)
+bun run sim                   # everything at once: the observer hub, the world, the bots, the screen → http://localhost:3000
+                              # PIDs of the world and the screen are in .pids/sim.pids; to stop: Ctrl+C or kill <world PID>
+bun run sim -- --speed 3      # faster; --no-web — without the screen; --duration 60 — stop after a minute
+bun test                      # generation is deterministic, all catalogs pass the schemas; purchases of different categories
 ```
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government systems; the license includes a
+patent grant from contributors.

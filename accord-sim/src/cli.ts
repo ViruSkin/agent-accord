@@ -1,15 +1,15 @@
-// Командная строка симуляции.
+// Simulation command line.
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { generateWorld } from './spec.ts';
 import { startSimWorld } from './world.ts';
 
-const HELP = `accord-sim — сгенерированный мир Accord
+const HELP = `accord-sim — a generated Accord world
 
-  generate [--seed 42] [--out out/world.json]   описание мира: магазины, каталоги, перевозчики, покупатели
+  generate [--seed 42] [--out out/world.json]   describe the world: shops, catalogs, carriers, buyers
   world [--seed 42] [--data data/world] [--observer ws://127.0.0.1:7950/tap]
-                                                 поднять мир в одном процессе (Ctrl+C — остановить);
-                                                 --observer — копии всех сообщений в хаб наблюдателя
+                                                 bring the world up in one process (Ctrl+C to stop);
+                                                 --observer — copies of all messages go to the observer hub
 `;
 const { values: o, positionals: [cmd] } = parseArgs({ allowPositionals: true, options: { seed: { type: 'string' }, out: { type: 'string' }, data: { type: 'string' }, observer: { type: 'string' } } });
 const seed = Number(o.seed ?? 42);
@@ -32,7 +32,7 @@ switch (cmd) {
   }
   case 'world': {
     const w = await startSimWorld(generateWorld({ seed }), { dir: o.data ?? 'data/world', log: s => console.log('  ' + s), ...(o.observer ? { observer: o.observer } : {}) });
-    console.log('\nМир поднят. Участники:');
+    console.log('\nThe world is up. Participants:');
     for (const p of w.participants) console.log(`  ${p.role.padEnd(10)} ${p.name.padEnd(44)} ${p.url}`);
     if (process.env.ACCORD_SIM_EXIT) { w.stop(); process.exit(0); }
     process.on('SIGINT', () => { w.stop(); process.exit(0); });

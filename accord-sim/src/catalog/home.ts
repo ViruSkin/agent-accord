@@ -1,11 +1,11 @@
-// HomePro: краски (объём × цвет), лампы, крепёж на развес, шланги, инструмент, мебель и текстиль.
+// HomePro: paints (volume × colour), light bulbs, fasteners by weight, hoses, tools, furniture and textiles.
 import type { Rand } from '../random.ts';
 import { code, pkg, thb, type Listing } from './types.ts';
 
 export function homeListings(r: Rand, prefix: string): Listing[] {
   const L: Listing[] = [];
   const pc = () => code(prefix, L.length + 1);
-  // краски: галлон (3.785 л) и бак 9 л
+  // paints: a gallon (3.785 l) and a 9 l bucket
   for (const [title, brand, finish, gal, bucket, colors] of [
     ['TOA 4 Seasons Interior Paint', 'TOA', 'matte', 690, 1490, ['white', 'ivory', 'pale grey', 'mint']],
     ['TOA SuperShield Exterior Paint', 'TOA', 'satin', 1290, 2790, ['white', 'cream', 'sky blue']],
@@ -35,7 +35,7 @@ export function homeListings(r: Rand, prefix: string): Listing[] {
     L.push({ product_code: p, title, brand, category: 'tools.power', sale_unit: 'piece',
       variants: [{ sku: p + '-1', attributes: {}, price: thb(price), package: pkg(w, 400, 300, 120), stock: [] }] });
   }
-  // мебель и текстиль
+  // furniture and textiles
   for (const [title, cat, material, assembly, box, price, colors, fragile] of [
     ['3-Seater Fabric Sofa', 'home.furniture', 'polyester fabric, wood frame', false, [62_000, 2050, 900, 850], 12900, ['grey', 'beige'], false],
     ['Teak Dining Table, 6 seats', 'home.furniture', 'solid teak', true, [38_000, 1700, 950, 140], 15900, ['natural teak'], false],

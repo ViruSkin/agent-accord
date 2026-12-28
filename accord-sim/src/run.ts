@@ -1,6 +1,6 @@
-// Всё одной командой: хаб наблюдателя, мир Сингапура, режиссёр с ботами и экран.
-//   bun run sim [--seed 42] [--speed 1] [--no-web] [--duration <сек>]
-// Ctrl+C — остановить всё. Экран (vite) — отдельный процесс, его PID — в .pids/sim.pids.
+// Everything in one command: the observer hub, the Phuket world, the director with its bots and the screen.
+//   bun run sim [--seed 42] [--speed 1] [--no-web] [--duration <sec>]
+// Ctrl+C stops everything. The screen (vite) is a separate process, its PID is in .pids/sim.pids.
 import { parseArgs } from 'node:util';
 import { appendFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,27 +16,27 @@ const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 const record = join(ROOT, 'accord-sim', 'out', 'recordings', `${stamp}.jsonl`);
 const log = (s: string) => console.log(`${new Date().toISOString().slice(11, 19)}  ${s}`);
 
-// свой PID — в общий файл: остановить можно только по нему (kill <PID>), файл убирается при остановке
+// our PID goes to the shared file: the only way to stop us is by it (kill <PID>); the file is removed on shutdown
 mkdirSync(join(ROOT, '.pids'), { recursive: true });
 appendFileSync(PIDS, `${process.pid} bun src/run.ts ${process.argv.slice(2).join(' ')} (accord-sim) ${new Date().toISOString()}\n`);
 const hub = startHub({ port: Number(o['hub-port'] ?? 7950), record });
-log(`хаб наблюдателя: ${hub.url} (запись: ${record})`);
-log('поднимаю мир Сингапура…');
+log(`observer hub: ${hub.url} (recording: ${record})`);
+log('bringing up the Phuket world…');
 const world = await startSimWorld(generateWorld({ seed: Number(o.seed ?? 42) }), {
   dir: join(ROOT, 'accord-sim', 'data', 'sim'), observer: hub.tapUrl,
-  // ускоренные сроки: подтвердить получение — минута, передать в доставку — пять минут
+  // shortened deadlines: confirm receipt — a minute, hand over for delivery — five minutes
   policy: { confirm_ms: 60_000, handover_ms: 300_000 },
 });
-log(`мир: ${world.shops.length} магазинов, ${world.carriers.length} доставки, ${world.buyers.length} покупателей`);
+log(`world: ${world.shops.length} shops, ${world.carriers.length} carriers, ${world.buyers.length} buyers`);
 
 let web: ReturnType<typeof Bun.spawn> | null = null;
 const WEB = join(ROOT, 'accord-observer', 'web');
 if (!o['no-web']) {
-  if (!existsSync(join(WEB, 'node_modules'))) log(`экран: сначала установите зависимости — cd ${WEB} && bun install`);
+  if (!existsSync(join(WEB, 'node_modules'))) log(`screen: install the dependencies first — cd ${WEB} && bun install`);
   else {
     web = Bun.spawn(['bun', '--bun', 'run', 'dev'], { cwd: WEB, stdout: 'ignore', stderr: 'ignore' });
     appendFileSync(PIDS, `${web.pid} bun --bun run dev (accord-observer/web) ${new Date().toISOString()}\n`);
-    log('экран: http://localhost:3000  ← откройте в браузере');
+    log('screen: http://localhost:3000  ← open in a browser');
   }
 }
 
@@ -45,7 +45,7 @@ let stopping = false;
 const stop = async () => {
   if (stopping) return;
   stopping = true;
-  log('останавливаю…');
+  log('stopping…');
   director.stop(); world.stop(); hub.stop();
   if (web) { web.kill(); await web.exited; }
   rmSync(PIDS, { force: true });
@@ -53,8 +53,8 @@ const stop = async () => {
 };
 process.on('SIGINT', () => void stop());
 process.on('SIGTERM', () => void stop());
-// длительность — один отложенный вызов остановки (для проверок), не опрос
+// duration — a single delayed call to stop (for checks), not polling
 if (o.duration) setTimeout(() => void stop(), Number(o.duration) * 1000);
 
-log('покупатели начинают делать покупки (Ctrl+C — остановить)');
+log('buyers start shopping (Ctrl+C to stop)');
 void director.run({ revokeArbiterAfter: 25 });

@@ -1,4 +1,4 @@
-// Nike: кроссовки и одежда. Варианты — размер × цвет; у обуви размер EU, у одежды — международный.
+// Nike: trainers and clothing. Variants are size × colour; shoes use EU sizes, clothing uses international sizes.
 import type { Rand } from '../random.ts';
 import { code, pkg, thb, type Listing } from './types.ts';
 

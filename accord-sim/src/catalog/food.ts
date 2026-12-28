@@ -1,6 +1,6 @@
-// Продукты (Таиланд, Пхукет): напитки, снеки, бакалея, молочное, выпечка, овощи и фрукты на развес,
-// мясо и морепродукты, заморозка. Настоящие бренды, цены — в батах, примерно как на полке.
-// Пищевая ценность — на 100 г (белки/жиры/углеводы в мг).
+// Groceries (Thailand, Phuket): drinks, snacks, dry goods, dairy, bakery, vegetables and fruit by weight,
+// meat and seafood, frozen food. Real brands; prices are in baht, roughly as on the shelf.
+// Nutrition facts are per 100 g (protein/fat/carbohydrates in mg).
 import type { Rand } from '../random.ts';
 import { code, ean13, pkg, shelfPrice, thb, type Listing } from './types.ts';
 
@@ -86,15 +86,15 @@ export const FOOD: FoodDef[] = [
 ];
 
 /**
- * Продукты магазина: какие позиции и какие фасовки (по индексу размера); цена — множитель к полочной
- * (у магазина у дома дороже, у оптовика дешевле).
+ * A shop's groceries: which items and which pack sizes (by size index); the price is a multiplier of the shelf price
+ * (a convenience store is dearer, a wholesaler cheaper).
  */
 export function foodListings(r: Rand, prefix: string, today: Date, pick: Record<string, number[]>, markup = 1, maxHours?: number): Listing[] {
   const day = (k: number) => new Date(today.getTime() + k * 86_400_000).toISOString().slice(0, 10);
   const L: Listing[] = [];
   for (const [key, sizes] of Object.entries(pick)) {
     const d = FOOD.find(f => f.key === key);
-    if (!d) throw new Error('нет продукта ' + key);
+    if (!d) throw new Error('no product ' + key);
     for (const si of sizes) {
       const s = d.sizes[si]!, pc = code(prefix, L.length + 1);
       L.push({

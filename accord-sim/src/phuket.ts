@@ -1,5 +1,5 @@
-// География Пхукета: настоящие районы, улицы и почтовые индексы. Адрес — в тайском формате:
-// «дом/номер, Moo (деревня), улица, подрайон, район, Phuket индекс». Люди — вымышленные.
+// Geography of Phuket: real areas, streets and postal codes. Addresses are in the Thai format:
+// "house/number, Moo (village), street, subdistrict, district, Phuket postal code". The people are fictional.
 import { offset, type Rand } from './random.ts';
 
 export type Geo = { lat_e6: number; lon_e6: number };
@@ -25,7 +25,7 @@ export const AREAS: Area[] = [
 ];
 export const areaByName = (n: string) => AREAS.find(a => a.name === n)!;
 
-/** Адрес: «89/12 Moo 4, Chao Fah West Road, Chalong, Mueang Phuket, Phuket 83130». Точка — рядом с центром района. */
+/** Address: "89/12 Moo 4, Chao Fah West Road, Chalong, Mueang Phuket, Phuket 83130". The point is near the centre of the area. */
 export function addressIn(r: Rand, a: Area) {
   const house = `${r.int(1, 199)}/${r.int(1, 99)}`, moo = `Moo ${r.int(1, 10)}`, street = r.pick(a.roads);
   return {
@@ -40,11 +40,11 @@ const TH_GIVEN_F = ['Siriporn', 'Pimchanok', 'Kanokwan', 'Wanida', 'Supaporn', '
 const TH_FAMILY = ['Saetang', 'Kaewmanee', 'Boonmee', 'Srisuwan', 'Chaiyasit', 'Phromma', 'Wongsa', 'Thongdee', 'Rattanakul', 'Jaroensuk'];
 const EXPAT = ['James Carter', 'Emma Wilson', 'Lukas Schneider', 'Olga Petrova', 'Liam Murphy', 'Sophie Laurent', 'Daniel Kim', 'Anna Kowalski'];
 
-/** Имена, как на Пхукете: в основном тайские, есть иностранцы, живущие на острове. */
+/** Names as found in Phuket: mostly Thai, with some foreigners living on the island. */
 export function personName(r: Rand): string {
   if (r.chance(0.3)) return r.pick(EXPAT);
   return `${r.pick(r.chance(0.5) ? TH_GIVEN_M : TH_GIVEN_F)} ${r.pick(TH_FAMILY)}`;
 }
 export const phoneTH = (r: Rand) => `+66 ${r.pick(['6', '8', '9'])}${r.int(1, 9)} ${r.int(100, 999)} ${r.int(1000, 9999)}`;
-/** Регистрационный номер юрлица (13 цифр). Вымышленный. */
+/** Company registration number (13 digits). Fictional. */
 export const regNo = (r: Rand) => `0${r.int(100, 999)}${r.int(540, 567)}${String(r.int(0, 999999)).padStart(6, '0')}`.slice(0, 13);
