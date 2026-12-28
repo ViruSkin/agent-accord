@@ -3,7 +3,7 @@
 // consent it does not work. Return is a meeting under an act; not returned in time — the item's value goes to the client by itself.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AccordError, replyTo, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink } from 'accord-core';
+import { AccordError, replyTo, type Did, type Json, type HashId, type ArbiterFeeCap, type Quote, type MessageHandler, type ProximityLink, type TrustView } from 'accord-core';
 import { commitAmount, type DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node } from '../../src/node.ts';
 import type { DealBehavior } from '../../src/deals.ts';
@@ -17,6 +17,8 @@ export interface WorkshopOptions {
   /** Price limit for such work; null — we do not do it. */
   limit: (item: string, work: string) => number | null;
   timing: PlanParams;
+  /** Accept orders by power of attorney (ADR 0096): whose passports we trust. */
+  trust?: () => TrustView;
   log?: (s: string) => void;
 }
 interface Job { customer: Did; terms: QuoteTerms; pending?: Act; handover?: Act; ret?: Act; estimate?: Estimate; price?: number }
@@ -32,6 +34,7 @@ export class Workshop {
 
   behavior(): DealBehavior {
     return {
+      ...(this.opts.trust ? { powers: this.node.powerCheck(this.opts.trust) } : {}),
       quote: async req => {
         const b = (req.body ?? {}) as { item?: unknown; work?: unknown; value?: unknown };
         if (typeof b.item !== 'string' || typeof b.work !== 'string' || !Number.isSafeInteger(b.value) || (b.value as number) < 1) throw new AccordError('bad_request', '{ item, work, value }');
@@ -125,7 +128,9 @@ export class Workshop {
       return j;
     };
     return {
-      [MT.act]: async env => { const j = mine(env); return replyTo(this.node.keys, env, { type: MT.act, body: { pending: (j.pending ?? null) as unknown as Json, handover: (j.handover ?? null) as unknown as Json } }); },
+      [MT.act]: async env => { const j = mine(env); return replyTo(this.node.keys, env, { type: MT.act, body: { pending: (j.pending ?? null) as unknown as Json, handover: (j.handover ?? null) as unknown as Json,
+        // our deposit for the item: a customer acting for the owner sees it only from us
+        deposit: (this.node.party?.deal(String((env.body as { agreement?: unknown }).agreement))?.lines.find(l => l?.payout === PAYOUT.value)?.opening ?? null) as unknown as Json } }); },
       [MT.estimate]: async env => { const j = mine(env); return replyTo(this.node.keys, env, { type: MT.estimate, body: { estimate: (j.estimate ?? null) as unknown as Json } }); },
     };
   }
