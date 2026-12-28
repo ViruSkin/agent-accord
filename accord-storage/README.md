@@ -1,21 +1,21 @@
-# accord-storage — хранилище
+# accord-storage — storage
 
-Роль ядра (spec 13, ADR 0032): держит и раздаёт за участника то, что он не может или не хочет раздавать сам.
+A core role (spec 13, ADR 0032): it holds and serves on behalf of a participant what the participant cannot or does not want to serve itself.
 
-- **Файлы по отпечатку.** Адрес файла — SHA-256 содержимого. Загрузка — подписанное сообщение `storage.put` и байты
-  по одноразовому токену, в ответ — квитанция хранилища. Раздача — `GET /blob/<отпечаток>` с вечным кэшем: копию
-  может раздавать любой CDN, получатель сверяет отпечаток.
-- **Зеркала журналов.** Автор просит `storage.mirror { url }`; хранилище подписывается на его журнал (по событию)
-  и отдаёт его за автора — `storage.log.get` и подписка `storage.log.subscribe`. Записи подписаны автором,
-  подделать их нельзя; закрытые приходят заглушками, их содержимого хранилище не видит.
-- **Кто может:** владельцы по договору хранения (`owners` в настройке) с квотой.
-- **Удаление по решению суда** (spec 13, ADR 0061): ордер суда из `courts` (`--courts` при `init`) — файл отвечает 451,
-  запись в зеркале — заглушкой, исполнение — запись `storage.removed` в журнале хранилища.
+- **Files by digest.** A file's address is the SHA-256 of its content. An upload is a signed `storage.put` message and the bytes
+  under a one-time token; the response is a storage receipt. Serving is `GET /blob/<digest>` with permanent caching: any CDN
+  can serve a copy, and the recipient checks the digest.
+- **Journal mirrors.** An author asks with `storage.mirror { url }`; the storage subscribes to their journal (by event)
+  and serves it on the author's behalf — `storage.log.get` and the subscription `storage.log.subscribe`. The records are signed by the author
+  and cannot be forged; private ones arrive as redacted records, and the storage does not see their content.
+- **Who may use it:** owners under a storage contract (`owners` in the settings) with a quota.
+- **Removal by court decision** (spec 13, ADR 0061): on a warrant from a court listed in `courts` (`--courts` at `init`) the file answers 451,
+  the record in the mirror becomes a redacted one, and the execution is a `storage.removed` record in the storage's journal.
 
-Хранилищу не нужно доверять: всё проверяется подписью автора и отпечатком файла. Оно может только отказать или
-отстать — читатель берёт самую длинную проверенную цепочку у автора и его зеркал (`fetchLogAny` в ядре).
+The storage does not need to be trusted: everything is verified by the author's signature and the file digest. It can only refuse or
+lag behind — the reader takes the longest verified chain from the author and their mirrors (`fetchLogAny` in the core).
 
-## Запуск
+## Running
 ```bash
 bun install
 bun test
@@ -23,12 +23,12 @@ bun run cli init  --data data/storage --owners did:accord:…,did:accord:… --t
 bun run cli serve --data data/storage --port 7800
 ```
 
-Узел заводит зеркало `node.useStorage(storage, url)`, агент человека — `agent.useStorage(storage, url, publicUrl)`;
-читать — `agent.readLog(author, { url, mirrors })`. Индексатор сообщает зеркала автора в выдаче (`hit.mirrors`).
+A node sets up a mirror with `node.useStorage(storage, url)`, a person's agent with `agent.useStorage(storage, url, publicUrl)`;
+reading is `agent.readLog(author, { url, mirrors })`. An indexer reports the author's mirrors in its results (`hit.mirrors`).
 
-Договор хранения с оплатой по срокам и доказательствами (профиль `storage/v0`, ADR 0058) —
+A storage contract with payment by deadlines and proofs (profile `storage/v0`, ADR 0058) —
 [examples/contract](examples/contract/storage-desk.ts).
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
+systems; the license includes a patent grant from the contributors.
