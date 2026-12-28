@@ -22,7 +22,11 @@ while the person's own agent is offline.
    polling. A "yes" is not only words: the owner opens an allowance for exactly this order.
 5. **Taking the permission back** is the revocation of the power of attorney on the network: counterparties refuse the
    device from that moment and the unspent money returns, whether the device is online or not.
-6. **Responsibility.** The standard fixes the powers and the amount. How a device protects its key and follows the rules is
+6. **When something is wrong** with an order (the owner says so, or the device notices), the device stops the payout at once:
+   that costs nothing and a term may be running. A dispute needs a deposit, the arbiter's fee, so it is the owner's
+   decision: their "yes" opens an allowance for exactly this fee, and the device puts it up in its own role. The
+   deposit and the refund belong to the owner. After a "no" the payout stays stopped until the parties settle.
+7. **Responsibility.** The standard fixes the powers and the amount. How a device protects its key and follows the rules is
    the responsibility of its maker.
 
 ## Rejected
@@ -35,6 +39,8 @@ while the person's own agent is offline.
 
 - The network guarantees the amount and the spheres; the choice within them is the device's.
 - The owner needs a passport: the power of attorney is signed with it.
-- A device has no money of its own, so it cannot pay an arbiter's fee: it reports a problem to its owner.
+- A device has no money of its own: whatever it pays, a fee included, is the owner's and comes back to them.
 - Every party of a deal must agree to check powers of attorney; one that does not refuses the device.
-- The core knows no spheres: what a device can order comes from the examples — goods with delivery and repairs for now.
+- The core knows no spheres: what a device can order comes from the examples: goods with delivery,
+  restaurant food, films and music, repairs, parking.
+- A ride ordered by a device needs the passenger's own phone at the car: the meeting is signed by the one who is there. It is not covered.
