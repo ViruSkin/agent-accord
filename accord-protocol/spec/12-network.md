@@ -378,6 +378,10 @@ The network does not distinguish such a wallet from any other.
   is to be passed on at once. Whoever holds the stolen secret can try to be faster; a refund or a payout that has not come yet is the only
   thing left within their reach.
 
+**Replacing a role key (ADR 0119).** `keys.rotate { escrow }`, signed by the new set of a role key of an open deal, is admitted without a passport and does
+not depend on how much of the deal's allowance is left: otherwise whoever holds the former key could use it up. It MUST bring a rotation the
+network does not know yet.
+
 ## Shielded escrow
 "Claimed by whoever is entitled": the network sees the plan's conditions and the roles' one-time keys, but neither amounts
 nor people; it only marks which line can be claimed.
