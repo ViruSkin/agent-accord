@@ -16,7 +16,7 @@ const srv = startServer(arb, 0);
 afterAll(async () => { srv.stop(true); arb.node.stopWatching(); chainNode.stop(); await shutdownZk(); rmSync(dir, { recursive: true, force: true }); });
 const ch = new HttpChannel(`http://127.0.0.1:${srv.port}`);
 
-// выдуманная сфера: ремонт часов
+// an invented sphere: watch repair
 const client = generateKeyPair(), master = generateKeyPair();
 const plan = (withRuling: boolean): PlanPublic => ({ payer: 'client',
   payouts: [{ to: 'master', release: withRuling ? { any: [{ fact: 'ok', by: 'client' }, { fact: 'ruling', by: 'arbiter' }] } : { fact: 'ok', by: 'client' } },
@@ -31,24 +31,24 @@ const propose = (o: { withRuling?: boolean; currency?: string; key?: Did } = {})
     body: { offer: createOffer(client, { profile: 'watch-demo/v0', roles: { client: client.did, master: master.did, arbiter: arb.did }, terms: { payment } as never, quotes: [quote], ttlMs: 60_000 }) } as never }));
 };
 
-describe('арбитр', () => {
-  test('котировка арбитра — его плата за дело (открыта), сумма сделки — только тому, кто спросил', async () => {
-    // открытую сумму арбитр не берёт: котировка повторяет запрос, а её увидят все стороны
-    await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: { total: { amount: 10000, currency: 'XTS' } } }), MT_QUOTE)).rejects.toThrow(/запечатанная/);
+describe('arbiter', () => {
+  test('the arbiter\'s quote is its fee for the case (open), the deal amount only goes to the one who asked', async () => {
+    // the arbiter does not take an open amount: the quote repeats the request, and all parties will see it
+    await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: { total: { amount: 10000, currency: 'XTS' } } }), MT_QUOTE)).rejects.toThrow(/seal/);
     quote = ((await request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: await arbiterQuoteRequest('watch-demo/v0', { amount: 10000, currency: 'XTS' }, arb.did, client.did) }), MT_QUOTE)).body as unknown as { quote: Quote }).quote;
     expect(JSON.stringify(quote.request)).not.toContain('10000');
     const t = quote.terms as { fee: unknown; total: never; deal_key: string; pay_to: unknown };
-    expect(t.fee).toEqual({ amount: 500, currency: 'XTS' });   // корзина «до 50 000»: одна плата на всю корзину
+    expect(t.fee).toEqual({ amount: 500, currency: 'XTS' });   // the "up to 50,000" bracket: one fee for the whole bracket
     expect(await unseal(t.total, client)).toEqual({ amount: 10000, currency: 'XTS' });
     await expect(unseal(t.total, master)).rejects.toThrow();
     expect(t.deal_key).toMatch(/^did:accord:z/);
-    await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: {} }), MT_QUOTE)).rejects.toThrow(/сумма сделки/);
+    await expect(request(ch, client, createEnvelope(client, { to: arb.did, type: MT_QUOTE_REQUEST, body: {} }), MT_QUOTE)).rejects.toThrow(/deal amount/);
   });
 
-  test('соглашается быть арбитром, только если его решение освобождает выплаты, валюта и ключ — по котировке', async () => {
-    await expect(propose({ withRuling: false })).rejects.toThrow(/решение арбитра/);
-    await expect(propose({ currency: 'YYY' })).rejects.toThrow(/плат/);
-    await expect(propose({ key: generateKeyPair().did })).rejects.toThrow(/ключ/);
+  test('agrees to be the arbiter only if its ruling releases the payouts and the currency and key follow the quote', async () => {
+    await expect(propose({ withRuling: false })).rejects.toThrow(/arbiter's ruling/);
+    await expect(propose({ currency: 'YYY' })).rejects.toThrow(/our fee/);
+    await expect(propose({ key: generateKeyPair().did })).rejects.toThrow(/key/);
     const r = await propose();
     expect(r.type).toBe('agreement.accept');
   });

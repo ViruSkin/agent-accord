@@ -1,75 +1,75 @@
-# accord-arbiter — фреймворк арбитра Accord
+# accord-arbiter — the Accord arbiter framework
 
-Арбитр разрешает спор по соглашению. Его указывают в соглашении заранее, и он подписывает
-согласие, как любая сторона. Арбитр — организация, поэтому построен на фреймворке узла
-(`accord-node`): журнал, паспорт, сделки, подписка на сеть Accord.
+An arbiter resolves a dispute under an agreement. It is named in the agreement in advance and signs
+an acceptance like any party. An arbiter is an organization, so it is built on the node framework
+(`accord-node`): journal, passport, deals, a subscription to the Accord Network.
 
-Спецификация: `accord-protocol/spec/06-arbitration.md`.
+Specification: `accord-protocol/spec/06-arbitration.md`.
 
-## Аккредитация
-1. `accord-node chain --data <папка арбитра> --url <узел сети> --id <имя сети>` — подключиться к сети.
-2. `cli apply-accreditation --accreditor <did>=<url> --stake <сумма> --currency RUB --name <имя>` —
-   депозит в пользу аккредитора (открытая операция сети `stake.lock`) и заявка. Аккредитор
-   видит депозит по подписке на сеть.
-3. `cli accreditation-wait` — решение придёт само.
+## Accreditation
+1. `accord-node chain --data <arbiter folder> --url <network node> --id <network name>` — connect to the network.
+2. `cli apply-accreditation --accreditor <did>=<url> --stake <amount> --currency RUB --name <name>` —
+   a stake in favor of the accreditor (an open network transaction `stake.lock`) and an application. The accreditor
+   sees the stake over its subscription to the network.
+3. `cli accreditation-wait` — the decision arrives by itself.
 
-## Как выбирается
-Арбитр — по желанию сторон. Каждая сторона сообщает, каких арбитров принимает. Конкретный
-выбирается **жребием** из общих: хеш данных сделки, поэтому подобрать удобного не может никто.
-Если общих нет, сделка идёт без арбитра (если никто его не требует), а спор закрывается
-мировым исходом.
+## How it is chosen
+An arbiter is optional, if the parties want one. Each party states which arbiters it accepts. The specific one
+is drawn **by lot** from the common ones: a hash of the deal data, so nobody can pick a convenient one.
+If there are no common ones, the deal goes without an arbiter (if nobody requires one), and a dispute is closed
+by an amicable settlement.
 
-## Плата
-Арбитр задаёт **тариф корзинами** по сумме сделки: «до такой суммы — такая плата»
-(`init --bracket 100000:2000 --bracket 1000000:15000 --bracket :80000`, пустая сумма — без
-границы). Каждая граница не меньше чем вдвое выше прежней (ADR 0024). В котировке плата
-**открыта**, а сумма сделки запечатана для покупателя. Плата одна на всю корзину, поэтому выдаёт
-только диапазон суммы, а не её саму. Сделку дороже последней границы арбитр не берёт. Каждая сторона задаёт потолок
-`max`. Арбитр годен, если его плата не больше потолков всех сторон. Это проверит любая
-сторона, не зная суммы сделки. Слишком дорогой арбитр остаётся без дел.
+## Fee
+The arbiter sets a **tariff by brackets** of the deal amount: "up to this amount, this fee"
+(`init --bracket 100000:2000 --bracket 1000000:15000 --bracket :80000`, an empty amount means no
+limit). Each limit is at least twice the previous one (ADR 0024). In the quote the fee is
+**open**, while the deal amount is sealed for the buyer. The fee is the same for the whole bracket, so it reveals
+only the range of the amount, not the amount itself. The arbiter does not take a deal above the last limit. Each party sets a cap
+`max`. An arbiter is suitable if its fee is no more than the caps of all parties. Any party can check this
+without knowing the deal amount. An arbiter that is too expensive gets no cases.
 
-Плата вносится в соглашение заранее. Если спора нет, выплата арбитру отменяется. Исполнители
-(в торговле — магазин и доставка) сразу вносят залог-гарантию в размере платы; при споре
-открывший тоже вносит залог. В решении `--forfeit` — чей залог удержать: проигравший платит,
-залоги остальных возвращаются.
+The fee is entered in the agreement in advance. If there is no dispute, the payout to the arbiter is canceled. The performing parties
+(in commerce, the shop and the carrier) make a guarantee deposit equal to the fee right away; in a dispute
+the one who opened it makes a deposit too. In the ruling, `--forfeit` says whose deposit to withhold: the loser pays,
+the others' deposits are returned.
 
-Корзина видна всем сторонам: она говорит, в каком диапазоне сумма сделки. Шире корзины — меньше видно.
+The bracket is visible to all parties: it tells the range of the deal amount. The wider the bracket, the less is visible.
 
-## Как работает
-1. **Согласие быть арбитром** — только если в плане оплаты каждая выплата освобождается в
-   том числе решением арбитра. Иначе решение ничего бы не изменило.
-2. **Дело открывается** заявлением стороны (`arbiter.dispute`) или фактом спора в сети.
-   Стороны присылают объяснения (`arbiter.evidence`), посторонние к делу не допускаются.
-   Все подписанные факты по сделке арбитр получает от сети по подписке.
-3. **Решение** — факт `ruling` от роли `arbiter`: сколько выплатить каждой роли. Суммы в
-   сети — хешами, открытия зашифрованы для сторон. Сеть применяет решение сразу, стороны
-   сами забирают свои строки. Решение окончательно.
-4. Стороны следят за делом потоком `arbiter.watch`, а о решении и выплатах узнают от сети.
+## How it works
+1. **Agreeing to be the arbiter** — only if in the payment plan every payout can be released by the arbiter's ruling,
+   among other things. Otherwise the ruling would change nothing.
+2. **A case is opened** by a party's statement (`arbiter.dispute`) or by a dispute fact in the network.
+   The parties send explanations (`arbiter.evidence`); outsiders are not admitted to the case.
+   The arbiter receives all signed facts of the deal from the network by subscription.
+3. **The ruling** is a fact `ruling` from the role `arbiter`: how much to pay each role. The amounts in
+   the network are hashes, and their openings are encrypted for the parties. The network applies the ruling at once, and the parties
+   claim their lines themselves. The ruling is final.
+4. The parties follow the case through the stream `arbiter.watch` and learn of the ruling and payouts from the network.
 
-## Страховой случай
-Если в сделке есть страховщик, в решении можно указать `indemnity` — возмещение
-застрахованному из депозита страховщика
-(`rule <id> --pay seller=0,carrier=0,indemnity=<сумма> --forfeit carrier`). Страховщик не
-может быть арбитром в той же сделке.
+## Insured event
+If the deal has an insurer, the ruling can state `indemnity` — an indemnity to the
+insured from the insurer's deposit
+(`rule <id> --pay seller=0,carrier=0,indemnity=<amount> --forfeit carrier`). The insurer cannot
+be the arbiter in the same deal.
 
-## Запуск
+## Running
 ```bash
 bun install
-bun run cli init --public-url http://127.0.0.1:7800 --name "Третейский арбитр №1" --bracket 100000:2000 --bracket 1000000:15000 --bracket 10000000:80000 --bracket :200000 --currency RUB
+bun run cli init --public-url http://127.0.0.1:7800 --name "Arbitration Court No. 1" --bracket 100000:2000 --bracket 1000000:15000 --bracket 10000000:80000 --bracket :200000 --currency RUB
 (cd ../accord-node && bun run cli chain --data ../accord-arbiter/data --url http://127.0.0.1:7600 --id accord-local)
 bun run cli serve --port 7800
 bun run cli cases
-bun run cli show <id-сделки>
-bun run cli rule <id-сделки> --pay seller=100000,carrier=0 --forfeit seller --reason "…"
+bun run cli show <deal-id>
+bun run cli rule <deal-id> --pay seller=100000,carrier=0 --forfeit seller --reason "…"
 bun test
 ```
 
-## Отложено
-- Сроки на заявление и ответ сторон.
-- Апелляция.
-- Доступ к закрытым данным сделки.
-- Поиск арбитров через индексатор.
+## Deferred
+- Deadlines for the parties' statement and response.
+- Appeal.
+- Access to private data of the deal.
+- Finding arbiters through an indexer.
 
-## Лицензия
-[Apache 2.0](LICENSE): можно свободно использовать, менять и внедрять, в том числе в коммерческих и государственных
-системах; лицензия включает разрешение на патенты участников.
+## License
+[Apache 2.0](LICENSE): free to use, modify and deploy, including in commercial and government
+systems; the license includes a patent grant from the contributors.
