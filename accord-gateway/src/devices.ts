@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { AccordError, HttpChannel, createEnvelope, isDid, replyTo, request, seal, subscribeStream, describePolicy, policyErrors, MT_DEVICE_ANSWER, MT_DEVICE_GRANT, MT_DEVICE_HELLO, MT_DEVICE_PAIR, MT_DEVICE_STATUS, MT_DEVICE_WATCH,
+import { AccordError, HttpChannel, createEnvelope, isDid, replyTo, request, seal, subscribeStream, describePolicy, policyErrors, MT_DEVICE_ANSWER, MT_DEVICE_GRANT, MT_DEVICE_HELLO, MT_DEVICE_PROBLEM, MT_DEVICE_PAIR, MT_DEVICE_STATUS, MT_DEVICE_WATCH,
   type DeviceMoney, type DevicePolicy, type DeviceQuestion, type DeviceStatus, type Did, type Json, type MessageHandler, type NeedStatus, type StreamSubscription } from 'accord-core';
 import type { DeviceGrant } from '../../accord-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
@@ -90,6 +90,21 @@ export class Devices {
     this.subs.get(did)?.close(); this.subs.delete(did);
   }
 
+  /** What a dispute over an order would cost; nothing is changed yet. */
+  async disputeCost(did: Did, order: string, reason: string): Promise<{ title: string; fee: DeviceMoney }> {
+    const d = this.active(did);
+    return await this.send(d.url, d.did, MT_DEVICE_PROBLEM, { need: order, reason }) as unknown as { title: string; fee: DeviceMoney };
+  }
+  /** Something is wrong with an order: the device stops the payout, the arbiter's fee is put up from our money. Only after the person's decision. */
+  async dispute(did: Did, order: string, reason: string, fee: DeviceMoney): Promise<void> {
+    const d = this.active(did);
+    const { question: q } = await this.send(d.url, d.did, MT_DEVICE_PROBLEM, { need: order, reason, confirm: true }) as unknown as { question: DeviceQuestion | null };
+    if (!q) throw new Error('this order is already disputed');
+    if (q.amount?.amount !== fee.amount || q.amount.currency !== fee.currency) throw new Error('the arbiter\'s fee is not the one confirmed');
+    this.shown.add(`${d.did} ${q.id}`);
+    await this.answer(d, q, true);
+  }
+
   private heard(d: Saved, s: DeviceStatus): void {
     if (d.revoked_at) return;
     for (const n of s.needs ?? []) {
@@ -114,20 +129,20 @@ export class Devices {
     const key = `${d.did} ${q.id}`;
     if (this.shown.has(key)) return;
     this.shown.add(key);
-    const answer = async (ok: boolean) => {
-      if (d.revoked_at) throw new Error('the permission has already been taken back');
-      let allowance: string | undefined;
-      if (ok && q.amount && q.pay) {
-        const power = this.gw.agent.powersGranted().find(h => h.document.id === d.power)!;
-        allowance = await this.gw.agent.openAllowance(q.pay as never, { ...q.amount, power });
-      }
-      d.answers[q.id] = { ok, ...(allowance ? { allowance } : {}), ...(q.need ? { need: q.need } : {}) }; this.save();
-      // offline right now — it will repeat the question when it is back and get the same answer
-      await this.reply(d, q.id).catch(() => {});
-    };
     this.gw.requestConfirmation(`${d.name}: ${q.title}${q.amount ? `, up to ${q.amount.amount / 100} ${q.amount.currency}` : ''}`,
       { device: d.name, why_asked: q.why, ...(q.says ? { device_says: q.says } : {}), ...(q.details as Record<string, Json>) },
-      async () => { await answer(true); return { device: d.name, answered: 'yes' } as unknown as Json; }, () => { void answer(false).catch(() => {}); });
+      async () => { await this.answer(d, q, true); return { device: d.name, answered: 'yes' } as unknown as Json; }, () => { void this.answer(d, q, false).catch(() => {}); });
+  }
+  private async answer(d: Saved, q: DeviceQuestion, ok: boolean): Promise<void> {
+    if (d.revoked_at) throw new Error('the permission has already been taken back');
+    let allowance: string | undefined;
+    if (ok && q.amount && q.pay) {
+      const power = this.gw.agent.powersGranted().find(h => h.document.id === d.power)!;
+      allowance = await this.gw.agent.openAllowance(q.pay as never, { ...q.amount, power });
+    }
+    d.answers[q.id] = { ok, ...(allowance ? { allowance } : {}), ...(q.need ? { need: q.need } : {}) }; this.save();
+    // offline right now — it will repeat the question when it is back and get the same answer
+    await this.reply(d, q.id).catch(() => {});
   }
   private async reply(d: Saved, id: string): Promise<void> { const { ok, allowance } = d.answers[id]!; await this.send(d.url, d.did, MT_DEVICE_ANSWER, { question: id, ok, ...(allowance ? { allowance } : {}) }); }
 
@@ -164,6 +179,17 @@ export function deviceTools(gw: Gateway): Tool[] {
       if (!isDid(link.did)) throw new Error('link: the did of the device');
       Devices.check(policy, allowance);
       return askHuman(gw, `Let "${name}" order by itself`, { did: link.did, name, allowance: allowance as unknown as Json, rules: describePolicy(policy) } as unknown as Json, async () => { await D.grant(link, name, policy, allowance); return { granted: name } as unknown as Json; });
+    },
+  }, {
+    name: 'accord_device_problem', title: 'Something is wrong with what a device ordered',
+    description: 'Wrong item, damage, not delivered, an inflated bill: the device stops the payout and opens a dispute with the arbiter. order — its id from accord_devices. The person confirms it: the arbiter\'s fee is a deposit from their money, it comes back if they are right.',
+    input: z.object({ did: z.string(), order: z.string(), reason: z.string().min(1).describe('what is wrong, in the person\'s words') }),
+    async run(x) {
+      const did = x.did as Did, order = String(x.order), reason = String(x.reason), d = D.list().find(y => y.did === did && !y.revoked_at);
+      if (!d) throw new Error('no such device');
+      const { title, fee } = await D.disputeCost(did, order, reason);
+      return askHuman(gw, `Open a dispute about "${title}" ordered by ${d.name} (deposit ${fee.amount / 100} ${fee.currency} — it returns if you are right)`, { device: d.name, order, reason, deposit: fee } as unknown as Json,
+        async () => { await D.dispute(did, order, reason, fee); return { disputed: title, next: 'The outcome will come as an event of the device.' } as unknown as Json; });
     },
   }, {
     name: 'accord_device_revoke', title: 'Take the permission back',
