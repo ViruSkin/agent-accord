@@ -5,7 +5,7 @@ import {
   createKeyFile, loadKeyFile, rotateParticipantKeys, type KeyRotation, HttpChannel, Log, FileLogStorage, writeReview, signAnonReview, verifyReview, RT_REVIEW_HIDDEN, dealKeyBinding, generateKeyPair,
   requestCredentialCopies, requestUserCredential, createPresentation, keyPairFromSeed, fromB64u, toB64u as b64u, type Envelope as CopyEnvelope, reviewClaim, verifyReviewClaim, RT_REVIEW_CLAIM, subscribeLog, watchReviews, sendReview, fetchReviews, computeReputation, rolesOf,
   type Closure, type Reputation, type TrustedChain, type HashId, type SignedRecord, request, createEnvelope, fetchIndexerSchemas, verifySearchResults, queryErrors, nextPageQuery, seamErrors, hitSortKey, compareHits, type SortValue,
-  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
+  applyForCredential, awaitCredential as awaitVerifierDecision, queryHash, discover, MT_INDEXER_SEARCH, MT_INDEXER_RESULTS, MT_INDEXER_FREE, MT_INDEXER_PASS_ISSUED, verifySearchPass, toHex, requestMeeting, answerMeeting, askMirror, keepMirror, mirrorsOf, fetchLogAny, RT_STORAGE, type StorageReceipt, mirrorClosedRecords, sendSealedCopies, type Requester, answerEntry, type EntryTicket, type EntryRequest, type HolderProof, type SearchPass, type MeetingDeal, type MeetingRequest, type MeetingToken, type ProximityLink,
   type KeyPair, type Did, type RecordId, type Json, type SchemaBody, type SearchQuery, type VerifiedHit, type SearchResponse, type ForkProof, reportFork,
   type IndexerSchema, type Channel, type Credential, type Disclosure,
   issuePower, presentPower, powerCovers, hashId, statusTag, type PowerCheck, POWER_TYPE, type PowerScope, type PowerFields, type DocumentPresentation, type Offer,
@@ -15,7 +15,7 @@ import {
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
-import { Party, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { Party, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -87,7 +87,7 @@ export class Agent {
       // the network learns of the rotation from a signature by the new set: from then on it rejects operations signed by the previous set (spec 12 §Key rotation)
       ...(party ? { announce: async () => {
       await party.client.must('keys.rotate', {});
-      // the former secret opens the former wallet too; with open deals the money is moved by hand once they are closed
+      // the former secret opens the former wallet too
       if (o.leaked) await party.moveWallet().catch(e => console.error(`the wallet has not been moved to the new keys: ${(e as Error).message}`));
     } } : {}) });
   }
@@ -114,6 +114,19 @@ export class Agent {
   searchPasses(): Record<string, SearchPass> { return existsSync(this.passesFile()) ? JSON.parse(readFileSync(this.passesFile(), 'utf8')) as Record<string, SearchPass> : {}; }
   /** Search at the indexer with this pass (sign the search with its key). */
   useSearchPass(p: SearchPass) { writeJson(this.passesFile(), { ...this.searchPasses(), [p.issuer]: p }); }
+  /** Ask for this hour's free share at the indexer (spec 03 §Search subscription, ADR 0118): the passport is proven without being shown. */
+  async freeSearchPass(indexer: Did): Promise<SearchPass | null> {
+    const w = this.party?.wallet;
+    if (!w?.anonymous) return null;
+    const hour = searchHour(), holder = this.holderKey(`free-search:${indexer}:${hour}`), k = this.keyFor(holder);
+    if (this.searchPasses()[indexer]?.holder === holder) return null;       // this hour's share has been spent
+    const person = await w.searchProof(indexer, hour, holder);
+    const r = await request(this.channel(this.indexer(indexer).url), k, createEnvelope(k, { to: indexer, type: MT_INDEXER_FREE, body: { person } as unknown as Json }), MT_INDEXER_PASS_ISSUED);
+    const v = verifySearchPass((r.body as { pass?: unknown } | null)?.pass, { issuer: indexer, holder });
+    if (!v.ok) throw new Error(`search pass: ${v.errors.join('; ')}`);
+    this.useSearchPass(v.pass);
+    return v.pass;
+  }
   /** Which key signs the search: with a valid pass — the pass key, otherwise the own did. */
   private searchKeys(indexer: Did): KeyPair {
     const p = this.searchPasses()[indexer];
@@ -409,7 +422,7 @@ export class Agent {
     if (!p) throw new Error('the agreement has no payment through the network');
     if (!role) this.deals.payable(deal);
     const d = this.party.deal(escrow);
-    const idx = d?.lines.findIndex(x => x?.state === 'locked' && !!x.opening && x.opening.recipient.owner === this.party!.address.owner) ?? -1;
+    const idx = d?.lines.findIndex(x => x?.state === 'locked' && !!x.opening && this.party!.owns(x.opening.recipient.owner)) ?? -1;
     if (idx < 0) throw new Error('the allowance has no open line for us');
     if (p.currency !== undefined && p.currency !== d!.lines[idx]!.opening!.currency) throw new Error(`the allowance is in ${d!.lines[idx]!.opening!.currency}, the deal is in ${p.currency}`);
     const left = d!.lines[idx]!.opening!.cap, need = lines.reduce((s, l) => s + l.cap, 0);
@@ -631,6 +644,8 @@ export class Agent {
   }
   /** Shielded address for payouts and refunds. */
   payTo(): ShieldedAddress { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.address; }
+  /** Whether a line's recipient is us: our payout address, or the former one of a deal opened before the wallet moved. */
+  paysUs(owner: string | undefined): boolean { return !!this.party?.owns(owner); }
   /** One-time deal key by reference. */
   dealKey(ref: string): Did { if (!this.party) throw new Error('the agent is not connected to the Accord Network'); return this.party.dealKey(ref).did; }
   disconnectChain() { this.party?.close(); this.party = null; }
@@ -974,8 +989,12 @@ export class Agent {
   /** Search at one indexer. The whole response is verified; the signed response is kept as evidence. */
   async search(indexer: Did, query: SearchQuery, schema: IndexerSchema): Promise<SearchOutcome> {
     const ix = this.indexer(indexer);
-    const k = this.searchKeys(indexer);
-    const res = await request(this.channel(ix.url), k, createEnvelope(k, { to: indexer, type: MT_INDEXER_SEARCH, body: query as unknown as Json }), MT_INDEXER_RESULTS);
+    const once = (k = this.searchKeys(indexer)) => request(this.channel(ix.url), k, createEnvelope(k, { to: indexer, type: MT_INDEXER_SEARCH, body: query as unknown as Json }), MT_INDEXER_RESULTS);
+    // the free share is given to a person: an anonymous proof of the passport, once an hour. If it is not given, the refusal stands
+    const res = await once().catch(async e => {
+      if (!/payment_required/.test((e as Error).message) || !await this.freeSearchPass(indexer).catch(() => null)) throw e;
+      return once();
+    });
     const v = verifySearchResults(res.body, { indexer, query, schema: schema.body });
     if (!v.ok) return { indexer, query, total: 0, hits: [], errors: v.errors };
     this.saveEvidence(v.response, query);

@@ -182,7 +182,7 @@ function follow(agent: Agent, rec: OrderRec): Promise<OrderOutcome> {
     function trySell(leg: Leg) {
       const r = result, d = party.deal(leg.settle);
       if (leg.side !== 'sell' || o.settle === false || !r || !d || sold.has(leg.settle)) return;
-      const op = d.lines.find(x => x?.payout === SETTLE_PAYOUT.seller && x.opening?.recipient.owner === agent.payTo().owner)?.opening;
+      const op = d.lines.find(x => x?.payout === SETTLE_PAYOUT.seller && x.opening && agent.paysUs(x.opening.recipient.owner))?.opening;
       if (!op) return;
       sold.add(leg.settle);
       const f = r.fills.find(x => settleId(t.market, x) === leg.settle)!;

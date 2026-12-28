@@ -103,7 +103,7 @@ export function lateFeeLocked(agent: Agent, id: HashId, c: CheckedCourier): bool
   const d = agent.party?.deal(id), a = agent.deals.agreement(id);
   if (!d || !a || !c.late_fee) return false;
   const k = Object.keys(a.offer.roles).filter(r => r.startsWith('kitchen_')).length;
-  return agent.party!.myLines(id).some(l => l.payout === latePayout(k) && l.opening?.cap === c.late_fee!.amount && l.opening.recipient.owner === agent.payTo().owner);
+  return agent.party!.myLines(id).some(l => l.payout === latePayout(k) && l.opening?.cap === c.late_fee!.amount && agent.paysUs(l.opening.recipient.owner));
 }
 
 /** A tip for the courier: a transfer to their address from the order and a message saying which order it is for. Voluntary, after the handover. */

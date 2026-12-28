@@ -1,7 +1,7 @@
 // Classifieds board at a person's agent (board/v0, ADR 0018). The person is the listing's author and the seller: they need no
 // node of their own, their agent (gateway) handles quotes and agreements. The buyer is also a person with their own agent.
 import { factBy } from '../../../accord-chain/src/index.ts';
-import { AccordError, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink, writeJson } from 'accord-core';
+import { AccordError, verifyOffer, verifyQuote, commonArbiters, pickArbiter, arbiterQuoteFee, openDispute, HttpChannel, type Did, type Json, type HashId, type Quote, type Offer, type SignedRecord, type DealBehavior, type ProximityLink, writeJson, readJson } from 'accord-core';
 import type { Agent } from '../../src/agent.ts';
 import { agentAuctioneer } from '../../src/auction.ts';
 import { AUCTION_PROFILE, type Auctioneer } from 'accord-core';
@@ -113,6 +113,8 @@ const myArbiters = async (agent: Agent) => (await agent.trust()).arbiters().map(
 const feeOf = (q: Quote) => ((q.terms as Record<string, Json>).fee as unknown as Money).amount;
 type SalePayment = { mode?: string; chain?: Did; currency?: string; plan?: unknown; keys?: Record<string, string>; pay_to?: Record<string, unknown> };
 
+/** How long the seller keeps the item for a buyer who has not paid yet. */
+const PAY_MS = 30 * 60_000;
 /**
  * Behaviour of a seller agent: a quote for the own active listing (price, kind of deal, deadlines, own arbiters) and
  * acceptance only of what it quoted itself. A safe deal is paid only through a trusted network, the arbiter is drawn by lot
@@ -126,6 +128,23 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
   // state of the haggling with each buyer: the previous price and how many counter-prices there have been
   const talks = new Map<string, { price: number; round: number }>();
   let watching = false;
+  /** What has been bought through the network: listing → deal. It survives a restart. */
+  const soldFile = join(agent.dir, 'board-sold.json');
+  const sold = () => readJson<Record<string, string>>(soldFile, {});
+  /** Accepted just now: the deal may not be on the disk yet. listing → offer and until when it has to be paid. */
+  const claims = new Map<string, { id: string; until: number }>();
+  /** An item is one: while one buyer is paying or has paid, it is not sold to another. A buyer who does not pay in time frees it. */
+  const takenBy = (code: string): string | null => {
+    const now = Date.now(), c = claims.get(code);
+    if (sold()[code]) return sold()[code]!;
+    const alive = (id: string, until: number) => { const d = agent.party?.deal(id); return d ? !(d.closure as { refunded?: boolean } | null)?.refunded : !agent.party?.missedClosure(id) && until > now; };
+    if (c && alive(c.id, c.until)) return c.id;
+    for (const d of mySales(agent)) {
+      const q = d.agreement.offer.quotes.find(x => x.issuer === agent.did)?.terms as unknown as SaleQuoteTerms | undefined;
+      if (q?.deal === 'safe' && q.what.listing === code && alive(d.id, Date.parse(q.pay_by ?? ''))) return d.id;
+    }
+    return null;
+  };
   // sale events from day one and after every reconnect, with a snapshot of what was missed
   const watch = () => {
     if (watching) return;
@@ -141,6 +160,11 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         if (e.kind === 'line' && e.line.opening?.cap === what.price?.amount) await auc.bought(what.auction);
         else if (e.kind === 'released') await auc.credit(what.auction);
         else if (e.kind === 'refundable') await auc.settle(what.auction);
+        return;
+      }
+      if (e.kind === 'released' && e.line?.payout === SALE_PAYOUT.seller) {
+        const code = (mySales(agent).find(x => x.id === e.escrow)?.agreement.offer.terms as { what?: { listing?: string } } | undefined)?.what?.listing;
+        if (code && !sold()[code]) writeJson(soldFile, { ...sold(), [code]: e.escrow });
         return;
       }
       const f = factBy(e, 'disputed', 'buyer');
@@ -167,6 +191,7 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       if (!l.deals.includes(deal)) throw new AccordError('forbidden', `the seller does not offer this kind of deal: ${l.deals.join(', ')}`);
       if (deal === 'safe' && !agent.party) throw new AccordError('unavailable', 'the seller is not connected to the network');
       watch();
+      if (deal === 'safe' && takenBy(l.code)) throw new AccordError('conflict', 'the item is being bought or has been sold');
       let price = l.price, bargain: SaleQuoteTerms['bargain'], lot: string | undefined, credit: Money | undefined;
       // by auction: only the winner gets a quote, the price comes from the result
       if (l.auction) {
@@ -188,7 +213,7 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
       }
       const fo = saleFor(agent, l.code);
       if (fo && !agent.powerFor(fo.principal, PROFILE, 'seller')) throw new AccordError('forbidden', 'the power of attorney for this sale has expired or was revoked');
-      const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(price.amount) } : {};
+      const safe = deal === 'safe' ? { arbiters: (await myArbiters(agent)).map(a => a.did), arbiter_fee_max: saleFeeMax(price.amount), pay_by: new Date(Date.now() + PAY_MS).toISOString() } : {};
       const terms: SaleQuoteTerms = { what: { listing: l.code, title: l.title, price, ...(lot ? { auction: lot, credit: credit! } : {}) }, deal, deal_key: deal === 'safe' ? agent.dealKey(`board-sale:${env.id}`) : agent.did, pay_to: deal === 'safe' ? (fo?.pay_to ?? agent.payTo()) : null, times, ...safe, ...(bargain ? { bargain } : {}), ...(fo ? { for: fo.principal } : {}) };
       return { profile: PROFILE, terms: terms as unknown as Json, ttlMs: 10 * 60_000 };
     },
@@ -212,6 +237,10 @@ export function sellerBehavior(agent: Agent, o: { chains: Did[]; chain: ChainRef
         }
         const pick = pickArbiter([...fees].filter(([, f]) => f <= (t.arbiter_fee_max ?? 0)).map(([d]) => d), saleSeed(q.id));
         if (!pick || offer.roles.arbiter !== pick || offer.quotes.filter(x => x.issuer === pick).length !== 1 || arbiterQuoteFee(offer.quotes.find(x => x.issuer === pick)!) !== fees.get(pick)) throw new AccordError('forbidden', 'the arbiter must be drawn by lot from the common ones');
+        // the last step, with no waiting after the check: of two buyers at once only one gets the item
+        const id = offerId(offer), other = takenBy(t.what.listing);
+        if (other && other !== id) throw new AccordError('conflict', 'the item is being bought or has been sold');
+        claims.set(t.what.listing, { id, until: Date.parse(t.pay_by ?? '') });
       } else if (ot.payment) throw new AccordError('forbidden', 'a direct deal has no payment through the network');
     },
     // selling the principal's item: acceptance on their behalf, with the power of attorney

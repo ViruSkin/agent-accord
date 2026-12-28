@@ -67,7 +67,7 @@ export async function sendParcel(agent: Agent, c: CheckedWay, chain: ChainRef): 
 /** Every leg has put up the declared value, to us: only then can the parcel be given away. */
 export function secured(agent: Agent, id: HashId): boolean {
   const t = termsOf(offerOf(agent, id)), n = payoutsOf(t.plan.legs.length), lines = agent.party?.myLines(id) ?? [];   // in the deal's currency only
-  return t.plan.legs.every((_, i) => lines.some(l => l.payout === n.value(i) && l.funder === legRole(i) && l.opening?.cap === t.parcel.value && l.opening.recipient.owner === agent.payTo().owner));
+  return t.plan.legs.every((_, i) => lines.some(l => l.payout === n.value(i) && l.funder === legRole(i) && l.opening?.cap === t.parcel.value && agent.paysUs(l.opening.recipient.owner)));
 }
 export const cancelParcel = (agent: Agent, id: HashId) => agent.deals.fact(id, 'cancel');
 /** Hand the parcel over to the first leg: the act goes to it, its device signs it nearby. */
