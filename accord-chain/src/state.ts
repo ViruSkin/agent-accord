@@ -1,6 +1,7 @@
 // The state of the Accord network and its deterministic transitions. ADR 0009, spec 05
 // The same set of blocks gives the same state on any node: only integers,
 // time is only the network clock (block time), no Date.now() and no randomness.
+import { genesisRandom, nextRandom, type Commitment, type Turn } from './random.ts';
 import {
   verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
    planTotal, verifyFact, evalCond, groupRefs, postedRefs, type PostedFact, type GroupOutcomes, payoutAmount, forfeitedRoles, amountFieldErrors, namesAmount, cosignedSumsErrors, rolesOf, isDid, hashId,
@@ -168,6 +169,9 @@ export interface State {
   chain: string;
   /** Participants' key rotations known to the network: did → each rotation in order: its id, the time of the block that recorded it, whether the previous secrets are stolen (spec 12 §Key rotation). */
   key_rotations?: Record<Did, Anchored[]>;
+  /** The network's random number after the last block (spec 12 §Random number) and the validators' commitments it is made of. */
+  random: HashId;
+  turns?: Record<Did, Commitment>;
   audit?: AuditConfig | null;
   /** Audit copies of shielded operations: operation id → copy. */
   audits?: Record<string, AuditCopy>;
@@ -276,7 +280,7 @@ const fail = (code: string, msg: string): never => { throw new TxError(code, msg
 export function genesisState(g: Genesis): State {
   const accreditations: State['accreditations'] = {};
   for (const a of g.accreditations) accreditations[a.subject] = { roles: [...a.roles].sort(), until: a.until, by: null };
-  return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, params: g.params, accreditors: [...g.accreditors],
+  return { chain: g.chain, audit: g.audit ?? null, audits: {}, ledger: g.ledger, height: 0, time: g.time, last: null, random: genesisRandom(g.chain), params: g.params, accreditors: [...g.accreditors],
     accreditations, passports: {}, revoked: {}, buckets: {}, seen: {}, balances: {}, issuers: {}, reserves: {}, redemptions: {}, escrows: {}, stakes: {}, equivocations: {}, pescrows: {},
     members: { leaves: [], root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: 0 } }, enrolled: {}, rate: {}, uses: {},
     pool: { size: 0, frontier: ZEROS.slice(0, DEPTH).map(hex), root: hex(ZEROS[DEPTH]!), roots: { [hex(ZEROS[DEPTH]!)]: true }, nullifiers: {}, supply: {} } };
@@ -487,6 +491,11 @@ export class Machine {
   }
 
   // ---------- block ----------
+  /** The proposer's turn in the random number: its secret is mixed in, its next commitment is recorded. */
+  turn(t: Turn, height: number) {
+    this.s.random = nextRandom(this.s.random, height, t.reveal);
+    (this.s.turns ??= {})[t.proposer] = { n: (this.s.turns[t.proposer]?.n ?? 0) + 1, commit: t.next };
+  }
   /** Beginning of a block: forget expired operations, apply escrow deadlines by the block time. */
   begin() {
     for (const [id, exp] of Object.entries(this.s.seen)) if (exp <= this.time) delete this.s.seen[id];

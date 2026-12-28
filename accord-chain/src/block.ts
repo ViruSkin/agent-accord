@@ -1,6 +1,7 @@
 // Blocks, votes, decisions. Consensus of listed nodes with instant finality (BFT class). ADR 0009
 import { canonicalBytes, hashId, signBytes, verifyBytes, concat, utf8, toB64u, fromB64u, type SignatureTime, type VerifyBytesOptions, type Did, type HashId, type KeyPair, type Json } from 'accord-core';
-import { Machine, stateHash, type ChainEvent, type State } from './state.ts';
+import { turnError, turnOf, type Turn } from './random.ts';
+import { Machine, stateHash, validatorsOf, type ChainEvent, type State } from './state.ts';
 import { inheritTree, unwrapTracked } from './merkle.ts';
 import { inheritMembers } from './members.ts';
 import type { Tx } from './tx.ts';
@@ -13,6 +14,10 @@ export interface Block {
   time: number;
   prev: HashId | null;
   proposer: Did;
+  /** For the network's random number: the proposer's secret, its commitment to the next one and the number after this block. */
+  reveal: string | null;
+  next: HashId;
+  random: HashId;
   txs: Tx[];
   /** The hash of the state after the block: nodes execute the block themselves and compare. */
   state: HashId;
@@ -80,11 +85,12 @@ export interface Executed { state: State; events: ChainEvent[]; results: { id: H
 /** Execute a block on a copy of the state. The time is the block time. */
 export type ProofCheck = (id: HashId) => boolean;
 
-export function execute(s: State, txs: Tx[], time: number, proofOk?: ProofCheck): Executed {
+export function execute(s: State, txs: Tx[], time: number, proofOk?: ProofCheck, turn?: Turn): Executed {
   const next = structuredClone(s);
   inheritTree(next, s);                    // the parent's tree: only the leaves touched by the block are recomputed
   inheritMembers(next, s);                 // and the tree of the anonymous limit list
   const m = new Machine(next, time, proofOk);
+  if (turn) m.turn(turn, s.height + 1);
   m.begin();
   // a failure in an operation does not bring the node down: the operation is recorded as failed (the same on all nodes)
   const results = txs.map(tx => {
@@ -104,10 +110,10 @@ export const MAX_BLOCK_TXS = 2000, MAX_BLOCK_BYTES = 8 * 1024 * 1024;
 export const MAX_LAG_MS = 10_000;
 
 /** Build a block: execute the operations, leave out those that are not admitted, write down the hash of the resulting state. */
-export function buildBlock(s: State, txs: Tx[], time: number, proposer: Did, proofOk?: ProofCheck): { block: Block; exec: Executed } {
-  const draft = execute(s, txs, time, proofOk);
+export function buildBlock(s: State, txs: Tx[], time: number, proposer: KeyPair, proofOk?: ProofCheck): { block: Block; exec: Executed } {
+  const turn = turnOf(s, proposer), draft = execute(s, txs, time, proofOk, turn);
   const admitted = txs.filter((_, i) => !draft.results[i]!.refused);   // the refused ones left no trace in the state
-  const block: Block = { v: 0, chain: s.chain, height: s.height + 1, time, prev: s.last, proposer, txs: admitted, state: stateHash(draft.state) };
+  const block: Block = { v: 0, chain: s.chain, height: s.height + 1, time, prev: s.last, ...turn, random: draft.state.random, txs: admitted, state: stateHash(draft.state) };
   draft.state.last = blockId(block);
   return { block, exec: draft };
 }
@@ -123,7 +129,11 @@ export function verifyBlock(s: State, b: Block, now: number, proofOk?: ProofChec
   if (fresh && b.time < now - MAX_LAG_MS) return { ok: false, error: 'the block time lags behind the clock' };
   if (!Array.isArray(b.txs) || b.txs.length > MAX_BLOCK_TXS || b.txs.some(t => !t || typeof t !== 'object') || new Set(b.txs.map(t => t.sig)).size !== b.txs.length) return { ok: false, error: 'repeated operations in the block' };
   if (b.txs.length && utf8(JSON.stringify(b.txs)).length > MAX_BLOCK_BYTES) return { ok: false, error: 'the block is too large' };
-  const exec = execute(s, b.txs, b.time, proofOk);
+  if (!validatorsOf(s).includes(b.proposer)) return { ok: false, error: 'the proposer is not a validator' };
+  const turn = { proposer: b.proposer, reveal: b.reveal, next: b.next }, wrong = turnError(s, turn);
+  if (wrong) return { ok: false, error: wrong };
+  const exec = execute(s, b.txs, b.time, proofOk, turn);
+  if (exec.state.random !== b.random) return { ok: false, error: 'the random number does not match' };
   const refused = exec.results.find(r => r.refused);
   if (refused) return { ok: false, error: `an operation that cannot be in a block: ${refused.error}` };
   if (stateHash(exec.state) !== b.state) return { ok: false, error: 'the state after the block does not match' };

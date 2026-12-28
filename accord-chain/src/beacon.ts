@@ -1,4 +1,4 @@
-// The network beacon (spec 12 §Beacon): the id of the first decided block with a time not earlier than T. Before the time nobody knows it, after it
+// The network beacon (spec 12 §Beacon): the random number of the first decided block with a time not earlier than T. Before the time nobody knows it, after it
 // it is the same for everyone and is checked by the validators' signatures. A source of randomness for "due date" checks (ADR 0056).
 import type { Did } from 'accord-core';
 import { blockId, commitOk, type Block, type Commit } from './block.ts';
@@ -17,5 +17,5 @@ export async function beaconAt(url: string, at: number, o: { chain: string; vali
   if (r.block.height > 1) {
     if (!r.prev || blockId(r.prev) !== r.block.prev || r.prev.time >= at) throw new Error('beacon: the block is not the first after the time');
   }
-  return { chain: o.chain, height: r.block.height, time: r.block.time, id };
+  return { chain: o.chain, height: r.block.height, time: r.block.time, id: r.block.random };
 }

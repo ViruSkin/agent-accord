@@ -5,13 +5,13 @@ import { genesisState, buildBlock, signTx, stateRoot, stateLeaves, stateProof, v
 import { world } from './helpers.ts';
 
 function rich(): State {
-  const { g, issuerA, verifier } = world(4, Date.parse('2026-11-28T09:00:00Z'));
+  const { g, issuerA, verifier, nodes } = world(4, Date.parse('2026-11-28T09:00:00Z'));
   let s = genesisState(g);
   const a = generateKeyPair(), b = generateKeyPair();
   const tx = (k: typeof a, type: never, body: unknown, at: number) => signTx(k, { chain: g.chain, type, body: body as never, at });
   const T = g.time;
   s = buildBlock(s, [tx(verifier, 'reserve.attest' as never, { issuer: issuerA.did, currency: 'RUB', amount: 1_000_000, until: T + 1e9 }, T + 1),
-    tx(issuerA, 'issue' as never, { currency: 'RUB', amount: 5000, to: a.did }, T + 2), tx(a, 'transfer' as never, { currency: 'RUB', amount: 700, to: b.did }, T + 3)], T + 10, verifier.did).exec.state;
+    tx(issuerA, 'issue' as never, { currency: 'RUB', amount: 5000, to: a.did }, T + 2), tx(a, 'transfer' as never, { currency: 'RUB', amount: 700, to: b.did }, T + 3)], T + 10, nodes[0]!).exec.state;
   (s as State & { _a: string })._a = a.did;
   return s;
 }

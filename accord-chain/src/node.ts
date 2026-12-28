@@ -290,7 +290,7 @@ export class ChainNode {
       txs.push(tx); bytes += n;
     }
     const time = Math.max(this.now(), this.state.time + 1);
-    const { block, exec } = buildBlock(this.state, txs, time, this.did, this.proofOk);
+    const { block, exec } = buildBlock(this.state, txs, time, this.o.keys, this.proofOk);
     for (const r of exec.results) if (r.refused) { const tx = this.mempool.get(r.id); if (tx) { this.forget(r.id); this.refused(tx, r.id, r.error ?? 'refused'); } }
     return block;
   }

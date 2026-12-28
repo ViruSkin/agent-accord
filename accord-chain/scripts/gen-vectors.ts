@@ -49,7 +49,7 @@ const plan_blocks: { name: string; time: number; txs: Tx[]; expect_codes: (strin
 let s = genesisState(g);
 const blocks: { name: string; block: Block; results: { id: HashId; ok: boolean; code: string | null }[]; state_hash: HashId; balances: unknown; refused: { tx: Tx; code: string | null }[] }[] = [];
 for (const b of plan_blocks) {
-  const { block, exec } = buildBlock(s, b.txs, b.time, v1!.did);
+  const { block, exec } = buildBlock(s, b.txs, b.time, v1!);
   blocks.push({ name: b.name, block, results: exec.results.filter(r => !r.refused).map(r => ({ id: r.id, ok: r.ok, code: r.code })), state_hash: block.state, balances: exec.state.balances,
     // never in a block: an operation that is not admitted leaves no trace
     refused: exec.results.filter(r => r.refused).map(r => ({ tx: b.txs.find(t => txId(t) === r.id)!, code: r.code })) });

@@ -163,7 +163,9 @@ export class Consensus {
   }
 
   /** The proposal is signed by a validator of ours. */
-  private genuine(p: Proposal): boolean { return p?.chain === this.d.chain && this.vals.includes(p.proposer) && proposalOk(p, this.d.keyHistory) && p.block?.height === p.height; }
+  private genuine(p: Proposal): boolean { return p?.chain === this.d.chain && this.vals.includes(p.proposer) && proposalOk(p, this.d.keyHistory) && p.block?.height === p.height
+    // a block proposed for the first time is the proposer's own: it opens its own secret, not another's
+    && (p.valid_round >= 0 || p.block.proposer === p.proposer); }
   private genuineVote(v: Vote): boolean { return v?.chain === this.d.chain && this.vals.includes(v.validator) && voteOk(v, this.d.keyHistory); }
   /** Whether a proposal is worth checking its proofs (they are costly): by the proposer of its round, at our height, the first in its round. */
   worth(p: Proposal): boolean {

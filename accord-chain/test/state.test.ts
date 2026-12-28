@@ -259,7 +259,7 @@ describe('admission and rollback', () => {
     const w = world(4, T0), st = genesisState(w.g), t = T0 + 3600_000;
     const good = signTx(w.verifier, { chain: w.g.chain, type: 'reserve.attest', body: { issuer: w.issuerA.did, currency: 'THB', amount: 1, until: t + 1e9 }, at: t });
     const old = signTx(w.verifier, { chain: w.g.chain, type: 'reserve.attest', body: { issuer: w.issuerA.did, currency: 'THB', amount: 2, until: t + 1e9 }, at: T0 });
-    const { block, exec } = buildBlock(st, [good, old], t, w.nodes[0]!.did);
+    const { block, exec } = buildBlock(st, [good, old], t, w.nodes[0]!);
     expect(block.txs).toEqual([good]);
     expect(exec.results.map(r => !!r.refused)).toEqual([false, true]);
     expect(verifyBlock(st, block, t).ok).toBe(true);
