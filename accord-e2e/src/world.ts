@@ -43,6 +43,8 @@ export interface WorldOptions {
   second?: boolean;
   /** How much money to give the buyer (¤THB, in satang). */
   buyerFunds?: number;
+  /** The verifier's decision when an application arrives. By default — the operator decides (approveLast). */
+  verifierCheck?: typeof notaryPolicy.check;
   /** Auditors in the genesis (court, tax authority, central bank — two of three). Present by default; false — a network without them. */
   audit?: boolean;
 }
@@ -113,7 +115,7 @@ export async function startWorld(o: WorldOptions): Promise<World> {
   // the accreditor "in the role of the state" and the "notary" verifier are examples from their repositories
   const accreditor = await Accreditor.init(d('accreditor'), statePolicy);
   const as = accServe(accreditor, P.accreditor ?? 0); stops.push(as);
-  const verifier = await Verifier.init(d('verifier'), notaryPolicy);
+  const verifier = await Verifier.init(d('verifier'), { ...notaryPolicy, ...(o.verifierCheck ? { check: o.verifierCheck } : {}) });
   const vs = verServe(verifier, P.verifier ?? 0); stops.push(vs);
   await verifier.applyForAccreditation(new HttpChannel(url(as)), accreditor.did, url(as), { name: 'Verification Center No. 1', kinds: ['person', 'organization'], url: url(vs), contact: 'claims@uc1.example' });
   const accDecision = verifier.awaitAccreditation();          // the decision will arrive by itself
