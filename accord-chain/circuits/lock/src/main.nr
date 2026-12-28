@@ -11,7 +11,9 @@ global D: u32 = 20;
 global TAG_NOTE: Field = 1;
 global TAG_NF: Field = 2;
 global TAG_NODE: Field = 3;
-global TAG_OWNER: Field = 4;
+global TAG_VIEW: Field = 20;
+global TAG_AUTH: Field = 21;
+global TAG_ADDRESS: Field = 22;
 global TAG_LINE: Field = 5;
 global TAG_AMOUNT: Field = 6;
 global TAG_COND: Field = 11;
@@ -42,8 +44,14 @@ fn note(value: u64, asset: Field, owner: Field, rho: Field) -> Field {
     hash([value as Field, asset, owner, rho], TAG_NOTE)
 }
 
+/// The owner of ordinary notes and lines (ADR 0133): the key that sees and marks a note spent, the right to spend, the will the money is under (0 — none).
+fn address(nk: Field, sk: Field, will: Field) -> Field {
+    hash([nk, hash([sk], TAG_AUTH), will], TAG_ADDRESS)
+}
+
 fn main(
     sk: Field,
+    will: Field,
     asset: Field,
     in_value: [u64; 2],
     in_rho: [Field; 2],
@@ -66,14 +74,15 @@ fn main(
     cond: pub Field,
     binding: pub Field,
 ) {
-    let owner = hash([sk], TAG_OWNER);
+    let nk = hash([sk], TAG_VIEW);
+    let owner = address(nk, sk, will);
     let mut total_in: Field = 0;
     for i in 0..2 {
         let c = note(in_value[i], asset, owner, in_rho[i]);
         if in_value[i] != 0 {
             assert(root_of(c, in_index[i], in_path[i]) == root);
         }
-        assert(hash([sk, c], TAG_NF) == nf[i]);
+        assert(hash([nk, c], TAG_NF) == nf[i]);
         total_in += in_value[i] as Field;
     }
     assert(note(change_value, asset, owner, change_rho) == cm_change);

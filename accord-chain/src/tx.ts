@@ -26,6 +26,7 @@ export type TxType =
   | 'shield.mint' | 'shield.deposit' | 'shield.transfer' | 'shield.withdraw' | 'shield.redeem'
   | 'shield.escrow.open' | 'shield.escrow.deposit' | 'shield.escrow.fact' | 'shield.escrow.claim' | 'shield.escrow.move' | 'shield.escrow.spend' | 'shield.move.out'
   | 'purse.motion' | 'purse.vote'   // the members' assembly decides by weights (ADR 0130)
+  | 'will.open' | 'will.change' | 'will.alive' | 'will.due' | 'will.hand' | 'will.take'   // inheritance (ADR 0133)
   | 'purse.open' | 'purse.change'                     // joint purse: members, rules and their change by votes (ADR 0127)
   | 'tax.rate'    // a jurisdiction's tax rate for a currency (ADR 0099)
   | 'vote.open' | 'vote.cast';   // secret ballot (ADR 0100)   // shielded wallets

@@ -94,6 +94,8 @@ export class ChainClient {
   members: { index: number; leaf: string }[] = [];
   /** A snapshot of the open shielded deals. */
   pescrows: unknown[] = [];
+  /** The wills that were open on connecting (ADR 0133). */
+  wills: string[] = [];
   height = 0;
   private waiting = new Map<HashId, (r: TxResult) => void>();
   private listeners = new Set<(e: ClientEvent, height: number) => void>();
@@ -123,13 +125,13 @@ export class ChainClient {
 
   /** Parse a message from the node: a snapshot or a block's events. */
   private receive(raw: string, ws: WebSocket, since?: number): 'challenge' | 'snapshot' | 'events' {
-    const m = JSON.parse(raw) as { t: string; c?: string; keys?: Record<Did, Anchored[]>; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[] };
+    const m = JSON.parse(raw) as { t: string; c?: string; keys?: Record<Did, Anchored[]>; height: number; account?: AccountView; events?: ClientEvent[]; pool?: ChainClient['pool']; members?: ChainClient['members']; pescrows?: unknown[]; wills?: string[] };
     // the subscription is signed for this very connection
     if (m.t === 'challenge') { ws.send(JSON.stringify({ ...(signWatch(this.keys, this.chain, String(m.c)) as Record<string, Json>), ...(since !== undefined ? { since } : {}) })); return 'challenge'; }
     if (m.t === 'snapshot') {
       for (const [did, r] of Object.entries(m.keys ?? {})) anchorRotations(did as Did, r);
       // on reconnection the snapshot does not replace what has already been processed: the node will resend what was missed as block events
-      if (!this.height) { if (m.pool) this.pool = m.pool; if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; this.height = m.height; }
+      if (!this.height) { if (m.pool) this.pool = m.pool; if (m.members) this.members = m.members; if (m.pescrows) this.pescrows = m.pescrows; if (m.wills) this.wills = m.wills; this.height = m.height; }
       if (m.account) this.account = m.account;
       return 'snapshot';
     }

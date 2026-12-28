@@ -1,6 +1,7 @@
 // The state of the Accord network and its deterministic transitions. ADR 0009, spec 05
 // The same set of blocks gives the same state on any node: only integers,
 // time is only the network clock (block time), no Date.now() and no randomness.
+import { MAX_HEIRS, sealFits, willErrors, type TakeInputs, type WillState, type WillTerms } from './will.ts';
 import { genesisRandom, nextRandom, type Commitment, type Turn, drawKey } from './random.ts';
 import {
   canonicalString, verifyAgreement, concludedLate, planErrors, isAssetCode, issuerRoleOf, factSigningBytes, HASH_ID_RE, type AmountSource, type Offer, type Fact,
@@ -141,9 +142,9 @@ export type LineState = 'locked' | 'released' | 'refundable' | 'claimed';
 /** payer_opening — the line's opening for the payer when the line was not created by them (spending by power of attorney, ADR 0097). */
 /**
  * A note of the pool. seen — its amount under a mask, if somebody else has made it for its owner: out of a purse (nf — the notes spent), from
- * a deal's line (line — its hash, side 1 — the payout, 2 — the rest). With it the owner computes the note without the encrypted part.
+ * a deal's line (line — its hash, side 1 — the payout, 2 — the rest; escrow and payout — where the line was). With it the owner computes the note without the encrypted part.
  */
-export interface PoolOutput { index: number; cm: string; note: NoteCipher | null; seen?: { v: string; nf: [string, string] } | { v: string; line: string; side: 1 | 2 } }
+export interface PoolOutput { index: number; cm: string; note: NoteCipher | null; seen?: { v: string; nf: [string, string] } | { v: string; line: string; side: 1 | 2; escrow: string; payout: number } }
 export interface PLine { payout: number; funder: string; cm: string; state: LineState; src_cm: string; at: number | null; mode: 0 | 1 | null; opening: NoteCipher | null; pay: string | null; payer_opening?: NoteCipher | null }
 /** Shielded escrow: the network sees the conditions, the roles' one-time keys, line hashes and facts; it does not see amounts or people. */
 export interface PEscrow {
@@ -231,6 +232,9 @@ export interface State {
   purses?: Record<string, PurseState>;
   /** Motions of the members' assemblies (ADR 0130). */
   motions?: Record<string, PurseMotion>;
+  /** Wills (spec 12 §Will, ADR 0133): id → terms; the owner and the heirs are not named. will_notes: a note's nullifier → which heirs have taken their share, as bits. */
+  wills?: Record<string, WillState>;
+  will_notes?: Record<string, number>;
   /** Common facts (spec 12 §Common facts, ADR 0112): who posted → topic → values. Posted once, never changed. */
   posted?: Record<string, Record<string, PostedFact>>;
   /** The list of participants with a passport for the anonymous limit: a tree of leaves H(H(secret), quota). */
@@ -298,6 +302,8 @@ export type ChainEvent =
   /** A joint purse was opened, changed or spent from: by whose votes, under which rule, into which deal. The members recognize it. */
   | { kind: 'motion'; motion: string; purse: string; state: PurseMotion['state']; yes: number; no: number; to: Did[]; all: true }
   | { kind: 'purse'; purse: string; change: 'opened' | 'changed' | 'spent'; by: Did[]; rule: number | null; escrow: string | null; cms: string[]; to: Did[]; all: true }
+  /** A will was set, is about to open, is open, or its letters may be read — to everyone: the heirs recognize themselves (ADR 0133). */
+  | { kind: 'will'; will: string; state: WillState['state'] | 'handed'; at: number | null; to: Did[]; all: true }
   /** A common fact — to everyone (ADR 0112). */
   | { kind: 'posted'; by: Did; topic: string; values: Record<string, number>; to: Did[]; all: true };
 
@@ -349,7 +355,7 @@ export const MAX_ROTATIONS = 64;
 export const TAG_GRACE_MS = 10 * 60_000;
 /** The result of an anonymous operation and of operations of shielded deals (signed by one-time keys) goes to everyone. */
 export const resultForAll = (tx: Tx): boolean => !!(tx.body as { rl?: unknown } | null)?.rl || (tx.type === 'keys.rotate' && !!(tx.body as { escrow?: unknown } | null)?.escrow)
-  || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type === 'vote.cast'));
+  || (typeof tx.type === 'string' && (tx.type.startsWith('shield.escrow.') || tx.type === 'shield.move.out' || tx.type === 'review.ticket' || tx.type.startsWith('group.') || tx.type.startsWith('will.') || tx.type === 'vote.cast'));
 
 export class Machine {
   readonly events: ChainEvent[] = [];
@@ -538,6 +544,8 @@ export class Machine {
     this.decideGroups();
     // a motion that has not gathered enough by its deadline is rejected
     for (const [id, m] of Object.entries(this.s.motions ?? {})) if (m.state === 'open' && m.close_at <= this.time) { m.state = 'rejected'; this.tellMotion(id, m); }
+    // nobody has objected to the record of the death in time
+    for (const [id, w] of Object.entries(this.s.wills ?? {})) if (w.state === 'due' && w.at! <= this.time) { w.state = 'open'; w.at = null; this.tellWill(id, w); }
     // ballots: at the deadline the result is final — to everyone
     for (const [id, bl] of Object.entries(this.s.ballots ?? {})) if (!bl.closed && bl.close_at <= this.time) {
       bl.closed = true;
@@ -916,6 +924,9 @@ export class Machine {
       }
       case 'shield.escrow.open': return this.audited(tx, id, () => this.openP(tx, id));
       case 'fact.post': return this.postFact(tx);
+      case 'will.open': case 'will.change': return this.setWill(tx);
+      case 'will.alive': case 'will.due': case 'will.hand': return this.moveWill(tx);
+      case 'will.take': return this.audited(tx, id, () => this.takeUnderWill(tx));
       case 'purse.open': return this.openPurse(tx, id);
       case 'purse.change': return this.changePurse(tx);
       case 'purse.motion': return this.openMotion(tx, id);
@@ -1425,7 +1436,7 @@ export class Machine {
     if (p.drawn !== (drawn ? 1 : 0) || !isFieldHex(p.pay_seen) || !isFieldHex(p.rest_seen)) fail('bad_request', 'drawn, pay_seen, rest_seen');
     if (drawn && tx.from !== e!.drawn) fail('forbidden', 'the payout of a role filled by lot is claimed with the drawn key');
     if (!this.proofOk(id)) fail('bad_proof', 'the proof does not verify');
-    this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], b.notes as NoteCipher[], [drawn ? undefined : { v: p.pay_seen, line: line!.cm, side: 1 }, { v: p.rest_seen, line: line!.cm, side: 2 }]);
+    this.poolAppend([], taxed ? [p.cm_pay, p.cm_rest, t.cm_tax as string] : [p.cm_pay, p.cm_rest], b.notes as NoteCipher[], [drawn ? undefined : { v: p.pay_seen, line: line!.cm, side: 1, escrow: p.escrow, payout: p.index }, { v: p.rest_seen, line: line!.cm, side: 2, escrow: p.escrow, payout: p.index }]);
     line!.state = 'claimed'; line!.at = this.time; line!.pay = p.mode === 0 ? p.cm_pay : null;
     this.changeP(e!, { kind: 'claimed', index: b.line as number, cm: line!.cm, pay: line!.pay });
     this.closeIfDone(e!);
@@ -1548,6 +1559,65 @@ export class Machine {
     return true;
   }
   // ---------- the members' assembly (spec 12 §Assembly, ADR 0130) ----------
+  // ---------- will (spec 12 §Will, ADR 0133) ----------
+  private tellWill(id: string, w: WillState, state: WillState['state'] | 'handed' = w.state) { this.emit({ kind: 'will', will: id, state, at: w.at, to: [w.key, w.registry], all: true }); }
+  /** Set a will or change it: by its one-time key. Changing it means the owner is alive: whatever was going on stops. */
+  private setWill(tx: Tx) {
+    const b = tx.body as Record<string, unknown>, id = b.will, old = isFieldHex(id) ? this.s.wills?.[id] : undefined;
+    if (!isFieldHex(id) || unhex(id) === 0n) fail('bad_request', 'will: a field element, not zero');
+    if (tx.type === 'will.open' ? old : !old) fail(old ? 'conflict' : 'not_found', old ? 'there is already such a will' : 'no such will');
+    if (old && old.key !== tx.from) fail('forbidden', 'a will is changed by its own key');
+    const e = willErrors(b);
+    if (e.length) fail('bad_request', e.join('; '));
+    const t = b as unknown as WillTerms;
+    const w: WillState = { key: tx.from, registry: t.registry, terms: t.terms, wait: t.wait, seal: t.seal, letters: [...t.letters], keys: t.keys.map(k => ({ ...k })), state: 'set', at: null, handed: null };
+    (this.s.wills ??= {})[id as string] = w;
+    this.tellWill(id as string, w);
+  }
+  private moveWill(tx: Tx) {
+    const b = tx.body as Record<string, unknown>, id = b.will as string, w = typeof id === 'string' ? this.s.wills?.[id] : undefined;
+    if (!w) fail('not_found', 'no such will');
+    if (tx.type === 'will.alive') {
+      // the owner objects, or the registry corrects its mistake
+      if (tx.from !== w!.key && tx.from !== w!.registry) fail('forbidden', 'only the owner or the registry named in the will');
+      if (w!.state === 'set') fail('conflict', 'the will is not being opened');
+      w!.state = 'set'; w!.at = null;
+      return this.tellWill(id, w!);
+    }
+    if (tx.type === 'will.due') {
+      if (tx.from !== w!.registry) fail('forbidden', 'only the registry named in the will');
+      if (w!.state !== 'set') fail('conflict', `the will is already ${w!.state}`);
+      if (w!.terms === null) fail('conflict', 'the will is withdrawn');
+      w!.state = 'due'; w!.at = this.time + w!.wait;
+      return this.tellWill(id, w!);
+    }
+    if (w!.state !== 'open') fail('conflict', 'the will is not open');
+    if (w!.handed !== null) fail('conflict', 'the letters have already been handed over');
+    if (!sealFits(w!.seal, b.key)) fail('bad_request', 'key: not the one the letters are sealed with');
+    w!.handed = b.key as string;
+    this.tellWill(id, w!, 'handed');
+  }
+  /** An heir takes a share of notes left under an open will. From the first share on the notes are spent for everybody but the other heirs. */
+  private takeUnderWill(tx: Tx) {
+    const b = tx.body as { proof?: unknown; inputs?: TakeInputs; notes?: unknown[] }, p = b.inputs as TakeInputs, pool = this.s.pool;
+    if (typeof b.proof !== 'string' || !p || !isFieldHex(p.root) || !Array.isArray(p.nf) || p.nf.length !== 4 || !p.nf.every(isFieldHex) || !isFieldHex(p.will) || !isFieldHex(p.terms)
+      || !Number.isSafeInteger(p.heir) || p.heir < 0 || p.heir >= MAX_HEIRS || !Array.isArray(p.cm) || p.cm.length !== 1 || !isFieldHex(p.cm[0]) || !Array.isArray(b.notes) || b.notes.length !== 1 || !isNoteCipher(b.notes[0])) fail('bad_request', '{ proof, inputs, notes[1] }');
+    const w = this.s.wills?.[p.will];
+    if (!w) fail('not_found', 'no such will');
+    if (w!.state !== 'open') fail('forbidden', 'the will is not open');
+    if (w!.terms !== p.terms) fail('bad_request', 'the shares are not those of the will');
+    if (!pool.roots[p.root]) fail('bad_request', 'unknown note tree root');
+    if (new Set(p.nf).size !== 4) fail('double_spend', 'the same note twice');
+    const bit = 1 << p.heir, taken = (this.s.will_notes ??= {});
+    for (const nf of p.nf) {
+      if (pool.nullifiers[nf] && taken[nf] === undefined) fail('double_spend', 'the note is already spent');
+      if ((taken[nf] ?? 0) & bit) fail('double_spend', 'this share is already taken');
+    }
+    const fresh = p.nf.filter(nf => taken[nf] === undefined);
+    for (const nf of p.nf) taken[nf] = (taken[nf] ?? 0) | bit;
+    this.poolAppend(fresh, [...p.cm], b.notes as NoteCipher[]);
+  }
+
   private tellMotion(id: string, m: PurseMotion) { this.emit({ kind: 'motion', motion: id, purse: m.purse, state: m.state, yes: m.yes, no: m.no, to: this.s.purses![m.purse]!.members, all: true }); }
   private openMotion(tx: Tx, id: HashId) {
     const b = tx.body as Record<string, unknown>, purse = b.purse as string, p = typeof purse === 'string' ? this.s.purses?.[purse] : undefined;
@@ -1928,6 +1998,7 @@ export function nextDeadline(s: State): number | null {
   // a ballot is closed by a one-shot trigger at the deadline (ADR 0100)
   for (const b of Object.values(s.ballots ?? {})) if (!b.closed) consider(b.close_at);
   for (const m of Object.values(s.motions ?? {})) if (m.state === 'open') consider(m.close_at);
+  for (const w of Object.values(s.wills ?? {})) if (w.state === 'due') consider(w.at!);
   for (const e of Object.values(s.escrows)) {
     if (e.state !== 'locked') continue;
     if (Object.keys(e.paid).length === 0) visit(e.plan.refund_all, e);

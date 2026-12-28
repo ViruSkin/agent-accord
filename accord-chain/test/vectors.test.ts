@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { keyPairFromSeed, fromHex, utf8, toHex as toHexU } from 'accord-core';
-import { verifyStateProof, stateLeaves, leafHash, keyPath, genesisState, verifyBlock, stateHash, blockId, txErrors, txId, hash, hex, unhex, noteCommitment, nullifierOf, ownerOf, ZEROS, DEPTH, appendLeaf,
+import { verifyStateProof, stateLeaves, leafHash, keyPath, genesisState, verifyBlock, stateHash, blockId, txErrors, txId, hash, hex, unhex, noteCommitment, nullifierOf, viewKeyOf, ownerOf, ZEROS, DEPTH, appendLeaf,
   drawKey, fieldOf, assetField, escrowField, bindField, lineCommitment, amountCommitment, memberLeaf, secretHashOf, rateNullifier, txProofOk, needsProof, shutdownZk } from '../src/index.ts';
 
 const path = process.env.ACCORD_CHAIN_VECTORS ?? fileURLToPath(new URL('../../accord-protocol/test-vectors/v0/chain.json', import.meta.url));
@@ -58,7 +58,7 @@ describe.skipIf(!v)('Accord network reference examples', () => {
     const n = h.note, sk = unhex(n.sk);
     expect(hex(ownerOf(sk))).toBe(n.owner);
     expect(hex(noteCommitment(BigInt(n.value), assetField(n.asset), ownerOf(sk), unhex(n.rho)))).toBe(n.cm);
-    expect(hex(nullifierOf(sk, unhex(n.cm)))).toBe(n.nullifier);
+    expect(hex(nullifierOf(viewKeyOf(sk), unhex(n.cm)))).toBe(n.nullifier);
     const l = h.line;
     expect(hex(lineCommitment(BigInt(l.cap), assetField(l.asset), escrowField(l.escrow), l.index, unhex(l.recipient), unhex(l.payer), unhex(l.blind)))).toBe(l.cm);
     expect(hex(amountCommitment(BigInt(h.amount.value), unhex(h.amount.blind)))).toBe(h.amount.cm);

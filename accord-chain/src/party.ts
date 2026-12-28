@@ -8,12 +8,13 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { keyPairFromSeed, keyPairFromHistory, rotateKeys, roleKeySecret, utf8, type RoleKeySecret, type KeyRotation, type KeySetHead, type HashId, generateKeyPair, toB64u, fromB64u, signFact, canonicalString, hashId, reconnectPause, atTime, writeJson, type Did, type Json, type KeyPair, type Fact, type ClosureCert } from 'accord-core';
 import { ChainClient, rememberTrust, type ChainTrust, type TxResult } from './client.ts';
-import { Wallet, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress, type PurseCall } from './wallet.ts';
+import { Wallet, newEstate, type EstateNotes, commitAmount, type SumOpening, type LineOpening, type ShieldedAddress, type PurseCall } from './wallet.ts';
 import { purseAct, signPurseVote, type PurseState, type PurseTerms, type PurseMotion, type PurseMove, type PurseVote } from './purse.ts';
 import { decryptFor, encryptFor, type NoteCipher } from './notes.ts';
 import { signTx } from './tx.ts';
 import { newTicketSecret, signHiddenReview } from './review-hidden.ts';
-import { hex, proveGroupSum, EPOCH_MS } from './zk.ts';
+import { hex, proveGroupSum, randomField, EPOCH_MS } from './zk.ts';
+import { heirErrors, letterFits, sealFits, sealLetters, unsealLetters, willTermsCm, type Heir, type WillLetter, type WillState } from './will.ts';
 import type { LineState, PEscrow, PoolOutput, PlanPublic, TaxRate } from './state.ts';
 
 export interface DealLine { index: number; payout: number; funder: string; cm: string; state: LineState; src_cm: string; opening: LineOpening | null;
@@ -61,12 +62,23 @@ interface Saved { keys: Record<string, string>; bind: Record<string, string>;
   seats?: Record<string, string>;
   /** Joint purses we are a member of: id → the members' common secret and the reference of our voting key. */
   purses?: Record<string, { secret: string; ref: string }>;
+  /** Our will (ADR 0133): what it says, for changing it later. */
+  will?: SavedWill;
+  /** Wills we inherit under: the letters given to us. */
+  estates?: Record<string, WillLetter>;
+  /** Our wallets in order, the last one is in use: the key set and the will its address is made of. Without it — one per key set, no will. */
+  wallets?: { gen: number; will: string | null }[];
   /** Which key set the wallet's spending key comes from (moveWallet). */
   wallet_gen?: number;
   /** Deals we know to be closed: on startup we do not ask for their outcome. */
   closed?: Record<string, true>;
   /** The network's validators and the height we have already seen proven: after a restart a node cannot show us an earlier state. */
   trust?: ChainTrust }
+
+/** registry — whose record of the death counts; keepers — who keep the key of the heirs' letters; wait — the time to object. */
+export interface WillPlan { heirs: Heir[]; registry: Did; keepers: Did[]; wait: number }
+export interface WillMove { state: 'due' | 'open' | 'set'; at: number | null }
+export interface SavedWill extends WillPlan { id: string; salt: string; withdrawn?: true }
 
 export class Party {
   private saved: Saved = { keys: {}, bind: {}, openings: {}, amounts: {} };
@@ -113,7 +125,8 @@ export class Party {
     const saved = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as Saved : null;
     if (saved?.trust?.chain === o.chain) rememberTrust(saved.trust);
     const client = await ChainClient.connect(o.url, o.keys, o.chain);
-    const wallet = new Wallet(o.keys, o.of?.wallet ?? null, saved?.wallet_gen ?? 0);
+    const wallets = saved?.wallets ?? Array.from({ length: (saved?.wallet_gen ?? 0) + 1 }, (_, gen) => ({ gen, will: null })), last = wallets.at(-1)!;
+    const wallet = new Wallet(o.keys, o.of?.wallet ?? null, last.gen, null, null, last.will);
     const p = new Party(o.dir, o.keys, client, wallet);
     if (saved) p.saved = saved;
     o.prepare?.(p);
@@ -124,7 +137,7 @@ export class Party {
     client.on(e => { if (e.kind === 'pool') queueMicrotask(() => p.claimed(e.outputs as PoolOutput[])); });
     await wallet.attach(client);
     // former addresses: lines of deals opened before a move, a payment by an old quote, an interrupted move
-    for (let gen = 0; gen < wallet.gen; gen++) { const w = new Wallet(o.keys, null, gen); await w.attach(client); p.former.push(w); }
+    for (const x of wallets.slice(0, -1)) { const w = new Wallet(o.keys, null, x.gen, null, null, x.will); await w.attach(client); p.former.push(w); }
     for (const [escrow, secret] of Object.entries(p.saved.seats ?? {})) await p.sit(escrow, fromB64u(secret));
     for (const [id, x] of Object.entries(p.saved.purses ?? {})) await p.attachPurse(id, fromB64u(x.secret));
     for (const s of client.pescrows as PEscrow[]) p.load(s);
@@ -136,6 +149,11 @@ export class Party {
     for (const w of p.former) void p.passOn(w);
     for (const [escrow, s] of p.seats) if (!p.deals.has(escrow)) void p.passOn(s.wallet).then(() => { if (p.closed) return; delete p.saved.seats?.[escrow]; p.persist(); });
     for (const escrow of Object.keys(p.saved.announce ?? {})) void p.announceKey(escrow);
+    client.on(e => { if (e.kind === 'will') p.onWillEvent(e.will as string, e.state as string, e.at as number | null); });
+    client.on(e => { if (e.kind === 'pool') for (const id of Object.keys(p.saved.estates ?? {})) void p.collect(id); });
+    for (const id of client.wills) void p.openedWill(id);
+    // our own will may have been set in motion while we were away
+    if (p.saved.will) { const id = p.saved.will.id, w = await p.will(id); if (w && w.state !== 'set') p.onWillEvent(id, w.state, w.at); }
     return p;
   }
 
@@ -312,13 +330,119 @@ export class Party {
   async moveWallet(): Promise<ShieldedAddress> {
     const gen = this.keys.gen, old = this.current;
     if (gen === old.gen) throw new Error('the wallet is already on the current key set: rotate the keys first');
-    const next = new Wallet(this.keys, null, gen);
+    await this.useWallet(gen, old.will, async next => { if (this.saved.will && !this.saved.will.withdrawn) await this.sendWill('will.change', this.saved.will, next); });
+    return this.address;
+  }
+  /** Go over to another address of ours. before — what must be on the network before the first money comes there. */
+  private async useWallet(gen: number, will: string | null, before: (next: Wallet) => Promise<void>): Promise<void> {
+    const old = this.current, next = new Wallet(this.keys, null, gen, null, null, will);
     await next.attach(this.client);
     next.enrolledAs(old);
+    await before(next);
     this.former.push(old); this.current = next;
-    this.saved.wallet_gen = gen; this.persist();        // recorded first: an interrupted move is finished on the next opening
+    this.saved.wallets = [...this.former, next].map(w => ({ gen: w.gen, will: w.will }));
+    this.persist();        // recorded first: an interrupted move is finished on the next opening
     await this.passOn(old);
-    return next.address;
+  }
+
+  // ---------- will (spec 12 §Will, ADR 0133) ----------
+  private async sendWill(type: 'will.open' | 'will.change', w: SavedWill, wallet: Wallet): Promise<void> {
+    const heirs = w.heirs.map(h => ({ owner: h.to.owner, bp: h.bp }));
+    const body = { will: w.id, registry: w.registry, terms: w.withdrawn ? null : willTermsCm(heirs, w.salt), wait: w.wait,
+      ...await sealLetters({ will: w.id, ...wallet.estate(), heirs, salt: w.salt }, w.withdrawn ? [] : w.heirs, w.keepers) };
+    const r = await this.byWillKey(type, w.id, body);
+    if (!r.ok) throw new Error(`the will: ${r.error}`);
+  }
+  /** Signed by the will's one-time key: whose will it is, the network does not learn. */
+  private async byWillKey(type: 'will.open' | 'will.change' | 'will.alive', id: string, body: Record<string, unknown>): Promise<TxResult> {
+    const key = this.willKey(id);
+    return this.client.sendTx(this.wallet.anonymous ? await this.wallet.rateLimited(type, body, key) : signTx(key, { chain: this.client.chain, type, body: body as Json }));
+  }
+  /**
+   * Make a will or change it. With the first one the money moves to an address made of the will: from then on an heir can take a share as soon
+   * as the will opens, and not before. A change needs no move.
+   */
+  async makeWill(plan: WillPlan): Promise<{ will: string }> {
+    const e = heirErrors(plan.heirs);
+    if (e.length) throw new Error(e.join('; '));
+    if (plan.heirs.some(h => this.owns(h.to.owner) && !this.purseOf(h.to.owner))) throw new Error('we cannot inherit from ourselves');
+    const old = this.saved.will, w: SavedWill = { ...plan, id: old?.id ?? hex(randomField()), salt: hex(randomField()) };
+    if (old && this.current.will === old.id) { await this.sendWill('will.change', w, this.current); this.saved.will = w; this.persist(); return { will: w.id }; }
+    // recorded before it is sent: the key and the id are not lost if we stop here
+    this.saved.will = w; this.persist();
+    const known = await this.will(w.id);
+    await this.useWallet(this.current.gen, w.id, next => this.sendWill(known ? 'will.change' : 'will.open', w, next));
+    return { will: w.id };
+  }
+  private purseOf(owner: string): boolean { return [...this.purses.values()].some(p => p.wallet.address.owner === owner); }
+  /** Withdraw our will: nobody can open it. The address stays. */
+  async withdrawWill(): Promise<void> { const w = this.saved.will; if (!w) throw new Error('there is no will'); const x: SavedWill = { ...w, withdrawn: true }; await this.sendWill('will.change', x, this.current); this.saved.will = x; this.persist(); }
+  /** We are alive: the opening stops. Only a person may say this: an agent that goes on working after its owner MUST NOT do it by itself. */
+  async objectWill(): Promise<TxResult> { const w = this.saved.will; if (!w) throw new Error('there is no will'); return this.byWillKey('will.alive', w.id, { will: w.id }); }
+  myWill(): SavedWill | null { return this.saved.will ?? null; }
+  /** A will as the network has it proven. */
+  async will(id: string): Promise<WillState | null> { return await this.client.proven(['will', id]) as unknown as WillState | null; }
+  /** For a registry: the owner of this will has died, or that was a mistake. */
+  recordDeath(id: string): Promise<TxResult> { return this.client.send('will.due', { will: id }); }
+  correctDeath(id: string): Promise<TxResult> { return this.client.send('will.alive', { will: id }); }
+  willKey(id: string): KeyPair { return this.dealKey(`will:${id}`); }
+  private willWatch = new Set<(e: WillMove) => void>();
+  private heirWatch = new Set<(will: string) => void>();
+  private willNow: WillMove | null = null;
+  /** Our own will is being opened (due: until at we can object), is open, or was stopped. What is already going on is told at once. */
+  onWill(fn: (e: WillMove) => void): () => void { this.willWatch.add(fn); if (this.willNow && this.willNow.state !== 'set') fn(this.willNow); return () => this.willWatch.delete(fn); }
+  /** We have received a share. */
+  onInherited(fn: (will: string) => void): () => void { this.heirWatch.add(fn); return () => this.heirWatch.delete(fn); }
+  private onWillEvent(id: string, state: string, at: number | null) {
+    if (id === this.saved.will?.id && state !== 'handed') { const e = this.willNow = { state: state as WillMove['state'], at }; for (const fn of this.willWatch) try { fn(e); } catch (x) { console.error('will:', (x as Error).message); } }
+    if (state === 'open' || state === 'handed') void this.openedWill(id);
+    if (state === 'set' && this.saved.estates?.[id]) { delete this.saved.estates[id]; this.persist(); }
+  }
+  /** An open will: if we keep the key of its letters, we give it; if the letters are given and one of them is for us, we take our share. */
+  private async openedWill(id: string): Promise<void> {
+    try {
+      const w = await this.will(id);
+      if (!w || w.state !== 'open') return;
+      if (w.handed === null) {
+        for (const c of w.keys) {
+          const x = await decryptFor<{ key: string }>(c, this.keys);
+          if (!x || !sealFits(w.seal, x.key)) continue;
+          const r = await this.client.send('will.hand', { will: id, key: x.key });
+          if (!r.ok && !/already been handed/.test(r.error ?? '')) console.error(`will ${id.slice(2, 10)}: ${r.error}`);
+          return;
+        }
+        return;
+      }
+      if (!this.saved.estates?.[id]) for (const c of await unsealLetters(w.letters, w.handed)) for (const wallet of this.wallets()) {
+        const l = wallet.view && await decryptFor<WillLetter>(c, wallet.view);
+        if (!l || !letterFits(l, id, w.terms) || l.heirs[l.heir]!.owner !== wallet.address.owner) continue;
+        (this.saved.estates ??= {})[id] = l; this.persist();
+      }
+      await this.collect(id);
+    } catch (e) { if (!this.closed) console.error(`will ${id.slice(2, 10)}: ${(e as Error).message}`); }
+  }
+  private wallets(): Wallet[] { return [this.current, ...this.former, ...[...this.purses.values()].map(p => p.wallet)]; }
+  private estateSeen = new Map<string, EstateNotes>();
+  private collecting = new Map<string, Promise<void>>();
+  /** Take what there is for us under an open will. Money that comes to the address of the one who died later is taken on its event. */
+  private collect(id: string): Promise<void> {
+    const run = (this.collecting.get(id) ?? Promise.resolve()).then(async () => {
+      const l = this.saved.estates?.[id];
+      if (!l) return;
+      const mine = l.heirs[l.heir]!.owner, to = this.walletOf(mine)?.address;
+      if (!to) return;
+      let seen = this.estateSeen.get(id);
+      if (!seen) this.estateSeen.set(id, seen = newEstate());
+      for (let attempt = 0; !this.closed && this.saved.estates?.[id]; attempt++) {
+        const err = await this.wallet.takeShare(l, seen, to).then(n => n, e => e as Error);
+        if (typeof err === 'number') { if (err) for (const fn of this.heirWatch) try { fn(id); } catch { /* a subscriber's mistake is its own */ } return; }
+        if (this.closed || /not open/.test(err.message)) return;
+        console.error(`will ${id.slice(2, 10)}: ${err.message}`);
+        await this.pause(/limit/.test(err.message) ? EPOCH_MS - Date.now() % EPOCH_MS + 500 : reconnectPause(attempt + 1));
+      }
+    });
+    this.collecting.set(id, run);
+    return run;
   }
 
   get did(): Did { return this.keys.did; }

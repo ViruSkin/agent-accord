@@ -2,7 +2,9 @@
 // up to four lines out of it into the destination deal, as a payer does in a line move (ADR 0094). The owner of the money, the line's
 // payer (owner), does not change: the destination lines and the remainder stay theirs, a refund on them comes to them, not to the spender.
 // The currency does not change, the money does not leave escrow.
-global TAG_OWNER: Field = 4;
+global TAG_VIEW: Field = 20;
+global TAG_AUTH: Field = 21;
+global TAG_ADDRESS: Field = 22;
 global TAG_LINE: Field = 5;
 global TAG_COND: Field = 11;
 
@@ -17,8 +19,14 @@ fn hash<let N: u32>(xs: [Field; N], tag: Field) -> Field {
     s[0]
 }
 
+/// The owner of ordinary notes and lines (ADR 0133): the key that sees and marks a note spent, the right to spend, the will the money is under (0 — none).
+fn address(nk: Field, sk: Field, will: Field) -> Field {
+    hash([nk, hash([sk], TAG_AUTH), will], TAG_ADDRESS)
+}
+
 fn main(
     sk: Field,
+    will: Field,
     owner: Field,
     asset: Field,
     cap: u64,
@@ -42,7 +50,7 @@ fn main(
     binding: pub Field,
 ) {
     // the source line is ours: we are its recipient; the payer is owner
-    assert(hash([sk], TAG_OWNER) == recipient);
+    assert(address(hash([sk], TAG_VIEW), sk, will) == recipient);
     assert(hash([cap as Field, asset, src_escrow, src_index, recipient, owner, blind], TAG_LINE) == src_line_cm);
     let mut moved: u64 = 0;
     for i in 0..4 {

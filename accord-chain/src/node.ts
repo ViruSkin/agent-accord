@@ -1,6 +1,7 @@
 // A node of the Accord network: stores blocks, checks and proposes them, accepts operations, sends out events.
 // Nodes are connected directly by WebSockets. On startup a node connects to all known nodes itself;
 // whoever starts later will connect to us. There are no timer-based retries.
+import { takePublic, type TakeInputs } from './will.ts';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalBytes, concat, utf8, fromB64u, toB64u, signBytes, verifyBytes, isDid, signChainClosure, closureCertBytes, type ChainClosure, type Did, type HashId, type Json, type KeyPair, closeOnSilence, reconnectPause, readCapped, WS_IDLE_S } from 'accord-core';
@@ -13,10 +14,10 @@ import { accountView } from './views.ts';
 import { hex, proofQueue, verifyWith, transferPublic, lockPublic, claimPublic, ratePublic, purseLockPublic, pursePayPublic, groupSumPublic, movePublic, moveOutPublic, type MoveInputs, type MoveOutInputs, type GroupSumInputs, type PublicInputs, type LockInputs, type ClaimInputs, type RateInputs, claimTaxPublic, type ClaimTaxInputs, personPublic, type PersonInputs } from './zk.ts';
 import type { NoteCipher } from './notes.ts';
 
-const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum']);
+const SHIELDED = new Set(['shield.mint', 'shield.deposit', 'shield.transfer', 'shield.withdraw', 'shield.redeem', 'shield.escrow.open', 'shield.escrow.deposit', 'shield.escrow.claim', 'shield.escrow.move', 'shield.escrow.spend', 'shield.move.out', 'group.sum', 'will.take']);
 
 /** Which circuit and which public values a shielded operation has. */
-function proofOf(tx: Tx): { circuit: 'purselock' | 'pursepay' | 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax'; list: string[]; proof: string } | null {
+function proofOf(tx: Tx): { circuit: 'purselock' | 'pursepay' | 'transfer' | 'lock' | 'claim' | 'groupsum' | 'move' | 'moveout' | 'spend' | 'claimtax' | 'inherit'; list: string[]; proof: string } | null {
   const b = tx.body as { proof?: unknown; inputs?: unknown };
   if (typeof b?.proof !== 'string' || !b.inputs || typeof b.inputs !== 'object') return null;
   try {
@@ -33,6 +34,7 @@ function proofOf(tx: Tx): { circuit: 'purselock' | 'pursepay' | 'transfer' | 'lo
     // a taxable payout (ADR 0099): the public inputs include the hash of the rate table and the tax note
     if (tx.type === 'shield.escrow.claim' && 'tax_cm' in (b.inputs as object)) return { circuit: 'claimtax', list: claimTaxPublic(b.inputs as ClaimTaxInputs, bind), proof: b.proof };
     if (tx.type === 'shield.escrow.claim') return { circuit: 'claim', list: claimPublic(b.inputs as ClaimInputs, bind), proof: b.proof };
+    if (tx.type === 'will.take') return { circuit: 'inherit', list: takePublic(b.inputs as TakeInputs, bind), proof: b.proof };
     if (tx.type === 'group.sum') return { circuit: 'groupsum', list: groupSumPublic(b.inputs as GroupSumInputs), proof: b.proof };
     return { circuit: 'transfer', list: transferPublic(b.inputs as PublicInputs, bind), proof: b.proof };
   } catch { return null; }
@@ -629,7 +631,7 @@ export class ChainNode {
           if (!ok) { ws.close(); return; }
           node.watchers.set(ws as unknown as Sock, w.did);
           const since = (w as { since?: unknown }).since;
-          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members, keys: node.state.key_rotations ?? {},
+          ws.send(JSON.stringify({ t: 'snapshot', height: node.state.height, time: node.state.time, account: accountView(node.state, w.did), pool: { outputs: node.outputs, nullifiers: node.nullifiers }, members: node.members, wills: Object.keys(node.state.wills ?? {}).filter(id => node.state.wills![id]!.state === 'open'), keys: node.state.key_rotations ?? {},
             // open shielded deals also go to everyone: who a party is, they learn by their own keys and openings
             pescrows: Object.values(node.state.pescrows).filter(e => e.state === 'locked') }));
           if (Number.isSafeInteger(since)) node.replay(ws as unknown as Sock, w.did, since as number);
