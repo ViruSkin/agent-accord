@@ -50,6 +50,7 @@ This is a framework: the `Node` class, a service and a command line. Specific no
   `behavior.escrow` and `node.onEscrow` at the moment of the block. The node never asks again.
 - **The node claims payouts itself:** as soon as the network marks a line "to be paid out" or "to be
   refunded", `Party` claims it into the shielded wallet.
+- **Tax back** (`node.taxBack`, ADR 0136): a purchase was taxed and its money has been returned — the node asks the treasury for the tax by itself.
 - **Arbiters** come from the journals of trusted accreditors (`--accreditor <did>=<url>`,
   `followAccreditedArbiters`): once revoked, an arbiter drops out at once.
 - **Cargo insurance** is optional for the shop (`--insurer <did>=<url>`), only with an arbiter.

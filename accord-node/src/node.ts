@@ -1,4 +1,5 @@
 // Organization node framework: journal, organization passport, indexer schemas, registration. spec: 02, 03, 09
+import { TaxBack } from './tax.ts';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { rotateParticipantKeys,
@@ -62,7 +63,11 @@ export class Node {
   private escrowListeners = new Map<(e: DealEvent) => void, { replay: boolean }>();
   /** A party in the Accord network: wallet, deal keys, own escrow lines. null — the node is not connected to the network. */
   party: Party | null = null;
-  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {}
+  /** Tax withheld from purchases whose money we have returned: comes back from the treasury by itself (ADR 0136). */
+  readonly taxBack: TaxBack;
+  private constructor(readonly dir: string, readonly keys: KeyPair, readonly log: Log, private readonly channel: ChannelFactory) {
+    this.taxBack = new TaxBack(dir, channel, () => this.payTo());
+  }
 
   static paths(dir: string) {
     return { keys: join(dir, 'keys.json'), log: join(dir, 'log.jsonl'), config: join(dir, 'config.json'),
@@ -310,6 +315,7 @@ export class Node {
     }
     // what was missed while the node was offline — to those who tolerate repeats
     for (const [fn, o] of this.escrowListeners) if (o.replay) this.replayTo(fn);
+    this.taxBack.start(p);
     return p;
   }
   private replayTo(fn: (e: DealEvent) => void) {
@@ -464,7 +470,7 @@ export class Node {
     return () => this.escrowListeners.delete(fn);
   }
 
-  stopWatching(): void { this.party?.close(); this.party = null; for (const off of this.paymentTimers.values()) off(); this.paymentTimers.clear(); }
+  stopWatching(): void { this.taxBack.stop(); this.party?.close(); this.party = null; for (const off of this.paymentTimers.values()) off(); this.paymentTimers.clear(); }
   /** Whether the deal has a line of payout deposited by the role (for repeated events: do not deposit twice). */
   hasLine(escrow: string, payout: number, role: string): boolean { return (this.party?.deal(escrow)?.lines ?? []).some(l => l?.payout === payout && l.funder === role); }
   /** Whether the deal has the role's fact event (for repeated events: do not submit twice). */
