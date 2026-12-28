@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { signQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
-import { verifyOffer, acceptOffer, verifyAgreement, concludedLate, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Agreement, type UnsignedAcceptance } from './agreement.ts';
+import { verifyOffer, acceptOffer, verifyAgreement, concludedLate, offerId, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Agreement, type UnsignedAcceptance } from './agreement.ts';
 import { replyTo, type Envelope } from './envelope.ts';
 import { AccordError, type MessageHandler } from './http.ts';
 import { HASH_ID_RE, type Json, type HashId } from './canonical.ts';
@@ -107,6 +107,15 @@ export class ProviderDeals {
     if (used && used !== v.id) throw new AccordError('conflict', `quote ${quote.id} is already part of another agreement`);
     writeFileAtomic(join(this.qDir, `${quote.id}.used`), v.id + '\n');
     const d: StoredDeal = { id: v.id, status: 'concluded', agreement, updated_at: new Date().toISOString(), drawn };
+    this.save(d);
+    this.bindAll(this.partyOf(), [d]);
+    return d;
+  }
+  /** Keep a deal we did not sign but take part in — a claim after a closed deal (spec 06 §Claim). The caller has checked it. */
+  keep(agreement: Agreement, drawn?: { role: string; key: Did }): StoredDeal {
+    const id = offerId(agreement.offer), have = this.deal(id);
+    if (have) return have;
+    const d: StoredDeal = { id, status: 'concluded', agreement, updated_at: new Date().toISOString(), ...(drawn ? { drawn } : {}) };
     this.save(d);
     this.bindAll(this.partyOf(), [d]);
     return d;

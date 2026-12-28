@@ -1463,12 +1463,13 @@ export class Machine {
     e.state = 'closed';
     const has = (ev?: string) => !!ev && e.facts.some(f => f.fact.event === ev);
     const ruling = e.facts.filter(f => f.fact.event === 'ruling' && f.fact.role === 'arbiter').at(-1);
-    const forfeit = (ruling?.fact.data as { forfeit?: unknown } | null)?.forfeit;
+    const { forfeit, unpaid } = (ruling?.fact.data ?? {}) as { forfeit?: unknown; unpaid?: unknown };
     const settlers = new Set(e.facts.filter(f => f.fact.event === e.plan.settlement_event).map(f => f.fact.role));
     // the closure certificate (spec 07): the roles are one-time keys, there are no amounts; validators sign it
     e.closure = { v: 1, chain: this.s.ledger, agreement: e.id, keys: activeKeys(e), refunded: Object.values(e.done).every(x => x === 'refunded'),
       disputed: has(e.plan.dispute_event), ruled: !!ruling, settled_by_agreement: !!e.plan.settlement_event && settlers.size >= 2,
-      forfeit: Array.isArray(forfeit) ? forfeit.filter((x): x is string => typeof x === 'string') : [], closed_at: this.time } as unknown as Json;
+      forfeit: Array.isArray(forfeit) ? forfeit.filter((x): x is string => typeof x === 'string') : [],
+      ...(Array.isArray(unpaid) && unpaid.length ? { unpaid: unpaid.filter((x): x is string => typeof x === 'string') } : {}), closed_at: this.time } as unknown as Json;
     this.changeP(e, { kind: 'closed', closure: e.closure });
   }
 

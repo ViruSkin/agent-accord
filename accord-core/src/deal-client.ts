@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { request, AccordError } from './http.ts';
 import { createEnvelope, DEFAULT_SKEW_MS, type Channel } from './envelope.ts';
 import { verifyQuote, MT_QUOTE_REQUEST, MT_QUOTE, type Quote } from './quote.ts';
-import { createOffer, verifyAcceptance, verifyAgreement, partiesOf, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Acceptance, type Agreement } from './agreement.ts';
+import { offerId, createOffer, verifyAcceptance, verifyAgreement, partiesOf, rolesOf, MT_AGREEMENT_PROPOSE, MT_AGREEMENT_ACCEPT, MT_AGREEMENT_COMPLETE, MT_AGREEMENT_STORED, type Offer, type Acceptance, type Agreement } from './agreement.ts';
 import { arbiterQuoteRequest, type DealTotal } from './arbitration.ts';
 import { keySetOf, type KeyPair, type Did } from './identity.ts';
 import { discover } from './discovery.ts';
@@ -160,6 +160,12 @@ export class DealClient<P extends DealParty = DealParty> {
     return this.party.on(fn as never);
   }
 
+  /** Keep a deal only we have signed — a claim (spec 06 §Claim). */
+  keep(a: Agreement): void {
+    const id = offerId(a.offer), pay = (a.offer.terms as { payment?: Partial<ChainPaymentTerms> } | null)?.payment;
+    this.save(id, a);
+    if (pay?.plan !== undefined && pay.keys) this.party?.expectTerms?.(id, { plan: pay.plan, keys: pay.keys, ...(typeof pay.currency === 'string' ? { currency: pay.currency } : {}) });
+  }
   private save(id: HashId, a: Agreement) {
     writeJson(join(this.aDir, `${fname(id)}.json`), { id, agreement: a, saved_at: new Date().toISOString() });
   }

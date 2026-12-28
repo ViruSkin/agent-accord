@@ -14,5 +14,6 @@ export function startServer(a: Arbiter, port: number, hostname = '127.0.0.1') {
   const w = watch(a.casesDir, (_e, name) => { if (name?.endsWith('.json')) a.emit(name.slice(0, -5).replace('-', ':')); });
   const b = a.behavior();
   const off = n.onEscrow(e => { void b.escrow?.(e); }, { replay: true });   // what happened while the service was off comes at startup
+  a.resume();
   return { ...srv, stop(force?: boolean) { w.close(); off(); n.stopWatching(); srv.stop(force); } };
 }

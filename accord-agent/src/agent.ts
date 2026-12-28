@@ -12,11 +12,11 @@ import {
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, isSealed, unseal, type HeldDocument, verifyDocument, holdingTag, documentDigest, signHolderProof, holderProofToQr,
   ProviderDeals, handleLogGet, verifyReceipt, subscribeStream, recordId, MT_INDEXER_WATCH, validateBySchema, selectDisclosures, MT_LOG_GET, MT_INDEXER_REGISTER, MT_INDEXER_RECEIPT,
   type DealBehavior, type MessageHandler, type Receipt, type Visibility, writeJson, canonicalString, verifyPower,
-  drawnQuote, type ArbiterCandidate, type ArbiterCase, type Agreement,
+  drawnQuote, RESPONDENT_ROLE, type ArbiterCandidate, type ArbiterCase, type Agreement,
 } from 'accord-core';
 
 import { payFromAccount, cashOut, fundFromAccount, type IssuerRef } from '../../accord-issuer/src/index.ts';
-import { Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
+import { isClaim, type ClaimTerms, Party, seatOf, drawnArbiter, disputeWithDrawn, type ArbiterSeat, searchHour, ChainClient, documentHolding, documentRevokeBody, documentRevocation, type PlanPublic, verifyReviewPerson, verifyHiddenReview, type LineTo, type ShieldedAddress } from '../../accord-chain/src/index.ts';
 import { AgentDeals } from './deals.ts';
 import { OwnNodes } from './own.ts';
 import { DocumentWallet } from './documents.ts';
@@ -785,14 +785,18 @@ export class Agent {
     const lot = a.offer.roles[input.role] ? null : drawnQuote(a.offer, cert.closure.keys[input.role]);
     const subject = a.offer.roles[input.role] ?? lot?.issuer;
     if (!subject) throw new Error(`the deal has no role ${input.role}`);
-    const link = lot ?? a.offer.quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (a.offer.author === subject ? a.offer : null);
+    // a claim: the other side is known by its quote in the first deal, and there it agreed to the arbiter
+    const claim = isClaim(a.offer) && input.role === RESPONDENT_ROLE;
+    const link = lot ?? (claim ? (a.offer.terms as unknown as ClaimTerms).deal.offer : a.offer).quotes.find(q => q.issuer === subject && (q.terms as { deal_key?: unknown } | null)?.deal_key) ?? (a.offer.author === subject ? a.offer : null);
     if (!link) throw new Error('nothing links the party to its role key');
     const mine = rolesOf(a.offer, this.did).filter(r => r !== input.role);
     if (!mine.length) throw new Error('we are not a party to this deal');
     const roleKey = this.party.keyFor(input.agreement);
     const author = { role: mine[0]!, key: roleKey };
     const person = input.person ? await this.party.wallet.personProof({ subject, agreement: input.agreement, role: input.role, by: author.role }) as unknown as Json : undefined;
-    const extra = person ? { person } : {};
+    const arbiter = claim ? drawnQuote(a.offer, cert.closure.keys.arbiter) : null;
+    if (claim && input.anonymous) throw new Error('a review of a claim names its author: it shows the quote given to them');
+    const extra = { ...(person ? { person } : {}), ...(arbiter ? { arbiter } : {}) };
     const record = input.anonymous ? signAnonReview({ cert, role: input.role, subject, rating: input.rating, text: input.text, link, author, ...extra })
       : await writeReview(this.log, { cert, role: input.role, subject, rating: input.rating, text: input.text, link, author, ...extra });
     // an anonymous review is sent to the indexer by the same one-time key: the indexer does not see our did

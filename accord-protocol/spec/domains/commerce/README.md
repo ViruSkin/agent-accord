@@ -277,6 +277,7 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
 - **At the counter** the buyer's phone issues the meeting challenge, the shop's terminal inspects the goods and confirms
   acceptance. The buyer MUST NOT hand the goods over until the shop's line for the full amount is locked. The shop's signature stays with the buyer, who submits it to the network. The shop cannot take the goods
   and withhold the money, and the buyer does not get the money without giving the goods back.
+- **The shop does not keep its rules** — does not answer, does not lock the money, does not take the goods: the buyer makes a claim before the arbiters of the purchase (section 06 §Claim, ADR 0138). The rules are in the shop's signed quote. A purchase without an arbiter gives no such right.
 - **The tax** (section 12 §Tax back, ADR 0136): if the purchase was taxed, the sealed `refund` has `tax: { payout, parts }`: the returned sum by the kinds of the goods (`tax` of an item in the sealed goods of the quote), but no more of a kind than was taxed as this kind. The buyer MUST check that the parts add up to the refund and puts the signature of the return into the agreement (`tax_sig`); the shop MUST NOT accept
   the agreement without it. When the return is over, the shop asks the treasury for the tax.
 
@@ -301,4 +302,3 @@ is cancelled or not paid by the quote's `pay_by` (section 04), they are in stock
 
 ## Deferred
 - Return by courier, exchange, defects after the return period (warranty).
-- Refusal to accept a return contrary to one's own rules — a dispute before the arbiter.
