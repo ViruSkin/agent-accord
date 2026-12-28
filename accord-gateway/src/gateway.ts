@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { toB64u, type Did, type Json, type TrustedChain, type MeetingToken, type ProximityLink } from 'accord-core';
 import { Agent } from '../../accord-agent/src/index.ts';
 import { Ap2 } from './ap2/ap2.ts';
+import { Delegates } from './delegates.ts';
 import type { PaymentRequest } from './ap2/mandates.ts';
 
 /** What the person has allowed and what the gateway knows about them. It never goes to the AI in full. */
@@ -49,8 +50,10 @@ export class Gateway {
   trustedChains: TrustedChain[] = [];
   /** AP2: mandates, receipts, payment without the person within open mandates (ADR 0033). */
   readonly ap2: Ap2 = new Ap2(this);
+  /** Devices, vehicles and bots that order by the person's rules (ADR 0110). */
+  readonly delegates: Delegates;
 
-  private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; }
+  private constructor(readonly dir: string, agent: Agent, token: string) { this.agent = agent; this.ownerToken = token; this.delegates = new Delegates(this); }
 
   static paths(dir: string) { return { owner: join(dir, 'owner.json'), token: join(dir, 'owner-token'), clients: join(dir, 'clients.json'), spheres: join(dir, 'spheres-open.json') }; }
 
@@ -157,6 +160,7 @@ export class Gateway {
     const balances = () => p.wallet.balances() as unknown as Json;
     this.push('account', { balances: balances() });
     this.ledgerStops.push(p.on(e => {
+      if (e.kind === 'closed') this.delegates.dealClosed(e.escrow);
       this.push(`escrow.${e.kind}`, { agreement: e.escrow, change: (e.kind === 'fact' ? { event: (e.change.fact as { event?: string } | null)?.event ?? null } : { kind: e.kind }) as Json });
       if (e.kind === 'claimed' || e.kind === 'opened' || e.kind === 'deposit') void p.wallet.flush().then(() => this.push('account', { balances: balances() }));
     }));

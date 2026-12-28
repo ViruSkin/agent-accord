@@ -4,6 +4,7 @@ import type { Json, Did, MessageHandler } from 'accord-core';
 import { describeHit, type Hit, type QueryTemplate } from '../../accord-agent/src/index.ts';
 import type { Gateway } from './gateway.ts';
 import { ap2Tools } from './ap2/ap2.ts';
+import { delegateTools } from './delegates.ts';
 import type { PaymentRequest } from './ap2/mandates.ts';
 
 export interface Tool {
@@ -190,6 +191,7 @@ export function coreTools(gw: Gateway, book: HitBook, spheres?: SphereControl): 
     ...moneyTools(gw),
     ...voteTools(gw),
     ...ap2Tools(gw),
+    ...delegateTools(gw),
     ...(spheres ? sphereTools(spheres) : []),
   ];
 }

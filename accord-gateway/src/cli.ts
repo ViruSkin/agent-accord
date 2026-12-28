@@ -9,6 +9,8 @@ import { rentalSphere } from '../examples/rental/rent.ts';
 import { clinicSphere, documentsSphere, documentsSection } from '../examples/clinic/visit.ts';
 import { ticketsSphere, ticketsSection } from '../examples/cinema/tickets.ts';
 import { mediaSphere } from '../examples/media/media.ts';
+import { goodsForDelegates } from '../examples/commerce/delegate.ts';
+import { repairForDelegates } from '../examples/repair/delegate.ts';
 import { boardSphere } from '../examples/board/board.ts';
 import { newsSphere } from '../examples/news/news.ts';
 import type { Did } from 'accord-core';
@@ -25,13 +27,13 @@ Usage: bun run cli <command> [options]    data: --data <directory> or ACCORD_DAT
   keys rotate [--next <file>] [--after <file>]
                                 rotate the keys to the set announced in advance (the next-key secret, by default next-key.json
                                 in the gateway directory — it SHOULD be kept off this machine); same did, passport and wallet
-  serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--tickets] [--media] [--board] [--news]
+  serve [--port 7700] --chain <network did>=<node url> --chain-id <network name> [--accreditor <did>=<url> …] [--require-arbiter] [--indexer <url> …] [--taxi-indexer <did>=<url>] [--rental] [--clinic] [--insurer <did>=<url> …] [--workshop <did>=<url> …] [--tickets] [--media] [--board] [--news]
                                 arbiters: everyone accredited by the accreditors you trust; the one for a deal is
                                 drawn by lot from those shared with the other parties
                                 start the gateway: MCP on /mcp, confirmations for the person on /confirm
 `;
 const { values: o, positionals: [cmd, sub, arg] } = parseArgs({ allowPositionals: true, options: {
-  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' } } });
+  data: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, chain: { type: 'string' }, 'chain-id': { type: 'string' }, accreditor: { type: 'string', multiple: true }, 'require-arbiter': { type: 'boolean' }, indexer: { type: 'string', multiple: true }, file: { type: 'string' }, 'taxi-indexer': { type: 'string' }, rental: { type: 'boolean' }, clinic: { type: 'boolean' }, insurer: { type: 'string', multiple: true }, workshop: { type: 'string', multiple: true }, tickets: { type: 'boolean' }, media: { type: 'boolean' }, board: { type: 'boolean' }, news: { type: 'boolean' }, next: { type: 'string' }, after: { type: 'string' } } });
 const dir = o.data ?? process.env.ACCORD_DATA ?? 'data';
 try {
   switch (cmd) {
@@ -72,6 +74,8 @@ try {
       // spheres are created once per service: tools have state (taxi cars' answers); the AI gets them on demand
       const arbiters = { get trusted() { return feed.arbiters(); } };
       const insurers = Object.fromEntries((o.insurer ?? []).map(a => [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)])) as Record<Did, string>;
+      const workshops = (o.workshop ?? []).map(a => ({ did: a.slice(0, a.indexOf('=')) as Did, url: a.slice(a.indexOf('=') + 1) }));
+      const delegateServices = [goodsForDelegates({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } }), ...(workshops.length ? [repairForDelegates({ chain, arbiters, workshops })] : [])];
       const spheres = [
         commerceSphere({ chain, arbiters: { get trusted() { return feed.arbiters(); }, require: !!o['require-arbiter'] } }),
         documentsSphere({ insurers }),
@@ -83,7 +87,7 @@ try {
         ...(o.board ? [boardSphere({ chain })] : []),
         ...(o.news ? [newsSphere({ chain })] : []),
       ];
-      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres,
+      const s = await startGateway(gw, { port: Number(o.port ?? 7700), hostname: o.host ?? '127.0.0.1', chain, spheres, delegateServices,
         ownerSections: [ticketsSection, documentsSection] });
       if (!gw.clients().some(c => !c.revoked_at)) console.log('there are no AI connection keys yet — issue one: bun run cli client add <name>');
       console.log(`the gateway is up — a link for any AI agent (it connects with a key): ${s.url}\n  MCP:  ${s.mcpUrl}\n  A2A:  ${s.agentCardUrl}\n  text: ${s.docUrl}\n  for you (confirmations; do not give this link to anyone): ${s.confirmUrl}`);
