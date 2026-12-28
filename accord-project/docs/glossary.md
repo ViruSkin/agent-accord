@@ -50,7 +50,8 @@ Status: ✅ accepted · 🟨 proposed, awaiting confirmation · ⏸ deferred (ou
 | Block header | A network block with a hash in place of its transactions; the block id is the hash of the header, and a state leaf proof carries the header without the transactions (ADR 0064). | ✅ |
 | Admission rules | An indexer's public rules for accepting records: limits per person by anchor, a bond (ADR 0054). | ✅ |
 | Search pass | A right to search during a paid period, signed by the indexer; issued to a one-time key of the agent (ADR 0055). | ✅ |
-| Network beacon | The id of the first network block not earlier than a given time: randomness that nobody knows before that time (ADR 0056). | ✅ |
+| Network random number | A number in every block, mixed from secrets the validators committed to in advance: the contents of a block do not affect it (ADR 0121). | ✅ |
+| Network beacon | The random number of the first network block not earlier than a given time: nobody knows it before that time (ADR 0056, 0121). | ✅ |
 | Proof of storage | Chunks of a file chosen by the beacon of the due time, with paths to the root from the storage's receipt (ADR 0056). | ✅ |
 | Storage contract | An agreement between a file's owner and a storage: for each proof date there is a separate payout, released by the `held_k` fact by that date; no proof — the money goes to the owner (ADR 0058). | ✅ |
 | Trust circle | People a person has chosen themselves: the agent gives their reviews more weight; it recognizes an anonymous review by one of them from a private mark in that person's journal (ADR 0059). | ✅ |

@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Extends: [0032](0032-storage.md)
+- The beacon is now the network's random number, not the id of a block: [0121](0121-network-random-number.md)
 
 ## Context
 A storage promised in its receipt to keep a file, but the only way to check was by request: the owner or an arbiter
