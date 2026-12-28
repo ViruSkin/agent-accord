@@ -46,7 +46,7 @@ export async function startMediaWorld(o: { dir: string; day_ms?: number; tune?: 
       if (po.passport) {
         await a.applyCredential(w.verifier.did, w.verifierUrl, { name, birth_date: '1950-03-08' });
         const decision = a.awaitCredential();
-        await w.approveLast();
+        await w.verifier.approve(w.verifier.applications().find(x => x.subject === a.did && x.status === 'pending')!.id);     // people may come at the same time
         await decision;
       }
       await a.addIndexer(ix.did, url(is));

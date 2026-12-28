@@ -87,7 +87,7 @@ export class ClinicDesk {
         if (!q) throw new AccordError('forbidden', 'our quote is not in the offer');
         const qt = q.terms as unknown as ClinicQuoteTerms, t = offer.terms as Record<string, Json>;
         const insured = !!offer.roles.insurer;
-        const want = ['arbiter', 'clinic', ...(insured ? ['insurer'] : []), 'patient'].join(',');
+        const want = ['clinic', ...(insured ? ['insurer'] : []), 'patient'].join(',');
         if (Object.keys(offer.roles).sort().join(',') !== want) throw new AccordError('forbidden', `the roles in a visit: ${want}`);
         const p = t.payment as unknown as ClinicPayment | undefined;
         if (!p || p.mode !== 'chain-escrow' || !this.opts.chains.includes(p.chain)) throw new AccordError('forbidden', 'payment must go through a trusted network');

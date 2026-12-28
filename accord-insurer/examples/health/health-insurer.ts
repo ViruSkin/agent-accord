@@ -3,7 +3,7 @@
 // a guarantee for a specific visit: the insurer calculates its share given the rest of the limit and places it as a deposit in the deal —
 // the clinic receives it under the same rules as the patient's share. The rest is for the patient to pay. The limit is kept by the insurer, off the network.
 import { join } from 'node:path';
-import { AccordError, readJson, writeJson, withFileLock, type ChainClosure, seal, unseal, draftDocument, signDocument, verifyDocumentPresentation, verifyQuote, replyTo, selectDisclosures, hashId,
+import { AccordError, readJson, writeJson, withFileLock, type ChainClosure, seal, unseal, withoutSeat, draftDocument, signDocument, verifyDocumentPresentation, verifyQuote, replyTo, selectDisclosures, hashId,
   MT_DOCUMENT_FETCH, MT_DOCUMENTS, type Did, type Json, type HashId, type Quote, type TrustView, type HeldDocument, type MessageHandler, type PresentationBody } from 'accord-core';
 import type { DealEvent } from '../../../accord-chain/src/index.ts';
 import type { Node, DealBehavior } from '../../../accord-node/src/index.ts';
@@ -90,7 +90,7 @@ export class HealthInsurer {
         const cq = offer.quotes.find(x => x.id === (q.terms as Record<string, Json>).clinic_quote);
         if (!cq || offer.roles.clinic !== cq.issuer) throw new AccordError('forbidden', 'the clinic is not the one the guarantee is for');
         const p = (offer.terms as Record<string, Json>).payment as unknown as ClinicPayment;
-        if (!p || !this.opts.chains.includes(p.chain) || !samePlan(p.plan, clinicPlan({ ...(cq.terms as unknown as ClinicQuoteTerms).plan, insured: true }))) throw new AccordError('forbidden', `the plan does not follow the profile ${PROFILE}`);
+        if (!p || !this.opts.chains.includes(p.chain) || !samePlan(withoutSeat(p.plan), clinicPlan({ ...(cq.terms as unknown as ClinicQuoteTerms).plan, insured: true }))) throw new AccordError('forbidden', `the plan does not follow the profile ${PROFILE}`);
         if (p.keys?.insurer !== (q.terms as Record<string, Json>).deal_key) throw new AccordError('forbidden', 'the insurer\'s key must be the one from the guarantee');
       },
       concluded: async a => {

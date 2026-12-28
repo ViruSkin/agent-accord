@@ -3,7 +3,7 @@
 // a withdrawal is a record with the status withdrawn and a reason. Subscribers get everything at once: the indexer and agents are subscribed to the journal.
 // The source sees responses to its records (a query subscription at the indexer) and answers in its own name; it gives records
 // to partners in advance under embargo.
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   RESPONSES_SCHEMA_NAME, RT_COMMENT, RT_REACTION, RT_CHECK, MT_INDEXER_QUERY_WATCH, MT_INDEXER_QUERY_MATCH, subscribeStream, verifyQueryMatch,
@@ -187,7 +187,7 @@ export class Newsroom {
         const v = verifyQueryMatch(env.body, { query, schema: schema.body });
         if (!v.ok || this.responses().some(x => x.id === v.hit.id)) return;
         const seen: ResponseSeen = { id: v.hit.id, type, author: v.hit.author, claims: v.hit.claims, body: v.hit.record.body as Record<string, Json>, at: v.hit.record.created_at };
-        writeJson(this.rPath(), seen);
+        appendFileSync(this.rPath(), JSON.stringify(seen) + '\n');
         if (fn) { try { fn(seen); } catch { /* */ } }
       } });
       this.watches.push(sub);

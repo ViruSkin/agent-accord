@@ -85,7 +85,10 @@ export class Auctioneer {
         for (const line of v.lines) if (line) await this.escrow({ escrow: d.id, kind: 'line', change: {}, line });
         for (const fact of v.facts) await this.escrow({ escrow: d.id, kind: 'fact', change: { fact: fact as Json } });
       }
-      if (this.state(lot)!.result) this.armLapse(lot); else this.arm(lot);
+      // stopped between choosing the reserve bidder and telling them
+      const n = this.state(lot)!, told = n.offer && this.host.view(n.offer.deal as HashId)?.facts.some(x => x.event === 'won');
+      if (n.result && n.offer && !told) { const f = await this.offerTo(n.result, n.offer.deal as HashId, n.offer.rank); if (!f.ok) this.opts.log?.(`auction ${lot}: offer to reserve ${n.offer.deal}: ${f.error}`); }
+      if (n.result) this.armLapse(lot); else this.arm(lot);
     }
   }
 
@@ -141,12 +144,16 @@ export class Auctioneer {
     if (!s?.result || s.credited || (s.bought && !s.settled)) return null;
     const rank = (s.offer?.rank ?? 0) + 1, order = auctionOrder(s.result.bids, ruleOf(s.result)), b = order[rank];
     if (!b || rank > (s.result.reserve ?? 0)) { this.opts.log?.(`auction ${lot}: purchase failed, no reserve left`); return null; }
-    const f = await this.host.fact(b.deal as HashId, 'won', { result: s.result as unknown as Json, after: order.slice(0, rank).map(x => x.deal) }, 'organizer');
-    if (!f.ok) { this.opts.log?.(`auction ${lot}: offer to reserve ${b.deal}: ${f.error}`); return null; }
+    // the buyer changes before the bidder learns of it: they may come for the quote at that very moment
     this.save({ ...this.state(lot)!, offer: { deal: b.deal, rank, price: b.amount! }, bought: false, settled: false });
+    const f = await this.offerTo(s.result, b.deal as HashId, rank);
+    if (!f.ok) { this.save(s); this.opts.log?.(`auction ${lot}: offer to reserve ${b.deal}: ${f.error}`); return null; }
     this.opts.log?.(`auction ${lot}: purchase failed, lot offered to reserve #${rank} at ${b.amount}`);
     this.armLapse(lot);
     return b.deal as HashId;
+  }
+  private offerTo(result: AuctionResult, deal: HashId, rank: number) {
+    return this.host.fact(deal, 'won', { result: result as unknown as Json, after: auctionOrder(result.bids, ruleOf(result)).slice(0, rank).map(x => x.deal) }, 'organizer');
   }
   /** One-shot trigger for the current buyer's purchase deadline: purchase not started — the lot goes to the next in the reserve. */
   private armLapse(lot: string) {
